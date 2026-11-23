@@ -457,6 +457,21 @@ describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from w
   });
 });
 
+describe("★ product attributes read the product (79ff72ab replay, item 1)", () => {
+  it("shade, colour, size, material, a picture: product questions", () => {
+    for (const m of ["איזה גוון מייקאפ יתאים לעור שלי?", "יש תמונה של הגלגלים?", "המשטח בגוון במבוק כהה זה עץ?", "רק תיק איפור קטן?"]) expect(keywordCues(m).products, m).toBe(true);
+  });
+  it("the product in focus is read by its id, and its data is in the context", async () => {
+    H.state = { ...H.state, facts: { "_v3.focus": "משטח הזזה שקוף" }, offeredItems: [{ ref: "7", title: "משטח הזזה שקוף" }] };
+    const adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 7, name: "משטח הזזה שקוף", description: "בסיס : פרספקס שקוף" } } : { ok: true, result: [] }));
+    const d = deps([respond({ reply: "כן, הבסיס עשוי מפרספקס שקוף.", claims: [{ kind: "material", value: "פרספקס שקוף", sourceId: "P1" }] })], { adapter });
+    const r = await runV3Turn(say("והוא שקוף?"), d);
+    expect(adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "7" });
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/\[P1\] Product: משטח הזזה שקוף/);
+    expect(r.reply).toBe("כן, הבסיס עשוי מפרספקס שקוף.");
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

@@ -201,12 +201,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
 
   // ── Prefetch ──
   const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
+  // Its id from the products the card says were shown.
+  const focusRef = focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "";
   const query = [incoming, focus].filter(Boolean).join(" ").slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
       args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, incoming) : { query: q, first: 6 } }) : null,
+    focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
+      ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { product_id: focusRef, lang: locale } })
+      : null,
     orders: storePlatform ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", args: {} })
       .then((o: any) => labelInactiveOrders(storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", input.replay ? o : o)) : null,

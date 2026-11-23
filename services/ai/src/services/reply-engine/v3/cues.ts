@@ -14,7 +14,9 @@ export const ORDER_CUE = re("הזמנה|הזמנתי|ההזמנה|הזמנות|�
 // Always the business's own facts (2026-11-23, dev: "מה שעות הפעילות שלכם?" was handed over with the hours in the
 // knowledge): hours, open, address, branch, phone, delivery.
 export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נסגר|סגורים|ימי|ימים|עובדים|פעילות|סניף|סניפים|כתובת|מיקום|איפה אתם|טלפון|משלוח|משלוחים|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|לשלם|משלמים|מזומן|ביט|אשראי|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
-export const PRODUCT_CUE = re("מוצר|מוצרים|דגם|מידה|מידות|צבע|צבעים|חומר|עשוי|מלאי|במלאי|מחיר|עולה|כמה עולה|יש לכם|יש לך|מחפש|מחפשת|מתאים|מתאימה|רוחב|אורך|עומק|גובה|משקל|ס\"מ|product|size|colou?r|material|stock|price|cost|fit|recommend");
+// A product's attribute is a product question (2026-11-23, prod replay: "איזה גוון יתאים לי?" read only the knowledge
+// and was handed over; v2 listed the four shades from the product).
+export const PRODUCT_CUE = re("מוצר|מוצרים|דגם|דגמים|מידה|מידות|צבע|צבעים|גוון|גוונים|חומר|עשוי|עשויה|עשויים|עץ|במבוק|פרספקס|פלסטיק|מתכת|עור|בד|כותנה|שקוף|שקופה|תמונה|תמונות|צילום|גודל|קטן|גדול|קומפקטי|מלאי|במלאי|מחיר|עולה|כמה עולה|יש לכם|יש לך|מחפש|מחפשת|מתאים|מתאימה|רוחב|אורך|עומק|גובה|משקל|ס\"מ|product|size|colou?r|material|stock|price|cost|fit|recommend");
 
 /** Phrases whose meaning, by embedding, also cues a part (cached once per process). */
 export const CUE_PHRASES: Record<"knowledge" | "products" | "orders", string[]> = {
