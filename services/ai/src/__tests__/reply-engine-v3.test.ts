@@ -238,6 +238,18 @@ describe("★ the first queue turn (2026-11-23, Urban dev)", () => {
     expect(r.trace.prefetchLate).toEqual([]);
     expect((d.generate.mock.calls[0] as any)[0].messages.some((m: any) => /ראשון עד חמישי/.test(String(m.content)))).toBe(true);
   });
+  it("★ the hours were the 8th source of a 10,074-char context cut at 6,000: every source is its own block, all of it reaches the model", async () => {
+    const filler = (n: number) => `### Source ${n}: Doc ${n}\n${"מידע כללי על המוצרים. ".repeat(60)}`;
+    const ctx = `## KNOWLEDGE BASE CONTEXT (HIGH PRIORITY)\n\nRules...\n---BEGIN KNOWLEDGE---\n\n${[1, 2, 3, 4, 5, 6, 7].map(filler).join("\n\n---\n\n")}\n\n---\n\n### Source 8: HALVO-knowledge-base-he\nשעות שירות אנושי: ראשון עד חמישי, 09:00 עד 17:00.\n\n---END KNOWLEDGE---`;
+    expect(ctx.length).toBeGreaterThan(6000);
+    const d = deps([respond({ reply: "השירות זמין בימים ראשון עד חמישי, 09:00 עד 17:00." })], { knowledge: vi.fn(async () => ctx) });
+    const r = await runV3Turn(say("מה שעות הפעילות שלכם?"), d);
+    const sent = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+    expect(sent).toMatch(/\[K8\] Knowledge: HALVO-knowledge-base-he\nשעות שירות אנושי/);
+    expect(sent).not.toMatch(/END KNOWLEDGE/);
+    expect(r.trace.knowledge.map((k) => k.id)).toEqual(["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8"]);
+    expect(r.trace.knowledge[7]).toMatchObject({ title: "HALVO-knowledge-base-he", head: "שעות שירות אנושי: ראשון עד חמישי, 09:00 עד 17:00." });
+  });
   it("a hand-over asks nothing: with a question in the text, the approved line alone", async () => {
     const r = await runV3Turn(say("מה שעות הפעילות שלכם?"), deps([respond({ reply: "לא מופיעות לי שעות. אפשר לבדוק אם הכוונה לסטודיו?", handoff: "hours unknown" })]));
     expect(r.reply).toBe(HAND);

@@ -11,7 +11,21 @@ export interface PrefetchDeps {
   products: ((query: string) => Promise<any>) | null;
   orders: (() => Promise<any>) | null;
 }
-export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string }> }
+export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string }>; knowledge: Array<{ id: string; title: string; head: string }> }
+
+/** Each knowledge chunk alone. The context's sources are "### Source N: <title>[ (weak match ...)]\n<text>". */
+export const KNOWLEDGE_EACH = 2500;
+export const KNOWLEDGE_TOTAL = 16000;
+export function knowledgeSources(context: string): Array<{ title: string; text: string }> {
+  const parts = String(context ?? "").split(/^### Source \d+: /m).slice(1);
+  if (!parts.length) return context.trim() ? [{ title: "knowledge", text: context.trim() }] : [];
+  return parts.map((p) => {
+    const nl = p.indexOf("\n");
+    const title = (nl < 0 ? p : p.slice(0, nl)).trim();
+    const text = (nl < 0 ? "" : p.slice(nl + 1)).replace(/\n---\n*$/, "").replace(/---END KNOWLEDGE---[\s\S]*$/, "").trim();
+    return { title, text };
+  }).filter((x) => x.text);
+}
 
 export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof LATE> {
   return Promise.race([p, new Promise<typeof LATE>((r) => setTimeout(() => r(LATE), ms))]);
@@ -47,6 +61,7 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
   const ms: Record<string, number> = {};
   const late: string[] = [];
   const shown: PrefetchResult["shown"] = [];
+  const kHeads: PrefetchResult["knowledge"] = [];
   const timed = async <T,>(k: string, run: () => Promise<T>) => {
     const t0 = Date.now();
     const r = await withTimeout(run().catch(() => LATE as any), i.timeoutMs);
@@ -59,9 +74,19 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     i.cues.products && i.deps.products ? timed("products", () => i.deps.products!(i.query)) : Promise.resolve(null),
     i.cues.orders && i.deps.orders ? timed("orders", () => i.deps.orders!()) : Promise.resolve(null),
   ]);
+  // One block per knowledge source, each its own id, in the search's own order (2026-11-23, dev: the hours were the
+  // eighth source of a 10,074-character context cut at 6,000 into one block, so the model never saw them).
   if (typeof kn === "string" && kn.trim()) {
-    blocks.push({ id: "K1", title: "The business's knowledge", text: kn.slice(0, 6000) });
-    sources.set("K1", { id: "K1", kind: "knowledge", text: kn });
+    let total = 0;
+    knowledgeSources(kn).forEach((k, n) => {
+      if (total >= KNOWLEDGE_TOTAL) return;
+      const id = `K${n + 1}`;
+      const text = k.text.slice(0, Math.min(KNOWLEDGE_EACH, KNOWLEDGE_TOTAL - total));
+      total += text.length;
+      blocks.push({ id, title: `Knowledge: ${k.title}`.slice(0, 120), text });
+      sources.set(id, { id, kind: "knowledge", text: k.text });
+      kHeads.push({ id, title: k.title.slice(0, 40), head: k.text.replace(/\s+/g, " ").slice(0, 60) });
+    });
   }
   itemsOf(pr).slice(0, 8).forEach((p: any, n: number) => {
     const id = `P${n + 1}`;
@@ -76,5 +101,5 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     blocks.push({ id, title: `The customer's order ${o?.number ?? o?.order_number ?? o?.id ?? ""}`.trim(), text: text.slice(0, 1800) });
     sources.set(id, { id, kind: "order", text });
   });
-  return { blocks, sources, ms, late, shown };
+  return { blocks, sources, ms, late, shown, knowledge: kHeads };
 }

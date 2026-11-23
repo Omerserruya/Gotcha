@@ -60,6 +60,8 @@ export interface V3Call { model: string; ms: number; input: number; output: numb
 export interface V3Trace {
   engine: "v3"; promptVersion: string; turnId: string | null; lane: StateLane; taskType: TaskType; router: "micro" | "main";
   cues: Cues; stageMs: Record<string, number>; prefetchMs: Record<string, number>; prefetchLate: string[];
+  /** Which knowledge blocks the model got: id, document title and the first 60 characters. */
+  knowledge: Array<{ id: string; title: string; head: string }>;
   calls: V3Call[]; rounds: number; tokens: { input: number; output: number; cached: number };
   claims: { declared: number; verified: number; failed: number; reasons: string[] }; reasked: boolean;
   outcome: "answered" | "handoff" | "silent" | "aborted"; handoffWhy: string | null; prefixHash: string;
@@ -227,7 +229,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const models = v3Models(resolveAgentModel(config.model));
   const trace: V3Trace = {
     engine: "v3", promptVersion: V3_PROMPT_VERSION, turnId: input.turnId ?? null, lane, taskType: type, router, cues, stageMs,
-    prefetchMs: pf.ms, prefetchLate: pf.late, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
+    prefetchMs: pf.ms, prefetchLate: pf.late, knowledge: pf.knowledge, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
