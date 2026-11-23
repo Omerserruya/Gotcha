@@ -5902,6 +5902,39 @@ describe("no team pass: look first, then answer or hand over (Omer 2026-11-23)",
     expect((r.trace as any).discoveryHold).toBeUndefined();
   });
 
+  it("★ replay 2e4b #1: a note to the team asks nothing: no invented \"not known\", no team question, a person gets it", async () => {
+    const note = "לצוות - שימו לב שהשליח שהוביל לי את המשלוח הבוקר הוא ממש שכן שלי!!! תודה.";
+    h.responses.push({ toolCalls: [tc("nt0", "search_knowledge", { query: "שליח" })] }, { toolCalls: [respond("nt1", { reply: `תודה על העדכון. אין לנו מידע אם אפשר למסור את המוצר לשליח שהביא אותו. ${HAND}`, handoff: "courier", team_question: "האם ניתן למסור את המוצר לשליח?" })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: note }, "autonomous");
+    handedOver(r);
+    expect(r.reply).toBe(`תודה על העדכון. ${HAND}`);
+    expect(h.teamQuestions).toHaveLength(0);
+  });
+
+  it("★ replay 2e4b #1: a note to the team the model did not hand over still reaches a person", async () => {
+    h.responses.push({ toolCalls: [respond("nt3", { reply: "תודה על העדכון!" })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "לידיעתכם, השליח השאיר את החבילה אצל השכנה. תודה." }, "autonomous");
+    handedOver(r);
+    expect(r.reply).toBe(`תודה על העדכון! ${HAND}`);
+  });
+
+  it("★ replay 2e4b #1: a thanks that is not to the team: a short acknowledgement, nobody handed it", async () => {
+    h.responses.push({ toolCalls: [respond("nt2", { reply: "בשמחה! אין לנו מידע אם יש משלוח מהיר יותר.", team_question: "האם יש משלוח מהיר יותר?" })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "הגיע מהר, תודה רבה" }, "autonomous");
+    expect(r.escalation).toBeNull();
+    expect(r.reply).toBe("בשמחה!");
+    expect(h.teamQuestions).toHaveLength(0);
+  });
+
+  it("★ replay 2e4b #2: the wrong material is replaced by the data's own, the answer kept", async () => {
+    h.lexical = [{ content: "מפרט טכני בסיס : פרספקס גלגלים : פלדת אל חלד מכוסה פלסטיק, מסתובבים 360 מעלות", score: 0.9, documentTitle: "מפרט", chunkIndex: 1, documentId: "ds" }];
+    const wrong = "כן, משטחי הבמבוק עשויים מבמבוק מעץ. הגלגלים מסתובבים 360 מעלות.";
+    h.responses.push({ toolCalls: [tc("bm0", "search_knowledge", { query: "במבוק" })] }, { toolCalls: [respond("bm1", { reply: wrong })] }, { toolCalls: [respond("bm2", { reply: wrong })] }, { toolCalls: [respond("bm3", { reply: wrong })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "היי אשמח לדעת המשטח בגוון במבוק כהה זה עץ ?" }, "autonomous");
+    expect(r.reply ?? "").toMatch(/הבסיס עשוי מפרספקס\./);
+    expect(r.reply ?? "").not.toMatch(/מעץ/);
+  });
+
   it("★ the prompt teaches no team pass and gives the approved line", async () => {
     h.responses.push({ toolCalls: [respond("pr1", { reply: "בטח." })] });
     await runReplyEngineTurn(opts, "autonomous");
