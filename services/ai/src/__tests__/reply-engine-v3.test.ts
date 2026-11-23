@@ -474,6 +474,23 @@ describe("★ product attributes read the product (79ff72ab replay, item 1)", ()
   });
 });
 
+describe("★ the bamboo turn (79ff72ab replay: \"משטח הבמבוק עשוי מעץ\" was SENT; the product says perspex)", () => {
+  const P = { id: "P1", kind: "product" as const, text: JSON.stringify({ name: "משטח הזזה במבוק כהה", description: "משטח במראה עץ במבוק כהה. מפרט טכני בסיס : פרספקס גלגלים : פלדת אל חלד" }) };
+  it("a material the product data contradicts fails, even declared against a source that has the word", () => {
+    const sources = new Map([["P1", P]]);
+    const v = verifyTurn({ reply: "כן, משטח הבמבוק עשוי מעץ.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }], sources, handoff: false });
+    expect(v.ok).toBe(false);
+    expect(v.failed.map((f) => f.reason).join(" ")).toMatch(/not the one the product's data gives/);
+    expect(verifyTurn({ reply: "הבסיס עשוי מפרספקס.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }], sources, handoff: false }).ok).toBe(true);
+  });
+  it("through a turn: re-asked, and the second draft says perspex", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [JSON.parse(P.text)] }));
+    const d = deps([respond({ reply: "כן, משטח הבמבוק עשוי מעץ.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }), respond({ reply: "הבסיס עשוי מפרספקס; המראה הוא של עץ במבוק.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2")], { adapter });
+    const r = await runV3Turn(say("המשטח בגוון במבוק כהה זה עץ?"), d);
+    expect(r.reply).toBe("הבסיס עשוי מפרספקס; המראה הוא של עץ במבוק.");
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);
