@@ -13,7 +13,9 @@ export type EdgeDecision =
   | { action: "handoff"; why: string; lead?: { he: string; en: string } };
 
 const CALL_ME = /(?<![֐-׿])(?:תתקשרו|תתקשרי|תתקשר|שיתקשרו|שיחזרו\s+אליי|תחזרו\s+אליי|להתקשר\s+אליי|לקבל\s+שיחה|שיחה\s+טלפונית|אפשר\s+טלפון)(?![֐-׿])|\b(?:call me|give me a call|phone me)\b/iu;
-const LEGAL_OR_THREAT = /(?<![֐-׿])[וה]?(?:עו["״]?ד|עורך\s+דין|עורכת\s+דין|תביעה|אתבע|נתבע|לתבוע|בית\s+משפט|תביעות\s+קטנות|הגנת\s+הצרכן|משטרה|תלונה\s+במשטרה|הונאה|נוכלים|גנבים|רמאים|אפרסם\s+(?:אתכם|בכל)|ביקורת\s+שלילית|lawyer|lawsuit|sue|court|police|fraud|scam)(?![֐-׿])/iu;
+// "עו\"ד" with its quote only (2026-11-23, prod replay: "ועוד שאלה", "עוד 1", "עוד לא קיבלתי" read as a lawyer and were
+// handed over); English words whole.
+const LEGAL_OR_THREAT = /(?<![֐-׿])[והלבמ]?(?:עו["״]ד|עורך\s+דין|עורכת\s+דין|תביעה|אתבע|נתבע|לתבוע|בית\s+משפט|תביעות\s+קטנות|הגנת\s+הצרכן|משטרה|תלונה\s+במשטרה|הונאה|נוכלים|גנבים|רמאים|אפרסם\s+(?:אתכם|בכל)|ביקורת\s+שלילית)(?![֐-׿])|\b(?:lawyer|lawsuit|sue|court|police|fraud|scam)\b/iu;
 
 export function beforeModel(i: {
   incoming: string;

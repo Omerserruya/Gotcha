@@ -3,7 +3,7 @@
  * each against that source. Nothing is deleted from the reply: a failure is a reason for ONE re-ask, and a second
  * failure is a hand-over. The customer's own words are never a source (they are not in the source map at all).
  */
-export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action";
+export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action" | "fact";
 export interface V3Claim { kind: V3ClaimKind; value: string; sourceId: string }
 export interface V3Source { id: string; kind: "knowledge" | "product" | "order" | "tool"; text: string; ok?: boolean; action?: boolean }
 export interface VerifyResult { ok: boolean; verified: number; failed: Array<{ claim?: V3Claim; reason: string }> }
@@ -41,7 +41,10 @@ export function checkClaim(c: V3Claim, sources: Map<string, V3Source>): string |
       return IN_STOCK.test(s.text) && !OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is in stock`;
     }
     case "action":
-      if (s.kind !== "tool" || !s.action) return `the action "${c.value}" is backed by no action tool result`;
+      // A policy or a business fact declared as an action (2026-11-23, prod replay: "התשלום מתבצע דרך האתר בלבד" as an
+      // action failed, and the right answer was handed over): checked as a fact against its source.
+      if (s.kind !== "tool") return valueIn(c.value, s.text) ? null : `the "${c.value}" is not in ${s.id}`;
+      if (!s.action) return `the action "${c.value}" is backed by no action tool result`;
       return s.ok ? null : `the action tool behind "${c.value}" did not succeed`;
     default:
       return valueIn(c.value, s.text) ? null : `the ${c.kind} "${c.value}" is not in ${s.id}`;

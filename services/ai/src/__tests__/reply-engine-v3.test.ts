@@ -417,6 +417,46 @@ describe("★ v3 tool bounds (2026-11-23, prod timeouts)", () => {
   });
 });
 
+describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from what is there", () => {
+  it("'עוד' is no lawyer: 'ועוד שאלה', 'עוד 1', 'עוד לא קיבלתי' reach the model", async () => {
+    const { beforeModel } = await import("../services/reply-engine/v3/edges");
+    for (const m of ["ועוד שאלה מודדים מהצד הרחב יותר את הרוחב", "אני צריכה עוד 1 עבור הנינג'ה", "זה הדגם עוד לא קיבלתי אותו", "I have an issue with the size"]) expect(beforeModel({ incoming: m, conversation: {} }).action, m).toBe("model");
+    for (const m of ["אני אפנה לעו\"ד", "אני אתבע אתכם", "I will sue you"]) expect(beforeModel({ incoming: m, conversation: {} }).action, m).toBe("handoff");
+  });
+  it("a question reads the knowledge even when it also cues orders", () => {
+    const c = keywordCues("נשמח להגיע לנשר, האם שם אפשר?");
+    expect(c.orders).toBe(true);
+    expect(c.knowledge).toBe(true);
+  });
+  it("a policy declared as an 'action' is checked as a fact against its source, not failed", async () => {
+    const d = deps([respond({ reply: "התשלום מתבצע דרך האתר בלבד, לא ניתן לשלם במקום.", claims: [{ kind: "action", value: "התשלום מתבצע דרך האתר בלבד", sourceId: "K1" }] })], { knowledge: vi.fn(async () => "### Source 1: מדיניות\nהתשלום מתבצע דרך האתר בלבד. איסוף עצמי מהמחסן בנשר בתיאום מראש.") });
+    const r = await runV3Turn(say("נשמח להגיע לנשר, האם שם ניתן לשלם במקום?"), d);
+    expect(r.reply).toBe("התשלום מתבצע דרך האתר בלבד, לא ניתן לשלם במקום.");
+    expect(r.handoff).toBeNull();
+  });
+  it("a hand-over after a knowledge search only: the engine reads the store too", async () => {
+    H.history = [{ direction: "INBOUND", body: "אני מחפשת משטח למיקסר בורמן", createdAt: new Date() }, { direction: "INBOUND", body: "עומק 35 ס״מ ורוחב 18.", createdAt: new Date() }];
+    const adapter = vi.fn().mockResolvedValueOnce({ ok: true, result: [] }).mockResolvedValue({ ok: true, result: [{ id: 7, name: "משטח הזזה 40x23", price: "149", stock_status: "instock", description: "רוחב 23, עומק 40" }] });
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "nothing", ms: 5, outcome: "ok" })));
+    const d = deps([toolCall("search_knowledge", { query: "משטח" }), respond({ reply: "בדיקת ההתאמה הועברה.", handoff: "fit check" }, "r2"), respond({ reply: "משטח הזזה 40x23 מתאים לבסיס כזה.", claims: [] }, "r3")], { adapter, runTools, knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "עומק 35 ס״מ ורוחב 18." }, d);
+    expect(r.reply).toBe("משטח הזזה 40x23 מתאים לבסיס כזה.");
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ products: true });
+  });
+  it("a partial answer stands: what is stated, and what is not, no re-ask and no hand-over", async () => {
+    const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.", claims: [] })]);
+    const r = await runV3Turn(say("מה המידות של תיק האיפור?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe("המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.");
+  });
+  it("the card no longer tells the model the conversation was handed over", async () => {
+    H.state = { ...H.state, facts: { "_v3.handoff": "handed over 2026-11-23: legal word or threat" } };
+    const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
+    await runV3Turn(say("היי"), d);
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).not.toMatch(/handed over|hand-over:/);
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);
