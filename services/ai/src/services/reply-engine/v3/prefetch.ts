@@ -9,6 +9,8 @@ import type { V3Source } from "./verify";
 export interface PrefetchDeps {
   knowledge: (query: string) => Promise<string>;
   products: ((query: string) => Promise<any>) | null;
+  /** The product in focus (the card's), read by its id: its own data answers "and is it see-through?". */
+  focusProduct?: (() => Promise<any>) | null;
   orders: (() => Promise<any>) | null;
 }
 export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string }>; knowledge: Array<{ id: string; title: string; head: string }> }
@@ -69,10 +71,11 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     if (r === LATE) { late.push(k); return null; }
     return r as T;
   };
-  const [kn, pr, or] = await Promise.all([
+  const [kn, pr, or, fp] = await Promise.all([
     i.cues.knowledge || i.cues.products ? timed("knowledge", () => i.deps.knowledge(i.query)) : Promise.resolve(null),
     i.cues.products && i.deps.products ? timed("products", () => i.deps.products!(i.query)) : Promise.resolve(null),
     i.cues.orders && i.deps.orders ? timed("orders", () => i.deps.orders!()) : Promise.resolve(null),
+    i.cues.products && i.deps.focusProduct ? timed("focus", () => i.deps.focusProduct!()) : Promise.resolve(null),
   ]);
   // One block per knowledge source, each its own id, in the search's own order (2026-11-23, dev: the hours were the
   // eighth source of a 10,074-character context cut at 6,000 into one block, so the model never saw them).
@@ -88,7 +91,10 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
       kHeads.push({ id, title: k.title.slice(0, 40), head: k.text.replace(/\s+/g, " ").slice(0, 60) });
     });
   }
-  itemsOf(pr).slice(0, 8).forEach((p: any, n: number) => {
+  // The product in focus first, then the search's (the same product once).
+  const focusItems = itemsOf(fp).slice(0, 1);
+  const seenIds = new Set(focusItems.map((p: any) => String(p?.id ?? "")));
+  [...focusItems, ...itemsOf(pr).filter((p: any) => !seenIds.has(String(p?.id ?? "")))].slice(0, 8).forEach((p: any, n: number) => {
     const id = `P${n + 1}`;
     const text = JSON.stringify(compact(p));
     blocks.push({ id, title: `Product: ${strip(p?.name ?? p?.title ?? "")}`.slice(0, 120), text: text.slice(0, 1500) });

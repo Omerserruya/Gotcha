@@ -61,6 +61,7 @@ const PRICE_IN_TEXT = /(?:₪\s*\d|\d[\d,.]*\s*(?:₪|ש"ח|ש״ח|שח|nis|ils|
  * style checker, the kinds that are wrong whatever the answer.
  */
 import { checkReplyStyle } from "../../reply-style-check.service";
+import { materialClaimContradicted } from "../gates";
 const STYLE_REASKS = new Set(["banned_phrase", "slash_form", "gendered_address", "mixed_address", "self_gender", "foreign_script", "menu_greeting", "source_leak", "self_intro"]);
 export function styleReasons(reply: string, i: { locale: "he" | "en"; incoming: string; firstReply: boolean; addressForm: "feminine" | null; smallTalk: boolean }): string[] {
   const out: string[] = [];
@@ -91,6 +92,10 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   const reply = String(i.reply ?? "");
   const actionOk = (i.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, i.sources));
   if (DONE_ACTION.test(reply) && !actionOk && !i.handoff) failed.push({ reason: "the reply says something was done, and no tool did it" });
+  // A material the business's own data contradicts fails whatever was declared (2026-11-23, prod replay: "משטח הבמבוק
+  // עשוי מעץ" went out though the product says "בסיס : פרספקס").
+  const evidence = [...i.sources.values()].filter((x) => x.kind === "product" || x.kind === "knowledge").map((x) => x.text).join("\n");
+  if (evidence && materialClaimContradicted(reply, evidence)) failed.push({ reason: "the material the reply states is not the one the product's data gives: say what the data says it is made of" });
   if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no
   // claim): stock, material, an order's status, a size or measurement. Undeclared, it is a re-ask reason.
