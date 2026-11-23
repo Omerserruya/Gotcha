@@ -303,7 +303,10 @@ export interface HistoricalIntelligenceJob {
 export interface OutgoingMessageJob {
   tenantId: string;
   conversationId: string | null;
-  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK";
+  /** A v3 reply also goes to the AI's live-chat channels (job name "v3-reply", lib/v3-turn). */
+  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK" | "SHOPIFY_LIVE_CHAT" | "WEBCHAT";
+  /** Reply engine v3: the turn this send answers (trace and the ai.reply_engine_v3_send audit row). */
+  turnId?: string;
   channelAccountId: string;
   recipientExternalId: string;
   body: string;

@@ -282,3 +282,29 @@ export function v3TurnQueue(): Queue<V3TurnJob> {
   if (!queue) queue = new Queue<V3TurnJob>(V3_TURN_QUEUE, { connection: { url: REDIS_URL } });
   return queue;
 }
+
+// ─── The outbox ─────────────────────────────────────────────
+
+/**
+ * A v3 reply is written FIRST as a PENDING outbound Message (the durable outbox record), then sent by
+ * outgoing-worker under this job name. The job id is the dedupe key: one send per turn and part, so a turn
+ * that enqueues twice (a retry after a crash) adds nothing, and the worker skips a row that already has a
+ * provider id.
+ */
+export const V3_SEND_JOB = "v3-reply";
+export const V3_SEND_ATTEMPTS = 5;
+export const V3_SEND_BACKOFF_MS = 2000;
+
+export function v3SendJobId(turnId: string, part = 0): string {
+  return `v3-send-${turnId}-${part}`;
+}
+
+export function v3SendJobOptions(turnId: string, part = 0) {
+  return {
+    jobId: v3SendJobId(turnId, part),
+    attempts: V3_SEND_ATTEMPTS,
+    backoff: { type: "exponential" as const, delay: V3_SEND_BACKOFF_MS },
+    removeOnComplete: 1000,
+    removeOnFail: 1000,
+  };
+}

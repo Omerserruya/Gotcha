@@ -1,5 +1,5 @@
 import { Job } from "bullmq";
-import { prisma, createWorker, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
+import { prisma, createWorker, V3_SEND_JOB, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
 import type { ChannelCredentials, ProviderSendError } from "@chatcenter/shared";
 import { recordBroadcastResult } from "./broadcast.worker";
 import { outboundMediaUrl } from "../lib/outbound-media-url";
@@ -391,7 +391,17 @@ async function refuseOutsideWindow(data: OutgoingMessageJob, why: { code: string
 }
 
 let worker: any;
+/** Job name "v3-reply" is a reply engine v3 outbox send (v3-outbox.ts); every other job is the send as before. */
+export async function outgoingDispatch(job: Job<OutgoingMessageJob>): Promise<void> {
+  if (job.name === V3_SEND_JOB) {
+    const { processV3Reply } = await import("./v3-outbox");
+    await processV3Reply(job);
+    return;
+  }
+  await processOutgoingMessage(job);
+}
 export function startOutgoingWorker() {
-  worker = createWorker<OutgoingMessageJob>("outgoing-messages", processOutgoingMessage, 5);
+  worker = createWorker<OutgoingMessageJob>("outgoing-messages", outgoingDispatch, 5);
   console.log("[outgoing-worker] Outgoing message worker started");
+  return worker;
 }
