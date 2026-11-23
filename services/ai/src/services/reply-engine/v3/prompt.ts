@@ -94,6 +94,23 @@ export const V3_RESPOND_TOOL = {
   },
 } as const;
 
+/**
+ * The micro route's prefix (2026-11-23, dev: 8,484 input tokens for "היי"): the business's name, who answers, the
+ * address and the never-write rules, and how to answer small talk. Byte-stable per tenant + agent + version.
+ */
+export function buildV3MicroPrefix(i: { businessName: string; agentName: string; locale: "he" | "en"; feminine: boolean; banned: string[] }): string {
+  return [
+    `# You answer small talk for ${i.businessName || "the business"} in its customer chat (you are ${i.agentName || "its employee"}).`,
+    "The customer wrote a greeting, a thanks or a yes/no. Answer with ONE short line in the customer's language, with the respond tool.",
+    "- A greeting: a short greeting and an offer to help, like \"היי, איך אפשר לעזור?\". Nothing else: no list of topics.",
+    "- A thanks or a goodbye: a short warm acknowledgement. No question.",
+    "- A yes or a no that answers your last question: answer it in one line from the conversation; if it needs anything you do not have, set handoff.",
+    "- State no fact about products, prices, orders or policies (claims stay empty).",
+    i.locale === "he" ? `- Hebrew. ${i.feminine ? "Address the customer in the feminine." : "Address the customer neutrally (plural or impersonal forms), never a slash form like ספר/י."} Never write: ${i.banned.join(" | ")}` : "- English, neutral.",
+    `(prompt ${V3_PROMPT_VERSION} micro)`,
+  ].join("\n");
+}
+
 export interface ContextBlock { id: string; title: string; text: string }
 
 /** The turn's context: the card first, then every prefetched block with its id. */

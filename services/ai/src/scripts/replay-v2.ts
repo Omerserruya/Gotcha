@@ -39,8 +39,9 @@ import { runReplyEngineTurn } from "../services/reply-engine/engine";
 import { ENGINE_PROMPT_VERSION } from "../services/reply-engine/prompt";
 import { isCannedTeamLine, automatedInbound, claimsTeam, promisesPerson } from "../services/reply-engine/gates";
 import { HANDOFF_LINE } from "../services/reply-engine/engine";
+import { runV3Turn } from "../services/reply-engine/v3/engine";
 
-interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null }
+interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null; engine: "v2" | "v3" | "both" }
 
 export function parseArgs(argv: string[]): Args {
   const get = (k: string) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
@@ -63,7 +64,48 @@ export function parseArgs(argv: string[]): Args {
     ids: parseIds(get("--ids")),
     // Pinned turns: exactly these customer messages (2026-11-23: the 51 team-pass turns of the Q1b list).
     turns,
+    // Which engine answers the same turns: v2 (default), v3, or both side by side with a comparison table (2026-11-23).
+    engine: parseEngine(get("--engine")),
   };
+}
+
+export function parseEngine(v: string | undefined): "v2" | "v3" | "both" {
+  const e = String(v ?? "v2").trim().toLowerCase();
+  if (e !== "v2" && e !== "v3" && e !== "both") throw new Error(`--engine is v2, v3 or both (got ${v})`);
+  return e;
+}
+
+/** One engine's numbers over a run, for the side-by-side table. */
+export interface EngineTally { turns: number; errors: number; ms: number[]; calls: number; passLines: number; invented: number; inventedSent: number; handoffs: number; answered: number; silent: number; cached: number; input: number }
+export const newTally = (): EngineTally => ({ turns: 0, errors: 0, ms: [], calls: 0, passLines: 0, invented: 0, inventedSent: 0, handoffs: 0, answered: 0, silent: 0, cached: 0, input: 0 });
+/** A first draft with a fact no source holds: v2's gate3 factual problems, v3's failed claims (caught, re-asked). */
+const V2_INVENTED = /^(?:ungrounded_|unread_|price_of_other_product|order_state_unread|material)/;
+export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: number, sentAfter: string[]): void {
+  t.turns++;
+  t.ms.push(ms);
+  const v = teamPassVerdict(sentAfter, r?.reply, r?.escalation ?? r?.result?.escalation ?? null);
+  t.passLines += v.passLines;
+  if (v.after === "handoff") t.handoffs++; else if (v.after === "answered") t.answered++; else t.silent++;
+  if (engine === "v2") {
+    t.calls += Number(r?.trace?.rounds ?? 0) + Number(r?.trace?.rewriteRounds ?? 0);
+    if ((r?.trace?.gate3?.problems ?? []).some((p: any) => V2_INVENTED.test(String(p?.kind ?? "")))) t.invented++;
+    t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
+  } else {
+    t.calls += (r?.trace?.calls ?? []).length;
+    if (r?.trace?.reasked) t.invented++;
+    // Sent with a failed claim: never by construction (a second failure is a hand-over); counted to prove it.
+    if (r?.reply && !r?.handoff && Number(r?.trace?.claims?.failed ?? 0) > 0) t.inventedSent++;
+    t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
+  }
+}
+export function compareTable(v2: EngineTally, v3: EngineTally): string[] {
+  const row = (name: string, t: EngineTally) => `| ${name} | ${t.turns} | ${t.errors} | ${pct(t.ms, 50)} | ${pct(t.ms, 95)} | ${t.turns ? (t.calls / t.turns).toFixed(2) : "-"} | ${t.passLines} | ${t.invented} | ${t.inventedSent} | ${t.handoffs} | ${t.answered} | ${t.silent} | ${t.input ? Math.round((100 * t.cached) / t.input) : 0}% |`;
+  return [
+    "## v2 and v3 on the same turns", "",
+    "| engine | turns | errors | p50 ms | p95 ms | model calls per turn | pass lines | invented facts in a first draft | invented facts sent | hand-overs | answered | silent | cached input |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    row("v2", v2), row("v3", v3),
+  ];
 }
 
 /** One sentence per element (the reply's own sentence split, links kept whole). */
@@ -452,6 +494,7 @@ async function main() {
   const summaries: TenantSummary[] = [];
   const replayed = new Set<string>();
   // The team-pass verdicts of a --turns run (numbers only: safe for the console).
+  const tally = { v2: newTally(), v3: newTally() };
   const passTally = { turns: 0, before: { team_pass: 0, handoff: 0, answer: 0, nothing: 0 }, after: { handoff: 0, answered: 0, silent: 0 }, passLines: 0, transferClaims: 0, knowledgeSearched: 0, unlookedPass: 0 };
   // From here on as the server: the same warm pass on the same timer, while the turns run.
   const warmer = startReplayWarmer(async () => console.log(`[replay] re-warmed ${await warmPass()}`));
@@ -477,7 +520,7 @@ async function main() {
         continue;
       }
       const t0 = Date.now();
-      try {
+      if (args.engine !== "v3") try {
         const r: any = await withCrossTenantAccess(() => runReplyEngineTurn(
           { tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf, messageId: t.messageId } },
           "autonomous",
@@ -485,6 +528,7 @@ async function main() {
         const took = Date.now() - t0;
         ms.push(took);
         s.turns++;
+        tallyTurn(tally.v2, "v2", r, took, t.sentAfter);
         const handoff = r.escalation?.reason ?? null;
         if (handoff) s.handoffs++;
         if (r.trace?.gate3?.rewrite === "fallback") s.fallbacks++;
@@ -556,8 +600,32 @@ async function main() {
         );
       } catch (err: any) {
         s.errors++;
+        tally.v2.errors++;
         const storeCalls = searches.take();
         md.push(`**Customer:** ${oneLine(t.body)}`, "", `**v2 ERROR:** ${oneLine(err?.message ?? err, 300)}`, "", ...(storeCalls.length ? [`- search: ${searchLine(null, storeCalls)}`, ""] : []));
+      }
+      if (args.engine !== "v2") {
+        const v0 = Date.now();
+        try {
+          const r: any = await withCrossTenantAccess(() => runV3Turn({ tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf } }));
+          const took = Date.now() - v0;
+          tallyTurn(tally.v3, "v3", r, took, t.sentAfter);
+          const tr = r.trace ?? {};
+          md.push(
+            ...(args.engine === "v3" ? [`**Customer:** ${oneLine(t.body)}`, "", `**Actually sent:** ${t.sentAfter.length ? t.sentAfter.map((x) => oneLine(x, 400)).join(" / ") : "(nothing)"}`, ""] : []),
+            `**v3:** ${oneLine(r.reply ?? "(no reply)")}`,
+            "",
+            `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
+            `- v3 calls: ${(tr.calls ?? []).map((c: any) => `${c.model} ${c.ms}ms in ${c.input} (cached ${c.cached}) out ${c.output}${c.tools?.length ? ` [${c.tools.join(",")}]` : ""}`).join(" | ") || "none"}`,
+            `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
+            `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
+            `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
+            "",
+          );
+        } catch (err: any) {
+          tally.v3.errors++;
+          md.push(...(args.engine === "v3" ? [`**Customer:** ${oneLine(t.body)}`, ""] : []), `**v3 ERROR:** ${oneLine(err?.message ?? err, 300)}`, "");
+        }
       }
     }
     s.p50 = pct(ms, 50);
@@ -584,11 +652,15 @@ async function main() {
       `| ${passTally.turns} | ${passTally.before.team_pass} | ${passTally.before.handoff} | ${passTally.before.answer} | ${passTally.after.answered} | ${passTally.after.handoff} | ${passTally.after.silent} | ${passTally.passLines} | ${passTally.transferClaims} | ${passTally.knowledgeSearched} | ${passTally.unlookedPass} |`);
     console.log(`[replay] team pass ${JSON.stringify(passTally)}`);
   }
+  if (args.engine !== "v2") {
+    md.push("", ...compareTable(tally.v2, tally.v3));
+    console.log(`[replay] engines ${JSON.stringify({ v2: { ...tally.v2, ms: undefined, p50: pct(tally.v2.ms, 50), p95: pct(tally.v2.ms, 95) }, v3: { ...tally.v3, ms: undefined, p50: pct(tally.v3.ms, 50), p95: pct(tally.v3.ms, 95) } })}`);
+  }
   // Ends with a newline, so a report cat'ed after another starts on a line of its own.
   fs.writeFileSync(args.out, md.join("\n") + "\n");
 
   if (!args.keep && replayed.size) {
-    const del: any = await withCrossTenantAccess(() => (prisma as any).conversationState.deleteMany({ where: { lane: "replay", conversationId: { in: [...replayed] } } }));
+    const del: any = await withCrossTenantAccess(() => (prisma as any).conversationState.deleteMany({ where: { lane: { in: ["replay", "replay_v3"] }, conversationId: { in: [...replayed] } } }));
     console.log(`[replay] deleted ${del.count} replay-lane conversation_states rows`);
   } else {
     console.log(`[replay] kept the replay-lane rows (${replayed.size} conversations)`);

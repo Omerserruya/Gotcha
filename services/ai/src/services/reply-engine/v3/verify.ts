@@ -53,6 +53,24 @@ export const DONE_ACTION = /(?<![֐-׿])(?:עשיתי|ביטלתי|העברתי|
 /** A price in the text: a number beside a currency. */
 const PRICE_IN_TEXT = /(?:₪\s*\d|\d[\d,.]*\s*(?:₪|ש"ח|ש״ח|שח|nis|ils|\$|usd|eur|€))/iu;
 
+/**
+ * Style faults that are re-ask reasons, never edits (2026-11-23, first dev turn: "ספר/י לי" in a greeting): v2's own
+ * style checker, the kinds that are wrong whatever the answer.
+ */
+import { checkReplyStyle } from "../../reply-style-check.service";
+const STYLE_REASKS = new Set(["banned_phrase", "slash_form", "gendered_address", "mixed_address", "self_gender", "foreign_script", "menu_greeting", "source_leak", "self_intro"]);
+export function styleReasons(reply: string, i: { locale: "he" | "en"; incoming: string; firstReply: boolean; addressForm: "feminine" | null; smallTalk: boolean }): string[] {
+  const out: string[] = [];
+  let v: Array<{ kind: string; match: string }> = [];
+  try {
+    v = checkReplyStyle(reply, { locale: i.locale, isFirstReply: i.firstReply, incomingMessage: i.incoming, addressForm: i.addressForm, productFactsAvailable: true, shopFloor: true, toolsOffered: [], customerClosing: false } as any) as any;
+  } catch { v = []; }
+  for (const x of v) if (STYLE_REASKS.has(x.kind)) out.push(`style: ${x.kind.replace(/_/g, " ")} ("${String(x.match).slice(0, 40)}")`);
+  // A bare greeting or thanks gets a short line (the doc: "היי, איך אפשר לעזור?").
+  if (i.smallTalk && reply.split(/\s+/).filter(Boolean).length > 12) out.push("style: a greeting, a thanks or a yes/no gets one short line, nothing more");
+  return [...new Set(out)];
+}
+
 export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
