@@ -1,0 +1,205 @@
+/**
+ * Reply engine v3, at the seam (2026-11-23): the model is a double, so these run with no LLM. What is pinned: the
+ * switch, the cues ("היי" fetches nothing), one call by default, the router, the budget, the verifier (one re-ask,
+ * then a hand-over; nothing deleted), the done-action rule, the card, the abort until the first side effect.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const H = vi.hoisted(() => ({
+  history: [] as any[],
+  state: { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 } as any,
+  saved: [] as any[],
+  stores: [] as any[],
+}));
+vi.mock("@chatcenter/shared", async (orig) => ({
+  ...((await orig()) as any),
+  prisma: {
+    conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1" })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {} })) },
+    message: { findMany: vi.fn(async () => H.history) },
+    tenantIntegration: { findMany: vi.fn(async () => H.stores) },
+    approvalRequest: { findMany: vi.fn(async () => []) },
+    contact: { findFirst: vi.fn(async () => ({ id: "ct1" })) },
+    businessPolicy: { findUnique: vi.fn(async () => null) },
+    auditLog: { create: vi.fn(async () => ({ id: "au1" })) },
+  },
+}));
+vi.mock("../services/ai.service", async (orig) => ({ ...((await orig()) as any), generateResponse: vi.fn(), generateEmbeddings: vi.fn(), platformPaidScope: { run: (_: any, f: any) => f() } }));
+vi.mock("../lib/agent-model", () => ({ resolveAgentModel: () => "main-model" }));
+vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[]) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
+vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
+vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
+vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async (...a: any[]) => { H.saved.push(a[4]); }) }));
+vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.cancel_order" } }, { type: "function", function: { name: "woocommerce.get_order" } }], names: [], dropped: { policy: [], cap: [] } }) }));
+vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
+vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
+
+import { runV3Turn } from "../services/reply-engine/v3/engine";
+import { v3Enabled } from "../services/reply-engine/v3/flags";
+import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
+import { verifyTurn } from "../services/reply-engine/v3/verify";
+import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
+import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
+
+const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
+const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
+const toolCall = (name: string, args: any, id = "t1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }], usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110, cached_tokens: 0 } });
+
+function deps(responses: any[], extra: any = {}) {
+  const generate = vi.fn(async () => { const r = responses.shift(); if (!r) throw new Error("no more model responses"); return r; });
+  const knowledge = vi.fn(async () => "מדיניות: החלפה תוך 14 יום. בסיס : פרספקס.");
+  const adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: [{ id: 7, name: "משטח הזזה", price: "149", stock_status: "instock", description: "בסיס : פרספקס" }] } : { ok: true, result: [{ id: 97837, status: "processing", total: "149" }] }));
+  const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: /cancel/.test(c.function.name) ? "{\"ok\":true,\"status\":\"cancelled\"}" : "{\"status\":\"processing\"}", ms: 5, outcome: "ok" })));
+  const markSideEffect = vi.fn(async () => {});
+  const audit = vi.fn(async () => ({ id: "au1" }));
+  return { generate, knowledge, adapter, runTools, markSideEffect, audit, embed: vi.fn(async (xs: string[]) => xs.map((x) => (Object.values(CUE_PHRASES).flat().includes(x) ? [1, 0] : [0, 1]))), now: () => Date.now(), ...extra };
+}
+const IN = { tenantId: "t1", conversationId: "c1", aiAgentId: "a1", turnId: "turn1" };
+const say = (body: string) => { H.history = [{ direction: "INBOUND", body, createdAt: new Date() }]; return { ...IN, incomingMessage: body }; };
+
+beforeEach(() => {
+  resetCueCache();
+  H.history = []; H.saved = []; H.stores = [{ integration: { slug: "woocommerce" } }];
+  H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
+});
+
+describe("the switch", () => {
+  it("explicit ids only: empty, unset and * are off", () => {
+    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "t1,t2" } as any)).toBe(true);
+    expect(v3Enabled("t3", { ENGINE_V3_TENANTS: "t1,t2" } as any)).toBe(false);
+    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "*" } as any)).toBe(false);
+    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "" } as any)).toBe(false);
+    expect(v3Enabled("t1", {} as any)).toBe(false);
+  });
+});
+
+describe("cues and the router", () => {
+  it("היי fetches nothing and is small talk", () => {
+    expect(keywordCues("היי")).toMatchObject({ knowledge: false, products: false, orders: false });
+    expect(smallTalk("היי!")).toBe(true);
+    expect(smallTalk("תודה רבה 🙏")).toBe(true);
+    expect(smallTalk("כמה עולה המשטח?")).toBe(false);
+  });
+  it("the embedding adds a cue the keywords missed, and never removes one", async () => {
+    const near = async (xs: string[]) => xs.map((x) => (x === "איפה החבילה שלי" || x === "נו מתי זה אצלי" ? [1, 0] : [0, 1]));
+    const c = await embeddingCues("נו מתי זה אצלי", keywordCues("נו מתי זה אצלי"), near, 500);
+    expect(c.orders).toBe(true);
+    expect(c.why).toContain("orders:emb");
+    const late = await embeddingCues("נו מתי זה אצלי", keywordCues("נו מתי זה אצלי"), () => new Promise(() => {}), 50);
+    expect(late.orders).toBe(false);
+  });
+  it("an order, a product, a policy cue", () => {
+    expect(keywordCues("איפה ההזמנה שלי?").orders).toBe(true);
+    expect(keywordCues("יש לכם את זה בשחור?").products).toBe(true);
+    expect(keywordCues("מה המדיניות של החזרות?").knowledge).toBe(true);
+    expect(taskType("אני רוצה לבטל את ההזמנה", keywordCues("אני רוצה לבטל את ההזמנה"))).toBe("action");
+    expect(taskType("יש במידה M?", keywordCues("יש במידה M?"))).toBe("fit");
+  });
+  it("a greeting: one call, on the micro model, no prefetch", async () => {
+    const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
+    const r = await runV3Turn(say("היי"), d);
+    expect(r.reply).toBe("היי, איך אפשר לעזור?");
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((d.generate.mock.calls[0] as any)[0].model).toBe("gpt-5-nano");
+    expect(d.knowledge).not.toHaveBeenCalled();
+    expect(d.adapter).not.toHaveBeenCalled();
+    expect(r.trace).toMatchObject({ engine: "v3", router: "micro", taskType: "simple", outcome: "answered" });
+    expect(r.trace.calls[0].cached).toBe(80);
+  });
+});
+
+describe("one call, verified claims", () => {
+  it("a product question: the product is prefetched and the answer, with its claims, goes in ONE main call", async () => {
+    const d = deps([respond({ reply: "המשטח עולה 149 ₪ והבסיס עשוי מפרספקס.", claims: [{ kind: "price", value: "149", sourceId: "P1" }, { kind: "material", value: "פרספקס", sourceId: "P1" }] })]);
+    const r = await runV3Turn(say("כמה עולה המשטח ומה החומר?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((d.generate.mock.calls[0] as any)[0].model).toBe("main-model");
+    expect(r.reply).toBe("המשטח עולה 149 ₪ והבסיס עשוי מפרספקס.");
+    expect(r.trace.claims).toMatchObject({ declared: 2, verified: 2, failed: 0 });
+    expect(r.handoff).toBeNull();
+  });
+  it("a wrong claim: ONE re-ask with the reason; fixed, it goes out", async () => {
+    const d = deps([
+      respond({ reply: "הוא עשוי מעץ.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }),
+      respond({ reply: "הבסיס עשוי מפרספקס.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2"),
+    ]);
+    const r = await runV3Turn(say("המשטח עשוי מעץ?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    const reask = (d.generate.mock.calls[1] as any)[0].messages.at(-1).content;
+    expect(reask).toMatch(/עץ.*not in P1/);
+    expect(r.reply).toBe("הבסיס עשוי מפרספקס.");
+    expect(r.trace.reasked).toBe(true);
+  });
+  it("wrong twice: a hand-over with the approved line, nothing of the wrong text", async () => {
+    const bad = { reply: "הוא עשוי מעץ.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] };
+    const r = await runV3Turn(say("המשטח עשוי מעץ?"), deps([respond(bad), respond(bad, "r2")]));
+    expect(r.reply).toBe(HAND);
+    expect(r.handoff?.reason).toMatch(/did not check out/);
+    expect(r.result.escalation).toMatchObject({ customerLine: HAND, announce: true });
+  });
+  it("an undeclared price fails; the customer's own words are no source", () => {
+    const sources = new Map([["P1", { id: "P1", kind: "product" as const, text: "{\"price\":\"149\"}" }]]);
+    expect(verifyTurn({ reply: "זה 99 ₪", claims: [], sources, handoff: false }).ok).toBe(false);
+    expect(verifyTurn({ reply: "זה 99 ₪", claims: [{ kind: "price", value: "99", sourceId: "P1" }], sources, handoff: false }).ok).toBe(false);
+    expect(verifyTurn({ reply: "זה 149 ₪", claims: [{ kind: "price", value: "149", sourceId: "P1" }], sources, handoff: false }).ok).toBe(true);
+    expect(verifyTurn({ reply: "כן", claims: [{ kind: "material", value: "עץ", sourceId: "customer" }], sources, handoff: false }).ok).toBe(false);
+  });
+  it("'ביטלתי' only after a real tool result", () => {
+    const tool = new Map([["T1", { id: "T1", kind: "tool" as const, text: "cancel ok", action: true, ok: true }]]);
+    expect(verifyTurn({ reply: "ביטלתי את ההזמנה.", claims: [], sources: new Map(), handoff: false }).ok).toBe(false);
+    expect(verifyTurn({ reply: "ביטלתי את ההזמנה.", claims: [{ kind: "action", value: "cancelled", sourceId: "T1" }], sources: tool, handoff: false }).ok).toBe(true);
+    expect(verifyTurn({ reply: "העברתי לנציג.", claims: [], sources: new Map(), handoff: true }).ok).toBe(true);
+  });
+});
+
+describe("tools, budget, side effects", () => {
+  it("an action: the model asks the tool, the pipeline is told BEFORE it runs, then the second call answers", async () => {
+    const d = deps([toolCall("woocommerce.cancel_order", { order_id: 97837 }), respond({ reply: "ביטלתי את הזמנה 97837.", claims: [{ kind: "action", value: "ההזמנה בוטלה", sourceId: "T1" }] }, "r2")]);
+    const r = await runV3Turn(say("תבטלו בבקשה את הזמנה 97837"), d);
+    expect(d.markSideEffect).toHaveBeenCalledWith("turn1", "tool_write");
+    expect(d.markSideEffect.mock.invocationCallOrder[0]).toBeLessThan(d.runTools.mock.invocationCallOrder[0]);
+    expect(r.sideEffect).toBe(true);
+    expect(r.reply).toBe("ביטלתי את הזמנה 97837.");
+    expect(r.actions).toEqual([{ tool: "woocommerce.cancel_order", status: "executed", approvalRequestId: undefined }]);
+  });
+  it("a cancelled turn (the guard throws) writes nothing", async () => {
+    const d = deps([toolCall("woocommerce.cancel_order", { order_id: 97837 })], { markSideEffect: vi.fn(async () => { throw Object.assign(new Error("cancelled"), { code: "v3_turn_cancelled" }); }) });
+    await expect(runV3Turn(say("תבטלו את הזמנה 97837"), d)).rejects.toMatchObject({ code: "v3_turn_cancelled" });
+    expect(d.runTools).not.toHaveBeenCalled();
+    expect(H.saved).toHaveLength(0);
+  });
+  it("a simple turn asking a tool is over budget: a hand-over, the tool never runs", async () => {
+    const d = deps([toolCall("woocommerce.get_order", { order_id: 1 })]);
+    const r = await runV3Turn(say("מה שעות הפעילות?"), d);
+    expect(d.runTools).not.toHaveBeenCalled();
+    expect(r.trace.overBudget).toBe(true);
+    expect(r.reply).toBe(HAND);
+  });
+  it("aborted before any side effect: throws, writes nothing", async () => {
+    const ac = new AbortController(); ac.abort();
+    await expect(runV3Turn({ ...say("היי"), signal: ac.signal }, deps([respond({ reply: "היי" })]))).rejects.toMatchObject({ name: "AbortError" });
+    expect(H.saved).toHaveLength(0);
+  });
+  it("the pipeline's queue and lock times are in the trace", async () => {
+    const r = await runV3Turn({ ...say("היי"), pipelineMs: { queue: 12, lock: 3 } }, deps([respond({ reply: "היי, איך אפשר לעזור?" })]));
+    expect(r.trace.stageMs).toMatchObject({ queue: 12, lock: 3 });
+    expect(r.auditId).toBe("au1");
+  });
+});
+
+describe("the card and the prefix", () => {
+  it("keeps only details the customer said; a new intent resets the stage", () => {
+    expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);
+    expect(saidByCustomer("לבן", ["המידות 40x23 בשחור"])).toBe(false);
+    const prev = { ...H.state, intent: "buy", stage: "choosing" };
+    const c = nextCard(prev, { intent: "return", collected: { size: "40x23", color: "לבן" } }, { inbound: ["המידות 40x23 בשחור"], shown: [], actions: [], handoff: null, at: "x" });
+    expect(c.facts).toMatchObject({ size: "40x23" });
+    expect((c.facts as any).color).toBeUndefined();
+    expect(c.stage).toBeNull();
+  });
+  it("the prefix is byte-stable for the same input", () => {
+    const p = { agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" } as any, locale: "he" as const, skills: [], channel: "WHATSAPP", cardsChannel: false };
+    expect(buildV3Prefix(p as any)).toBe(buildV3Prefix(p as any));
+    expect(buildV3Prefix(p as any)).toMatch(/reply engine v3/);
+  });
+});

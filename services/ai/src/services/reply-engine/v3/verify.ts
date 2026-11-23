@@ -1,0 +1,68 @@
+/**
+ * The claim verifier (the doc's component 8). The model declares every sensitive claim with its source; code checks
+ * each against that source. Nothing is deleted from the reply: a failure is a reason for ONE re-ask, and a second
+ * failure is a hand-over. The customer's own words are never a source (they are not in the source map at all).
+ */
+export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action";
+export interface V3Claim { kind: V3ClaimKind; value: string; sourceId: string }
+export interface V3Source { id: string; kind: "knowledge" | "product" | "order" | "tool"; text: string; ok?: boolean; action?: boolean }
+export interface VerifyResult { ok: boolean; verified: number; failed: Array<{ claim?: V3Claim; reason: string }> }
+
+const norm = (s: string) => String(s ?? "").toLowerCase().replace(/[֑-ׇ]/g, "").replace(/[״"׳']/g, "").replace(/\s+/g, " ").trim();
+const numbers = (s: string) => (String(s ?? "").replace(/(\d),(\d{3})/g, "$1$2").match(/\d+(?:\.\d+)?/g) ?? []).map((n) => String(Number(n)));
+/** A Hebrew word with its one-letter prefixes off (ב, ה, ו, ל, מ, ש, כ), so "מפרספקס" matches "פרספקס". */
+const stems = (w: string) => { const out = [w]; let x = w; while (/^[בהולמשכ]/.test(x) && x.length > 3) { x = x.slice(1); out.push(x); } return out; };
+const words = (s: string) => norm(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+
+function valueIn(value: string, source: string): boolean {
+  const src = norm(source);
+  const srcWords = new Set(words(source).flatMap(stems));
+  const ws = words(value).filter((w) => !/^(?:עשוי|עשויה|עשויים|מ|של|the|of|is|made)$/.test(w));
+  if (!ws.length) return false;
+  return ws.every((w) => stems(w).some((x) => srcWords.has(x) || src.includes(x)));
+}
+
+const IN_STOCK = /instock|in[_ ]stock|במלאי|available|זמין|"stock_status":\s*"instock"|inventory_quantity":\s*[1-9]/i;
+const OUT_STOCK = /outofstock|out[_ ]of[_ ]stock|אזל|לא במלאי|sold out|unavailable/i;
+
+export function checkClaim(c: V3Claim, sources: Map<string, V3Source>): string | null {
+  const s = sources.get(String(c?.sourceId ?? ""));
+  if (!s) return `the ${c?.kind ?? "claim"} "${c?.value ?? ""}" names no source this turn has (sourceId ${c?.sourceId || "missing"})`;
+  switch (c.kind) {
+    case "price": {
+      const ns = numbers(c.value);
+      if (!ns.length) return `the price "${c.value}" has no number`;
+      const have = new Set(numbers(s.text));
+      return ns.every((n) => have.has(n)) ? null : `the price ${c.value} is not in ${s.id}`;
+    }
+    case "stock": {
+      const out = /אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value);
+      if (out) return OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is out of stock`;
+      return IN_STOCK.test(s.text) && !OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is in stock`;
+    }
+    case "action":
+      if (s.kind !== "tool" || !s.action) return `the action "${c.value}" is backed by no action tool result`;
+      return s.ok ? null : `the action tool behind "${c.value}" did not succeed`;
+    default:
+      return valueIn(c.value, s.text) ? null : `the ${c.kind} "${c.value}" is not in ${s.id}`;
+  }
+}
+
+/** A done-action in the reply's own words. Allowed only with a verified action claim or a real hand-over. */
+export const DONE_ACTION = /(?<![֐-׿])(?:עשיתי|ביטלתי|העברתי|שלחתי|עדכנתי|החזרתי|ביצעתי|זיכיתי|החלפתי|רשמתי|הזמנתי|ביטלנו|העברנו|שלחנו|עדכנו|החזרנו|ביצענו|זיכינו|רשמנו)(?![֐-׿])|\bI(?:'ve| have)? (?:cancelled|canceled|refunded|sent|updated|changed|forwarded|passed)\b/iu;
+/** A price in the text: a number beside a currency. */
+const PRICE_IN_TEXT = /(?:₪\s*\d|\d[\d,.]*\s*(?:₪|ש"ח|ש״ח|שח|nis|ils|\$|usd|eur|€))/iu;
+
+export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean }): VerifyResult {
+  const failed: VerifyResult["failed"] = [];
+  let verified = 0;
+  for (const c of i.claims ?? []) {
+    const why = checkClaim(c, i.sources);
+    if (why) failed.push({ claim: c, reason: why }); else verified++;
+  }
+  const reply = String(i.reply ?? "");
+  const actionOk = (i.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, i.sources));
+  if (DONE_ACTION.test(reply) && !actionOk && !i.handoff) failed.push({ reason: "the reply says something was done, and no tool did it" });
+  if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
+  return { ok: failed.length === 0, verified, failed };
+}

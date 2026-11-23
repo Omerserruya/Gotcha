@@ -1,0 +1,370 @@
+/**
+ * Reply engine v3, the brain (2026-11-23, Omer; design doc "מנוע עובדת חדש מאפס - תכנון", components 4-8).
+ *
+ * One turn: load, cues, prefetch (parallel, each part timed out), ONE model call that answers with its claims, a tool
+ * round only when the model asks one, the claim verifier (one re-ask with the reason, then a hand-over), the card.
+ * It reuses v2's tool surface and dispatch (connected systems only, policy gates, HITL approvals), knowledge search,
+ * conversation_states and the approved hand-over line. The task budget by type caps calls and time; over it, a
+ * hand-over.
+ *
+ * The seam for the turn pipeline: runV3Turn({ tenantId, conversationId, inboundIds, turnId, signal }). The signal is
+ * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
+ * finishes so what was done is reported truthfully.
+ */
+import * as shared from "@chatcenter/shared";
+const { prisma } = shared;
+import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
+import { resolveAgentModel } from "../../../lib/agent-model";
+import { loadRecentHistory } from "../../conversation-history.service";
+import { getCompanyContext } from "../../company-context.service";
+import { executeAdapterTool } from "../../connectors/integration-framework";
+import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
+import { styleCustomerAddress } from "../../reply-style-check.service";
+import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
+import { loadState, saveState } from "../state";
+import { buildSurface } from "../surface";
+import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
+import { loadEngineSkills } from "../skills";
+import { readOwnerRules, ownerAddressForm } from "../owner-rules";
+import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
+import { refuseWrite } from "../gates";
+import type { StateLane } from "../contract";
+import type { AIBotReplyResult } from "../../ai-bot.service";
+import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
+import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
+import { prefetch, type PrefetchDeps } from "./prefetch";
+import { buildV3Prefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
+import { verifyTurn, type V3Claim, type V3Source } from "./verify";
+import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
+
+export interface V3TurnInput {
+  tenantId: string;
+  conversationId: string;
+  /** The customer messages this turn answers (coalesced by the pipeline). Empty: the latest inbound message. */
+  inboundIds?: string[];
+  turnId?: string;
+  signal?: AbortSignal;
+  /** Defaults to the conversation's agent. */
+  aiAgentId?: string;
+  /** The message text when there are no ids (the legacy caller). */
+  incomingMessage?: string;
+  /** A replay: history as of then, the replay state lane, writes simulated, platform-paid. */
+  replay?: { asOf: Date };
+  closedHours?: { nextOpeningIso: string | null; timezone: string; nextOpeningText?: { en?: string; he?: string } | null };
+  /** The pipeline's own stages, written into the trace as stageMs.queue and stageMs.lock. */
+  pipelineMs?: { queue?: number; lock?: number };
+}
+
+export interface V3Call { model: string; ms: number; input: number; output: number; cached: number; tools: string[] }
+export interface V3Trace {
+  engine: "v3"; promptVersion: string; turnId: string | null; lane: StateLane; taskType: TaskType; router: "micro" | "main";
+  cues: Cues; stageMs: Record<string, number>; prefetchMs: Record<string, number>; prefetchLate: string[];
+  calls: V3Call[]; rounds: number; tokens: { input: number; output: number; cached: number };
+  claims: { declared: number; verified: number; failed: number; reasons: string[] }; reasked: boolean;
+  outcome: "answered" | "handoff" | "silent" | "aborted"; handoffWhy: string | null; prefixHash: string;
+  tools: Array<{ tool: string; outcome?: string; ms: number }>; budget: { calls: number; ms: number }; overBudget: boolean;
+}
+
+export interface V3TurnResult {
+  reply: string | null;
+  claims: V3Claim[];
+  handoff: { reason: string } | null;
+  actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
+  structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
+  auditId: string | null;
+  card: ReturnType<typeof nextCard> | null;
+  /** True once anything outside the reply happened (an approval request, an action, a hand-over): do not cancel. */
+  sideEffect: boolean;
+  trace: V3Trace;
+  /** The legacy result shape, for ai-bot.service. */
+  result: AIBotReplyResult;
+}
+
+export interface V3Deps {
+  generate: typeof generateResponse;
+  embed: (inputs: string[]) => Promise<number[][]>;
+  knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
+  adapter: typeof executeAdapterTool;
+  runTools: typeof runToolRound;
+  now: () => number;
+  /** The pipeline's cancel guard: called BEFORE anything outside the reply can happen. */
+  markSideEffect: (turnId: string, kind: "tool_write" | "approval") => Promise<void>;
+  audit: (data: any) => Promise<{ id: string } | null>;
+}
+const defaultDeps = (tenantId: string): V3Deps => ({
+  generate: generateResponse,
+  embed: (inputs) => generateEmbeddings({ tenantId, inputs, feature: "reply_engine_v3_cues" }),
+  knowledge: (t, q, a) => defaultKnowledge(t, q, a),
+  adapter: executeAdapterTool,
+  runTools: runToolRound,
+  now: () => Date.now(),
+  markSideEffect: async (turnId, kind) => { const f = (shared as any).markV3SideEffect; if (typeof f === "function") await f(turnId, kind); },
+  audit: (data) => prisma.auditLog.create({ data, select: { id: true } }).catch(() => null),
+});
+
+class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
+const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|read|check|fetch|track)[a-z_]*$/i.test(t.split(".").pop() ?? t) && t !== "search_knowledge";
+
+function parseArgs(raw: string | undefined): any { try { return JSON.parse(raw || "{}"); } catch { return null; } }
+
+export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
+  const lane: StateLane = input.replay ? "replay" : "live";
+  const run = () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane);
+  return lane === "replay" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
+}
+
+async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3TurnResult> {
+  const t0 = d.now();
+  const stageMs: Record<string, number> = {};
+  if (input.pipelineMs?.queue != null) stageMs.queue = input.pipelineMs.queue;
+  if (input.pipelineMs?.lock != null) stageMs.lock = input.pipelineMs.lock;
+  const mark = (k: string) => { stageMs[k] = d.now() - t0; };
+  let sideEffect = false;
+  const live = () => { if (input.signal?.aborted && !sideEffect) throw new Aborted(); };
+  live();
+
+  // ── Load ──
+  const conversation: any = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId } });
+  if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
+  const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
+  const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
+  if (!config || config.tenantId !== input.tenantId) throw Object.assign(new Error("AI Agent not found for tenant"), { status: 404 });
+
+  const [state, history, company, stores, approvals, policyRow, memory, contact, picked] = await Promise.all([
+    loadState(input.tenantId, input.conversationId, lane),
+    input.replay
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => r.reverse())
+      : loadRecentHistory<any>(input.tenantId, input.conversationId, 40),
+    getCompanyContext(input.tenantId).catch(() => null),
+    prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce"] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
+    prisma.approvalRequest.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, status: "PENDING" }, select: { id: true, tool: true, summary: true }, take: 5 }).catch(() => [] as any[]),
+    Promise.resolve((prisma as any).businessPolicy?.findUnique?.({ where: { tenantId: input.tenantId }, select: { data: true } })).catch(() => null),
+    renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
+    prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true } }).catch(() => null),
+    input.inboundIds?.length
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { body: true } })
+      : Promise.resolve([] as any[]),
+  ]);
+  mark("load");
+  live();
+
+  const inboundAll: string[] = (history as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? ""));
+  const incoming = (picked as any[]).length ? (picked as any[]).map((m) => String(m.body ?? "")).filter(Boolean).join("\n")
+    : String(input.incomingMessage ?? inboundAll.at(-1) ?? "");
+  const locale = conversationLocale([...inboundAll, incoming], (history as any[]).filter((m) => m.direction === "OUTBOUND").map((m) => String(m.body ?? "")));
+  const storePlatform: "shopify" | "woocommerce" | null = (stores as any[]).some((r) => r.integration?.slug === "shopify") ? "shopify"
+    : (stores as any[]).some((r) => r.integration?.slug === "woocommerce") ? "woocommerce" : null;
+
+  // ── Cues and the budget ──
+  const kw = keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
+  const cues = await embeddingCues(incoming, kw, d.embed, 300);
+  const type = taskType(incoming, cues);
+  const budget = TASK_BUDGET[type];
+  const deadline = t0 + budget.ms;
+  mark("cues");
+
+  // ── Prefetch ──
+  const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
+  const query = [incoming, focus].filter(Boolean).join(" ").slice(0, 400);
+  const pdeps: PrefetchDeps = {
+    knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
+    products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
+      toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
+      args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, incoming) : { query: q, first: 6 } }) : null,
+    orders: storePlatform ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
+      toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", args: {} })
+      .then((o: any) => labelInactiveOrders(storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", input.replay ? o : o)) : null,
+  };
+  const pf = await prefetch({ cues, query, timeoutMs: Math.min(prefetchTimeoutMs(), Math.max(300, deadline - d.now() - 1500)), deps: pdeps });
+  mark("prefetch");
+  live();
+
+  // ── Prompt ──
+  const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
+  const styleAddress = styleCustomerAddress(config.style);
+  const skills = await loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any).catch(() => [] as any[]);
+  const prefix = buildV3Prefix({
+    customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
+    agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },
+    company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: false, storePlatform, ownerRules,
+  });
+  const surface = await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
+    .catch(() => ({ tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } }));
+  const lookups = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
+  // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
+  const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name)))];
+  const context = renderTurnContext({
+    card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
+    now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
+  });
+  const chat = historyToChat(history as any[]).slice(-12);
+  const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
+  const messages: any[] = [{ role: "system", content: prefix }, ...chat, { role: "system", content: context }, lastUser ?? { role: "user", content: incoming }];
+  mark("prompt");
+
+  // ── Model ──
+  const models = v3Models(resolveAgentModel(config.model));
+  const router: "micro" | "main" = smallTalk(incoming) ? "micro" : "main";
+  const trace: V3Trace = {
+    engine: "v3", promptVersion: V3_PROMPT_VERSION, turnId: input.turnId ?? null, lane, taskType: type, router, cues, stageMs,
+    prefetchMs: pf.ms, prefetchLate: pf.late, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
+    claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
+    prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
+  };
+  const call = async (choice: any) => {
+    live();
+    const s0 = d.now();
+    const model = router === "micro" && trace.calls.length === 0 ? models.micro : models.main;
+    const left = Math.max(1000, deadline - d.now() + (trace.reasked ? 3000 : 0));
+    const ac = new AbortController();
+    const onAbort = () => { if (!sideEffect) ac.abort(); };
+    input.signal?.addEventListener("abort", onAbort);
+    const timer = setTimeout(() => ac.abort(), left);
+    try {
+      const r = await d.generate({
+        tenantId: input.tenantId, model, messages, tools, toolChoice: choice, sessionId: `v3:${input.tenantId}:${config.id}`, signal: ac.signal,
+        reasoningEffort: model === models.micro ? "minimal" : ((process.env.ENGINE_V3_EFFORT || process.env.REPLY_ENGINE_EFFORT || "low") as any), maxTokens: 1200,
+        metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId, systemPromptHash: trace.prefixHash } as any,
+      });
+      const u: any = r.usage ?? {};
+      trace.calls.push({ model, ms: d.now() - s0, input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cached: u.cached_tokens ?? 0, tools: (r.toolCalls ?? []).map((c) => c.function?.name) });
+      trace.tokens.input += u.input_tokens ?? 0; trace.tokens.output += u.output_tokens ?? 0; trace.tokens.cached += u.cached_tokens ?? 0;
+      trace.rounds++;
+      return r;
+    } finally { clearTimeout(timer); input.signal?.removeEventListener("abort", onAbort); }
+  };
+
+  const turnTools = newTurnTools();
+  const env: RunnerEnv = {
+    incoming, tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, lane, locale, cardChannel: false, skills: skills as any,
+    refuse: (tool) => refuseOrderRead(tool, incoming, history as any[]) ?? refuseWrite(tool, incoming),
+    prepare: (tool, args) => (/(?:list_products|search_products)$/.test(tool) ? cleanSearchArgs(args as any, incoming) : args),
+    toolTimeoutMs: 4000, turn: turnTools,
+    ctx: {
+      tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, contactId: (contact as any)?.id, authToken: process.env.INTERNAL_SERVICE_TOKEN,
+      runAdapterTool: async ({ toolFunctionName, args: raw }: any) => {
+        let args: Record<string, unknown> = raw ?? {};
+        if (isOrderStateChangingTool(toolFunctionName)) {
+          const v = assertOrderTargetMatchesTurn({ message: incoming, args, isStateChanging: true });
+          if (!v.ok) return { ok: false as const, reason: `wrong_order: ${v.reason}` };
+        }
+        if (/^woocommerce\.(list_products|get_product|list_product_variations)$/.test(toolFunctionName)) args = { ...args, lang: locale };
+        const dropped = droppedOrderSelectors(toolFunctionName, args);
+        args = scrubOrderSelectors(toolFunctionName, args);
+        const out: any = await d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, toolFunctionName, args, accessScope: "customer" });
+        const asOf = labelInactiveOrders(toolFunctionName, out);
+        return dropped ? withOwnNumberNote(asOf) : ownOrderNote(toolFunctionName, asOf);
+      },
+    } as any,
+    deps: { knowledge: (t, q, a) => d.knowledge(t, q, a) },
+  };
+
+  const sources = new Map<string, V3Source>(pf.sources);
+  const records: Array<{ tool: string; outcome?: string; decision?: string; args: any; content: string }> = [];
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
+  let handoffWhy: string | null = null;
+  let respondId: string | null = null;
+  for (let round = 0; !out; round++) {
+    const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
+    const r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required");
+    const calls = (r.toolCalls ?? []) as ModelToolCall[];
+    const resp = calls.find((c) => c.function?.name === "respond");
+    if (resp) {
+      const a = parseArgs(resp.function?.arguments);
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card }; respondId = resp.id; }
+      else { handoffWhy = "the model's answer could not be read"; break; }
+      break;
+    }
+    if (!calls.length) { if (r.content?.trim()) out = { reply: r.content.trim(), claims: [], handoff: null }; else handoffWhy = "the model gave no answer"; break; }
+    if (lastCall || trace.calls.length >= budget.calls) { trace.overBudget = true; handoffWhy = `over the ${type} budget (${budget.calls} calls, ${budget.ms} ms)`; break; }
+    live();
+    if (calls.some((c) => WRITE_TOOL(String(c.function?.name ?? "")))) {
+      // Before the round: an approval request or a write may happen inside it, and from here the turn is not cancelled.
+      // The pipeline's guard first: a turn already cancelled throws here (V3TurnCancelled) and writes nothing.
+      if (input.turnId && lane === "live") await d.markSideEffect(input.turnId, "tool_write");
+      sideEffect = true;
+    }
+    const s0 = d.now();
+    const recs = await d.runTools({ ...env, toolTimeoutMs: Math.max(1000, Math.min(4000, deadline - d.now() - 1500)) }, calls);
+    stageMs[`tools_${round + 1}`] = d.now() - s0;
+    messages.push({ role: "assistant", content: r.content ?? "", tool_calls: calls });
+    for (const rec of recs) {
+      records.push(rec);
+      messages.push({ role: "tool", tool_call_id: rec.callId, content: rec.content });
+      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms });
+      const id = `T${trace.tools.length}`;
+      const action = WRITE_TOOL(rec.tool);
+      if (action && (rec.outcome === "ok" || rec.outcome === "approval")) sideEffect = true;
+      sources.set(id, { id, kind: "tool", text: `${rec.tool} ${rec.outcome ?? ""} ${rec.content}`, action, ok: rec.outcome === "ok" || rec.outcome === "approval" || rec.outcome === "simulated" });
+      messages.push({ role: "system", content: `(The result of ${rec.tool} above is source ${id} for your claims.)` });
+    }
+  }
+  mark("model");
+
+  // ── Verify: one re-ask with the reason, then a hand-over ──
+  if (out) {
+    let v = verifyTurn({ reply: out.reply, claims: out.claims, sources, handoff: !!out.handoff });
+    trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
+    if (!v.ok && d.now() < deadline + 3000) {
+      trace.reasked = true;
+      messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+      messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent. The check failed: ${v.failed.map((f) => f.reason).join("; ")}. Write the reply again: state only what a source in the context or a tool result says, declare each sensitive claim with its source id, or set handoff.` });
+      const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+      const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
+      if (a && typeof a.reply === "string") {
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+        v = verifyTurn({ reply: second.reply, claims: second.claims, sources, handoff: !!second.handoff });
+        trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
+        out = v.ok ? second : null;
+      } else out = null;
+      if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
+    }
+  }
+  mark("verify");
+
+  // ── The reply, the hand-over, the card ──
+  const handoff = out?.handoff ?? handoffWhy;
+  // Superseded before anything was done: nothing is written, the next turn answers every message.
+  live();
+  if (handoff) sideEffect = true;
+  const line = HANDOFF_LINE[locale];
+  let reply: string | null = out?.reply?.trim() || null;
+  if (handoff) reply = out?.handoff && reply ? `${reply} ${line}` : line;
+  if (handoff && input.closedHours) {
+    const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
+    if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;
+  }
+  trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
+  trace.handoffWhy = handoff;
+  const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
+  const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));
+  const shown = pf.shown.filter((s) => s.title && reply?.includes(s.title));
+  const card = nextCard(state, out?.card ?? null, {
+    inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
+    actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
+    focus: shown.length === 1 ? shown[0].title : null,
+  });
+  await saveState(input.tenantId, input.conversationId, lane, config.id, card as any);
+  mark("save");
+
+  const approval = turnTools.approvals[0];
+  const result: AIBotReplyResult = {
+    reply,
+    escalation: handoff ? { reason: handoff, customerLine: reply ?? line, announce: true } : null,
+    awaitingApproval: approval ? { approvalRequestId: approval.approvalRequestId, tool: approval.tool, reason: "approval required" } : null,
+    toolCallLog: records.map((r) => ({ tool: r.tool, args: r.args, result: String(r.content).slice(0, 2000), decision: r.decision })),
+    modelUsed: trace.calls.at(-1)?.model ?? models.main,
+    totalTokens: trace.tokens.input + trace.tokens.output,
+  };
+  const row = await d.audit({
+    tenantId: input.tenantId, actorType: "ai", action: lane === "live" ? "ai.reply_engine_v3" : "ai.reply_engine_v3_replay", targetType: "conversation", targetId: input.conversationId,
+    metadata: { ms: d.now() - t0, reply, escalation: result.escalation, trace },
+  });
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages: [], auditId: row?.id ?? null };
+}
+
+/** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */
+export function v3AuditMetadata(r: V3TurnResult, ms: number) {
+  return { ms, reply: r.reply, escalation: r.result.escalation, trace: r.trace };
+}
+export { HANDOFF };
