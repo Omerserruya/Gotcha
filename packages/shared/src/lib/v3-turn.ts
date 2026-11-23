@@ -94,6 +94,7 @@ export const v3Keys = {
   turn: (turnId: string) => `v3:turn:${turnId}`,
   pending: (conversationId: string) => `v3:pending:conv:${conversationId}`,
   active: (conversationId: string) => `v3:active:conv:${conversationId}`,
+  label: (conversationId: string) => `v3:label:conv:${conversationId}`,
 };
 
 // ─── The Redis surface used here (ioredis; a fake implements the same in tests) ───
@@ -233,6 +234,8 @@ export interface V3TurnRecord {
   stage: V3TurnStage;
   sideEffect: V3SideEffect | null;
   cancel: boolean;
+  /** The conversation's relevance label came back hidden: the turn wrote nothing and says nothing. */
+  hidden: boolean;
   createdAt: number;
 }
 
@@ -268,6 +271,7 @@ export async function readTurnRecord(turnId: string, r: V3Redis = redis()): Prom
     stage: (h.stage as V3TurnStage) ?? "started",
     sideEffect: (h.sideEffect as V3SideEffect) ?? null,
     cancel: h.cancel === "1",
+    hidden: h.hidden === "1",
     createdAt: Number(h.createdAt) || 0,
   };
 }
@@ -291,12 +295,69 @@ export class V3TurnCancelled extends Error {
   }
 }
 
+/** The relevance label came back hidden (personal, notice, marketing...): write nothing, say nothing. */
+export class V3TurnHidden extends V3TurnCancelled {
+  constructor(turnId: string) {
+    super(turnId);
+    this.name = "V3TurnHidden";
+    this.message = `v3 turn ${turnId}: the conversation is labelled hidden; nothing may be written`;
+  }
+}
+
+// ─── The relevance label, when it is still being made ──────
+
+/**
+ * On the v3 queue path the inbound does not wait for its relevance label (it took 1.9 to 3.5 s on dev):
+ * incoming-worker writes "pending" here and starts the turn, and writes "hidden" or "shown" when the label
+ * lands. markV3SideEffect waits for a pending label before the first write, and refuses if it is hidden.
+ * Absent = nothing pending (a stored label, or one decided before dispatch): no wait.
+ */
+export type V3LabelState = "pending" | "hidden" | "shown";
+export const V3_LABEL_TTL_MS = 60_000;
+/** The longest a write waits for a pending label (the classifier's own limit is 8 s on a new conversation). */
+export const V3_LABEL_WAIT_MS = 9000;
+export const V3_LABEL_POLL_MS = 100;
+
+export async function setV3Label(conversationId: string, state: V3LabelState, r: V3Redis = redis()): Promise<void> {
+  await r.set(v3Keys.label(conversationId), state, "PX", V3_LABEL_TTL_MS);
+}
+export async function readV3Label(conversationId: string, r: V3Redis = redis()): Promise<V3LabelState | null> {
+  const v = await r.get(v3Keys.label(conversationId));
+  return v === "pending" || v === "hidden" || v === "shown" ? v : null;
+}
+/** Waits while the label is pending. "pending" back means it was still not made in time: treated as shown, as today's timeout is. */
+export async function awaitV3Label(
+  conversationId: string,
+  opts: { r?: V3Redis; maxMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+): Promise<V3LabelState | null> {
+  const r = opts.r ?? redis();
+  const now = opts.now ?? (() => Date.now());
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+  const until = now() + (opts.maxMs ?? V3_LABEL_WAIT_MS);
+  let state = await readV3Label(conversationId, r);
+  while (state === "pending" && now() < until) {
+    await sleep(opts.pollMs ?? V3_LABEL_POLL_MS);
+    state = await readV3Label(conversationId, r);
+  }
+  return state;
+}
+
 /**
  * ★ The brain calls this, and awaits it, BEFORE every write: a tool that changes something, an approval request.
  * From then on the turn is committed: a newer inbound no longer cancels it, a follow-up turn answers it.
  * Throws V3TurnCancelled when a newer inbound cancelled the turn first: then write NOTHING and return.
+ * Throws V3TurnHidden (a V3TurnCancelled) when the conversation's relevance label, waited for here while it
+ * is pending, came back hidden: write nothing either.
  */
-export async function markV3SideEffect(turnId: string, kind: V3SideEffect, r: V3Redis = redis(), now = Date.now()): Promise<void> {
+export async function markV3SideEffect(turnId: string, kind: V3SideEffect, r: V3Redis = redis(), now = Date.now(), labelWait: Parameters<typeof awaitV3Label>[1] = {}): Promise<void> {
+  const conversationId = (await r.hgetall(v3Keys.turn(turnId)))?.conversationId;
+  if (conversationId) {
+    const label = await awaitV3Label(conversationId, { r, ...labelWait });
+    if (label === "hidden") {
+      await r.hset(v3Keys.turn(turnId), "hidden", "1");
+      throw new V3TurnHidden(turnId);
+    }
+  }
   const ok = Number(await r.eval(V3_SCRIPTS.markSideEffect, 1, v3Keys.turn(turnId), kind, String(now)));
   if (ok !== 1) throw new V3TurnCancelled(turnId);
 }

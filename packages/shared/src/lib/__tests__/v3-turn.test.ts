@@ -23,6 +23,9 @@ import {
   v3Enabled,
   v3QueueEnabled,
   v3InflightKey,
+  setV3Label,
+  awaitV3Label,
+  V3TurnHidden,
   v3InflightMaxMs,
   markInboundInflight,
   clearInboundInflight,
@@ -198,8 +201,54 @@ describe("the cancel protocol", () => {
       stage: "started",
       sideEffect: null,
       cancel: false,
+      hidden: false,
       createdAt: 5,
     });
     expect(await readTurnRecord("missing", r)).toBeNull();
+  });
+});
+
+describe("a relevance label still being made", () => {
+  async function turn(r: V3Redis) {
+    await createTurnRecord({ turnId: "T", tenantId: "t", conversationId: "c", inboundIds: ["m1"] }, r);
+  }
+  const fastSleep = (r: V3Redis, then: () => Promise<void>) => {
+    let n = 0;
+    return async () => {
+      if (++n === 3) await then();
+    };
+  };
+
+  it("★ the first write waits while the label is pending, and is refused when it lands hidden", async () => {
+    const r = fakeRedis();
+    await turn(r);
+    await setV3Label("c", "pending", r);
+    const sleep = fastSleep(r, () => setV3Label("c", "hidden", r));
+    await expect(markV3SideEffect("T", "tool_write", r, 0, { sleep, maxMs: 60_000 })).rejects.toBeInstanceOf(V3TurnHidden);
+    const rec = await readTurnRecord("T", r);
+    expect(rec?.hidden).toBe(true);
+    expect(rec?.sideEffect).toBeNull();
+    // A hidden refusal is a cancel to the brain: it writes nothing either way.
+    await expect(markV3SideEffect("T", "tool_write", r, 0, { sleep })).rejects.toBeInstanceOf(V3TurnCancelled);
+  });
+
+  it("lands shown: the write goes ahead", async () => {
+    const r = fakeRedis();
+    await turn(r);
+    await setV3Label("c", "pending", r);
+    await markV3SideEffect("T", "send", r, 0, { sleep: fastSleep(r, () => setV3Label("c", "shown", r)), maxMs: 60_000 });
+    expect((await readTurnRecord("T", r))?.sideEffect).toBe("send");
+  });
+
+  it("no label pending: no wait at all; a label that never lands stops the wait at its bound", async () => {
+    const r = fakeRedis();
+    await turn(r);
+    let slept = 0;
+    await markV3SideEffect("T", "send", r, 0, { sleep: async () => { slept++; } });
+    expect(slept).toBe(0);
+    let t = 0;
+    await setV3Label("c", "pending", r);
+    expect(await awaitV3Label("c", { r, maxMs: 1000, sleep: async (ms) => { t += ms; }, now: () => t })).toBe("pending");
+    expect(t).toBeGreaterThanOrEqual(1000);
   });
 });
