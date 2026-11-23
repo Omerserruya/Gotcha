@@ -134,6 +134,8 @@ import { isAgentArchitectureEnabled } from "@chatcenter/shared";
 import { runShadowEvaluationInBackground, toShadowContext } from "./reasoner/shadow-runner";
 import { agentLoopMode } from "./agent-loop/flags";
 import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
+import { runV3Turn } from "./reply-engine/v3/engine";
+import { v3Enabled } from "./reply-engine/v3/flags";
 import { machineInbound } from "./reply-engine/engine";
 import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryHold } from "./reply-engine/gates";
 import { agentKernelEligible } from "./agent-loop/operation-status"; // TEMPORARY migration routing floor
@@ -1255,6 +1257,18 @@ export async function generateAIBotReply(opts: {
     if (engineMode !== "off" && !emailRepliesOn() && EMAIL_CHANNELS.has(String((await prisma.conversation.findFirst({ where: { id: opts.conversationId, tenantId: opts.tenantId }, select: { channel: true } }).catch(() => null))?.channel ?? ""))) {
       console.log(`[reply-engine] email conversation ${opts.conversationId}: not answered (engine tenant, email off)`);
       return { reply: null, escalation: null, awaitingApproval: null, toolCallLog: [], modelUsed: "none", totalTokens: 0 };
+    }
+    // ── Reply engine v3 (ENGINE_V3_TENANTS, explicit ids; 2026-11-23): before v2. Off: exactly today's path. A v3
+    // error falls through to today's path for this turn only. Never for the onboarding test or a sandbox run.
+    if (!opts.onboardingTest && !opts.sandbox && v3Enabled(opts.tenantId)) {
+      try {
+        const v3 = await runV3Turn({ tenantId: opts.tenantId, conversationId: opts.conversationId, aiAgentId: opts.aiAgentId, incomingMessage: opts.incomingMessage, closedHours: opts.closedHours as any, signal: turn.signal });
+        dropIfAborted(turn.signal, v3.result, opts.conversationId);
+        return v3.result;
+      } catch (v3Err) {
+        if (isAbortError(v3Err)) throw v3Err;
+        console.error("[reply-engine] v3 failed, today's path answers this turn:", (v3Err as any)?.message ?? v3Err);
+      }
     }
     if (engineMode === "autonomous") {
       try {

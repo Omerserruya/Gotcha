@@ -1,0 +1,87 @@
+/**
+ * What to prefetch for this message, decided in code with no model call (the doc's component 5): keyword cues, and a
+ * short embedding match against cached cue phrases for what the keywords miss. "היי" cues nothing.
+ */
+import type { TaskType } from "./flags";
+
+export interface Cues { knowledge: boolean; products: boolean; orders: boolean; why: string[] }
+
+const H = "(?<![\\u0590-\\u05FF\\w])";
+const E = "(?![\\u0590-\\u05FF\\w])";
+const re = (words: string) => new RegExp(`${H}(?:[והבלמש]{0,2})(?:${words})${E}`, "iu");
+
+export const ORDER_CUE = re("הזמנה|הזמנתי|ההזמנה|הזמנות|משלוח|המשלוח|שליח|חבילה|החבילה|מעקב|הגיע|הגיעה|הגיעו|לא הגיע|החלפה|להחליף|החזרה|להחזיר|זיכוי|ביטול|לבטל|order|orders|delivery|shipping|tracking|refund|return|exchange|cancel");
+export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|פתוחים|סניף|כתובת|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|מזומן|ביט|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
+export const PRODUCT_CUE = re("מוצר|מוצרים|דגם|מידה|מידות|צבע|צבעים|חומר|עשוי|מלאי|במלאי|מחיר|עולה|כמה עולה|יש לכם|יש לך|מחפש|מחפשת|מתאים|מתאימה|רוחב|אורך|עומק|גובה|משקל|ס\"מ|product|size|colou?r|material|stock|price|cost|fit|recommend");
+
+/** Phrases whose meaning, by embedding, also cues a part (cached once per process). */
+export const CUE_PHRASES: Record<"knowledge" | "products" | "orders", string[]> = {
+  orders: ["where is my package", "איפה החבילה שלי", "מתי זה יגיע אליי", "I want to swap what I bought"],
+  knowledge: ["what are your opening hours", "מה המדיניות שלכם", "how do I use the coupon", "האם אפשר לשלם בתשלומים"],
+  products: ["I need something for my kitchen", "אני מחפשת משהו שיתאים לי", "do you have this in black", "מה ההבדל בין הדגמים"],
+};
+
+const SMALL_TALK = /^\s*(?:היי+|הי+|שלום|בוקר טוב|ערב טוב|צהריים טובים|אהלן|hello|hi+|hey|good (?:morning|evening)|תודה(?: רבה)?|thanks?|thank you|ok(?:ay)?|אוקיי?|סבבה|מעולה|כן|לא|yes|no|👍|🙏|❤️|😊)[\s!.?🙏😊❤️👍]*$/iu;
+/** A greeting, thanks or yes/no alone: the small fast model, and nothing extra fetched. */
+export const smallTalk = (incoming: string) => SMALL_TALK.test(String(incoming ?? "").trim());
+
+export function keywordCues(incoming: string, card?: { stage?: string | null; pendingOrder?: boolean }): Cues {
+  const t = String(incoming ?? "");
+  const why: string[] = [];
+  if (smallTalk(t)) return { knowledge: false, products: false, orders: false, why: ["small_talk"] };
+  const orders = ORDER_CUE.test(t) || !!card?.pendingOrder || /order|החלפה|החזרה|משלוח/i.test(String(card?.stage ?? ""));
+  const knowledge = KNOWLEDGE_CUE.test(t) || (/\?|מה|איך|למה|האם|מתי|כמה|what|how|why|when/i.test(t) && !orders);
+  const products = PRODUCT_CUE.test(t);
+  if (orders) why.push("orders:kw");
+  if (knowledge) why.push("knowledge:kw");
+  if (products) why.push("products:kw");
+  return { knowledge, products, orders, why };
+}
+
+const cos = (a: number[], b: number[]) => {
+  let d = 0, na = 0, nb = 0;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? d / Math.sqrt(na * nb) : 0;
+};
+let cached: Promise<Record<string, number[][]>> | null = null;
+export function resetCueCache() { cached = null; }
+
+/**
+ * Adds what the keywords missed, from an embedding of the message against the cue phrases; never removes a cue.
+ * Bounded by `ms`: late or failed, the keyword cues stand.
+ */
+export async function embeddingCues(
+  incoming: string,
+  base: Cues,
+  embed: (inputs: string[]) => Promise<number[][]>,
+  ms: number,
+  threshold = 0.55,
+): Promise<Cues> {
+  if (base.why.includes("small_talk") || (base.knowledge && base.products && base.orders)) return base;
+  const run = async () => {
+    cached ??= (async () => {
+      const keys = Object.keys(CUE_PHRASES) as Array<keyof typeof CUE_PHRASES>;
+      const vecs = await embed(keys.flatMap((k) => CUE_PHRASES[k]));
+      let i = 0;
+      return Object.fromEntries(keys.map((k) => [k, CUE_PHRASES[k].map(() => vecs[i++])]));
+    })().catch((e) => { cached = null; throw e; });
+    const [phr, [v]] = await Promise.all([cached, embed([String(incoming ?? "").slice(0, 400)])]);
+    const out: Cues = { ...base, why: [...base.why] };
+    for (const k of ["knowledge", "products", "orders"] as const) {
+      if (out[k]) continue;
+      if ((phr[k] ?? []).some((p) => cos(p, v) >= threshold)) { out[k] = true; out.why.push(`${k}:emb`); }
+    }
+    return out;
+  };
+  return await Promise.race([run(), new Promise<Cues>((r) => setTimeout(() => r(base), ms))]).catch(() => base);
+}
+
+const ACTION_CUE = re("לבטל|ביטול|להחליף|החלפה|להחזיר|החזרה|זיכוי|לשנות|שינוי כתובת|לעדכן|תבטלו|cancel|refund|exchange|return|change address");
+
+/** The task type that sets the budget. */
+export function taskType(incoming: string, cues: Cues): TaskType {
+  const t = String(incoming ?? "");
+  if (ACTION_CUE.test(t)) return "action";
+  if (cues.products || cues.orders) return "fit";
+  return "simple";
+}
