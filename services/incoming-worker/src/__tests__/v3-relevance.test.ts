@@ -3,7 +3,7 @@
  * label ready by then decides exactly as today; one still being made is "pending", then hidden or shown.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { relevanceWithoutWaiting, v3LabelWaitMs } from "../services/v3-relevance";
+import { relevanceWithoutWaiting, dispatchRelevance, v3LabelWaitMs } from "../services/v3-relevance";
 
 const later = <T,>(ms: number, v: T) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 const label = (hidden: boolean) => ({ hidden, outcome: "labelled" as const, category: hidden ? "personal" : "business", ms: 1 });
@@ -47,5 +47,27 @@ describe("relevanceWithoutWaiting", () => {
     expect(v3LabelWaitMs({})).toBe(300);
     expect(v3LabelWaitMs({ ENGINE_V3_LABEL_WAIT_MS: "0" })).toBe(0);
     expect(v3LabelWaitMs({ ENGINE_V3_LABEL_WAIT_MS: "99999" })).toBe(300);
+  });
+});
+
+describe("dispatchRelevance: who waits for the label", () => {
+  it("★ a brand-new conversation waits for its label in full, even on the queue path: a slow personal label hides it", async () => {
+    const d = deps(20);
+    const r = await dispatchRelevance("C", later(80, label(true)), { queuePath: true, newConversation: true }, d);
+    expect(r).toEqual(label(true));
+    expect(d.states).toEqual([]);
+  });
+
+  it("an existing conversation on the queue path goes on with a pending label", async () => {
+    const d = deps(20);
+    const r = await dispatchRelevance("C", later(80, label(true)), { queuePath: true, newConversation: false }, d);
+    expect(r).toMatchObject({ hidden: false, outcome: "pending" });
+    expect(d.states[0]).toBe("pending");
+  });
+
+  it("off the queue path: today's wait, always", async () => {
+    const d = deps(20);
+    expect(await dispatchRelevance("C", later(60, label(true)), { queuePath: false, newConversation: false }, d)).toEqual(label(true));
+    expect(d.states).toEqual([]);
   });
 });

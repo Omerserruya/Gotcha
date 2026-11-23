@@ -784,9 +784,10 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // on as before (services/relevance-inline.service.ts).
   const { relevanceBeforeDispatch } = await import("../services/relevance-inline.service");
   const labelling = relevanceBeforeDispatch(tenantId, conversation as any, { newConversation: openedNow });
-  // Reply engine v3 queue path: the label does not hold up the turn (services/v3-relevance.ts).
+  // Reply engine v3 queue path, existing conversation: the label does not hold up the turn. A new
+  // conversation waits for it in full, as today (services/v3-relevance.ts).
   const relevance = v3QueueEnabled(tenantId)
-    ? await (await import("../services/v3-relevance")).relevanceWithoutWaiting(conversation.id, labelling)
+    ? await (await import("../services/v3-relevance")).dispatchRelevance(conversation.id, labelling, { queuePath: true, newConversation: !!openedNow })
     : await labelling;
   const hidden = relevance.hidden;
 

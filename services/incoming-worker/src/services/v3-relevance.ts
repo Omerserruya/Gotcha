@@ -11,8 +11,11 @@ import type { InlineRelevance } from "./relevance-inline.service";
  * does), and "hidden" or "shown" is written when the label lands. The v3 turn waits for it before its
  * first write (markV3SideEffect) and says nothing when it is hidden.
  *
- * Automations, routing and pushes are not held back while the label is pending, exactly as on today's
- * timeout: a brand-new conversation's automation can act before its label is known.
+ * ★ A BRAND-NEW conversation waits for its label in full, exactly as today (Omer: classified at once, so
+ * no automation, routing or push acts on a personal conversation). Its AI employee is chosen by routing,
+ * after automations, so its turn waits too. Only an existing, unlabelled conversation (and a second message
+ * landing while the first one's label is still being made) goes on with a pending label, and then only the
+ * v3 turn can act on it before the label lands: it is gated at its first write.
  */
 export function v3LabelWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.ENGINE_V3_LABEL_WAIT_MS;
@@ -49,4 +52,15 @@ export async function relevanceWithoutWaiting(
     .catch(() => deps.setLabel(conversationId, "shown").catch(() => undefined));
   console.log(`[v3] conv=${conversationId}: relevance label not ready after ${Date.now() - started} ms, the turn waits for it before its first write`);
   return { hidden: false, outcome: "pending", category: null, ms: Date.now() - started };
+}
+
+/** The label the inbound path decides on: today's wait, or the pending one (queue path, existing conversation only). */
+export async function dispatchRelevance(
+  conversationId: string,
+  labelling: Promise<InlineRelevance>,
+  opts: { queuePath: boolean; newConversation: boolean },
+  deps: V3RelevanceDeps = defaults,
+): Promise<DispatchRelevance> {
+  if (!opts.queuePath || opts.newConversation) return labelling;
+  return relevanceWithoutWaiting(conversationId, labelling, deps);
 }
