@@ -14,7 +14,6 @@ export type EdgeDecision =
 
 const CALL_ME = /(?<![֐-׿])(?:תתקשרו|תתקשרי|תתקשר|שיתקשרו|שיחזרו\s+אליי|תחזרו\s+אליי|להתקשר\s+אליי|לקבל\s+שיחה|שיחה\s+טלפונית|אפשר\s+טלפון)(?![֐-׿])|\b(?:call me|give me a call|phone me)\b/iu;
 const LEGAL_OR_THREAT = /(?<![֐-׿])[וה]?(?:עו["״]?ד|עורך\s+דין|עורכת\s+דין|תביעה|אתבע|נתבע|לתבוע|בית\s+משפט|תביעות\s+קטנות|הגנת\s+הצרכן|משטרה|תלונה\s+במשטרה|הונאה|נוכלים|גנבים|רמאים|אפרסם\s+(?:אתכם|בכל)|ביקורת\s+שלילית|lawyer|lawsuit|sue|court|police|fraud|scam)(?![֐-׿])/iu;
-const SILENT_CATEGORIES = new Set(["personal", "marketing", "automated", "spam"]);
 
 export function beforeModel(i: {
   incoming: string;
@@ -24,10 +23,9 @@ export function beforeModel(i: {
   const t = String(i.incoming ?? "");
   const auto = automatedInbound({ channel: i.conversation.channel, sender: i.conversation.customerExternalId, body: i.lastInbound?.body ?? t, metadata: i.lastInbound?.metadata });
   if (auto) return { action: "silent", why: `automated:${auto}` };
-  const cat = String(i.conversation.relevanceCategory ?? "").toLowerCase();
-  if (SILENT_CATEGORIES.has(cat)) return { action: "silent", why: `relevance:${cat}` };
-  // After a hand-over only the person answers.
-  if (String(i.conversation.handledBy ?? "") === "human") return { action: "silent", why: "handled_by_person" };
+  // Not here (2026-11-23, prod replay: 32 business turns silenced): who handles the conversation and its relevance label
+  // are the worker's gates, read as of the message (relevanceHidden with its confidence and filter; a person or a
+  // hand-over owns it). Read here they were the conversation's state NOW: stale on a live turn, wrong in a replay.
   if (LEGAL_OR_THREAT.test(t)) return { action: "handoff", why: "legal word or threat" };
   if (asksForPerson(t) || CALL_ME.test(t)) return { action: "handoff", why: "the customer asked for a person or a call" };
   if (addressedToTeam(t) && noteOrThanks(t, asksSomething(t), false, false)) return { action: "handoff", why: "a note addressed to the team", lead: { he: "תודה על העדכון.", en: "Thank you for letting us know." } };

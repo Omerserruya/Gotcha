@@ -318,6 +318,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   let respondId: string | null = null;
   if (edge.action === "handoff") { out = { reply: edge.lead ? edge.lead[locale] : "", claims: [], handoff: edge.why }; (trace as any).edge = edge.why; }
   if (edge.action === "silent") (trace as any).edge = edge.why;
+  (trace as any).edgeAction = edge.action;
   for (let round = 0; !out && !skipModel; round++) {
     const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
     let r: any;
