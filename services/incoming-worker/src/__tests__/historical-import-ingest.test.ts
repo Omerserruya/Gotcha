@@ -34,7 +34,7 @@ const { prisma, historicalIntelligenceQueue, isInboundExcluded } = vi.hoisted(()
       groupBy: vi.fn(),
     },
     historicalImportEvent: { create: vi.fn() },
-    historicalCustomer: { upsert: vi.fn() },
+    historicalCustomer: { upsert: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     conversation: { findFirst: vi.fn(), create: vi.fn() },
     message: { create: vi.fn(), count: vi.fn(), aggregate: vi.fn() },
     channelAccount: { findUnique: vi.fn() },
@@ -121,6 +121,9 @@ beforeEach(() => {
   prisma.historicalImportChunk.groupBy.mockResolvedValue([0, 1, 2].map((phase) => ({ phase, _max: { progress: 100, receivedAt: new Date(Date.now() - 3600_000) } })));
   prisma.historicalImportEvent.create.mockResolvedValue({});
   prisma.historicalCustomer.upsert.mockResolvedValue({});
+  prisma.historicalCustomer.findUnique.mockResolvedValue(null);
+  prisma.historicalCustomer.findFirst.mockResolvedValue(null);
+  prisma.historicalCustomer.update.mockResolvedValue({});
   prisma.conversation.findFirst.mockResolvedValue(null);
   prisma.conversation.create.mockResolvedValue({ id: "conv1" });
   prisma.message.create.mockResolvedValue({ id: "m1" });
@@ -186,6 +189,42 @@ describe("the historical conversation is inert", () => {
   it("puts one customer's whole history in ONE conversation", async () => {
     await processHistoricalChunk(job());
     expect(prisma.conversation.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("★ a second import of the same line adds to the person's history (2026-11-23, Alea Design)", () => {
+  // Two imports, 440 of 453 people got a second historical customer and a second conversation, their history split.
+  it("reuses the earlier import's conversation for the person, on the same line; never a live one", async () => {
+    prisma.conversation.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "conv_first_import" });
+    await processHistoricalChunk(job());
+    expect(prisma.conversation.create).not.toHaveBeenCalled();
+    const second = prisma.conversation.findFirst.mock.calls[1][0].where;
+    expect(second).toMatchObject({ tenantId: "t1", channelAccountId: "ca1", customerExternalId: "972541111111", origin: "HISTORICAL_IMPORT", historicalImportId: { not: "imp1" } });
+    expect(prisma.message.create.mock.calls.every((c: any[]) => c[0].data.conversationId === "conv_first_import" && c[0].data.historicalImportId === "imp1")).toBe(true);
+  });
+  it("moves the person's earlier row to this import, queued to learn again, instead of a second row", async () => {
+    prisma.historicalCustomer.findFirst.mockResolvedValue({ id: "hc_first" });
+    await processHistoricalChunk(job());
+    expect(prisma.historicalCustomer.findFirst.mock.calls[0][0].where).toMatchObject({ tenantId: "t1", normalizedPhone: "+972541111111", importId: { not: "imp1" } });
+    expect(prisma.historicalCustomer.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "hc_first" }, data: expect.objectContaining({ importId: "imp1", learningStatus: "PENDING" }) }));
+    expect(prisma.historicalCustomer.upsert).not.toHaveBeenCalled();
+  });
+  it("a first import, or a person this import already has, is written as before", async () => {
+    await processHistoricalChunk(job());
+    expect(prisma.historicalCustomer.upsert).toHaveBeenCalled();
+    expect(prisma.historicalCustomer.update).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    prisma.historicalCustomer.findUnique.mockResolvedValue({ id: "hc_mine" });
+    prisma.historicalCustomer.findFirst.mockResolvedValue({ id: "hc_first" });
+    prisma.historicalCustomer.upsert.mockResolvedValue({});
+    prisma.historicalImportChunk.create.mockResolvedValue({ id: "chunk2", processedAt: null });
+    prisma.historicalImport.findFirst.mockResolvedValue(IMPORT_ROW);
+    prisma.conversation.findFirst.mockResolvedValue({ id: "conv1" });
+    prisma.message.create.mockResolvedValue({ id: "m1" });
+    prisma.message.count.mockResolvedValue(2);
+    prisma.message.aggregate.mockResolvedValue({ _min: { createdAt: null }, _max: { createdAt: null } });
+    await processHistoricalChunk(job());
+    expect(prisma.historicalCustomer.update).not.toHaveBeenCalled();
   });
 });
 

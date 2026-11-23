@@ -549,6 +549,16 @@ async function resolveHistoricalConversation(args: {
   });
   if (existing) return { id: existing.id, created: false };
 
+  // An earlier import of the same line already holds this person's history (2026-11-23, Alea Design: a second import
+  // opened a second conversation for 440 of 453 people, and their history was split in two). A re-import adds to it:
+  // the messages it brings carry their own import id, and the tenant-wide dedup keeps every message once.
+  const earlier = await prisma.conversation.findFirst({
+    where: { tenantId, channelAccountId, customerExternalId, origin: "HISTORICAL_IMPORT", historicalImportId: { not: importId } },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
+  if (earlier) return { id: earlier.id, created: false };
+
   const contact = await resolveContactSafely(tenantId, customerExternalId);
 
   try {
@@ -668,6 +678,37 @@ async function upsertHistoricalCustomer(args: {
     }),
   ]);
 
+  // A person an earlier import already holds (2026-11-23, Alea): that row moves to this import, so one person is one
+  // row and one conversation, and every stage of this import sees them; it learns again on the whole history.
+  const normalizedPhone = normalizePhone(customerExternalId);
+  const mine = await prisma.historicalCustomer.findUnique({
+    where: { importId_externalId: { importId, externalId: customerExternalId } },
+    select: { id: true },
+  });
+  if (!mine && normalizedPhone) {
+    const earlier = await prisma.historicalCustomer.findFirst({
+      where: { tenantId, normalizedPhone, importId: { not: importId } },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    if (earlier) {
+      await prisma.historicalCustomer.update({
+        where: { id: earlier.id },
+        data: {
+          importId,
+          externalId: customerExternalId,
+          conversationId,
+          messageCount: total,
+          inboundCount: inbound,
+          firstMessageAt: bounds._min.createdAt,
+          lastMessageAt: bounds._max.createdAt,
+          learningStatus: "PENDING",
+        },
+      });
+      return;
+    }
+  }
+
   // Meta's history threads carry no profile name - only the number - so the
   // display name comes from whatever the identity stage manages to link this
   // customer to, not from the import payload.
@@ -677,7 +718,7 @@ async function upsertHistoricalCustomer(args: {
       importId,
       tenantId,
       externalId: customerExternalId,
-      normalizedPhone: normalizePhone(customerExternalId),
+      normalizedPhone,
       conversationId,
       messageCount: total,
       inboundCount: inbound,
