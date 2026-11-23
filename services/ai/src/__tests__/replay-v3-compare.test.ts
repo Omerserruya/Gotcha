@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("../services/connectors", () => ({}));
 vi.mock("../services/reply-engine/engine", () => ({ runReplyEngineTurn: vi.fn(), HANDOFF_LINE: { he: "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.", en: "x" } }));
 vi.mock("../services/reply-engine/v3/engine", () => ({ runV3Turn: vi.fn() }));
-import { parseArgs, parseEngine, newTally, tallyTurn, compareTable } from "../scripts/replay-v2";
+import { parseArgs, parseEngine, newTally, tallyTurn, compareTable, inventedSentV3 } from "../scripts/replay-v2";
 
 const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
 describe("--engine", () => {
@@ -30,5 +30,17 @@ describe("--engine", () => {
     const v3 = newTally();
     tallyTurn(v3, "v3", { reply: "זה 99 ₪", handoff: null, result: { escalation: null }, trace: { calls: [{}], claims: { failed: 1 } } }, 1000, []);
     expect(v3.inventedSent).toBe(1);
+  });
+});
+
+describe("the INVENTED SENT marker (2026-11-23)", () => {
+  it("names the reason of a v3 answer sent with a failed claim; nothing on a clean turn or a hand-over", () => {
+    expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 1, reasons: ["the fact \"הגדול ביותר\" is not in K1"] } } })).toMatch(/הגדול ביותר/);
+    expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 0 } } })).toBeNull();
+    expect(inventedSentV3({ reply: "x", handoff: { reason: "r" }, trace: { claims: { failed: 2 } } })).toBeNull();
+  });
+  it("the report line is written for it", () => {
+    const src = require("fs").readFileSync(require("path").join(__dirname, "../scripts/replay-v2.ts"), "utf8");
+    expect(src).toContain("- v3 INVENTED SENT: ");
   });
 });

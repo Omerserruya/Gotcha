@@ -94,10 +94,16 @@ export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: numbe
     t.calls += (r?.trace?.calls ?? []).length;
     if (r?.trace?.reasked) t.invented++;
     // Sent with a failed claim: never by construction (a second failure is a hand-over); counted to prove it.
-    if (r?.reply && !r?.handoff && Number(r?.trace?.claims?.failed ?? 0) > 0) t.inventedSent++;
+    if (inventedSentV3(r)) t.inventedSent++;
     t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
   }
 }
+/** A v3 turn that went out as an answer with its claims still failed: the reason, else null. */
+export function inventedSentV3(r: any): string | null {
+  if (!r?.reply || r?.handoff || Number(r?.trace?.claims?.failed ?? 0) <= 0) return null;
+  return (r?.trace?.claims?.reasons ?? []).join("; ") || "a failed claim";
+}
+
 export function compareTable(v2: EngineTally, v3: EngineTally): string[] {
   const row = (name: string, t: EngineTally) => `| ${name} | ${t.turns} | ${t.errors} | ${pct(t.ms, 50)} | ${pct(t.ms, 95)} | ${t.turns ? (t.calls / t.turns).toFixed(2) : "-"} | ${t.passLines} | ${t.invented} | ${t.inventedSent} | ${t.handoffs} | ${t.answered} | ${t.silent} | ${t.input ? Math.round((100 * t.cached) / t.input) : 0}% |`;
   return [
@@ -632,6 +638,7 @@ async function main() {
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
+            ...(inventedSentV3(r) ? [`- v3 INVENTED SENT: ${oneLine(inventedSentV3(r), 300)}`] : []),
             "",
           );
         } catch (err: any) {
