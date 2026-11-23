@@ -12,6 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import * as shared from "@chatcenter/shared";
+import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
@@ -38,6 +39,8 @@ import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RE
 import { verifyTurn, styleReasons, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
+import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
+import { hasStopUse } from "../gates";
 
 export interface V3TurnInput {
   tenantId: string;
@@ -171,12 +174,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : (stores as any[]).some((r) => r.integration?.slug === "woocommerce") ? "woocommerce" : null;
 
   // ── Cues and the budget ──
+  // The edge cases decided in code, before any model call (the doc's "מקרי קצה").
+  const lastInboundRow = (history as any[]).filter((m) => m.direction === "INBOUND").at(-1) ?? null;
+  const edge: EdgeDecision = beforeModel({ incoming, conversation, lastInbound: lastInboundRow });
+  const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
   const discovery = discoveryState(config.style, incoming, inboundAll.slice(-12));
   const kw0 = keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
   const kw = discovery.noCards ? { ...kw0, products: false } : kw0;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
-  const cues = discovery.noCards ? { ...cues0, products: false } : cues0;
+  const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
+    : discovery.noCards ? { ...cues0, products: false } : cues0;
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
   // The model's share of the turn: counted from when the context is ready.
@@ -273,7 +281,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const turnTools = newTurnTools();
   const env: RunnerEnv = {
     incoming, tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, lane, locale, cardChannel: false, skills: skills as any,
-    refuse: (tool) => refuseOrderRead(tool, incoming, history as any[]) ?? refuseWrite(tool, incoming),
+    refuse: (tool) => refuseOrderRead(tool, incoming, history as any[]) ?? refuseWrite(tool, incoming) ?? alreadyPending(tool, state.pending as any[]),
     prepare: (tool, args) => (/(?:list_products|search_products)$/.test(tool) ? cleanSearchArgs(args as any, incoming) : args),
     toolTimeoutMs: 4000, turn: turnTools,
     ctx: {
@@ -300,7 +308,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
-  for (let round = 0; !out; round++) {
+  if (edge.action === "handoff") { out = { reply: edge.lead ? edge.lead[locale] : "", claims: [], handoff: edge.why }; (trace as any).edge = edge.why; }
+  if (edge.action === "silent") (trace as any).edge = edge.why;
+  for (let round = 0; !out && !skipModel; round++) {
     const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
     let r: any;
     try { r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required"); }
@@ -340,12 +350,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("model");
 
   // ── Verify: one re-ask with the reason, then a hand-over ──
-  if (out) {
+  if (out && !skipModel) {
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       const r = verifyTurn({ reply: o.reply, claims: o.claims, sources, handoff: !!o.handoff });
-      const st = styleOf(o.reply);
+      const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       return { ...r, ok: r.ok && !st.length, failed: [...r.failed, ...st.map((reason) => ({ reason }))] };
     };
     let v = check(out);
@@ -369,6 +379,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   mark("verify");
 
+  // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
+  if (out && !skipModel && damagedCase(incoming, inboundAll)) {
+    const stop = STOP_USE_LINE[locale];
+    out = { ...out, reply: hasStopUse(out.reply) ? out.reply : `${out.reply.trim()} ${stop}`.trim(), handoff: out.handoff ?? "a damaged or broken item" };
+    (trace as any).damaged = true;
+  }
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
@@ -387,6 +403,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;
   }
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
+  // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.
+  if (lane === "live" && handoff && !skipModel && !(trace as any).damaged && incoming.trim()) {
+    void Promise.resolve(recordUnansweredQuestion({ tenantId: input.tenantId, question: incoming.slice(0, 300), reason: "no_knowledge", askerKey: input.conversationId } as any)).catch(() => {});
+  }
   trace.handoffWhy = handoff;
   const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
   const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));

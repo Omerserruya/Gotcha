@@ -11,11 +11,12 @@ const H = vi.hoisted(() => ({
   saved: [] as any[],
   stores: [] as any[],
   style: {} as any,
+  conv: {} as any,
 }));
 vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
-    conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1" })) },
+    conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1", ...H.conv })) },
     aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
@@ -61,6 +62,7 @@ const say = (body: string) => { H.history = [{ direction: "INBOUND", body, creat
 beforeEach(() => {
   resetCueCache();
   H.style = {};
+  H.conv = {};
   H.history = []; H.saved = []; H.stores = [{ integration: { slug: "woocommerce" } }];
   H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
 });
@@ -291,6 +293,52 @@ describe("★ discovery first in v3 (2026-11-23, the Medina rerun)", () => {
     const d = deps([respond({ reply: "יש לנו כמה שמלות." })]);
     await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), d);
     expect((d.generate.mock.calls[0] as any)[0].tools.map((t: any) => t.function.name)).toContain("woocommerce.list_products");
+  });
+});
+
+describe("P6: the edge cases in code, before the model", () => {
+  it("personal or marketing, or a person already on it: silent, no model call", async () => {
+    for (const conv of [{ relevanceCategory: "personal" }, { relevanceCategory: "marketing" }, { handledBy: "human" }]) {
+      H.conv = conv;
+      const d = deps([]);
+      const r = await runV3Turn(say("מה קורה?"), d);
+      expect(r.reply).toBeNull();
+      expect(d.generate).not.toHaveBeenCalled();
+      expect(r.trace.outcome).toBe("silent");
+    }
+  });
+  it("a person or a call asked for, a legal word: the approved line, no model call", async () => {
+    for (const m of ["אני רוצה לדבר עם נציג", "תתקשרו אליי בבקשה", "אני אתבע אתכם"]) {
+      const d = deps([]);
+      const r = await runV3Turn(say(m), d);
+      expect(r.reply, m).toBe(HAND);
+      expect(d.generate).not.toHaveBeenCalled();
+    }
+  });
+  it("a note to the team: the thanks and a person", async () => {
+    const r = await runV3Turn(say("לצוות - שימו לב שהשליח השאיר את החבילה אצל השכנה. תודה."), deps([]));
+    expect(r.reply).toBe(`תודה על העדכון. ${HAND}`);
+  });
+  it("a damaged item: the answer, the stop-use line, a person", async () => {
+    const r = await runV3Turn(say("המשטח הגיע שבור"), deps([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה. ${HAND}`);
+  });
+});
+
+describe("P5: the card, enforced in code", () => {
+  it("asking again for a detail the card holds is a re-ask reason", async () => {
+    H.state = { ...H.state, facts: { order_number: "97837" } };
+    const d = deps([respond({ reply: "מה מספר ההזמנה?" }), respond({ reply: "בודקים את הזמנה 97837.", claims: [] }, "r2")]);
+    const r = await runV3Turn(say("מה עם המשלוח?"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/order_number=97837/);
+    expect(r.reply).toBe("בודקים את הזמנה 97837.");
+  });
+  it("an action already waiting is refused before it runs", async () => {
+    H.state = { ...H.state, pending: [{ kind: "pending", text: "woocommerce.cancel_order: waiting for approval" }] };
+    const d = deps([toolCall("woocommerce.cancel_order", { order_id: 97837 }), respond({ reply: "בקשת הביטול כבר ממתינה לאישור." }, "r2")]);
+    await runV3Turn(say("תבטלו את הזמנה 97837"), d);
+    const env = (d.runTools.mock.calls[0] as any)[0];
+    expect(env.refuse("woocommerce.cancel_order", {})).toMatch(/already sent/);
   });
 });
 
