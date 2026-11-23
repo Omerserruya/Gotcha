@@ -95,7 +95,7 @@ vi.mock("@chatcenter/shared", async (orig) => {
       h.dispatched.push({ name: tc.function.name, args: JSON.parse(tc.function.arguments), sandbox: ctx.sandbox ?? null });
       if (h.onTool) h.onTool(tc.function.name);
       if (tc.function.name === "woocommerce.list_products" && h.slowReads > 0) { h.slowReads--; await new Promise((r) => setTimeout(r, 900)); }
-      if (tc.function.name === "woocommerce.get_order" && h.slowOrders > 0) { h.slowOrders--; await new Promise((r) => setTimeout(r, h.orderDelay)); }
+      if ((tc.function.name === "woocommerce.get_order" || tc.function.name === "woocommerce.list_customer_orders") && h.slowOrders > 0) { h.slowOrders--; await new Promise((r) => setTimeout(r, h.orderDelay)); }
       if (tc.function.name === "woocommerce.list_products" && h.failReads > 0) { h.failReads--; return { toolCallId: tc.id, content: JSON.stringify({ ok: false, failure: "errored", reason: "woocommerce_500" }) }; }
       if (tc.function.name === "woocommerce.get_product" && JSON.parse(tc.function.arguments).product_id === "40300") return { toolCallId: tc.id, content: JSON.stringify({ ok: false, failure: "refused", reason: "access_denied_cross_customer: this chat may only access the customer's own records." }) };
       if (tc.function.name === "woocommerce.list_products") return { toolCallId: tc.id, content: JSON.stringify({ ok: true, result: [{ id: 101, name: "Canvas Tote", price: "79" }] }) };
@@ -327,6 +327,15 @@ describe("one v2 turn, live", () => {
     expect(saved.pending.map((p: any) => p.kind)).not.toContain("promise");
   });
 
+  it("★ the live tool audit carries the call's bound and the turn's stage marks, numbers only (2026-11-23)", async () => {
+    h.responses.push({ toolCalls: [tc("b1", "woocommerce.list_products", { query: "tote" })] }, { toolCalls: [respond("b2", { reply: "יש Canvas Tote במלאי." })] });
+    const r = await runReplyEngineTurn(opts, "autonomous");
+    const row = h.audits.find((a) => a.data.action === "ai.tool_call.woocommerce.list_products");
+    expect(row.data.metadata).toMatchObject({ ms: expect.any(Number), boundMs: expect.any(Number) });
+    expect(row.data.metadata.stageMs).toMatchObject({ load: expect.any(Number) });
+    expect(Object.values(row.data.metadata.stageMs).every((v) => typeof v === "number")).toBe(true);
+    expect(r.trace.tools.find((t: any) => t.tool === "woocommerce.list_products")).toMatchObject({ boundMs: expect.any(Number) });
+  });
   it("a failed store read is retried once and logged with its outcome", async () => {
     h.failReads = 1;
     h.responses.push(
@@ -2139,6 +2148,17 @@ describe("an order read that fails is the team's", () => {
     expect(r.reply).not.toMatch(/בודקת/);
     // The model is told to try once more and then hand over, never "say you could not check it".
     expect(JSON.stringify(h.calls.at(-1)?.messages ?? [])).toMatch(/hand over \(set handoff\)/);
+  });
+  it("★ her order list waits as an order read does, with its retry (2026-11-23, prod: timed out at our 4 s bound)", async () => {
+    process.env.REPLY_ENGINE_TOOL_TIMEOUT_MS = "500";
+    process.env.REPLY_ENGINE_ORDER_TIMEOUT_MS = "600";
+    h.slowOrders = 1;
+    h.orderDelay = 550;
+    h.responses.push({ toolCalls: [tc("lc1", "woocommerce.list_customer_orders", {})] }, { toolCalls: [respond("lc2", { reply: "ההזמנה האחרונה שלך בדרך." })] });
+    let r: any;
+    try { r = await runReplyEngineTurn({ ...opts, incomingMessage: "איפה ההזמנה שלי?" }, "autonomous"); }
+    finally { delete process.env.REPLY_ENGINE_TOOL_TIMEOUT_MS; delete process.env.REPLY_ENGINE_ORDER_TIMEOUT_MS; }
+    expect(r.trace.tools.filter((x: any) => x.tool === "woocommerce.list_customer_orders").map((x: any) => x.outcome)).not.toContain("timeout");
   });
   it("★ the order read waits longer than other reads (600 here against 500)", async () => {
     process.env.REPLY_ENGINE_TOOL_TIMEOUT_MS = "500";
