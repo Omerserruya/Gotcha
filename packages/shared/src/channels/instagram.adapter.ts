@@ -227,6 +227,20 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
 export const instagramOutboundAdapter: OutboundAdapter = {
   channel: "INSTAGRAM",
 
+  async sendTypingIndicator(credentials, _accountExternalId, recipientId): Promise<boolean> {
+    try {
+      await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        { recipient: { id: recipientId }, sender_action: "typing_on" },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[instagram] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
+
   async sendTextMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,

@@ -711,6 +711,22 @@ function unmodelled(msg: any): NormalizedInboundMessage["content"] {
 export const whatsAppOutboundAdapter: OutboundAdapter = {
   channel: "WHATSAPP",
 
+  // The typing indicator is part of the read receipt on WhatsApp Cloud API: the message is marked read too.
+  async sendTypingIndicator(credentials, accountExternalId, _recipientId, inboundExternalMessageId): Promise<boolean> {
+    if (!inboundExternalMessageId) return false;
+    try {
+      await axios.post(
+        `${WA_API_URL}/${accountExternalId}/messages`,
+        { messaging_product: "whatsapp", status: "read", message_id: inboundExternalMessageId, typing_indicator: { type: "text" } },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[whatsapp] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
+
   async sendTextMessage(
     credentials: ChannelCredentials,
     accountExternalId: string,

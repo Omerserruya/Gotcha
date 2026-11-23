@@ -203,6 +203,20 @@ function extractMessengerContent(message: any): NormalizedInboundMessage["conten
 export const messengerOutboundAdapter: OutboundAdapter = {
   channel: "MESSENGER",
 
+  async sendTypingIndicator(credentials, _accountExternalId, recipientId): Promise<boolean> {
+    try {
+      await axios.post(
+        `${FB_API_URL}/me/messages`,
+        { recipient: { id: recipientId }, sender_action: "typing_on" },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[messenger] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
+
   async sendTextMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,

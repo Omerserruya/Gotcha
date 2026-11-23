@@ -434,6 +434,20 @@ export interface OutboundAdapter {
      */
     emailThread?: EmailThreadContext,
   ): Promise<string | null>;
+  /**
+   * "Typing..." on the customer's screen while a reply is prepared (reply engine v3, 2026-11-23). Optional:
+   * a channel without it simply shows nothing. Never throws; false means it was not shown.
+   *
+   * WhatsApp has no typing call of its own: the indicator rides on marking the customer's message READ
+   * (`inboundExternalMessageId` is that message's wamid, required there), so it also shows the blue ticks.
+   * It lasts until the reply lands or 25 seconds pass. Messenger and Instagram: sender_action typing_on.
+   */
+  sendTypingIndicator?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    inboundExternalMessageId?: string,
+  ): Promise<boolean>;
   sendInteractiveMessage(
     credentials: ChannelCredentials,
     accountExternalId: string,
