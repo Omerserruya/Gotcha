@@ -40,7 +40,7 @@ import { verifyTurn, styleReasons, type V3Claim, type V3Source } from "./verify"
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse } from "../gates";
+import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown } from "../gates";
 
 export interface V3TurnInput {
   tenantId: string;
@@ -117,6 +117,13 @@ export function smallTalkLine(incoming: string, locale: "he" | "en"): string {
 }
 /** The banned list less what the approved greeting itself says ("היי, איך אפשר לעזור?" holds "איך אפשר לעזור"). */
 const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזור?".includes(b));
+/**
+ * Pushing the customer elsewhere (2026-11-23, prod replay: "אפשר גם לשלוח פנייה דרך עמוד «צור קשר» באתר כדי שנציג
+ * יחזור", "שירות הלקוחות זמין בוואטסאפ בלבד"): a pass line too.
+ */
+const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה)(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
+/** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
+const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
@@ -349,6 +356,31 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   mark("model");
 
+  // Look before handing over (2026-11-23, prod replay: v3 handed over with "אבדוק איזה משטח מתאים" after the customer
+  // gave "רוחב 18 ס״מ ועומק 35 ס״מ"; v2's unlooked_pass rule). A hand-over for missing information with no lookup this
+  // turn is not taken: the engine looks (the store on her last messages, the knowledge when none was fetched) and the
+  // model answers again from what was found. Once.
+  if (out?.handoff && !skipModel && !records.length && !discovery.hold && !discovery.noCards) {
+    const recent = [...inboundAll.slice(-3), incoming].filter((m, i, a) => a.indexOf(m) === i).join(" ").slice(0, 400);
+    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming)) && !pf.blocks.some((b) => b.id.startsWith("P"));
+    const wantKnowledge = !pf.blocks.some((b) => b.id.startsWith("K"));
+    if (wantProducts || wantKnowledge) {
+      const more = await prefetch({ cues: { knowledge: wantKnowledge, products: wantProducts, orders: false, why: ["before_handoff"] }, query: recent, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
+      // Ids after the ones the turn already has.
+      const renum = more.blocks.map((b) => ({ ...b, id: `L${b.id}` }));
+      for (const b of renum) sources.set(b.id, { ...(more.sources.get(b.id.slice(1)) as V3Source), id: b.id });
+      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length };
+      if (renum.length) {
+        messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+        messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent: you handed over without looking. Here is what the business has for the customer's words:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
+        const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+        const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        pf.shown.push(...more.shown);
+      }
+    }
+  }
+
   // ── Verify: one re-ask with the reason, then a hand-over ──
   if (out && !skipModel) {
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
@@ -356,6 +388,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       const r = verifyTurn({ reply: o.reply, claims: o.claims, sources, handoff: !!o.handoff });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
+      // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
+      // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
+      if (claimsTeam(o.reply) || PUSH_BACK.test(o.reply)) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
+      // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
+      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply))) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
+      if (/[\u2013\u2014]/.test(o.reply)) st.push("style: no long dashes (use a comma or a full stop)");
       return { ...r, ok: r.ok && !st.length, failed: [...r.failed, ...st.map((reason) => ({ reason }))] };
     };
     let v = check(out);
@@ -388,16 +426,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
-  const handoff = out?.handoff ?? handoffWhy;
+  let handoff = out?.handoff ?? handoffWhy;
   // Superseded before anything was done: nothing is written, the next turn answers every message.
   live();
   if (handoff) sideEffect = true;
   const line = HANDOFF_LINE[locale];
   let reply: string | null = out?.reply?.trim() || null;
-  // A hand-over asks nothing (2026-11-23, dev: "אפשר לבדוק אם הכוונה ל...? מעבירים אותך..."): with a question in the
-  // model's text, the approved line alone; a person continues.
-  if (handoff && reply && /[?？]/.test(reply)) (trace as any).questionWithHandoff = true;
-  if (handoff) reply = out?.handoff && reply && !/[?？]/.test(reply) ? `${reply} ${line}` : line;
+  // Never a question and a hand-over together. The model's own hand-over beside a question it asks the customer: the
+  // question goes and the hand-over does not (2026-11-23, prod replay: most of v3's extra hand-overs were a clarifying
+  // question with the line after it). A hand-over decided in code keeps the approved line alone.
+  // Only a real question: a "not known" or a pass beside it is a missing answer, and that is the hand-over.
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && /[?？]/.test(reply) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
+    (trace as any).handoffDroppedForQuestion = out.handoff;
+    handoff = null;
+  }
+  if (handoff) {
+    const kept = reply ? withoutTeamClaims(reply).trim() : "";
+    reply = out?.handoff && kept && !/[?？]/.test(kept) ? `${kept} ${line}` : line;
+  }
   if (handoff && input.closedHours) {
     const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
     if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;

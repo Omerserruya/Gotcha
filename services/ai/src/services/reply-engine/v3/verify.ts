@@ -71,6 +71,13 @@ export function styleReasons(reply: string, i: { locale: "he" | "en"; incoming: 
   return [...new Set(out)];
 }
 
+const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
+  ["stock", /(?<![\u0590-\u05FF])(?:במלאי|אזל(?:ה|ו)?|לא\s+במלאי|חסר\s+במלאי|יש\s+במלאי)(?![\u0590-\u05FF])|\b(?:in stock|out of stock|sold out)\b/iu],
+  ["material", /(?<![\u0590-\u05FF])(?:עשוי|עשויה|עשויים|עשויות|מיוצר|מיוצרת)\s+מ|\bmade (?:of|from)\b/iu],
+  ["status", /(?<![\u0590-\u05FF])(?:ההזמנה|החבילה|המשלוח)\s+(?:שלך\s+|שלכם\s+)?(?:נשלחה|נשלח|בדרך|נמסרה|נמסר|בהכנה|בטיפול|בוטלה|הגיעה|מוכנה)(?![\u0590-\u05FF])|\b(?:has been|was) (?:shipped|delivered|cancelled)\b/iu],
+  ["size", /\d+(?:[.,]\d+)?\s*(?:ס["״']?מ|מ["״']?מ|cm|mm)(?![\u0590-\u05FF\w])/iu],
+];
+
 export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
@@ -82,5 +89,8 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   const actionOk = (i.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, i.sources));
   if (DONE_ACTION.test(reply) && !actionOk && !i.handoff) failed.push({ reason: "the reply says something was done, and no tool did it" });
   if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
+  // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no
+  // claim): stock, material, an order's status, a size or measurement. Undeclared, it is a re-ask reason.
+  for (const [kind, re] of UNDECLARED) if (re.test(reply) && !(i.claims ?? []).some((c) => c.kind === kind)) failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
   return { ok: failed.length === 0, verified, failed };
 }

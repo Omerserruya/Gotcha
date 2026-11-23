@@ -328,10 +328,10 @@ describe("P6: the edge cases in code, before the model", () => {
 describe("P5: the card, enforced in code", () => {
   it("asking again for a detail the card holds is a re-ask reason", async () => {
     H.state = { ...H.state, facts: { order_number: "97837" } };
-    const d = deps([respond({ reply: "מה מספר ההזמנה?" }), respond({ reply: "בודקים את הזמנה 97837.", claims: [] }, "r2")]);
+    const d = deps([respond({ reply: "מה מספר ההזמנה?" }), respond({ reply: "מה השאלה על הזמנה 97837?", claims: [] }, "r2")]);
     const r = await runV3Turn(say("מה עם המשלוח?"), d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/order_number=97837/);
-    expect(r.reply).toBe("בודקים את הזמנה 97837.");
+    expect(r.reply).toBe("מה השאלה על הזמנה 97837?");
   });
   it("an action already waiting is refused before it runs", async () => {
     H.state = { ...H.state, pending: [{ kind: "pending", text: "woocommerce.cancel_order: waiting for approval" }] };
@@ -339,6 +339,60 @@ describe("P5: the card, enforced in code", () => {
     await runV3Turn(say("תבטלו את הזמנה 97837"), d);
     const env = (d.runTools.mock.calls[0] as any)[0];
     expect(env.refuse("woocommerce.cancel_order", {})).toMatch(/already sent/);
+  });
+});
+
+describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
+  it("#1 a pass line is a re-ask reason; the clean second draft goes", async () => {
+    const d = deps([respond({ reply: "צריך בירור מול הצוות לגבי מקור השיער." }), respond({ reply: "המברשות נעשו בעבודת יד." }, "r2")]);
+    const r = await runV3Turn(say("מאיזה שיער המברשות?"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/team or a person will check/);
+    expect(r.reply).toBe("המברשות נעשו בעבודת יד.");
+  });
+  it("#1 twice: the approved line alone, no team sentence", async () => {
+    const bad = { reply: "הבקשה כבר הועברה לצוות להמשך טיפול כאן בצ׳אט." };
+    const r = await runV3Turn(say("מה עם ההחזר שלי?"), deps([respond(bad), respond(bad, "r2")]));
+    expect(r.reply).toBe(HAND);
+  });
+  it("#4 the push to customer service or the contact page is a pass line", async () => {
+    const d = deps([respond({ reply: "שירות הלקוחות זמין בוואטסאפ בלבד. אפשר גם לשלוח פנייה דרך עמוד «צור קשר» באתר כדי שנציג יחזור." }), respond({ reply: "אפשר לכתוב כאן ונמשיך מכאן." }, "r2")]);
+    const r = await runV3Turn(say("איך יוצרים קשר?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(r.reply).toBe("אפשר לכתוב כאן ונמשיך מכאן.");
+  });
+  it("a clarifying question with a hand-over: the question goes, the hand-over does not", async () => {
+    const r = await runV3Turn(say("איזה גוון יתאים לי?"), deps([respond({ reply: "איזה מייקאפ מדובר, Cover Me או טינט?", handoff: "shade match" })]));
+    expect(r.reply).toBe("איזה מייקאפ מדובר, Cover Me או טינט?");
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBe("shade match");
+  });
+  it("#2 a hand-over with no lookup: the engine looks on her last messages and the model answers from it", async () => {
+    H.history = [{ direction: "INBOUND", body: "אני מחפשת משטח למיקסר", createdAt: new Date() }, { direction: "OUTBOUND", body: "מה המידות של הבסיס?", createdAt: new Date() }, { direction: "INBOUND", body: "רוחב 18 ס״מ ועומק 35 ס״מ", createdAt: new Date() }];
+    const adapter = vi.fn().mockResolvedValueOnce({ ok: true, result: [] }).mockResolvedValue({ ok: true, result: [{ id: 7, name: "משטח הזזה 40x23", price: "149", stock_status: "instock", description: "רוחב 23 ס\"מ, אורך 40 ס\"מ" }] });
+    const d = deps([respond({ reply: "אבדוק איזה משטח מתאים.", handoff: "which board fits" }), respond({ reply: "משטח הזזה 40x23 מתאים לבסיס כזה.", claims: [] }, "r2")], { adapter, knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "רוחב 18 ס״מ ועומק 35 ס״מ" }, d);
+    expect(adapter.mock.calls.length).toBe(2);
+    expect(String(adapter.mock.calls[1][0].args.query ?? "")).toMatch(/משטח/);
+    expect(r.reply).toBe("משטח הזזה 40x23 מתאים לבסיס כזה.");
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ products: true, found: 1 });
+  });
+  it("#3 an undeclared stock, material, status or size is a re-ask reason", () => {
+    const none = new Map();
+    for (const reply of ["המוצר במלאי.", "הוא עשוי מעץ.", "ההזמנה שלך נשלחה.", "הרוחב 40 ס\"מ."]) expect(verifyTurn({ reply, claims: [], sources: none, handoff: false }).ok, reply).toBe(false);
+    expect(verifyTurn({ reply: "אשמח לעזור במה שצריך.", claims: [], sources: none, handoff: false }).ok).toBe(true);
+  });
+  it("a 'not known' with no hand-over is re-asked; again: a hand-over", async () => {
+    const bad = { reply: "לא מופיע לי מידע אם יש תמונה נפרדת לכל גוון." };
+    const d = deps([respond(bad), respond(bad, "r2")]);
+    const r = await runV3Turn(say("יש תמונה לכל גוון?"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/not known/);
+    expect(r.reply).toBe(HAND);
+  });
+  it("a long dash is a style re-ask reason", async () => {
+    const d = deps([respond({ reply: "איזה מייקאפ מדובר \u2014 Cover Me או טינט?" }), respond({ reply: "איזה מייקאפ מדובר, Cover Me או טינט?" }, "r2")]);
+    const r = await runV3Turn(say("איזה גוון יתאים לי?"), d);
+    expect(r.reply).toBe("איזה מייקאפ מדובר, Cover Me או טינט?");
   });
 });
 
