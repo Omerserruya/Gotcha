@@ -223,7 +223,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     try {
       const r = await d.generate({
         tenantId: input.tenantId, model, messages, tools, toolChoice: choice, sessionId: `v3:${input.tenantId}:${config.id}`, signal: ac.signal,
-        reasoningEffort: model === models.micro ? "minimal" : ((process.env.ENGINE_V3_EFFORT as any) || "low"), maxTokens: 1200,
+        reasoningEffort: model === models.micro ? "minimal" : ((process.env.ENGINE_V3_EFFORT || process.env.REPLY_ENGINE_EFFORT || "low") as any), maxTokens: 1200,
         metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId, systemPromptHash: trace.prefixHash } as any,
       });
       const u: any = r.usage ?? {};

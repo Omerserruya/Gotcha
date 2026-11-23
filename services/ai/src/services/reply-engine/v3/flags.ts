@@ -25,6 +25,8 @@ export function prefetchTimeoutMs(env: NodeJS.ProcessEnv = process.env): number 
 export function v3Models(fallbackMain: string, env: NodeJS.ProcessEnv = process.env): { main: string; micro: string } {
   return {
     main: String(env.ENGINE_V3_MODEL || env.REPLY_ENGINE_MODEL || "").trim() || fallbackMain,
-    micro: String(env.ENGINE_V3_MICRO_MODEL || env.OPENAI_MICRO_MODEL || "").trim() || "gpt-5-nano",
+    // Not OPENAI_MICRO_MODEL: dev sets that to gpt-6-luna, which is no small model (checked 2026-11-23: gpt-5-nano
+    // answers "היי" in Hebrew in under 1 s with minimal effort).
+    micro: String(env.ENGINE_V3_MICRO_MODEL || "").trim() || "gpt-5-nano",
   };
 }
