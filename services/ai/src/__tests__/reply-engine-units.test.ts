@@ -3152,3 +3152,17 @@ describe("prod replay 2026-11-22: a price said of a product an earlier turn show
     expect(carriedPricesOf(undefined)).toEqual([]);
   });
 });
+
+describe("★ the engine's own store searches get at least 3 s (2026-11-23, prod Alea: timed out at 1,849 and 3,292 ms)", () => {
+  it("ownLookupBound: what is left, floored at 3 s, never above the caps", async () => {
+    const { ownLookupBound, OWN_LOOKUP_FLOOR_MS } = await import("../services/reply-engine/engine");
+    expect(OWN_LOOKUP_FLOOR_MS).toBe(3000);
+    expect(ownLookupBound(8000, 4000, 349, 2000)).toBe(3000);
+    expect(ownLookupBound(8000, 4000, 9000)).toBe(4000);
+  });
+  it("both of the engine's own lookups use it", async () => {
+    const src = (await import("fs")).readFileSync(require("path").join(__dirname, "../services/reply-engine/engine.ts"), "utf8");
+    expect(src.split("toolTimeoutMs: ownLookupBound(").length - 1).toBe(2);
+    expect(src).not.toMatch(/Math\.max\(1500, Math\.min\(env\.toolTimeoutMs/);
+  });
+});

@@ -1239,6 +1239,14 @@ const HOLLOW_HEADER = /^(?:הנה\s+כמה\s+אפשרויות|Here are some opti
 const NAME_ASK = /(?<![\u0590-\u05FF])(?:איך\s+(?:קוראים|נקרא|נקראת)\s*(?:ל(?:ו|ה|זה|זו|מוצר))?|מה\s+(?:השם|שמו|שמה)(?:\s+של)?)(?![\u0590-\u05FF])|\bwhat(?:'s| is) (?:it|its name|the name|that) called\b|\bwhat(?:'s| is) the name\b/iu;
 export const nameAsk = (incoming: string) => NAME_ASK.test(String(incoming ?? ""));
 
+/**
+ * The engine's own lookups (before a rewrite, the store fallback): what is left of the turn, never below
+ * OWN_LOOKUP_FLOOR_MS (2026-11-23, prod, Alea: two store searches timed out at 1,849 and 3,292 ms, started with too
+ * little time to finish). The turn's hard ceiling still bounds the whole turn.
+ */
+export const OWN_LOOKUP_FLOOR_MS = 3000;
+export const ownLookupBound = (...caps: number[]) => Math.max(OWN_LOOKUP_FLOOR_MS, Math.min(...caps));
+
 export function productQuestionLine(locale: "he" | "en"): string {
   // Neutral for any store (prod replay of b369e939, Tehila: "לאיזה דגם... ובאיזו מידה?" in a scarf shop).
   return locale === "he" ? "כדי למצוא את המתאים: מה הכי חשוב לך, ולאיזה שימוש?" : "To find the right one: what matters most to you, and what is it for?";
@@ -2317,7 +2325,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
       if (auto.length) {
         const ta = Date.now();
         messages.push({ role: "assistant", content: "", tool_calls: auto.map((c) => ({ id: c.id, type: "function", function: c.function })) });
-        await waited(() => runToolRound({ ...env, toolTimeoutMs: Math.max(1500, Math.min(env.toolTimeoutMs, cfg.rewriteLookupMs, left() - 4500, ceilingLeft() - 5000)) }, auto));
+        await waited(() => runToolRound({ ...env, toolTimeoutMs: ownLookupBound(env.toolTimeoutMs, cfg.rewriteLookupMs, left() - 4500, ceilingLeft() - 5000) }, auto));
         for (const c of auto) messages.push({ role: "tool", tool_call_id: c.id, content: turnTools.records.find((x) => x.callId === c.id)?.content ?? "" });
         candidates = turnTools.envelope?.candidates ?? [];
         (trace as any).autoLookupMs = Date.now() - ta;
@@ -2501,7 +2509,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
             if (q) {
               const few = /(?:^|\.)search_products$/.test(store) && !/^woocommerce\./.test(store) ? { limit: 5 } : { per_page: 5 };
               try {
-                await waited(() => runToolRound({ ...env, toolTimeoutMs: Math.max(1500, Math.min(env.toolTimeoutMs, cfg.rewriteLookupMs, left() - 1000)) }, [{ id: "auto_store_fallback", function: { name: store, arguments: JSON.stringify({ query: q, ...few }) } }]));
+                await waited(() => runToolRound({ ...env, toolTimeoutMs: ownLookupBound(env.toolTimeoutMs, cfg.rewriteLookupMs, left() - 1000) }, [{ id: "auto_store_fallback", function: { name: store, arguments: JSON.stringify({ query: q, ...few }) } }]));
                 candidates = turnTools.envelope?.candidates ?? [];
                 (trace as any).fallbackSearch = q.slice(0, 60);
               } catch (err: any) {
