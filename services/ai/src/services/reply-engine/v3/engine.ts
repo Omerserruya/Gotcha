@@ -26,7 +26,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
-import { readOwnerRules, ownerAddressForm } from "../owner-rules";
+import { readOwnerRules, ownerAddressForm, renderOwnerRules } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
 import { productQuestionLine } from "../engine";
@@ -325,6 +325,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
   if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify(company) });
+  // The business's own rules (2026-11-23, replay 6: the measurement guide's link is in a rule, and the claim failed).
+  const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
+  if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
   const records: Array<{ tool: string; outcome?: string; decision?: string; args: any; content: string }> = [];
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
   let handoffWhy: string | null = null;
@@ -433,8 +436,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (text.split(/\s+/).filter(Boolean).length < 4) return null;
       const claims = o.claims.filter((c) => keep.some((x) => x.includes(String(c.value ?? "").slice(0, 25))));
       const cand = { ...o, reply: text, claims };
-      if (!check(cand).ok) return null;
+      const cv = check(cand);
+      if (!cv.ok) return null;
       (trace as any).salvaged = pieces.length - keep.length;
+      // The trace's claims are the SENT text's (2026-11-23, replay 6: salvaged clean replies counted as invented sent);
+      // the drafts' failures stay in claimsDrafts for the invented-in-draft count.
+      (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
+      trace.claims = { declared: claims.length, verified: cv.verified, failed: 0, reasons: [] };
       return cand;
     };
     let v = check(out);

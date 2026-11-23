@@ -92,7 +92,7 @@ export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: numbe
     t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
   } else {
     t.calls += (r?.trace?.calls ?? []).length;
-    if (r?.trace?.reasked) t.invented++;
+    if (r?.trace?.reasked || (r?.trace?.claimsDrafts ?? []).some((x: any) => Number(x?.failed ?? 0) > 0)) t.invented++;
     // Sent with a failed claim: never by construction (a second failure is a hand-over); counted to prove it.
     if (inventedSentV3(r)) t.inventedSent++;
     t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
@@ -635,7 +635,7 @@ async function main() {
             "",
             `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}${tr.edge ? `; edge ${tr.edgeAction}: ${tr.edge}` : ""}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
             `- v3 calls: ${(tr.calls ?? []).map((c: any) => `${c.model} ${c.ms}ms in ${c.input} (cached ${c.cached}) out ${c.output}${c.tools?.length ? ` [${c.tools.join(",")}]` : ""}`).join(" | ") || "none"}`,
-            `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
+            `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${tr.salvaged ? `; salvaged ${tr.salvaged} (drafts failed: ${(tr.claimsDrafts ?? []).map((x: any) => x?.failed ?? 0).join(",")})` : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             ...(inventedSentV3(r) ? [`- v3 INVENTED SENT: ${oneLine(inventedSentV3(r), 300)}`] : []),

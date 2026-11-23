@@ -12,12 +12,13 @@ const H = vi.hoisted(() => ({
   stores: [] as any[],
   style: {} as any,
   conv: {} as any,
+  rules: null as any,
 }));
 vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1", ...H.conv })) },
-    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style, customGuardrails: H.rules })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
     approvalRequest: { findMany: vi.fn(async () => []) },
@@ -63,6 +64,7 @@ beforeEach(() => {
   resetCueCache();
   H.style = {};
   H.conv = {};
+  H.rules = null;
   H.history = []; H.saved = []; H.stores = [{ integration: { slug: "woocommerce" } }];
   H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
 });
@@ -522,6 +524,25 @@ describe("★ replay 4 (d2e91aa3): never send a failing draft; sources the model
     const r = await runV3Turn(say("רוחב 19.5 ועומק 47.7"), d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/store was not searched/);
     expect(r.reply).toBe("מה הרוחב והעומק של הבסיס?");
+  });
+});
+
+describe("★ replay 6 (1cfd7abb): a salvaged reply is clean in the trace; the business's rules are a source", () => {
+  it("second draft fails, salvage succeeds: the trace's claims are the sent text's, the drafts kept apart", async () => {
+    const bad = { reply: "יש לנו שטיחים בעובי 2.2 מ\"מ. אנחנו הספק הגדול ביותר בארץ.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }, { kind: "fact", value: "הספק הגדול ביותר בארץ", sourceId: "K1" }] };
+    const r = await runV3Turn(say("האם יש לכם שטיחים עבים יותר?"), deps([respond(bad), respond(bad, "r2")], { knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") }));
+    expect(r.reply).toBe("יש לנו שטיחים בעובי 2.2 מ\"מ.");
+    expect(r.trace.claims.failed).toBe(0);
+    expect((r.trace as any).claimsDrafts.some((x: any) => x.failed > 0)).toBe(true);
+    const { inventedSentV3 } = await import("../scripts/replay-v2");
+    expect(inventedSentV3(r)).toBeNull();
+  });
+  it("a fact the business's own rules hold passes (the measurement guide's link)", async () => {
+    H.rules = ["כשלא מצליחים למצוא מוצר מתאים לפי המידות, שלח את המדריך https://smoovee-ltd.com/guide"];
+    const d = deps([respond({ reply: "הנה מדריך המדידה: https://smoovee-ltd.com/guide", claims: [{ kind: "fact", value: "https://smoovee-ltd.com/guide", sourceId: "business rules" }] })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("איך מודדים?"), d);
+    expect(r.trace.claims.failed).toBe(0);
+    expect(d.generate).toHaveBeenCalledTimes(1);
   });
 });
 
