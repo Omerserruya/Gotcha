@@ -34,17 +34,20 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof LA
 }
 export const LATE = Symbol("late");
 
-const KEEP = ["id", "name", "title", "price", "regular_price", "sale_price", "currency", "stock_status", "stock_quantity", "inventory_quantity", "availableForSale",
+const KEEP = ["id", "name", "title", "body_html", "descriptionHtml", "variations", "product_variations", "default_attributes", "price", "regular_price", "sale_price", "currency", "stock_status", "stock_quantity", "inventory_quantity", "availableForSale",
   "permalink", "url", "handle", "short_description", "description", "attributes", "variants", "options", "categories", "status", "number", "order_number",
   "date_created", "created_at", "total", "line_items", "shipping", "tracking", "fulfillment_status", "financial_status", "date_paid", "date_completed"];
 const strip = (s: string) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
-function compact(v: any, depth = 0): any {
+// A product's own text is where shades, undertones and materials are written (2026-11-23, replay: NE'A's shade
+// descriptions sat past the old 400-character cut): descriptions keep 1,500 characters, other strings 400.
+const LONG_TEXT = new Set(["description", "short_description", "body_html", "descriptionHtml"]);
+function compact(v: any, depth = 0, key = ""): any {
   if (v == null || depth > 3) return undefined;
-  if (typeof v === "string") return strip(v).slice(0, 400);
+  if (typeof v === "string") return strip(v).slice(0, LONG_TEXT.has(key) ? 1500 : 400);
   if (typeof v !== "object") return v;
   if (Array.isArray(v)) return v.slice(0, 8).map((x) => compact(x, depth + 1)).filter((x) => x !== undefined);
   const out: Record<string, any> = {};
-  for (const k of Object.keys(v)) if (depth > 0 || KEEP.includes(k)) { const c = compact(v[k], depth + 1); if (c !== undefined && c !== "") out[k] = c; }
+  for (const k of Object.keys(v)) if (depth > 0 || KEEP.includes(k)) { const c = compact(v[k], depth + 1, k); if (c !== undefined && c !== "") out[k] = c; }
   return out;
 }
 /** The list inside an adapter result: { ok, result: [...] } or an array, or one object. */
@@ -97,7 +100,7 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
   [...focusItems, ...itemsOf(pr).filter((p: any) => !seenIds.has(String(p?.id ?? "")))].slice(0, 8).forEach((p: any, n: number) => {
     const id = `P${n + 1}`;
     const text = JSON.stringify(compact(p));
-    blocks.push({ id, title: `Product: ${strip(p?.name ?? p?.title ?? "")}`.slice(0, 120), text: text.slice(0, 1500) });
+    blocks.push({ id, title: `Product: ${strip(p?.name ?? p?.title ?? "")}`.slice(0, 120), text: text.slice(0, 3000) });
     sources.set(id, { id, kind: "product", text });
     shown.push({ ref: String(p?.id ?? id), title: strip(p?.name ?? p?.title ?? "") });
   });

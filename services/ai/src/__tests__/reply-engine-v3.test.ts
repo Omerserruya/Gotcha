@@ -546,6 +546,34 @@ describe("★ replay 6 (1cfd7abb): a salvaged reply is clean in the trace; the b
   });
 });
 
+describe("★ final replay (5c28fc53), NE'A: the product's own text, the product in play, answer over hand-over", () => {
+  it("a long description reaches the model whole enough to hold the shades", async () => {
+    const desc = "פודרה מינרלית. ".repeat(30) + "גוונים: Light עם אנדרטון ורוד, Medium עם אנדרטון ניטרלי, Tan עם אנדרטון חם.";
+    const adapter = vi.fn(async () => ({ ok: true, result: [{ id: 9, name: "מייקאפ פודרה Cover Me", description: desc }] }));
+    const d = deps([respond({ reply: "יש שלושה גוונים: Light, Medium ו-Tan.", claims: [] })], { adapter });
+    await runV3Turn(say("איזה גוון מייקאפ יתאים לעור שלי?"), d);
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/Tan עם אנדרטון חם/);
+  });
+  it("no focus set: the last product shown is read by its id", async () => {
+    H.state = { ...H.state, offeredItems: [{ ref: "1046", title: "שפתוני מט-ליפ ולתיק! - Liptik" }] };
+    const adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 1046, name: "שפתוני מט-ליפ ולתיק! - Liptik", description: "Classtik ורוד-חום טבעי, Cocotik חום אדמדם" } } : { ok: true, result: [] }));
+    const d = deps([respond({ reply: "לפי תיאור הגוונים: Classtik ורוד-חום טבעי ו-Cocotik חום אדמדם.", claims: [] })], { adapter });
+    const r = await runV3Turn(say("אני רוצה לראות איך נראה כל צבע"), d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && c[0].args.product_id === "1046")).toBe(true);
+    expect(r.handoff).toBeNull();
+  });
+  it("a grounded answer with a side detail not stated: the answer goes, the hand-over does not", async () => {
+    const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", handoff: "gloss durability", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
+    const r = await runV3Turn(say("הטינט והגלוס עמידים?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.");
+  });
+  it("an ungrounded reply with a hand-over keeps the hand-over", async () => {
+    const r = await runV3Turn(say("יש לכם מבצע לחג?"), deps([respond({ reply: "בודקים את זה בשבילך כעת עם הנהלה.", handoff: "holiday sale" })], { knowledge: vi.fn(async () => "") }));
+    expect(r.reply).toBe(HAND);
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

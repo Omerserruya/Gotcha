@@ -36,7 +36,7 @@ import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
-import { verifyTurn, styleReasons, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
+import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
@@ -129,6 +129,18 @@ export const V3_TOOL_FLOOR_MS = 3000;
 const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;
 /** Each v3 outbound text: en and em dashes and the non-breaking hyphen become "-" (Omer: no long dashes ever). */
 export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011\u2013\u2014]/g, "-");
+/**
+ * The reply answers from this turn's sources: with its not-known and pass clauses set aside, at least six words remain,
+ * and either a declared claim verified or two of their content words are in a source.
+ */
+export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<string, V3Source>): boolean {
+  const kept = String(reply ?? "").split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x)).join(" ");
+  const ws = kept.split(/\s+/).filter(Boolean);
+  if (ws.length < 6) return false;
+  if ((claims ?? []).some((c) => c.kind !== "action" && !checkClaim(c, sources))) return true;
+  const src = [...sources.values()].filter((s) => s.kind !== "tool" || !s.action).map((s) => s.text).join("\n").toLowerCase();
+  return ws.map((w) => w.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()).filter((w) => w.length >= 4).filter((w, i, a) => a.indexOf(w) === i && src.includes(w)).length >= 2;
+}
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
@@ -206,7 +218,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // ── Prefetch ──
   const focus = String((state.facts as any)?.["_v3.focus"] ?? "");
   // Its id from the products the card says were shown.
-  const focusRef = focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "";
+  // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
+  // were discussed had no product to read; v2 read it from its state).
+  const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
+  const focusRef = focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : String(lastShown?.ref ?? "");
   const query = [incoming, focus].filter(Boolean).join(" ").slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
@@ -491,6 +506,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Never a question and a hand-over together. The model's own hand-over beside a question it asks the customer: the
   // question goes and the hand-over does not (2026-11-23, prod replay: most of v3's extra hand-overs were a clarifying
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
+  // The model's hand-over beside a grounded answer (2026-11-23, replay: "הטינט עמיד. על עמידות הגלוס לא מצוין" + a
+  // hand-over): the answer stands and the hand-over goes. One rule: hand over only when the reply does not answer.
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources)) {
+    (trace as any).handoffDroppedForAnswer = out.handoff;
+    handoff = null;
+  }
   // Only a real question: a "not known" or a pass beside it is a missing answer, and that is the hand-over.
   if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && /[?？]/.test(reply) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
@@ -512,11 +533,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.handoffWhy = handoff;
   const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
   const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));
-  const shown = pf.shown.filter((s) => s.title && reply?.includes(s.title));
+  // Named by its title or its first words (the model shortens titles).
+  const named = (t: string) => !!t && !!reply && (reply.includes(t) || (t.split(/\s+/).slice(0, 3).join(" ").length >= 6 && reply.includes(t.split(/\s+/).slice(0, 3).join(" "))));
+  const shown = pf.shown.filter((s) => named(s.title));
   const card = nextCard(state, out?.card ?? null, {
     inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
     actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
-    focus: shown.length === 1 ? shown[0].title : null,
+    focus: shown.length ? shown[shown.length - 1].title : null,
   });
   await saveState(input.tenantId, input.conversationId, lane, config.id, card as any);
   mark("save");
