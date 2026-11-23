@@ -5887,9 +5887,9 @@ describe("no team pass: look first, then answer or hand over (Omer 2026-11-23)",
     expect(r.reply).toMatch(/מתי החתונה/);
   });
 
-  it("★ A: once she gives a style, today's flow: no hold", async () => {
+  it("★ A: once she gives a style, and has answered twice (2026-11-23, MIN_DISCOVERY_ANSWERS), today's flow: no hold", async () => {
     h.agentExtra = { style: { discoveryFirst: true } };
-    h.history = [{ direction: "INBOUND", body: "אני מחפשת שמלה לחתונה", metadata: null }, { direction: "OUTBOUND", body: "מתי החתונה, ואיזה סגנון?", senderName: "AI Bot", metadata: null }];
+    h.history = [{ direction: "INBOUND", body: "אני מחפשת שמלה לחתונה", metadata: null }, { direction: "OUTBOUND", body: "מתי החתונה?", senderName: "AI Bot", metadata: null }, { direction: "INBOUND", body: "באוגוסט", metadata: null }, { direction: "OUTBOUND", body: "ואיזה סגנון?", senderName: "AI Bot", metadata: null }];
     h.responses.push({ toolCalls: [tc("q2", "woocommerce.list_products", { query: "שמלה שמנת" })] }, { toolCalls: [respond("q3", { reply: "יש לנו את Canvas Tote." })] });
     const r = await runReplyEngineTurn({ ...opts, incomingMessage: "משהו בגווני שמנת עם שרוול" }, "autonomous");
     expect((r.trace as any).discoveryHold).toBeUndefined();
