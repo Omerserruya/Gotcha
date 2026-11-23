@@ -460,6 +460,8 @@ describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from w
 describe("★ product attributes read the product (79ff72ab replay, item 1)", () => {
   it("shade, colour, size, material, a picture: product questions", () => {
     for (const m of ["איזה גוון מייקאפ יתאים לעור שלי?", "יש תמונה של הגלגלים?", "המשטח בגוון במבוק כהה זה עץ?", "רק תיק איפור קטן?"]) expect(keywordCues(m).products, m).toBe(true);
+    // Each word on its own.
+    for (const m of ["ובאיזה גוון?", "יש צילום?", "זה במבוק?"]) expect(keywordCues(m).products, m).toBe(true);
   });
   it("the product in focus is read by its id, and its data is in the context", async () => {
     H.state = { ...H.state, facts: { "_v3.focus": "משטח הזזה שקוף" }, offeredItems: [{ ref: "7", title: "משטח הזזה שקוף" }] };
