@@ -38,7 +38,7 @@ import { autoReply, oneTimeCode, sellerPitch, storyMentionOnly } from "../conver
 import { relevanceChannel } from "@chatcenter/shared/src/lib/conversation-relevance";
 import { relevanceClassifyEnabled } from "@chatcenter/shared";
 import { newTurnTools, runToolRound, lookupExtraMs, LOOKUP_MS, ORDER_READ as ORDER_READ_TOOL, type ModelToolCall, type RunnerEnv } from "./tools";
-import { notProductMatter, nothingNewFromCustomer, asksAboutProduct, ofHerKindStrict, sameAcrossLanguages, infoQuestion, knowledgeSpeaksTo, sharedTitleNounOk, teamPassIn, claimsTeam, withoutTeamClaims, saysNotKnown, passCovered, answerOnly, shortFollowUp, actionWanted, checkoutOnly, productFactQuestion, withoutUnaskedNotKnown, productInterest, withoutInventedOfferQuestion, automatedInbound, MODEL_SAYS_AUTOMATED, endsWithCannedTeamLine, inactiveOrdersIn, ackOnly, picksProduct, paymentProblem, productAskNow, dropPersonPromises, removeTeamLines, normalizeQuotes, gate1, gate3, correctionNote, safeFallback, groundedProductFallback, needlessHandoff, cleanStyle, factualProblems, isCannedTeamLine, tooThin, stripFactProblems, stripForeignScript, autoLookups, notFoundReply, normalizeDashes, promisesPerson, ignoredYes, noInfo, teamLineIn, safetyCase, statusAsk, hasStopUse, safetyWord, customerDescribesUse, stripDirectives, orderTurn, dropDanglingPrice, fixNearTitles, holdingItem, holdReply, bringsDetails, aboutHeld, dropUnaskedName, signedNames, customerAck, proceduralAsk, THANKS_REPLY_HE, THANKS_REPLY_EN, refuseWrite, paymentMethodFailure, cutPaymentFailure, fixListCount, repairUrls, spaceSentences, joinKept, offTopicHoldReply, howToLink, returnRequest, FAILURE_TOLD, gaveReason, dropSentencesMatching, asksReasonRe, namedOnce, asksOtherTopic, headNoun, ofNoun, deviceFitAsk, offeredPerson, unansweredItems, restockAsk, repeatsQuestion, productsOfNoun, dropOrphanConditional, RETURNS_WORK_RE, NO_INFO_RE, dropSentencesBy, imperativeAsk, ADDED_CLAIM, sizedItems, smallestFitting, sizePair, namesItem, apologyOnly, padsFromText, howToSafetyAsk, padLabel, noHowToInfo, nounKeys, padName, dropBrokenFragments, SILENCE_PROMISE, returnSteps, returnHowToAsk, isReturnSubject, wantsItSettled, HOLD_SETTLED_HE, HOLD_SETTLED_EN, SETTLED_NOTE, nameSizeLines, colourList, referredCandidates, focusTitle, nonProductAsk, fixCardCount, dropOrphanAlso, videoAsk, storeQueryOf, caveatHolds, fitNotStated, attributeOnlyAsk, fallbackQueryOf, describingWord, cleanStoreQuery, storeQueryWords } from "./gates";
+import { notProductMatter, nothingNewFromCustomer, asksAboutProduct, ofHerKindStrict, sameAcrossLanguages, infoQuestion, knowledgeSpeaksTo, sharedTitleNounOk, teamPassIn, discoveryHold, claimsTeam, withoutTeamClaims, saysNotKnown, passCovered, answerOnly, shortFollowUp, actionWanted, checkoutOnly, productFactQuestion, withoutUnaskedNotKnown, productInterest, withoutInventedOfferQuestion, automatedInbound, MODEL_SAYS_AUTOMATED, endsWithCannedTeamLine, inactiveOrdersIn, ackOnly, picksProduct, paymentProblem, productAskNow, dropPersonPromises, removeTeamLines, normalizeQuotes, gate1, gate3, correctionNote, safeFallback, groundedProductFallback, needlessHandoff, cleanStyle, factualProblems, isCannedTeamLine, tooThin, stripFactProblems, stripForeignScript, autoLookups, notFoundReply, normalizeDashes, promisesPerson, ignoredYes, noInfo, teamLineIn, safetyCase, statusAsk, hasStopUse, safetyWord, customerDescribesUse, stripDirectives, orderTurn, dropDanglingPrice, fixNearTitles, holdingItem, holdReply, bringsDetails, aboutHeld, dropUnaskedName, signedNames, customerAck, proceduralAsk, THANKS_REPLY_HE, THANKS_REPLY_EN, refuseWrite, paymentMethodFailure, cutPaymentFailure, fixListCount, repairUrls, spaceSentences, joinKept, offTopicHoldReply, howToLink, returnRequest, FAILURE_TOLD, gaveReason, dropSentencesMatching, asksReasonRe, namedOnce, asksOtherTopic, headNoun, ofNoun, deviceFitAsk, offeredPerson, unansweredItems, restockAsk, repeatsQuestion, productsOfNoun, dropOrphanConditional, RETURNS_WORK_RE, NO_INFO_RE, dropSentencesBy, imperativeAsk, ADDED_CLAIM, sizedItems, smallestFitting, sizePair, namesItem, apologyOnly, padsFromText, howToSafetyAsk, padLabel, noHowToInfo, nounKeys, padName, dropBrokenFragments, SILENCE_PROMISE, returnSteps, returnHowToAsk, isReturnSubject, wantsItSettled, HOLD_SETTLED_HE, HOLD_SETTLED_EN, SETTLED_NOTE, nameSizeLines, colourList, referredCandidates, focusTitle, nonProductAsk, fixCardCount, dropOrphanAlso, videoAsk, storeQueryOf, caveatHolds, fitNotStated, attributeOnlyAsk, fallbackQueryOf, describingWord, cleanStoreQuery, storeQueryWords } from "./gates";
 
 export interface EngineTurnOpts {
   tenantId: string;
@@ -1933,7 +1933,12 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   // "היי רוברטה", "בשמחה, רחל" from a "יונה רחל" signature).
   const firstName = greetingName(String(contactRow?.displayName ?? "").trim());
   const customerLine = firstName ? `Name: ${firstName}` : null;
+  // Discovery first (the employee's style.discoveryFirst, Omer 2026-11-23): a vague product ask gets a question or two
+  // before any product, until the customer gives a style or an attribute.
+  const discoveryHoldNow = discoveryHold((config as any).style, String(opts.incomingMessage ?? ""), history.filter((m: any) => m?.direction === "INBOUND").map((m: any) => String(m.body ?? "")).slice(-6));
+  if (discoveryHoldNow) (trace as any).discoveryHold = true;
   const turnPart = buildTurnPart({
+    discoveryHold: discoveryHoldNow,
     // Only on English talk, never on a bare model name, code or address in Latin letters.
     replyLanguage: locale === "en" && EN_TALK.test(String(opts.incomingMessage ?? "")) ? "English" : null,
     stateText: renderState(state),
@@ -2076,6 +2081,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   const earlierOutboundText = history.filter((m: any) => m.direction === "OUTBOUND").slice(-12)
     .map((m: any) => `${String(m.body ?? "")} ${m.metadata ? JSON.stringify(m.metadata).slice(0, 2000) : ""}`).join("\n");
   const g3Input = (o: ModelTurnOutput) => ({
+    discoveryHold: discoveryHoldNow,
     earlierOutboundText,
     reply: resolveKeysInText(o.reply, candidates),
     claims: o.claims,
@@ -2568,6 +2574,9 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
           // stopper or coupon question, with the model in the results).
           && productAskNow(opts.incomingMessage ?? "") && !namedInResults(String(opts.incomingMessage ?? ""), candidates)) {
           output = { reply: notFoundReply(locale, String(opts.incomingMessage ?? "")), stateUpdate: {}, claims: [], handoff: null, cards: [] };
+        } else if (discoveryHoldNow) {
+          // Discovery first: the question that moves the choice on, never a list (2026-11-23).
+          output = { reply: productQuestionLine(locale), stateUpdate: {}, claims: [], handoff: null, teamQuestion: null, cards: [] };
         } else if (grounded && !hedgedDraft && productFactQuestion(String(opts.incomingMessage ?? ""))) {
           // A question about the product itself, both drafts failed: the list would lose it (2026-11-23). A person takes it.
           output = { reply: "", stateUpdate: {}, claims: [], handoff: null, teamQuestion: question, cards: [] };
@@ -3181,7 +3190,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   // products from a garbled search).
   // No list for an ask that names no product ("אפשר להזמין?", rating of dcf2158e: three products nobody asked for).
   // Never under a question that offers other products; a product of the shown set is listed whatever its kind.
-  const listed = !cardChannel && productAskS && !(shown.why.includes("others") && (shownApplied || !(final.cards ?? []).length)) ? textProductList(final, prose, hersS || unfitNow.size ? candidates.map((c: any, i: number) => ((!hersS || hersS.has(i) || shownIdx.has(i + 1)) && !unfitNow.has(i) ? c : { ...c, title: "" })) : candidates, /[\u0590-\u05FF]/.test(prose) ? "he" : locale) : null;
+  const listed = !discoveryHoldNow && !cardChannel && productAskS && !(shown.why.includes("others") && (shownApplied || !(final.cards ?? []).length)) ? textProductList(final, prose, hersS || unfitNow.size ? candidates.map((c: any, i: number) => ((!hersS || hersS.has(i) || shownIdx.has(i + 1)) && !unfitNow.has(i) ? c : { ...c, title: "" })) : candidates, /[\u0590-\u05FF]/.test(prose) ? "he" : locale) : null;
   // The model's text is sanitized as the very last step (prod replay 13: "+#+#+#+#+#+" at the
   // end of a reply); the appended list is the store's exact fields and is left as it is.
   const clean = sanitizeReply(prose);
@@ -3304,6 +3313,8 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   if (reply) reply = reply.replace(/[\u2010-\u2015\u2212]/g, "-");
   const offered: OfferedItem[] = [];
   const now = new Date().toISOString();
+  // Discovery first: no card on a turn that is still asking what she needs.
+  if (discoveryHoldNow && (final.cards ?? []).length) { final = { ...final, cards: [] }; (trace as any).discoveryCardsHeld = true; }
   const cardKeys = (final.cards ?? []).map((k) => Number(/PRODUCT_(\d+)/i.exec(k)?.[1])).filter((n) => n >= 1 && n <= candidates.length);
   // The not-found line never goes out over the turn's own cards (dev round k7 on 22969e1f: the hoodie cards under "לא
   // מצאתי את זה בקטלוג"), whatever attached them.

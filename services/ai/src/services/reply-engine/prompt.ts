@@ -223,6 +223,8 @@ export function buildStablePrefix(p: PrefixInput): string {
 }
 
 export interface TurnPartInput {
+  /** Discovery first holds this turn: a vague product ask, no style or attribute yet (Omer 2026-11-23). */
+  discoveryHold?: boolean;
   stateText: string;
   summary: string | null;
   knowledge: string | null;
@@ -253,6 +255,7 @@ export function buildTurnPart(t: TurnPartInput): string {
   if (t.replyLanguage) parts.push(`## Reply language\nThe customer writes in ${t.replyLanguage}: reply in ${t.replyLanguage}, whatever the language of the business's texts.`);
   if (t.customer) parts.push(`## Customer\n${t.customer}`);
   parts.push(`## State\n${t.stateText}`);
+  if (t.discoveryHold) parts.push("## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no search, no card, no product name, no price. Once they give a style or a detail, search and show.");
   if (t.summary) parts.push(`## Earlier in this conversation (summary)\n${t.summary}`);
   if (t.activeSkill) parts.push(`## Playbook in use (already open; read_skill only to switch to another)\n${t.activeSkill}`);
   if (t.pendingApprovals.length) parts.push(`## Waiting for a person's approval\n${t.pendingApprovals.map((a) => `- ${a}`).join("\n")}`);

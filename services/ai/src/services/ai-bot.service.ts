@@ -135,7 +135,7 @@ import { runShadowEvaluationInBackground, toShadowContext } from "./reasoner/sha
 import { agentLoopMode } from "./agent-loop/flags";
 import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
 import { machineInbound } from "./reply-engine/engine";
-import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite } from "./reply-engine/gates";
+import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryHold } from "./reply-engine/gates";
 import { agentKernelEligible } from "./agent-loop/operation-status"; // TEMPORARY migration routing floor
 import { runAgentLoopForBotTurn } from "./agent-loop/bot-loop-adapter";
 import { executeAction, type PlannedAction } from "./action-executor.service";
@@ -3011,6 +3011,13 @@ async function generateAIBotReplyInner(
   // real product tool is offered, force the search this turn; when ready but
   // the tool is absent, steer to an honest handoff instead of a fake search.
   let discoveryForceTool: string | null = null;
+  // Discovery first (the employee's style.discoveryFirst, Omer 2026-11-23): a vague product ask gets a question or two
+  // before any product; no search is forced or run for it until the customer gives a style or an attribute.
+  const discoveryHoldNow = discoveryHold((config as any).style, opts.incomingMessage ?? "", (messages as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? "")).slice(-6));
+  if (discoveryHoldNow) {
+    chatMessages.push({ role: "system", content: "Discovery first (the business's setting): the customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO products yet: no search, no product, no card, no price. Once they give a style or a detail, search and show." });
+    console.log(`[ai-bot][discovery-first] holding the search for a vague ask conv=${opts.conversationId}`);
+  }
   let discoveryPreSearch: { tool: string; args: Record<string, unknown> } | null = null;
   // This turn answers a question about a product the customer named: the
   // reply is the model's answer, with the product attached (not replaced).
@@ -3082,7 +3089,7 @@ async function generateAIBotReplyInner(
           chatMessages.push({ role: "system", content: buildWooLookupDirective(disc.decision.inquiry, replyLocale) });
         }
         console.log(`[ai-bot][discovery] lookup inquiry=${disc.decision.inquiry} tool=${disc.decision.tool} conv=${opts.conversationId}`);
-      } else if (disc.decision?.kind === "execute") {
+      } else if (disc.decision?.kind === "execute" && !discoveryHoldNow) {
         discoveryRecommend = true;
         discoveryForceTool = disc.decision.tool;
         // Latency (a), behind AI_PRESEARCH (on by default only on dev): the
@@ -3487,7 +3494,7 @@ async function generateAIBotReplyInner(
   // adds. It runs here, its results go in the prompt, and nothing is forced:
   // the model answers from them in one round, or searches itself as before.
   let presearch2: { args: Record<string, unknown>; content: string } | null = null;
-  if (!choiceShortCircuit && preSearch2Enabled() && wooTurn && !discoveryForceTool && !ackOverCards
+  if (!choiceShortCircuit && !discoveryHoldNow && preSearch2Enabled() && wooTurn && !discoveryForceTool && !ackOverCards
     && toolFunctionNames.includes("woocommerce.list_products") && !storeQuestion(opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)
     // A colour or a size goes into the attribute search the model writes (urban-e29).
@@ -3542,7 +3549,7 @@ async function generateAIBotReplyInner(
   // conversation's language. Found: the model answers from it and it is carded;
   // nothing: the model is told so (and the empty-search team offer follows).
   let storeAskSearched = false;
-  if (!choiceShortCircuit && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+  if (!choiceShortCircuit && !discoveryHoldNow && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
     && toolFunctionNames.includes("woocommerce.list_products") && storeProductAsk(messages as any[], opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)) {
     try {
@@ -3585,7 +3592,7 @@ async function generateAIBotReplyInner(
   // The customer names a kind of product and nothing searched for it this turn:
   // search, so a live card shows (urban-e28: "היא אוהבת צעיפים" was answered from
   // the knowledge text, a Latin title and a snapshot price, and no card).
-  if (!choiceShortCircuit && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+  if (!choiceShortCircuit && !discoveryHoldNow && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
     && toolFunctionNames.includes("woocommerce.list_products") && namesProduct(opts.incomingMessage ?? "") && !storeQuestion(opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)) {
     chatMessages.push({
