@@ -38,7 +38,8 @@ export function renderCard(s: ConversationStateRecord, pendingApprovals: Array<{
   const pend = [...(s.pending ?? []).map((p: any) => p?.text).filter(Boolean), ...pendingApprovals.map((a) => `${a.tool} waiting for approval${a.summary ? `: ${a.summary}` : ""}`)];
   if (pend.length) lines.push(`- actions already sent or waiting (never send again; answer "any update?" from these): ${pend.join("; ")}`);
   if (f[IDENTITY]) lines.push(`- verified identity: ${String(f[IDENTITY])}`);
-  if (f[HANDOFF]) lines.push(`- hand-over: ${String(f[HANDOFF])}`);
+  // The earlier hand-over is not shown (2026-11-23, prod replay: "השיחה כבר הועברה" made the model hand over again on
+  // a plain question): the worker decides who answers; when the AI is asked, it answers.
   if (s.summary) lines.push(`- summary so far: ${s.summary}`);
   return lines.join("\n");
 }

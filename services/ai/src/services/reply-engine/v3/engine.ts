@@ -364,10 +364,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // gave "רוחב 18 ס״מ ועומק 35 ס״מ"; v2's unlooked_pass rule). A hand-over for missing information with no lookup this
   // turn is not taken: the engine looks (the store on her last messages, the knowledge when none was fetched) and the
   // model answers again from what was found. Once.
-  if (out?.handoff && !skipModel && !records.length && !discovery.hold && !discovery.noCards) {
+  // By kind (2026-11-23, prod replay: a knowledge search alone ran, and the measurements turn never read the store).
+  const productLooked = records.some((r) => /(?:list_products|search_products|get_product)$/.test(r.tool)) || pf.blocks.some((b) => b.id.startsWith("P"));
+  const knowledgeLooked = records.some((r) => r.tool === "search_knowledge") || pf.blocks.some((b) => b.id.startsWith("K"));
+  if (out?.handoff && !skipModel && !(productLooked && knowledgeLooked) && !discovery.hold && !discovery.noCards) {
     const recent = [...inboundAll.slice(-3), incoming].filter((m, i, a) => a.indexOf(m) === i).join(" ").slice(0, 400);
-    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming)) && !pf.blocks.some((b) => b.id.startsWith("P"));
-    const wantKnowledge = !pf.blocks.some((b) => b.id.startsWith("K"));
+    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming)) && !productLooked;
+    const wantKnowledge = !knowledgeLooked;
     if (wantProducts || wantKnowledge) {
       const more = await prefetch({ cues: { knowledge: wantKnowledge, products: wantProducts, orders: false, why: ["before_handoff"] }, query: recent, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
       // Ids after the ones the turn already has.
@@ -396,7 +399,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
       if (claimsTeam(o.reply) || PUSH_BACK.test(o.reply)) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
       // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
-      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply))) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
+      // A partial answer stands (Supervisor's item 4): what is left once every not-known or pass clause is set aside
+      // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
+      const answered = o.reply.split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
+      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
       if (/[\u2013\u2014]/.test(o.reply)) st.push("style: no long dashes (use a comma or a full stop)");
       return { ...r, ok: r.ok && !st.length, failed: [...r.failed, ...st.map((reason) => ({ reason }))] };
     };

@@ -13,7 +13,7 @@ const re = (words: string) => new RegExp(`${H}(?:[והבלמש]{0,2})(?:${words}
 export const ORDER_CUE = re("הזמנה|הזמנתי|ההזמנה|הזמנות|משלוח|המשלוח|שליח|חבילה|החבילה|מעקב|הגיע|הגיעה|הגיעו|לא הגיע|החלפה|להחליף|החזרה|להחזיר|זיכוי|ביטול|לבטל|order|orders|delivery|shipping|tracking|refund|return|exchange|cancel");
 // Always the business's own facts (2026-11-23, dev: "מה שעות הפעילות שלכם?" was handed over with the hours in the
 // knowledge): hours, open, address, branch, phone, delivery.
-export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נסגר|סגורים|ימי|ימים|עובדים|פעילות|סניף|סניפים|כתובת|מיקום|איפה אתם|טלפון|משלוח|משלוחים|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|מזומן|ביט|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
+export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נסגר|סגורים|ימי|ימים|עובדים|פעילות|סניף|סניפים|כתובת|מיקום|איפה אתם|טלפון|משלוח|משלוחים|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|לשלם|משלמים|מזומן|ביט|אשראי|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
 export const PRODUCT_CUE = re("מוצר|מוצרים|דגם|מידה|מידות|צבע|צבעים|חומר|עשוי|מלאי|במלאי|מחיר|עולה|כמה עולה|יש לכם|יש לך|מחפש|מחפשת|מתאים|מתאימה|רוחב|אורך|עומק|גובה|משקל|ס\"מ|product|size|colou?r|material|stock|price|cost|fit|recommend");
 
 /** Phrases whose meaning, by embedding, also cues a part (cached once per process). */
@@ -32,7 +32,9 @@ export function keywordCues(incoming: string, card?: { stage?: string | null; pe
   const why: string[] = [];
   if (smallTalk(t)) return { knowledge: false, products: false, orders: false, why: ["small_talk"] };
   const orders = ORDER_CUE.test(t) || !!card?.pendingOrder || /order|החלפה|החזרה|משלוח/i.test(String(card?.stage ?? ""));
-  const knowledge = KNOWLEDGE_CUE.test(t) || (/\?|מה|איך|למה|האם|מתי|כמה|what|how|why|when/i.test(t) && !orders);
+  // Any question reads the knowledge, an order question too (2026-11-23, prod replay: "נשמח להגיע לנשר, האם שם ניתן לשלם
+  // במקום?" cued orders on "להגיע" and so no knowledge, and the policy that answers it was never fetched).
+  const knowledge = KNOWLEDGE_CUE.test(t) || /\?|מה|איך|למה|האם|מתי|כמה|אפשר|ניתן|what|how|why|when|can i/i.test(t);
   const products = PRODUCT_CUE.test(t);
   if (orders) why.push("orders:kw");
   if (knowledge) why.push("knowledge:kw");
