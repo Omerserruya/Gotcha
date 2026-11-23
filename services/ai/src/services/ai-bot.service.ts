@@ -5801,6 +5801,11 @@ async function generateAIBotReplyInner(
         replyText = offered;
       }
     }
+  } else if (productEnvelope && discoveryNoCards) {
+    // Discovery first holds the cards this turn (held, a bare price ask, another question): the renderer never
+    // touches the text either (2026-11-23, Medina dev: the checked price answer was replaced with a veil's
+    // description from the turn's search). The checked text goes out as it is.
+    console.log(`[ai-bot][discovery-first] no product render this turn (${discovery.why}); the checked text stands conv=${opts.conversationId}`);
   } else if (productEnvelope) {
     // Does this channel have somewhere better to put products than a
     // sentence? The capability map answers, not this file.
