@@ -5876,6 +5876,32 @@ describe("no team pass: look first, then answer or hand over (Omer 2026-11-23)",
     expect(r.reply ?? "").not.toMatch(/תרצי/);
   });
 
+  it("★ A: discovery first on: a vague ask is asked about, nothing is searched for it, and no card goes out", async () => {
+    h.agentExtra = { style: { discoveryFirst: true } };
+    h.responses.push({ toolCalls: [respond("q1", { reply: "איזה כיף! מתי החתונה, ואיזה סגנון את אוהבת?", cards: ["PRODUCT_1"] })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "אני מחפשת שמלה לחתונה" }, "autonomous");
+    expect((r.trace as any).discoveryHold).toBe(true);
+    expect(String(h.calls[0].messages.map((m: any) => m.content).join("\n"))).toMatch(/## Discovery first/);
+    expect(r.trace.gate3.problems.map((p: any) => p.kind)).not.toContain("no_search");
+    expect(h.staged).toEqual([]);
+    expect(r.reply).toMatch(/מתי החתונה/);
+  });
+
+  it("★ A: once she gives a style, today's flow: no hold", async () => {
+    h.agentExtra = { style: { discoveryFirst: true } };
+    h.history = [{ direction: "INBOUND", body: "אני מחפשת שמלה לחתונה", metadata: null }, { direction: "OUTBOUND", body: "מתי החתונה, ואיזה סגנון?", senderName: "AI Bot", metadata: null }];
+    h.responses.push({ toolCalls: [tc("q2", "woocommerce.list_products", { query: "שמלה שמנת" })] }, { toolCalls: [respond("q3", { reply: "יש לנו את Canvas Tote." })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "משהו בגווני שמנת עם שרוול" }, "autonomous");
+    expect((r.trace as any).discoveryHold).toBeUndefined();
+    expect(String(h.calls[0].messages.map((m: any) => m.content).join("\n"))).not.toMatch(/## Discovery first/);
+  });
+
+  it("★ A default off: the same vague ask is not held", async () => {
+    h.responses.push({ toolCalls: [respond("q4", { reply: "מתי החתונה?" })] }, { toolCalls: [respond("q5", { reply: "מתי החתונה?" })] });
+    const r = await runReplyEngineTurn({ ...opts, incomingMessage: "אני מחפשת שמלה לחתונה" }, "autonomous");
+    expect((r.trace as any).discoveryHold).toBeUndefined();
+  });
+
   it("★ the prompt teaches no team pass and gives the approved line", async () => {
     h.responses.push({ toolCalls: [respond("pr1", { reply: "בטח." })] });
     await runReplyEngineTurn(opts, "autonomous");

@@ -458,6 +458,28 @@ export function withoutInventedOfferQuestion(reply: string, herWords: string[]):
   if (herWords.some((m) => OFFER_WORDS.test(String(m ?? "")))) return String(reply ?? "");
   return dropDanglingConnectors(dropSentencesBy(String(reply ?? ""), OFFER_QUESTION));
 }
+/**
+ * Discovery first (Omer 2026-11-23, the employee's style.discoveryFirst, default off): a vague product ask ("אני
+ * מחפשת שמלה לחתונה") gets one or two discovery questions (when, what style) and no forced search or cards, until the
+ * customer gives a style or an attribute (a colour, a size, a material, a style word, a budget, a measurement) in
+ * this message or an earlier one. Asking to see ("תראו לי", "מה יש לכם"), naming a product, or asking a price or
+ * stock always lifts it.
+ */
+const STYLE_WORDS = /(?<![\u0590-\u05FF])[והבלמש]?(?:קלאסי|קלאסית|מודרני|מודרנית|בוהו|בוהמיין|מינימליסטי|מינימליסטית|אלגנטי|אלגנטית|רומנטי|רומנטית|וינטג'?|כפרי|כפרית|ספורטיבי|ספורטיבית|צנוע|צנועה|קליל|קלילה|ערב|יומיומי|יומיומית|מבריק|מט|תחרה|שרוול|שרוולים|ארוך|ארוכה|קצר|קצרה|מקסי|מידי|מיני|צמוד|צמודה|רחב|רחבה|מחויט|מחויטת|גוון|גווני|בגוון|בגווני|סגנון)(?![\u0590-\u05FF])|\b(?:classic|modern|boho|minimal|elegant|romantic|vintage|casual|long|short|maxi|midi|mini|lace|sleeves?)\b/iu;
+const ASK_TO_SEE = /(?<![\u0590-\u05FF])(?:תראו|תראי|תראה|תציגו|תציגי|הראי|להראות|להציג)(?![\u0590-\u05FF])|(?<![\u0590-\u05FF])מה\s+יש\s+(?:לכם|לך|אצלכם)|(?<![\u0590-\u05FF])(?:כמה\s+(?:זה\s+)?עול|מחיר|במלאי|יש\s+במלאי)|\b(?:show me|what do you have|how much|in stock)\b/iu;
+export function attributeGiven(t: string): boolean {
+  const x = String(t ?? "");
+  return COLOURS.some((c) => COLOUR_RE(c).test(x)) || STYLE_WORDS.test(x) || MATERIAL_ASK.test(x) || /\d+(?:[.,]\d+)?\s*(?:ס["״']?מ|cm|x|×|\*)/iu.test(x) || /(?<![\u0590-\u05FF])(?:תקציב|עד\s+\d|\d+\s*שקל|₪)/u.test(x) || /(?<![\u0590-\u05FF])(?:מידה|מידות|XS|S|M|L|XL)(?![\u0590-\u05FFa-z])/u.test(x);
+}
+export const discoveryFirstOn = (style: unknown) => { let s: any = style; if (typeof s === "string") { try { s = JSON.parse(s); } catch { s = null; } } return !!s && typeof s === "object" && s.discoveryFirst === true; };
+export function discoveryHold(style: unknown, incoming: string, earlierInbound: string[] = []): boolean {
+  if (!discoveryFirstOn(style)) return false;
+  const now = String(incoming ?? "");
+  if (!(productAskNow(now) || productInterest(now))) return false;
+  if (ASK_TO_SEE.test(now)) return false;
+  return ![now, ...earlierInbound].some(attributeGiven);
+}
+
 /** She says what she is interested in, asking nothing yet ("אני מתעניינת בכמה משטחים"). */
 export const productInterest = (incoming: string) => /(?<![\u0590-\u05FF])(?:מתעניינ(?:ת|ים|ות)?|מחפש(?:ת|ים|ות)?|מעוניינ(?:ת|ים)?|רוצה\s+לקנות|רוצה\s+להזמין)(?![\u0590-\u05FF])|\b(?:interested in|looking for)\b/iu.test(String(incoming ?? ""));
 export const withoutUnaskedNotKnown = (reply: string) => dropDanglingConnectors(dropSentencesBy(String(reply ?? ""), NOT_KNOWN));
@@ -1641,6 +1663,8 @@ export interface Gate3Input {
   /** The owner's hand-over rule the handoff names (its number), and how many were loaded this turn. */
   handoffRule?: number | null;
   ownerHandoverRules?: number;
+  /** Discovery first holds this turn (discoveryHold): no search or product is pushed on the reply. */
+  discoveryHold?: boolean;
   /** The address form the owner's rules set for the customer (ownerAddressForm), when they set one. */
   ownerAddress?: AddressForm | null;
   /** A tool this turn needs a person (an approval, a denied action): a handoff may follow. */
@@ -1751,7 +1775,7 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   if (needlessHandoff(i.handoff, i.recentInbound ?? [i.incomingMessage], !!i.toolsNeedPerson, citesOwnerHandover(i.handoffRule, i.ownerHandoverRules), i.tools.some((t) => t.tool === "search_knowledge") && NOT_KNOWN.test(reply))) problems.push({ kind: "needless_handoff" });
   // Products this turn mean a search ran.
   const recommendUnsearched = ASKS_RECOMMEND.test(i.incomingMessage ?? "") && i.toolsOffered.some((n) => /list_products|search_products/i.test(n)) && !i.tools.some((t) => /list_products|search_products|get_product/i.test(t.tool));
-  if (!i.candidateCount && (recommendUnsearched || photoInsteadOfSearch(reply, i.incomingMessage, i.tools, i.toolsOffered, !!i.teamQuestion) || purchaseWithoutSearch(i.incomingMessage, i.tools, i.toolsOffered)
+  if (!i.discoveryHold && !i.candidateCount && (recommendUnsearched || photoInsteadOfSearch(reply, i.incomingMessage, i.tools, i.toolsOffered, !!i.teamQuestion) || purchaseWithoutSearch(i.incomingMessage, i.tools, i.toolsOffered)
     // A text channel: products named from the knowledge alone get no name, price or link (prod replay 11).
     || (!i.cardsChannel && namesProductsUnsearched(reply, i.incomingMessage, i.tools, i.toolsOffered))
     // Any channel: "יש כמה מטפחות..." or "נחפש..." with no store read this turn (rating of dcf2158e, Tehila: three
@@ -1780,7 +1804,7 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   if (pictures.length) problems.push({ kind: "card_reference", claims: pictures });
   const dangling = danglingReferences(reply, (!!i.cardsChannel && i.cards.length > 0) || !!i.listAppended, i.incomingMessage ?? "").filter((x) => !pictures.includes(x));
   if (dangling.length) problems.push({ kind: "dangling_reference", claims: dangling });
-  if (noRecommendation(reply, i.incomingMessage, i.candidateCount, i.recentInbound ?? [], (i.previousBotReplies ?? []).at(-1) ?? "", i.candidateTitles ?? [])) problems.push({ kind: "no_recommendation" });
+  if (!i.discoveryHold && noRecommendation(reply, i.incomingMessage, i.candidateCount, i.recentInbound ?? [], (i.previousBotReplies ?? []).at(-1) ?? "", i.candidateTitles ?? [])) problems.push({ kind: "no_recommendation" });
   const payment = ungroundedPayment(reply, i.tools);
   if (payment.length) problems.push({ kind: "ungrounded_payment", claims: payment, teamOpen: !!i.openTeamText && PAYMENT_WORDS.test(i.openTeamText) });
   const inactive = unlabelledInactiveOrders(reply, i.tools, i.knownInactiveOrders ?? []);
