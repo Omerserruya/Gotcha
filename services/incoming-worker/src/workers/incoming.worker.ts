@@ -4,6 +4,8 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { handleApprovalButtonReply } from "../services/whatsapp-approval-inbound.service";
+// Deep import: the v3 pure helpers, because this file's tests mock the barrel.
+import { v3QueueEnabled, v3InflightKey, markInboundInflight, clearInboundInflight } from "@chatcenter/shared/src/lib/v3-turn";
 import { prisma, createWorker, type AutomationEventJob, IncomingMessageJob, IncomingCommentJob, OutboundEchoJob, WebhookTriggerJob, HistoricalImportChunkJob, analyticsQueue, outgoingMessageQueue, publishEvent, decryptCredentials, metaGraphBaseUrl, suggestBySameName, isInboundExcluded, probeUploadsDir, describeUploadsProbe, classifyMediaFailure, reportOperationalFailure, ERROR_CODES, type MediaFailureReason, type InboundReferral } from "@chatcenter/shared";
 import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
 import { attachConversationAccount, conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
@@ -1263,11 +1265,19 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     console.log(`[incoming-worker] duplicate delivery dropped channel=${data.channel} tenant=${data.tenantId} mid=...${String(claimArgs.externalMessageId).slice(-12)}`);
     return;
   }
+  // Reply engine v3 queue path: the inbound is "in flight" until it reaches the turn queue or is dropped, so
+  // a turn about to start waits for it (lib/v3-turn markInboundInflight). Never blocks the inbound.
+  const inflight = v3QueueEnabled(data.tenantId) && data.normalizedMessage?.senderId && data.normalizedMessage?.externalMessageId
+    ? { key: v3InflightKey(data.tenantId, data.channelAccountId, data.normalizedMessage.senderId), member: String(data.normalizedMessage.externalMessageId) }
+    : null;
+  if (inflight) await markInboundInflight(inflight.key, inflight.member).catch(() => undefined);
   try {
     await processIncomingMessage(job as Job<IncomingMessageJob>);
   } catch (err) {
     if (claim === "claimed") await releaseInboundClaim(claimArgs);
     throw err;
+  } finally {
+    if (inflight) await clearInboundInflight(inflight.key, inflight.member).catch(() => undefined);
   }
 }
 

@@ -22,6 +22,11 @@ import {
   v3CoalesceMs,
   v3Enabled,
   v3QueueEnabled,
+  v3InflightKey,
+  v3InflightMaxMs,
+  markInboundInflight,
+  clearInboundInflight,
+  countInboundInflight,
   v3TenantCap,
   v3TurnConcurrency,
   type V3Redis,
@@ -124,6 +129,22 @@ describe("pending inbounds", () => {
     expect(await drainPendingInbounds("c", r)).toEqual(["m1", "m2", "m3"]);
     await restorePendingInbounds("c", [], r);
     expect(await drainPendingInbounds("c", r)).toEqual([]);
+  });
+});
+
+describe("inbounds in flight", () => {
+  it("count until cleared, and an entry past its TTL (a crashed job) stops counting", async () => {
+    const r = fakeRedis();
+    const key = v3InflightKey("t", "acc", "972500000000");
+    expect(key).toBe("v3:inflight:t:acc:972500000000");
+    await markInboundInflight(key, "wamid.1", r, 1000);
+    await markInboundInflight(key, "wamid.2", r, 1000);
+    expect(await countInboundInflight(key, r, 1500)).toBe(2);
+    await clearInboundInflight(key, "wamid.1", r);
+    expect(await countInboundInflight(key, r, 1500)).toBe(1);
+    expect(await countInboundInflight(key, r, 1000 + 15_000)).toBe(0);
+    expect(v3InflightMaxMs({})).toBe(6000);
+    expect(v3InflightMaxMs({ ENGINE_V3_INFLIGHT_MAX_MS: "0" })).toBe(0);
   });
 });
 

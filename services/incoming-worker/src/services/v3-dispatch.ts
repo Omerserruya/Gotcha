@@ -5,6 +5,8 @@ import {
   looksUnfinished,
   v3CoalesceMs,
   v3TurnQueue,
+  v3InflightKey,
+  clearInboundInflight,
   type V3TurnJob,
 } from "@chatcenter/shared";
 
@@ -33,6 +35,9 @@ export interface EnqueueV3Input {
   messageId: string | null;
   body: string;
   startSkillId?: string | null;
+  /** The conversation's channel account and customer id: the key of its in-flight inbounds. */
+  channelAccountId?: string | null;
+  customerExternalId?: string | null;
 }
 
 export interface V3DispatchDeps {
@@ -42,6 +47,9 @@ export interface V3DispatchDeps {
   newestInbound: (tenantId: string, conversationId: string) => Promise<string | null>;
   now: () => number;
   coalesceMs: () => number;
+  /** The inbound's provider id (its in-flight entry), or null. */
+  externalIdOf: (tenantId: string, messageId: string) => Promise<string | null>;
+  clearInflight: (key: string, member: string) => Promise<void>;
 }
 
 async function newestInbound(tenantId: string, conversationId: string): Promise<string | null> {
@@ -53,6 +61,11 @@ async function newestInbound(tenantId: string, conversationId: string): Promise<
   return row?.id ?? null;
 }
 
+async function externalIdOf(tenantId: string, messageId: string): Promise<string | null> {
+  const row = await prisma.message.findFirst({ where: { id: messageId, tenantId }, select: { externalMessageId: true } });
+  return row?.externalMessageId ?? null;
+}
+
 const defaults: V3DispatchDeps = {
   push: pushPendingInbound,
   cancel: requestCancel,
@@ -60,6 +73,8 @@ const defaults: V3DispatchDeps = {
   newestInbound,
   now: () => Date.now(),
   coalesceMs: () => v3CoalesceMs(),
+  externalIdOf,
+  clearInflight: (key, member) => clearInboundInflight(key, member),
 };
 
 export async function enqueueV3Turn(input: EnqueueV3Input, deps: V3DispatchDeps = defaults): Promise<boolean> {
@@ -70,6 +85,12 @@ export async function enqueueV3Turn(input: EnqueueV3Input, deps: V3DispatchDeps 
     return false;
   }
   const pending = await deps.push(conversationId, messageId);
+  // It is pending now, so no longer in flight: its own turn must not wait for it.
+  const inflightKey = input.channelAccountId && input.customerExternalId ? v3InflightKey(tenantId, input.channelAccountId, input.customerExternalId) : null;
+  if (inflightKey) {
+    const ext = await deps.externalIdOf(tenantId, messageId).catch(() => null);
+    if (ext) await deps.clearInflight(inflightKey, ext).catch(() => undefined);
+  }
   const running = await deps.cancel(conversationId);
   if (running !== "none") console.log(`[v3] conv=${conversationId}: a turn was running, ${running === "cancelled" ? "cancelled to answer both" : "committed, a follow-up turn answers this"}`);
   const wait = looksUnfinished(input.body) || pending > 1 ? deps.coalesceMs() : 0;
@@ -79,6 +100,7 @@ export async function enqueueV3Turn(input: EnqueueV3Input, deps: V3DispatchDeps 
     aiAgentId,
     messageId,
     enqueuedAt: deps.now(),
+    ...(inflightKey ? { inflightKey } : {}),
     ...(input.startSkillId ? { startSkillId: input.startSkillId } : {}),
   };
   await deps.add("turn", data, {

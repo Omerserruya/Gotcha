@@ -13,10 +13,15 @@ import { enqueueV3Turn, type V3DispatchDeps } from "../services/v3-dispatch";
 
 function deps(pendingAfterPush = 1, running: "none" | "cancelled" | "committed" = "none") {
   const added: any[] = [];
-  const d: V3DispatchDeps & { added: any[]; pushed: any[]; cancelled: string[] } = {
+  const d: V3DispatchDeps & { added: any[]; pushed: any[]; cancelled: string[]; cleared: any[] } = {
     added,
     pushed: [],
     cancelled: [],
+    cleared: [],
+    externalIdOf: async () => "wamid.1",
+    clearInflight: async (key: string, member: string) => {
+      d.cleared.push([key, member]);
+    },
     push: vi.fn(async (c: string, m: string) => {
       d.pushed.push([c, m]);
       return pendingAfterPush;
@@ -81,5 +86,19 @@ describe("enqueueV3Turn", () => {
     const d = deps();
     await enqueueV3Turn({ ...base, startSkillId: "SK" }, d);
     expect(d.added[0].data.startSkillId).toBe("SK");
+  });
+
+  it("★ the inbound is no longer in flight once it is pending, and the job carries the customer's in-flight key", async () => {
+    const d = deps();
+    await enqueueV3Turn({ ...base, channelAccountId: "acc", customerExternalId: "972500000001" }, d);
+    expect(d.cleared).toEqual([["v3:inflight:T:acc:972500000001", "wamid.1"]]);
+    expect(d.added[0].data.inflightKey).toBe("v3:inflight:T:acc:972500000001");
+  });
+
+  it("without the conversation's customer: no key, nothing cleared", async () => {
+    const d = deps();
+    await enqueueV3Turn(base, d);
+    expect(d.cleared).toEqual([]);
+    expect(d.added[0].data.inflightKey).toBeUndefined();
   });
 });

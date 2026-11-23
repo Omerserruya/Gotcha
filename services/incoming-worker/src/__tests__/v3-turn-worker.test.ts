@@ -22,8 +22,11 @@ import {
   requestCancel,
   setActiveTurn,
   setTurnStage,
+  markInboundInflight,
+  clearInboundInflight,
+  v3InflightKey,
 } from "@chatcenter/shared";
-import { runV3TurnJob, V3BrainAborted, type V3TurnEffects, type V3BrainInput } from "../workers/v3-turn.worker";
+import { runV3TurnJob, processV3TurnJob, V3BrainAborted, type V3TurnEffects, type V3BrainInput } from "../workers/v3-turn.worker";
 
 const job = (over: Record<string, unknown> = {}) => ({ tenantId: "T", conversationId: "C", aiAgentId: "A", messageId: "m1", enqueuedAt: 1000, ...over }) as any;
 
@@ -258,5 +261,85 @@ describe("recovery", () => {
     const fx = effects();
     await runV3TurnJob(job(), fx);
     expect(fx.calls.brain[0].inboundIds).toEqual(["m1"]);
+  });
+});
+
+/**
+ * ★ dev 2026-11-23, conversation A: "היי", then "יש לכם משלוח חינם?" 0.4 s later. Relevance labelling took
+ * 1.9 s and 3.5 s before each dispatch, so the 1 s wait (counted from the dispatch) never saw the second
+ * message, and the second turn's brain call came back aborted (499) though nobody cancelled it: no reply.
+ */
+describe("dev burst, conversation A", () => {
+  const key = v3InflightKey("T", "acc", "972500000001");
+
+  it("★ the first turn waits while the second message is still on its way in, then answers both at once", async () => {
+    // m1 dispatched (its own in-flight entry already cleared); m2 is still being labelled.
+    await pushPendingInbound("C", "m1");
+    await markInboundInflight(key, "wamid.2", undefined, clock);
+    const fx = effects();
+    const j1 = job({ inflightKey: key, enqueuedAt: clock });
+    expect(await runV3TurnJob(j1, fx)).toEqual({ kind: "wait", ms: 200 });
+    expect(fx.calls.brain).toHaveLength(0);
+    // m2 reaches the queue 3.5 s later.
+    clock += 900;
+    await pushPendingInbound("C", "m2");
+    await clearInboundInflight(key, "wamid.2");
+    expect((await runV3TurnJob(j1, fx)).kind).toBe("replied");
+    expect(fx.calls.brain).toHaveLength(1);
+    expect(fx.calls.brain[0].inboundIds).toEqual(["m1", "m2"]);
+  });
+
+  it("the wait is bounded: past ENGINE_V3_INFLIGHT_MAX_MS the turn starts anyway", async () => {
+    await pushPendingInbound("C", "m1");
+    await markInboundInflight(key, "wamid.stuck", undefined, clock);
+    clock += 6000;
+    await markInboundInflight(key, "wamid.stuck", undefined, clock);
+    expect((await runV3TurnJob(job({ inflightKey: key, enqueuedAt: clock - 6000 }), effects())).kind).toBe("replied");
+  });
+
+  it("★ the second turn's brain call comes back aborted though nobody cancelled it: tried once more, answering both", async () => {
+    // Turn 1 runs for "היי" and is cancelled by the second message, exactly as dev logged.
+    await pushPendingInbound("C", "m1");
+    const b = heldBrain();
+    const t1 = runV3TurnJob(job(), effects({ brain: b.brain }));
+    await b.started;
+    await pushPendingInbound("C", "m2");
+    expect(await requestCancel("C")).toBe("cancelled");
+    expect(await t1).toEqual({ kind: "cancelled" });
+
+    // Turn 2: the brain's route answers 499 (an abort keyed to the wrong turn).
+    let calls = 0;
+    const fx = effects({
+      brain: async (input) => {
+        fx.calls.brain.push(input);
+        if (calls++ === 0) throw new V3BrainAborted();
+        return { reply: "כן, משלוח חינם מעל 200 ש״ח.", handoff: null };
+      },
+    });
+    const j2 = { id: "v3-turn-m2", data: job({ messageId: "m2" }), updateData: vi.fn(), moveToDelayed: vi.fn() } as any;
+    const requeued: any[] = [];
+    await processV3TurnJob(j2, "tok", fx, async (data, jobId) => { requeued.push({ data, jobId }); });
+    expect(requeued).toEqual([{ data: expect.objectContaining({ retries: 1, conversationId: "C" }), jobId: "v3-turn-m2-r1" }]);
+    expect(fx.calls.outbox).toHaveLength(0);
+    expect(fx.calls.handoff).toHaveLength(0);
+
+    // The retry answers both messages in one reply.
+    expect((await runV3TurnJob(requeued[0].data, fx)).kind).toBe("replied");
+    expect(fx.calls.brain[1].inboundIds).toEqual(["m1", "m2"]);
+    expect(fx.calls.outbox[0].body).toBe("כן, משלוח חינם מעל 200 ש״ח.");
+  });
+
+  it("aborted again on the retry: a person takes it, never silence", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({ brain: async () => { throw new V3BrainAborted(); } });
+    expect(await runV3TurnJob(job({ retries: 1 }), fx)).toEqual({ kind: "failed" });
+    expect(fx.calls.handoff[0]).toMatchObject({ case: "ai_service_failure" });
+  });
+
+  it("every outcome is logged, one line per job", async () => {
+    const fx = effects();
+    const j = { id: "J", data: job(), updateData: vi.fn(), moveToDelayed: vi.fn() } as any;
+    await processV3TurnJob(j, "tok", fx);
+    expect((console.log as any).mock.calls.map((c: any[]) => c.join(" ")).join("\n")).toMatch(/job=J conv=C outcome=nothing/);
   });
 });
