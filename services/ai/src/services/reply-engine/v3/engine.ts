@@ -172,7 +172,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const cues = await embeddingCues(incoming, kw, d.embed, 300);
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
-  const deadline = t0 + budget.ms;
+  // The model's share of the turn: counted from when the context is ready.
+  let deadline = t0 + budget.ms;
   mark("cues");
 
   // ── Prefetch ──
@@ -187,10 +188,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", args: {} })
       .then((o: any) => labelInactiveOrders(storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", input.replay ? o : o)) : null,
   };
-  const pf = await prefetch({ cues, query, timeoutMs: Math.min(prefetchTimeoutMs(), Math.max(300, deadline - d.now() - 1500)), deps: pdeps });
+  // Its own window, not what is left of the task budget (2026-11-23, dev: the hours were in the knowledge, and the
+  // 3 s budget left the search too little time; late, the turn was a hand-over).
+  const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
   mark("prefetch");
   live();
 
+  deadline = Math.max(deadline, d.now() + budget.ms);
+  if (pf.late.length) console.warn(`[reply-engine-v3] prefetch late: ${pf.late.join(",")} conv=${input.conversationId}`);
   // ── Prompt ──
   const router: "micro" | "main" = smallTalk(incoming) ? "micro" : "main";
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
@@ -362,7 +367,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff) sideEffect = true;
   const line = HANDOFF_LINE[locale];
   let reply: string | null = out?.reply?.trim() || null;
-  if (handoff) reply = out?.handoff && reply ? `${reply} ${line}` : line;
+  // A hand-over asks nothing (2026-11-23, dev: "אפשר לבדוק אם הכוונה ל...? מעבירים אותך..."): with a question in the
+  // model's text, the approved line alone; a person continues.
+  if (handoff && reply && /[?？]/.test(reply)) (trace as any).questionWithHandoff = true;
+  if (handoff) reply = out?.handoff && reply && !/[?？]/.test(reply) ? `${reply} ${line}` : line;
   if (handoff && input.closedHours) {
     const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
     if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;
@@ -391,7 +399,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
   const row = lane !== "live" ? null : await d.audit({
     tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
-    metadata: { ms: d.now() - t0, reply, escalation: result.escalation, trace },
+    metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation, trace },
   });
   return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages: [], auditId: row?.id ?? null };
 }

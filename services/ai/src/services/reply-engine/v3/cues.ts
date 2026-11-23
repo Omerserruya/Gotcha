@@ -11,7 +11,9 @@ const E = "(?![\\u0590-\\u05FF\\w])";
 const re = (words: string) => new RegExp(`${H}(?:[והבלמש]{0,2})(?:${words})${E}`, "iu");
 
 export const ORDER_CUE = re("הזמנה|הזמנתי|ההזמנה|הזמנות|משלוח|המשלוח|שליח|חבילה|החבילה|מעקב|הגיע|הגיעה|הגיעו|לא הגיע|החלפה|להחליף|החזרה|להחזיר|זיכוי|ביטול|לבטל|order|orders|delivery|shipping|tracking|refund|return|exchange|cancel");
-export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|פתוחים|סניף|כתובת|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|מזומן|ביט|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
+// Always the business's own facts (2026-11-23, dev: "מה שעות הפעילות שלכם?" was handed over with the hours in the
+// knowledge): hours, open, address, branch, phone, delivery.
+export const KNOWLEDGE_CUE = re("מדיניות|תקנון|שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נסגר|סגורים|ימי|ימים|עובדים|פעילות|סניף|סניפים|כתובת|מיקום|איפה אתם|טלפון|משלוח|משלוחים|משלוחים|עלות משלוח|זמן משלוח|אחריות|החזרות|החלפות|קופון|קוד|הנחה|מבצע|תשלום|תשלומים|מזומן|ביט|איסוף|policy|hours|open|warranty|coupon|discount|payment|pickup|address");
 export const PRODUCT_CUE = re("מוצר|מוצרים|דגם|מידה|מידות|צבע|צבעים|חומר|עשוי|מלאי|במלאי|מחיר|עולה|כמה עולה|יש לכם|יש לך|מחפש|מחפשת|מתאים|מתאימה|רוחב|אורך|עומק|גובה|משקל|ס\"מ|product|size|colou?r|material|stock|price|cost|fit|recommend");
 
 /** Phrases whose meaning, by embedding, also cues a part (cached once per process). */

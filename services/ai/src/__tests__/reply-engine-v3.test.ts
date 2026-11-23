@@ -228,6 +228,28 @@ describe("★ the first dev turns (2026-11-23)", () => {
   });
 });
 
+describe("★ the first queue turn (2026-11-23, Urban dev)", () => {
+  it("hours, open, address, phone and delivery always cue the knowledge", () => {
+    for (const m of ["מה שעות הפעילות שלכם?", "אתם פתוחים בשישי?", "מה הכתובת?", "יש משלוח לאילת?", "מה הטלפון שלכם", "באיזה ימים אתם עובדים"]) expect(keywordCues(m).knowledge, m).toBe(true);
+  });
+  it("the prefetch gets its own window, not what the 3 s budget leaves: a 2 s knowledge search is in", async () => {
+    const d = deps([respond({ reply: "אנחנו פתוחים א-ה 9:00 עד 18:00." })], { knowledge: vi.fn(() => new Promise((r) => setTimeout(() => r("שעות פעילות: ראשון עד חמישי 9:00 עד 18:00"), 2000))) });
+    const r = await runV3Turn(say("מה שעות הפעילות שלכם?"), d);
+    expect(r.trace.prefetchLate).toEqual([]);
+    expect((d.generate.mock.calls[0] as any)[0].messages.some((m: any) => /ראשון עד חמישי/.test(String(m.content)))).toBe(true);
+  });
+  it("a hand-over asks nothing: with a question in the text, the approved line alone", async () => {
+    const r = await runV3Turn(say("מה שעות הפעילות שלכם?"), deps([respond({ reply: "לא מופיעות לי שעות. אפשר לבדוק אם הכוונה לסטודיו?", handoff: "hours unknown" })]));
+    expect(r.reply).toBe(HAND);
+    expect(r.result.escalation?.customerLine).toBe(HAND);
+  });
+  it("the audit row carries the pipeline's turnId at its top", async () => {
+    const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
+    await runV3Turn({ ...say("היי"), turnId: "c2a8839b", inboundIds: [] }, d);
+    expect((d.audit.mock.calls[0] as any)[0].metadata).toMatchObject({ turnId: "c2a8839b", trace: { turnId: "c2a8839b" } });
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);
