@@ -108,9 +108,10 @@ const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|rea
 function parseArgs(raw: string | undefined): any { try { return JSON.parse(raw || "{}"); } catch { return null; } }
 
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
-  const lane: StateLane = input.replay ? "replay" : "live";
+  // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
+  const lane = (input.replay ? "replay_v3" : "live") as StateLane;
   const run = () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane);
-  return lane === "replay" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
+  return lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
 }
 
 async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3TurnResult> {
@@ -356,8 +357,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     modelUsed: trace.calls.at(-1)?.model ?? models.main,
     totalTokens: trace.tokens.input + trace.tokens.output,
   };
-  const row = await d.audit({
-    tenantId: input.tenantId, actorType: "ai", action: lane === "live" ? "ai.reply_engine_v3" : "ai.reply_engine_v3_replay", targetType: "conversation", targetId: input.conversationId,
+  const row = lane !== "live" ? null : await d.audit({
+    tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
     metadata: { ms: d.now() - t0, reply, escalation: result.escalation, trace },
   });
   return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages: [], auditId: row?.id ?? null };
