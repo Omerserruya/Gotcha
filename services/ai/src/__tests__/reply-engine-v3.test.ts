@@ -564,9 +564,21 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
   });
   it("a grounded answer with a side detail not stated: the answer goes, the hand-over does not", async () => {
     const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", handoff: "gloss durability", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
-    const r = await runV3Turn(say("הטינט והגלוס עמידים?"), d);
+    const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
     expect(r.handoff).toBeNull();
     expect(r.reply).toBe("הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.");
+  });
+  it("★ Omer: missing what she asked stays a hand-over, beside the answer (\"מה המידות של הקייס?\")", async () => {
+    const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד.", handoff: "dimensions not listed", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: קייס\nקייס עור קומפקטי ונוח לנשיאה בתיק היד") });
+    const r = await runV3Turn(say("מה המידות של הקייס?"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(`המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד. ${HAND}`);
+  });
+  it("missingWhatSheAsked: the asked word unanswered, or answered by another sentence", async () => {
+    const { missingWhatSheAsked } = await import("../services/reply-engine/v3/engine");
+    expect(missingWhatSheAsked("המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי.", "מה המידות של הקייס?")).toBe(true);
+    expect(missingWhatSheAsked("הטינט עמיד לאורך היום. על עמידות הגלוס לא מצוין.", "האם המוצרים עמידים?")).toBe(false);
+    expect(missingWhatSheAsked("הטינט עמיד לאורך היום. על המשלוח לא מצוין.", "הטינט עמיד?")).toBe(false);
   });
   it("an ungrounded reply with a hand-over keeps the hand-over", async () => {
     const r = await runV3Turn(say("יש לכם מבצע לחג?"), deps([respond({ reply: "בודקים את זה בשבילך כעת עם הנהלה.", handoff: "holiday sale" })], { knowledge: vi.fn(async () => "") }));

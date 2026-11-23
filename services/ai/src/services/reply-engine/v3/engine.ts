@@ -133,6 +133,26 @@ export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011
  * The reply answers from this turn's sources: with its not-known and pass clauses set aside, at least six words remain,
  * and either a declared claim verified or two of their content words are in a source.
  */
+/** A word's stem for this match: one-letter prefixes off, its first three letters (מידות, המידות, מידה -> "מיד"). */
+const STEM_STOPS = new Set(["של", "את", "עם", "על", "לא", "יש", "אין", "זה", "זו", "מה", "האם", "איך", "כל", "גם", "רק", "מצוין", "מצוינת", "מצוינות", "מצוינים", "ידוע", "מופיע", "מידע"]);
+function askStems(t: string): string[] {
+  return (String(t ?? "").match(/[\p{L}]+/gu) ?? []).map((w) => w.toLowerCase()).filter((w) => !STEM_STOPS.has(w)).map((w) => { let x = w; while (/^[והבלמשכ]/.test(x) && x.length > 4) x = x.slice(1); return x; }).filter((x) => x.length >= 3 && !STEM_STOPS.has(x)).map((x) => x.slice(0, 3));
+}
+/**
+ * Omer: information truly missing goes to a person (2026-11-23, correcting the answer-over-hand-over rule). The
+ * not-known clause is about what she asked (it shares a stem with her message) and no other sentence of the reply
+ * answers that same word: the hand-over stays, beside the answer. "מה המידות של הקייס?" + "המידות לא מצוינות" is a
+ * hand-over; "האם המוצרים עמידים?" + "הטינט עמיד. על עמידות הגלוס לא מצוין" is an answer.
+ */
+export function missingWhatSheAsked(reply: string, incoming: string): boolean {
+  const clauses = String(reply ?? "").split(/[.;!?\n]+/).map((x) => x.trim()).filter(Boolean);
+  const nk = clauses.filter((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x));
+  if (!nk.length) return false;
+  const asked = new Set(askStems(incoming));
+  const answered = new Set(clauses.filter((x) => !nk.includes(x)).flatMap(askStems));
+  return nk.some((x) => askStems(x).some((st) => asked.has(st) && !answered.has(st)));
+}
+
 export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<string, V3Source>): boolean {
   const kept = String(reply ?? "").split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x)).join(" ");
   const ws = kept.split(/\s+/).filter(Boolean);
@@ -508,7 +528,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
   // The model's hand-over beside a grounded answer (2026-11-23, replay: "הטינט עמיד. על עמידות הגלוס לא מצוין" + a
   // hand-over): the answer stands and the hand-over goes. One rule: hand over only when the reply does not answer.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources)) {
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources) && !missingWhatSheAsked(reply, incoming)) {
     (trace as any).handoffDroppedForAnswer = out.handoff;
     handoff = null;
   }
