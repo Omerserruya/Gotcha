@@ -15,6 +15,13 @@ const stems = (w: string) => { const out = [w]; let x = w; while (/^[בהולמ�
 const words = (s: string) => norm(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
 
 function valueIn(value: string, source: string): boolean {
+  // Numbers as numbers ("2.2" splits into single digits as words): every number of the value is in the source.
+  const ns = numbers(value);
+  if (ns.length) {
+    const have = new Set(numbers(source));
+    if (!ns.every((n) => have.has(n))) return false;
+    if (!words(value).some((w) => /\p{L}/u.test(w))) return true;
+  }
   const src = norm(source);
   const srcWords = new Set(words(source).flatMap(stems));
   const ws = words(value).filter((w) => !/^(?:עשוי|עשויה|עשויים|מ|של|the|of|is|made)$/.test(w));
@@ -26,8 +33,16 @@ const IN_STOCK = /instock|in[_ ]stock|במלאי|available|זמין|"stock_statu
 const OUT_STOCK = /outofstock|out[_ ]of[_ ]stock|אזל|לא במלאי|sold out|unavailable/i;
 
 export function checkClaim(c: V3Claim, sources: Map<string, V3Source>): string | null {
-  const s = sources.get(String(c?.sourceId ?? ""));
-  if (!s) return `the ${c?.kind ?? "claim"} "${c?.value ?? ""}" names no source this turn has (sourceId ${c?.sourceId || "missing"})`;
+  const named = sources.get(String(c?.sourceId ?? ""));
+  const why = named ? checkAgainst(c, named) : `the ${c?.kind ?? "claim"} "${c?.value ?? ""}" names no source this turn has (sourceId ${c?.sourceId || "missing"})`;
+  if (!why || c?.kind === "action") return why;
+  // A fact is verified by any source that holds it, not only the id the model wrote (2026-11-23, prod replay: a pasted
+  // description, "previous_reply" or "business" as the id failed facts that were in a block this turn).
+  for (const s of sources.values()) if (s !== named && !checkAgainst(c, s)) return null;
+  return why;
+}
+
+function checkAgainst(c: V3Claim, s: V3Source): string | null {
   switch (c.kind) {
     case "price": {
       const ns = numbers(c.value);
@@ -96,7 +111,12 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   // עשוי מעץ" went out though the product says "בסיס : פרספקס").
   const evidence = [...i.sources.values()].filter((x) => x.kind === "product" || x.kind === "knowledge").map((x) => x.text).join("\n");
   if (evidence && materialClaimContradicted(reply, evidence)) failed.push({ reason: "the material the reply states is not the one the product's data gives: say what the data says it is made of" });
-  if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
+  // An undeclared price whose number a source holds is declared for the model (2026-11-23: re-asking it cost turns).
+  if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) {
+    const said = (reply.match(/\d[\d,.]*/g) ?? []).map((n) => String(Number(n.replace(/,/g, "")))).filter((n) => n !== "NaN");
+    const have = new Set([...i.sources.values()].filter((x) => x.kind !== "tool" || !x.action).flatMap((x) => numbers(x.text)));
+    if (!said.length || !said.every((n) => have.has(n))) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
+  }
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no
   // claim): stock, material, an order's status, a size or measurement. Undeclared, it is a re-ask reason.
   for (const [kind, re] of UNDECLARED) if (re.test(reply) && !(i.claims ?? []).some((c) => c.kind === kind)) failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
