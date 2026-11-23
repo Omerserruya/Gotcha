@@ -187,6 +187,47 @@ describe("tools, budget, side effects", () => {
   });
 });
 
+describe("★ the first dev turns (2026-11-23)", () => {
+  it("#1 a model call past its ceiling is a hand-over, never an abort (the reply was dropped as superseded)", async () => {
+    process.env.ENGINE_V3_CALL_TIMEOUT_MS = "1000";
+    try {
+      const slow = vi.fn((p: any) => new Promise((_, rej) => p.signal.addEventListener("abort", () => rej(Object.assign(new Error("Request was aborted."), { name: "APIUserAbortError" })))));
+      const r = await runV3Turn(say("יש לכם משלוח חינם? ומה זמני המשלוח?"), deps([], { generate: slow }));
+      expect(r.reply).toBe(HAND);
+      expect(r.trace.overBudget).toBe(true);
+      expect(r.handoff?.reason).toMatch(/ran past 1000 ms/);
+    } finally { delete process.env.ENGINE_V3_CALL_TIMEOUT_MS; }
+  });
+  it("#2 a slash form is a re-ask reason; twice on a greeting: the fixed short line", async () => {
+    const long = "היי! איך אפשר לעזור היום? אם יש לך שאלה על משלוח, הזמנה, החזר או כל דבר אחר, ספר/י לי ואנסה לעזור מיד.";
+    const d = deps([respond({ reply: long }), respond({ reply: long }, "r2")]);
+    const r = await runV3Turn(say("היי"), d);
+    const reask = (d.generate.mock.calls[1] as any)[0].messages.at(-1).content;
+    expect(reask).toMatch(/slash form/);
+    expect(reask).toMatch(/one short line/);
+    expect(r.reply).toBe("היי, איך אפשר לעזור?");
+    expect(r.handoff).toBeNull();
+  });
+  it("#2 a slash form in a real answer is re-asked, and the clean second draft goes", async () => {
+    const d = deps([respond({ reply: "אפשר לשלוח לנו את מספר ההזמנה ואבדוק, ספר/י לי." }), respond({ reply: "אפשר לשלוח את מספר ההזמנה?" }, "r2")]);
+    const r = await runV3Turn(say("מה עם המשלוח שלי?"), d);
+    expect(r.reply).toBe("אפשר לשלוח את מספר ההזמנה?");
+  });
+  it("#3 the micro route carries a small prefix and only the respond tool", async () => {
+    const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
+    await runV3Turn(say("היי"), d);
+    const p: any = (d.generate.mock.calls[0] as any)[0];
+    expect(p.messages[0].content.length).toBeLessThan(2000);
+    expect(p.messages[0].content).toMatch(/micro/);
+    expect(p.tools.map((t: any) => t.function.name)).toEqual(["respond"]);
+  });
+  it("a thanks that fails twice gets an acknowledgement, not a greeting", async () => {
+    const bad = "תודה רבה לך! שמחים לעזור, אם יש לך עוד שאלה על משלוח הזמנה החזר או כל דבר אחר ספר/י לנו";
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: bad }), respond({ reply: bad }, "r2")]));
+    expect(r.reply).toBe("בשמחה!");
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

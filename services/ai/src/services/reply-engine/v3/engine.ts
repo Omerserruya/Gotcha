@@ -33,8 +33,9 @@ import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, type PrefetchDeps } from "./prefetch";
-import { buildV3Prefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
-import { verifyTurn, type V3Claim, type V3Source } from "./verify";
+import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
+import { verifyTurn, styleReasons, type V3Claim, type V3Source } from "./verify";
+import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 
 export interface V3TurnInput {
@@ -102,6 +103,16 @@ const defaultDeps = (tenantId: string): V3Deps => ({
   audit: (data) => prisma.auditLog.create({ data, select: { id: true } }).catch(() => null),
 });
 
+/** The fixed short line for small talk whose drafts failed: a greeting is greeted, anything else acknowledged. */
+export function smallTalkLine(incoming: string, locale: "he" | "en"): string {
+  const greet = /^\s*(?:היי+|הי+|שלום|בוקר טוב|ערב טוב|צהריים טובים|אהלן|hello|hi+|hey|good (?:morning|evening))/iu.test(String(incoming ?? ""));
+  if (locale === "he") return greet ? "היי, איך אפשר לעזור?" : "בשמחה!";
+  return greet ? "Hi, how can I help?" : "You're welcome!";
+}
+/** The banned list less what the approved greeting itself says ("היי, איך אפשר לעזור?" holds "איך אפשר לעזור"). */
+const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזור?".includes(b));
+class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
+const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
 const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|read|check|fetch|track)[a-z_]*$/i.test(t.split(".").pop() ?? t) && t !== "search_knowledge";
 
@@ -181,15 +192,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   live();
 
   // ── Prompt ──
+  const router: "micro" | "main" = smallTalk(incoming) ? "micro" : "main";
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   const styleAddress = styleCustomerAddress(config.style);
   const skills = await loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any).catch(() => [] as any[]);
-  const prefix = buildV3Prefix({
+  const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
+  const prefix = router === "micro"
+    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED })
+    : buildV3Prefix({
     customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
     agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },
     company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: false, storePlatform, ownerRules,
   });
-  const surface = await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
+  const surface = router === "micro" ? { tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } } : await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
     .catch(() => ({ tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } }));
   const lookups = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
@@ -198,14 +213,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
   });
-  const chat = historyToChat(history as any[]).slice(-12);
+  const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
   const messages: any[] = [{ role: "system", content: prefix }, ...chat, { role: "system", content: context }, lastUser ?? { role: "user", content: incoming }];
   mark("prompt");
 
   // ── Model ──
   const models = v3Models(resolveAgentModel(config.model));
-  const router: "micro" | "main" = smallTalk(incoming) ? "micro" : "main";
   const trace: V3Trace = {
     engine: "v3", promptVersion: V3_PROMPT_VERSION, turnId: input.turnId ?? null, lane, taskType: type, router, cues, stageMs,
     prefetchMs: pf.ms, prefetchLate: pf.late, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
@@ -216,11 +230,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     live();
     const s0 = d.now();
     const model = router === "micro" && trace.calls.length === 0 ? models.micro : models.main;
-    const left = Math.max(1000, deadline - d.now() + (trace.reasked ? 3000 : 0));
+    // The call's own ceiling. The task budget decides whether ANOTHER call starts; a call that runs past its ceiling is
+    // a hand-over, never an abort (2026-11-23, dev: the budget timer's abort read as "a newer turn took over" and the
+    // turn's reply was dropped).
+    const ceiling = callCeilingMs();
     const ac = new AbortController();
+    let timedOut = false;
     const onAbort = () => { if (!sideEffect) ac.abort(); };
     input.signal?.addEventListener("abort", onAbort);
-    const timer = setTimeout(() => ac.abort(), left);
+    const timer = setTimeout(() => { timedOut = true; ac.abort(); }, ceiling);
     try {
       const r = await d.generate({
         tenantId: input.tenantId, model, messages, tools, toolChoice: choice, sessionId: `v3:${input.tenantId}:${config.id}`, signal: ac.signal,
@@ -232,6 +250,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       trace.tokens.input += u.input_tokens ?? 0; trace.tokens.output += u.output_tokens ?? 0; trace.tokens.cached += u.cached_tokens ?? 0;
       trace.rounds++;
       return r;
+    } catch (err: any) {
+      if (timedOut && !input.signal?.aborted) throw new CallTimeout(ceiling);
+      throw err;
     } finally { clearTimeout(timer); input.signal?.removeEventListener("abort", onAbort); }
   };
 
@@ -267,7 +288,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   let respondId: string | null = null;
   for (let round = 0; !out; round++) {
     const lastCall = trace.calls.length + 1 >= budget.calls || d.now() > deadline - 1500;
-    const r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required");
+    let r: any;
+    try { r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required"); }
+    catch (err: any) { if (err?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err.message; break; } throw err; }
     const calls = (r.toolCalls ?? []) as ModelToolCall[];
     const resp = calls.find((c) => c.function?.name === "respond");
     if (resp) {
@@ -304,7 +327,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
 
   // ── Verify: one re-ask with the reason, then a hand-over ──
   if (out) {
-    let v = verifyTurn({ reply: out.reply, claims: out.claims, sources, handoff: !!out.handoff });
+    const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
+    const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
+    const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
+      const r = verifyTurn({ reply: o.reply, claims: o.claims, sources, handoff: !!o.handoff });
+      const st = styleOf(o.reply);
+      return { ...r, ok: r.ok && !st.length, failed: [...r.failed, ...st.map((reason) => ({ reason }))] };
+    };
+    let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
     if (!v.ok && d.now() < deadline + 3000) {
       trace.reasked = true;
@@ -314,10 +344,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
         const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
-        v = verifyTurn({ reply: second.reply, claims: second.claims, sources, handoff: !!second.handoff });
+        v = check(second);
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
         out = v.ok ? second : null;
       } else out = null;
+      // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
+      if (!out && router === "micro") { out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null }; (trace as any).template = true; }
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }
