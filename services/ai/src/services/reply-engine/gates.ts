@@ -123,6 +123,9 @@ export function knowledgeHazard(incoming: string, knowledge: string): boolean {
   const warnings = (String(knowledge).match(/(?:https?:\/\/[^\s]*[^\s.!?,;:)\]"\'״]|[^.!?\n]|(?<=[A-Za-z0-9])\.(?=[A-Za-z0-9])|(?<=[\u0590-\u05FF0-9])\.(?=[\u0590-\u05FF0-9]))+[.!?]*/g) ?? []).filter((x) => WARNS.test(x)).map((x) => unfinal(x.toLowerCase()));
   return warnings.some((w) => mine.filter((m) => w.includes(m)).length >= 2);
 }
+/** For v3's checks before the model (2026-11-23): she asks for a person; a damaged or broken item. */
+export const asksForPerson = (t: string) => ASKS_FOR_PERSON.test(String(t ?? ""));
+export const damagedItem = (t: string) => STRONG_CASE.test(String(t ?? ""));
 export const safetyCase = (inbound: string[], knowledge = "") => SAFETY.test(inbound.join("\n")) || (!!knowledge && knowledgeHazard(inbound.at(-1) ?? "", knowledge));
 // A problem with the product in use, in generic verbs (no product parts): "it doesn't hold",
 // "it doesn't stop it", "it keeps moving". Asked only inside a safety conversation.
@@ -517,6 +520,15 @@ export function discoveryState(style: unknown, incoming: string, earlierInbound:
   if (barePriceAsk(now) || otherQuestion) return { hold: false, noCards: true, why: barePriceAsk(now) ? "bare_price" : "other_question" };
   return { hold: true, noCards: true, why: attr ? `answers_${answers}` : "no_attribute" };
 }
+/**
+ * While held, the product tools are not offered at all (2026-11-23, Medina rerun: on "באוגוסט" the model searched
+ * itself and wrote "כאן למטה שתי אפשרויות" with no card). The names: every store search and product read, and the cards.
+ */
+export const HELD_TOOL = /(?:^|\.)(?:list_products|search_products|get_product|list_product_variations|complementary_products|send_product_card|send_product_carousel|product_search|find_products)$/;
+export const withoutHeldTools = <T extends { function?: { name?: string } }>(tools: T[]): T[] => tools.filter((t) => !HELD_TOOL.test(String(t?.function?.name ?? "")));
+const POINTS_BELOW = /(?<![\u0590-\u05FF])(?:למטה|כאן\s+למטה|מטה|מצורפ(?:ת|ים|ות)?|בתמונות|בכרטיס(?:ים)?)(?![\u0590-\u05FF])|\b(?:below|attached|see the cards?)\b/iu;
+/** A held reply that shows anyway: it points at cards, or a product search ran this turn. The question replaces it. */
+export const heldReplyLeaks = (reply: string, productSearchRan: boolean) => !!String(reply ?? "").trim() && (productSearchRan || POINTS_BELOW.test(String(reply ?? "")));
 /** The hold alone (v2's turn part, the legacy instruction). */
 export function discoveryHold(style: unknown, incoming: string, earlierInbound: string[] = []): boolean {
   return discoveryState(style, incoming, earlierInbound).hold;

@@ -10,12 +10,13 @@ const H = vi.hoisted(() => ({
   state: { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 } as any,
   saved: [] as any[],
   stores: [] as any[],
+  style: {} as any,
 }));
 vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1" })) },
-    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {} })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
     approvalRequest: { findMany: vi.fn(async () => []) },
@@ -30,7 +31,7 @@ vi.mock("../services/conversation-history.service", async (orig) => ({ ...((awai
 vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
 vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
 vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async (...a: any[]) => { H.saved.push(a[4]); }) }));
-vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.cancel_order" } }, { type: "function", function: { name: "woocommerce.get_order" } }], names: [], dropped: { policy: [], cap: [] } }) }));
+vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.cancel_order" } }, { type: "function", function: { name: "woocommerce.get_order" } }, { type: "function", function: { name: "woocommerce.list_products" } }], names: [], dropped: { policy: [], cap: [] } }) }));
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
@@ -59,6 +60,7 @@ const say = (body: string) => { H.history = [{ direction: "INBOUND", body, creat
 
 beforeEach(() => {
   resetCueCache();
+  H.style = {};
   H.history = []; H.saved = []; H.stores = [{ integration: { slug: "woocommerce" } }];
   H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
 });
@@ -259,6 +261,36 @@ describe("★ the first queue turn (2026-11-23, Urban dev)", () => {
     const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
     await runV3Turn({ ...say("היי"), turnId: "c2a8839b", inboundIds: [] }, d);
     expect((d.audit.mock.calls[0] as any)[0].metadata).toMatchObject({ turnId: "c2a8839b", trace: { turnId: "c2a8839b" } });
+  });
+});
+
+describe("★ discovery first in v3 (2026-11-23, the Medina rerun)", () => {
+  const sayAll = (msgs: string[]) => { H.history = msgs.map((body) => ({ direction: "INBOUND", body, createdAt: new Date() })); return { ...IN, incomingMessage: msgs.at(-1)! }; };
+  it("held: no product prefetch, no product tool offered, the discovery note in the context", async () => {
+    H.style = { discoveryFirst: true };
+    const d = deps([respond({ reply: "ואיזה סגנון מחפשים?" })]);
+    const r = await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), d);
+    const p: any = (d.generate.mock.calls[0] as any)[0];
+    expect(p.tools.map((t: any) => t.function.name)).not.toContain("woocommerce.list_products");
+    expect(p.messages.map((m: any) => String(m.content)).join("\n")).toMatch(/## Discovery first/);
+    expect(d.adapter.mock.calls.filter((c: any) => /list_products/.test(c[0].toolFunctionName))).toHaveLength(0);
+    expect(r.reply).toBe("ואיזה סגנון מחפשים?");
+  });
+  it("held with a product word in the message ('במידה M', one answer): still no product prefetch", async () => {
+    H.style = { discoveryFirst: true };
+    const d = deps([respond({ reply: "ולאיזה אירוע?" })]);
+    await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "משהו במידה M"]), d);
+    expect(d.adapter.mock.calls.filter((c: any) => /list_products/.test(c[0].toolFunctionName))).toHaveLength(0);
+  });
+  it("a held reply that points 'below' becomes the discovery question", async () => {
+    H.style = { discoveryFirst: true };
+    const r = await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), deps([respond({ reply: "כאן למטה שתי אפשרויות: שמלת נסיכה ושמלת בת ים." })]));
+    expect(r.reply).toBe("כדי למצוא את המתאים: מה הכי חשוב לך, ולאיזה שימוש?");
+  });
+  it("off: the product tool is offered as before", async () => {
+    const d = deps([respond({ reply: "יש לנו כמה שמלות." })]);
+    await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), d);
+    expect((d.generate.mock.calls[0] as any)[0].tools.map((t: any) => t.function.name)).toContain("woocommerce.list_products");
   });
 });
 

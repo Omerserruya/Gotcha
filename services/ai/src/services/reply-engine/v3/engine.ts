@@ -27,7 +27,8 @@ import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type Mode
 import { loadEngineSkills } from "../skills";
 import { readOwnerRules, ownerAddressForm } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
-import { refuseWrite } from "../gates";
+import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
+import { productQuestionLine } from "../engine";
 import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
@@ -170,8 +171,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : (stores as any[]).some((r) => r.integration?.slug === "woocommerce") ? "woocommerce" : null;
 
   // ── Cues and the budget ──
-  const kw = keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
-  const cues = await embeddingCues(incoming, kw, d.embed, 300);
+  // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
+  const discovery = discoveryState(config.style, incoming, inboundAll.slice(-12));
+  const kw0 = keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
+  const kw = discovery.noCards ? { ...kw0, products: false } : kw0;
+  const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
+  const cues = discovery.noCards ? { ...cues0, products: false } : cues0;
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
   // The model's share of the turn: counted from when the context is ready.
@@ -213,12 +218,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const surface = router === "micro" ? { tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } } : await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
     .catch(() => ({ tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } }));
-  const lookups = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
+  const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
+  const lookups = discovery.hold ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name)))];
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
+    budgetNote: discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined,
   });
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
@@ -362,6 +369,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   mark("verify");
 
+  // The backstop: a held reply that still shows becomes the discovery question.
+  if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
   const handoff = out?.handoff ?? handoffWhy;
   // Superseded before anything was done: nothing is written, the next turn answers every message.
