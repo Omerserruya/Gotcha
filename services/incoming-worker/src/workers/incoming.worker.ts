@@ -783,7 +783,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // A first inbound is labelled now (at most 3 s); a timeout or an error goes
   // on as before (services/relevance-inline.service.ts).
   const { relevanceBeforeDispatch } = await import("../services/relevance-inline.service");
-  const relevance = await relevanceBeforeDispatch(tenantId, conversation as any, { newConversation: openedNow });
+  const labelling = relevanceBeforeDispatch(tenantId, conversation as any, { newConversation: openedNow });
+  // Reply engine v3 queue path: the label does not hold up the turn (services/v3-relevance.ts).
+  const relevance = v3QueueEnabled(tenantId)
+    ? await (await import("../services/v3-relevance")).relevanceWithoutWaiting(conversation.id, labelling)
+    : await labelling;
   const hidden = relevance.hidden;
 
   // Contact.lastInteractionAt - the column the customer list sorts and filters

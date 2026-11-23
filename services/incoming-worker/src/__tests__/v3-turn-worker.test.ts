@@ -25,6 +25,7 @@ import {
   markInboundInflight,
   clearInboundInflight,
   v3InflightKey,
+  setV3Label,
 } from "@chatcenter/shared";
 import { runV3TurnJob, processV3TurnJob, V3BrainAborted, type V3TurnEffects, type V3BrainInput } from "../workers/v3-turn.worker";
 
@@ -341,5 +342,48 @@ describe("dev burst, conversation A", () => {
     const j = { id: "J", data: job(), updateData: vi.fn(), moveToDelayed: vi.fn() } as any;
     await processV3TurnJob(j, "tok", fx);
     expect((console.log as any).mock.calls.map((c: any[]) => c.join(" ")).join("\n")).toMatch(/job=J conv=C outcome=nothing/);
+  });
+});
+
+describe("the relevance label, not waited for at dispatch", () => {
+  it("★ the label lands hidden while the brain works: the reply is not written, nothing is put back", async () => {
+    await pushPendingInbound("C", "m1");
+    await setV3Label("C", "pending");
+    const fx = effects({
+      brain: async () => {
+        setTimeout(() => void setV3Label("C", "hidden"), 30);
+        return { reply: "שלום", handoff: null };
+      },
+    });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "gated" });
+    expect(fx.calls.outbox).toHaveLength(0);
+    expect(fx.calls.handoff).toHaveLength(0);
+    expect(await drainPendingInbounds("C")).toEqual([]);
+  });
+
+  it("the brain stopped because its own write was refused as hidden (a 499): silence, no retry", async () => {
+    await pushPendingInbound("C", "m1");
+    await setV3Label("C", "hidden");
+    const fx = effects({
+      brain: async (input) => {
+        await markV3SideEffect(input.turnId, "tool_write").catch(() => undefined);
+        throw new V3BrainAborted();
+      },
+    });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "gated" });
+    expect(fx.calls.handoff).toHaveLength(0);
+    expect(await drainPendingInbounds("C")).toEqual([]);
+  });
+
+  it("the label lands shown: answered as usual", async () => {
+    await pushPendingInbound("C", "m1");
+    await setV3Label("C", "pending");
+    const fx = effects({
+      brain: async () => {
+        setTimeout(() => void setV3Label("C", "shown"), 30);
+        return { reply: "שלום", handoff: null };
+      },
+    });
+    expect((await runV3TurnJob(job(), fx)).kind).toBe("replied");
   });
 });

@@ -33,6 +33,7 @@ import {
   clearActiveTurn,
   markV3SideEffect,
   V3TurnCancelled,
+  V3TurnHidden,
   countInboundInflight,
   v3InflightMaxMs,
   V3_INFLIGHT_RETRY_MS,
@@ -265,6 +266,12 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
       // inbounds go back and the turn is tried once more; after that, or after a write, a person takes it.
       if (failure instanceof V3BrainAborted && why === null) {
         const rec = await readTurnRecord(turnId);
+        // The brain stopped because the label came back hidden (its markV3SideEffect refused): silence.
+        if (rec?.hidden) {
+          await setTurnStage(turnId, "done");
+          console.log(`[v3] turn=${turnId} conv=${conversationId}: labelled hidden while the brain worked, no reply`);
+          return { kind: "gated" };
+        }
         if (!rec?.sideEffect && (data.retries ?? 0) < 1) {
           await restorePendingInbounds(conversationId, inboundIds);
           await setTurnStage(turnId, "cancelled");
@@ -302,6 +309,11 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
       try {
         await markV3SideEffect(turnId, "send");
       } catch (err) {
+        if (err instanceof V3TurnHidden) {
+          await setTurnStage(turnId, "done");
+          console.log(`[v3] turn=${turnId} conv=${conversationId}: labelled hidden while the turn worked, no reply`);
+          return { kind: "gated" };
+        }
         if (err instanceof V3TurnCancelled) {
           await restorePendingInbounds(conversationId, inboundIds);
           await setTurnStage(turnId, "cancelled");
@@ -331,6 +343,11 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
     try {
       await markV3SideEffect(turnId, "send");
     } catch (err) {
+      if (err instanceof V3TurnHidden) {
+        await setTurnStage(turnId, "done");
+        console.log(`[v3] turn=${turnId} conv=${conversationId}: labelled hidden while the turn worked, no reply`);
+        return { kind: "gated" };
+      }
       if (err instanceof V3TurnCancelled) {
         await restorePendingInbounds(conversationId, inboundIds);
         await setTurnStage(turnId, "cancelled");
@@ -395,7 +412,9 @@ async function typing(tenantId: string, conversationId: string, inboundIds: stri
   const last = inboundIds.length
     ? await prisma.message.findFirst({ where: { id: inboundIds[inboundIds.length - 1], tenantId }, select: { externalMessageId: true } })
     : null;
-  await adapter.sendTypingIndicator(ctx.credentials, ctx.channelAccountExternalId, ctx.recipientId, last?.externalMessageId ?? undefined);
+  const shown = await adapter.sendTypingIndicator(ctx.credentials, ctx.channelAccountExternalId, ctx.recipientId, last?.externalMessageId ?? undefined);
+  // The dev walk reads this line: shown=false comes with the adapter's own warning (the provider's code).
+  console.log(`[v3] typing conv=${conversationId} channel=${ctx.channel} shown=${shown}${last?.externalMessageId ? "" : " (no provider id on the inbound)"}`);
 }
 
 /** The outbox record: a PENDING outbound Message, shown in the inbox at once, then the send job. */
