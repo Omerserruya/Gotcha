@@ -303,7 +303,10 @@ export interface HistoricalIntelligenceJob {
 export interface OutgoingMessageJob {
   tenantId: string;
   conversationId: string | null;
-  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK";
+  /** A v3 reply also goes to the AI's live-chat channels (job name "v3-reply", lib/v3-turn). */
+  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK" | "SHOPIFY_LIVE_CHAT" | "WEBCHAT";
+  /** Reply engine v3: the turn this send answers (trace and the ai.reply_engine_v3_send audit row). */
+  turnId?: string;
   channelAccountId: string;
   recipientExternalId: string;
   body: string;
@@ -475,7 +478,8 @@ export interface AutomationEventJob {
 
 export function createWorker<T>(
   queueName: string,
-  processor: (job: Job<T>) => Promise<void>,
+  // `token` is BullMQ's lock token for this job, for a processor that moves its job back to delayed.
+  processor: (job: Job<T>, token?: string) => Promise<void>,
   concurrencyOrOptions: number | Partial<WorkerOptions> = 5
 ): Worker<T> {
   const baseOptions: WorkerOptions = { connection: { url: REDIS_URL }, concurrency: 5 };
@@ -491,8 +495,8 @@ export function createWorker<T>(
   // tenant-scoped at the data level, and has no user to derive tenant
   // context from. Individual job processors are still responsible for
   // passing the correct tenantId when writing rows.
-  const wrappedProcessor = (job: Job<T>): Promise<void> =>
-    withCrossTenantAccess(() => processor(job));
+  const wrappedProcessor = (job: Job<T>, token?: string): Promise<void> =>
+    withCrossTenantAccess(() => processor(job, token));
 
   const worker = new Worker<T>(queueName, wrappedProcessor, options);
 

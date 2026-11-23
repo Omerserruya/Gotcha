@@ -4,6 +4,8 @@ import { localizedFallback } from "./escalation-language";
 import { emitEscalated } from "./notifications-emit";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
+// Deep import: the pure switch, because this file's tests mock the barrel.
+import { v3QueueEnabled } from "@chatcenter/shared/src/lib/v3-turn";
 /**
  * Autonomous AI bot - worker side.
  *
@@ -116,8 +118,11 @@ export async function processAIBot(
 
   if (!conversation || conversation.isHandedOver || conversation.assignedAgentId) return false;
 
+  // Reply engine v3 queue path (ENGINE_V3_TENANTS and ENGINE_V3_QUEUE_TENANTS): the gates below run as today, then the turn goes to the v3 queue,
+  // which coalesces close messages itself (services/v3-dispatch.ts). Unlisted tenants: this path, unchanged.
+  const v3 = v3QueueEnabled(tenantId);
   // A message a second behind this one: let it land, and leave the turn to the newest.
-  if (triggerMessageId) {
+  if (triggerMessageId && !v3) {
     await new Promise((r) => setTimeout(r, turnSettleMs()));
     if (await overtaken(tenantId, conversationId, triggerMessageId)) {
       console.log(`[AI-Bot] conv=${conversationId}: a newer message arrived, its turn answers (msg=${triggerMessageId} skipped)`);
@@ -210,6 +215,11 @@ export async function processAIBot(
       summary: "The customer explicitly asked for a person.",
     });
     return true;
+  }
+
+  if (v3) {
+    const { enqueueV3Turn } = await import("./v3-dispatch");
+    return enqueueV3Turn({ tenantId, conversationId, aiAgentId: resolvedAgentId, messageId: triggerMessageId ?? null, body: incomingMessage, startSkillId: startSkillId ?? null });
   }
 
   // Delegate the actual LLM work to AI service. The AI service:
@@ -680,7 +690,7 @@ export async function emailThreadFor(tenantId: string, conversationId: string, c
   return resolveEmailThread(history as any) || undefined;
 }
 
-function buildSendContext(conversation: any): SendContext | null {
+export function buildSendContext(conversation: any): SendContext | null {
   if (!conversation.channelAccount) return null;
 
   const rawCreds = conversation.channelAccount.credentials;
@@ -1075,13 +1085,15 @@ async function sendClosedHoursAutoReply(
   await publishEvent({ event: "conversation:updated", tenantId, data: { id: conversationId } });
 }
 
-async function escalateToHuman(
+export async function escalateToHuman(
   tenantId: string,
   conversationId: string,
   sendContext: SendContext,
   fallbackMessage: string,
   aiAgentId?: string,
-  reason?: { case: string; summary?: string; notify?: boolean; customerLine?: string },
+  // viaOutbox (reply engine v3): the handoff line is written to the outbox and sent by outgoing-worker,
+  // never by this process; the row it writes carries the same escalation metadata.
+  reason?: { case: string; summary?: string; notify?: boolean; customerLine?: string; viaOutbox?: (text: string, metadata: Record<string, unknown>) => Promise<void> },
 ): Promise<void> {
   // A hidden conversation is not escalated: no handoff line to the customer, no team alert.
   if (await isConversationHidden(tenantId, conversationId, prisma)) {
@@ -1131,6 +1143,17 @@ async function escalateToHuman(
   // must never abort the ESCALATION itself - the human takeover and the
   // audit trail matter more than the courtesy message. Degrade to a FAILED
   // message row and continue.
+  const escalationMeta = {
+    source: "ai_bot",
+    escalation: true,
+    aiGenerated: escalationMessage !== fallbackMessage,
+    ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
+  };
+  if (reason?.viaOutbox) {
+    await reason.viaOutbox(escalationMessage, escalationMeta).catch((err: any) =>
+      console.warn(`[AI-Bot] escalation handoff outbox write failed (continuing with handover):`, err?.message),
+    );
+  } else {
   let extId: string | null = null;
   let escSendError: ProviderSendError | null = null;
   let escSendErrorMessage: string | null = null;
@@ -1162,14 +1185,12 @@ async function escalateToHuman(
       status: extId ? "SENT" : "FAILED",
       errorMessage: escSendErrorMessage || undefined,
       metadata: {
-        source: "ai_bot",
-        escalation: true,
-        aiGenerated: escalationMessage !== fallbackMessage,
-        ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
+        ...escalationMeta,
         ...(escSendError ? { sendError: escSendError } : {}),
       },
     },
   });
+  }
 
   // Ownership follows the handoff. Leaving this as "ai_agent" (or "flow")
   // described a conversation the AI had just handed away as still being driven

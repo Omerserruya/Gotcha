@@ -7,6 +7,8 @@ import { initSentry } from "@chatcenter/shared";
 initSentry("incoming-worker");
 
 import { startIncomingWorker } from "./workers/incoming.worker";
+import { startV3TurnWorker, abortV3Turns } from "./workers/v3-turn.worker";
+import { makeShutdown } from "./lib/graceful-shutdown";
 import { startChannelHealthWorker } from "./workers/channel-health.worker";
 import { startIdleConversationWorker } from "./workers/idle-conversation.worker";
 import { startHistoricalSourceSweep } from "./services/historical-import.service";
@@ -22,7 +24,10 @@ assertEnforcementConfigured();
 
 console.log("[incoming-worker] Starting standalone incoming message worker...");
 
-startIncomingWorker();
+const incomingWorker = startIncomingWorker();
+// Reply engine v3's turn queue (workers/v3-turn.worker.ts). Started always: with no tenant on the queue
+// path (ENGINE_V3_QUEUE_TENANTS) nothing is ever enqueued, and it idles.
+const v3Worker = startV3TurnWorker();
 startChannelHealthWorker().catch((err) => {
   console.error("[incoming-worker] Failed to start channel health worker:", err);
 });
@@ -40,13 +45,14 @@ console.log("[automations] Scheduler started");
 // once the quiet window passes (historical-import.service sourceTransferReady).
 startHistoricalSourceSweep();
 
-// Graceful shutdown
-process.on("SIGTERM", () => {
-  console.log("[incoming-worker] SIGTERM received, shutting down...");
-  process.exit(0);
-});
-
-process.on("SIGINT", () => {
-  console.log("[incoming-worker] SIGINT received, shutting down...");
-  process.exit(0);
-});
+// Graceful shutdown: stop taking jobs, finish the in-flight ones for up to 25 s, then exit
+// (lib/graceful-shutdown.ts). It was process.exit(0), which lost every reply in flight on a deploy.
+const shutdown = makeShutdown(
+  () => [
+    { name: "incoming-messages", close: () => incomingWorker.close() },
+    { name: "v3-turns", close: () => v3Worker.close() },
+  ],
+  { onGraceOver: abortV3Turns },
+);
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
