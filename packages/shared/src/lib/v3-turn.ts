@@ -33,6 +33,17 @@ export function v3Enabled(tenantId: string, env: NodeJS.ProcessEnv = process.env
   return !!tenantId && ids.includes(tenantId);
 }
 
+/**
+ * The v3 turn QUEUE (this pipeline) instead of the inline v3 call, per tenant: ENGINE_V3_QUEUE_TENANTS lists
+ * ids, "*" = every v3 tenant. Only for a tenant v3Enabled already lets in; unset is the inline path.
+ */
+export function v3QueueEnabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!v3Enabled(tenantId, env)) return false;
+  const v = String(env.ENGINE_V3_QUEUE_TENANTS ?? "").trim();
+  if (v === "*") return true;
+  return v.split(",").map((s) => s.trim()).filter(Boolean).includes(tenantId);
+}
+
 function bounded(raw: string | undefined, min: number, max: number, fallback: number): number {
   if (raw === undefined || String(raw).trim() === "") return fallback;
   const n = Number(raw);

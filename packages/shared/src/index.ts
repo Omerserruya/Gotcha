@@ -1444,6 +1444,7 @@ export {
 export {
   V3_TURN_QUEUE,
   v3Enabled,
+  v3QueueEnabled,
   v3TurnConcurrency,
   v3TenantCap,
   v3CoalesceMs,

@@ -1275,4 +1275,5 @@ let worker: any;
 export function startIncomingWorker() {
   worker = createWorker<IncomingMessageJob | IncomingCommentJob | WebhookTriggerJob | OutboundEchoJob | HistoricalImportChunkJob>("incoming-messages", dispatch, 3);
   console.log("[incoming-worker] Incoming message worker started (handles: process, process-comment, process-echo, webhook-trigger, process-history)");
+  return worker;
 }

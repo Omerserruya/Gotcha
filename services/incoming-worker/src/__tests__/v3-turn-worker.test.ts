@@ -1,0 +1,262 @@
+/**
+ * Reply engine v3 turn worker (2026-11-23): fairness, one turn per conversation, coalescing by draining,
+ * the cancel protocol, the outbox, handoffs and a dead turn's recovery. Redis is an in-memory double that
+ * runs the same scripts' semantics (packages/shared fake-v3-redis); the brain and every write are doubles.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { fakeRedis } from "@chatcenter/shared/src/lib/__tests__/fake-v3-redis";
+
+const H = vi.hoisted(() => ({ r: null as any }));
+vi.mock("@chatcenter/shared/src/lib/redis", () => ({ getRedis: () => H.r, closeRedis: async () => undefined }));
+vi.mock("../services/ai-bot.service", () => ({ buildSendContext: vi.fn(), escalateToHuman: vi.fn(), getBusinessHoursState: vi.fn() }));
+
+import {
+  acquireConversationLock,
+  acquireTenantSlot,
+  createTurnRecord,
+  drainPendingInbounds,
+  markV3SideEffect,
+  pushPendingInbound,
+  readTurnRecord,
+  releaseConversationLock,
+  requestCancel,
+  setActiveTurn,
+  setTurnStage,
+} from "@chatcenter/shared";
+import { runV3TurnJob, V3BrainAborted, type V3TurnEffects, type V3BrainInput } from "../workers/v3-turn.worker";
+
+const job = (over: Record<string, unknown> = {}) => ({ tenantId: "T", conversationId: "C", aiAgentId: "A", messageId: "m1", enqueuedAt: 1000, ...over }) as any;
+
+let clock = 5000;
+function effects(over: Partial<V3TurnEffects> = {}): V3TurnEffects & { calls: Record<string, any[]> } {
+  const calls: Record<string, any[]> = { brain: [], outbox: [], handoff: [], approval: [], typing: [] };
+  return {
+    brain: async (input: V3BrainInput) => {
+      calls.brain.push(input);
+      return { reply: "שלום, איך אפשר לעזור?", handoff: null, actions: [], auditId: "AUD" };
+    },
+    stillOurs: async () => true,
+    closedHours: async () => undefined,
+    typing: async (...a: any[]) => {
+      calls.typing.push(a);
+    },
+    writeOutbox: async (args: any) => {
+      calls.outbox.push(args);
+      return "OUT1";
+    },
+    handoff: async (args: any) => {
+      calls.handoff.push(args);
+    },
+    awaitingApproval: async (...a: any[]) => {
+      calls.approval.push(a);
+    },
+    now: () => clock,
+    timeoutMs: () => 10_000,
+    ...over,
+    calls,
+  } as any;
+}
+
+/** A brain that answers only when told to, or throws V3BrainAborted when its signal aborts. */
+function heldBrain(answer: () => any = () => ({ reply: "ok", handoff: null })) {
+  let release!: () => void;
+  let started!: () => void;
+  const startedP = new Promise<void>((r) => (started = r));
+  const brain = (_input: V3BrainInput, signal: AbortSignal) =>
+    new Promise<any>((resolve, reject) => {
+      started();
+      signal.addEventListener("abort", () => reject(new V3BrainAborted()));
+      release = () => resolve(answer());
+    });
+  return { brain, started: startedP, release: () => release() };
+}
+
+beforeEach(() => {
+  H.r = fakeRedis(() => clock);
+  clock = 5000;
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+describe("a turn", () => {
+  it("★ answers every pending inbound in one brain call, writes the outbox, and frees lock and slot", async () => {
+    await pushPendingInbound("C", "m1");
+    await pushPendingInbound("C", "m2");
+    const fx = effects();
+    const out = await runV3TurnJob(job(), fx);
+    expect(out).toEqual({ kind: "replied", outboxId: "OUT1" });
+    expect(fx.calls.brain).toHaveLength(1);
+    expect(fx.calls.brain[0]).toMatchObject({ tenantId: "T", conversationId: "C", aiAgentId: "A", inboundIds: ["m1", "m2"], pipelineMs: { queue: 4000, lock: 0 } });
+    expect(fx.calls.outbox[0]).toMatchObject({ body: "שלום, איך אפשר לעזור?", part: 0, metadata: { engine: "v3", inboundIds: ["m1", "m2"], auditId: "AUD" } });
+    expect(fx.calls.outbox[0].turnId).toBe(fx.calls.brain[0].turnId);
+    expect(fx.calls.typing).toHaveLength(1);
+    const rec = await readTurnRecord(fx.calls.brain[0].turnId);
+    expect(rec).toMatchObject({ stage: "done", sideEffect: "send" });
+    // Freed: another turn can take both at once.
+    expect(await acquireConversationLock("C", "next")).toBe(true);
+    expect(await acquireTenantSlot("T", "next", 1)).toBe(true);
+  });
+
+  it("a job whose inbounds an earlier turn already answered does nothing", async () => {
+    const fx = effects();
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "nothing" });
+    expect(fx.calls.brain).toHaveLength(0);
+  });
+
+  it("the tenant's cap is full: the job waits, holding nothing", async () => {
+    await pushPendingInbound("C", "m1");
+    for (let i = 0; i < 5; i++) await acquireTenantSlot("T", `busy${i}`, 5);
+    const fx = effects();
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "wait", ms: 250, lockWaitFrom: undefined });
+    expect(fx.calls.brain).toHaveLength(0);
+    // Another tenant is not held up by this one.
+    await pushPendingInbound("C2", "x1");
+    expect((await runV3TurnJob(job({ tenantId: "OTHER", conversationId: "C2", messageId: "x1" }), effects())).kind).toBe("replied");
+  });
+
+  it("★ one turn per conversation: a locked conversation waits, and the wait is counted as stageMs.lock", async () => {
+    await pushPendingInbound("C", "m1");
+    await acquireConversationLock("C", "someone");
+    const fx = effects();
+    const first = await runV3TurnJob(job(), fx);
+    expect(first).toEqual({ kind: "wait", ms: 200, lockWaitFrom: 5000 });
+    // The slot it took was given back while it waits.
+    for (let i = 0; i < 5; i++) expect(await acquireTenantSlot("T", `s${i}`, 5)).toBe(true);
+    for (let i = 0; i < 5; i++) await H.r.zrem("v3:active:tenant:T", `s${i}`);
+    // The other turn ends; the retry runs 700 ms after the first try.
+    await releaseConversationLock("C", "someone");
+    clock = 5700;
+    expect((await runV3TurnJob(job({ lockWaitFrom: 5000 }), fx)).kind).toBe("replied");
+    expect(fx.calls.brain[0].pipelineMs).toEqual({ queue: 4000, lock: 700 });
+  });
+
+  it("the conversation was taken by a person before the turn: no brain call, no reply", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({ stillOurs: async () => false });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "gated" });
+    expect(fx.calls.brain).toHaveLength(0);
+    expect(fx.calls.outbox).toHaveLength(0);
+  });
+});
+
+describe("the cancel protocol in a running turn", () => {
+  it("★ a newer inbound cancels a turn with no side effect: aborted, and its inbounds go back in front", async () => {
+    await pushPendingInbound("C", "m1");
+    const b = heldBrain();
+    const fx = effects({ brain: b.brain });
+    const running = runV3TurnJob(job(), fx);
+    await b.started;
+    // The newer inbound, as v3-dispatch does it.
+    await pushPendingInbound("C", "m2");
+    expect(await requestCancel("C")).toBe("cancelled");
+    expect(await running).toEqual({ kind: "cancelled" });
+    expect(fx.calls.outbox).toHaveLength(0);
+    expect(await drainPendingInbounds("C")).toEqual(["m1", "m2"]);
+    expect(await acquireConversationLock("C", "next")).toBe(true);
+  });
+
+  it("★ a turn that already wrote is committed: it finishes, and the newer inbound waits for its own turn", async () => {
+    await pushPendingInbound("C", "m1");
+    let turnId = "";
+    const b = heldBrain(() => ({ reply: "בקשת ההחלפה נשלחה לאישור", handoff: null, actions: [{ tool: "exchange", status: "pending_approval", approvalRequestId: "AR" }] }));
+    const fx = effects({
+      brain: async (input, signal) => {
+        turnId = input.turnId;
+        await markV3SideEffect(input.turnId, "approval");
+        return b.brain(input, signal);
+      },
+    });
+    const running = runV3TurnJob(job(), fx);
+    await b.started;
+    await pushPendingInbound("C", "m2");
+    expect(await requestCancel("C")).toBe("committed");
+    b.release();
+    expect(await running).toEqual({ kind: "replied", outboxId: "OUT1" });
+    expect(fx.calls.approval[0][3]).toEqual([{ tool: "exchange", status: "pending_approval", approvalRequestId: "AR" }]);
+    expect((await readTurnRecord(turnId))?.sideEffect).toBe("approval");
+    expect(await drainPendingInbounds("C")).toEqual(["m2"]);
+  });
+
+  it("a cancel that lands as the brain answers still wins: the reply is not written", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({
+      brain: async () => {
+        await requestCancel("C");
+        return { reply: "late", handoff: null };
+      },
+    });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "cancelled" });
+    expect(fx.calls.outbox).toHaveLength(0);
+    expect(await drainPendingInbounds("C")).toEqual(["m1"]);
+  });
+
+  it("shutdown past the grace period: the turn stops and its inbounds wait for the next process", async () => {
+    await pushPendingInbound("C", "m1");
+    const b = heldBrain();
+    const ctl = new AbortController();
+    const running = runV3TurnJob(job(), effects({ brain: b.brain, shutdown: ctl.signal }));
+    await b.started;
+    ctl.abort();
+    expect(await running).toEqual({ kind: "cancelled" });
+    expect(await drainPendingInbounds("C")).toEqual(["m1"]);
+  });
+});
+
+describe("handoffs and failures", () => {
+  it("★ the brain hands over: its reply is the customer line, word for word, and nothing else is written", async () => {
+    await pushPendingInbound("C", "m1");
+    const line = "בדקתי וזה דורש בדיקה של נציג. מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
+    const fx = effects({ brain: async () => ({ reply: line, handoff: { reason: "customer_requested_human", summary: "asked for a person" } }) });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "handoff" });
+    expect(fx.calls.handoff[0]).toMatchObject({ case: "customer_requested_human", summary: "asked for a person", customerLine: line, aiAgentId: "A" });
+    expect(fx.calls.outbox).toHaveLength(0);
+  });
+
+  it("the brain fails: a person takes it (ai_service_failure), as today", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({ brain: async () => { throw new Error("502"); } });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "failed" });
+    expect(fx.calls.handoff[0]).toMatchObject({ case: "ai_service_failure" });
+    expect(fx.calls.handoff[0].customerLine).toBeUndefined();
+  });
+
+  it("the brain takes too long: aborted at the timeout and handed to a person", async () => {
+    await pushPendingInbound("C", "m1");
+    const b = heldBrain();
+    const fx = effects({ brain: b.brain, timeoutMs: () => 30 });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "failed" });
+    expect(fx.calls.handoff[0]).toMatchObject({ case: "ai_service_failure" });
+  });
+
+  it("taken by a person while the brain worked: the reply is dropped", async () => {
+    await pushPendingInbound("C", "m1");
+    let n = 0;
+    const fx = effects({ stillOurs: async () => n++ === 0 });
+    expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "gated" });
+    expect(fx.calls.outbox).toHaveLength(0);
+  });
+});
+
+describe("recovery", () => {
+  it("★ a turn that died with its process: the next turn answers its inbounds first", async () => {
+    await createTurnRecord({ turnId: "DEAD", tenantId: "T", conversationId: "C", inboundIds: ["m0"] });
+    await setTurnStage("DEAD", "brain");
+    await setActiveTurn("C", "DEAD");
+    await pushPendingInbound("C", "m1");
+    const fx = effects();
+    expect((await runV3TurnJob(job(), fx)).kind).toBe("replied");
+    expect(fx.calls.brain[0].inboundIds).toEqual(["m0", "m1"]);
+    expect((await readTurnRecord("DEAD"))?.stage).toBe("failed");
+  });
+
+  it("a dead turn that already reached the outbox is not answered twice", async () => {
+    await createTurnRecord({ turnId: "DONE", tenantId: "T", conversationId: "C", inboundIds: ["m0"] });
+    await setTurnStage("DONE", "outbox");
+    await setActiveTurn("C", "DONE");
+    await pushPendingInbound("C", "m1");
+    const fx = effects();
+    await runV3TurnJob(job(), fx);
+    expect(fx.calls.brain[0].inboundIds).toEqual(["m1"]);
+  });
+});
