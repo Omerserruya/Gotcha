@@ -36,7 +36,7 @@ import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
-import { verifyTurn, styleReasons, type V3Claim, type V3Source } from "./verify";
+import { verifyTurn, styleReasons, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
@@ -125,6 +125,10 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|ש
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/** A product search that found nothing fitting, said to the customer. */
+const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;
+/** Each v3 outbound text: en and em dashes and the non-breaking hyphen become "-" (Omer: no long dashes ever). */
+export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011\u2013\u2014]/g, "-");
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
@@ -317,6 +321,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
 
   const sources = new Map<string, V3Source>(pf.sources);
+  // The bot's own earlier replies and the business profile are sources too (the model cites them as such).
+  const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
+  if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
+  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify(company) });
   const records: Array<{ tool: string; outcome?: string; decision?: string; args: any; content: string }> = [];
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
   let handoffWhy: string | null = null;
@@ -408,12 +416,36 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
       const answered = o.reply.split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
       if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
-      if (/[\u2013\u2014]/.test(o.reply)) st.push("style: no long dashes (use a comma or a full stop)");
+      // Long dashes are no re-ask: every outbound text is normalised.
+      // "No matching product" only after the store was searched (2026-11-23, prod replay: the mixer's measurements).
+      if (NO_MATCH.test(o.reply) && !records.some((r) => /(?:list_products|search_products|get_product)$/.test(r.tool)) && !pf.blocks.some((b) => b.id.startsWith("P"))) st.push("the reply says no product fits, and the store was not searched: search it (the product search tool) with the customer's details first");
       return { ...r, ok: r.ok && !st.length, failed: [...r.failed, ...st.map((reason) => ({ reason }))] };
+    };
+    // What is left of a failing draft once its failing sentences go: sent only if it then checks out and still answers.
+    const salvage = (o: typeof out, vv: ReturnType<typeof check>) => {
+      if (!o) return null;
+      const bad = vv.failed.map((f: any) => String(f.claim?.value ?? "").trim().slice(0, 25)).filter((x) => x.length >= 2);
+      // A dot between digits ("2.2") or inside a link ends no sentence.
+      const pieces = (o.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+      const keep = pieces.filter((x) => !bad.some((b) => x.includes(b)) && !DONE_ACTION.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x) && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !NO_MATCH.test(x) && !/\d[\d,.]*\s*(?:₪|ש"ח|ש״ח)/.test(x));
+      if (keep.length === pieces.length) return null;
+      const text = keep.join(" ").trim();
+      if (text.split(/\s+/).filter(Boolean).length < 4) return null;
+      const claims = o.claims.filter((c) => keep.some((x) => x.includes(String(c.value ?? "").slice(0, 25))));
+      const cand = { ...o, reply: text, claims };
+      if (!check(cand).ok) return null;
+      (trace as any).salvaged = pieces.length - keep.length;
+      return cand;
     };
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
-    if (!v.ok && d.now() < deadline + 3000) {
+    const firstOut = out;
+    const firstV = v;
+    if (!v.ok && d.now() >= deadline + 3000) {
+      // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
+      out = salvage(out, v);
+      if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
+    } else if (!v.ok) {
       trace.reasked = true;
       messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
       messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent. The check failed: ${v.failed.map((f) => f.reason).join("; ")}. Write the reply again: state only what a source in the context or a tool result says, declare each sensitive claim with its source id, or set handoff.` });
@@ -423,8 +455,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
         v = check(second);
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
-        out = v.ok ? second : null;
-      } else out = null;
+        // A second failure: the failing sentences go when a real answer remains, else the hand-over line.
+        out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
+      } else out = salvage(firstOut, firstV);
       // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
       if (!out && router === "micro") { out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null }; (trace as any).template = true; }
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
@@ -480,6 +513,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   await saveState(input.tenantId, input.conversationId, lane, config.id, card as any);
   mark("save");
 
+  if (reply) reply = normaliseOutbound(reply);
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
     reply,

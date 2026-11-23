@@ -392,10 +392,11 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/not known/);
     expect(r.reply).toBe(HAND);
   });
-  it("a long dash is a style re-ask reason", async () => {
-    const d = deps([respond({ reply: "איזה מייקאפ מדובר \u2014 Cover Me או טינט?" }), respond({ reply: "איזה מייקאפ מדובר, Cover Me או טינט?" }, "r2")]);
-    const r = await runV3Turn(say("איזה גוון יתאים לי?"), d);
-    expect(r.reply).toBe("איזה מייקאפ מדובר, Cover Me או טינט?");
+  it("a long dash, an en dash or a non-breaking hyphen: normalised to \"-\" on every outbound text, no re-ask", async () => {
+    const d = deps([respond({ reply: "עובי החומר 2.2\u20132.5 מ\"מ \u2014 לפי הדגם\u2011ים.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }] })], { knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") });
+    const r = await runV3Turn(say("מה עובי השטיח?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe("עובי החומר 2.2-2.5 מ\"מ - לפי הדגם-ים.");
   });
 });
 
@@ -488,6 +489,39 @@ describe("★ the bamboo turn (79ff72ab replay: \"משטח הבמבוק עשוי
     const d = deps([respond({ reply: "כן, משטח הבמבוק עשוי מעץ.", claims: [{ kind: "material", value: "עץ", sourceId: "P1" }] }), respond({ reply: "הבסיס עשוי מפרספקס; המראה הוא של עץ במבוק.", claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] }, "r2")], { adapter });
     const r = await runV3Turn(say("המשטח בגוון במבוק כהה זה עץ?"), d);
     expect(r.reply).toBe("הבסיס עשוי מפרספקס; המראה הוא של עץ במבוק.");
+  });
+});
+
+describe("★ replay 4 (d2e91aa3): never send a failing draft; sources the model cites", () => {
+  it("out of time for the re-ask: the failing sentence goes, the rest stands", async () => {
+    let clock = 1_000_000;
+    const generate = vi.fn(async () => { clock += 9000; return respond({ reply: "יש לנו שטיחים בעובי 2.2 מ\"מ. אנחנו הספק הגדול ביותר בארץ.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }, { kind: "fact", value: "הספק הגדול ביותר בארץ", sourceId: "K1" }] }); });
+    const r = await runV3Turn(say("האם יש לכם שטיחים עבים יותר?"), deps([], { generate, now: () => clock, knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") }));
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe("יש לנו שטיחים בעובי 2.2 מ\"מ.");
+    expect(r.reply).not.toMatch(/הגדול ביותר/);
+  });
+  it("second failure with nothing left to answer: the hand-over line, never the draft", async () => {
+    const bad = { reply: "אנחנו הספק הגדול ביותר בארץ.", claims: [{ kind: "fact", value: "הספק הגדול ביותר בארץ", sourceId: "K1" }] };
+    const r = await runV3Turn(say("מי אתם?"), deps([respond(bad), respond(bad, "r2")], { knowledge: vi.fn(async () => "### Source 1: אודות\nחנות משטחים") }));
+    expect(r.reply).toBe(HAND);
+  });
+  it("a fact cited with a wrong id is verified by the source that holds it; previous_reply and business are sources", () => {
+    const sources = new Map<string, any>([["K5", { id: "K5", kind: "knowledge", text: "מודדים רוחב ועומק של הבסיס" }], ["previous_reply", { id: "previous_reply", kind: "knowledge", text: "שלחנו לך את מדריך המדידה" }]]);
+    expect(verifyTurn({ reply: "מודדים רוחב ועומק.", claims: [{ kind: "fact", value: "מודדים רוחב ועומק של הבסיס", sourceId: "K2" }], sources, handoff: false }).ok).toBe(true);
+    expect(verifyTurn({ reply: "כמו ששלחנו.", claims: [{ kind: "fact", value: "מדריך המדידה", sourceId: "previous_reply" }], sources, handoff: false }).ok).toBe(true);
+  });
+  it("an undeclared price that a source holds is not a re-ask; one no source holds still is", () => {
+    const sources = new Map<string, any>([["P1", { id: "P1", kind: "product", text: "{\"price\":\"149\"}" }]]);
+    expect(verifyTurn({ reply: "הוא עולה 149 ₪.", claims: [], sources, handoff: false }).ok).toBe(true);
+    expect(verifyTurn({ reply: "הוא עולה 99 ₪.", claims: [], sources, handoff: false }).ok).toBe(false);
+  });
+  it("'no product fits' with no store search: re-asked to search", async () => {
+    const d = deps([respond({ reply: "לפי המידות לא נמצא משטח מתאים." }), respond({ reply: "מה הרוחב והעומק של הבסיס?" }, "r2")], { adapter: vi.fn(async () => ({ ok: true, result: [] })) });
+    H.stores = [];
+    const r = await runV3Turn(say("רוחב 19.5 ועומק 47.7"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/store was not searched/);
+    expect(r.reply).toBe("מה הרוחב והעומק של הבסיס?");
   });
 });
 
