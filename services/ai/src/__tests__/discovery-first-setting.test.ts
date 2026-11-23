@@ -6,7 +6,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { discoveryHold, discoveryState, attributeGiven, discoveryFirstOn, MIN_DISCOVERY_ANSWERS, barePriceAsk } from "../services/reply-engine/gates";
+import { withoutHeldTools, heldReplyLeaks, discoveryHold, discoveryState, attributeGiven, discoveryFirstOn, MIN_DISCOVERY_ANSWERS, barePriceAsk } from "../services/reply-engine/gates";
 import { buildTurnPart } from "../services/reply-engine/prompt";
 
 const ON = { discoveryFirst: true };
@@ -80,5 +80,26 @@ describe("★ the Medina rehearsal, turn by turn (2026-11-23, conversation c6a0b
     expect(src).toContain("if (discoveryNoCards && (final.cards ?? []).length) {");
     expect(src).toContain("const listed = !discoveryNoCards && !cardChannel");
     expect(src).toContain("discoveryHold: discoveryHoldNow,");
+  });
+});
+
+describe("★ while held no product tool is offered (2026-11-23, Medina rerun: the model searched itself on 'באוגוסט')", () => {
+  it("withoutHeldTools drops every store search, product read and card tool, and nothing else", () => {
+    const names = ["woocommerce.list_products", "shopify.search_products", "woocommerce.get_product", "send_product_card", "send_product_carousel", "woocommerce.get_order", "search_knowledge", "escalate_to_human"];
+    const kept = withoutHeldTools(names.map((name) => ({ function: { name } }))).map((t) => t.function.name);
+    expect(kept).toEqual(["woocommerce.get_order", "search_knowledge", "escalate_to_human"]);
+  });
+  it("heldReplyLeaks: pointing below, or a product search that ran", () => {
+    expect(heldReplyLeaks("כאן למטה שתי אפשרויות: שמלת נסיכה ושמלת בת ים.", false)).toBe(true);
+    expect(heldReplyLeaks("ואיזה סגנון מחפשים?", true)).toBe(true);
+    expect(heldReplyLeaks("ואיזה סגנון מחפשים?", false)).toBe(false);
+  });
+  it("legacy and v2 take the tools away and replace a leak", () => {
+    const legacy = readFileSync(join(__dirname, "../services/ai-bot.service.ts"), "utf8");
+    expect(legacy).toContain("tools = withoutHeldTools(tools as any[]) as any;");
+    expect(legacy).toContain("deliverableText = productQuestionLine(replyLocale);");
+    const v2 = readFileSync(join(__dirname, "../services/reply-engine/engine.ts"), "utf8");
+    expect(v2).toContain("if (discoveryHoldNow) { surface.tools = withoutHeldTools(surface.tools);");
+    expect(v2).toContain("final = { ...final, reply: productQuestionLine(locale), cards: [] }; (trace as any).discoveryLeakReplaced = true;");
   });
 });

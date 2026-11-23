@@ -137,7 +137,8 @@ import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
 import { runV3Turn } from "./reply-engine/v3/engine";
 import { v3Enabled } from "./reply-engine/v3/flags";
 import { machineInbound } from "./reply-engine/engine";
-import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryState } from "./reply-engine/gates";
+import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "./reply-engine/gates";
+import { productQuestionLine } from "./reply-engine/engine";
 import { agentKernelEligible } from "./agent-loop/operation-status"; // TEMPORARY migration routing floor
 import { runAgentLoopForBotTurn } from "./agent-loop/bot-loop-adapter";
 import { executeAction, type PlannedAction } from "./action-executor.service";
@@ -3036,6 +3037,11 @@ async function generateAIBotReplyInner(
   if (discoveryHoldNow) {
     chatMessages.push({ role: "system", content: "Discovery first (the business's setting): the customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO products yet: no search, no product, no card, no price. Once they give a style or a detail, search and show." });
     console.log(`[ai-bot][discovery-first] holding the search for a vague ask conv=${opts.conversationId}`);
+    // No product tool is offered while it holds: the model cannot search and describe what it found.
+    tools = withoutHeldTools(tools as any[]) as any;
+    toolFunctionNames = toolFunctionNames.filter((n) => !HELD_TOOL.test(n));
+    // What the model was offered, as the audit reports it: the held surface.
+    toolsOffered.splice(0, toolsOffered.length, ...toolFunctionNames);
   }
   let discoveryPreSearch: { tool: string; args: Record<string, unknown> } | null = null;
   // This turn answers a question about a product the customer named: the
@@ -6239,6 +6245,11 @@ async function generateAIBotReplyInner(
     } catch (err: any) {
       console.warn(`[ai-bot] empty-turn re-ask failed conv=${opts.conversationId}:`, err?.message);
     }
+  }
+  // The backstop: a held reply that still shows (points at cards, or a product tool ran) becomes the question.
+  if (discoveryHoldNow && heldReplyLeaks(String(deliverableText ?? ""), toolCallLog.some((t) => HELD_TOOL.test(String(t.tool ?? ""))))) {
+    console.log(`[ai-bot][discovery-first] held reply showed products; the discovery question instead conv=${opts.conversationId}`);
+    deliverableText = productQuestionLine(replyLocale);
   }
   const deliverable = deliverableReply({ safeReply: deliverableText, pendingEscalation: !!pendingEscalation, awaitingApproval: !!awaitingApproval, toolCallLog, locale: replyLocale, closing: closingLine, cardsShown });
   if (deliverable === silentTurnFallback(replyLocale)) {
