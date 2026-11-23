@@ -78,8 +78,18 @@ describe("replay-v2 plan", () => {
   it("the cap counts across tenants", async () => {
     const msgs = { c1: Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, direction: "INBOUND", body: `q${i}`, createdAt: at(i) })) };
     const plan = await planReplay(parseArgs(["--tenants", "t1,t2", "--cap", "3"]), db([{ id: "c1", assignedAiAgentId: "a" }], msgs));
-    expect(plan.get("t1")!.length).toBe(3);
-    expect(plan.get("t2")!.length).toBe(0);
+    // Over the cap is a skip line now, never a silent drop (2026-11-23: Tehila and Alea planned 0 turns).
+    expect(plan.get("t1")!.filter((t) => !t.skip).length).toBe(3);
+    expect(plan.get("t1")!.filter((t) => t.skip === "over_cap").length).toBe(2);
+    expect(plan.get("t2")!.every((t) => t.skip === "over_cap")).toBe(true);
+  });
+  it("★ pinned turns all run, whatever the cap, across every tenant (2026-11-23)", async () => {
+    const rows = Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, tenantId: i < 3 ? "t1" : "t2", conversationId: "c1" }));
+    const d: any = db([{ id: "c1", assignedAiAgentId: "a" }], { c1: Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, direction: "INBOUND", body: `q${i}`, createdAt: at(i) })) });
+    const plainFind = d.message.findMany;
+    d.message.findMany = async (a: any) => (a.where?.id?.in ? rows.filter((r) => a.where.id.in.includes(r.id)) : plainFind(a));
+    const plan = await planReplay(parseArgs(["--turns", "m0,m1,m2,m3,m4", "--cap", "2"]), d);
+    expect([...plan.values()].flat().filter((t) => !t.skip).length).toBeGreaterThanOrEqual(5);
   });
   it("★ automated mail is skipped as live skips it (the engine's own check)", async () => {
     const d = db([{ id: "c1", assignedAiAgentId: "a", channel: "GMAIL", customerExternalId: "noreply@accounts.example.com" }, { id: "c2", assignedAiAgentId: "a", channel: "GMAIL", customerExternalId: "dana@gmail.com" }], {
@@ -89,9 +99,9 @@ describe("replay-v2 plan", () => {
     const plan = (await planReplay(parseArgs(["--tenants", "t1"]), d)).get("t1")!;
     expect(plan.map((p) => [p.messageId, p.skip ?? null])).toEqual([["m1", "automated"], ["m2", null], ["m3", "automated"]]);
   });
-  it("no employee anywhere: the conversation is skipped", async () => {
+  it("no employee anywhere: each of its turns is a no_agent skip line, never a silent drop (2026-11-23)", async () => {
     const plan = await planReplay(parseArgs(["--tenants", "t1"]), db([{ id: "c1", assignedAiAgentId: null }], { c1: [{ id: "m1", direction: "INBOUND", body: "x", createdAt: at(1) }] }, null));
-    expect(plan.get("t1")).toEqual([]);
+    expect(plan.get("t1")!.map((t) => t.skip)).toEqual(["no_agent"]);
   });
 });
 

@@ -152,7 +152,9 @@ export function parseBefore(v: string | undefined): Date | null {
 export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip }
 
 /** Why live would not have called the AI for this message (the worker's Gate 1, as of it). */
-export type ReplaySkip = "handed_over" | "human_owned" | "owner_recent" | "automated";
+export type ReplaySkip = "handed_over" | "human_owned" | "owner_recent" | "automated" | "over_cap" | "no_agent";
+/** Skips that are the replay's own limits, not something live would have done. */
+const NOT_RUN = new Set<ReplaySkip>(["over_cap", "no_agent"]);
 const HANDOVER_EVENTS = new Set(["ai_bot_escalation", "visitor_requested_human", "whatsapp_app_takeover", "flow_ended_handoff", "agent_transferred"]);
 const OWNER_RECENT_MS = 24 * 60 * 60 * 1000;
 
@@ -399,7 +401,8 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
     const turns: PlannedTurn[] = [];
     for (const c of convs) {
       const aiAgentId = c.assignedAiAgentId ?? fallbackAgent?.id;
-      if (!aiAgentId) continue;
+      // Never a silent drop (2026-11-23): no employee to answer is a skip line for each of its turns.
+      if (!aiAgentId) console.warn(`[replay] conv=${c.id}: no AI employee (none assigned, no ACTIVE one): its turns are skipped`);
       const msgs = await db.message.findMany({
         // With pinned ids and --before, only the messages before it: the same turns run after run.
         where: { tenantId, conversationId: c.id, origin: "LIVE", ...(args.ids && args.before ? { createdAt: { lt: args.before } } : {}) },
@@ -429,11 +432,14 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
         const m: any = msgs[i];
         if (m.direction !== "INBOUND" || !String(m.body ?? "").trim() || (m.messageType ?? "text") === "system") continue;
         if (pinned && !pinned.has(m.id)) continue;
-        if (total >= args.cap) continue;
+        // Pinned turns all run: the cap is for a sampled run (2026-11-23: a global cap of 150 was used up by the first
+        // two tenants, and Tehila and Alea planned 0 turns with no line saying so). Over the cap: a skip line.
         const firstOfConv = !msgs.slice(0, i).some((x: any) => x.direction === "OUTBOUND");
         // Automated mail is skipped exactly as live skips it (the engine's own check, before any model call).
         const platformSender = /<([^>]+)>/.exec(String(process.env.SMTP_FROM ?? ""))?.[1] ?? process.env.SMTP_FROM ?? null;
-        const skip = gateAsOf(msgs, i, handovers, firstOfConv ? await ownerRecentAt(new Date(m.createdAt)) : false)
+        const skip = (!aiAgentId ? "no_agent" as const : null)
+          ?? (!pinned && total >= args.cap ? "over_cap" as const : null)
+          ?? gateAsOf(msgs, i, handovers, firstOfConv ? await ownerRecentAt(new Date(m.createdAt)) : false)
           ?? (automatedInbound({ channel: c.channel, sender: c.customerExternalId, body: m.body, metadata: m.metadata, platformSender }) ? "automated" as const : null);
         // What actually went out after this message, until the customer's next one.
         const sentAfter: string[] = [];
@@ -442,12 +448,18 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
           if (kind === "interim_ack" || kind === "holding" || msgs[j].messageType === "system") continue;
           sentAfter.push(`${msgs[j].senderName ?? "?"}: ${String(msgs[j].body ?? "").trim()}`);
         }
-        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId, ...(skip ? { skip } : {}) });
+        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId: aiAgentId ?? "", ...(skip ? { skip } : {}) });
         // A skipped turn costs no model call: only the ones that run count against the cap.
         if (!skip) total++;
       }
     }
     plan.set(tenantId, turns);
+  }
+  // A pinned turn that no conversation above carried (test, sandbox, not LIVE, or the message not an inbound): named.
+  if (pinned) {
+    const planned = new Set([...plan.values()].flat().map((t) => t.messageId));
+    const lost = [...pinned].filter((id) => !planned.has(id));
+    if (lost.length) console.warn(`[replay] ${lost.length} pinned turns are in no replayable conversation (test, sandbox, not LIVE, or not an inbound text): ${lost.slice(0, 8).join(",")}`);
   }
   return plan;
 }
@@ -516,7 +528,7 @@ async function main() {
         // Live would not have called the AI here: not run, not rated.
         s.skipped++;
         s.skippedReasons[t.skip] = (s.skippedReasons[t.skip] ?? 0) + 1;
-        md.push(`**Customer:** ${oneLine(t.body)}`, "", `- skipped: ${t.skip} (live would not have called the AI)`, "");
+        md.push(`**Customer:** ${oneLine(t.body)}`, "", NOT_RUN.has(t.skip) ? `- skipped: ${t.skip} (not run by this replay)` : `- skipped: ${t.skip} (live would not have called the AI)`, "");
         continue;
       }
       const t0 = Date.now();

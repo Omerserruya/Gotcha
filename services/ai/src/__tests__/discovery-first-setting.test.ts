@@ -103,3 +103,16 @@ describe("★ while held no product tool is offered (2026-11-23, Medina rerun: t
     expect(v2).toContain("final = { ...final, reply: productQuestionLine(locale), cards: [] }; (trace as any).discoveryLeakReplaced = true;");
   });
 });
+
+describe("★ no product render while cards are held (2026-11-23, Medina dev, conversation cd804a1f: the price answer became a veil line)", () => {
+  it("the legacy render block is skipped on noCards, before any product text is built", () => {
+    const legacy = readFileSync(join(__dirname, "../services/ai-bot.service.ts"), "utf8");
+    const skip = legacy.indexOf("} else if (productEnvelope && discoveryNoCards) {");
+    const render = legacy.indexOf("} else if (productEnvelope) {");
+    expect(skip).toBeGreaterThan(0);
+    expect(render).toBeGreaterThan(skip);
+    expect(legacy.slice(skip, render)).not.toMatch(/replyText\s*=/);
+    // ...and the price turn of the rehearsal is a noCards turn.
+    expect(discoveryState(ON, "כמה זה עולה?", ["היי", "אני מחפשת שמלת כלה", "באוגוסט", "משהו עם תחרה ומחוך", "כמה זה עולה?"]).noCards).toBe(true);
+  });
+});
