@@ -2,7 +2,7 @@
 import { irrelevantWhere, notIrrelevantWhere, withRelevance, RELEVANCE_OVERRIDES, RELEVANCE_CATEGORY_VALUES, type ConversationRelevanceView } from "@chatcenter/shared/src/lib/conversation-relevance";
 import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
 import { randomUUID } from "crypto";
-import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, type ReplyWindow } from "@chatcenter/shared";
+import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
 import { visibilityClause } from "../lib/conversation-visibility";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
@@ -1224,6 +1224,24 @@ export async function setRelevanceOverride(
  * overridden it (the update is conditioned on overriddenBy null, so a race cannot replace an override).
  * Null when there is no such conversation in this tenant.
  */
+/** A person on the business side wrote in it: from the inbox (an email as the sender) or from the phone. */
+const PERSON_OUTBOUND = { OR: [{ senderName: { contains: "@" } }, { metadata: { path: ["source"], equals: "whatsapp_business_app" } }] };
+export async function unassignIfHidden(tenantId: string, row: { id: string; assignedAgentId?: string | null; channelAccountId?: string | null; relevanceCategory?: string | null; relevanceConfidence?: number | null; relevanceOverriddenBy?: string | null }): Promise<boolean> {
+  try {
+    if (!row?.assignedAgentId) return false;
+    const account: any = row.channelAccountId ? await prisma.channelAccount.findFirst({ where: { id: row.channelAccountId, tenantId }, select: { relevanceFilterEnabled: true } as any }) : null;
+    if (!relevanceHidden(row, account?.relevanceFilterEnabled !== false)) return false;
+    const person = await prisma.message.count({ where: { tenantId, conversationId: row.id, direction: "OUTBOUND", ...PERSON_OUTBOUND } as any });
+    if (person > 0) return false;
+    const r = await prisma.conversation.updateMany({ where: { id: row.id, tenantId, assignedAgentId: row.assignedAgentId } as any, data: { assignedAgentId: null } as any });
+    if (r.count > 0) console.log(`[relevance] conv=${row.id} hidden after it was assigned: the automatic assignment was taken back`);
+    return r.count > 0;
+  } catch (err: any) {
+    console.warn(`[relevance] unassign after a hiding label failed conv=${row?.id}:`, err?.message);
+    return false;
+  }
+}
+
 export async function setClassifiedRelevance(
   tenantId: string,
   conversationId: string,
@@ -1256,7 +1274,12 @@ export async function setClassifiedRelevance(
   });
   const row = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId, ...scope } as any });
   const relevance = withRelevance((row ?? {}) as any).relevance;
+  // A hidden conversation is never assigned (2026-11-23, prod: labelled auto_reply 0.77 by the two-minute pass, but
+  // routing had already assigned it after the inline label missed). A label that hides it now takes back an
+  // automatic assignment: only while no person on the business side has written in it.
+  let unassigned = false;
+  if (source !== "import" && done.count > 0 && (row as any)?.assignedAgentId) unassigned = await unassignIfHidden(tenantId, row as any);
   // The list moves the row live when the label changed (an imported conversation is in no list).
-  if (source !== "import" && done.count > 0 && (before as any).relevanceCategory !== category) emitToTenant(tenantId, "conversation:updated", { id: conversationId, relevance });
+  if (source !== "import" && done.count > 0 && ((before as any).relevanceCategory !== category || unassigned)) emitToTenant(tenantId, "conversation:updated", { id: conversationId, relevance, ...(unassigned ? { assignedAgentId: null } : {}) });
   return { relevance, written: done.count > 0 };
 }
