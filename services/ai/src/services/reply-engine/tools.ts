@@ -498,8 +498,11 @@ export function errorCodeOf(r: { outcome?: string; errorKind?: string; decision?
   return null;
 }
 
-/** One order's own reads (tracking included): a longer wait and a retry. */
-export const SINGLE_ORDER_READ = /^(?:woocommerce\.(?:get_order|get_shipment_tracking)|shopify\.(?:get_order|order_lookup|find_latest_order))$/;
+/**
+ * The customer's own order reads (one order, its tracking, and the list of her orders): a longer wait and a retry.
+ * The list joined 2026-11-23 (prod, Smoovee: list_customer_orders timed out at our 4 s bound, not the store's).
+ */
+export const SINGLE_ORDER_READ = /^(?:woocommerce\.(?:get_order|get_shipment_tracking|list_customer_orders)|shopify\.(?:get_order|order_lookup|find_latest_order|get_customer_orders))$/;
 /** Every order read, of both stores. */
 export const ORDER_READ = /^(?:woocommerce\.(?:get_order|list_customer_orders|list_orders|get_shipment_tracking|list_order_notes|list_refunds)|shopify\.(?:get_order|order_lookup|get_orders|search_orders|get_customer_orders|find_latest_order))$/;
 export const ORDER_READ_TIMEOUT_MS = 10_000;
