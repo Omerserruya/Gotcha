@@ -33,6 +33,10 @@ import {
   clearActiveTurn,
   markV3SideEffect,
   V3TurnCancelled,
+  countInboundInflight,
+  v3InflightMaxMs,
+  V3_INFLIGHT_RETRY_MS,
+  v3TurnQueue,
   type V3TurnJob,
 } from "@chatcenter/shared";
 import { buildSendContext, escalateToHuman, getBusinessHoursState } from "../services/ai-bot.service";
@@ -114,6 +118,7 @@ export async function callBrain(input: V3BrainInput, signal: AbortSignal): Promi
 
 export type V3TurnOutcome =
   | { kind: "wait"; ms: number; lockWaitFrom?: number }
+  | { kind: "retry" }
   | { kind: "nothing" }
   | { kind: "gated" }
   | { kind: "cancelled" }
@@ -144,6 +149,14 @@ export interface V3TurnEffects {
 export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<V3TurnOutcome> {
   const { tenantId, conversationId, aiAgentId } = data;
   const turnId = newTurnId();
+
+  // Another inbound of this customer is still on its way in (relevance, contact, automations): wait for it,
+  // so a burst is answered once. Bounded from this job's enqueue; holds no slot and no lock while it waits.
+  if (data.inflightKey && data.lockWaitFrom === undefined && fx.now() - data.enqueuedAt < v3InflightMaxMs()) {
+    const inflight = await countInboundInflight(data.inflightKey, undefined, fx.now()).catch(() => 0);
+    if (inflight > 0) return { kind: "wait", ms: V3_INFLIGHT_RETRY_MS };
+  }
+
   const firstTry = data.lockWaitFrom ?? fx.now();
 
   if (!(await acquireTenantSlot(tenantId, turnId, v3TenantCap()))) {
@@ -247,12 +260,23 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
     }
 
     if (failure || !result) {
-      if (failure instanceof V3BrainAborted && why !== "timeout") {
-        // Aborted after a side effect (a cancel that came too late to stop it): nothing more is said here.
-        await setTurnStage(turnId, "failed");
-        return { kind: "failed" };
+      // ★ The brain answered "aborted" to a call this turn did not abort (dev 2026-11-23: a burst's second
+      // turn got a 499 and the conversation was never answered). Never silence: with no side effect the
+      // inbounds go back and the turn is tried once more; after that, or after a write, a person takes it.
+      if (failure instanceof V3BrainAborted && why === null) {
+        const rec = await readTurnRecord(turnId);
+        if (!rec?.sideEffect && (data.retries ?? 0) < 1) {
+          await restorePendingInbounds(conversationId, inboundIds);
+          await setTurnStage(turnId, "cancelled");
+          console.warn(`[v3] turn=${turnId} conv=${conversationId}: the brain aborted a turn nobody cancelled, trying once more`);
+          return { kind: "retry" };
+        }
       }
-      console.error(`[v3] turn=${turnId} conv=${conversationId}: the brain failed (${why === "timeout" ? "timeout" : (failure as any)?.message ?? "no result"}), handed to a person`);
+      if (failure instanceof V3BrainAborted && why === "shutdown") {
+        // Stopped by shutdown after a write: the next process cannot redo it safely. A person takes it.
+        console.warn(`[v3] turn=${turnId} conv=${conversationId}: stopped by shutdown after a side effect`);
+      }
+      console.error(`[v3] turn=${turnId} conv=${conversationId}: the brain failed (${why ?? (failure instanceof V3BrainAborted ? "aborted again" : (failure as any)?.message ?? "no result")}), handed to a person`);
       await setTurnStage(turnId, "handoff");
       await fx.handoff({
         tenantId,
@@ -465,8 +489,23 @@ export const liveEffects: V3TurnEffects = {
 };
 
 /** The BullMQ processor: a wait moves the job back to delayed without holding a worker. */
-export async function processV3TurnJob(job: Job<V3TurnJob>, token: string | undefined, fx: V3TurnEffects = liveEffects): Promise<void> {
+export async function processV3TurnJob(
+  job: Job<V3TurnJob>,
+  token: string | undefined,
+  fx: V3TurnEffects = liveEffects,
+  requeue: (data: V3TurnJob, jobId: string) => Promise<unknown> = (data, jobId) => v3TurnQueue().add("turn", data, { jobId, attempts: 3, backoff: { type: "fixed", delay: 1000 }, removeOnComplete: 1000, removeOnFail: 1000 }),
+): Promise<void> {
+  const started = Date.now();
   const outcome = await runV3TurnJob(job.data, fx);
+  // One line per job: an outcome that says nothing cannot be told from one that never ran.
+  if (outcome.kind !== "wait") {
+    console.log(`[v3] job=${job.id} conv=${job.data.conversationId} outcome=${outcome.kind}${outcome.kind === "replied" ? ` outbox=${outcome.outboxId}` : ""} ms=${Date.now() - started}`);
+  }
+  if (outcome.kind === "retry") {
+    const retries = (job.data.retries ?? 0) + 1;
+    await requeue({ ...job.data, retries, lockWaitFrom: undefined }, `${job.id}-r${retries}`);
+    return;
+  }
   if (outcome.kind === "wait") {
     if (outcome.lockWaitFrom !== undefined && job.data.lockWaitFrom === undefined) {
       await job.updateData({ ...job.data, lockWaitFrom: outcome.lockWaitFrom });

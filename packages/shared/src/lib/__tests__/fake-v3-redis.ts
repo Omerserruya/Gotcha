@@ -54,6 +54,17 @@ export function fakeRedis(clock: () => number = () => 0) {
     async zrem(key, member) {
       return zset(key).delete(member) ? 1 : 0;
     },
+    async zadd(key, score, member) {
+      zset(key).set(member, Number(score));
+      return 1;
+    },
+    async zcount(key, min, max) {
+      const lo = String(min);
+      const exclusive = lo.startsWith("(");
+      const a = Number(exclusive ? lo.slice(1) : lo);
+      const b = String(max) === "+inf" ? Infinity : Number(max);
+      return [...zset(key).values()].filter((s) => (exclusive ? s > a : s >= a) && s <= b).length;
+    },
     async eval(script, _n, ...args) {
       const [key, ...a] = args.map(String);
       switch (script) {

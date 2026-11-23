@@ -108,6 +108,8 @@ export interface V3Redis {
   pexpire(key: string, ms: number): Promise<number>;
   rpush(key: string, ...values: string[]): Promise<number>;
   zrem(key: string, member: string): Promise<number>;
+  zadd(key: string, score: number, member: string): Promise<number | string>;
+  zcount(key: string, min: number | string, max: number | string): Promise<number>;
   eval(script: string, numKeys: number, ...args: Array<string | number>): Promise<unknown>;
 }
 
@@ -184,6 +186,38 @@ export async function drainPendingInbounds(conversationId: string, r: V3Redis = 
 export async function restorePendingInbounds(conversationId: string, ids: readonly string[], r: V3Redis = redis()): Promise<void> {
   if (ids.length === 0) return;
   await r.eval(V3_SCRIPTS.restore, 1, v3Keys.pending(conversationId), ...ids, V3_PENDING_TTL_MS);
+}
+
+// ─── Inbounds still on their way in ─────────────────────────
+
+/**
+ * An inbound is IN FLIGHT from the moment incoming-worker takes its job until it reaches the pending list
+ * (or is dropped). The steps between can take seconds (relevance labelling took 1.9 s and 3.5 s on dev,
+ * 2026-11-23), longer than any coalescing wait counted from the dispatch. A turn about to start waits while
+ * another inbound of the same customer is in flight, up to v3InflightMaxMs from its own enqueue, so a burst
+ * is answered once. Keyed by what the inbound job knows before a conversation exists: tenant, channel
+ * account and the customer's id on the channel (conversation.customerExternalId).
+ */
+export const V3_INFLIGHT_TTL_MS = 15_000;
+export const V3_INFLIGHT_RETRY_MS = 200;
+
+export function v3InflightKey(tenantId: string, channelAccountId: string, customerExternalId: string): string {
+  return `v3:inflight:${tenantId}:${channelAccountId}:${customerExternalId}`;
+}
+/** How long a turn waits for in-flight inbounds (ENGINE_V3_INFLIGHT_MAX_MS, default 6000, 0 to 15000). */
+export function v3InflightMaxMs(env: NodeJS.ProcessEnv = process.env): number {
+  return bounded(env.ENGINE_V3_INFLIGHT_MAX_MS, 0, 15_000, 6000);
+}
+export async function markInboundInflight(key: string, member: string, r: V3Redis = redis(), now = Date.now()): Promise<void> {
+  await r.zadd(key, now + V3_INFLIGHT_TTL_MS, member);
+  await r.pexpire(key, V3_INFLIGHT_TTL_MS * 2);
+}
+export async function clearInboundInflight(key: string, member: string, r: V3Redis = redis()): Promise<void> {
+  await r.zrem(key, member);
+}
+/** Inbounds still in flight (an entry past its TTL, from a crashed job, no longer counts). */
+export async function countInboundInflight(key: string, r: V3Redis = redis(), now = Date.now()): Promise<number> {
+  return Number(await r.zcount(key, `(${now}`, "+inf"));
 }
 
 // ─── The turn record ────────────────────────────────────────
@@ -285,6 +319,10 @@ export interface V3TurnJob {
   enqueuedAt: number;
   /** First time this job found the conversation locked (ms), for stageMs.lock. */
   lockWaitFrom?: number;
+  /** v3InflightKey of this conversation's customer: the turn waits while another inbound is in flight. */
+  inflightKey?: string;
+  /** A turn the brain aborted without being asked is tried once more (then a person takes it). */
+  retries?: number;
   startSkillId?: string | null;
 }
 

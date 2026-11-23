@@ -119,7 +119,7 @@ describe("the v3 queue path", () => {
     const took = await processAIBot("t1", "conv1", "שאלה", null, "SK", "in1");
     expect(took).toBe(true);
     expect(Date.now() - started).toBeLessThan(2000); // no settle wait: the queue coalesces
-    expect(V.enqueue).toHaveBeenCalledWith({ tenantId: "t1", conversationId: "conv1", aiAgentId: "agent1", messageId: "in1", body: "שאלה", startSkillId: "SK" });
+    expect(V.enqueue).toHaveBeenCalledWith({ tenantId: "t1", conversationId: "conv1", aiAgentId: "agent1", messageId: "in1", body: "שאלה", startSkillId: "SK", channelAccountId: "ch1", customerExternalId: "972500000000" });
     expect(H.axiosPost).not.toHaveBeenCalled();
     expect(H.sendText).not.toHaveBeenCalled();
   });

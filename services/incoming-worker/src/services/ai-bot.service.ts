@@ -219,7 +219,16 @@ export async function processAIBot(
 
   if (v3) {
     const { enqueueV3Turn } = await import("./v3-dispatch");
-    return enqueueV3Turn({ tenantId, conversationId, aiAgentId: resolvedAgentId, messageId: triggerMessageId ?? null, body: incomingMessage, startSkillId: startSkillId ?? null });
+    return enqueueV3Turn({
+      tenantId,
+      conversationId,
+      aiAgentId: resolvedAgentId,
+      messageId: triggerMessageId ?? null,
+      body: incomingMessage,
+      startSkillId: startSkillId ?? null,
+      channelAccountId: (conversation as any).channelAccountId ?? conversation.channelAccount?.id ?? null,
+      customerExternalId: (conversation as any).customerExternalId ?? null,
+    });
   }
 
   // Delegate the actual LLM work to AI service. The AI service:
