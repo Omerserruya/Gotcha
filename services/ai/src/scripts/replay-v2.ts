@@ -627,7 +627,7 @@ async function main() {
             ...(args.engine === "v3" ? [`**Customer:** ${oneLine(t.body)}`, "", `**Actually sent:** ${t.sentAfter.length ? t.sentAfter.map((x) => oneLine(x, 400)).join(" / ") : "(nothing)"}`, ""] : []),
             `**v3:** ${oneLine(r.reply ?? "(no reply)")}`,
             "",
-            `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
+            `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}${tr.edge ? `; edge ${tr.edgeAction}: ${tr.edge}` : ""}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
             `- v3 calls: ${(tr.calls ?? []).map((c: any) => `${c.model} ${c.ms}ms in ${c.input} (cached ${c.cached}) out ${c.output}${c.tools?.length ? ` [${c.tools.join(",")}]` : ""}`).join(" | ") || "none"}`,
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,

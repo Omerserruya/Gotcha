@@ -297,15 +297,18 @@ describe("★ discovery first in v3 (2026-11-23, the Medina rerun)", () => {
 });
 
 describe("P6: the edge cases in code, before the model", () => {
-  it("personal or marketing, or a person already on it: silent, no model call", async () => {
-    for (const conv of [{ relevanceCategory: "personal" }, { relevanceCategory: "marketing" }, { handledBy: "human" }]) {
+  it("★ the conversation's state NOW never silences a turn (2026-11-23, prod replay: 32 business turns silent): the worker gates those", async () => {
+    for (const conv of [{ relevanceCategory: "personal", relevanceConfidence: 0.4 }, { relevanceCategory: "marketing" }, { handledBy: "human", isHandedOver: true }]) {
       H.conv = conv;
-      const d = deps([]);
-      const r = await runV3Turn(say("מה קורה?"), d);
-      expect(r.reply).toBeNull();
-      expect(d.generate).not.toHaveBeenCalled();
-      expect(r.trace.outcome).toBe("silent");
+      const d = deps([respond({ reply: "אפשר לשלם בביט, כן." , claims: [] })]);
+      const r = await runV3Turn(say("האם אפשר לשלם בביט?"), d);
+      expect(d.generate, JSON.stringify(conv)).toHaveBeenCalled();
+      expect(r.trace.outcome).not.toBe("silent");
     }
+  });
+  it("an automated message is still silent", async () => {
+    const { beforeModel } = await import("../services/reply-engine/v3/edges");
+    expect(beforeModel({ incoming: "x", conversation: { channel: "GMAIL", customerExternalId: "noreply@accounts.example.com" }, lastInbound: { body: "Reset your password" } })).toMatchObject({ action: "silent" });
   });
   it("a person or a call asked for, a legal word: the approved line, no model call", async () => {
     for (const m of ["אני רוצה לדבר עם נציג", "תתקשרו אליי בבקשה", "אני אתבע אתכם"]) {
