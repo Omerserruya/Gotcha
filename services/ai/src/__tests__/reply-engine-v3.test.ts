@@ -404,6 +404,14 @@ describe("★ v3 tool bounds (2026-11-23, prod timeouts)", () => {
     expect((runTools.mock.calls[0] as any)[0].toolTimeoutMs).toBeGreaterThanOrEqual(3000);
     expect(r.trace.tools[0]).toMatchObject({ tool: "woocommerce.get_order", ms: 42, boundMs: 10000 });
   });
+  it("late in the turn (the model took 3.5 s of the fit budget): still 3 s, not what is left", async () => {
+    let clock = 1_000_000;
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{}", ms: 5, outcome: "ok" })));
+    const answers = [toolCall("woocommerce.list_products", { query: "משטח" }), respond({ reply: "יש משטח מתאים." }, "r2")];
+    const generate = vi.fn(async () => { clock += 3500; return answers.shift(); });
+    await runV3Turn(say("יש לכם משטח במידה 40 על 23?"), deps([], { runTools, generate, now: () => clock }));
+    expect((runTools.mock.calls[0] as any)[0].toolTimeoutMs).toBe(3000);
+  });
 });
 
 describe("the card and the prefix", () => {
