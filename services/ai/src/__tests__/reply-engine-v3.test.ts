@@ -396,6 +396,24 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
   });
 });
 
+describe("★ v3 tool bounds (2026-11-23, prod timeouts)", () => {
+  it("a model tool round runs under at least 3 s, and the trace keeps each call's ms and bound", async () => {
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{}", ms: 42, outcome: "ok", boundMs: 10000 })));
+    const d = deps([toolCall("woocommerce.get_order", { order_id: 1 }), respond({ reply: "ההזמנה בדרך.", claims: [{ kind: "status", value: "בדרך", sourceId: "T1" }] }, "r2")], { runTools });
+    const r = await runV3Turn(say("איפה ההזמנה 1 שלי? מתי תגיע"), d);
+    expect((runTools.mock.calls[0] as any)[0].toolTimeoutMs).toBeGreaterThanOrEqual(3000);
+    expect(r.trace.tools[0]).toMatchObject({ tool: "woocommerce.get_order", ms: 42, boundMs: 10000 });
+  });
+  it("late in the turn (the model took 3.5 s of the fit budget): still 3 s, not what is left", async () => {
+    let clock = 1_000_000;
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{}", ms: 5, outcome: "ok" })));
+    const answers = [toolCall("woocommerce.list_products", { query: "משטח" }), respond({ reply: "יש משטח מתאים." }, "r2")];
+    const generate = vi.fn(async () => { clock += 3500; return answers.shift(); });
+    await runV3Turn(say("יש לכם משטח במידה 40 על 23?"), deps([], { runTools, generate, now: () => clock }));
+    expect((runTools.mock.calls[0] as any)[0].toolTimeoutMs).toBe(3000);
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

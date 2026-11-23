@@ -69,7 +69,7 @@ export interface V3Trace {
   calls: V3Call[]; rounds: number; tokens: { input: number; output: number; cached: number };
   claims: { declared: number; verified: number; failed: number; reasons: string[] }; reasked: boolean;
   outcome: "answered" | "handoff" | "silent" | "aborted"; handoffWhy: string | null; prefixHash: string;
-  tools: Array<{ tool: string; outcome?: string; ms: number }>; budget: { calls: number; ms: number }; overBudget: boolean;
+  tools: Array<{ tool: string; outcome?: string; ms: number; boundMs?: number | null }>; budget: { calls: number; ms: number }; overBudget: boolean;
 }
 
 export interface V3TurnResult {
@@ -124,6 +124,7 @@ const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזו�
 const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה)(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
+export const V3_TOOL_FLOOR_MS = 3000;
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
@@ -340,13 +341,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       sideEffect = true;
     }
     const s0 = d.now();
-    const recs = await d.runTools({ ...env, toolTimeoutMs: Math.max(1000, Math.min(4000, deadline - d.now() - 1500)) }, calls);
+    // A store call is never started with too little time to finish (2026-11-23, prod: searches timed out at 1.8 and
+    // 3.3 s): at least 3 s; an order read of her own gets the runner's 10 s rule on top (SINGLE_ORDER_READ).
+    const recs = await d.runTools({ ...env, toolTimeoutMs: Math.max(V3_TOOL_FLOOR_MS, Math.min(4000, deadline - d.now() - 1500)), stageMs } as any, calls);
     stageMs[`tools_${round + 1}`] = d.now() - s0;
     messages.push({ role: "assistant", content: r.content ?? "", tool_calls: calls });
     for (const rec of recs) {
       records.push(rec);
       messages.push({ role: "tool", tool_call_id: rec.callId, content: rec.content });
-      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms });
+      trace.tools.push({ tool: rec.tool, outcome: rec.outcome, ms: rec.ms, boundMs: (rec as any).boundMs ?? null } as any);
       const id = `T${trace.tools.length}`;
       const action = WRITE_TOOL(rec.tool);
       if (action && (rec.outcome === "ok" || rec.outcome === "approval")) sideEffect = true;
