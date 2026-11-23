@@ -76,7 +76,7 @@ router.post("/v3/turn", async (req: Request, res: Response) => {
     const { result: _legacy, ...out } = r;
     res.json(out);
   } catch (err: any) {
-    if (err?.name === "AbortError" || err?.code === "v3_turn_cancelled" || ac.signal.aborted) {
+    if (err?.name === "AbortError" || String(err?.code ?? "").startsWith("v3_turn_") || ac.signal.aborted) {
       console.log(`[ai-bot/v3] aborted conv=${conversationId} turn=${turnId} (superseded)`);
       if (!res.headersSent) res.status(499).json({ aborted: true });
       return;
