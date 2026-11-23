@@ -472,12 +472,54 @@ export function attributeGiven(t: string): boolean {
   return COLOURS.some((c) => COLOUR_RE(c).test(x)) || STYLE_WORDS.test(x) || MATERIAL_ASK.test(x) || /\d+(?:[.,]\d+)?\s*(?:ס["״']?מ|cm|x|×|\*)/iu.test(x) || /(?<![\u0590-\u05FF])(?:תקציב|עד\s+\d|\d+\s*שקל|₪)/u.test(x) || /(?<![\u0590-\u05FF])(?:מידה|מידות|XS|S|M|L|XL)(?![\u0590-\u05FFa-z])/u.test(x);
 }
 export const discoveryFirstOn = (style: unknown) => { let s: any = style; if (typeof s === "string") { try { s = JSON.parse(s); } catch { s = null; } } return !!s && typeof s === "object" && s.discoveryFirst === true; };
-export function discoveryHold(style: unknown, incoming: string, earlierInbound: string[] = []): boolean {
-  if (!discoveryFirstOn(style)) return false;
+/**
+ * The answers she gives after her first product ask before any product is shown, even with a style or an attribute
+ * (2026-11-23, Medina rehearsal: "באוגוסט" brought two gown cards; Omer: no gowns until the employee has asked a few
+ * questions and understood her). One place to change it.
+ */
+export const MIN_DISCOVERY_ANSWERS = 2;
+/** A price ask that names no product ("כמה זה עולה?"). */
+export const barePriceAsk = (t: string) => PRICE_ASK.test(String(t ?? "")) && !NAMES_A_PRODUCT.test(normalizeQuotes(String(t ?? ""))) && !/(?<![\u0590-\u05FF])(?:שמל|חליפ|נעל|תיק|מטפח|משטח|טבעת|הינומ|צעיף|כובע)/u.test(String(t ?? ""));
+
+export interface DiscoveryState {
+  /** Ask, do not show: the discovery questions, no search, no card. */
+  hold: boolean;
+  /** No search and no card this turn, the text answers (a bare price ask, a question of another kind, under hold). */
+  noCards: boolean;
+  why: string;
+}
+/**
+ * Discovery first across the conversation (2026-11-23, Medina rehearsal). The hold is in force from her first product
+ * ask until BOTH a style or attribute has been given (in any of her messages) AND she has answered at least
+ * MIN_DISCOVERY_ANSWERS times since that ask. Asking to see ("תראו לי", "מה יש לכם") lifts it at once. A date, a yes or
+ * an answer with no attribute never lifts it. A bare price ask or a question of another kind while it holds: no card
+ * and no search, but the text answers it (no discovery questions instead of the answer). Off for every employee
+ * without style.discoveryFirst.
+ */
+export function discoveryState(style: unknown, incoming: string, earlierInbound: string[] = []): DiscoveryState {
+  const none: DiscoveryState = { hold: false, noCards: false, why: "off" };
+  if (!discoveryFirstOn(style)) return none;
   const now = String(incoming ?? "");
-  if (!(productAskNow(now) || productInterest(now))) return false;
-  if (ASK_TO_SEE.test(now)) return false;
-  return ![now, ...earlierInbound].some(attributeGiven);
+  const earlier = earlierInbound.map((m) => String(m ?? ""));
+  // The history often already holds this very message as its last inbound.
+  if (earlier.length && earlier[earlier.length - 1].trim() === now.trim()) earlier.pop();
+  const msgs = [...earlier, now];
+  const isAsk = (m: string) => !barePriceAsk(m) && (productAskNow(m) || productInterest(m));
+  const askIdx = msgs.findIndex(isAsk);
+  // Before the ask to see, whose words include a price ask: a bare one never lifts it (and brings no card).
+  if (barePriceAsk(now)) return { hold: false, noCards: true, why: "bare_price" };
+  if (ASK_TO_SEE.test(now)) return { hold: false, noCards: false, why: "ask_to_see" };
+  const otherQuestion = /\?/.test(now) && !isAsk(now);
+  if (askIdx < 0) return barePriceAsk(now) ? { hold: false, noCards: true, why: "bare_price" } : { ...none, why: "no_product_ask" };
+  const answers = msgs.length - 1 - askIdx;
+  const attr = msgs.some(attributeGiven);
+  if (attr && answers >= MIN_DISCOVERY_ANSWERS) return barePriceAsk(now) ? { hold: false, noCards: true, why: "bare_price" } : { hold: false, noCards: false, why: "understood" };
+  if (barePriceAsk(now) || otherQuestion) return { hold: false, noCards: true, why: barePriceAsk(now) ? "bare_price" : "other_question" };
+  return { hold: true, noCards: true, why: attr ? `answers_${answers}` : "no_attribute" };
+}
+/** The hold alone (v2's turn part, the legacy instruction). */
+export function discoveryHold(style: unknown, incoming: string, earlierInbound: string[] = []): boolean {
+  return discoveryState(style, incoming, earlierInbound).hold;
 }
 
 /**

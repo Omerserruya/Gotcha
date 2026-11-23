@@ -137,7 +137,7 @@ import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
 import { runV3Turn } from "./reply-engine/v3/engine";
 import { v3Enabled } from "./reply-engine/v3/flags";
 import { machineInbound } from "./reply-engine/engine";
-import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryHold } from "./reply-engine/gates";
+import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryState } from "./reply-engine/gates";
 import { agentKernelEligible } from "./agent-loop/operation-status"; // TEMPORARY migration routing floor
 import { runAgentLoopForBotTurn } from "./agent-loop/bot-loop-adapter";
 import { executeAction, type PlannedAction } from "./action-executor.service";
@@ -3027,7 +3027,12 @@ async function generateAIBotReplyInner(
   let discoveryForceTool: string | null = null;
   // Discovery first (the employee's style.discoveryFirst, Omer 2026-11-23): a vague product ask gets a question or two
   // before any product; no search is forced or run for it until the customer gives a style or an attribute.
-  const discoveryHoldNow = discoveryHold((config as any).style, opts.incomingMessage ?? "", (messages as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? "")).slice(-6));
+  // Across the conversation (2026-11-23, Medina rehearsal): held until she has given a style or an attribute AND
+  // answered enough times; a bare price ask or another question while it holds gets no search and no card.
+  const discovery = discoveryState((config as any).style, opts.incomingMessage ?? "", (messages as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? "")).slice(-12));
+  const discoveryHoldNow = discovery.hold;
+  const discoveryNoCards = discovery.noCards;
+  if (discoveryNoCards && !discoveryHoldNow) console.log(`[ai-bot][discovery-first] no search or card this turn (${discovery.why}) conv=${opts.conversationId}`);
   if (discoveryHoldNow) {
     chatMessages.push({ role: "system", content: "Discovery first (the business's setting): the customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO products yet: no search, no product, no card, no price. Once they give a style or a detail, search and show." });
     console.log(`[ai-bot][discovery-first] holding the search for a vague ask conv=${opts.conversationId}`);
@@ -3103,7 +3108,7 @@ async function generateAIBotReplyInner(
           chatMessages.push({ role: "system", content: buildWooLookupDirective(disc.decision.inquiry, replyLocale) });
         }
         console.log(`[ai-bot][discovery] lookup inquiry=${disc.decision.inquiry} tool=${disc.decision.tool} conv=${opts.conversationId}`);
-      } else if (disc.decision?.kind === "execute" && !discoveryHoldNow) {
+      } else if (disc.decision?.kind === "execute" && !discoveryNoCards) {
         discoveryRecommend = true;
         discoveryForceTool = disc.decision.tool;
         // Latency (a), behind AI_PRESEARCH (on by default only on dev): the
@@ -3508,7 +3513,7 @@ async function generateAIBotReplyInner(
   // adds. It runs here, its results go in the prompt, and nothing is forced:
   // the model answers from them in one round, or searches itself as before.
   let presearch2: { args: Record<string, unknown>; content: string } | null = null;
-  if (!choiceShortCircuit && !discoveryHoldNow && preSearch2Enabled() && wooTurn && !discoveryForceTool && !ackOverCards
+  if (!choiceShortCircuit && !discoveryNoCards && preSearch2Enabled() && wooTurn && !discoveryForceTool && !ackOverCards
     && toolFunctionNames.includes("woocommerce.list_products") && !storeQuestion(opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)
     // A colour or a size goes into the attribute search the model writes (urban-e29).
@@ -3563,7 +3568,7 @@ async function generateAIBotReplyInner(
   // conversation's language. Found: the model answers from it and it is carded;
   // nothing: the model is told so (and the empty-search team offer follows).
   let storeAskSearched = false;
-  if (!choiceShortCircuit && !discoveryHoldNow && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+  if (!choiceShortCircuit && !discoveryNoCards && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
     && toolFunctionNames.includes("woocommerce.list_products") && storeProductAsk(messages as any[], opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)) {
     try {
@@ -3606,7 +3611,7 @@ async function generateAIBotReplyInner(
   // The customer names a kind of product and nothing searched for it this turn:
   // search, so a live card shows (urban-e28: "היא אוהבת צעיפים" was answered from
   // the knowledge text, a Latin title and a snapshot price, and no card).
-  if (!choiceShortCircuit && !discoveryHoldNow && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+  if (!choiceShortCircuit && !discoveryNoCards && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
     && toolFunctionNames.includes("woocommerce.list_products") && namesProduct(opts.incomingMessage ?? "") && !storeQuestion(opts.incomingMessage)
     && !supportTurn(opts.incomingMessage)) {
     chatMessages.push({
@@ -6262,8 +6267,10 @@ async function generateAIBotReplyInner(
     // an escalation or an approval pause the customer is being handed
     // over, and a product card arriving after "let me get a colleague"
     // would be noise.
+    // Discovery first holds every card this turn, the model's own included (2026-11-23, Medina rehearsal: a veil
+    // card under "כמה זה עולה?").
     structuredMessages:
-      safeReply && productTurn?.staged.length ? productTurn.staged : undefined,
+      safeReply && !discoveryNoCards && productTurn?.staged.length ? productTurn.staged : undefined,
   };
 }
 
