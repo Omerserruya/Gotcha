@@ -19,7 +19,7 @@ export const TASK_BUDGET: Record<TaskType, { calls: number; ms: number }> = {
 /** Each prefetch part's own timeout: a part that is late is simply left out. */
 export function prefetchTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.ENGINE_V3_PREFETCH_MS);
-  return Number.isFinite(n) && n >= 100 && n <= 10000 ? n : 1200;
+  return Number.isFinite(n) && n >= 100 && n <= 10000 ? n : 2500;
 }
 
 export function v3Models(fallbackMain: string, env: NodeJS.ProcessEnv = process.env): { main: string; micro: string } {

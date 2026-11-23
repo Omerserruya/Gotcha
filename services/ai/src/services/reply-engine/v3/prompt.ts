@@ -25,6 +25,8 @@ respond fields:
   you looked, when the customer asks for a person or a call, when they are angry, threaten or raise a legal matter, or
   when an action is needed that no connected tool can do. The code adds the hand-over line itself: do NOT write any
   line about a person, the team, passing it on, or getting back to them.
+- Never both: a reply that sets handoff asks the customer nothing, and a reply that asks a question does not set
+  handoff.
 - card: what the customer is trying to do (intent), the stage, the details the customer gave (collected), and the one
   question your reply asks, if any (open_question).
 
