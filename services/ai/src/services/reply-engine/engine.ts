@@ -38,7 +38,7 @@ import { autoReply, oneTimeCode, sellerPitch, storyMentionOnly } from "../conver
 import { relevanceChannel } from "@chatcenter/shared/src/lib/conversation-relevance";
 import { relevanceClassifyEnabled } from "@chatcenter/shared";
 import { newTurnTools, runToolRound, lookupExtraMs, LOOKUP_MS, ORDER_READ as ORDER_READ_TOOL, type ModelToolCall, type RunnerEnv } from "./tools";
-import { notProductMatter, nothingNewFromCustomer, asksAboutProduct, ofHerKindStrict, sameAcrossLanguages, infoQuestion, knowledgeSpeaksTo, sharedTitleNounOk, teamPassIn, discoveryHold, claimsTeam, withoutTeamClaims, saysNotKnown, passCovered, answerOnly, shortFollowUp, actionWanted, checkoutOnly, productFactQuestion, withoutUnaskedNotKnown, productInterest, withoutInventedOfferQuestion, automatedInbound, MODEL_SAYS_AUTOMATED, endsWithCannedTeamLine, inactiveOrdersIn, ackOnly, picksProduct, paymentProblem, productAskNow, dropPersonPromises, removeTeamLines, normalizeQuotes, gate1, gate3, correctionNote, safeFallback, groundedProductFallback, needlessHandoff, cleanStyle, factualProblems, isCannedTeamLine, tooThin, stripFactProblems, stripForeignScript, autoLookups, notFoundReply, normalizeDashes, promisesPerson, ignoredYes, noInfo, teamLineIn, safetyCase, statusAsk, hasStopUse, safetyWord, customerDescribesUse, stripDirectives, orderTurn, dropDanglingPrice, fixNearTitles, holdingItem, holdReply, bringsDetails, aboutHeld, dropUnaskedName, signedNames, customerAck, proceduralAsk, THANKS_REPLY_HE, THANKS_REPLY_EN, refuseWrite, paymentMethodFailure, cutPaymentFailure, fixListCount, repairUrls, spaceSentences, joinKept, offTopicHoldReply, howToLink, returnRequest, FAILURE_TOLD, gaveReason, dropSentencesMatching, asksReasonRe, namedOnce, asksOtherTopic, headNoun, ofNoun, deviceFitAsk, offeredPerson, unansweredItems, restockAsk, repeatsQuestion, productsOfNoun, dropOrphanConditional, RETURNS_WORK_RE, NO_INFO_RE, dropSentencesBy, imperativeAsk, ADDED_CLAIM, sizedItems, smallestFitting, sizePair, namesItem, apologyOnly, padsFromText, howToSafetyAsk, padLabel, noHowToInfo, nounKeys, padName, dropBrokenFragments, SILENCE_PROMISE, returnSteps, returnHowToAsk, isReturnSubject, wantsItSettled, HOLD_SETTLED_HE, HOLD_SETTLED_EN, SETTLED_NOTE, nameSizeLines, colourList, referredCandidates, focusTitle, nonProductAsk, fixCardCount, dropOrphanAlso, videoAsk, storeQueryOf, caveatHolds, fitNotStated, attributeOnlyAsk, fallbackQueryOf, describingWord, cleanStoreQuery, storeQueryWords } from "./gates";
+import { notProductMatter, nothingNewFromCustomer, asksAboutProduct, ofHerKindStrict, sameAcrossLanguages, infoQuestion, knowledgeSpeaksTo, sharedTitleNounOk, teamPassIn, discoveryHold, claimsTeam, withoutTeamClaims, saysNotKnown, passCovered, answerOnly, shortFollowUp, actionWanted, checkoutOnly, productFactQuestion, withoutUnaskedNotKnown, productInterest, withoutInventedOfferQuestion, noteOrThanks, addressedToTeam, automatedInbound, MODEL_SAYS_AUTOMATED, endsWithCannedTeamLine, inactiveOrdersIn, ackOnly, picksProduct, paymentProblem, productAskNow, dropPersonPromises, removeTeamLines, normalizeQuotes, gate1, gate3, correctionNote, safeFallback, groundedProductFallback, needlessHandoff, cleanStyle, factualProblems, isCannedTeamLine, tooThin, stripFactProblems, stripForeignScript, autoLookups, notFoundReply, normalizeDashes, promisesPerson, ignoredYes, noInfo, teamLineIn, safetyCase, statusAsk, hasStopUse, safetyWord, customerDescribesUse, stripDirectives, orderTurn, dropDanglingPrice, fixNearTitles, holdingItem, holdReply, bringsDetails, aboutHeld, dropUnaskedName, signedNames, customerAck, proceduralAsk, THANKS_REPLY_HE, THANKS_REPLY_EN, refuseWrite, paymentMethodFailure, cutPaymentFailure, fixListCount, repairUrls, spaceSentences, joinKept, offTopicHoldReply, howToLink, returnRequest, FAILURE_TOLD, gaveReason, dropSentencesMatching, asksReasonRe, namedOnce, asksOtherTopic, headNoun, ofNoun, deviceFitAsk, offeredPerson, unansweredItems, restockAsk, repeatsQuestion, productsOfNoun, dropOrphanConditional, RETURNS_WORK_RE, NO_INFO_RE, dropSentencesBy, imperativeAsk, ADDED_CLAIM, sizedItems, smallestFitting, sizePair, namesItem, apologyOnly, padsFromText, howToSafetyAsk, padLabel, noHowToInfo, nounKeys, padName, dropBrokenFragments, SILENCE_PROMISE, returnSteps, returnHowToAsk, isReturnSubject, wantsItSettled, HOLD_SETTLED_HE, HOLD_SETTLED_EN, SETTLED_NOTE, nameSizeLines, colourList, referredCandidates, focusTitle, nonProductAsk, fixCardCount, dropOrphanAlso, videoAsk, storeQueryOf, caveatHolds, fitNotStated, attributeOnlyAsk, fallbackQueryOf, describingWord, cleanStoreQuery, storeQueryWords } from "./gates";
 
 export interface EngineTurnOpts {
   tenantId: string;
@@ -2220,7 +2220,9 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
       if (factualProblems(after.problems).length) return null;
       // A remnant that no longer answers (prod replay 9: "ההכוונה הקודמת לא הייתה נכונה." alone on a safety
       // complaint) is kept only as the last resort, never as the answer while the model can still give one.
-      const removed = removedSentences(resolveKeysInText(o.reply, candidates), cleaned.reply);
+      // A sentence the data corrected (a wrong material, 2026-11-23) is replaced, not cut: the answer is still there.
+      const corrected = v.problems.flatMap((p: any) => Object.keys(p?.fixes ?? {})).map((k) => k.slice(0, 40));
+      const removed = removedSentences(resolveKeysInText(o.reply, candidates), cleaned.reply).filter((x) => !corrected.some((k) => x.includes(k)));
       // The sentence before it was cut: an opener that leaned on it goes (rating of b3d2bbf3: "יש גם Penstick...",
       // "בינתיים אפשר לראות..." opened the reply).
       if (removed.length) { const op = withoutLeaningOpener(cleaned.reply); if (op !== cleaned.reply) { cleaned.reply = op; (trace as any).leaningOpenerCut = true; } }
@@ -2262,7 +2264,8 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
       // the care-label advice sent alone): what is left does not answer it, so the team line (or the link) instead.
       const linkAskNow = videoAsk(opts.incomingMessage ?? "") || HOWTO_LINK_ASK.test(String(opts.incomingMessage ?? ""));
       const lostLink = linkAskNow && removed.some((x) => /סרטון|הדרכה|מדריך|קישור|לינק|video|tutorial|guide|link/iu.test(x)) && !/https?:\/\//i.test(cleaned.reply) && !teamPassIn(cleaned.reply);
-      const hollow = thin || fragment || (wordCount(cleaned.reply) < 8 && wordCount(cleaned.reply) < 0.6 * wordCount(o.reply));
+      // A reply the data corrected (and that is clean now) answers with the data's own fact: never hollow (2026-11-23).
+      const hollow = !corrected.length && (thin || fragment || (wordCount(cleaned.reply) < 8 && wordCount(cleaned.reply) < 0.6 * wordCount(o.reply)));
       // A removed sentence named a found product that what is left no longer names, beside others it does name.
       const memberCut = memberCutOf(removed, cleaned.reply, candidates as any[]);
       return { o: cleaned, v: after, hollow, thin, removed, problems: v.problems, fragment, lostPass, lostLink, memberCut, unfit };
@@ -3347,6 +3350,16 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   if (!final.handoff && !escalation && !final.teamQuestion && customerAck(String(opts.incomingMessage ?? "")) && claimsTeam(reply ?? "")) {
     reply = withoutTeamClaims(reply ?? "") || (locale === "en" ? THANKS_REPLY_EN : THANKS_REPLY_HE);
     (trace as any).teamClaimCutOnThanks = true;
+  }
+  // A note or a thanks that asks nothing (2026-11-23): no volunteered "not known" and no question on her behalf; a note
+  // to the team goes to a person, anything else is acknowledged.
+  if (!escalation && noteOrThanks(String(opts.incomingMessage ?? ""), asksSomething(String(opts.incomingMessage ?? "")), imperativeAsk(String(opts.incomingMessage ?? "")), customerAck(String(opts.incomingMessage ?? "")))) {
+    const toTeam = addressedToTeam(String(opts.incomingMessage ?? ""));
+    const left = withoutUnaskedNotKnown(withoutTeamClaims(reply ?? ""));
+    if (left !== String(reply ?? "").trim() || final.teamQuestion) (trace as any).noteKeptPlain = true;
+    // A short acknowledgement only where something was taken out of a reply that had words; a silence stays one.
+    reply = left || (String(reply ?? "").trim() ? (locale === "en" ? "Thank you for letting us know." : "תודה על העדכון.") : "");
+    final = { ...final, teamQuestion: null, handoff: toTeam ? (final.handoff ?? "a note addressed to the team") : final.handoff };
   }
   // A question about the business's offers she never raised, asked as if by her: it goes (2026-11-23).
   if (!final.handoff && !escalation && reply) {

@@ -480,6 +480,18 @@ export function discoveryHold(style: unknown, incoming: string, earlierInbound: 
   return ![now, ...earlierInbound].some(attributeGiven);
 }
 
+/**
+ * A note or a thanks that asks nothing (2026-11-23: "לצוות - שימו לב שהשליח ... הוא שכן שלי! תודה." got an invented
+ * "אין לנו מידע אם אפשר למסור את המוצר לשליח" and a team question). Addressed to the team ("לצוות", "שימו לב",
+ * "לידיעתכם"): a person gets it, with nothing invented. Otherwise a short acknowledgement.
+ */
+const TEAM_NOTE = /^\s*(?:ל?צוות|לנציג(?:ה)?|לידיעת(?:כם|ך)|לידיעה|רק\s+לעדכן|רק\s+לידיעה|עדכון\s*:)|(?<![\u0590-\u05FF])(?:שימו\s+לב|לידיעתכם|לצוות|לנציג)(?![\u0590-\u05FF])/u;
+export const addressedToTeam = (incoming: string) => TEAM_NOTE.test(String(incoming ?? ""));
+export function noteOrThanks(incoming: string, asks: boolean, orders: boolean, ack: boolean): boolean {
+  const t = String(incoming ?? "");
+  if (asks || /\?/.test(t)) return false;
+  return addressedToTeam(t) || ((ack || /(?<![\u0590-\u05FF])תודה(?:\s+רבה)?[!.\s🙏]*$/u.test(t)) && !orders);
+}
 /** She says what she is interested in, asking nothing yet ("אני מתעניינת בכמה משטחים"). */
 export const productInterest = (incoming: string) => /(?<![\u0590-\u05FF])(?:מתעניינ(?:ת|ים|ות)?|מחפש(?:ת|ים|ות)?|מעוניינ(?:ת|ים)?|רוצה\s+לקנות|רוצה\s+להזמין)(?![\u0590-\u05FF])|\b(?:interested in|looking for)\b/iu.test(String(incoming ?? ""));
 export const withoutUnaskedNotKnown = (reply: string) => dropDanglingConnectors(dropSentencesBy(String(reply ?? ""), NOT_KNOWN));
@@ -1838,7 +1850,10 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   const derived = derivedMeasure(reply, `${i.grounding ?? ""}\n${i.knowledge ?? ""}`);
   if (derived.length) problems.push({ kind: "derived_measure", claims: derived } as any);
   const attr = ungroundedAttribute(reply, `${facts ?? ""}\n${i.knowledge ?? ""}\n${(i.candidateTitles ?? []).join("\n")}`, i.incomingMessage, i.candidateTitles ?? []);
-  if (attr.length) problems.push({ kind: "ungrounded_attribute", claims: attr } as any);
+  // A material the data contradicts is corrected from the data, not only cut (the answer is in the data).
+  const attrEvidence = `${facts ?? ""}\n${i.knowledge ?? ""}`;
+  const fixes = Object.fromEntries(attr.filter((c) => materialClaimContradicted(c, attrEvidence)).map((c) => [c, materialFact(attrEvidence, /[\u0590-\u05FF]/.test(c))]).filter(([, f]) => !!f));
+  if (attr.length) problems.push({ kind: "ungrounded_attribute", claims: attr, ...(Object.keys(fixes).length ? { fixes } : {}) } as any);
   const otherPrice = priceOfOtherProduct(reply, i.candidates ?? []);
   if (otherPrice.length) problems.push({ kind: "price_of_other_product", claims: otherPrice } as any);
   const near = nearNameAsExact(reply, i.incomingMessage, i.candidateTitles ?? []);
@@ -1965,8 +1980,18 @@ export function stripFactProblems(reply: string, problems: ClaimProblem[]): stri
       continue;
     }
     if ((p.kind as string) === "ungrounded_attribute" || (p.kind as string) === "price_of_other_product") {
-      const marks = (((p as any).claims ?? []) as string[]).map((c) => String(c ?? "").trim().slice(0, 40)).filter((m) => m.length >= 3);
-      if (marks.length) s = (s.match(SENTENCES) ?? [s]).filter((x) => !marks.some((m) => x.includes(m))).reduce(joinKept, "").trim();
+      const claims = (((p as any).claims ?? []) as string[]).map((c) => String(c ?? "").trim());
+      const fixes = ((p as any).fixes ?? {}) as Record<string, string>;
+      const marks = claims.map((c) => c.slice(0, 40)).filter((m) => m.length >= 3);
+      // A claim the data corrects becomes the data's sentence (once); any other goes.
+      const used = new Set<string>();
+      if (marks.length) s = (s.match(SENTENCES) ?? [s]).map((x) => {
+        const k = claims.find((c) => c.length >= 3 && x.includes(c.slice(0, 40)));
+        if (!k) return x;
+        const fix = fixes[k];
+        if (fix && !used.has(fix)) { used.add(fix); return `${fix} `; }
+        return "";
+      }).filter(Boolean).reduce(joinKept, "").trim();
     }
     if (p.kind === "ungrounded_price") {
       // Compared with the sentence normalized the same way: stripPrices trims, so a sentence with its trailing space
@@ -2977,6 +3002,19 @@ export function materialClaimContradicted(sentence: string, evidence: string): b
   const ev = String(evidence ?? "");
   const field = new Set([...ev.matchAll(MATERIAL_FIELD)].map((m) => materialKey(m[1])));
   return said.some((m) => (field.size ? !field.has(m) : !ev.toLowerCase().includes(m)));
+}
+/**
+ * The data's own material, as a sentence (2026-11-23, the 2e4bc5f1 replay: the wrong "עשוי מעץ" was cut and the
+ * rewrite did not say what it IS made of, so the answer was lost). From a base or material field: "בסיס : פרספקס" ->
+ * "הבסיס עשוי מפרספקס."; null when the data names no material in such a field.
+ */
+const MATERIAL_LABELLED = new RegExp(`(?<![\\u0590-\\u05FF])(בסיס|חומר|חומרים|עשוי(?:ה|ים|ות)?|מיוצר(?:ת)?|material|made of)\\s*[:\\-]?\\s*(?:מ|מן\\s+)?(${MATERIAL_WORDS})(?![\\u0590-\\u05FF])`, "iu");
+export function materialFact(evidence: string, hebrew = true): string | null {
+  const m = MATERIAL_LABELLED.exec(String(evidence ?? ""));
+  if (!m) return null;
+  const mat = m[2];
+  if (!hebrew) return `It is made of ${mat}.`;
+  return m[1] === "בסיס" ? `הבסיס עשוי מ${mat}.` : `המוצר עשוי מ${mat}.`;
 }
 export function ungroundedAttribute(reply: string, evidence: string, incoming = "", titles: string[] = []): string[] {
   const ev = unfinal(String(evidence ?? "").toLowerCase());

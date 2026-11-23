@@ -188,3 +188,21 @@ describe("★ a colour's catalogue names ground it, once her words no longer do 
     expect(ungroundedAttribute("העיפרון הזה בגוון חום.", "עיפרון שחור")).toEqual(["העיפרון הזה בגוון חום."]);
   });
 });
+
+describe("★ the 2e4bc5f1 replay (2026-11-23): the data's material replaces a wrong one; a note asks nothing", () => {
+  it("materialFact: the base or material field, as a sentence", async () => {
+    const { materialFact } = await import("../services/reply-engine/gates");
+    expect(materialFact("מפרט טכני בסיס : פרספקס גלגלים : פלדת אל חלד")).toBe("הבסיס עשוי מפרספקס.");
+    expect(materialFact("חומר: כותנה")).toBe("המוצר עשוי מכותנה.");
+    expect(materialFact("משטח הזזה למטבח")).toBeNull();
+  });
+  it("noteOrThanks / addressedToTeam: the prod note, a thanks; never a question", async () => {
+    const { noteOrThanks, addressedToTeam } = await import("../services/reply-engine/gates");
+    const note = "לצוות - שימו לב שהשליח שהוביל לי את המשלוח הבוקר הוא ממש שכן שלי!!! תודה.";
+    expect(noteOrThanks(note, false, true, false)).toBe(true);
+    expect(addressedToTeam(note)).toBe(true);
+    expect(noteOrThanks("הגיע מהר, תודה רבה", false, false, false)).toBe(true);
+    expect(addressedToTeam("הגיע מהר, תודה רבה")).toBe(false);
+    expect(noteOrThanks("לצוות - מתי זה מגיע?", true, false, false)).toBe(false);
+  });
+});
