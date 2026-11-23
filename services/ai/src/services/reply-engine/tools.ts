@@ -60,6 +60,8 @@ export interface RunnerEnv {
   /** Where the product id of a call could have come from, from the arguments as the model sent them. Log only: it never changes a call. */
   idOrigin?: (tool: string, args: Record<string, unknown>) => ToolRunRecord["idOrigin"] | undefined;
   toolTimeoutMs: number;
+  /** The turn's stage marks (ms from the turn's start), for the live tool audit; numbers only. */
+  stageMs?: Record<string, number>;
   /**
    * Time the lookup may take on top of the call's own bound (lookupExtraMs). None (the default): the lookup and the
    * call share the bound, so a round narrowed for time never runs over it.
@@ -274,7 +276,7 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
   // One order's read (by id or number, its tracking) gets 10s and one retry on a timeout (prod 2026-11-18,
   // Smoovee 376b13: get_order 97837 timed out at 8s on a slow store).
   const singleOrder = SINGLE_ORDER_READ.test(tool);
-  const timeoutMs = singleOrder ? Math.max(env.toolTimeoutMs, orderReadTimeoutMs()) : isRead ? env.toolTimeoutMs : Math.max(env.toolTimeoutMs * 3, 20000);
+  const timeoutMs = callBoundMs(env, tool);
   // The engine's lookup before the call (prod replay e, L1437: a product named by name was searched and then read
   // inside one 7.5s budget, and the read timed out). It runs here, so only for a call that was not refused and that
   // the policy allowed; once per call; at most half the call's bound, or the round's extra time when that is more.
@@ -511,8 +513,14 @@ export const orderReadTimeoutMs = (env: NodeJS.ProcessEnv = process.env) => { co
 /** An order read that failed goes to the team (the engine records the item): the model says so, nothing else. */
 export const ORDER_FAILED_NOTE = "The order could not be read right now. Do not guess its state. Try the lookup once more; if it fails again, hand over (set handoff): a person continues with it here.";
 
+/** The bound one call runs under: an order read's own, a read's round bound, a write's longer one. */
+export function callBoundMs(env: Pick<RunnerEnv, "toolTimeoutMs">, tool: string): number {
+  const isRead = classifyToolEffect(tool) === "read";
+  return SINGLE_ORDER_READ.test(tool) ? Math.max(env.toolTimeoutMs, orderReadTimeoutMs()) : isRead ? env.toolTimeoutMs : Math.max(env.toolTimeoutMs * 3, 20000);
+}
+
 export async function runToolRound(env: RunnerEnv, calls: ModelToolCall[]): Promise<ToolRunRecord[]> {
-  const out = await Promise.all(calls.map((c) => runOne(env, c)));
+  const out = (await Promise.all(calls.map((c) => runOne(env, c)))).map((r) => ({ ...r, boundMs: callBoundMs(env, r.tool) }));
   // Store envelopes were merged as results arrived; key order follows arrival, which
   // only matters for two searches in one round, and both summaries carry their own keys.
   for (const r of out) {
@@ -527,7 +535,10 @@ export async function runToolRound(env: RunnerEnv, calls: ModelToolCall[]): Prom
           targetType: "conversation",
           targetId: env.conversationId,
           // outcome and errorCode feed the platform's failed-action feed (2026-11-18, SYSTEM_ADMIN only).
-          metadata: { tool: record.tool, args: record.args, argsSummary: argsSummary(record.args), decision: record.decision, outcome: (record as any).outcome ?? null, errorCode: errorCodeOf(record), result: record.content.slice(0, 500), source: "reply_engine_v2", toolCallId: record.callId, ms: record.ms } as any,
+          metadata: { tool: record.tool, args: record.args, argsSummary: argsSummary(record.args), decision: record.decision, outcome: (record as any).outcome ?? null, errorCode: errorCodeOf(record), result: record.content.slice(0, 500), source: "reply_engine_v2", toolCallId: record.callId, ms: record.ms,
+            // Numbers only (2026-11-23): the bound this call ran under and the turn's stage marks so far, so a timeout
+            // on prod reads as the store's or ours.
+            boundMs: (record as any).boundMs ?? null, stageMs: env.stageMs ? { ...env.stageMs } : null } as any,
         },
       }).catch(() => {});
     }

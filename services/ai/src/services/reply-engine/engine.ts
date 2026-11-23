@@ -1906,6 +1906,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
       found: byNameIds,
     }),
     toolTimeoutMs: cfg.toolTimeoutMs,
+    stageMs,
     turn: turnTools,
   };
 

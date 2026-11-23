@@ -136,6 +136,8 @@ export interface ToolRunRecord {
    * or the conversation's text, the engine's own lookup by name, or nothing ("none").
    */
   idOrigin?: ProductIdOrigin;
+  /** The bound the call ran under (ms). */
+  boundMs?: number;
 }
 export type ProductIdOrigin = "turn" | "state" | "page" | "tool_result" | "text" | "lookup" | "none";
 

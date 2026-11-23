@@ -327,6 +327,15 @@ describe("one v2 turn, live", () => {
     expect(saved.pending.map((p: any) => p.kind)).not.toContain("promise");
   });
 
+  it("★ the live tool audit carries the call's bound and the turn's stage marks, numbers only (2026-11-23)", async () => {
+    h.responses.push({ toolCalls: [tc("b1", "woocommerce.list_products", { query: "tote" })] }, { toolCalls: [respond("b2", { reply: "יש Canvas Tote במלאי." })] });
+    const r = await runReplyEngineTurn(opts, "autonomous");
+    const row = h.audits.find((a) => a.data.action === "ai.tool_call.woocommerce.list_products");
+    expect(row.data.metadata).toMatchObject({ ms: expect.any(Number), boundMs: expect.any(Number) });
+    expect(row.data.metadata.stageMs).toMatchObject({ load: expect.any(Number) });
+    expect(Object.values(row.data.metadata.stageMs).every((v) => typeof v === "number")).toBe(true);
+    expect(r.trace.tools.find((t: any) => t.tool === "woocommerce.list_products")).toMatchObject({ boundMs: expect.any(Number) });
+  });
   it("a failed store read is retried once and logged with its outcome", async () => {
     h.failReads = 1;
     h.responses.push(
