@@ -182,6 +182,8 @@ export const V3_CATALOGUE_READ_MS = 1500;
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
 /** Measurements given ("38*38", "40 על 30", "35x28"). */
 const GAVE_SIZE = /\d+(?:[.,]\d+)?\s*(?:[*xX×]|על)\s*\d+/u;
+/** The number pairs a text gives as measurements, order-free ("38*38", "40 על 30", "35×28 ס״מ" -> "28x35"). */
+const sizePairs = (t: string) => new Set([...String(t ?? "").matchAll(/(\d+(?:[.,]\d+)?)\s*(?:ס["״']?מ\s*)?(?:[*xX×]|על)\s*(\d+(?:[.,]\d+)?)/gu)].map((m) => [m[1], m[2]].map((x) => x.replace(",", ".")).sort().join("x")));
 /** The bot asked for measurements. */
 const ASKED_SIZE = /(?:מידות|מידה|רוחב|עומק|אורך|גודל)|\b(?:measure\w*|width|depth|size)\b/iu;
 /** A product search that found nothing fitting, said to the customer. */
@@ -680,7 +682,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The reply asks again for the measurements she just gave ("...מה רוחב ועומק בסיס המכשיר?" after "38*38", prod replay of
   // b5c26559): a defect by itself, and with the store deciding, the hand-over is due either way.
   const gaveAsked = GAVE_SIZE.test(incoming) && ASKED_SIZE.test(lastOut);
-  const asksSizeAgain = gaveAsked && !!reply && (reply.match(/[^.!?？\n]*[?？]/g) ?? []).some((q) => ASKED_SIZE.test(q));
+  // Or confirms them back as a question ("הבסיס הוא 38×38 ס״מ?" after "38*38", replay of 3ad80a1d): the same re-ask.
+  const given = sizePairs(incoming);
+  const asksSizeAgain = gaveAsked && !!reply && (reply.match(/[^.!?？\n]*[?？]/g) ?? []).some((q) => ASKED_SIZE.test(q) || [...sizePairs(q)].some((k) => given.has(k)));
   const storeDecides = [...sources.values()].some((x) => x.kind === "knowledge" && STORE_DECIDES.test(x.text));
   if (!handoff && out && !skipModel && reply && gaveAsked && (asksSizeAgain || (storeDecides && !/[?？]/.test(reply)))) {
     handoff = asksSizeAgain ? "the reply asked again for the measurements the customer just gave" : "the business picks the fit from the measurements, and the customer gave them";

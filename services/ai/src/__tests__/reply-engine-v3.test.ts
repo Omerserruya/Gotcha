@@ -1048,6 +1048,21 @@ describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, 
     expect(r.reply).toBe(HAND);
     expect((r.trace as any).reaskedGiven).toBe(true);
   });
+  it("★ the echo-confirm of what she gave (replay of 3ad80a1d: \"הבסיס הוא 38×38 ס״מ?\" after \"38*38\") is the same re-ask", async () => {
+    // As on prod: the catalogue text holds a 38 (Ariel 34×38), so the size claim checks out and only the echo is left.
+    const d = deps([respond({ reply: "הבסיס הוא 38×38 ס״מ?", claims: [{ kind: "size", value: "38", sourceId: "K3" }] })]);
+    d.knowledge = vi.fn(async () => `${KB}\n### Source 3: קטלוג\nסמובי אריאל 34×38 ס״מ.`);
+    const r = await runV3Turn(thread(), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).reaskedGiven).toBe(true);
+  });
+  it("a question about other numbers than she gave is no echo", async () => {
+    const d = deps([respond({ reply: "ומה הגובה, 20 על 30 בערך?" })]);
+    d.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
+    const r = await runV3Turn(thread(), d);
+    expect((r.trace as any).reaskedGiven).toBeUndefined();
+  });
   it("the re-ask alone is the defect, even where the texts do not say the store picks", async () => {
     const d = deps([respond({ reply: "תודה. מה המידות של הבסיס?" })]);
     d.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
