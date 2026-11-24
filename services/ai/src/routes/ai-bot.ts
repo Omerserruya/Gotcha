@@ -11,6 +11,7 @@
 import { Router, Request, Response } from "express";
 import { requireInternalKey } from "@chatcenter/shared";
 import { generateAIBotReply, generateAIBotOneshot, generateExecutionMessage } from "../services/ai-bot.service";
+import { tagBotReply } from "../services/commerce-measure/egress";
 
 const router = Router();
 
@@ -34,7 +35,8 @@ router.post("/reply", async (req: Request, res: Response) => {
       tenantId, conversationId, aiAgentId, incomingMessage, closedHours,
       ...(typeof startSkillId === "string" && startSkillId ? { startSkillId } : {}),
     });
-    res.json(result);
+    // Store links carry our tracking (commerce-measure/egress.ts); never in the reply's way.
+    res.json(await tagBotReply(tenantId, conversationId, result));
   } catch (err: any) {
     const status = err?.status || 500;
     // 499 = client-side cancel. The newer inbound for this conversation

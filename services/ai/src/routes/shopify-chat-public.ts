@@ -50,6 +50,7 @@ import {
   waMeUrl,
   recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
 import { customAppForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { holdShopifyLine, recordCartFailure, settleShopifyResult } from "../services/commerce-measure/cart";
 import { sanitizeUntrusted } from "../services/prompt-sanitizer.service";
 import {
   resolveForBootstrap,
@@ -763,11 +764,27 @@ router.post("/cart/validate", cartLimiter, async (req: Request, res: Response) =
       allowUnpublished: channel.config.commerce.allowUnpublishedProducts,
     });
 
+    // Commerce measurement (commerce-measure/cart.ts): the visitor's open conversation, ids only.
+    const cartConv = await prisma.conversation.findFirst({
+      where: { tenantId: session.tenantId, channel: "SHOPIFY_LIVE_CHAT" as any, customerExternalId: session.visitorId, status: { not: "CLOSED" } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    }).catch(() => null);
+
     if (!result.ok) {
       trackEvent(session.tenantId, "shopify_chat_add_to_cart_failed", { code: result.code });
       res.status(409).json({ error: result.code, message: result.detail });
+      void recordCartFailure({ tenantId: session.tenantId, conversationId: cartConv?.id ?? null, channel: "SHOPIFY_LIVE_CHAT", storePlatform: "shopify" }, result.code);
       return;
     }
+    void holdShopifyLine(session.tenantId, session.visitorId, {
+      conversationId: cartConv?.id ?? null,
+      productId: String(body.productId ?? "") || null,
+      variantId: result.variantId,
+      quantity: result.quantity,
+      price: result.price,
+      currency: result.currency,
+    }).catch((err) => console.warn("[shopify-chat] cart line not held:", (err as Error)?.message));
 
     trackEvent(session.tenantId, "shopify_chat_add_to_cart_validated", {
       variantId: result.variantId,
@@ -803,6 +820,8 @@ router.post("/cart/result", cartLimiter, async (req: Request, res: Response) => 
   trackEvent(ctx.session.tenantId, ok ? "shopify_chat_add_to_cart_succeeded" : "shopify_chat_add_to_cart_failed", {
     stage: "storefront",
   });
+  void settleShopifyResult(ctx.session.tenantId, ctx.session.visitorId, ok)
+    .catch((err) => console.warn("[shopify-chat] cart result not recorded:", (err as Error)?.message));
   res.json({ data: { recorded: true } });
 });
 

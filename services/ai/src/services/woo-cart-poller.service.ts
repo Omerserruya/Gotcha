@@ -21,6 +21,8 @@
  */
 import { prisma, getRedis, incomingMessageQueue, decryptCredentials, assertPublicUrl, withCrossTenantAccess, type CartEventJob, type OrderEventJob, type OrderStatus } from "@chatcenter/shared";
 import { normalizeStoreUrl } from "./connectors/woocommerce.adapter";
+import { attributeWooOrder, ATTRIBUTION_WINDOW_MS } from "./commerce-measure/attribution";
+import { commerceStore } from "./commerce-measure/store";
 
 const PER_PAGE = 20;
 const MAX_PAGES = 3;
@@ -87,6 +89,8 @@ export async function pollWooConnection(
   conn: { id: string; tenantId: string; credentials: any; config: any },
   now: Date,
   fetchImpl: FetchLike = fetch as any,
+  /** events: queue cart / order events (the store has a live automation). attribute: attribute placed orders. */
+  use: { events: boolean; attribute: boolean } = { events: true, attribute: false },
 ): Promise<{ queued: number; status: "ok" | "skipped" | "backoff" | "first_poll" }> {
   const redis = getRedis();
   if (await redis.get(backoffKey(conn.id))) return { queued: 0, status: "skipped" };
@@ -129,15 +133,19 @@ export async function pollWooConnection(
     }
     const orders: any[] = await res.json().catch(() => []);
     for (const o of Array.isArray(orders) ? orders : []) {
-      const ev = cartEventFromWooOrder(conn.tenantId, o);
+      const ev = use.events ? cartEventFromWooOrder(conn.tenantId, o) : null;
       if (ev) {
         await incomingMessageQueue.add("cart-event", ev, { attempts: 3, removeOnComplete: true, removeOnFail: 100 });
         queued++;
       }
-      const oe = orderEventFromWooOrder(conn.tenantId, o);
+      const oe = use.events ? orderEventFromWooOrder(conn.tenantId, o) : null;
       if (oe) {
         await incomingMessageQueue.add("order-event", oe, { attempts: 3, removeOnComplete: true, removeOnFail: 100 });
         queued++;
+      }
+      // Purchase attribution (commerce-measure): once per order, never in the poll's way.
+      if (use.attribute) {
+        await attributeWooOrder(conn.tenantId, o).catch((err) => console.warn(`[woo-carts] attribution ${conn.id}:`, err?.message));
       }
       const m = String(o?.date_modified_gmt ?? "");
       if (m && m > newest) newest = m;
@@ -151,7 +159,8 @@ export async function pollWooConnection(
 
 /**
  * One tick over every CONNECTED WooCommerce store that has a live cart or
- * order automation. A workspace without one is never polled.
+ * order automation, plus (with a durable commerce store) the stores read only
+ * for purchase attribution. Any other workspace is never polled.
  */
 export async function pollWooCarts(now = new Date()): Promise<number> {
   // Deliberately cross-tenant: which workspaces have a live cart / order
@@ -160,22 +169,38 @@ export async function pollWooCarts(now = new Date()): Promise<number> {
   // no Woo cart or order automation had ever fired). Everything after this is
   // per store: pollWooConnection only talks to that store, Redis and the queue,
   // and each job carries its connection's own tenantId.
-  const conns = await withCrossTenantAccess(async () => {
+  //
+  // Attribution (commerce-measure, only with a durable store) also reads the stores of workspaces with any
+  // conversation active in the attribution window; those stores queue NO cart or order events unless they also
+  // have an automation.
+  const attributing = commerceStore().durable;
+  const { conns, eventTenants, attributionTenants } = await withCrossTenantAccess(async () => {
     const tenants = await prisma.chatbotFlow.findMany({
       where: { isActive: true, triggerType: { in: ["cart_abandoned", "order_event"] } },
       select: { tenantId: true },
       distinct: ["tenantId"],
     } as any);
-    const ids = [...new Set((tenants as any[]).map((t) => t.tenantId))];
-    if (!ids.length) return [];
-    return prisma.tenantIntegration.findMany({
-      where: { tenantId: { in: ids }, status: "CONNECTED", integration: { slug: "woocommerce" } },
+    const eventTenants = new Set((tenants as any[]).map((t) => t.tenantId as string));
+    const attributionTenants = new Set<string>();
+    if (!attributing && !eventTenants.size) return { conns: [], eventTenants, attributionTenants };
+    const all = await prisma.tenantIntegration.findMany({
+      where: { ...(attributing ? {} : { tenantId: { in: [...eventTenants] } }), status: "CONNECTED", integration: { slug: "woocommerce" } },
       select: { id: true, tenantId: true, credentials: true, config: true },
     });
+    if (attributing) {
+      const since = new Date(now.getTime() - ATTRIBUTION_WINDOW_MS);
+      for (const t of new Set((all as any[]).map((c) => c.tenantId as string))) {
+        const active = await prisma.conversation.findFirst({ where: { tenantId: t, lastMessageAt: { gte: since } }, select: { id: true } });
+        if (active) attributionTenants.add(t);
+      }
+    }
+    const conns = (all as any[]).filter((c) => eventTenants.has(c.tenantId) || attributionTenants.has(c.tenantId));
+    return { conns, eventTenants, attributionTenants };
   });
   let total = 0;
   for (const c of conns as any[]) {
-    const r = await pollWooConnection(c, now).catch((err) => { console.warn(`[woo-carts] ${c.id}:`, err?.message); return { queued: 0 }; });
+    const use = { events: eventTenants.has(c.tenantId), attribute: attributionTenants.has(c.tenantId) };
+    const r = await withCrossTenantAccess(() => pollWooConnection(c, now, fetch as any, use)).catch((err) => { console.warn(`[woo-carts] ${c.id}:`, err?.message); return { queued: 0 }; });
     total += r.queued;
   }
   return total;

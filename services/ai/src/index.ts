@@ -58,6 +58,7 @@ import crmAutoLinkRoutes from "./routes/crm-auto-link";
 import customerSummaryRoutes from "./routes/customer-summary";
 import commerceContextRoutes from "./routes/commerce-context";
 import customerCommerceRoutes from "./routes/customer-commerce";
+import commerceMeasurementRoutes from "./routes/commerce-measurement";
 import copilotOutcomesRoutes from "./routes/copilot-outcomes";
 import reasonerShadowRoutes from "./routes/reasoner-shadow";
 import decisionTimelineRoutes from "./routes/decision-timeline";
@@ -199,6 +200,8 @@ app.use("/api/crm", crmAutoLinkRoutes);
 app.use("/api/customer-summary", customerSummaryRoutes);
 // Before commerce-context: its "/:conversationId" must not shadow /customers/*.
 app.use("/api/commerce-context/customers", customerCommerceRoutes);
+// Before the commerce-context router: its GET /:conversationId would take "measurement".
+app.use("/api/commerce-context/measurement", commerceMeasurementRoutes);
 app.use("/api/commerce-context", commerceContextRoutes);
 app.use("/api/reasoner-shadow", reasonerShadowRoutes);
 app.use("/api/decision-timeline", decisionTimelineRoutes);
