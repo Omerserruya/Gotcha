@@ -225,8 +225,26 @@ const TEAM_WAIT = new RegExp([
   "\\b(?:contact (?:our )?customer (?:service|support)|check the product page)\\b",
   "\\b(?:the team(?:'s)? answer|waiting (?:for|on) the team|with the team|the team is (?:still )?(?:checking|looking)|(?:ask|check) with the team|(?:the )?answer will come here)\\b",
 ].join("|"), "iu");
-/** The reply says the team has it, is on it, or will answer (any wording above, or the older lines). */
-export const claimsTeam = (reply: string) => teamPassIn(reply) || TEAM_WAIT.test(reply ?? "");
+/**
+ * A transfer said in the first person with nothing behind it (2026-11-24, v3 replay: "העברתי את הפנייה לבדיקה, וכרגע
+ * אין עדכון", "העברתי את השאלה לבדיקה מול הצוות" went out as answers): a transfer verb with what was passed, or with
+ * where it went; "בדיקה מול הצוות", "נבדוק ונחזור", "יבדקו". The approved hand-over line is set aside first.
+ */
+const H = "\\u0590-\\u05FF";
+const TRANSFER_VERB = "(?:העברתי|העברנו|הועבר|הועברה|הועברו|מעביר|מעבירה|מעבירים|אעביר|נעביר|העבירו)";
+const TRANSFER_CLAIM = new RegExp([
+  `(?<![${H}])${TRANSFER_VERB}\\s+(?:את\\s+)?ה?(?:פנייה|פניה|שאלה|בקשה|נושא|פרטים|מקרה|תלונה)(?![${H}])`,
+  // Not the customer herself ("מעבירים אותך לנציג": the hand-over line's own form, a person really continues).
+  `(?<![${H}])${TRANSFER_VERB}(?![${H}])(?!\\s+אות(?:ך|כם)(?![${H}]))[^.!?\\n]{0,40}?(?:ל|אל\\s+)(?:בדיקה|טיפול|צוות|נציג|נציגה|מחלקה|גורם)`,
+  `(?<![${H}])(?:ב)?בדיקה\\s+מול\\s+(?:ה)?צוות`,
+  `(?<![${H}])נבדוק\\s+ונחזור`,
+  `(?<![${H}])יבדקו(?![${H}])`,
+].join("|"), "u");
+/** The approved hand-over lines (engine.ts HANDOFF_LINE), which say a person continues because one really does. */
+const APPROVED_HANDOFF_LINES = ["מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.", "A person from the team will continue with you here."];
+export const transferClaimed = (reply: string) => TRANSFER_CLAIM.test(APPROVED_HANDOFF_LINES.reduce((t, l) => t.split(l).join(" "), String(reply ?? "")));
+/** The reply says the team has it, is on it, or will answer (any wording above, or the older lines, or a transfer). */
+export const claimsTeam = (reply: string) => teamPassIn(reply) || TEAM_WAIT.test(reply ?? "") || transferClaimed(reply);
 /**
  * A connector left hanging where a cut ended a clause (2026-11-23: "אין לנו מידע מתי ההנחה תופיע באתר, אז." once the
  * hand-over line the model wrote after "אז" was taken out): the connector goes, the sentence ends.
