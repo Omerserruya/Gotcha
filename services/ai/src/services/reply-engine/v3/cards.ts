@@ -65,7 +65,11 @@ const sourceProductId = (s: V3Source | undefined): string | null => {
 
 const H = "\u0590-\u05FF";
 /** Words no product name makes distinctive. */
-const GENERIC = new Set(["משטח", "משטחים", "הזזה", "מגש", "סט", "דגם", "מוצר", "מארז", "חבילה", "ערכה", "גודל", "מידה", "מידות", "צבע", "לבן", "שחור", "אפור", "שקוף", "חדש", "חדשה", "מבצע", "מתאים", "מתאימה", "של", "עם", "בלי", "לכל", "גדול", "קטן", "בינוני", "product", "set", "pack", "new", "the", "and", "with", "for"]);
+/**
+ * Words of the language that never name a product by themselves. No store's own product noun is listed here: those are
+ * read from each store's catalogue (storeNouns in namedByWord; Omer 2026-11-24: no business's policy in the engine).
+ */
+const GENERIC = new Set(["מגש", "סט", "דגם", "מוצר", "מארז", "חבילה", "ערכה", "גודל", "מידה", "מידות", "צבע", "לבן", "שחור", "אפור", "שקוף", "חדש", "חדשה", "מבצע", "מתאים", "מתאימה", "של", "עם", "בלי", "לכל", "גדול", "קטן", "בינוני", "product", "set", "pack", "new", "the", "and", "with", "for"]);
 const nameWords = (title: string): string[] =>
   [...new Set((String(title ?? "").toLowerCase().match(/[\p{L}]+/gu) ?? []).filter((w) => w.length >= 3 && !GENERIC.has(w) && !/^(?:ס"?מ|cm|mm)$/.test(w)))];
 /** The word said in the reply as a word, with at most one Hebrew prefix letter (ו, ה, ב, ל, מ, ש, כ). */
@@ -74,7 +78,7 @@ const says = (reply: string, w: string) => new RegExp(`(?<![${H}\\p{L}])(?:[וה
 /** A clause that sets a product aside ("לא מגיע ל...", "בניגוד לאלכסה", "במקום", "unlike X"): never a card from it. */
 const SETS_ASIDE = new RegExp(`(?<![${H}])(?:[וש]?לא|אין|בניגוד|במקום|לעומת|פחות|unlike|instead|rather|not)(?![${H}\\p{L}])`, "iu");
 /** The words a product is referred to by ("משטח אלכסה", "הדגם אדם"). */
-const REF_NOUNS = new Set(["משטח", "משטחים", "דגם", "דגמים", "מוצר", "סט", "מגש", "מארז", "ערכה", "model", "product"]);
+const REF_NOUNS = new Set(["דגם", "דגמים", "מוצר", "מוצרים", "סט", "מארז", "ערכה", "model", "product"]);
 const PREFIX = "והבלמשכ";
 const tok = (s: string) => [...String(s ?? "").toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0], at: m.index ?? 0 }));
 /** A reply word is the name word, or the name word with one Hebrew prefix letter. */
@@ -82,7 +86,12 @@ const same = (t: string, w: string) => t === w || (t.length === w.length + 1 && 
 const letters = (w: string) => /^\p{L}{2,}$/u.test(w);
 
 /** Ordinary Hebrew words that are also model names: said bare, they name nothing (with the brand or "משטח" they do). */
-const COMMON_HE = new Set(["אדם", "גפן", "איב", "בר", "טל", "שקד", "אור", "חן", "גל", "ים", "שחר", "ענבר", "פז", "לב", "רון"]);
+const COMMON_HE = new Set([
+  // Hebrew words of everyday speech that are also given names (and so model names): said bare, they are the word.
+  "אדם", "גפן", "אור", "חן", "גל", "ים", "שחר", "ענבר", "פז", "לב", "רון", "טל", "שקד", "בר", "שיר", "עדי", "נגה", "שמש",
+  "דגן", "אלון", "ארז", "תמר", "רימון", "הדס", "ורד", "נועם", "רז", "אביב", "סתיו", "ליבנה", "אגם", "נחל", "יער", "שלום",
+  "דור", "עוז", "חיים", "מאור", "אושר", "רוני", "שני", "יהלום", "פנינה", "כוכב", "זיו", "הוד", "גיל", "רעות", "אמת",
+]);
 /** A product's head: its name before the first " - " / " – " ("סמובי וודי אלכסה - משטח הזזה 35*28"). */
 const headOf = (title: string) => tok(String(title ?? "").split(/\s[-–—]\s/)[0]).map((x) => x.w).filter(letters);
 
@@ -112,11 +121,17 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
   const coreDf = new Map<string, number>();
   for (const c of cores) for (const w of new Set(c)) if (c.length > 1) coreDf.set(w, (coreDf.get(w) ?? 0) + 1);
   const qualifier = new Set([...coreDf.keys()].filter((w) => (coreDf.get(w) ?? 0) >= 3));
+  // This store's own product nouns: words in 60% of its full names ("משטח", "הזזה" at a store of sliding surfaces: 30 of
+  // 33; "חולצה" at a shirt store). A material in half the names ("עץ") is not one. Never a model word; a word a
+  // product is referred to by ("משטח אלכסה").
+  const titleDf = new Map<string, number>();
+  for (const p of pool) for (const w of new Set(tok(p.title).map((x) => x.w).filter(letters))) titleDf.set(w, (titleDf.get(w) ?? 0) + 1);
+  const storeNouns = new Set([...titleDf.keys()].filter((w) => n >= 4 && (titleDf.get(w) ?? 0) / n >= 0.6 && !brand.has(w)));
   const clauses = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].map((m) => ({ text: m[0], at: m.index ?? 0 })).filter((c) => !SETS_ASIDE.test(c.text));
   const hits: Array<{ p: ShownProduct; word: string; pos: number; score: number }> = [];
   pool.forEach((p, k) => {
     const head = heads[k];
-    const model = cores[k].filter((w) => !qualifier.has(w) && !GENERIC.has(w));
+    const model = cores[k].filter((w) => !qualifier.has(w) && !GENERIC.has(w) && !storeNouns.has(w));
     const quals = cores[k].filter((w) => qualifier.has(w));
     if (!model.length) return;
     if (!head.some((w) => brand.has(w)) && head.length < 2) return;
@@ -130,7 +145,7 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
       if (model.length === 1 && COMMON_HE.has(model[0])) {
         const i = idx[0];
         const prev = i > 0 ? ts[i - 1].w : "";
-        if (!(prev && ([...brand, ...REF_NOUNS].some((r) => same(prev, r)) || quals.some((q) => same(prev, q))))) continue;
+        if (!(prev && ([...brand, ...REF_NOUNS, ...storeNouns].some((r) => same(prev, r)) || quals.some((q) => same(prev, q))))) continue;
       }
       const whole = ts.some((_, q) => head.every((w, j) => ts[q + j] && (j === 0 ? same(ts[q + j].w, w) : ts[q + j].w === w)));
       const said = new Set(cores[k].filter((w) => at(w) >= 0)).size;

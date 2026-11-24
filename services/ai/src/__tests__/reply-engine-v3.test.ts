@@ -1192,6 +1192,11 @@ describe("★ Smoovee's real catalogue (33 titles held on prod, 2026-11-24): eac
     const dup = [...REAL, { ref: "9999", title: "סמובי אלכסה - משטח הזזה 35*28 ס\"מ", url: null, handle: null }];
     expect(cardRefs({ reply: "סמובי אלכסה מתאים לתמי 4.", shown: [], catalogue: dup, ...none })).toEqual([]);
   });
+  it("an everyday-word model after the store's own noun (read from the catalogue): \"משטח גפן\", \"משטח אדם\"", () => {
+    expect(ids("לקומקום מתאים משטח גפן.")).toEqual(["4831"]);
+    expect(ids("לבר מים מתאים משטח אדם.")).toEqual(["2183"]);
+    expect(ids("גפן הוא צמח מטפס.")).toEqual([]);
+  });
   it("★ ordinary words and one-word items never name a product", () => {
     expect(ids("הגלגלים מסתובבים בקלות.")).toEqual([]);
     expect(ids("המשטח מגיע עם גלגלים ומעצור.")).toEqual([]);
@@ -1239,5 +1244,27 @@ describe("★ the replay of 419ae0c8 (2026-11-24): no card talk without a card; 
     const r = await runV3Turn(say("אני צריכה בדיוק 40 על 40"), d);
     expect(r.handoff).not.toBeNull();
     expect(r.reply).toBe(HAND);
+  });
+});
+
+describe("★ no store's words in the engine (Omer 2026-11-24): each store's product nouns come from its own catalogue", () => {
+  const P = (ref: string, title: string) => ({ ref, title, url: null, handle: null });
+  // A furniture store: "שולחן" opens every name, "עץ מלא" / "זכוכית" after the dash.
+  const FURN = [P("1", "שולחן אלון - עץ מלא 120 ס\"מ"), P("2", "שולחן ארז - עץ מלא 160 ס\"מ"), P("3", "שולחן ניקול - זכוכית 90 ס\"מ"), P("4", "שולחן מאיה - זכוכית 100 ס\"מ")];
+  const none = { claims: [] as any[], sources: new Map(), hosts: new Set<string>() };
+  const ids = (reply: string) => cardRefs({ reply, shown: [], catalogue: FURN, ...none }).map((r) => r.productId);
+  it("another store's own noun works like Smoovee's, with nothing of it written in the code", () => {
+    expect(ids("שולחן אלון יתאים לכם.")).toEqual(["1"]);
+    expect(ids("מאיה מגיע בזכוכית.")).toEqual(["4"]);
+    expect(ids("כל השולחנות שלנו מעץ מלא.")).toEqual([]);
+    // "אלון" is an everyday word (an oak): bare it names nothing, with the store's noun before it it does.
+    expect(ids("הרגליים מעץ אלון.")).toEqual([]);
+  });
+  it("the code lists hold no store's product noun", async () => {
+    const { readFileSync } = await import("fs");
+    const { join } = await import("path");
+    const src = readFileSync(join(__dirname, "../services/reply-engine/v3/cards.ts"), "utf8");
+    const lists = src.split("\n").filter((l) => /^const (GENERIC|REF_NOUNS) = /.test(l)).join("\n");
+    for (const w of ["משטח", "הזזה", "מציאון", "וודי"]) expect(lists).not.toContain(w);
   });
 });
