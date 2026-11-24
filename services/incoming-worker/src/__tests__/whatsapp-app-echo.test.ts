@@ -12,7 +12,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  *   - re-delivery is a no-op (Meta redelivers on any non-2xx)
  */
 
-const { prisma, publishEvent } = vi.hoisted(() => ({
+const { prisma, publishEvent, recordHandover } = vi.hoisted(() => ({
+  recordHandover: vi.fn(async (_input: any): Promise<any> => ({ id: "h1" })),
   prisma: {
     tenant: { findUnique: vi.fn() },
     message: { findFirst: vi.fn(), create: vi.fn() },
@@ -27,6 +28,7 @@ vi.mock("@chatcenter/shared", () => ({
   assignSoleMemberOnHandoff: async () => null,
   prisma,
   publishEvent,
+  recordHandover,
   decryptCredentials: vi.fn(),
   resolveContactByChannelId: vi.fn().mockResolvedValue(null),
   isInboundExcluded: vi.fn().mockResolvedValue(false),
@@ -104,21 +106,17 @@ describe("WhatsApp business-app echo", () => {
     expect(echoRow.metadata).toMatchObject({ source: "whatsapp_business_app", echo: true });
   });
 
-  it("stops the AI and clears the parked flow cursor", async () => {
+  it("stops the AI and clears the parked flow cursor, through recordHandover (one human_replied row)", async () => {
     await processOutboundEcho(JOB);
 
-    expect(prisma.conversation.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "c1" },
-        data: expect.objectContaining({
-          isHandedOver: true,
-          handledBy: "human",
-          status: "OPEN",
-          chatbotFlowId: null,
-          chatbotNodeId: null,
-        }),
-      }),
-    );
+    expect(recordHandover).toHaveBeenCalledTimes(1);
+    expect(recordHandover).toHaveBeenCalledWith({
+      tenantId: "t1",
+      conversationId: "c1",
+      to: "human",
+      reason: "human_replied",
+      data: { isHandedOver: true, status: "OPEN", chatbotFlowId: null, chatbotNodeId: null },
+    });
   });
 
   it("explains the takeover on the timeline", async () => {
@@ -140,11 +138,20 @@ describe("WhatsApp business-app echo", () => {
     await processOutboundEcho(JOB);
 
     expect(messageCreateCalls().some((d: any) => d.messageType === "system")).toBe(false);
-    // Only the timestamp moves; ownership is not rewritten under the agent.
+    // Only the timestamp moves; the assignee and status are not rewritten under the agent.
     expect(prisma.conversation.update).toHaveBeenCalledWith({
       where: { id: "c1" },
       data: { lastMessageAt: expect.any(Date) },
     });
+    // handled_by did not say human: corrected, with nothing else moved.
+    expect(recordHandover).toHaveBeenCalledWith(expect.objectContaining({ to: "human", reason: "human_replied", data: { isHandedOver: true } }));
+  });
+
+  it("a conversation that is already the person's (handled_by human, the latch): no handover at all", async () => {
+    prisma.conversation.findFirst.mockResolvedValue({ ...AI_DRIVEN_CONVERSATION, handledBy: "human", isHandedOver: true, chatbotFlowId: null, chatbotNodeId: null });
+    await processOutboundEcho(JOB);
+    expect(recordHandover).not.toHaveBeenCalled();
+    expect(messageCreateCalls().some((d: any) => d.messageType === "system")).toBe(false);
   });
 
   it("is idempotent - a redelivered echo writes nothing", async () => {

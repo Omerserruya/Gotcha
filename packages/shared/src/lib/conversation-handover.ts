@@ -19,7 +19,12 @@ export const CONVERSATION_HANDLERS = ["ai_agent", "flow", "human"] as const;
 export type ConversationHandler = (typeof CONVERSATION_HANDLERS)[number];
 
 /** Why the handler changed, as a code the frontend translates. */
-export type HandoverReason = "escalation" | "takeover" | "assignment" | "routing" | "return_to_ai" | "ai_stopped";
+/**
+ * `human_replied`: a person on the business side wrote to the customer (the
+ * inbox, a template, a file, or the WhatsApp Business app). The AI stops there
+ * until someone returns the conversation to it (Omer, 2026-11-24).
+ */
+export type HandoverReason = "escalation" | "takeover" | "assignment" | "routing" | "return_to_ai" | "ai_stopped" | "human_replied";
 
 export interface RecordHandoverInput {
   tenantId: string;

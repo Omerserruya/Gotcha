@@ -99,6 +99,25 @@ export async function overtaken(tenantId: string, conversationId: string, trigge
   return !!newest && newest.id !== triggerMessageId;
 }
 
+/**
+ * A person took the conversation while the AI worked (Omer, 2026-11-24: once a
+ * person on the business side writes, the AI stops until it is returned).
+ * The same condition as the v3 line's shared aiStillOwns, minus `hidden`,
+ * which isConversationHidden reads on its own: handed over, assigned, or
+ * handled by a person. Read right before anything goes to the customer, since
+ * a turn takes 10-30 s and the gate at its start is stale by then (prod Alea
+ * 2026-11-23). A failed read keeps the turn: the start gate already passed.
+ */
+export async function personTookIt(tenantId: string, conversationId: string, db: { conversation: { findFirst: Function } } = prisma): Promise<boolean> {
+  const conv = await (db.conversation.findFirst as any)({
+    where: { id: conversationId, tenantId },
+    select: { isHandedOver: true, assignedAgentId: true, handledBy: true },
+  }).catch(() => undefined);
+  if (conv === undefined) return false;
+  if (!conv) return true;
+  return !!(conv.isHandedOver || conv.assignedAgentId || conv.handledBy === "human");
+}
+
 export async function processAIBot(
   tenantId: string,
   conversationId: string,
@@ -116,7 +135,7 @@ export async function processAIBot(
     include: { channelAccount: true },
   });
 
-  if (!conversation || conversation.isHandedOver || conversation.assignedAgentId) return false;
+  if (!conversation || conversation.isHandedOver || conversation.assignedAgentId || conversation.handledBy === "human") return false;
 
   // Reply engine v3 queue path (ENGINE_V3_TENANTS and ENGINE_V3_QUEUE_TENANTS): the gates below run as today, then the turn goes to the v3 queue,
   // which coalesces close messages itself (services/v3-dispatch.ts). Unlisted tenants: this path, unchanged.
@@ -455,6 +474,11 @@ export async function processAIBot(
     console.log(`[AI-Bot] conv=${conversationId}: reply dropped, a newer message's turn answers (msg=${triggerMessageId})`);
     return true;
   }
+  // A person took it while the AI worked: their conversation now, the reply is dropped.
+  if (await personTookIt(tenantId, conversationId)) {
+    console.log(`[AI-Bot] conv=${conversationId}: reply dropped, a person took the conversation during the turn`);
+    return true;
+  }
 
   const adapter = getOutboundAdapter(sendContext.channel);
   if (!adapter) {
@@ -509,6 +533,10 @@ export async function processAIBot(
     }
     // Small human-feeling gap between "checking…" and the result.
     await new Promise((resolve) => setTimeout(resolve, 900));
+    if (await personTookIt(tenantId, conversationId)) {
+      console.log(`[AI-Bot] conv=${conversationId}: reply dropped after the interim line, a person took the conversation`);
+      return true;
+    }
   }
 
   // Adapter throws on provider errors despite the `string | null` signature.
@@ -999,6 +1027,7 @@ export async function sendHoldingMessage(
     logHiddenSkip("holding_message", conversationId);
     return;
   }
+  if (await personTookIt(tenantId, conversationId)) return;
   let hebrew = HEBREW.test(incomingMessage ?? "");
   if (!hebrew) {
     const recent = await prisma.message.findMany({
@@ -1107,6 +1136,11 @@ export async function escalateToHuman(
   // A hidden conversation is not escalated: no handoff line to the customer, no team alert.
   if (await isConversationHidden(tenantId, conversationId, prisma)) {
     logHiddenSkip("escalation", conversationId);
+    return;
+  }
+  // A person already has it: no handoff line over their conversation.
+  if (await personTookIt(tenantId, conversationId)) {
+    console.log(`[AI-Bot] conv=${conversationId}: escalation skipped, a person took the conversation during the turn`);
     return;
   }
   const adapter = getOutboundAdapter(sendContext.channel);
