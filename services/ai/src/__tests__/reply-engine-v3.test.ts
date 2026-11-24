@@ -387,12 +387,13 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
     for (const reply of ["המוצר במלאי.", "הוא עשוי מעץ.", "ההזמנה שלך נשלחה.", "הרוחב 40 ס\"מ."]) expect(verifyTurn({ reply, claims: [], sources: none, handoff: false }).ok, reply).toBe(false);
     expect(verifyTurn({ reply: "אשמח לעזור במה שצריך.", claims: [], sources: none, handoff: false }).ok).toBe(true);
   });
-  it("a 'not known' with no hand-over is re-asked; again: a hand-over", async () => {
+  it("a 'not known' about what she asked: a person takes it, beside the sentence", async () => {
+    // What she asked is the part not known: no re-ask, a person takes it (2026-11-24, missingWhatSheAsked).
     const bad = { reply: "לא מופיע לי מידע אם יש תמונה נפרדת לכל גוון." };
     const d = deps([respond(bad), respond(bad, "r2")]);
     const r = await runV3Turn(say("יש תמונה לכל גוון?"), d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/not known/);
-    expect(r.reply).toBe(HAND);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe(`לא מופיע לי מידע אם יש תמונה נפרדת לכל גוון. ${HAND}`);
   });
   it("a long dash, an en dash or a non-breaking hyphen: normalised to \"-\" on every outbound text, no re-ask", async () => {
     const d = deps([respond({ reply: "עובי החומר 2.2\u20132.5 מ\"מ \u2014 לפי הדגם\u2011ים.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }] })], { knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") });
@@ -651,6 +652,38 @@ describe("★ replay 10 (a525533a): a 'כן' to the bot's question is the main m
     H.history = [{ direction: "OUTBOUND", body: "מה המידות של הבסיס?", createdAt: new Date() }, { direction: "INBOUND", body: "תודה", createdAt: new Date() }];
     const r = await runV3Turn({ ...IN, incomingMessage: "תודה" }, deps([respond({ reply: "בשמחה! כשיהיו המידות, אפשר לכתוב אותן כאן." })]));
     expect(r.trace.router).toBe("main");
+  });
+});
+
+describe("★ replay 11 (664142b1), Tehila: never sent elsewhere; what is known, then a person", () => {
+  it("beside the hand-over line, a 'check with the business by phone' sentence is stripped", async () => {
+    const d = deps([respond({ reply: "לא מצוין באתר אם יש הנחה למשרתי מילואים. אפשר לבדוק מול העסק בטלפון 050-6668088.", handoff: "reserve-duty discount not stated", claims: [] })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש הנחה למשרתי מילואים?"), d);
+    expect(r.reply).toBe(`לא מצוין באתר אם יש הנחה למשרתי מילואים. ${HAND}`);
+    expect(r.reply).not.toMatch(/050|מול העסק/);
+  });
+  it("as an answer, the push to the business's phone or e-mail is re-asked", async () => {
+    const d = deps([respond({ reply: "אפשר לפנות לגבי הנחת מילואים לכתובת המייל של העסק: info@tehila.co.il." }), respond({ reply: "יש 5% הנחה לחברי המועדון. על הנחת מילואים לא מצוין.", claims: [{ kind: "fact", value: "5% הנחה לחברי המועדון", sourceId: "K1" }] }, "r2")], { knowledge: vi.fn(async () => "### Source 1: הנחות\n5% הנחה לחברי המועדון") });
+    const r = await runV3Turn(say("יש הנחה למשרתי מילואים?"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/team or a person will check|get back/);
+    expect(r.reply).toBe(`יש 5% הנחה לחברי המועדון. על הנחת מילואים לא מצוין. ${HAND}`);
+  });
+  it("the bubon: the known part, no re-ask for an absence claim, then the line", async () => {
+    const d = deps([respond({ reply: "הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת.", claims: [{ kind: "material", value: "קטיפה", sourceId: "P1" }, { kind: "fact", value: "הדף מציג את הבובון בלי לציין מידות", sourceId: "P1" }] })], { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 5, name: "בובון קטיפה", description: "בובון קטיפה עם רצועות גמישות" }] })) });
+    const r = await runV3Turn(say("האם הבובון הוא רק במידה אחת?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe(`הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת. ${HAND}`);
+  });
+  it("'מול העסק' alone is a push away, re-asked on an answer", async () => {
+    const d = deps([respond({ reply: "את זה כדאי לברר מול העסק ישירות." }), respond({ reply: "יש 5% הנחה לחברי המועדון.", claims: [{ kind: "fact", value: "5% הנחה לחברי המועדון", sourceId: "K1" }] }, "r2")], { knowledge: vi.fn(async () => "### Source 1: הנחות\n5% הנחה לחברי המועדון") });
+    const r = await runV3Turn(say("יש הנחה לחברי מועדון?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(r.reply).toBe("יש 5% הנחה לחברי המועדון.");
+  });
+  it("the prompt asks for the related known fact, and never sends her elsewhere", async () => {
+    const { V3_RULES } = await import("../services/reply-engine/v3/prompt");
+    expect(V3_RULES).toMatch(/related fact/);
+    expect(V3_RULES).toMatch(/Never send her elsewhere/);
   });
 });
 
