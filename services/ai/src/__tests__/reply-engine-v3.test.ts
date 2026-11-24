@@ -687,6 +687,39 @@ describe("★ replay 11 (664142b1), Tehila: never sent elsewhere; what is known,
   });
 });
 
+describe("★ replay 12 (6c6455dc): the last gate on every outgoing text", () => {
+  const K = { knowledge: vi.fn(async () => "### Source 1: שירות\nאם הקוד לא הגיע, לבדוק בספאם. החלפת מידה בתיאום.") };
+  it("an answer with a transfer and a question: the transfer sentence goes, the rest stands", async () => {
+    const reply = "שגיאת 422 אחרי חיוב בביט לא מוסברת במידע שיש לי, אז העברתי את המקרה לבדיקה. שלחו כאן צילום מסך של השגיאה?";
+    const r = await runV3Turn(say("יש לי שגיאה 422 אחרי חיוב בביט"), deps([respond({ reply, handoff: "422" })], K));
+    expect(r.reply).not.toMatch(/העברתי/);
+  });
+  it("the real path: a hand-over the grounded answer drops, with a push-back or a transfer in it, never goes out as is", async () => {
+    const KS = { knowledge: vi.fn(async () => "### Source 1: שירות\nאם הקוד לא הגיע, לבדוק בתיקיית הספאם ולבקש קוד חדש. החלפת מידה בתיאום, תוך 14 יום מקבלת ההזמנה.") };
+    for (const reply of [
+      "בוקר טוב, אם הקוד לא הגיע גם לספאם, כדאי לבקש קוד חדש. כדאי לפנות לשירות הלקוחות כדי לבדוק.",
+      "החלפת מידה אפשרית תוך 14 יום מקבלת ההזמנה. אפשר לתאם החלפה מול שירות הלקוחות.",
+      "החלפת מידה אפשרית תוך 14 יום מקבלת ההזמנה. אז העברתי את המקרה לבדיקה.",
+    ]) {
+      const r = await runV3Turn(say("איך מחליפים מידה?"), deps([respond({ reply, handoff: "coordination" })], KS));
+      expect(r.reply, reply).not.toMatch(/שירות הלקוחות|העברתי/);
+      expect(r.reply!.split(/\s+/).length, reply).toBeGreaterThan(3);
+    }
+  });
+  it("beside the line, a transfer or a 'they will get back' sentence is stripped", async () => {
+    for (const reply of ["אין לי זמן מדויק לטיפול, אז העברתי את הבירור לנציג. אפשר להתעדכן כאן בצ'אט.", "אין לי מידע מתי בדיוק יחזרו במקרה שלך."]) {
+      const r = await runV3Turn(say("מתי תחזרו אליי?"), deps([respond({ reply, handoff: "follow-up" })], K));
+      expect(r.reply, reply).not.toMatch(/העברתי|יחזרו/);
+      expect(r.reply!.endsWith(HAND)).toBe(true);
+    }
+  });
+  it("a product back in stock is no team promise", async () => {
+    const { claimsTeam } = await import("../services/reply-engine/gates");
+    expect(claimsTeam("הדגם יחזור למלאי בשבוע הבא.")).toBe(false);
+    expect(claimsTeam("מתי בדיוק יחזרו במקרה שלך.")).toBe(true);
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

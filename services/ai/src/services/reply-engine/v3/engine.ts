@@ -121,7 +121,7 @@ const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזו�
  * Pushing the customer elsewhere (2026-11-23, prod replay: "אפשר גם לשלוח פנייה דרך עמוד «צור קשר» באתר כדי שנציג
  * יחזור", "שירות הלקוחות זמין בוואטסאפ בלבד"): a pass line too.
  */
-const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה|מול\s+(?:ה)?עסק|(?:ל)?כתובת\s+(?:ה)?מייל\s+של\s+(?:ה)?עסק|(?:לבדוק|לברר|לפנות|להתקשר|לשאול)[^.!?\n]{0,30}בטלפון[^.!?\n]{0,6}\d{2,3}[-\s]?\d{3})(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
+const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[למב]?שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה|מול\s+(?:ה)?עסק|(?:ל)?כתובת\s+(?:ה)?מייל\s+של\s+(?:ה)?עסק|(?:לבדוק|לברר|לפנות|להתקשר|לשאול)[^.!?\n]{0,30}בטלפון[^.!?\n]{0,6}\d{2,3}[-\s]?\d{3})(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
@@ -572,6 +572,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff && input.closedHours) {
     const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
     if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;
+  }
+  // The last gate, on the text as it will go out, after every transform (2026-11-24, replay 12: a question that beat the
+  // hand-over, the answer that dropped it and the strip beside the line all skipped the team and push-back checks).
+  // A team, transfer, push-back or unbacked done sentence is dropped; with nothing real left, the line goes alone with
+  // a real hand-over.
+  if (reply && !skipModel) {
+    const body = reply.split(line).join(" ").trim();
+    const pieces = (body.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+    const actionDone = (out?.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, sources));
+    const bad = (x: string) => claimsTeam(x) || PUSH_BACK.test(x) || (!actionDone && !handoff && DONE_ACTION.test(x));
+    if (pieces.some(bad)) {
+      const kept = pieces.filter((x) => !bad(x)).join(" ").trim();
+      (trace as any).lastGateCut = pieces.filter(bad).length;
+      const real = kept.split(/\s+/).filter(Boolean).length >= 4;
+      if (real && !handoff) reply = kept;
+      else if (real && handoff && !/[?？]/.test(kept)) reply = `${kept} ${line}`;
+      else { handoff = handoff ?? "a team or push-back line was all the reply had"; sideEffect = true; reply = line; }
+    }
   }
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.
