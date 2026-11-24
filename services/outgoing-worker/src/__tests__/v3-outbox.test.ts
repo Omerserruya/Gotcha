@@ -12,6 +12,8 @@ const H = vi.hoisted(() => ({
   reported: [] as any[],
   updates: [] as any[],
   events: [] as any[],
+  created: [] as any[],
+  log: [] as string[],
 }));
 vi.mock("@chatcenter/shared", async () => {
   const actual = await vi.importActual<any>("@chatcenter/shared");
@@ -20,8 +22,10 @@ vi.mock("@chatcenter/shared", async () => {
     prisma: {
       message: {
         findUnique: vi.fn(async () => H.rows.shift() ?? null),
-        update: vi.fn(async (u: any) => { H.updates.push(u); return {}; }),
+        update: vi.fn(async (u: any) => { H.updates.push(u); H.log.push("row"); return {}; }),
+        create: vi.fn(async (c: any) => { if (c.data.body === "BOOM") throw new Error("db down"); H.created.push(c.data); H.log.push(`card:${c.data.body}`); return { ...c.data, id: `card${H.created.length}`, createdAt: new Date(2_000) }; }),
       },
+      conversation: { update: vi.fn(async () => ({})) },
       auditLog: { create: vi.fn(async (a: any) => { H.audits.push(a.data); return {}; }) },
     },
     notificationsQueue: { add: vi.fn(async (...a: any[]) => { H.notified.push(a); return {}; }) },
@@ -31,7 +35,7 @@ vi.mock("@chatcenter/shared", async () => {
 });
 vi.mock("../workers/outgoing.worker", () => ({ processOutgoingMessage: vi.fn() }));
 
-import { processV3Reply, alertV3SendFailed, markV3NotSent } from "../workers/v3-outbox";
+import { processV3Reply, alertV3SendFailed, markV3NotSent, writeV3Cards, pendingCards } from "../workers/v3-outbox";
 
 const job = (attemptsMade = 0) =>
   ({
@@ -57,6 +61,8 @@ beforeEach(() => {
   H.reported = [];
   H.updates = [];
   H.events = [];
+  H.created = [];
+  H.log = [];
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -183,5 +189,55 @@ describe("the v3 outbox ownership gate (the prod Alea bug)", () => {
     expect(await processV3Reply(job(4), d)).toBe("failed");
     expect(d.send).not.toHaveBeenCalled();
     expect(d.alert).toHaveBeenCalledWith(expect.anything(), "ownership read failed: db down");
+  });
+});
+
+describe("★ product cards: only after the text was delivered, behind the same ownership gate (2026-11-24)", () => {
+  const CARD = { messageType: "woo_product", body: "סמובי אלכסה", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" } } };
+  const withCards = (over: any = {}) => ({ status: "PENDING", externalMessageId: null, createdAt: created, metadata: { engine: "v3", turnId: "TURN", v3Cards: [CARD] }, ...over });
+  const webchatJob = (n = 0) => ({ ...job(n), data: { ...job(n).data, channel: "WEBCHAT" } }) as any;
+
+  it("★ ownership flips before the send: neither the text nor its card goes out", async () => {
+    H.rows = [withCards()];
+    const cards = vi.fn(async () => 1);
+    const d = { ...deps(async () => {}, async () => "human_assigned"), cards };
+    expect(await processV3Reply(webchatJob(), d)).toBe("gated");
+    expect(d.send).not.toHaveBeenCalled();
+    expect(cards).not.toHaveBeenCalled();
+  });
+  it("delivered: the cards are written after the send, once", async () => {
+    H.rows = [withCards(), { status: "SENT", externalMessageId: "web.1" }];
+    const order: string[] = [];
+    const cards = vi.fn(async () => { order.push("cards"); return 1; });
+    const d = { ...deps(async () => { order.push("send"); }), cards };
+    expect(await processV3Reply(webchatJob(), d)).toBe("sent");
+    expect(order).toEqual(["send", "cards"]);
+    expect((cards.mock.calls[0] as any)[1]).toEqual([CARD]);
+  });
+  it("the send failed for good: no card", async () => {
+    H.rows = [withCards(), { status: "FAILED", externalMessageId: null, errorMessage: "window closed" }];
+    const cards = vi.fn(async () => 1);
+    expect(await processV3Reply(webchatJob(4), { ...deps(async () => {}), cards })).toBe("failed");
+    expect(cards).not.toHaveBeenCalled();
+  });
+  it("a retry that finds the text delivered: cards still on the row follow only while the AI owns it", async () => {
+    H.rows = [withCards({ status: "SENT", externalMessageId: "web.1" })];
+    const cards = vi.fn(async () => 1);
+    expect(await processV3Reply(webchatJob(1), { ...deps(async () => {}), cards })).toBe("duplicate");
+    expect(cards).toHaveBeenCalledTimes(1);
+    H.rows = [withCards({ status: "SENT", externalMessageId: "web.1" })];
+    const later = vi.fn(async () => 1);
+    expect(await processV3Reply(webchatJob(1), { ...deps(async () => {}, async () => "human_replied"), cards: later })).toBe("duplicate");
+    expect(later).not.toHaveBeenCalled();
+  });
+  it("writing them: off the row first (no retry writes them twice), then one SENT row each in order; a failed card does not throw", async () => {
+    expect(pendingCards({ v3Cards: [CARD, { nope: 1 }] })).toEqual([CARD]);
+    expect(pendingCards({})).toEqual([]);
+    const n = await writeV3Cards(webchatJob(), [CARD, { ...CARD, body: "BOOM" }, { ...CARD, body: "second" }], { engine: "v3", v3Cards: [CARD] });
+    expect(n).toBe(2);
+    expect(H.log).toEqual(["row", "card:סמובי אלכסה", "card:second"]);
+    expect(H.updates[0].data.metadata).toEqual({ engine: "v3", v3CardsWritten: 3 });
+    expect(H.created[0]).toMatchObject({ tenantId: "T", conversationId: "C", channel: "WEBCHAT", direction: "OUTBOUND", messageType: "woo_product", status: "SENT", senderName: "AI Bot", metadata: { engine: "v3", turnId: "TURN", outboxId: "M" } });
+    expect(H.events.filter((e) => e.event === "message:new")).toHaveLength(2);
   });
 });

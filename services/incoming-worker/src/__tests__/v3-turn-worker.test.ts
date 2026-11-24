@@ -390,35 +390,22 @@ describe("the relevance label, not waited for at dispatch", () => {
 
 describe("★ product cards (2026-11-24, prod: the v3 web chat answer came with no card)", () => {
   const CARD = { messageType: "woo_product", body: "סמובי אלכסה", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce", products: [{ productId: "812" }] } } };
-  it("the brain's cards are written after the reply, once, with its turn", async () => {
+  it("the cards ride on the reply's outbox row; the turn itself writes no card", async () => {
     await pushPendingInbound("C", "m1");
-    const order: string[] = [];
-    const cards: any[] = [];
-    const fx = effects({
-      brain: async () => ({ reply: "לתמי 4 מתאים סמובי אלכסה.", handoff: null, actions: [], structuredMessages: [CARD] }),
-      writeOutbox: async () => { order.push("reply"); return "OUT1"; },
-      writeCards: async (a: any) => { order.push("cards"); cards.push(a); },
-    });
+    const fx = effects({ brain: async () => ({ reply: "לתמי 4 מתאים סמובי אלכסה.", handoff: null, actions: [], structuredMessages: [CARD] }) });
     expect(await runV3TurnJob(job(), fx)).toEqual({ kind: "replied", outboxId: "OUT1" });
-    expect(order).toEqual(["reply", "cards"]);
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ tenantId: "T", conversationId: "C", cards: [CARD] });
-    expect(typeof cards[0].turnId).toBe("string");
+    expect(fx.calls.outbox).toHaveLength(1);
+    expect(fx.calls.outbox[0]).toMatchObject({ body: "לתמי 4 מתאים סמובי אלכסה.", part: 0, metadata: { engine: "v3", v3Cards: [CARD] } });
   });
-  it("no reply written: no card; a card that fails: the reply stands", async () => {
+  it("no cards: the row has no v3Cards; a hand-over writes no outbox row, so no card", async () => {
     await pushPendingInbound("C", "m1");
-    const writeCards = vi.fn(async () => {});
-    const brain = async () => ({ reply: "לתמי 4 מתאים סמובי אלכסה.", handoff: null, actions: [], structuredMessages: [CARD] });
-    expect((await runV3TurnJob(job(), effects({ brain, writeOutbox: async () => null, writeCards }))).kind).toBe("failed");
-    expect(writeCards).not.toHaveBeenCalled();
+    const fx = effects();
+    await runV3TurnJob(job(), fx);
+    expect(fx.calls.outbox[0].metadata).not.toHaveProperty("v3Cards");
     await pushPendingInbound("C", "m2");
-    const out = await runV3TurnJob(job({ messageId: "m2" }), effects({ brain, writeCards: async () => { throw new Error("db down"); } }));
-    expect(out).toEqual({ kind: "replied", outboxId: "OUT1" });
-  });
-  it("a hand-over sends no card", async () => {
-    await pushPendingInbound("C", "m1");
-    const writeCards = vi.fn(async () => {});
-    await runV3TurnJob(job(), effects({ brain: async () => ({ reply: "x", handoff: { reason: "r" }, actions: [], structuredMessages: [CARD] }), writeCards }));
-    expect(writeCards).not.toHaveBeenCalled();
+    const h = effects({ brain: async () => ({ reply: "x", handoff: { reason: "r" }, actions: [], structuredMessages: [CARD] }) });
+    await runV3TurnJob(job({ messageId: "m2" }), h);
+    expect(h.calls.outbox).toEqual([]);
+    expect(JSON.stringify(h.calls.handoff)).not.toContain("woo_product");
   });
 });
