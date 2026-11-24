@@ -43,6 +43,10 @@ import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown } from "../gates";
+import { cardRefs, stageV3Cards, type CardTurn } from "./cards";
+import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
+import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
+import { storeHostsFor } from "../../commerce-measure/egress";
 
 export interface V3TurnInput {
   tenantId: string;
@@ -99,6 +103,10 @@ export interface V3Deps {
   /** The pipeline's cancel guard: called BEFORE anything outside the reply can happen. */
   markSideEffect: (turnId: string, kind: "tool_write" | "approval") => Promise<void>;
   audit: (data: any) => Promise<{ id: string } | null>;
+  /** v2's product turn for this conversation (Shopify chat, else a web chat with Woo products on); null elsewhere. */
+  productTurn: (tenantId: string, conversationId: string) => Promise<CardTurn | null>;
+  /** The tenant's store hosts (a link in the reply is a product page only on them). */
+  storeHosts: (tenantId: string) => Promise<ReadonlySet<string>>;
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
@@ -109,6 +117,11 @@ const defaultDeps = (tenantId: string): V3Deps => ({
   now: () => Date.now(),
   markSideEffect: async (turnId, kind) => { const f = (shared as any).markV3SideEffect; if (typeof f === "function") await f(turnId, kind); },
   audit: (data) => prisma.auditLog.create({ data, select: { id: true } }).catch(() => null),
+  // The same choice as v2 (engine.ts: shopifyTurn ?? wooTurn).
+  productTurn: async (tenantId, conversationId) =>
+    ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
+    ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null),
+  storeHosts: (tenantId) => storeHostsFor(tenantId),
 });
 
 /** The fixed short line for small talk whose drafts failed: a greeting is greeted, anything else acknowledged. */
@@ -195,6 +208,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
   if (!config || config.tenantId !== input.tenantId) throw Object.assign(new Error("AI Agent not found for tenant"), { status: 404 });
+  // The conversation's product cards, if its channel shows them: read beside the turn, used at its end.
+  const productTurnP = Promise.resolve().then(() => d.productTurn(input.tenantId, input.conversationId)).catch(() => null);
 
   const [state, history, company, stores, approvals, policyRow, memory, contact, picked] = await Promise.all([
     loadState(input.tenantId, input.conversationId, lane),
@@ -629,8 +644,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
     focus: shown.length ? shown[shown.length - 1].title : null,
   });
-  await saveState(input.tenantId, input.conversationId, lane, config.id, card as any);
+  // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
+  // gate, beside the state write. The reply text is not changed by them.
+  const cardsP = (async () => {
+    if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { cards: [], why: "not_an_answer" };
+    const pt = await productTurnP;
+    if (!pt?.sendShopifyProducts) return { cards: [], why: "no_card_channel" };
+    const hosts = /https?:\/\//i.test(reply) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
+    const refs = cardRefs({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts });
+    return stageV3Cards(pt, refs);
+  })().catch(() => ({ cards: [], why: "error" }));
+  const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
   mark("save");
+  const structuredMessages = staged.cards;
+  (trace as any).cards = { staged: structuredMessages.length, why: staged.why };
 
   if (reply) reply = normaliseOutbound(reply);
   const approval = turnTools.approvals[0];
@@ -641,12 +668,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     toolCallLog: records.map((r) => ({ tool: r.tool, args: r.args, result: String(r.content).slice(0, 2000), decision: r.decision })),
     modelUsed: trace.calls.at(-1)?.model ?? models.main,
     totalTokens: trace.tokens.input + trace.tokens.output,
+    ...(structuredMessages.length ? { structuredMessages } : {}),
   };
   const row = lane !== "live" ? null : await d.audit({
     tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation, trace },
   });
-  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages: [], auditId: row?.id ?? null };
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, auditId: row?.id ?? null };
 }
 
 /** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */

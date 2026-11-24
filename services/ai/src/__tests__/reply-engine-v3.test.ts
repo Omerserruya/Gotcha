@@ -43,6 +43,7 @@ import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueC
 import { verifyTurn } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
+import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP } from "../services/reply-engine/v3/cards";
 
 const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
@@ -734,5 +735,84 @@ describe("the card and the prefix", () => {
     const p = { agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" } as any, locale: "he" as const, skills: [], channel: "WHATSAPP", cardsChannel: false };
     expect(buildV3Prefix(p as any)).toBe(buildV3Prefix(p as any));
     expect(buildV3Prefix(p as any)).toMatch(/reply engine v3/);
+  });
+});
+
+describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and no card; v2 sends the card)", () => {
+  const ASK = "היי מה מתאים לי לתמי 4?";
+  const REPLY = "היי! לתמי 4 מתאים סמובי אלכסה, במידות 35×28 ס״מ. יש במלאי: https://smoovee-ltd.com/he/product/alexa/";
+  const ALEXA = { id: 812, name: "סמובי אלכסה", price: "227", stock_status: "instock", permalink: "https://smoovee-ltd.com/he/product/alexa/", slug: "alexa", description: "35×28 ס״מ" };
+  const HOSTS = new Set(["smoovee-ltd.com"]);
+  const KCLAIMS = [{ kind: "size", value: "35×28", sourceId: "K1" }, { kind: "stock", value: "במלאי", sourceId: "K1" }];
+  function cardTurn(ok = true) {
+    const staged: any[] = [];
+    const sendShopifyProducts = vi.fn(async ({ products }: any) => {
+      if (!ok) return { ok: false, reason: "no_matching_products" };
+      staged.push({ messageType: products.length > 1 ? "woo_product_carousel" : "woo_product", body: "סמובי אלכסה", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce", products } } });
+      return { ok: true };
+    });
+    return { staged, sendShopifyProducts };
+  }
+  const webchat = (adapterProducts: any[], turn: any, responses: any[]) => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps(responses, { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
+    d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: adapterProducts } : { ok: true, result: [] }));
+    // The catalogue text the prod answer came from.
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ. במלאי.");
+    return d;
+  };
+
+  it("the prod turn: the product the reply names and links gets ONE card, in v2's shape; the text is as the model wrote it", async () => {
+    const t = cardTurn();
+    const d = webchat([ALEXA], t, [respond({ reply: REPLY, claims: [{ kind: "size", value: "35×28", sourceId: "P1" }, { kind: "stock", value: "instock", sourceId: "P1" }] })]);
+    const r = await runV3Turn(say(ASK), d);
+    expect(t.sendShopifyProducts).toHaveBeenCalledTimes(1);
+    expect((t.sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "812" }]);
+    expect(r.structuredMessages).toHaveLength(1);
+    expect(r.structuredMessages[0]).toMatchObject({ messageType: "woo_product", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" } } });
+    expect(r.result.structuredMessages).toEqual(r.structuredMessages);
+    expect(r.reply).toBe(REPLY);
+    expect((r.trace as any).cards).toEqual({ staged: 1, why: null });
+  });
+  it("the product was not prefetched (the answer came from the catalogue text): the card from the link's slug", async () => {
+    const t = cardTurn();
+    const r = await runV3Turn(say(ASK), webchat([], t, [respond({ reply: REPLY, claims: KCLAIMS })]));
+    expect((t.sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ handle: "alexa" }]);
+    expect(r.structuredMessages).toHaveLength(1);
+  });
+  it("a hand-over, a channel with no cards (WhatsApp), a store that refuses: no card, the reply as it is", async () => {
+    const t1 = cardTurn();
+    // A hand-over that keeps the answer beside the line: the product is named, still no card.
+    const h = await runV3Turn(say("מה מתאים לי לתמי 4 ומה המשקל?"), webchat([ALEXA], t1, [respond({ reply: "לתמי 4 מתאים סמובי אלכסה https://smoovee-ltd.com/he/product/alexa/ . המשקל לא מצוין.", handoff: "the weight is not stated" })]));
+    expect(h.handoff).not.toBeNull();
+    expect(h.reply).toContain("סמובי אלכסה");
+    expect(t1.sendShopifyProducts).not.toHaveBeenCalled();
+    expect(h.structuredMessages).toEqual([]);
+    const wa = await runV3Turn(say(ASK), webchat([ALEXA], null, [respond({ reply: REPLY, claims: KCLAIMS })]));
+    expect(wa.structuredMessages).toEqual([]);
+    expect((wa.trace as any).cards.why).toBe("no_card_channel");
+    const bad = await runV3Turn(say(ASK), webchat([ALEXA], cardTurn(false), [respond({ reply: REPLY, claims: KCLAIMS })]));
+    expect(bad.structuredMessages).toEqual([]);
+    expect(bad.reply).toBe(REPLY);
+    expect(bad.result.structuredMessages).toBeUndefined();
+  });
+  it("which products: named, cited or linked on the store; each once; never another site's page; capped like v2", () => {
+    const shown = [{ ref: "812", title: "סמובי אלכסה", url: ALEXA.permalink }, { ref: "9", title: "משטח הזזה", url: null }];
+    expect(cardRefs({ reply: REPLY, shown, claims: [], sources: new Map(), hosts: HOSTS })).toEqual([{ productId: "812" }]);
+    expect(cardRefs({ reply: "ראי כאן https://other-shop.co.il/product/alexa/", shown: [], claims: [], sources: new Map(), hosts: HOSTS })).toEqual([]);
+    expect(cardRefs({ reply: "שלום, איך אפשר לעזור?", shown, claims: [], sources: new Map(), hosts: HOSTS })).toEqual([]);
+    const cited = new Map([["P2", { id: "P2", kind: "product" as const, text: JSON.stringify({ id: 9, name: "משטח הזזה" }) }]]);
+    expect(cardRefs({ reply: "המחיר 149 ₪.", shown: [], claims: [{ kind: "price", value: "149", sourceId: "P2" }], sources: cited, hosts: HOSTS })).toEqual([{ productId: "9" }]);
+    expect(cardRefs({ reply: "המחיר 149 ₪.", shown: [], claims: [{ kind: "action", value: "149", sourceId: "P2" }], sources: cited, hosts: HOSTS })).toEqual([]);
+    const many = Array.from({ length: 9 }, (_, i) => ({ ref: String(i + 1), title: `דגם מספר ${i + 1}x` }));
+    expect(cardRefs({ reply: many.map((m) => m.title).join(", "), shown: many, claims: [], sources: new Map(), hosts: HOSTS })).toHaveLength(V3_CARD_CAP);
+    expect(V3_CARD_CAP).toBe(6);
+    expect(productSlug("https://alea.co.il/products/silk-scarf?variant=1", new Set(["alea.co.il"]))).toBe("silk-scarf");
+    expect(productSlug("https://www.smoovee-ltd.com/he/product/%D7%90%D7%9C%D7%9B%D7%A1%D7%94/", HOSTS)).toBe("אלכסה");
+    expect(productSlug("https://smoovee-ltd.com/he/shop/", HOSTS)).toBeNull();
+  });
+  it("a slow store: no card, past the wait", async () => {
+    const slow = { staged: [], sendShopifyProducts: () => new Promise<any>(() => {}) };
+    expect(await stageV3Cards(slow as any, [{ productId: "812" }], 20)).toEqual({ cards: [], why: "late" });
   });
 });

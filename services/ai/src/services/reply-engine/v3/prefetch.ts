@@ -13,7 +13,7 @@ export interface PrefetchDeps {
   focusProduct?: (() => Promise<any>) | null;
   orders: (() => Promise<any>) | null;
 }
-export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string }>; knowledge: Array<{ id: string; title: string; head: string }> }
+export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }> }
 
 /** Each knowledge chunk alone. The context's sources are "### Source N: <title>[ (weak match ...)]\n<text>". */
 export const KNOWLEDGE_EACH = 2500;
@@ -102,7 +102,8 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     const text = JSON.stringify(compact(p));
     blocks.push({ id, title: `Product: ${strip(p?.name ?? p?.title ?? "")}`.slice(0, 120), text: text.slice(0, 3000) });
     sources.set(id, { id, kind: "product", text });
-    shown.push({ ref: String(p?.id ?? id), title: strip(p?.name ?? p?.title ?? "") });
+    // Its page and slug too: a link in the reply finds its product by them (cards.ts).
+    shown.push({ ref: String(p?.id ?? id), title: strip(p?.name ?? p?.title ?? ""), url: typeof p?.permalink === "string" ? p.permalink : typeof p?.url === "string" ? p.url : null, handle: typeof p?.slug === "string" ? p.slug : typeof p?.handle === "string" ? p.handle : null });
   });
   itemsOf(or).slice(0, 3).forEach((o: any, n: number) => {
     const id = `O${n + 1}`;

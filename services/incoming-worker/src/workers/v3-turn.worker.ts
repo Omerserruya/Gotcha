@@ -93,6 +93,8 @@ export interface V3BrainResult {
   sideEffect?: boolean;
   auditId?: string | null;
   trace?: unknown;
+  /** Product cards (a web chat or Shopify chat answer about products): sent after the reply, as v2 sends them. */
+  structuredMessages?: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
 }
 
 export class V3BrainAborted extends Error {
@@ -137,6 +139,8 @@ export interface V3TurnEffects {
   writeOutbox: (args: { tenantId: string; conversationId: string; turnId: string; body: string; metadata: Record<string, unknown>; part: number }) => Promise<string | null>;
   handoff: (args: { tenantId: string; conversationId: string; aiAgentId: string; turnId: string; case: string; summary?: string; customerLine?: string }) => Promise<void>;
   awaitingApproval: (tenantId: string, conversationId: string, turnId: string, actions: NonNullable<V3BrainResult["actions"]>) => Promise<void>;
+  /** The turn's product cards, after its reply was written; a card that fails never undoes the reply. */
+  writeCards?: (args: { tenantId: string; conversationId: string; turnId: string; cards: NonNullable<V3BrainResult["structuredMessages"]> }) => Promise<void>;
   now: () => number;
   timeoutMs: () => number;
   /** Aborted when the process is shutting down past its grace period. */
@@ -371,6 +375,10 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
         ...(result.actions?.length ? { actions: result.actions.map((a) => ({ tool: a.tool, status: a.status })) } : {}),
       },
     });
+    if (outboxId && result.structuredMessages?.length && fx.writeCards) {
+      await fx.writeCards({ tenantId, conversationId, turnId, cards: result.structuredMessages }).catch((err: any) =>
+        console.error(`[v3] turn=${turnId} conv=${conversationId}: the product cards were not written:`, err?.message));
+    }
     await setTurnStage(turnId, "done");
     return outboxId ? { kind: "replied", outboxId } : { kind: "failed" };
   } finally {
@@ -456,6 +464,37 @@ export async function writeOutbox(args: { tenantId: string; conversationId: stri
   return row.id;
 }
 
+/**
+ * The product cards, written after the reply exactly as v2 writes them (ai-bot.service: the structured follow-ups):
+ * one SENT row each, in order, and its realtime event; the widget renders them. Only the channels whose product
+ * turn stages cards (web chat, Shopify chat) ever get any.
+ */
+export async function writeCards(args: { tenantId: string; conversationId: string; turnId: string; cards: NonNullable<V3BrainResult["structuredMessages"]> }): Promise<void> {
+  const c = await loadConversation(args.tenantId, args.conversationId);
+  if (!c) return;
+  for (const extra of args.cards) {
+    try {
+      const row = await prisma.message.create({
+        data: {
+          tenantId: args.tenantId,
+          conversationId: args.conversationId,
+          channel: c.channel,
+          direction: "OUTBOUND",
+          body: extra.body,
+          messageType: extra.messageType,
+          senderName: "AI Bot",
+          status: "SENT",
+          metadata: { ...(extra.metadata ?? {}), engine: "v3", turnId: args.turnId } as any,
+        },
+      });
+      await prisma.conversation.update({ where: { id: args.conversationId }, data: { lastMessageAt: row.createdAt } });
+      await publishEvent({ event: "message:new", tenantId: args.tenantId, data: { message: row, conversationId: args.conversationId, channel: c.channel } });
+    } catch (err: any) {
+      console.error(`[v3] turn=${args.turnId} conv=${args.conversationId}: a product card was not written:`, err?.message);
+    }
+  }
+}
+
 async function handoff(args: { tenantId: string; conversationId: string; aiAgentId: string; turnId: string; case: string; summary?: string; customerLine?: string }): Promise<void> {
   const c = await loadConversation(args.tenantId, args.conversationId);
   const ctx = c ? buildSendContext(c) : null;
@@ -502,6 +541,7 @@ export const liveEffects: V3TurnEffects = {
   writeOutbox,
   handoff,
   awaitingApproval,
+  writeCards,
   now: () => Date.now(),
   timeoutMs: () => v3TurnTimeoutMs(),
   shutdown: shutdownController.signal,
