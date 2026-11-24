@@ -657,7 +657,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
   mark("save");
   const structuredMessages = staged.cards;
-  (trace as any).cards = { staged: structuredMessages.length, why: staged.why };
+  // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
+  (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)) };
 
   if (reply) reply = normaliseOutbound(reply);
   const approval = turnTools.approvals[0];

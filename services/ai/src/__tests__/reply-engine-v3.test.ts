@@ -772,7 +772,8 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
     expect(r.structuredMessages[0]).toMatchObject({ messageType: "woo_product", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" } } });
     expect(r.result.structuredMessages).toEqual(r.structuredMessages);
     expect(r.reply).toBe(REPLY);
-    expect((r.trace as any).cards).toEqual({ staged: 1, why: null });
+    expect((r.trace as any).productCards).toEqual({ staged: 1, why: null, titles: ["סמובי אלכסה"] });
+    expect((r.trace as any).cards).toBeUndefined();
   });
   it("the product was not prefetched (the answer came from the catalogue text): the card from the link's slug", async () => {
     const t = cardTurn();
@@ -790,7 +791,7 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
     expect(h.structuredMessages).toEqual([]);
     const wa = await runV3Turn(say(ASK), webchat([ALEXA], null, [respond({ reply: REPLY, claims: KCLAIMS })]));
     expect(wa.structuredMessages).toEqual([]);
-    expect((wa.trace as any).cards.why).toBe("no_card_channel");
+    expect((wa.trace as any).productCards.why).toBe("no_card_channel");
     const bad = await runV3Turn(say(ASK), webchat([ALEXA], cardTurn(false), [respond({ reply: REPLY, claims: KCLAIMS })]));
     expect(bad.structuredMessages).toEqual([]);
     expect(bad.reply).toBe(REPLY);
