@@ -221,3 +221,11 @@ describe("★ a first-person transfer with nothing behind it (2026-11-24, the fi
     for (const t of ["אפשר להעביר את המשטח בין חדרים בקלות.", "המשלוח מועבר לחברת השילוח תוך יומיים.", "הגלגלים מעבירים את המשקל באופן שווה."]) expect(transferClaimed(t), t).toBe(false);
   });
 });
+
+describe("★ promises of the team in the first person (2026-11-24, replay 10)", () => {
+  it("'מול הצוות' in any form and the promise verbs are team claims", async () => {
+    const { claimsTeam } = await import("../services/reply-engine/gates");
+    for (const t of ["אעלה בקשה מול הצוות לבדיקה מהירה של הנחות כמות.", "זו בקשה מול הצוות.", "אעלה את השאלה.", "אבדוק ואחזור אלייך.", "אברר את זה ואעדכן."]) expect(claimsTeam(t), t).toBe(true);
+    for (const t of ["יש הנחת כמות של 10% מ-3 משטחים.", "אפשר לברר באתר את סטטוס ההזמנה.", "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן."]) expect(claimsTeam(t), t).toBe(false);
+  });
+});
