@@ -71,20 +71,77 @@ const nameWords = (title: string): string[] =>
 /** The word said in the reply as a word, with at most one Hebrew prefix letter (ו, ה, ב, ל, מ, ש, כ). */
 const says = (reply: string, w: string) => new RegExp(`(?<![${H}\\p{L}])(?:[והבלמשכ])?${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![${H}\\p{L}])`, "iu").test(reply);
 
+/** A clause that sets a product aside ("לא מגיע ל...", "בניגוד לאלכסה", "במקום", "unlike X"): never a card from it. */
+const SETS_ASIDE = new RegExp(`(?<![${H}])(?:[וש]?לא|אין|בניגוד|במקום|לעומת|פחות|unlike|instead|rather|not)(?![${H}\\p{L}])`, "iu");
+/** The words a product is referred to by ("משטח אלכסה", "הדגם אדם"). */
+const REF_NOUNS = new Set(["משטח", "משטחים", "דגם", "דגמים", "מוצר", "סט", "מגש", "מארז", "ערכה", "model", "product"]);
+/** An outlet or second-grade item loses a tie ("אלכסה מציאון"). */
+const OUTLET = /מציאון|outlet|סוג\s*ב|פגום|refurb/iu;
+const PREFIX = "והבלמשכ";
+const tok = (s: string) => [...String(s ?? "").toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0], at: m.index ?? 0 }));
+/** A reply word is the name word, or the name word with one Hebrew prefix letter. */
+const same = (t: string, w: string) => t === w || (t.length === w.length + 1 && PREFIX.includes(t[0]) && t.slice(1) === w);
+const letters = (w: string) => /^\p{L}{2,}$/u.test(w);
+
 /**
- * The products whose distinctive name word the reply says. A word is distinctive when it is in only this product's
- * name and in less than 40% of the pool's names (with four names or more; fewer, the generic list alone decides).
+ * The products the reply names (2026-11-24, prod replays). Per clause of the reply, never one that sets a product aside:
+ *   - strong: two consecutive words of the product's name, one of them its own (in no other name, or only in an outlet
+ *     twin of it): "סמובי אלכסה", "וסמובי אדם"; never a phrase several names share ("לבר מים")
+ *   - weaker: a word in only this product's name (and in under 40% of the pool's names), right after a word a product is
+ *     referred to by or the brand ("משטח אלכסה"); never for a product whose name is one word ("גלגלים": "הגלגלים
+ *     מסתובבים" names no product)
+ * Where two products match at the same place, the one more of whose name the clause says wins; a true tie names none.
+ * An outlet twin never ties its main item: the word they share is the main item's own, not the twin's.
  */
 export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: ShownProduct; word: string; pos: number }> {
   const words = pool.map((p) => nameWords(p.title));
   const df = new Map<string, number>();
   for (const ws of words) for (const w of ws) df.set(w, (df.get(w) ?? 0) + 1);
   const common = (w: string) => pool.length >= 4 && (df.get(w) ?? 0) / pool.length >= 0.4;
-  const out: Array<{ p: ShownProduct; word: string; pos: number }> = [];
+  const brandish = new Set([...df.keys()].filter(common));
+  const clauses = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].map((m) => ({ text: m[0], at: m.index ?? 0 })).filter((c) => !SETS_ASIDE.test(c.text));
+  const hits: Array<{ p: ShownProduct; word: string; pos: number; score: number }> = [];
   pool.forEach((p, k) => {
-    const hit = words[k].find((w) => (df.get(w) ?? 0) === 1 && !common(w) && says(reply, w));
-    if (hit) out.push({ p, word: hit, pos: Math.max(0, reply.toLowerCase().indexOf(hit)) });
+    const title = tok(p.title).map((x) => x.w).filter(letters);
+    const mine = new Set(words[k]);
+    // A word that identifies this product: in no other name, or only in outlet twins of it ("אלכסה מציאון" beside
+    // "סמובי אלכסה"); never one most names share.
+    const own = (x: string) => mine.has(x) && !common(x) && ((df.get(x) ?? 0) === 1 || (!OUTLET.test(p.title) && pool.every((o, m) => m === k || !words[m].includes(x) || OUTLET.test(o.title))));
+    let best: { word: string; pos: number; score: number } | null = null;
+    for (const c of clauses) {
+      const ts = tok(c.text);
+      const said = new Set(words[k].filter((w) => ts.some((t) => same(t.w, w))));
+      const score = said.size;
+      let hit: { word: string; at: number } | null = null;
+      // Strong: two consecutive name words, in order.
+      for (let j = 0; j + 1 < title.length && !hit; j++) {
+        const [w1, w2] = [title[j], title[j + 1]];
+        // The pair must hold a word that is this product's own ("לבר מים" is in three names: it names none).
+        if (!own(w1) && !own(w2)) continue;
+        for (let q = 0; q + 1 < ts.length; q++) if (same(ts[q].w, w1) && ts[q + 1].w === w2) { hit = { word: `${w1} ${w2}`, at: ts[q].at }; break; }
+      }
+      // Weaker: its own word, where a product is referred to.
+      if (!hit && mine.size >= 2) {
+        for (let q = 1; q < ts.length && !hit; q++) {
+          const w = words[k].find((x) => own(x) && same(ts[q].w, x));
+          if (!w) continue;
+          const prev = ts[q - 1].w;
+          if ([...REF_NOUNS, ...brandish].some((r) => same(prev, r))) hit = { word: w, at: ts[q].at };
+        }
+      }
+      if (hit && (!best || score > best.score)) best = { word: hit.word, pos: c.at + hit.at, score };
+    }
+    if (best) hits.push({ p, ...best });
   });
+  // One product per place: more of its name said wins; a true tie names none.
+  const out: Array<{ p: ShownProduct; word: string; pos: number }> = [];
+  const byPos = new Map<number, typeof hits>();
+  for (const h of hits) byPos.set(h.pos, [...(byPos.get(h.pos) ?? []), h]);
+  for (const group of byPos.values()) {
+    const top = Math.max(...group.map((h) => h.score));
+    let lead = group.filter((h) => h.score === top);
+    if (lead.length === 1) out.push({ p: lead[0].p, word: lead[0].word, pos: lead[0].pos });
+  }
   return out;
 }
 
@@ -107,8 +164,9 @@ export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3C
     const s = (p.url && productSlug(p.url, i.hosts)) || (p.handle ? String(p.handle).toLowerCase() : null);
     if (s && !bySlug.has(s)) bySlug.set(s, p);
   }
+  const keptText = [...reply.matchAll(/[^,.;:!?\n]+/g)].map((m) => m[0]).filter((c) => !SETS_ASIDE.test(c)).join(" | ");
   for (const p of i.shown) {
-    if (!named(reply, p.title)) continue;
+    if (!named(keptText, p.title)) continue;
     const t = String(p.title).replace(/[‐-―−]/g, "-");
     const pos = reply.indexOf(t) >= 0 ? reply.indexOf(t) : reply.indexOf(t.split(/\s+/).slice(0, 3).join(" "));
     at.push({ pos, ref: { productId: p.ref }, key: `id:${p.ref}` });

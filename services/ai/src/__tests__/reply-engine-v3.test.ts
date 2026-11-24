@@ -858,8 +858,9 @@ describe("★ a product named with no link gets its card (2026-11-24, prod Smoov
     // A word inside another word is not the name ("אליסון" is not "אליס").
     expect(namedByWord("המשטח של אליסון", CAT)).toEqual([]);
     // With a prefix letter it is ("ולאלכסה" no; "ואלכסה" yes).
-    expect(namedByWord("יש אסף ואלכסה", CAT).map((x) => x.p.ref).sort()).toEqual(["801", "805"]);
-    expect(cardRefs({ reply: "יש אסף ואלכסה", shown: [], catalogue: CAT, ...none })).toEqual([{ productId: "805" }, { productId: "801" }]);
+    // Bare model words with nothing that refers to a product name none; with the brand they do, prefix letter and all.
+    expect(namedByWord("יש אסף ואלכסה", CAT)).toEqual([]);
+    expect(cardRefs({ reply: "יש סמובי אסף וסמובי אלכסה", shown: [], catalogue: CAT, ...none })).toEqual([{ productId: "805" }, { productId: "801" }]);
   });
   it("★ on the turn: the catalogue the process holds names it, and the trace says what it chose from", async () => {
     const staged: any[] = [];
@@ -1080,5 +1081,36 @@ describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, 
     expect(Date.now() - t0).toBeLessThan(4000);
     expect(r.structuredMessages).toEqual([]);
     expect(r.reply).toContain("סמובי אלכסה");
+  });
+});
+
+describe("★ the replay of 0c800804 (2026-11-24): never a wrong card", () => {
+  const P = (ref: string, title: string) => ({ ref, title, url: null, handle: null });
+  const POOL = [
+    P("1433", "סמובי אלכסה - משטח הזזה 35*28 ס\"מ"), P("1878", "אלכסה מציאון - משטח הזזה לבר מים 35*28 ס\"מ"),
+    P("1501", "סמובי אדם - משטח הזזה לבר מים 50*30 ס\"מ"), P("1502", "סמובי אריאל - משטח הזזה לבר מים 45*30 ס\"מ"),
+    P("3614", "גלגלים"), P("1504", "סמובי אליס - משטח הזזה 31*41 ס\"מ"), P("1505", "סמובי אסף - משטח הזזה 46*33 ס\"מ"),
+  ];
+  const none = { claims: [] as any[], sources: new Map(), hosts: new Set<string>() };
+  const ids = (reply: string) => cardRefs({ reply, shown: [], catalogue: POOL, ...none }).map((r) => r.productId);
+  it("★ \"סמובי אלכסה\" names Alexa, though \"אלכסה\" is in the outlet item's name too", () => {
+    expect(ids("לתמי 4 מתאים סמובי אלכסה, במידות 35×28 ס״מ.")).toEqual(["1433"]);
+    expect(ids("לתמי 4 מתאים משטח אלכסה, במידות 35×28 ס״מ.")).toEqual(["1433"]);
+  });
+  it("★ the water-bar reply: אדם and אריאל only; the item it sets aside and the wheels are no cards", () => {
+    expect(ids("לבר מים מתאימים סמובי אדם או סמובי אריאל, בניגוד לאלכסה שמתאים לבסיס קטן. הגלגלים שלהם מסתובבים בקלות.")).toEqual(["1501", "1502"]);
+  });
+  it("★ a common word never names a product: \"הגלגלים מסתובבים\", \"עם גלגלים\"", () => {
+    expect(ids("הגלגלים מסתובבים בקלות על כל משטח.")).toEqual([]);
+    expect(ids("המשטח מגיע עם גלגלים.")).toEqual([]);
+    // Even right after a product noun: a one-word name is never named by its word alone.
+    expect(ids("זה משטח גלגלים יציב.")).toEqual([]);
+  });
+  it("a product the reply sets aside is never a card", () => {
+    expect(ids("סמובי אליס לא מגיע ל-38×38.")).toEqual([]);
+    expect(ids("במקום סמובי אסף, כדאי סמובי אדם.")).toEqual(["1501"]);
+  });
+  it("the outlet item when the reply names it", () => {
+    expect(ids("יש גם את אלכסה מציאון במחיר מוזל.")).toEqual(["1878"]);
   });
 });
