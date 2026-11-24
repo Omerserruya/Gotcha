@@ -2,7 +2,7 @@
  * Reply engine v2: one turn, end to end. See contract.ts and
  * docs/architecture/reply-engine-v2.md.
  */
-import { examplesFromVoice, voiceMedianWords } from "../historical-intelligence/voice-examples";
+import { examplesFromVoice, voiceMedianWords, voiceGreetingShare } from "../historical-intelligence/voice-examples";
 import { prisma, recordUnansweredQuestion, readDurableSetting } from "@chatcenter/shared";
 import { generateResponse, platformPaidScope } from "../ai.service";
 import { resolveAgentModel } from "../../lib/agent-model";
@@ -2185,6 +2185,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     businessAddress: [company?.address, profileHasStreet(company?.address) ? null : docAddress].filter(Boolean).join("; ") || null,
     voiceExamples: examplesFromVoice(company?.observedVoice),
     voiceMedianWords: voiceMedianWords(company?.observedVoice),
+    voiceGreetingShare: voiceGreetingShare(company?.observedVoice),
     // Everything but the customer's own words: tools, products, state, knowledge, a person's lines.
     sourceText: [
       ...turnTools.records.map((r) => r.content),
@@ -2211,6 +2212,9 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   let cutRemoved: string[] = [];
   (trace as any).rewriteRounds = 0;
   let firstDraft = String(output?.reply ?? "");
+  // How often the business's length sent a draft back, and what it came back as (the replay tallies it).
+  const wordsOf = (t: unknown) => String(t ?? "").split(/\s+/).filter(Boolean).length;
+  if (verdict.problems.some((p: any) => p.kind === "style" && (p.codes ?? []).includes("too_long_for_voice"))) (trace as any).tooLong = { fired: true, firstWords: wordsOf(output?.reply) };
   if (!verdict.ok) {
     // ONE targeted rewrite, at most TWO more model calls (prod replay 5: p95 17s).
     const correction = correctionNote(verdict.problems, locale, { rules: hasOwnerRules(ownerRules), handover: ownerRules.handover.length, address: ownerAddress });
@@ -3525,6 +3529,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   trace.tools = turnTools.records;
   // The model's first draft, for a turn that went out rewritten, cleaned, replaced or silent (the bot's own words only).
   if (firstDraft.trim() && (trace.gate3?.rewrite !== "none" || !String(reply ?? "").trim())) (trace as any).firstDraft = firstDraft.replace(/\s+/g, " ").trim().slice(0, 400);
+  if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // A hand-over that went out naming one of the owner's hand-over rules: the number, for the reader to judge.
   if (final.handoff && citesOwnerHandover(final.handoffRule, ownerRules.handover.length)) (trace as any).ownerHandoverRule = final.handoffRule;
 

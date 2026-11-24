@@ -552,6 +552,9 @@ async function main() {
     let judgeOnlyTurns = 0;
     // Why a judge-only turn was not judged: the bot handed over or said nothing, the judge gave no verdict, an error.
     const judgeDrops: Record<string, number> = {};
+    // How often the business's length sent a draft back, and how often the redraft came back shorter (trace.tooLong).
+    const tooLong = { fired: 0, shorter: 0 };
+    const noteTooLong = (r: any) => { const t = r?.trace?.tooLong; if (!t?.fired) return; tooLong.fired++; if (Number(t.sentWords) < Number(t.firstWords)) tooLong.shorter++; };
     const botStyle = newTally();
     const realStyle = newTally();
     let voiceLabel = "stored";
@@ -580,6 +583,7 @@ async function main() {
             "autonomous",
           ));
           if (r.reply) tally(botStyle, r.reply);
+          noteTooLong(r);
           const j = r.reply ? await withCrossTenantAccess(() => judgeTurn({ tenantId, turnId: t.messageId, customer: t.body, real: t.sentAfterHuman!.join("\n"), bot: r.reply })) : null;
           if (j) { judged.n++; if (j.fooled) judged.fooled++; }
           // The bot's silence by its own reason (the gate that stopped it), so a drop says why.
@@ -657,6 +661,7 @@ async function main() {
           if ((r.trace?.gate3?.problems ?? []).some((p: any) => p.kind === "unlooked_pass")) passTally.unlookedPass++;
         }
         if (r.trace?.teamQuestionRepeat) s.teamQuestionRepeats++;
+        noteTooLong(r);
         let judgeLine: string | null = null;
         if (args.judge && r.reply) {
           tally(botStyle, r.reply);
@@ -702,6 +707,8 @@ async function main() {
     summaries.push(s);
     if (args.judge) {
       judgeRows.push(judgeRow(tenantId, voiceLabel, judged.n, judged.fooled, botStyle, realStyle));
+      console.log(`[replay] tenant=${tenantId} too long for the voice: fired ${tooLong.fired}, the redraft shorter ${tooLong.shorter}`);
+      md.push(`- too long for the voice: fired ${tooLong.fired}, the redraft came back shorter ${tooLong.shorter}`);
       console.log(`[replay] tenant=${tenantId} judge-only turns ${judgeOnlyTurns}, judged ${judged.n}, fooled ${judged.fooled}, not judged ${JSON.stringify(judgeDrops)}`);
       md.push("", `- judge-only turns ${judgeOnlyTurns}, judged ${judged.n}; not judged: ${JSON.stringify(judgeDrops)}`, "");
     }
