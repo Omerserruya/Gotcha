@@ -2,6 +2,7 @@ import { prisma, publishEvent, type ChannelType, withHistoricalRecords, currentR
 import { getIO } from "../lib/socket";
 import { presentMessageMedia } from "../lib/message-media";
 import { continuedFromFor } from "../lib/merged-thread";
+import { AI_NOT_OWNER_WHERE, isAiNotOwnerRow } from "@chatcenter/shared/src/lib/ai-ownership";
 
 interface CreateMessageData {
   tenantId: string;
@@ -65,9 +66,21 @@ export async function listByConversation(tenantId: string, conversationId: strin
   const where = webChatIds.length
     ? { tenantId, OR: [{ conversationId }, { conversationId: { in: webChatIds }, messageType: { not: "system" } }] }
     : { tenantId, conversationId };
+  /*
+   * ★ A REPLY THE AI WAS NOT ALLOWED TO SEND IS NOT IN THE THREAD (2026-11-24). The v3 outbox marks it
+   *   FAILED with sendError.type AI_NOT_OWNER when a person took the conversation over before the send.
+   *   It never went out, so it is not a failure to show or to resend into a conversation a person now
+   *   has. The row stays in the database for the audit. Read by id first (a positive JSON filter) and
+   *   excluded by id: a NOT on a JSON path would drop every row without metadata. The page and the total
+   *   are counted without them, so no page skips or repeats a row.
+   */
+  const gatedIds = await withHistoricalRecords(() =>
+    prisma.message.findMany({ where: { ...where, ...AI_NOT_OWNER_WHERE }, select: { id: true, status: true, metadata: true } }),
+  ).then((rows) => (rows ?? []).filter(isAiNotOwnerRow).map((r) => r.id));
+  const visibleWhere = gatedIds.length ? { ...where, id: { notIn: gatedIds } } : where;
   const [messages, total] = await withHistoricalRecords(() => Promise.all([
     prisma.message.findMany({
-      where,
+      where: visibleWhere,
       orderBy: { createdAt: "asc" },
       skip,
       take: limit,
@@ -93,7 +106,7 @@ export async function listByConversation(tenantId: string, conversationId: strin
         },
       },
     }),
-    prisma.message.count({ where }),
+    prisma.message.count({ where: visibleWhere }),
   ]));
   const data = messages.map((m) => {
     const shown = presentMessageMedia(m);

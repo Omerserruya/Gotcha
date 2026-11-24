@@ -3,7 +3,7 @@
  * The v3 turn, the v3 outbox and the v2 pre-send check all call it.
  */
 import { describe, it, expect, vi } from "vitest";
-import { aiNotOwnedReason, aiStillOwns, aiOwnershipNow, AI_OWNERSHIP_SELECT } from "../ai-ownership";
+import { aiNotOwnedReason, aiStillOwns, aiOwnershipNow, AI_OWNERSHIP_SELECT, isAiNotOwnerRow, AI_NOT_OWNER_WHERE } from "../ai-ownership";
 
 const free = { isHandedOver: false, assignedAgentId: null, handledBy: "ai_agent", relevanceCategory: null, channelAccount: { relevanceFilterEnabled: true } };
 
@@ -40,5 +40,19 @@ describe("aiOwnershipNow", () => {
   it("a failed read throws: the caller retries, it never sends unchecked", async () => {
     const findFirst = vi.fn(async () => { throw new Error("db down"); });
     await expect(aiOwnershipNow("T", "C", { conversation: { findFirst } })).rejects.toThrow("db down");
+  });
+});
+
+describe("isAiNotOwnerRow: the reply the outbox gated", () => {
+  it("only a FAILED row whose sendError is AI_NOT_OWNER", () => {
+    expect(isAiNotOwnerRow({ status: "FAILED", metadata: { sendError: { type: "AI_NOT_OWNER" } } })).toBe(true);
+    expect(isAiNotOwnerRow({ status: "FAILED", metadata: { sendError: { type: "REPLY_WINDOW_CLOSED" } } })).toBe(false);
+    expect(isAiNotOwnerRow({ status: "FAILED", metadata: null })).toBe(false);
+    expect(isAiNotOwnerRow({ status: "SENT", metadata: { sendError: { type: "AI_NOT_OWNER" } } })).toBe(false);
+    expect(isAiNotOwnerRow(null)).toBe(false);
+  });
+
+  it("the Prisma filter is positive (a NOT on a JSON path would drop every row without metadata)", () => {
+    expect(AI_NOT_OWNER_WHERE).toEqual({ status: "FAILED", metadata: { path: ["sendError", "type"], equals: "AI_NOT_OWNER" } });
   });
 });

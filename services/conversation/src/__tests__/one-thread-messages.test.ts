@@ -27,12 +27,15 @@ const DB = vi.hoisted(() => {
     messages: [] as any[],
     reads: [] as any[],
     counts: [] as any[],
+    /** The read of the rows the outbox gated (AI_NOT_OWNER), kept apart from the thread's own reads. */
+    gatedReads: [] as any[],
     failLinkRead: false,
   };
   const at = (o: any, path: string[]) => path.reduce((v, k) => (v == null ? undefined : v[k]), o);
   const value = (actual: any, cond: any): boolean => {
     if (cond === null || typeof cond !== "object") return actual === cond;
     if ("in" in cond) return cond.in.includes(actual);
+    if ("notIn" in cond) return !cond.notIn.includes(actual);
     if ("not" in cond) return cond.not === null ? actual != null : actual !== cond.not;
     if ("path" in cond) return at(actual, cond.path) === cond.equals;
     throw new Error(`fake db: unknown condition ${JSON.stringify(cond)}`);
@@ -54,7 +57,8 @@ vi.mock("@chatcenter/shared", () => ({
   prisma: {
     message: {
       findMany: async (args: any) => {
-        DB.state.reads.push(args.where);
+        if (args.where?.metadata?.path?.join(".") === "sendError.type") DB.state.gatedReads.push(args.where);
+        else DB.state.reads.push(args.where);
         if (DB.state.failLinkRead && args.where?.messageType === "system") throw new Error("link read down");
         let rows = DB.state.messages.filter((m) => DB.matches(m, args.where));
         // Ordered the way the QUERY asked. With no orderBy the rows come back
@@ -127,6 +131,7 @@ beforeEach(() => {
   handoff();
   DB.state.reads = [];
   DB.state.counts = [];
+  DB.state.gatedReads = [];
   DB.state.failLinkRead = false;
 });
 
@@ -306,5 +311,38 @@ describe("the links themselves", () => {
     expect(links.get("wa2")!.map((l) => l.conversationId)).toEqual(["web2"]);
     expect(links.has("plain1")).toBe(false);
     expect(DB.state.reads).toHaveLength(2);
+  });
+});
+
+describe("a reply the AI was not allowed to send (v3 outbox, AI_NOT_OWNER)", () => {
+  const gated = (id: string, conv: string, clock: string) =>
+    msg(id, conv, clock, { direction: "OUTBOUND", status: "FAILED", metadata: { source: "ai_bot", engine: "v3", sendError: { type: "AI_NOT_OWNER", retryable: false } } });
+
+  it("★ is not in the thread and not in its total; a real failed send still is", async () => {
+    DB.state.messages.push(
+      gated("gated-1", "plain1", "09:00:05.000"),
+      msg("failed-real", "plain1", "09:00:06.000", { direction: "OUTBOUND", status: "FAILED", metadata: { sendError: { type: "REPLY_WINDOW_CLOSED" } } }),
+      msg("failed-bare", "plain1", "09:00:07.000", { direction: "OUTBOUND", status: "FAILED" }),
+    );
+    const r = await listByConversation(T, "plain1");
+    expect(ids(r)).toEqual(["plain-1", "failed-real", "failed-bare"]);
+    expect(r.meta.total).toBe(3);
+    expect(DB.state.gatedReads).toHaveLength(1);
+  });
+
+  it("the merged thread leaves it out on both sides, and the pages still add up", async () => {
+    DB.state.messages.push(gated("gated-web", "web1", "10:00:25.000"), gated("gated-wa", "wa1", "10:05:05.000"));
+    const all = await listByConversation(T, "wa1");
+    expect(ids(all)).toEqual(MERGED);
+    expect(all.meta.total).toBe(MERGED.length);
+    const p1 = await listByConversation(T, "wa1", { page: 1, limit: 5 });
+    const p2 = await listByConversation(T, "wa1", { page: 2, limit: 5 });
+    expect([...ids(p1), ...ids(p2)]).toEqual(MERGED);
+  });
+
+  it("with nothing gated, the thread reads exactly as before", async () => {
+    await listByConversation(T, "plain1");
+    expect(DB.state.reads[DB.state.reads.length - 1]).toEqual({ tenantId: T, conversationId: "plain1" });
+    expect(DB.state.counts[0]).toEqual({ tenantId: T, conversationId: "plain1" });
   });
 });

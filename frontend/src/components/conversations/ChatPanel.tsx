@@ -27,6 +27,7 @@ import { ChannelBadge } from "./ChannelBadge";
 import { CustomerAvatar } from "./CustomerAvatar";
 import { CoPilotPanel } from "./CoPilotPanel";
 import { isAiManaged, isFlowManaged } from "@/lib/conversation-ownership";
+import { applyMessageStatus } from "@/lib/message-status-update";
 import { HistoryPanel } from "./HistoryPanel";
 import { CampaignBadge } from "./CampaignBadge";
 import { DecisionTimelinePanel } from "./DecisionTimelinePanel";
@@ -374,22 +375,9 @@ export function ChatPanel({ conversationId, onBack }: Props) {
 
     const handleStatusUpdate = (data: any) => {
       if (data.conversationId === conversationId) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === data.messageId
-              ? {
-                  ...m,
-                  status: data.status,
-                  // Carry the failure reason so a FAILED message can be
-                  // diagnosed live from the Inbox, not just after a reload.
-                  ...(data.error ? { errorMessage: data.error } : {}),
-                  ...(data.sendError
-                    ? { metadata: { ...(m.metadata ?? {}), sendError: data.sendError } }
-                    : {}),
-                }
-              : m
-          )
-        );
+        // The status and a failure's reason, live; a reply the AI was not
+        // allowed to send (AI_NOT_OWNER) leaves the thread (applyMessageStatus).
+        setMessages((prev) => applyMessageStatus(prev, data));
       }
     };
 
