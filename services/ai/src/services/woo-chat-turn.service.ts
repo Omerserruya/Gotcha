@@ -9,6 +9,7 @@
  * names an id, never a title, price or link, so it cannot invent a product.
  * Cards are STAGED and written after the text reply, like Shopify's.
  */
+import { tagBotReply } from "./commerce-measure/egress";
 import {
   prisma,
   getRedis,
@@ -1112,10 +1113,11 @@ export async function offerCrossSellAfterCart(o: { tenantId: string; conversatio
   });
   const language = config.appearance.language;
   const locale = visitorLocaleOf(lastInbound?.body) ?? (language === "auto" ? "he" : language);
-  const rows = [
+  // The cards' store links carry our tracking, like every bot reply (commerce-measure/egress.ts).
+  const rows = (await tagBotReply(o.tenantId, o.conversationId, { reply: null, structuredMessages: [
     { body: addedToCartLine(locale, (record.metadata as any)?.complementaryForName), messageType: "text", metadata: { source: "ai_bot", crossSell: { trigger: "add_to_cart", anchor: o.productId } } },
-    { body: record.body, messageType: record.messageType, metadata: record.metadata },
-  ];
+    { body: record.body, messageType: record.messageType, metadata: record.metadata as Record<string, unknown> },
+  ] })).structuredMessages!;
   for (const r of rows) {
     const message = await prisma.message.create({
       data: {

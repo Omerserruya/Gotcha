@@ -26,6 +26,7 @@
  * implemented here too - with real behaviour, not a 200 stub.
  */
 
+import { attributeShopifyOrder } from "../services/commerce-measure/attribution";
 import { Router, Request, Response } from "express";
 import {
   prisma,
@@ -511,6 +512,11 @@ function commerceRoute(topic: Topic, toJobs: (tenantId: string, body: any) => Ar
       for (const job of toJobs(tenantId, hook.body)) {
         if (!job?.data) continue;
         await incomingMessageQueue.add(job.name, job.data, { attempts: 3, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true, removeOnFail: 100 });
+      }
+      // Purchase attribution (commerce-measure): a new order, once.
+      if (topic === "orders/create") {
+        await withCrossTenantAccess(() => attributeShopifyOrder(tenantId, hook.body))
+          .catch((err: any) => console.warn(`[shopify-webhook] attribution failed:`, err?.message));
       }
     } catch (err: any) {
       console.error(`[shopify-webhook] ${topic} handling failed:`, err?.message ?? err);

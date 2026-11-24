@@ -30,6 +30,8 @@ import { emitInboundMessage } from "@chatcenter/shared/src/lib/notifications/inb
 import { reopenBotClosed } from "@chatcenter/shared/src/lib/bot-idle";
 import { isOptedOutOn } from "@chatcenter/shared/src/lib/marketing-optout";
 import { offerCrossSellAfterCart } from "../services/woo-chat-turn.service";
+import { recordCartAdd, recordCartFailure, wooLinePrice } from "../services/commerce-measure/cart";
+import { tagLinkForConversation } from "../services/commerce-measure/egress";
 import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin } from "../services/webchat-draft.service";
 
 const router = Router();
@@ -696,7 +698,8 @@ router.post("/cart/validate", messageLimiter, async (req: Request, res: Response
       return;
     }
     const got = await withCrossTenantAccess(() => executeAdapterTool({ tenantId: conv.tenantId, toolFunctionName: "woocommerce.get_product", args: { product_id: productId }, accessScope: "internal" }));
-    if (!got.ok) { res.status(404).json({ error: "product_not_found" }); return; }
+    const cartCtx = { tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", storePlatform: "woocommerce" as const };
+    if (!got.ok) { res.status(404).json({ error: "product_not_found" }); void withCrossTenantAccess(() => recordCartFailure(cartCtx, "product_not_found")); return; }
     const product: any = got.result;
     let variation: any = null;
     if (product?.type === "variable" && variantId) {
@@ -704,14 +707,21 @@ router.post("/cart/validate", messageLimiter, async (req: Request, res: Response
       variation = v.ok && Array.isArray(v.result) ? (v.result as any[]).find((x) => String(x?.id) === variantId) ?? null : null;
     }
     const line = wooCartLine({ storeUrl: store.storeUrl, product, variation, variantId, quantity: req.body?.quantity });
-    if (!line.ok) { res.status(422).json({ error: line.reason }); return; }
+    if (!line.ok) { res.status(422).json({ error: line.reason }); void withCrossTenantAccess(() => recordCartFailure(cartCtx, line.reason)); return; }
     const { ok: _ok, ...data } = line;
+    // The store link carries our tracking (commerce-measure); the add is the link handed out (cart.ts).
+    data.cartUrl = await withCrossTenantAccess(() => tagLinkForConversation(conv.tenantId, conv.id, "WEBCHAT", data.cartUrl));
     res.json({ data });
     // The shopper chose this product: the store's add-ons, once (2a ii). After
     // the answer, never in its way.
     withCrossTenantAccess(() => offerCrossSellAfterCart({ tenantId: conv.tenantId, conversationId: conv.id, productId }))
       .then((r) => console.log(`[embedded-chat][cross-sell] add_to_cart anchor=${productId} ${r} conv=${conv.id}`))
       .catch((err) => console.error(`[embedded-chat][cross-sell] failed conv=${conv.id}:`, (err as Error)?.message));
+    // The add is the store link handed out (commerce-measure/cart.ts), recorded off the response path.
+    void withCrossTenantAccess(async () => {
+      const c = await resolveWooCurrency(conv.tenantId).catch(() => ({ currency: undefined }));
+      await recordCartAdd(cartCtx, { productId: data.productId, variantId: data.variantId, quantity: data.quantity, unitPrice: wooLinePrice(product, variation), currency: c.currency ?? null });
+    }).catch(() => undefined);
   } catch (err) {
     console.error("Embedded chat cart validate error:", (err as Error)?.message);
     res.status(500).json({ error: "unavailable" });
