@@ -1760,8 +1760,9 @@ describe("★★ design 7's panel (live widget L2)", () => {
   it("400 × min(680), radius 22, 96px up and 22px in, on #FBF8F3 - whatever corner radius was configured", async () => {
     const h = await boot({ appearance: { cornerRadius: 8 } });
     const sheet = sheetOf(h.shadow);
-    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:96px;right:22px;width:400px;");
-    expect(sheet).toContain("height:min(680px, calc(100vh - 120px));border-radius:22px;");
+    // 96px up and 22px in at the launcher's default place (--gotcha-*, 22px).
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);width:400px;");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;");
     expect(sheet).toContain(".panel[data-look='gotcha']{background:#FBF8F3;");
   });
 
@@ -1939,6 +1940,18 @@ describe("★★ design 7's docking (live widget L3)", () => {
     wide(true);
     const h = await boot({ messages: [] });
     expect(h.shadow.querySelector('[data-act="dock"]')).toBeNull();
+  });
+});
+
+describe("★ the panel sits above the launcher, wherever the host put it (Omer, 2026-11-24)", () => {
+  it("both looks read --gotcha-bottom / --gotcha-side, with today's place as the fallback", async () => {
+    const { shadow } = await boot({ messages: [] });
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    // The WhatsApp look (the base panel): 80px up and 16px in at the default 22.
+    expect(sheet).toContain("position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);right:max(0px, calc(var(--gotcha-side, 22px) - 6px));");
+    // Design 7: 96px up and 22px in at the default; a raised launcher shortens the panel.
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)))");
   });
 });
 

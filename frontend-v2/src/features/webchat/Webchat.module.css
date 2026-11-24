@@ -640,6 +640,25 @@
     gap: 6px;
   }
 
+  /* The launcher's place: a computer field and a phone field, side by side. */
+  .placeFields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .placeField {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    inline-size: 112px;
+  }
+
+  .placeUnit {
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+
   .linkButton {
     padding: 0;
     border: 0;

@@ -22,6 +22,7 @@ import {
 
 import {
   PALETTE,
+  LAUNCHER_PLACE,
   MAX_PROMOTION_COUPONS,
   POPUP_DELAYS,
   WEBCHAT_TABS,
@@ -29,6 +30,7 @@ import {
   fullHex,
   isHex,
   WIDGET_KINDS,
+  type LauncherPlaceKey,
   type WebchatConfig,
   type WebchatTab,
   type WidgetKind,
@@ -88,6 +90,7 @@ interface Setters {
   readonly logo: (url: string | null) => void;
   readonly cover: (url: string | null) => void;
   readonly position: (side: 'left' | 'right') => void;
+  readonly place: (key: LauncherPlaceKey, px: number) => void;
   readonly assistantName: (name: string) => void;
   readonly questions: (questions: readonly string[]) => void;
   readonly language: (language: WebchatConfig['appearance']['language']) => void;
@@ -226,7 +229,8 @@ export function WebchatSettings({
     colour: (primaryColor) => appearance({ primaryColor }, isHex(primaryColor)),
     logo: (logoUrl) => appearance({ logoUrl }),
     cover: (mediaUrl) => ux({ hero: { mediaType: mediaUrl ? 'image' : 'none', mediaUrl } }),
-    position: (position) => ux({ launcher: { position } }),
+    position: (position) => ux({ launcher: { ...config.ux.launcher, position } }),
+    place: (key, px) => ux({ launcher: { ...config.ux.launcher, [key]: px } }),
     assistantName: (assistantName) => ux({ welcome: { ...config.ux.welcome, assistantName } }),
     questions: (suggestedQuestions) =>
       ux({ welcome: { ...config.ux.welcome, suggestedQuestions: [...suggestedQuestions] } }),
@@ -729,7 +733,118 @@ function Appearance({ config, set }: { readonly config: WebchatConfig; readonly 
           ))}
         </span>
       </Row>
+      <LauncherPlace
+        label={t('place.side')}
+        keys={['offsetSide', 'mobileOffsetSide']}
+        launcher={config.ux.launcher}
+        onSave={set.place}
+        testid="webchat-place-side"
+      />
+      <LauncherPlace
+        label={t('place.bottom')}
+        keys={['offsetBottom', 'mobileOffsetBottom']}
+        launcher={config.ux.launcher}
+        onSave={set.place}
+        testid="webchat-place-bottom"
+      />
     </section>
+  );
+}
+
+/**
+ * ★ The launcher's distance from its side and from the bottom (Omer,
+ * 2026-11-24: a store's own button sat under it), on a computer and on a
+ * phone. The pop-up and the chat move with it. A number is saved once it is
+ * a whole number in range; anything else stays typed, unsaved, and says so.
+ */
+function LauncherPlace({
+  label,
+  keys,
+  launcher,
+  onSave,
+  testid,
+}: {
+  readonly label: string;
+  readonly keys: readonly [LauncherPlaceKey, LauncherPlaceKey];
+  readonly launcher: WebchatConfig['ux']['launcher'];
+  readonly onSave: (key: LauncherPlaceKey, px: number) => void;
+  readonly testid: string;
+}) {
+  const t = useTranslations('channels.webchat.appearance');
+  return (
+    <Row label={label} hint={t('place.hint', { max: LAUNCHER_PLACE.max })} testid={testid}>
+      <span className={styles.placeFields}>
+        {keys.map((key, i) => (
+          <PlaceField
+            key={key}
+            id={`${testid}-${i === 0 ? 'desktop' : 'mobile'}`}
+            label={t(i === 0 ? 'place.desktop' : 'place.mobile')}
+            value={launcher[key]}
+            onSave={(px) => onSave(key, px)}
+          />
+        ))}
+      </span>
+    </Row>
+  );
+}
+
+/** "37" saves 37; "", "-4", "2.5" and "900" stay typed and unsaved. */
+export function placeValue(typed: string): number | null {
+  const v = typed.trim();
+  if (!/^\d{1,3}$/.test(v)) return null;
+  const n = Number(v);
+  return n <= LAUNCHER_PLACE.max ? n : null;
+}
+
+function PlaceField({
+  id,
+  label,
+  value,
+  onSave,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly value: number;
+  readonly onSave: (px: number) => void;
+}) {
+  const t = useTranslations('channels.webchat.appearance');
+  const [typed, setTyped] = useState<string | null>(null);
+  const shown = typed ?? String(value);
+  const bad = typed !== null && placeValue(typed) === null;
+  return (
+    <span className={styles.placeField}>
+      <label className={styles.rowHint} htmlFor={id}>
+        {label}
+      </label>
+      <span className={styles.textField}>
+        <input
+          id={id}
+          value={shown}
+          inputMode="numeric"
+          dir="ltr"
+          aria-invalid={bad}
+          aria-describedby={bad ? `${id}-bad` : undefined}
+          onChange={(e) => {
+            const next = e.target.value;
+            setTyped(next);
+            const px = placeValue(next);
+            if (px !== null) onSave(px);
+          }}
+          onBlur={() => {
+            if (typed !== null && placeValue(typed) !== null) setTyped(null);
+          }}
+          data-testid={id}
+        />
+        <span className={styles.placeUnit} aria-hidden="true">
+          px
+        </span>
+      </span>
+      {bad ? (
+        <span id={`${id}-bad`} className={styles.rowHint} role="alert" data-testid={`${id}-bad`}>
+          {t('place.bad', { max: LAUNCHER_PLACE.max })}
+        </span>
+      ) : null}
+    </span>
   );
 }
 

@@ -197,6 +197,64 @@ describe('★★ no Save button: a change is saved after a pause, the last one w
     expect(screen.getByTestId('webchat-saving')).toHaveTextContent('Saved');
   });
 
+  it('★ the launcher\u2019s place: side and bottom, computer and phone, all four saved; unset is 22', async () => {
+    show('appearance');
+    for (const id of [
+      'webchat-place-side-desktop',
+      'webchat-place-side-mobile',
+      'webchat-place-bottom-desktop',
+      'webchat-place-bottom-mobile',
+    ]) {
+      expect(screen.getByTestId(id)).toHaveValue('22');
+    }
+    fireEvent.change(screen.getByTestId('webchat-place-bottom-desktop'), {
+      target: { value: '80' },
+    });
+    fireEvent.change(screen.getByTestId('webchat-place-bottom-mobile'), {
+      target: { value: '160' },
+    });
+    fireEvent.change(screen.getByTestId('webchat-place-side-mobile'), { target: { value: '0' } });
+    await pause();
+    expect(actions.saveWebsiteWidget).toHaveBeenCalledTimes(1);
+    expect(sentAt().ux.launcher).toMatchObject({
+      offsetSide: 22,
+      offsetBottom: 80,
+      mobileOffsetSide: 0,
+      mobileOffsetBottom: 160,
+    });
+    // The side itself is not lost by moving it.
+    expect(sentAt().ux.launcher.position).toBe('right');
+    // And the route's body carries all four.
+    expect(bodyOfWidget(sentAt()).ux.launcher).toMatchObject({
+      offsetSide: 22,
+      offsetBottom: 80,
+      mobileOffsetSide: 0,
+      mobileOffsetBottom: 160,
+    });
+  });
+
+  it.each(['', '-4', '2.5', '201', 'abc'])(
+    'the launcher\u2019s place "%s": stays typed, says why, and is not saved',
+    async (typed) => {
+      show('appearance');
+      fireEvent.change(screen.getByTestId('webchat-place-bottom-desktop'), {
+        target: { value: typed },
+      });
+      expect(screen.getByTestId('webchat-place-bottom-desktop')).toHaveValue(typed);
+      expect(screen.getByTestId('webchat-place-bottom-desktop-bad')).toHaveTextContent('0 to 200');
+      await pause();
+      expect(actions.saveWebsiteWidget).not.toHaveBeenCalled();
+    },
+  );
+
+  it('moving the side after the place keeps the place', async () => {
+    show('appearance');
+    fireEvent.change(screen.getByTestId('webchat-place-side-desktop'), { target: { value: '40' } });
+    fireEvent.click(screen.getByTestId('webchat-position-left'));
+    await pause();
+    expect(sentAt().ux.launcher).toMatchObject({ position: 'left', offsetSide: 40 });
+  });
+
   it('a failed save says so - never "Saved"', async () => {
     actions.saveWebsiteWidget.mockResolvedValue({ ok: false, reason: 'failed' });
     show('behaviour');
