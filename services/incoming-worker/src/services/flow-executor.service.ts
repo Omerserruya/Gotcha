@@ -2070,6 +2070,10 @@ async function dispatchRoute(
       // An automation hands over for good: its cursor goes with it.
       data: { assignedAiAgentId: targetId, ...(ctx.run ? { chatbotNodeId: null, chatbotFlowId: null, automationRunId: null } : {}) },
     });
+    // The inbox learns now that an AI employee has it (2026-11-24, Omer: "a new conversation lands in the inbox and
+    // only then moves to the AI"): the ingest announced it unowned, and nothing was announced again until the AI's
+    // reply. assignedAiAgentId is what the inbox counts as the AI's; ownership (handledBy) still waits for the turn.
+    publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, assignedAiAgentId: targetId } }).catch(() => {});
 
     if (startSkillId) await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId, startSkillId);
     else await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId);
@@ -2089,6 +2093,7 @@ async function dispatchRoute(
         where: { id: ctx.conversationId },
         data: { handledBy: "ai_agent" },
       });
+      publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, handledBy: "ai_agent", assignedAiAgentId: targetId } }).catch(() => {});
     }
     return "AI_AGENT";
   }
