@@ -87,7 +87,7 @@ describe("releaseWithdrawnRouting", () => {
 describe("processAIBot honours it before any AI call", () => {
   it("checks right after the person-owns-it guard, and returns before the agent lookup", () => {
     const src = readFileSync(join(__dirname, "../services/ai-bot.service.ts"), "utf8");
-    const guard = src.indexOf("conversation.isHandedOver || conversation.assignedAgentId) return false;");
+    const guard = src.indexOf("conversation.isHandedOver || conversation.assignedAgentId || conversation.handledBy === \"human\") return false;");
     const check = src.indexOf("await routingWithdrawn(conversation");
     const agentLookup = src.indexOf("prisma.aIAgent.findUnique");
     expect(guard).toBeGreaterThan(0);
