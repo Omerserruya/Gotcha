@@ -161,6 +161,8 @@ export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<st
   const src = [...sources.values()].filter((s) => s.kind !== "tool" || !s.action).map((s) => s.text).join("\n").toLowerCase();
   return ws.map((w) => w.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()).filter((w) => w.length >= 4).filter((w, i, a) => a.indexOf(w) === i && src.includes(w)).length >= 2;
 }
+/** A yes, a no, an okay, a number: an answer, never small talk. */
+const YES_NO = /^(?:כן|לא|אוקיי?|אוקי|בטח|בסדר|סבבה|נכון|ok(?:ay)?|yes|no|sure|\d+)[\s!.?🙏😊👍]*$/iu;
 class CallTimeout extends Error { constructor(ms: number) { super(`the model call ran past ${ms} ms`); this.name = "CallTimeout"; } }
 const callCeilingMs = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.ENGINE_V3_CALL_TIMEOUT_MS); return Number.isFinite(n) && n >= 1000 && n <= 60000 ? n : 12000; };
 class Aborted extends Error { constructor() { super("v3 turn aborted"); this.name = "AbortError"; } }
@@ -224,7 +226,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
   const discovery = discoveryState(config.style, incoming, inboundAll.slice(-12));
-  const kw0 = keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
+  // Micro only for a greeting or a thanks with nothing open (2026-11-24, replay 10: a "כן" to the bot's question about
+  // volume discounts went to the small model, which promised the team): a yes, a no, a number, or any short reply
+  // after the bot asked something, or while the card holds an open question, is the main model's, and its cues are
+  // read from the question it answers.
+  const lastOut = String((history as any[]).filter((m) => m.direction === "OUTBOUND").at(-1)?.body ?? "");
+  const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
+  const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
+  const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
   const kw = discovery.noCards ? { ...kw0, products: false } : kw0;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
@@ -264,7 +273,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   deadline = Math.max(deadline, d.now() + budget.ms);
   if (pf.late.length) console.warn(`[reply-engine-v3] prefetch late: ${pf.late.join(",")} conv=${input.conversationId}`);
   // ── Prompt ──
-  const router: "micro" | "main" = smallTalk(incoming) ? "micro" : "main";
+  const router: "micro" | "main" = smallTalk(incoming) && !YES_NO.test(String(incoming ?? "").trim()) && !openQ ? "micro" : "main";
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   const styleAddress = styleCustomerAddress(config.style);
   const skills = await loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any).catch(() => [] as any[]);
