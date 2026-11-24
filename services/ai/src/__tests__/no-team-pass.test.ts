@@ -229,3 +229,11 @@ describe("★ promises of the team in the first person (2026-11-24, replay 10)",
     for (const t of ["יש הנחת כמות של 10% מ-3 משטחים.", "אפשר לברר באתר את סטטוס ההזמנה.", "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן."]) expect(claimsTeam(t), t).toBe(false);
   });
 });
+
+describe("★ 'they will get back' is a team promise; a product back in stock is not (2026-11-24, replay 12)", () => {
+  it("claimsTeam", async () => {
+    const { claimsTeam } = await import("../services/reply-engine/gates");
+    expect(claimsTeam("אין לי מידע מתי בדיוק יחזרו במקרה שלך.")).toBe(true);
+    expect(claimsTeam("הדגם יחזור למלאי בשבוע הבא.")).toBe(false);
+  });
+});
