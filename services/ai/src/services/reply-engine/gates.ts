@@ -372,7 +372,9 @@ export function unreadProduct(reply: string, incoming: string, tools: ToolRunRec
 }
 
 
-export const ORDER_ASK = /(?<![\u0590-\u05FF])(?:משלוח|המשלוח|מתי (?:יגיע|תגיע|זה מגיע|זה יגיע|אקבל)|הזמנה|ההזמנה|הזמנתי|מעקב|מספר מעקב|החבילה|איפה החבילה|נשלח|נשלחה|יצא|יצאה)(?![\u0590-\u05FF])|\b(?:delivery|shipping|shipped|tracking|my order|order status|where is my)\b/iu;
+// Plurals, "on the way", "when does it arrive" and status too (Smoovee 2026-11-24: "תוך כמה ימים מגיעים ההזמנות ? יש לי 2
+// בדרך" was refused an order lookup, and the bot asked for order numbers the phone already finds).
+export const ORDER_ASK = /(?<![\u0590-\u05FF])(?:משלוח|המשלוח|משלוחים|המשלוחים|מתי (?:יגיע|תגיע|יגיעו|זה מגיע|זה יגיע|אקבל|מגיע|מגיעה|מגיעים|מגיעות)|הזמנה|ההזמנה|הזמנות|ההזמנות|הזמנתי|הזמנו|הזמנתם|ההזמנה שלי|ההזמנות שלי|בדרך|מגיעים|מגיעות|יגיעו|תוך כמה (?:ימים|זמן)|כמה זמן (?:לוקח|זה לוקח)|איפה המשלוח|איפה ההזמנה|לא הגיע|לא הגיעה|לא הגיעו|עדיין לא קיבלתי|מעקב|המעקב|מספר מעקב|סטטוס|הסטטוס|החבילה|החבילות|איפה החבילה|נשלח|נשלחה|נשלחו|יצא|יצאה|יצאו)(?![\u0590-\u05FF])|\b(?:delivery|shipping|shipped|tracking|my order|order status|where is my)\b/iu;
 const COUPON_ASK = /(?<![\u0590-\u05FF])(?:קופון|הקופון|קוד הנחה|קוד קופון|קוד הטבה|להזין (?:את )?(?:הקוד|הקופון)|איפה (?:מזינים|שמים) (?:את )?(?:הקוד|הקופון)|מדיניות|החזרות|החלפה|החלפות)(?![\u0590-\u05FF])|\b(?:coupon|promo code|discount code|return policy|exchange)\b/iu;
 
 /** A delivery or order question sent to the team (or "no info") while order/tracking tools were there and none was called. */

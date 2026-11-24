@@ -1942,15 +1942,28 @@ const WooCommerceAdapter: ProviderAdapter = {
         // A guest checkout has no customer: its phone and email live only on
         // the order. Woo's order search reads billing/shipping, so search
         // those, in every way a phone is commonly stored, and merge.
-        const terms = [...orderPhoneSearchTerms(args.phone), ...(args.email ? [String(args.email).trim()] : [])];
-        if (!terms.length) throw new Error("phone_email_or_customer_id_required");
+        const phoneTerms = orderPhoneSearchTerms(args.phone);
+        const emailTerm = args.email ? [String(args.email).trim()] : [];
+        if (!phoneTerms.length && !emailTerm.length) throw new Error("phone_email_or_customer_id_required");
+        // The same customer's orders within a few minutes come from memory (Smoovee 2026-11-24: v3's prefetch and the
+        // model's own call each searched the store, and the second timed out). Per store, phone, email and page size.
+        const key = `${storeUrl}|${phoneTerms[0] ?? ""}|${emailTerm[0] ?? ""}|${per}`;
+        const hit = customerOrdersCache.get(key);
+        if (hit && hit.until > Date.now()) return hit.rows;
         const found = new Map<string, any>();
-        // All forms of the phone at once, within the store's request cap (Tehila: 6.4s in series).
-        const all = await Promise.all(terms.map((term) => query({ search: term }).catch(() => [])));
-        for (const rows of all) for (const o of Array.isArray(rows) ? rows : []) if (o?.id != null) found.set(String(o.id), o);
-        return [...found.values()]
+        const add = (rows: any) => { for (const o of Array.isArray(rows) ? rows : []) if (o?.id != null) found.set(String(o.id), o); };
+        // Woo's order search is a LIKE over the order's fields, slow on a big store, and every term is one more scan.
+        // The last 9 digits match the usual ways a phone is stored ("0501234567", "+972501234567"); the dashed and
+        // spaced forms only when that finds nothing (Smoovee 2026-11-24: three parallel scans, over 2.5 s).
+        const [first, ...rest] = phoneTerms;
+        const firstRows = await Promise.all([...(first ? [query({ search: first }).catch(() => [])] : []), ...emailTerm.map((t) => query({ search: t }).catch(() => []))]);
+        firstRows.forEach(add);
+        if (!found.size && rest.length) (await Promise.all(rest.map((term) => query({ search: term }).catch(() => [])))).forEach(add);
+        const rows = [...found.values()]
           .sort((a, b) => String(b?.date_created_gmt ?? "").localeCompare(String(a?.date_created_gmt ?? "")))
           .slice(0, per);
+        rememberCustomerOrders(key, rows);
+        return rows;
       }
       case "get_shipment_tracking": {
         // The extension serves its own namespace, not wc/v3: the wc/v3 path
@@ -1995,6 +2008,22 @@ export async function fetchWooStoreCurrency(credentials: Record<string, any>, co
   } catch {
     return null;
   }
+}
+
+/**
+ * A customer's order list, for a few minutes, in this process only (never Redis: it is one customer's orders). A
+ * conversation's next lookup, or v3's prefetch and the model's own call, read it instead of searching the store again.
+ */
+export const CUSTOMER_ORDERS_TTL_MS = 5 * 60_000;
+const CUSTOMER_ORDERS_MAX = 500;
+export const customerOrdersCache = new Map<string, { until: number; rows: any[] }>();
+function rememberCustomerOrders(key: string, rows: any[]): void {
+  if (customerOrdersCache.size >= CUSTOMER_ORDERS_MAX) {
+    const now = Date.now();
+    for (const [k, v] of customerOrdersCache) if (v.until <= now) customerOrdersCache.delete(k);
+    if (customerOrdersCache.size >= CUSTOMER_ORDERS_MAX) customerOrdersCache.delete(customerOrdersCache.keys().next().value as string);
+  }
+  customerOrdersCache.set(key, { until: Date.now() + CUSTOMER_ORDERS_TTL_MS, rows });
 }
 
 /** WOO_REQUEST_TIMEOUT_MS, default 20s. */
