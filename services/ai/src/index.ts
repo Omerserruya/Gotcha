@@ -67,6 +67,7 @@ import unansweredQuestionRoutes from "./routes/unanswered-questions";
 import gdprInternalRoutes from "./routes/gdpr-internal";
 import automationActionsInternalRoutes from "./routes/automation-actions-internal";
 import { startWooCartPoller } from "./services/woo-cart-poller.service";
+import { detectCommerceTables } from "./services/commerce-measure/store";
 import { startLiveVoiceAuto } from "./services/live-voice.service";
 import { startWooCacheWarmer } from "./services/woo-cache-warmer.service";
 import { setProvider } from "./services/ai-assist.service";
@@ -212,6 +213,8 @@ app.use("/api/internal/automation-actions", automationActionsInternalRoutes);
 // Cart left behind on WooCommerce stores (no cart webhook exists): polls only
 // workspaces that have a live cart automation.
 startWooCartPoller();
+// Commerce measurement: find its tables now, so the first reply after a start already carries the gc token.
+void detectCommerceTables().catch(() => undefined);
 // A voice, once, for the tenants LIVE_VOICE_AUTO_TENANTS names (off when empty).
 startLiveVoiceAuto();
 // The store caches a search needs, warmed off the customer's turn (reply engine tenants).

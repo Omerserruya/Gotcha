@@ -3,7 +3,11 @@
  * order once even when two writers race, one token per conversation, a token never crosses tenants, and the store
  * is used only once its tables exist.
  */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { readFileSync } from "fs";
+import { join } from "path";
+const shared = vi.hoisted(() => ({ probes: 0 }));
+vi.mock("@chatcenter/shared", () => ({ prisma: { $queryRawUnsafe: async () => { shared.probes++; return [{ ok: false }]; } } }));
 import { tablesCommerceStore, newLinkToken } from "../services/commerce-measure/tables-store";
 import { commerceStore, detectCommerceTables, setCommerceStoreForTests, unstoredCommerceStore } from "../services/commerce-measure/store";
 import { TOKEN } from "../services/commerce-measure/links";
@@ -106,5 +110,32 @@ describe("★ the tables are used only once they exist", () => {
     expect(await detectCommerceTables({ $queryRawUnsafe: async () => [{ ok: true }] }, { COMMERCE_MEASURE_STORE: "off" })).toBe(false);
     expect(commerceStore()).toBe(unstoredCommerceStore);
     expect(await detectCommerceTables({ $queryRawUnsafe: async () => { throw new Error("db down"); } }, {})).toBe(false);
+  });
+});
+
+describe("★ the tables are looked for at start", () => {
+  it("ai's startup looks once, so the first reply already has its token", () => {
+    const src = readFileSync(join(__dirname, "..", "index.ts"), "utf8");
+    expect(src).toMatch(/^void detectCommerceTables\(\)\.catch\(/m);
+  });
+  it("a look at start counts as the look: the first reply does not look again", async () => {
+    setCommerceStoreForTests(null);
+    shared.probes = 0;
+    // As at start, long after the last look.
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    try {
+      expect(await detectCommerceTables()).toBe(false);
+      expect(shared.probes).toBe(1);
+      commerceStore();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shared.probes).toBe(1);
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      commerceStore();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shared.probes).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -133,6 +133,7 @@ export function commerceStore(): CommerceStore {
 /** Whether the tables exist (and the store is not switched off); sets the store in use accordingly. */
 export async function detectCommerceTables(db?: any, env: Record<string, string | undefined> = process.env): Promise<boolean> {
   if (forced) return current.durable;
+  checkedAt = Date.now();
   if (String(env.COMMERCE_MEASURE_STORE ?? "").toLowerCase() === "off") { current = unstoredCommerceStore; return false; }
   try {
     const d = db ?? (await import("@chatcenter/shared")).prisma;
