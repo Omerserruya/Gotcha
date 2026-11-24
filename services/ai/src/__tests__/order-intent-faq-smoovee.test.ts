@@ -77,6 +77,11 @@ describe("★ \"no exact range\" never wins over a range the knowledge states", 
   const K = "Q: תוך כמה זמן הסמובי מגיע אלי הביתה? A: המשלוחים יוצאים תוך יום עסקים, ומגיעים בין 3-7 ימי עסקים.";
   it("her turn-1 reply, against the FAQ it had searched", () => {
     expect(rangeDeniedButKnown("זמני האספקה תלויים בחברת השילוח, ואין כאן טווח מדויק.", K)).toBe("בין 3-7 ימי עסקים");
+    // The replay of a8776016, turn 1 and turn 2: a word between, and "צפי".
+    expect(rangeDeniedButKnown("שתי ההזמנות הפעילות נשלחו עם יהב לוגיסטיקה. אין לי טווח ימים מדויק לגבי ההגעה.", K)).toBe("בין 3-7 ימי עסקים");
+    expect(rangeDeniedButKnown("אין צפי הגעה מדויק, אפשר לעקוב לפי מספר המשלוח.", K)).toBe("בין 3-7 ימי עסקים");
+    // A sentence about something else with "מדויק" is not it.
+    expect(rangeDeniedButKnown("אין לי מספר מדויק של יחידות במלאי.", K)).toBeNull();
     // The live v2 reply's own words.
     expect(rangeDeniedButKnown("מועד האספקה לא מופיע אצלנו טווח קבוע", K)).toBe("בין 3-7 ימי עסקים");
     expect(rangeDeniedButKnown("לא מופיע אצלנו טווח קבוע לאספקה", K)).toBe("בין 3-7 ימי עסקים");

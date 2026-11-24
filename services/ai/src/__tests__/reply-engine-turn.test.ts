@@ -1485,6 +1485,26 @@ describe("person_recent respects a hand-back to the AI", () => {
     expect(h.calls).toHaveLength(0);
     expect(String((r.trace as any).gate1)).toMatch(/^human_owned/);
   });
+  it("★ a judge-only replay turn (replay --judge) is answered although a person wrote; a plain replay turn is not", async () => {
+    h.history = [{ direction: "INBOUND", body: "היי", metadata: null, createdAt: new Date(Date.now() - 3 * 3600_000) }, person];
+    for (const id of ["jo1", "jo2", "jo3"]) h.responses.push({ toolCalls: [respond(id, { reply: "כן, יש תיק בד קנבס." })] });
+    const asOf = new Date();
+    // The replay reads the history as of the message from the store itself.
+    const { prisma } = await import("@chatcenter/shared");
+    const findManyWas = (prisma as any).message.findMany;
+    (prisma as any).message.findMany = async () => [...(h.history ?? [])].reverse();
+    try {
+    const judged = await runReplyEngineTurn({ ...opts, incomingMessage: "יש לכם תיק בד?", replay: { asOf, messageId: "m9", judgeOnly: true } } as any, "autonomous");
+    expect(h.calls.length).toBeGreaterThan(0);
+    expect(judged.reply).toBeTruthy();
+    expect(String((judged.trace as any).gate1 ?? "")).not.toMatch(/^human_owned/);
+    const callsBefore = h.calls.length;
+    const plain = await runReplyEngineTurn({ ...opts, incomingMessage: "יש לכם תיק בד?", replay: { asOf, messageId: "m9" } } as any, "autonomous");
+    expect(plain.reply).toBeNull();
+    expect(h.calls.length).toBe(callsBefore);
+    expect(String((plain.trace as any).gate1)).toMatch(/^human_owned:person_recent/);
+    } finally { (prisma as any).message.findMany = findManyWas; }
+  });
   it("★ a handover row to the AI after the person's message counts too", async () => {
     const { handedBackSince } = await import("../services/reply-engine/engine");
     const since = new Date(Date.now() - 2 * 3600_000);

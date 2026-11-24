@@ -49,7 +49,11 @@ export interface EngineTurnOpts {
   closedHours?: { nextOpeningIso: string | null; timezone: string; nextOpeningText?: { en?: string; he?: string } | null };
   sandbox?: { enabled: true; writes: "safe" | "real" };
   /** Replay a past turn: history is cut at this message (nothing after it is visible); lane "replay". */
-  replay?: { asOf: Date; messageId: string };
+  /**
+   * judgeOnly (replay --judge only, never live): the turn a person at the business answered, replayed so the blind
+   * judge can compare; the engine answers it although a person wrote here in the last 24 h (the person_recent gate).
+   */
+  replay?: { asOf: Date; messageId: string; judgeOnly?: boolean };
 }
 
 const HEB = /[֐-׿]/;
@@ -1639,7 +1643,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     // ...unless the conversation was handed back to the AI since that message (the inbox's "return to
     // AI": a returned_to_ai system message and a handover row to ai_agent). Then the AI answers, as before.
     const handedBack = lastPerson ? await handedBackSince(opts.tenantId, opts.conversationId, new Date(lastPerson.createdAt ?? 0), hist1, opts.replay?.asOf ? new Date(opts.replay.asOf) : null).catch(() => false) : false;
-    if (lastPerson && !handedBack) {
+    if (lastPerson && !handedBack && !opts.replay?.judgeOnly) {
       trace.gate1 = "human_owned:person_recent";
       trace.gate3 = { ok: true, problems: [], rewrite: "none" };
       return empty({ reply: null });
@@ -2069,6 +2073,15 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     }
   }
   mark("model");
+  // What the knowledge gave this turn, by source (title and head), for the replay report (2026-11-24, Smoovee: was the
+  // FAQ's delivery answer among the results?). The prompt's chunks, then each search_knowledge result's sources.
+  (trace as any).knowledgeSeen = [
+    ...(knowledgeChunks as any[]).map((c: any) => `${String(c?.title ?? "").slice(0, 40)}: ${String(c?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}`),
+    ...turnTools.knowledgeText.flatMap((t) => String(t ?? "").split(/^### Source \d+: /m).slice(1).map((part) => {
+      const nl = part.indexOf("\n");
+      return `${(nl < 0 ? part : part.slice(0, nl)).trim().slice(0, 40)}: ${(nl < 0 ? "" : part.slice(nl + 1)).replace(/\s+/g, " ").trim().slice(0, 60)}`;
+    })),
+  ].slice(0, 12);
   // The model itself reads the message as a forwarded or automated notification, on an email
   // channel: automated mail, answered by no one (prod replay 2026-11-17, a held-out store).
   if (output?.reply && /^(?:EMAIL|GMAIL|OUTLOOK)$/i.test(String(conversation.channel ?? "")) && MODEL_SAYS_AUTOMATED.test(output.reply)) {

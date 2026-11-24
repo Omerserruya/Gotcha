@@ -1753,7 +1753,8 @@ export interface Gate3Input {
 }
 
 /** A delivery time or range the reply says is not known or not fixed. */
-const RANGE_DENIED = /(?<![\u0590-\u05FF])(?:אין\s+(?:כאן\s+|לנו\s+|לי\s+)?(?:טווח|זמן|מועד|תאריך)(?:\s+(?:אספקה|משלוח|הגעה))?\s+(?:מדויק|קבוע|ידוע|מוגדר)|לא\s+(?:מופיע|מצוין|ידוע|מוגדר)(?:\s+(?:אצלנו|כאן|לנו))?\s+(?:טווח|זמן|מועד)|(?:זמני|מועד|זמן)\s+(?:ה)?(?:אספקה|משלוח|הגעה)\s+(?:תלוי|תלויים|תלויה)\s+ב|אין\s+(?:לי\s+|לנו\s+)?מידע\s+על\s+(?:זמני|מועד|זמן))|\b(?:no (?:fixed|exact|set) (?:time|range|date)|depends on the (?:courier|carrier))\b/iu;
+// A word may sit between ("אין לי טווח ימים מדויק", "אין צפי הגעה מדויק": the replay of a8776016, both missed).
+const RANGE_DENIED = /(?<![\u0590-\u05FF])(?:אין\s+(?:כאן\s+|לנו\s+|לי\s+)?(?:טווח|זמן|זמני|מועד|תאריך|צפי|הערכה|הערכת\s+זמן)(?:\s+[\u0590-\u05FF]+)?\s+(?:מדויק|מדויקת|מדויקים|קבוע|קבועה|ידוע|ידועה|מוגדר|מוגדרת|ברור)|לא\s+(?:מופיע|מצוין|ידוע|מוגדר)(?:\s+(?:אצלנו|כאן|לנו))?\s+(?:טווח|זמן|מועד)|(?:זמני|מועד|זמן)\s+(?:ה)?(?:אספקה|משלוח|הגעה)\s+(?:תלוי|תלויים|תלויה)\s+ב|אין\s+(?:לי\s+|לנו\s+)?מידע\s+על\s+(?:זמני|מועד|זמן))|\b(?:no (?:fixed|exact|set) (?:time|range|date)|depends on the (?:courier|carrier))\b/iu;
 /** A delivery range in the knowledge ("בין 3-7 ימי עסקים", "תוך 5 ימי עבודה", "3 to 7 business days"). */
 const RANGE_KNOWN = /(?:בין\s+)?\d+\s*(?:-|עד|ל-?)\s*\d+\s+ימי\s*(?:עסקים|עבודה)?|תוך\s+\d+\s+ימי\s*(?:עסקים|עבודה)?|\b\d+\s*(?:-|to)\s*\d+\s+(?:business|working)\s+days\b/iu;
 export function rangeDeniedButKnown(reply: string, knowledge: string): string | null {
