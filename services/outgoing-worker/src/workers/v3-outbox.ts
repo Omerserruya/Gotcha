@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import type { Job } from "bullmq";
-import { prisma, notificationsQueue, publishEvent, reportOperationalFailure, ERROR_CODES, aiOwnershipNow, type AiNotOwnedReason, type OutgoingMessageJob } from "@chatcenter/shared";
+import { prisma, notificationsQueue, publishEvent, reportOperationalFailure, ERROR_CODES, aiOwnershipNow, AI_NOT_OWNER, type AiNotOwnedReason, type OutgoingMessageJob } from "@chatcenter/shared";
 import { processOutgoingMessage } from "./outgoing.worker";
 
 /**
@@ -125,13 +125,14 @@ export async function processV3Reply(job: Job<OutgoingMessageJob>, deps: V3Outbo
 }
 
 /**
- * The reply the AI may no longer send: FAILED like any send that did not go out, so the inbox stops showing
- * it as sending, with sendError.type AI_NOT_OWNER and the reason. No alert and no failure audit row.
+ * The reply the AI may no longer send: FAILED with sendError.type AI_NOT_OWNER and the reason. No alert and
+ * no failure audit row. The row stays for the audit; the thread leaves it out (isAiNotOwnerRow), and the
+ * status event lets an open inbox drop it at once.
  */
 export async function markV3NotSent(job: Job<OutgoingMessageJob>, reason: AiNotOwnedReason): Promise<void> {
   const { tenantId, conversationId, messageId, channel, turnId } = job.data;
   const message = `Not sent: the AI no longer owns this conversation (${reason})`;
-  const sendError = { channel, phase: "send", type: "AI_NOT_OWNER", message, retryable: false, at: new Date().toISOString() };
+  const sendError = { channel, phase: "send", type: AI_NOT_OWNER, message, retryable: false, at: new Date().toISOString() };
   const existing = await prisma.message.findUnique({ where: { id: messageId }, select: { metadata: true } });
   const base = existing?.metadata && typeof existing.metadata === "object" ? (existing.metadata as Record<string, any>) : {};
   await prisma.message.update({

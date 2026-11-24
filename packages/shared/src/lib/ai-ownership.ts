@@ -59,3 +59,26 @@ export async function aiOwnershipNow(tenantId: string, conversationId: string, d
   const row = await db.conversation.findFirst({ where: { id: conversationId, tenantId }, select: AI_OWNERSHIP_SELECT });
   return aiNotOwnedReason(row);
 }
+
+/**
+ * A reply the outbox did not send because the AI no longer owned the conversation (sendError.type).
+ * The row stays in the database for the audit; the thread, any failed-message count and any failed-send
+ * alert leave it out: it was never sent, so it is not a failure, and showing it invites a resend into a
+ * conversation a person now has.
+ */
+export const AI_NOT_OWNER = "AI_NOT_OWNER";
+
+/**
+ * Prisma where for those rows. POSITIVE on purpose: a NOT on a JSON path is NULL for a row without
+ * metadata, so it would drop every such row. Read the ids with this, then exclude them by id.
+ */
+export const AI_NOT_OWNER_WHERE = {
+  status: "FAILED" as const,
+  metadata: { path: ["sendError", "type"], equals: AI_NOT_OWNER },
+};
+
+/** Pure: the row is one the outbox gated. */
+export function isAiNotOwnerRow(m: { status?: string | null; metadata?: unknown } | null | undefined): boolean {
+  const type = (m?.metadata as { sendError?: { type?: unknown } } | null | undefined)?.sendError?.type;
+  return String(m?.status ?? "").toUpperCase() === "FAILED" && type === AI_NOT_OWNER;
+}

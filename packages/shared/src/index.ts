@@ -1079,7 +1079,7 @@ export { waitingForPersonWhere, waitingForPersonClause, WAITING_STATUSES } from 
 export { RELEVANCE_CHANNELS, relevanceChannel, RELEVANCE_CATEGORY_VALUES, IRRELEVANT_CATEGORIES, RELEVANCE_OVERRIDES, irrelevantWhere, notIrrelevantWhere, presentRelevance, withRelevance, type ConversationRelevanceCategory, type ConversationRelevanceView } from "./lib/conversation-relevance";
 export { relevanceHidden, notHiddenWhere, isConversationHidden, logHiddenSkip, HIDDEN_CONFIDENCE, AUTOMATION_HIDDEN_CATEGORIES, type RelevanceRow } from "./lib/relevance-hidden";
 export { soleHumanMember, assignSoleMemberOnHandoff } from "./lib/sole-member";
-export { aiNotOwnedReason, aiStillOwns, aiOwnershipNow, AI_OWNERSHIP_SELECT, type AiNotOwnedReason, type AiOwnershipRow } from "./lib/ai-ownership";
+export { aiNotOwnedReason, aiStillOwns, aiOwnershipNow, AI_OWNERSHIP_SELECT, AI_NOT_OWNER, AI_NOT_OWNER_WHERE, isAiNotOwnerRow, type AiNotOwnedReason, type AiOwnershipRow } from "./lib/ai-ownership";
 export { activityLabelKey, bareToolName, ACTIVITY_LABEL_RULES, ACTIVITY_LABEL_KEYS } from "./lib/ai-activity-labels";
 export { resolveTenant, assertTenantId } from "./middleware/tenant";
 export { requireActiveTenant, requireOnboardingOrActiveTenant, requirePaymentSetupAccess } from "./middleware/tenant-status";
