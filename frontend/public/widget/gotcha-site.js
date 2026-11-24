@@ -1241,7 +1241,11 @@ window.__gotchaSiteMount = function (opts) {
     var last = resuming
       ? loadMessages(store.get("conversation")).then(function (messages) {
           var m = messages.filter(function (it) { return it.body; }).pop();
-          return m ? String(m.body).split("\n")[0] : "";
+          if (!m) return "";
+          // A link in the line is said by its label, as in the chat itself.
+          var line = String(m.body).split("\n")[0];
+          var links = window.__gotchaLinks;
+          return links ? links.plain(line, window.location.href, lang) : line;
         })
       : Promise.resolve("");
     Promise.all([typed, last]).then(function (r) { reveal(r[1]); }, function () { reveal(""); });
