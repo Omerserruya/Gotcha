@@ -9,6 +9,10 @@
  *   no add-ons, never a product the customer already chose.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// The AI's cross-sell pick (cross-sell-pick.service), never a real model call here: a stub per test (default: no pick,
+// which is the fallback's path).
+const PICK = vi.hoisted(() => ({ fn: (async () => null) as (...a: any[]) => Promise<any> }));
+vi.mock("../services/cross-sell-pick.service", async (orig) => ({ ...((await orig()) as any), aiRelatedPick: (...a: any[]) => PICK.fn(...a) }));
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,6 +20,7 @@ const STORE = "https://demo-store.example.com";
 const H = vi.hoisted(() => ({
   products: {} as Record<string, any>, kv: new Map<string, string>(), sets: new Map<string, Set<string>>(),
   conv: null as any, account: null as any, created: [] as any[], events: [] as any[], lastInbound: null as any,
+  cardRows: [] as any[],
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -37,7 +42,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       },
       channelAccount: { findFirst: async () => H.account },
       message: {
-        findMany: async () => [],
+        findMany: async () => H.cardRows,
         findFirst: async () => H.lastInbound,
         create: async (a: any) => { const m = { id: `m${H.created.length}`, createdAt: new Date(), ...a.data }; H.created.push(m); return m; },
       },
@@ -64,7 +69,7 @@ vi.mock("../services/connectors/integration-framework", () => ({
 }));
 
 import {
-  commitsToBuy, crossSellAnchor, claimCrossSell, crossSellCards, offerCrossSellAfterCart, withTheBot, addedToCartLine,
+  commitsToBuy, crossSellAnchor, claimCrossSell, crossSellCards, offerCrossSellAfterCart, withTheBot, addedToCartLine, addOrigin,
 } from "../services/woo-chat-turn.service";
 
 const product = (id: number, name: string, cat: number, extra: any = {}) => ({
@@ -80,7 +85,7 @@ const shown = [
 ];
 
 beforeEach(() => {
-  H.kv.clear(); H.sets.clear(); H.created = []; H.events = [];
+  H.kv.clear(); H.sets.clear(); H.created = []; H.events = []; H.cardRows = [];
   H.conv = { ...BOT }; H.account = WEB; H.lastInbound = { body: "אני מחפש מעיל" };
   H.products = {
     "41": product(41, "Cotton Trench Coat", 7, { cross_sell_ids: [60] }),
@@ -121,13 +126,13 @@ describe("once per product, the add-ons from the store", () => {
     expect(await claimCrossSell("c1", "41")).toBe(false);
     expect(await claimCrossSell("c1", "42")).toBe(true);
   });
-  it("linked first, then another kind; never the product itself, one already chosen, or one already shown", async () => {
+  it("the store's own links, and only them (2026-11-24); never the product itself, one already chosen, or one already shown", async () => {
     await claimCrossSell("c1", "42");
     await claimCrossSell("c1", "41");
     const r = await crossSellCards("T", "c1", { storeUrl: STORE, channelAccountId: "ca1", addToCartEnabled: true }, "41");
     const ids = (r!.metadata as any).commerce.products.map((p: any) => p.productId);
-    // 60 is linked; 42 and 61 share the coat's category (a substitute, never); 70 is another kind.
-    expect(ids).toEqual(["60", "70"]);
+    // 60 is linked: the store's choice, nothing added to it; 42 and 61 share the coat's category (a substitute, never).
+    expect(ids).toEqual(["60"]);
     expect((r!.metadata as any).complementaryFor).toBe("41");
   });
   it("no add-ons in the store (only the anchor's own kind): nothing", async () => {
@@ -140,7 +145,7 @@ describe("(ii) add to cart", () => {
   it("sends the line and the cards as the bot's messages, and tells the widget", async () => {
     expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "41" })).toBe("sent");
     expect(H.created.map((m) => [m.direction, m.messageType, m.senderName])).toEqual([
-      ["OUTBOUND", "text", "AI Bot"], ["OUTBOUND", "woo_product_carousel", "AI Bot"],
+      ["OUTBOUND", "text", "AI Bot"], ["OUTBOUND", "woo_product", "AI Bot"],
     ]);
     // Names what was added (Omer 2026-10-28); the generic line only without a safe Hebrew name.
     expect(H.created[0].body).toBe(addedToCartLine("he", "Cotton Trench Coat"));
@@ -176,7 +181,10 @@ describe("(ii) add to cart", () => {
     H.products = { "70": H.products["70"], "71": product(71, "Other Mug", 99) };
     expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "70" })).toBe("no_add_ons");
     H.products["72"] = product(72, "Tea Towel", 98);
+    // Nothing linked to the mug: the AI's pick (stubbed) takes the towel.
+    PICK.fn = async (i: any) => ({ ids: i.candidates.map((c: any) => c.id), source: "ai" });
     expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "70" })).toBe("sent");
+    PICK.fn = async () => null;
   });
   it("the bot has it: open, not handed over, the AI handling, no person assigned", () => {
     expect(withTheBot(BOT)).toBe(true);
@@ -198,5 +206,39 @@ describe("wired", () => {
   it("(ii) after the cart answer, off the response path", () => {
     expect(route).toContain("res.json({ data });\n    // The shopper chose this product");
     expect(route).toContain("offerCrossSellAfterCart({ tenantId: conv.tenantId, conversationId: conv.id, productId })");
+  });
+});
+
+describe("★ no cross-sell loop (2026-11-24, Omer: question -> products -> add -> cross-sell -> add one -> cross-sell again, endlessly)", () => {
+  // Newest first, as the route reads them: the cross-sell cards for the coat, then the answer's cards.
+  const answer = { id: "ans1", metadata: { source: "ai_bot", commerce: { products: [{ productId: "41" }, { productId: "42" }] } } };
+  const crossSell = { id: "xs1", metadata: { source: "ai_bot", complementaryFor: "41", commerce: { products: [{ productId: "60" }] } } };
+  it("★ an add from the answer's cards: one round; an add of a cross-sell item: none", async () => {
+    H.cardRows = [answer];
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "41" })).toBe("sent");
+    H.cardRows = [crossSell, answer];
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "60" })).toBe("from_cross_sell");
+    expect(H.created).toHaveLength(2);
+  });
+  it("one round per answer: a second add from the same answer's cards starts none", async () => {
+    H.products["42"] = { ...H.products["42"], cross_sell_ids: [61] };
+    H.cardRows = [answer];
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "41" })).toBe("sent");
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "42" })).toBe("round_done");
+  });
+  it("a round that found nothing does not spend the answer's round", async () => {
+    H.products["41"] = { ...H.products["41"], cross_sell_ids: [] };
+    H.products = { "41": H.products["41"], "42": { ...H.products["42"], cross_sell_ids: [60] }, "60": H.products["60"] };
+    H.cardRows = [answer];
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "41" })).toBe("no_add_ons");
+    expect(await offerCrossSellAfterCart({ tenantId: "T", conversationId: "c1", productId: "42" })).toBe("sent");
+  });
+  it("where an add came from: an answer wins over a cross-sell that also showed it", async () => {
+    H.cardRows = [crossSell, answer];
+    expect(await addOrigin("T", "c1", "60")).toEqual({ fromCrossSell: true, answerId: null });
+    expect(await addOrigin("T", "c1", "41")).toEqual({ fromCrossSell: false, answerId: "ans1" });
+    expect(await addOrigin("T", "c1", "99")).toEqual({ fromCrossSell: false, answerId: null });
+    H.cardRows = [{ id: "xs2", metadata: { complementaryFor: "42", commerce: { products: [{ productId: "41" }] } } }, answer];
+    expect(await addOrigin("T", "c1", "41")).toEqual({ fromCrossSell: false, answerId: "ans1" });
   });
 });

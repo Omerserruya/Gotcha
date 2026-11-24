@@ -33,6 +33,7 @@ import { resolveWooCurrency } from "./discovery-integration.service";
 import type { ProductMessageRecord } from "./shopify-commerce-message.service";
 import { listActivePromotions, type WidgetPromotion } from "./widget-promotions.service";
 import { askedColours } from "./reply-style-check.service";
+import { aiRelatedPick, CROSS_SELL_CANDIDATES_MAX, CROSS_SELL_PICK_MAX } from "./cross-sell-pick.service";
 
 export interface WooTurn {
   provider: "woocommerce";
@@ -295,12 +296,21 @@ function headNoun(name: unknown): string {
   return (words[words.length - 1] ?? "").replace(/(?<!s)s$/, "");
 }
 
+/**
+ * What goes with one product (2026-11-24, Omer: the add-ons "threw random products in the air"), in this order:
+ *   1. the store's own cross_sells / upsell_ids for it: those, and only those
+ *   2. none: a small model picks the related ones (cross-sell-pick.service) from the store's in-stock candidates of
+ *      another kind for the same person (the anchor, its own kind and what is excluded left out); only ids from that
+ *      list; an empty answer is none
+ *   3. the pick failed or timed out: the accessory-category candidates only, never the general fill
+ * Nothing related is nothing.
+ */
 export async function wooComplementaryProducts(
   tenantId: string,
   productId: string,
   limit = WOO_COMPLEMENTARY_LIMIT,
-  opts: { exclude?: string[]; audience?: "men" | "women" | null } = {},
-): Promise<{ ok: true; result: any[]; anchorName: string; sources: { linked: number; otherKinds: number } } | { ok: false; reason: string }> {
+  opts: { exclude?: string[]; audience?: "men" | "women" | null; lang?: string; pick?: typeof aiRelatedPick } = {},
+): Promise<{ ok: true; result: any[]; anchorName: string; sources: { linked: number; otherKinds: number; picked?: "ai" | "cache" | "fallback" | null } } | { ok: false; reason: string }> {
   const id = String(productId ?? "").trim();
   if (!/^\d{1,12}$/.test(id)) return { ok: false, reason: "complementary_products needs the numeric product_id of the product the customer chose." };
   const read = (toolFunctionName: string, args: Record<string, unknown>) =>
@@ -320,10 +330,14 @@ export async function wooComplementaryProducts(
     linked = linkedIds.map((x) => byId.get(x)).filter(Boolean).slice(0, limit);
   }
 
+  // The store linked products to it: its choice, and nothing else.
+  if (linked.length) return { ok: true, result: linked, anchorName: String(raw?.name ?? ""), sources: { linked: linked.length, otherKinds: 0, picked: null } };
+
   let otherKinds: any[] = [];
+  let picked: "ai" | "cache" | "fallback" | null = null;
   const catsOf = (p: any) => idList((p?.categories ?? []).map((c: any) => c?.id));
   const anchorCats = catsOf(raw);
-  if (linked.length < limit && anchorCats.length) {
+  if (anchorCats.length) {
     // The anchor's KIND is its categories under a parent ("Clothing > Jackets &
     // Coats"); a top-level category that cuts across kinds ("Men") is its
     // audience, a preference. Without the tree, every category of the anchor is
@@ -379,14 +393,32 @@ export async function wooComplementaryProducts(
     // Accessories first, then the anchor's audience, then the store's order.
     const rank = (p: any) =>
       (catsOf(p).some((c) => accessories.includes(c)) ? 0 : 2) + (audience.size && !catsOf(p).some((c) => audience.has(c)) ? 1 : 0);
-    otherKinds = pool
+    const ranked = pool
       .map((p, i) => ({ p, i }))
       .sort((x, y) => rank(x.p) - rank(y.p) || x.i - y.i)
-      .map((x) => x.p)
-      .slice(0, limit - linked.length);
+      .map((x) => x.p);
+    if (ranked.length) {
+      const names = (p: any) => catsOf(p).map((c) => nameOf.get(c) ?? "").filter(Boolean);
+      const candidates = ranked.slice(0, CROSS_SELL_CANDIDATES_MAX).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), categories: names(p) }));
+      const pick = await (opts.pick ?? aiRelatedPick)({
+        tenantId,
+        anchor: { id, name: String(raw?.name ?? ""), categories: names(raw), short: String(raw?.short_description ?? "") },
+        candidates,
+        lang: opts.lang ?? "he",
+      }).catch(() => null);
+      const byId = new Map(ranked.map((p) => [String(p.id), p]));
+      if (pick) {
+        otherKinds = pick.ids.map((x) => byId.get(x)).filter(Boolean).slice(0, Math.min(limit, CROSS_SELL_PICK_MAX));
+        picked = pick.source;
+      } else {
+        // No pick (failed, timed out): accessories only, never the general fill.
+        otherKinds = ranked.filter((p) => catsOf(p).some((c) => accessories.includes(c))).slice(0, limit);
+        picked = "fallback";
+      }
+    }
   }
 
-  return { ok: true, result: [...linked, ...otherKinds], anchorName: String(raw?.name ?? ""), sources: { linked: linked.length, otherKinds: otherKinds.length } };
+  return { ok: true, result: otherKinds, anchorName: String(raw?.name ?? ""), sources: { linked: 0, otherKinds: otherKinds.length, picked } };
 }
 
 // ─── Cross-sell when the customer settles on a product (2026-10-26) ──────────
@@ -697,6 +729,37 @@ export async function releaseCrossSell(conversationId: string, anchorId: string)
   try { await getRedis().del(crossSellKey(conversationId, anchorId)); } catch { /* the key expires on its own */ }
 }
 
+/**
+ * Where an added product came from (2026-11-24, Omer: question -> products -> add -> cross-sell -> add one -> cross-sell
+ * again, endlessly). fromCrossSell: only a cross-sell card showed it (never an answer's card), so its add starts no new
+ * round. answerId: the latest answer card message that showed it, for one round per answer.
+ */
+export async function addOrigin(tenantId: string, conversationId: string, productId: string): Promise<{ fromCrossSell: boolean; answerId: string | null }> {
+  const rows: any[] = await prisma.message.findMany({
+    where: { tenantId, conversationId, direction: "OUTBOUND", messageType: { contains: "product" } },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: { id: true, metadata: true },
+  }).catch(() => []);
+  let inCrossSell = false;
+  for (const r of rows ?? []) {
+    const m = (r.metadata ?? {}) as any;
+    const has = (Array.isArray(m?.commerce?.products) ? m.commerce.products : []).some((p: any) => String(p?.productId ?? "") === productId);
+    if (!has) continue;
+    if (m.complementaryFor) { inCrossSell = true; continue; }
+    return { fromCrossSell: false, answerId: String(r.id) };
+  }
+  return { fromCrossSell: inCrossSell, answerId: null };
+}
+const crossSellRoundKey = (conversationId: string, answerId: string) => `woo:cross-sell-round:${conversationId}:${answerId}`;
+/** One cross-sell round per answer: the first add from an answer's cards claims it. */
+export async function claimCrossSellRound(conversationId: string, answerId: string): Promise<boolean> {
+  try { return (await getRedis().set(crossSellRoundKey(conversationId, answerId), "1", "EX", CROSS_SELL_TTL_SECONDS, "NX")) === "OK"; } catch { return false; }
+}
+async function releaseCrossSellRound(conversationId: string, answerId: string): Promise<void> {
+  try { await getRedis().del(crossSellRoundKey(conversationId, answerId)); } catch { /* expires */ }
+}
+
 /** The products the customer already chose in this conversation. */
 async function chosenProducts(conversationId: string): Promise<string[]> {
   try { return await getRedis().smembers(crossSellChosenKey(conversationId)); } catch { return []; }
@@ -709,7 +772,7 @@ async function chosenProducts(conversationId: string): Promise<string[]> {
 export async function crossSellCards(
   tenantId: string,
   conversationId: string,
-  where: { storeUrl: string; channelAccountId: string; addToCartEnabled: boolean; carouselSize?: number },
+  where: { storeUrl: string; channelAccountId: string; addToCartEnabled: boolean; carouselSize?: number; lang?: string },
   anchorId: string,
 ): Promise<ProductMessageRecord | null> {
   const chosen = new Set([anchorId, ...(await chosenProducts(conversationId))]);
@@ -721,7 +784,7 @@ export async function crossSellCards(
     select: { direction: true, body: true, metadata: true },
   }).catch(() => []);
   const audience = audienceWhenShown([...(history ?? [])].reverse() as any[], anchorId);
-  const got = await wooComplementaryProducts(tenantId, anchorId, WOO_COMPLEMENTARY_LIMIT, { exclude: [...chosen, ...shown], audience }).catch(() => null);
+  const got = await wooComplementaryProducts(tenantId, anchorId, WOO_COMPLEMENTARY_LIMIT, { exclude: [...chosen, ...shown], audience, lang: where.lang }).catch(() => null);
   if (!got?.ok) return null;
   const ids = got.result.map((p: any) => String(p?.id ?? "")).filter((id) => /^\d{1,12}$/.test(id) && !chosen.has(id)).slice(0, WOO_COMPLEMENTARY_LIMIT);
   if (!ids.length) return null;
@@ -1097,15 +1160,14 @@ export async function offerCrossSellAfterCart(o: { tenantId: string; conversatio
   if (!config.commerce.productMessagingEnabled || !config.commerce.suggestComplementary) return "toggle_off";
   const store = await connectedWooStore(o.tenantId);
   if (!store) return "no_store";
-  if (!(await claimCrossSell(o.conversationId, o.productId))) return "already_offered";
-  const record = await crossSellCards(o.tenantId, o.conversationId, {
-    storeUrl: store.storeUrl, channelAccountId: conv.channelAccountId, addToCartEnabled: config.commerce.addToCartEnabled,
-  }, o.productId).catch(() => null);
-  if (!record) {
-    await releaseCrossSell(o.conversationId, o.productId);
-    return "no_add_ons";
+  // Never on the add of a cross-sell item, and one round per answer (2026-11-24, Omer: the cross-sell loop).
+  const origin = await addOrigin(o.tenantId, o.conversationId, o.productId);
+  if (origin.fromCrossSell) return "from_cross_sell";
+  if (origin.answerId && !(await claimCrossSellRound(o.conversationId, origin.answerId))) return "round_done";
+  if (!(await claimCrossSell(o.conversationId, o.productId))) {
+    if (origin.answerId) await releaseCrossSellRound(o.conversationId, origin.answerId);
+    return "already_offered";
   }
-
   const lastInbound = await prisma.message.findFirst({
     where: { tenantId: o.tenantId, conversationId: o.conversationId, direction: "INBOUND" },
     orderBy: { createdAt: "desc" },
@@ -1113,6 +1175,14 @@ export async function offerCrossSellAfterCart(o: { tenantId: string; conversatio
   });
   const language = config.appearance.language;
   const locale = visitorLocaleOf(lastInbound?.body) ?? (language === "auto" ? "he" : language);
+  const record = await crossSellCards(o.tenantId, o.conversationId, {
+    storeUrl: store.storeUrl, channelAccountId: conv.channelAccountId, addToCartEnabled: config.commerce.addToCartEnabled, lang: locale,
+  }, o.productId).catch(() => null);
+  if (!record) {
+    await releaseCrossSell(o.conversationId, o.productId);
+    if (origin.answerId) await releaseCrossSellRound(o.conversationId, origin.answerId);
+    return "no_add_ons";
+  }
   // The cards' store links carry our tracking, like every bot reply (commerce-measure/egress.ts).
   const rows = (await tagBotReply(o.tenantId, o.conversationId, { reply: null, structuredMessages: [
     { body: addedToCartLine(locale, (record.metadata as any)?.complementaryForName), messageType: "text", metadata: { source: "ai_bot", crossSell: { trigger: "add_to_cart", anchor: o.productId } } },

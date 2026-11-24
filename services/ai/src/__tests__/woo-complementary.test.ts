@@ -14,6 +14,10 @@
  *     hidden on a Woo turn, and a Woo catalogue read counts as "shown".
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// The AI's cross-sell pick (cross-sell-pick.service), never a real model call here: a stub per test (default: no pick,
+// which is the fallback's path).
+const PICK = vi.hoisted(() => ({ fn: (async () => null) as (...a: any[]) => Promise<any> }));
+vi.mock("../services/cross-sell-pick.service", async (orig) => ({ ...((await orig()) as any), aiRelatedPick: (...a: any[]) => PICK.fn(...a) }));
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -95,15 +99,15 @@ describe("★ the gate (no CatalogTool row by design)", () => {
 });
 
 describe("★ what goes with the chosen product", () => {
-  it("cross-sells then upsells, in the merchant's order, then another kind to fill", async () => {
+  it("cross-sells then upsells, in the merchant's order, and only those (2026-11-24: no fill)", async () => {
     H.products = {
       1: product(1, { cross_sell_ids: [5, 3], upsell_ids: [4] }),
       3: product(3), 4: product(4), 5: product(5),
       6: product(6), 9: product(9, { categories: [{ id: 8 }] }),
     };
     const r = await wooComplementaryProducts("T", "1");
-    expect(r.ok && r.result.map((p: any) => p.id)).toEqual([5, 3, 4, 9]);
-    expect(r.ok && r.sources).toEqual({ linked: 3, otherKinds: 1 });
+    expect(r.ok && r.result.map((p: any) => p.id)).toEqual([5, 3, 4]);
+    expect(r.ok && r.sources).toEqual({ linked: 3, otherKinds: 0, picked: null });
   });
 
   it("never the anchor, nothing hidden, out of stock or unpublished", async () => {
@@ -132,16 +136,19 @@ describe("★ what goes with the chosen product", () => {
       425: product(425, c(56, 57)), 429: product(429, c(56, 57, 58)), 443: product(443, c(56, 58)), // accessories
       440: product(440, { ...c(56, 57, 58), stock_status: "outofstock" }),
     };
+    // No AI pick (the stub fails): the accessories only, never the general fill (2026-11-24).
     const r: any = await wooComplementaryProducts("T", "364");
     const ids = r.result.map((p: any) => p.id);
     expect(ids.some((id: number) => [329, 343].includes(id))).toBe(false);
-    // Room for everything: still no coat.
-    const wide = (await wooComplementaryProducts("T", "364", 20) as any).result.map((p: any) => p.id);
-    // The trench is Women's: never the Men-only belt or shirt (Omer 2026-10-28,
-    // a bag for her got men's trousers).
-    expect(wide).toEqual([425, 429, 140]);
-    // Accessories first, then a shirt for her too.
-    expect(ids).toEqual([425, 429, 140]);
+    // The trench is Women's: never the Men-only belt (Omer 2026-10-28, a bag for her got men's trousers).
+    expect(ids).toEqual([425, 429]);
+    expect(r.sources.picked).toBe("fallback");
+    // The AI's pick: only candidates count (a coat it names is no candidate, so it is dropped), in its order.
+    PICK.fn = async () => ({ ids: ["140", "329", "425"], source: "ai" });
+    const ai: any = await wooComplementaryProducts("T", "364");
+    expect(ai.result.map((p: any) => p.id)).toEqual([140, 425]);
+    expect(ai.sources.picked).toBe("ai");
+    PICK.fn = async () => null;
     // Already shown as an alternative: never an add-on.
     expect((await wooComplementaryProducts("T", "364", 4, { exclude: ["425"] }) as any).result.map((p: any) => p.id)).not.toContain(425);
   });
@@ -152,7 +159,11 @@ describe("★ what goes with the chosen product", () => {
     expect((await wooComplementaryProducts("T", "1") as any).result).toEqual([]);
     H.cats = null;
     H.products = { 1: product(1), 2: product(2), 9: product(9, { categories: [{ id: 8 }] }), 3: product(3, { categories: [] }) };
+    // Another kind, not an accessory: no fill without the AI's pick; the AI may take it.
+    expect((await wooComplementaryProducts("T", "1") as any).result).toEqual([]);
+    PICK.fn = async () => ({ ids: ["9"], source: "ai" });
     expect((await wooComplementaryProducts("T", "1") as any).result.map((p: any) => p.id)).toEqual([9]);
+    PICK.fn = async () => null;
     expect((await wooComplementaryProducts("T", "3") as any).result).toEqual([]);
   });
 

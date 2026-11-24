@@ -12,6 +12,10 @@
  *      the eaten letter is put back. Every Hebrew removal is token-bounded.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+// The AI's cross-sell pick (cross-sell-pick.service), never a real model call here: a stub per test (default: no pick,
+// which is the fallback's path).
+const PICK = vi.hoisted(() => ({ fn: (async () => null) as (...a: any[]) => Promise<any> }));
+vi.mock("../services/cross-sell-pick.service", async (orig) => ({ ...((await orig()) as any), aiRelatedPick: (...a: any[]) => PICK.fn(...a) }));
 
 const STORE = "https://demo-store.example.com";
 const H = vi.hoisted(() => ({
