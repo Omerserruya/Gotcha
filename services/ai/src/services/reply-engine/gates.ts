@@ -246,6 +246,8 @@ const TRANSFER_CLAIM = new RegExp([
   `(?<![${H}])(?:אעלה|נעלה)\\s+(?:את\\s+)?(?:ה)?(?:בקשה|שאלה|פנייה|נושא)`,
   `(?<![${H}])(?:אבדוק|נבדוק)\\s+(?:את\\s+זה\\s+)?ו(?:אחזור|נחזור)`,
   `(?<![${H}])(?:אברר|נברר)(?![${H}])`,
+  // "מתי בדיוק יחזרו במקרה שלך" (replay 12); never a product's return to stock.
+  `(?<![${H}])(?:יחזרו|יחזור|תחזור|נחזור|אחזור)(?![${H}])(?!\\s+ל(?:מלאי|חנות|אתר|ייצור))`,
   `(?<![${H}])יבדקו(?![${H}])`,
 ].join("|"), "u");
 /** The approved hand-over lines (engine.ts HANDOFF_LINE), which say a person continues because one really does. */
