@@ -148,6 +148,12 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[�
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
+export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
+/** Measurements given ("38*38", "40 על 30", "35x28"). */
+const GAVE_SIZE = /\d+(?:[.,]\d+)?\s*(?:[*xX×]|על)\s*\d+/u;
+/** The bot asked for measurements. */
+const ASKED_SIZE = /(?:מידות|מידה|רוחב|עומק|אורך|גודל)|\b(?:measure\w*|width|depth|size)\b/iu;
 /** A product search that found nothing fitting, said to the customer. */
 const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;
 /** Each v3 outbound text: en and em dashes and the non-breaking hyphen become "-" (Omer: no long dashes ever). */
@@ -259,7 +265,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
-  const kw = discovery.noCards ? { ...kw0, products: false } : kw0;
+  // A short reply that is not small talk ("תמי 4", "38*38", "לבן"; 2026-11-24, prod replay: "תמי 4" alone had no cue
+  // and the answer the catalogue text gives, "סמובי אלכסה מתאימה לתמי 4", was never read): it answers or follows up
+  // the conversation, so the knowledge and the store are read for it.
+  // Only when it has no cue of its own: a short question ("מה שעות הפעילות?") keeps its own cues and budget.
+  const shortFollowUp = !answersBot && !kw0.knowledge && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && /[\p{L}\p{N}]/u.test(incoming);
+  const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || !!storePlatform, why: [...kw0.why, "short_follow_up"] } : kw0;
+  const kw = discovery.noCards ? { ...kw1, products: false } : kw1;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
     : discovery.noCards ? { ...cues0, products: false } : cues0;
@@ -629,6 +641,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       reply = out.reply || null;
       (trace as any).deferralHandoff = deferred.length;
     }
+  }
+  // The business's texts say it picks the fit itself (Smoovee: "החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד."), the
+  // bot asked for the measurements and the customer gave them: a real hand-over, never our own match (2026-11-24, prod
+  // replay: after "38*38" the reply was a no-match and a guide link, no hand-over). The approved line alone.
+  if (!handoff && out && !skipModel && reply && !/[?？]/.test(reply) && GAVE_SIZE.test(incoming) && ASKED_SIZE.test(lastOut)
+    && [...sources.values()].some((x) => x.kind === "knowledge" && STORE_DECIDES.test(x.text))) {
+    handoff = "the business picks the fit from the measurements, and the customer gave them";
+    sideEffect = true;
+    out = { ...out, reply: "", handoff };
+    reply = null;
+    (trace as any).storeDecidesHandoff = true;
   }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).

@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -952,5 +952,52 @@ describe("★ the prompt stage loads beside the prefetch (2026-11-24, prod: 2.0 
       await runV3Turn(say("היי"), deps([respond({ reply: "היי, איך אפשר לעזור?" })]));
       expect(surf).not.toHaveBeenCalled();
     } finally { surf.mockRestore(); }
+  });
+});
+
+describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, and the store's own choice is a hand-over", () => {
+  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד.\n### Source 2: קטלוג\nתמי 4 באבלס: סמובי אלכסה.";
+  const withHistory = (rows: Array<[string, string]>, incoming: string) => {
+    const t0 = Date.parse("2026-11-24T19:00:00Z");
+    H.history = rows.map(([dir, body], k) => ({ direction: dir, body, createdAt: new Date(t0 + k * 10_000) }));
+    H.history.push({ direction: "INBOUND", body: incoming, createdAt: new Date(t0 + rows.length * 10_000) });
+    return { ...IN, incomingMessage: incoming };
+  };
+  it("★ \"תמי 4\" alone after the bot asked: the knowledge and the store are read for it", async () => {
+    const d = deps([respond({ reply: "לתמי 4 מתאימה סמובי אלכסה.", claims: [{ kind: "fact", value: "תמי 4 באבלס: סמובי אלכסה", sourceId: "K2" }] })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(withHistory([["INBOUND", "היי, איזה משטח מתאים לי?"], ["OUTBOUND", "לאיזה מכשיר?"]], "תמי 4"), d);
+    expect(r.trace.cues).toMatchObject({ knowledge: true, products: true });
+    expect(r.trace.cues.why).toContain("short_follow_up");
+    expect(d.knowledge).toHaveBeenCalled();
+    expect(String((d.knowledge.mock.calls[0] as any)[1])).toContain("תמי 4");
+  });
+  it("small talk and a yes still are not read as a product question", async () => {
+    const d = deps([respond({ reply: "בשמחה!" })]);
+    const r = await runV3Turn(withHistory([["OUTBOUND", "אפשר לעזור במשהו נוסף?"]], "תודה רבה"), d);
+    expect(r.trace.cues.why ?? []).not.toContain("short_follow_up");
+  });
+  it("★ after \"38*38\" (the bot asked for the measurements; the texts say the store picks): a real hand-over, the line alone", async () => {
+    const d = deps([respond({ reply: "אין משטח מתאים בדיוק ל-38×38. מדריך המדידה: https://smoovee-ltd.com/he/guide/" })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(withHistory([["INBOUND", "אני חייב מינימום 40*40, אין משהו גדול יותר?"], ["OUTBOUND", "יש אסף 46×33 אבל לא מגיע ל-40×40. אפשר לשלוח רוחב ועומק בסיס המכשיר..."]], "38*38"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).storeDecidesHandoff).toBe(true);
+  });
+  it("no hand-over: the first ask with a size (nothing asked yet), texts that do not say the store picks, a reply that asks", async () => {
+    const first = deps([respond({ reply: "אין 40×40 בדיוק. יש אליס 31×41." })]);
+    first.knowledge = vi.fn(async () => KB);
+    expect((await runV3Turn(withHistory([], "היי, יש משטח בגודל 40*40?"), first)).handoff).toBeNull();
+    const plain = deps([respond({ reply: "אין משטח מתאים בדיוק ל-38×38." })]);
+    plain.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
+    expect((await runV3Turn(withHistory([["OUTBOUND", "מה המידות של הבסיס?"]], "38*38"), plain)).handoff).toBeNull();
+    const asks = deps([respond({ reply: "קיבלתי. ומה הגובה של המכשיר?" })]);
+    asks.knowledge = vi.fn(async () => KB);
+    expect((await runV3Turn(withHistory([["OUTBOUND", "מה המידות של הבסיס?"]], "38*38"), asks)).handoff).toBeNull();
+  });
+  it("the store-decides words, on real texts", () => {
+    for (const x of ["החנות בוחרת את המשטח המתאים.", "לא מחשבים מידות לבד.", "הצוות יבחר עבורך את הדגם", "The store picks the right one."]) expect([x, STORE_DECIDES.test(x)]).toEqual([x, true]);
+    for (const x of ["שואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות.", "אפשר לבחור צבע בחנות.", "משלוח תוך 3 ימי עסקים."]) expect([x, STORE_DECIDES.test(x)]).toEqual([x, false]);
   });
 });
