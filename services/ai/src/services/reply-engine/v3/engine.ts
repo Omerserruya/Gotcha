@@ -157,6 +157,25 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[�
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/** A request to the customer for a detail, without a question mark ("אם תשלח את המידות", "שלחו לי", "אפשר לשלוח"). */
+const ASKS_FOR = /(?<![\u0590-\u05FF])(?:(?:אם\s+)?(?:תשלח|תשלחי|תשלחו|תכתוב|תכתבי|תכתבו|תמדוד|תמדדי|תמדדו)|שלח(?:י|ו)?\s+(?:לי|לנו|את)|כתב(?:י|ו)\s+(?:לי|לנו)|אפשר\s+לשלוח|אשמח\s+(?:ש|ל)(?:תשלח|תשלחי|תשלחו|קבל))(?![\u0590-\u05FF])|\b(?:(?:if you )?(?:send|tell) (?:me|us)|please send)\b/iu;
+/** A check we would do, promised ("נוכל לבדוק התאמה", "נבדוק", "אבדוק"): never beside the hand-over line. */
+const PROMISES_CHECK = /(?<![\u0590-\u05FF])(?:נוכל|אוכל|נשמח)\s+(?:לבדוק|לברר|להתאים|למצוא|לוודא)|[וש]?(?:נבדוק|אבדוק|נברר|אברר)(?![\u0590-\u05FF])|\b(?:we can check|we(?:'ll| will) (?:check|find))\b/iu;
+/** What may stay beside the approved line: a statement, not a question, a request or a promised check. */
+const besideLine = (kept: string) => !/[?？]/.test(kept) && !ASKS_FOR.test(kept) && !PROMISES_CHECK.test(kept) && !defersCheck(kept);
+/** A clause about cards, pictures or something "below" (never said: the cards are the code's). */
+const CARD_TALK = /(?<![\u0590-\u05FF])(?:ה?כרטיס(?:ים|יה|יות)?|בכרטיס(?:ים|יה)?|ה?תמונה|בתמונה|למטה|כאן\s+למטה|בהמשך)(?![\u0590-\u05FF])|\b(?:card|cards|below|pictured)\b/iu;
+/** The reply without its clauses about cards (when no card went with it). Null when nothing would be left. */
+export function withoutCardTalk(text: string): string | null {
+  const sentences = String(text ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? [];
+  const kept = sentences.map((sen) => {
+    if (!CARD_TALK.test(sen)) return sen.trim();
+    const end = /[.!?]+$/.exec(sen.trim())?.[0] ?? ".";
+    const parts = sen.replace(/[.!?]+\s*$/, "").split(/,\s*/).filter((c) => !CARD_TALK.test(c));
+    return parts.length ? `${parts.join(", ").trim()}${end}` : "";
+  }).filter(Boolean).join(" ").trim();
+  return kept || null;
+}
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
@@ -635,7 +654,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     handoff = null;
   }
   // Only a real question: a "not known" or a pass beside it is a missing answer, and that is the hand-over.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && /[?？]/.test(reply) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
+  // A request for what the business asks for, with or without a "?" ("אם תשלח את מידות הבסיס נוכל לבדוק התאמה"; 2026-11-24,
+  // prod replay of 419ae0c8: the first "יש משטח בגודל 40*40?" was handed over at once) is the question too.
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
     handoff = null;
   }
@@ -681,7 +702,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).join(" ").trim() : "";
-    reply = out?.handoff && kept && !/[?？]/.test(kept) ? `${kept} ${line}` : line;
+    // The grounded answer stays beside the line (2026-11-23); the line goes alone when what is left asks, requests a detail
+    // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
+    reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
   }
   if (handoff && input.closedHours) {
     const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
@@ -701,7 +724,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       (trace as any).lastGateCut = pieces.filter(bad).length;
       const real = kept.split(/\s+/).filter(Boolean).length >= 4;
       if (real && !handoff) reply = kept;
-      else if (real && handoff && !/[?？]/.test(kept)) reply = `${kept} ${line}`;
+      else if (real && handoff && besideLine(kept)) reply = `${kept} ${line}`;
       else { handoff = handoff ?? "a team or push-back line was all the reply had"; sideEffect = true; reply = line; }
     }
   }
@@ -750,6 +773,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
   mark("save");
   const structuredMessages = staged.cards;
+  // No card went: a clause that speaks of one goes (2026-11-24, replay: "...שמופיע בכרטיס כאן למטה." with no card).
+  if (!structuredMessages.length && reply && !handoff && CARD_TALK.test(reply)) {
+    const cut = withoutCardTalk(reply);
+    if (cut && cut !== reply) { reply = cut; (trace as any).cardTalkCut = true; }
+  }
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
   (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)), ...(cardPick ?? {}) };
 

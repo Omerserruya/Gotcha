@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -858,8 +858,8 @@ describe("★ a product named with no link gets its card (2026-11-24, prod Smoov
     // A word inside another word is not the name ("אליסון" is not "אליס").
     expect(namedByWord("המשטח של אליסון", CAT)).toEqual([]);
     // With a prefix letter it is ("ולאלכסה" no; "ואלכסה" yes).
-    // Bare model words with nothing that refers to a product name none; with the brand they do, prefix letter and all.
-    expect(namedByWord("יש אסף ואלכסה", CAT)).toEqual([]);
+    // Model words said bare name their main items (not ordinary words); with the brand too, prefix letter and all.
+    expect(namedByWord("יש אסף ואלכסה", CAT).map((x) => x.p.ref).sort()).toEqual(["801", "805"]);
     expect(cardRefs({ reply: "יש סמובי אסף וסמובי אלכסה", shown: [], catalogue: CAT, ...none })).toEqual([{ productId: "805" }, { productId: "801" }]);
   });
   it("★ on the turn: the catalogue the process holds names it, and the trace says what it chose from", async () => {
@@ -1112,5 +1112,117 @@ describe("★ the replay of 0c800804 (2026-11-24): never a wrong card", () => {
   });
   it("the outlet item when the reply names it", () => {
     expect(ids("יש גם את אלכסה מציאון במחיר מוזל.")).toEqual(["1878"]);
+  });
+});
+
+describe("★ Smoovee's real catalogue (33 titles held on prod, 2026-11-24): each model's main item, its וודי twin, its מציאון outlet", () => {
+  const REAL = [
+    ["99220", "סמובי אסף מציאון - משטח הזזה 46*33 ס\"מ"],
+    ["59987", "סמובי וודי כריסטינה - משטח הזזה 23*40 ס\"מ"],
+    ["59961", "סמובי וודי ניקול - משטח הזזה 14*40.5 ס\"מ"],
+    ["59951", "סמובי וודי אלכסה - משטח הזזה 35*28 ס\"מ"],
+    ["59927", "סמובי וודי סנדרה - משטח הזזה בקוטר 21 ס\"מ"],
+    ["59919", "סמובי וודי איב - משטח הזזה 14*32.5 ס\"מ"],
+    ["59880", "סמובי וודי אדם - משטח הזזה 28*35 ס\"מ"],
+    ["59846", "סמובי וודי אסף - משטח הזזה 46*33 ס\"מ"],
+    ["59820", "סמובי וודי אליס - משטח הזזה 31*41 ס\"מ"],
+    ["58377", "סמובי וודי מוניקה – משטח הזזה 20*25 ס\"מ"],
+    ["58347", "סמובי וודי גפן - משטח הזזה 20*30 ס\"מ"],
+    ["53932", "סמובי וודי אריאל - משטח הזזה 34*38 ס\"מ"],
+    ["36399", "גיפט קארד"],
+    ["16385", "סמובי אדם מציאון - משטח הזזה 28*35 ס\"מ"],
+    ["32551", "סמובי אריאל - משטח הזזה 34*38 ס\"מ"],
+    ["4831", "סמובי גפן - משטח הזזה 20*30 ס\"מ"],
+    ["4068", "סמובי מוניקה – משטח הזזה 20*25 ס\"מ"],
+    ["4057", "סמובי אליס - משטח הזזה 31*41 ס\"מ"],
+    ["3630", "מעצור"],
+    ["3614", "גלגלים"],
+    ["2196", "סמובי אסף - משטח הזזה 46*33 ס\"מ"],
+    ["2183", "סמובי אדם - משטח הזזה 28*35 ס\"מ"],
+    ["1868", "קריסטינה מציאון - משטח הזזה למכונות קפה גדולות, מיקסר ועוד 23.0 על 40.0 ס\"מ"],
+    ["611", "סמובי מלאני - משטח הזזה 16.4*23 ס\"מ"],
+    ["614", "סמובי כריסטינה - משטח הזזה 23*40 ס\"מ"],
+    ["620", "סמובי איב - משטח הזזה 14*32.5 ס\"מ"],
+    ["624", "סמובי סנדרה - משטח הזזה בקוטר 21 ס\"מ"],
+    ["1433", "סמובי אלכסה - משטח הזזה 35*28 ס\"מ"],
+    ["634", "סמובי ניקול - משטח הזזה 14*40.5 ס\"מ"],
+    ["50552", "סמובי אריאל מציאון - משטח הזזה 34*38 ס\"מ"],
+    ["14814", "סמובי אליס מציאון - משטח הזזה 31*41 ס\"מ"],
+    ["1894", "סנדרה מציאון - משטח הזזה לקומקום חשמלי, מעבד מזון קטן ועוד קוטר - 21.5 ס\"מ"],
+    ["1878", "אלכסה מציאון - משטח הזזה לבר מים, נינג'ה פודי קטן, מכונות קפה גדולות ועוד 35.0 על 28.0 ס\"מ"]
+  ].map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+  const none = { claims: [] as any[], sources: new Map(), hosts: new Set<string>() };
+  const ids = (reply: string) => cardRefs({ reply, shown: [], catalogue: REAL, ...none }).map((r) => r.productId);
+  it("★ the main item: \"סמובי אלכסה\", \"משטח אלכסה\", \"אלכסה\" alone, the prod replies", () => {
+    expect(ids("לתמי 4 מתאים סמובי אלכסה, שמתאים לבאבלס.")).toEqual(["1433"]);
+    expect(ids("לתמי 4 מתאים משטח אלכסה, במידות 35×28 ס״מ.")).toEqual(["1433"]);
+    expect(ids("אלכסה מתאים לתמי 4.")).toEqual(["1433"]);
+    expect(ids("לתמי 4 מתאים סמובי אלכסה, עם גלגלים.")).toEqual(["1433"]);
+  });
+  it("★ a variant only when its word is said", () => {
+    expect(ids("יש גם את סמובי וודי אלכסה.")).toEqual(["59951"]);
+    expect(ids("יש את אלכסה מציאון במחיר מוזל.")).toEqual(["1878"]);
+    expect(ids("סמובי אסף מציאון זמין.")).toEqual(["99220"]);
+  });
+  it("★ two models: \"סמובי אדם או סמובי אריאל\"", () => {
+    expect(ids("לבר מים מתאימים סמובי אדם או סמובי אריאל.")).toEqual(["2183", "32551"]);
+    expect(ids("סמובי אריאל מתאים לברי מים.")).toEqual(["32551"]);
+  });
+  it("★ only the variants in the pool (the main item not among them): \"אלכסה\" names no וודי or מציאון item", () => {
+    // One variant left (the וודי twin): only its own word names it.
+    const variantsOnly = REAL.filter((p) => p.ref !== "1433" && p.ref !== "1878");
+    expect(cardRefs({ reply: "אלכסה מתאים לתמי 4.", shown: [], catalogue: variantsOnly, ...none })).toEqual([]);
+  });
+  it("two listings with the same name: a true tie names none", () => {
+    const dup = [...REAL, { ref: "9999", title: "סמובי אלכסה - משטח הזזה 35*28 ס\"מ", url: null, handle: null }];
+    expect(cardRefs({ reply: "סמובי אלכסה מתאים לתמי 4.", shown: [], catalogue: dup, ...none })).toEqual([]);
+  });
+  it("★ ordinary words and one-word items never name a product", () => {
+    expect(ids("הגלגלים מסתובבים בקלות.")).toEqual([]);
+    expect(ids("המשטח מגיע עם גלגלים ומעצור.")).toEqual([]);
+    expect(ids("כל אדם יכול להזיז אותו בקלות.")).toEqual([]);
+    expect(ids("משטח הזזה איכותי.")).toEqual([]);
+  });
+});
+
+describe("★ the replay of 419ae0c8 (2026-11-24): no card talk without a card; the first size ask is an answer", () => {
+  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים.\n### Source 2: קטלוג\nסמובי אליס 31×41 ס״מ. סמובי אלכסה 35×28 ס״מ.";
+  it("★ a clause that speaks of a card goes when no card went; the answer stays", async () => {
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", staged, sendShopifyProducts: vi.fn(async () => ({ ok: false, reason: "no_matching_products" })) };
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "לתמי 4 מתאים סמובי אלכסה, שמופיע בכרטיס כאן למטה.", claims: [] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), catalogue: vi.fn(() => null), readCatalogue: vi.fn(async () => null) });
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(say("היי מה מתאים לי לתמי 4?"), d);
+    expect(r.structuredMessages).toEqual([]);
+    expect(r.reply).toBe("לתמי 4 מתאים סמובי אלכסה.");
+    expect((r.trace as any).cardTalkCut).toBe(true);
+  });
+  it("the strip itself: clause by clause; nothing left is null; a card that went keeps the words", () => {
+    expect(withoutCardTalk("הנה סמובי אלכסה, תוכלי לראות בכרטיס למטה. מתאים לתמי 4.")).toBe("הנה סמובי אלכסה. מתאים לתמי 4.");
+    expect(withoutCardTalk("ראו בכרטיס למטה.")).toBeNull();
+    expect(withoutCardTalk("סמובי אלכסה מתאים לתמי 4.")).toBe("סמובי אלכסה מתאים לתמי 4.");
+  });
+  it("★ \"היי, יש משטח בגודל 40*40?\": the model's hand-over beside a request for the measurements is dropped: an answer", async () => {
+    const d = deps([respond({ reply: "אין 40×40 בדיוק. הכי קרוב סמובי אליס 31×41. אם תשלחו את רוחב ועומק בסיס המכשיר נוכל לבדוק התאמה.", claims: [{ kind: "size", value: "31×41", sourceId: "K2" }], handoff: "the store picks the fit" })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("סמובי אליס 31×41");
+    expect(r.reply).not.toContain("מעבירים אותך");
+  });
+  it("a request for the measurements without a question mark is the question, even where the reply is not grounded", async () => {
+    const d = deps([respond({ reply: "כדי למצוא משטח מתאים, אם תשלחו את רוחב ועומק הבסיס נמצא לכם התאמה.", handoff: "the store picks the fit" })]);
+    d.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).handoffDroppedForQuestion).toBeTruthy();
+  });
+  it("a hand-over beside a promised check: the approved line alone, never the mix", async () => {
+    const d = deps([respond({ reply: "אין 40×40 בדיוק. נוכל לבדוק התאמה בחנות.", handoff: "the store picks the fit" })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(say("אני צריכה בדיוק 40 על 40"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
   });
 });

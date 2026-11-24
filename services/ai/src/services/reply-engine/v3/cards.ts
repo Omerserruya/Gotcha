@@ -75,71 +75,78 @@ const says = (reply: string, w: string) => new RegExp(`(?<![${H}\\p{L}])(?:[וה
 const SETS_ASIDE = new RegExp(`(?<![${H}])(?:[וש]?לא|אין|בניגוד|במקום|לעומת|פחות|unlike|instead|rather|not)(?![${H}\\p{L}])`, "iu");
 /** The words a product is referred to by ("משטח אלכסה", "הדגם אדם"). */
 const REF_NOUNS = new Set(["משטח", "משטחים", "דגם", "דגמים", "מוצר", "סט", "מגש", "מארז", "ערכה", "model", "product"]);
-/** An outlet or second-grade item loses a tie ("אלכסה מציאון"). */
-const OUTLET = /מציאון|outlet|סוג\s*ב|פגום|refurb/iu;
 const PREFIX = "והבלמשכ";
 const tok = (s: string) => [...String(s ?? "").toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0], at: m.index ?? 0 }));
 /** A reply word is the name word, or the name word with one Hebrew prefix letter. */
 const same = (t: string, w: string) => t === w || (t.length === w.length + 1 && PREFIX.includes(t[0]) && t.slice(1) === w);
 const letters = (w: string) => /^\p{L}{2,}$/u.test(w);
 
+/** Ordinary Hebrew words that are also model names: said bare, they name nothing (with the brand or "משטח" they do). */
+const COMMON_HE = new Set(["אדם", "גפן", "איב", "בר", "טל", "שקד", "אור", "חן", "גל", "ים", "שחר", "ענבר", "פז", "לב", "רון"]);
+/** A product's head: its name before the first " - " / " – " ("סמובי וודי אלכסה - משטח הזזה 35*28"). */
+const headOf = (title: string) => tok(String(title ?? "").split(/\s[-–—]\s/)[0]).map((x) => x.w).filter(letters);
+
 /**
- * The products the reply names (2026-11-24, prod replays). Per clause of the reply, never one that sets a product aside:
- *   - strong: two consecutive words of the product's name, one of them its own (in no other name, or only in an outlet
- *     twin of it): "סמובי אלכסה", "וסמובי אדם"; never a phrase several names share ("לבר מים")
- *   - weaker: a word in only this product's name (and in under 40% of the pool's names), right after a word a product is
- *     referred to by or the brand ("משטח אלכסה"); never for a product whose name is one word ("גלגלים": "הגלגלים
- *     מסתובבים" names no product)
- * Where two products match at the same place, the one more of whose name the clause says wins; a true tie names none.
- * An outlet twin never ties its main item: the word they share is the main item's own, not the twin's.
+ * The products the reply names (2026-11-24, prod replays on Smoovee's real catalogue: each model has a main item, a
+ * "וודי" twin and a "מציאון" outlet, beside one-word items such as "גלגלים").
+ *
+ * Each name's head is read as brand + model + qualifiers. The brand is a word in 40% of the heads or more ("סמובי"); a
+ * qualifier is a word that marks a variant of several models (in three heads or more beside other words: "וודי",
+ * "מציאון"); the model words are the rest ("אלכסה"). Per clause of the reply, never one that sets a product aside:
+ *   - a product is named when every one of its model words is said; a variant only when its qualifiers are said too
+ *   - a bare model word that is an ordinary word ("אדם", "גפן") needs the brand or a product noun right before it
+ *   - a head with no brand and one word ("גלגלים", "מעצור") is never named by its word
+ *   - at one place: the whole head said in order wins, then more of the name, then the main item (no qualifier); a
+ *     true tie names none
  */
 export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: ShownProduct; word: string; pos: number }> {
-  const words = pool.map((p) => nameWords(p.title));
-  const df = new Map<string, number>();
-  for (const ws of words) for (const w of ws) df.set(w, (df.get(w) ?? 0) + 1);
-  const common = (w: string) => pool.length >= 4 && (df.get(w) ?? 0) / pool.length >= 0.4;
-  const brandish = new Set([...df.keys()].filter(common));
+  const heads = pool.map((p) => headOf(p.title));
+  const n = pool.length;
+  const headDf = new Map<string, number>();
+  for (const h of heads) for (const w of new Set(h)) headDf.set(w, (headDf.get(w) ?? 0) + 1);
+  // The brand: in 40% of the heads (four names or more), or the first word of two heads or more (a small pool).
+  const firstDf = new Map<string, number>();
+  for (const h of heads) if (h[0]) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
+  const brand = new Set([...headDf.keys()].filter((w) => (n >= 4 && (headDf.get(w) ?? 0) / n >= 0.4) || (firstDf.get(w) ?? 0) >= 2));
+  const cores = heads.map((h) => h.filter((w) => !brand.has(w)));
+  const coreDf = new Map<string, number>();
+  for (const c of cores) for (const w of new Set(c)) if (c.length > 1) coreDf.set(w, (coreDf.get(w) ?? 0) + 1);
+  const qualifier = new Set([...coreDf.keys()].filter((w) => (coreDf.get(w) ?? 0) >= 3));
   const clauses = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].map((m) => ({ text: m[0], at: m.index ?? 0 })).filter((c) => !SETS_ASIDE.test(c.text));
   const hits: Array<{ p: ShownProduct; word: string; pos: number; score: number }> = [];
   pool.forEach((p, k) => {
-    const title = tok(p.title).map((x) => x.w).filter(letters);
-    const mine = new Set(words[k]);
-    // A word that identifies this product: in no other name, or only in outlet twins of it ("אלכסה מציאון" beside
-    // "סמובי אלכסה"); never one most names share.
-    const own = (x: string) => mine.has(x) && !common(x) && ((df.get(x) ?? 0) === 1 || (!OUTLET.test(p.title) && pool.every((o, m) => m === k || !words[m].includes(x) || OUTLET.test(o.title))));
-    let best: { word: string; pos: number; score: number } | null = null;
+    const head = heads[k];
+    const model = cores[k].filter((w) => !qualifier.has(w) && !GENERIC.has(w));
+    const quals = cores[k].filter((w) => qualifier.has(w));
+    if (!model.length) return;
+    if (!head.some((w) => brand.has(w)) && head.length < 2) return;
     for (const c of clauses) {
       const ts = tok(c.text);
-      const said = new Set(words[k].filter((w) => ts.some((t) => same(t.w, w))));
-      const score = said.size;
-      let hit: { word: string; at: number } | null = null;
-      // Strong: two consecutive name words, in order.
-      for (let j = 0; j + 1 < title.length && !hit; j++) {
-        const [w1, w2] = [title[j], title[j + 1]];
-        // The pair must hold a word that is this product's own ("לבר מים" is in three names: it names none).
-        if (!own(w1) && !own(w2)) continue;
-        for (let q = 0; q + 1 < ts.length; q++) if (same(ts[q].w, w1) && ts[q + 1].w === w2) { hit = { word: `${w1} ${w2}`, at: ts[q].at }; break; }
+      const at = (w: string) => ts.findIndex((t) => same(t.w, w));
+      const idx = model.map(at);
+      if (idx.some((i) => i < 0)) continue;
+      if (quals.some((w) => at(w) < 0)) continue;
+      // A bare ordinary word: only right after the brand or a product noun.
+      if (model.length === 1 && COMMON_HE.has(model[0])) {
+        const i = idx[0];
+        const prev = i > 0 ? ts[i - 1].w : "";
+        if (!(prev && ([...brand, ...REF_NOUNS].some((r) => same(prev, r)) || quals.some((q) => same(prev, q))))) continue;
       }
-      // Weaker: its own word, where a product is referred to.
-      if (!hit && mine.size >= 2) {
-        for (let q = 1; q < ts.length && !hit; q++) {
-          const w = words[k].find((x) => own(x) && same(ts[q].w, x));
-          if (!w) continue;
-          const prev = ts[q - 1].w;
-          if ([...REF_NOUNS, ...brandish].some((r) => same(prev, r))) hit = { word: w, at: ts[q].at };
-        }
-      }
-      if (hit && (!best || score > best.score)) best = { word: hit.word, pos: c.at + hit.at, score };
+      const whole = ts.some((_, q) => head.every((w, j) => ts[q + j] && (j === 0 ? same(ts[q + j].w, w) : ts[q + j].w === w)));
+      const said = new Set(cores[k].filter((w) => at(w) >= 0)).size;
+      const score = (whole ? 100 : 0) + said * 10 + (quals.length ? 0 : 1);
+      const pos = c.at + ts[Math.min(...idx)].at;
+      hits.push({ p, word: model.join(" "), pos, score });
+      break;
     }
-    if (best) hits.push({ p, ...best });
   });
-  // One product per place: more of its name said wins; a true tie names none.
+  // One product per model at one place: the best score; a true tie names none.
   const out: Array<{ p: ShownProduct; word: string; pos: number }> = [];
-  const byPos = new Map<number, typeof hits>();
-  for (const h of hits) byPos.set(h.pos, [...(byPos.get(h.pos) ?? []), h]);
-  for (const group of byPos.values()) {
+  const byPlace = new Map<string, typeof hits>();
+  for (const h of hits) { const key = `${h.pos}`; byPlace.set(key, [...(byPlace.get(key) ?? []), h]); }
+  for (const group of byPlace.values()) {
     const top = Math.max(...group.map((h) => h.score));
-    let lead = group.filter((h) => h.score === top);
+    const lead = group.filter((h) => h.score === top);
     if (lead.length === 1) out.push({ p: lead[0].p, word: lead[0].word, pos: lead[0].pos });
   }
   return out;
