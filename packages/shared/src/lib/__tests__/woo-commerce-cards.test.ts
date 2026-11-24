@@ -108,10 +108,14 @@ describe("★ projectWooCommerce", () => {
   });
 });
 
-describe("★ the widget's products are opt-in and need the store", () => {
-  it("off by default; add to cart needs cards; coupon ids sanitised and capped", () => {
-    expect(normalizeWebchatConfig(null).commerce).toEqual({ productMessagingEnabled: false, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } });
-    expect(normalizeWebchatConfig({ v: 2, commerce: { addToCartEnabled: true } }).commerce.addToCartEnabled).toBe(false);
+describe("★ the widget's products: on unless turned off, and they need the store", () => {
+  it("cards on by default; add to cart needs cards; coupon ids sanitised and capped", () => {
+    // Cards on unless turned off (2026-11-24, Omer); add to cart and the add-ons off until chosen.
+    expect(normalizeWebchatConfig(null).commerce).toEqual({ productMessagingEnabled: true, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } });
+    // An explicit off stays off.
+    expect(normalizeWebchatConfig({ v: 2, commerce: { productMessagingEnabled: false } }).commerce.productMessagingEnabled).toBe(false);
+    expect(normalizeWebchatConfig({ v: 2, commerce: { productMessagingEnabled: false, addToCartEnabled: true } }).commerce.addToCartEnabled).toBe(false);
+    expect(normalizeWebchatConfig({ v: 2, commerce: { addToCartEnabled: true } }).commerce.addToCartEnabled).toBe(true);
     const c = normalizeWebchatConfig({ v: 2, commerce: { productMessagingEnabled: true, addToCartEnabled: true, promotions: { couponIds: [12, "13", "13", "x1", "<b>", "14", "15", "16", "17"] } } }).commerce;
     expect(c).toEqual({ productMessagingEnabled: true, addToCartEnabled: true, suggestComplementary: false, promotions: { couponIds: ["12", "13", "14", "15", "16"] } });
   });
@@ -120,7 +124,9 @@ describe("★ the widget's products are opt-in and need the store", () => {
     const on = normalizeWebchatConfig({ v: 2, commerce: { productMessagingEnabled: true, addToCartEnabled: true } });
     expect(publicWebchatConfig(on, { offline: false, storeConnected: true }).features).toMatchObject({ productMessaging: true, addToCart: true });
     expect(publicWebchatConfig(on, { offline: false, storeConnected: false }).features).toMatchObject({ productMessaging: false, addToCart: false });
-    expect(publicWebchatConfig(normalizeWebchatConfig(null), { offline: false, storeConnected: true }).features).toMatchObject({ productMessaging: false, addToCart: false });
+    // A widget that never chose: cards with a connected store, none without; never add to cart unchosen.
+    expect(publicWebchatConfig(normalizeWebchatConfig(null), { offline: false, storeConnected: true }).features).toMatchObject({ productMessaging: true, addToCart: false });
+    expect(publicWebchatConfig(normalizeWebchatConfig(null), { offline: false, storeConnected: false }).features).toMatchObject({ productMessaging: false, addToCart: false });
   });
 });
 

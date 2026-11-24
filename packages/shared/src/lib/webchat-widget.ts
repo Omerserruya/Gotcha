@@ -155,7 +155,9 @@ export function defaultWebchatConfig(): WebchatConfig {
     // The employee's own handoff in the conversation (escalate_to_human) is not this.
     behaviour: { allowHumanHandoff: false },
     offline: { message: "We are away right now. Leave a message and we will get back to you." },
-    commerce: { productMessagingEnabled: false, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } },
+    // Product cards on unless the merchant turned them off (2026-11-24, Omer); still shown only with a connected store.
+    // Add to cart and the add-ons stay off until chosen.
+    commerce: { productMessagingEnabled: true, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } },
   };
 }
 
