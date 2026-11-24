@@ -2002,6 +2002,73 @@ describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () =>
     expect(view.getAttribute("href")).toBe("/cart");
   });
 
+  describe("★★ an add that never answers says so (Teva Market, 2026-11-24)", () => {
+    const BUSY = "The store did not answer. Please try again in a moment.";
+
+    it("after 10 seconds: the store-did-not-answer line, and Add to cart can be pressed again", async () => {
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>(() => {}));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(9900);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        expect(addBtn(shadow).disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a validate that never answers: the same line", async () => {
+      const { shadow, post } = await boot({ messages: [card], addToCart: vi.fn() as any });
+      post.mockImplementation((p: string) =>
+        String(p).includes("/cart/validate") ? new Promise(() => {}) : Promise.resolve({ data: {} }),
+      );
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the store answers late: the card turns to added, never 'failed' over a line in the cart", async () => {
+      let answer: (v: { cartPage: string | null }) => void = () => {};
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>((r) => { answer = r; }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        answer({ cartPage: null });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a quick add stays added: the deadline does not fire later", async () => {
+      const addToCart = vi.fn(async () => ({ cartPage: null }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it.each([
     ["cart_disabled", "Add to cart is switched off for this store right now."],
     ["not_for_sale", "This product isn't for sale right now."],

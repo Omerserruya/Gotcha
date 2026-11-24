@@ -2566,13 +2566,22 @@ window.__gotchaShopifyChatApp = function (boot) {
    * the merchant's own cart, no Admin credential anywhere near the page,
    * and no order created from chat.
    */
+  /**
+   * How long an add may take before the card says the store did not answer
+   * (Teva Market, 2026-11-24: the server validated five adds and the visitor
+   * saw nothing at all). A store that answers later still turns the card to
+   * "added", so it never says "failed" over a line that is in the cart.
+   */
+  var ADD_TIMEOUT_MS = 10000;
+
   function addToCart(product, vState, repaint) {
     vState.busy = true;
     vState.error = null;
     repaint();
     track("add_to_cart_attempted", { productId: product.productId });
 
-    api("/cart/validate", {
+    var timedOut = false;
+    var adding = api("/cart/validate", {
       productId: product.productId,
       variantId: vState.variantId,
       quantity: vState.quantity,
@@ -2607,7 +2616,27 @@ window.__gotchaShopifyChatApp = function (boot) {
             return j;
           });
         });
-      })
+      });
+    var timer = null;
+    var deadline = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        var e = new Error("unavailable");
+        e.timedOut = true;
+        reject(e);
+      }, ADD_TIMEOUT_MS);
+    });
+    // The store answered after the card said it did not: the truth wins.
+    adding.then(function () {
+      clearTimeout(timer);
+      if (!timedOut) return;
+      vState.error = null;
+      vState.done = true;
+      repaint();
+      notifyThemeCartChanged();
+    }, function () { clearTimeout(timer); });
+
+    Promise.race([adding, deadline])
       .then(function () {
         vState.busy = false;
         vState.done = true;
