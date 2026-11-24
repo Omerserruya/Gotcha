@@ -614,6 +614,23 @@ describe("★ replay 8 (c28a2a0e): missing what she asked goes to a person both 
   });
 });
 
+describe("★ the final replay's blocker (189f3658): a fake transfer never goes out as an answer", () => {
+  it("re-asked; twice: the approved line with a real hand-over", async () => {
+    const bad = { reply: "אין לי זמן חזרה מדויק. העברתי את הפנייה לבדיקה, וכרגע אין עדכון על מועד חזרה." };
+    const d = deps([respond(bad), respond(bad, "r2")]);
+    const r = await runV3Turn(say("מתי יחזרו אליי בבקשה?"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/team or a person will check/);
+    expect(r.reply).toBe(HAND);
+    expect(r.handoff).not.toBeNull();
+  });
+  it("salvage drops the transfer sentence when a real answer remains", async () => {
+    const bad = { reply: "הגדול ביותר במלאי הוא משטח 60x40 במידות הכי רחבות. העברתי את השאלה לבדיקה מול הצוות.", claims: [{ kind: "size", value: "60x40", sourceId: "P1" }, { kind: "stock", value: "במלאי", sourceId: "P1" }] };
+    const adapter = vi.fn(async () => ({ ok: true, result: [{ id: 3, name: "משטח 60x40", stock_status: "instock", description: "60x40" }] }));
+    const r = await runV3Turn(say("מה המשטח הכי גדול שיש לכם?"), deps([respond(bad), respond(bad, "r2")], { adapter }));
+    expect(r.reply).toBe("הגדול ביותר במלאי הוא משטח 60x40 במידות הכי רחבות.");
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);

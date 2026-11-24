@@ -123,7 +123,7 @@ const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזו�
  */
 const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה)(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
-const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
+const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
 /** A product search that found nothing fitting, said to the customer. */
 const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;

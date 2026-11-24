@@ -206,3 +206,18 @@ describe("★ the 2e4bc5f1 replay (2026-11-23): the data's material replaces a w
     expect(noteOrThanks("לצוות - מתי זה מגיע?", true, false, false)).toBe(false);
   });
 });
+
+describe("★ a first-person transfer with nothing behind it (2026-11-24, the final v3 replay)", () => {
+  it("both replay sentences, and the other forms, are team claims; the approved line is not", async () => {
+    const { claimsTeam, transferClaimed } = await import("../services/reply-engine/gates");
+    for (const t of [
+      "אין לי זמן חזרה מדויק. העברתי את הפנייה לבדיקה, וכרגע אין עדכון על מועד חזרה.",
+      "לא אוכל לקבוע מה הגדול ביותר. העברתי את השאלה לבדיקה מול הצוות.",
+      "הבקשה הועברה לטיפול.", "נעביר את הפרטים לנציג.", "זה בבדיקה מול הצוות.", "נבדוק ונחזור אלייך.", "הם יבדקו את זה.",
+    ]) expect(claimsTeam(t), t).toBe(true);
+    expect(transferClaimed("מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.")).toBe(false);
+    expect(transferClaimed("מעבירים אותך לנציג אנושי שימשיך לטפל בבקשה.")).toBe(false);
+    expect(claimsTeam("המשטח מגיע בשחור. מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.")).toBe(false);
+    for (const t of ["אפשר להעביר את המשטח בין חדרים בקלות.", "המשלוח מועבר לחברת השילוח תוך יומיים.", "הגלגלים מעבירים את המשקל באופן שווה."]) expect(transferClaimed(t), t).toBe(false);
+  });
+});
