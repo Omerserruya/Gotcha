@@ -76,7 +76,9 @@ router.post("/v3/turn", async (req: Request, res: Response) => {
   try {
     const r = await runV3Turn({ tenantId, conversationId, aiAgentId, inboundIds: inboundIds.map(String), turnId, closedHours, pipelineMs, signal: ac.signal });
     const { result: _legacy, ...out } = r;
-    res.json(out);
+    // Store links carry our tracking (commerce-measure/egress.ts), on the text as it goes out: after the last gate
+    // and the audit, on a copy, never in the reply's way.
+    res.json(await tagBotReply(tenantId, conversationId, out));
   } catch (err: any) {
     if (err?.name === "AbortError" || String(err?.code ?? "").startsWith("v3_turn_") || ac.signal.aborted) {
       console.log(`[ai-bot/v3] aborted conv=${conversationId} turn=${turnId} (superseded)`);
