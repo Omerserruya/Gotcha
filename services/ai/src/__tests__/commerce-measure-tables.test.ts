@@ -16,19 +16,30 @@ function fakeDb() {
   return {
     events, tokens,
     commerceEvent: {
-      create: async ({ data }: any) => {
-        if (events.some((e) => e.tenantId === data.tenantId && e.dedupeKey === data.dedupeKey)) throw new P2002("unique");
-        events.push({ ...data, unitPrice: data.unitPrice == null ? null : { toString: () => String(data.unitPrice) } });
-        return data;
+      // A write that throws on a repeat makes Prisma log the error: the store must skip duplicates instead.
+      create: async () => { throw new Error("create logs a unique violation; use createMany skipDuplicates"); },
+      createMany: async ({ data, skipDuplicates }: any) => {
+        let count = 0;
+        for (const d of data) {
+          if (events.some((e) => e.tenantId === d.tenantId && e.dedupeKey === d.dedupeKey)) { if (!skipDuplicates) throw new P2002("unique"); continue; }
+          events.push({ ...d, unitPrice: d.unitPrice == null ? null : { toString: () => String(d.unitPrice) } });
+          count++;
+        }
+        return { count };
       },
       findUnique: async ({ where }: any) => events.find((e) => e.tenantId === where.tenantId_dedupeKey.tenantId && e.dedupeKey === where.tenantId_dedupeKey.dedupeKey) ?? null,
       findMany: async ({ where }: any) => events.filter((e) => e.tenantId === where.tenantId && e.at >= where.at.gte && e.at <= where.at.lte),
     },
     commerceLinkToken: {
-      create: async ({ data }: any) => {
-        if (tokens.some((t) => t.token === data.token || t.conversationId === data.conversationId)) throw new P2002("unique");
-        tokens.push(data);
-        return { token: data.token };
+      create: async () => { throw new Error("create logs a unique violation; use createMany skipDuplicates"); },
+      createMany: async ({ data, skipDuplicates }: any) => {
+        let count = 0;
+        for (const d of data) {
+          if (tokens.some((t) => t.token === d.token || t.conversationId === d.conversationId)) { if (!skipDuplicates) throw new P2002("unique"); continue; }
+          tokens.push(d);
+          count++;
+        }
+        return { count };
       },
       findUnique: async ({ where }: any) => tokens.find((t) => (where.token ? t.token === where.token : t.conversationId === where.conversationId)) ?? null,
     },

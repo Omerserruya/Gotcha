@@ -5,6 +5,7 @@
  * - each add, failure and order is one row; (tenant, dedupeKey) is unique, so an order counts once even when two
  *   pollers or webhooks race
  * - a conversation has one token (conversation_id is unique); a race reads back the winner's
+ * - a repeat is not an error: writes skip duplicates (ON CONFLICT DO NOTHING), so Prisma logs nothing for it
  * - ids and amounts only
  */
 import crypto from "crypto";
@@ -18,19 +19,15 @@ export function newLinkToken(): string {
   return t;
 }
 
-const isUniqueViolation = (err: any) => err?.code === "P2002";
 const n = (v: any): number | null => (v == null ? null : Number(v));
 
 export function tablesCommerceStore(db: any = prisma, mint: () => string = newLinkToken): CommerceStore {
   const create = async (data: Record<string, unknown>): Promise<WriteResult> => {
-    try {
-      await db.commerceEvent.create({ data });
-      return "recorded";
-    } catch (err) {
-      if (isUniqueViolation(err)) return "duplicate";
-      throw err;
-    }
+    const r = await db.commerceEvent.createMany({ data: [data], skipDuplicates: true });
+    return r?.count ? "recorded" : "duplicate";
   };
+  const tokenOf = async (conversationId: string) =>
+    db.commerceLinkToken.findUnique({ where: { conversationId }, select: { token: true, tenantId: true } });
   return {
     durable: true,
     recordAddToCart: (e) => create({
@@ -52,18 +49,14 @@ export function tablesCommerceStore(db: any = prisma, mint: () => string = newLi
       return !!row;
     },
     async linkToken(tenantId, conversationId, channel) {
-      const existing = await db.commerceLinkToken.findUnique({ where: { conversationId }, select: { token: true, tenantId: true } });
+      const existing = await tokenOf(conversationId);
       if (existing) return existing.tenantId === tenantId ? existing.token : null;
       for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const row = await db.commerceLinkToken.create({ data: { token: mint(), tenantId, conversationId, channel }, select: { token: true } });
-          return row.token;
-        } catch (err) {
-          if (!isUniqueViolation(err)) throw err;
-          // Another turn minted this conversation's token first, or (once in ~10^17) the token was taken.
-          const won = await db.commerceLinkToken.findUnique({ where: { conversationId }, select: { token: true, tenantId: true } });
-          if (won) return won.tenantId === tenantId ? won.token : null;
-        }
+        await db.commerceLinkToken.createMany({ data: [{ token: mint(), tenantId, conversationId, channel }], skipDuplicates: true });
+        // Ours, or the winner's when another turn minted this conversation's token first. None: the token itself was
+        // taken (once in ~10^17), so mint again.
+        const row = await tokenOf(conversationId);
+        if (row) return row.tenantId === tenantId ? row.token : null;
       }
       return null;
     },
