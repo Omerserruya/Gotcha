@@ -12,6 +12,7 @@ import type { EngineSkill } from "./skills";
 import { renderSkillList, splitInline } from "./skills";
 import { BANNED_HE, BANNED_EN } from "../reply-style-check.service";
 import { VOICE_RENDERED_MAX } from "@chatcenter/shared";
+import { voiceLinesFor } from "../historical-intelligence/voice-examples";
 import { renderOwnerRules, type OwnerRules } from "./owner-rules";
 
 function readPrompt(name: string): string {
@@ -131,9 +132,9 @@ const clip = (s: unknown, n: number) => String(s ?? "").replace(/\s+/g, " ").tri
  * lines kept. It was cut at 600 characters, so an owner's edit past that never arrived (2026-11-19). Rules only
  * (2026-10-25, Omer): a quoted example opening or closing from an old learner run is dropped, as the legacy prompt does.
  */
-export function voiceForPrompt(voice: unknown): string {
-  return String(voice ?? "")
-    .split("\n")
+export function voiceForPrompt(voice: unknown, customerAddress?: "feminine" | null): string {
+  // Real example replies marked feminine only for an employee that addresses customers in the feminine (voice-examples.ts).
+  return voiceLinesFor(String(voice ?? ""), customerAddress)
     .map((l) => l.replace(/[ \t]+/g, " ").trim().replace(/^#+\s*/, ""))
     .filter((l) => l && !/^- Example (?:opening|closing) in their voice:/.test(l))
     .join("\n")
@@ -202,7 +203,7 @@ export function buildStablePrefix(p: PrefixInput): string {
     // Prod replay 6: Tehila's address is only in "send returns to ...". Named for what the documents say it is.
     // Also beside a profile address with no street (prod replay 11).
     if (p.company.documentAddress) biz.push(`Address given in the business's documents for returns and pickup coordination: ${clip(quotedAddress(p.company.documentAddress), 120)}. Asked where the business is, give it as that address, not as a shop or a branch.`);
-    const voice = voiceForPrompt(p.company.observedVoice);
+    const voice = voiceForPrompt(p.company.observedVoice, p.customerAddress);
     if (voice) biz.push(`Voice (how this business really writes, follow it):\n${voice}`);
   } else {
     biz.push("(no business profile)");

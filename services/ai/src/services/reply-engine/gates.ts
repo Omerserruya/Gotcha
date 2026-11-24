@@ -8,6 +8,7 @@
  * service owns: the employee is ACTIVE, the tenant may spend AI, and the cost
  * budget allows a turn.
  */
+import { copiedExample } from "../historical-intelligence/voice-examples";
 import { checkAiAllowed } from "@chatcenter/shared";
 import { ungroundedPrices, stripPrices, checkReplyStyle, addressFormsUsed, ADDRESS_WORDS, thirdPersonSubjectBefore, type StyleViolationKind } from "../reply-style-check.service";
 import { validateActionHonesty } from "../action-honesty.service";
@@ -1743,6 +1744,8 @@ export interface Gate3Input {
   sourceText?: string;
   /** The owner's never list (BusinessPolicy.data.blockedTopics), as read this turn. */
   never?: string[];
+  /** The business's real example replies in its voice (style only): copying one is a re-ask. */
+  voiceExamples?: string[];
 }
 
 export function gate3(input: Gate3Input): Gate3Verdict {
@@ -1760,6 +1763,9 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   // problem whoever said it first.
   const neverHit = neverSaid(reply, i.never);
   if (neverHit.length) problems.push({ kind: "owner_never", claims: neverHit });
+  // A real example reply is the business's style, never this customer's answer (2026-11-24).
+  const copied = copiedExample(reply, i.voiceExamples);
+  if (copied) problems.push({ kind: "copied_example", claims: [copied] });
 
   // Shadow and replay judge a simulated write as live would see it: done, or awaiting approval.
   const simApproval = (t: ToolRunRecord) => t.decision === "simulated" && /awaiting_approval/.test(String(t.content ?? ""));
@@ -2411,6 +2417,7 @@ export function correctionNote(problems: ClaimProblem[], locale: "he" | "en", ow
   const lines = ["Your reply cannot be sent as is. Rewrite it once, fixing exactly this, and call respond again:"];
   for (const p of problems) {
     if (p.kind === "owner_never") lines.push(neverSaidNote(p.claims));
+    if (p.kind === "copied_example") lines.push(`- You copied one of the business's example replies ("${p.claims[0]}"). The examples only show how the business sounds: write your own words for this customer and this message, in that style, and take no fact from an example.`);
     if (p.kind === "ungrounded_price") lines.push(`- These prices are not in any tool result or the knowledge: ${p.prices.join(", ")}. Remove them or state only prices a tool returned.`);
     if (p.kind === "unsupported_action") lines.push(`- You said something was done that no tool did this turn, or that the team cannot be reached (${p.claims.join("; ")}). Say only what really happened. When it truly needs a person, hand over: set handoff.`);
     if (p.kind === "needless_handoff") lines.push("- Do NOT hand this over: a handoff silences you for the rest of the chat, and the customer did not ask for a person. Set handoff to null. Look first (the knowledge search results are above; the product or the order tool when it is about one) and answer from what you find. Only if they truly do not have it, say plainly that you do not have that information here, nothing more (never that the team will check or answer). A tool that failed once is not a reason: try it once more." + (owner?.handover ? " The one other reason is one of the business's own numbered hand-over rules: only if one of them truly is the reason, keep the handoff and set handoff_rule to its number." : ""));

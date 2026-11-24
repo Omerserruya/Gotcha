@@ -3,6 +3,7 @@ import { prisma, withHistoricalRecords } from "@chatcenter/shared";
 import { structuredCall } from "./llm";
 import { analyzeBrandVoice, renderVoiceStats, pairAgentReplies, renderSituationEvidence, type VoiceMessage } from "./brand-voice";
 import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT } from "./brand-voice-input";
+import { pickVoiceExamples, renderVoiceExamples, type VoiceExample } from "./voice-examples";
 import {
   recordEvent,
   tenantPromptLanguage,
@@ -216,12 +217,13 @@ export async function runBrandVoiceStage(args: {
     return { ok: true, detail: { stats: true, guidance: false } };
   }
 
+  const examples = pickVoiceExamples(pairs, stats.emojiMessageShare);
   await prisma.historicalImport.update({
     where: { id: importId },
-    data: { brandVoice: { ...stats, ...voice } as unknown as object },
+    data: { brandVoice: { ...stats, ...voice, examples } as unknown as object },
   });
 
-  const applied = await applyObservedVoice(tenantId, voice);
+  const applied = await applyObservedVoice(tenantId, voice, examples);
 
   await recordEvent(
     importId,
@@ -250,6 +252,7 @@ export async function runBrandVoiceStage(args: {
 async function applyObservedVoice(
   tenantId: string,
   voice: z.infer<typeof VoiceSchema>,
+  examples: VoiceExample[],
 ): Promise<boolean> {
   const profile = await prisma.businessProfile.findUnique({
     where: { tenantId },
@@ -260,7 +263,7 @@ async function applyObservedVoice(
 
   await prisma.businessProfile.update({
     where: { tenantId },
-    data: { observedVoice: renderObservedVoice(voice) },
+    data: { observedVoice: renderObservedVoice(voice, examples) },
   });
   return true;
 }
@@ -280,10 +283,10 @@ export function renderObservedVoice(voice: {
   greetingExample?: string;
   closingExample?: string;
   situations?: Partial<Record<"opening" | "price" | "out_of_stock" | "shipping" | "complaint" | "closing", string>>;
-}): string {
-  // Rules only (2026-10-25, Omer): the example opening and closing were real
-  // lines quoted into every prompt, and the agent opened every chat with them.
-  // They stay in the schema as the learner's own working, never rendered.
+}, examples: VoiceExample[] = []): string {
+  // The learner's own example opening and closing stay unrendered (2026-10-25: the agent opened every chat with
+  // them). Real short replies by the business's people are shown instead, labelled style-only (voice-examples.ts,
+  // Omer 2026-11-24).
   const lines = [voice.summary.trim(), "", voice.guidance.trim()];
   if (voice.emojiPalette.length) {
     lines.push(`- Emoji this business actually uses: ${voice.emojiPalette.join(" ")}. Use only these, and only as often as the guidance says.`);
@@ -297,5 +300,6 @@ export function renderObservedVoice(voice: {
     lines.push("", "How this business handles each moment (its agents' practice, as rules):");
     for (const [k, v] of situations) lines.push(`- ${LABEL[k] ?? k}: ${String(v).trim()}`);
   }
+  lines.push(...renderVoiceExamples(examples));
   return lines.join("\n");
 }

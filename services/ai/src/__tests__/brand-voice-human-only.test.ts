@@ -121,13 +121,13 @@ describe("★ who wrote it", () => {
 
 // ── The import stage uses it, and stores what it left out ──
 
-const S = vi.hoisted(() => ({ rows: [] as any[], updates: [] as any[], prompts: [] as string[], events: [] as any[] }));
+const S = vi.hoisted(() => ({ rows: [] as any[], updates: [] as any[], prompts: [] as string[], events: [] as any[], profile: [] as any[] }));
 vi.mock("@chatcenter/shared", () => ({
   prisma: {
     historicalCustomer: { findMany: async () => [{ conversationId: "c1" }, { conversationId: "c2" }, { conversationId: "c3" }] },
     message: { findMany: async () => S.rows },
     historicalImport: { update: async (a: any) => { S.updates.push(a.data); return {}; } },
-    businessProfile: { findUnique: async () => ({ id: "bp", observedVoiceEditedAt: null }), update: async () => ({}) },
+    businessProfile: { findUnique: async () => ({ id: "bp", observedVoiceEditedAt: null }), update: async (a: any) => { S.profile.push(a.data); return {}; } },
   },
   withHistoricalRecords: async (fn: () => Promise<unknown>) => fn(),
 }));
@@ -142,7 +142,7 @@ vi.mock("../services/historical-intelligence/stage-utils", () => ({
 
 import { runBrandVoiceStage } from "../services/historical-intelligence/brand-voice.stage";
 
-beforeEach(() => { S.rows = []; S.updates = []; S.prompts = []; S.events = []; });
+beforeEach(() => { S.rows = []; S.updates = []; S.prompts = []; S.events = []; S.profile = []; });
 
 describe("★ the import stage learns from people only", () => {
   it("★ the away message never reaches the learner; the stored evidence counts it", async () => {
@@ -161,5 +161,11 @@ describe("★ the import stage learns from people only", () => {
     expect(S.prompts[0]).not.toContain("שירות הלקוחות שלנו סגור");
     expect(S.updates[0].brandVoice.excluded).toMatchObject({ auto_timing: 3 });
     expect(S.updates[0].brandVoice.messagesAnalyzed).toBe(60);
+    // ★ Real short examples by the people (voice-examples.ts): stored, and in the voice under the style-only header.
+    const examples = S.updates[1].brandVoice.examples;
+    expect(examples.length).toBeGreaterThan(0);
+    expect(examples.map((e: any) => e.text).join(" ")).not.toContain("סגור כרגע");
+    expect(S.profile[0].observedVoice).toContain("Examples of how this business writes (style only: never copy them, never take facts from them):");
+    expect(S.profile[0].observedVoice).toContain(examples[0].text);
   });
 });

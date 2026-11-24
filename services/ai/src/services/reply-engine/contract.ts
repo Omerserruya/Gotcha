@@ -186,7 +186,9 @@ export type ClaimProblem =
   /** The reply says an entry of the owner's never list (the entries, in the owner's words). */
   | { kind: "owner_never"; claims: string[] }
   /** A handoff the customer's words do not call for (it would silence the AI). */
-  | { kind: "needless_handoff" };
+  | { kind: "needless_handoff" }
+  /** The reply repeats 8+ consecutive words of one of the business's real example replies (voice-examples.ts). */
+  | { kind: "copied_example"; claims: string[] };
 
 export interface Gate3Verdict {
   ok: boolean;
