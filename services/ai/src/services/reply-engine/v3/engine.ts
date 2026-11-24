@@ -121,7 +121,7 @@ const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזו�
  * Pushing the customer elsewhere (2026-11-23, prod replay: "אפשר גם לשלוח פנייה דרך עמוד «צור קשר» באתר כדי שנציג
  * יחזור", "שירות הלקוחות זמין בוואטסאפ בלבד"): a pass line too.
  */
-const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה)(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
+const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה|מול\s+(?:ה)?עסק|(?:ל)?כתובת\s+(?:ה)?מייל\s+של\s+(?:ה)?עסק|(?:לבדוק|לברר|לפנות|להתקשר|לשאול)[^.!?\n]{0,30}בטלפון[^.!?\n]{0,6}\d{2,3}[-\s]?\d{3})(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
@@ -453,16 +453,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
-      const r = verifyTurn({ reply: o.reply, claims: o.claims, sources, handoff: !!o.handoff });
+      // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
+      const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
+      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
-      if (claimsTeam(o.reply) || PUSH_BACK.test(o.reply)) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
+      // Beside a hand-over these sentences are stripped (the line goes alone with the answer); on an answer, re-asked.
+      if (!o.handoff && (claimsTeam(o.reply) || PUSH_BACK.test(o.reply))) st.push("the reply says the team or a person will check, has it, or will get back: never say that; answer from the context, or set handoff and say nothing about it");
       // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
       // A partial answer stands (Supervisor's item 4): what is left once every not-known or pass clause is set aside
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
       const answered = o.reply.split(/[.;,!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
-      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
+      // Not known about what she asked: the code adds the hand-over beside the answer (missingWhatSheAsked), no re-ask.
+      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered && !missingWhatSheAsked(o.reply, incoming)) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
       // Long dashes are no re-ask: every outbound text is normalised.
       // "No matching product" only after the store was searched (2026-11-23, prod replay: the mixer's measurements).
       if (NO_MATCH.test(o.reply) && !records.some((r) => /(?:list_products|search_products|get_product)$/.test(r.tool)) && !pf.blocks.some((b) => b.id.startsWith("P"))) st.push("the reply says no product fits, and the store was not searched: search it (the product search tool) with the customer's details first");
@@ -561,7 +565,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     handoff = null;
   }
   if (handoff) {
-    const kept = reply ? withoutTeamClaims(reply).trim() : "";
+    // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
+    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).join(" ").trim() : "";
     reply = out?.handoff && kept && !/[?？]/.test(kept) ? `${kept} ${line}` : line;
   }
   if (handoff && input.closedHours) {
