@@ -204,6 +204,8 @@ model Tenant {
   @@map("tenants")
   customerNotes CustomerNote[]
   supportSessions SupportSession[]
+  commerceEvents     CommerceEvent[]
+  commerceLinkTokens CommerceLinkToken[]
 }
 
 /// Admin-configured runtime settings that must SURVIVE a restart.
@@ -7786,6 +7788,60 @@ enum UsageDispatchStatus {
 /// unique on (platform, externalShopId) is the constraint that makes
 /// cross-tenant capture impossible: a shop already claimed cannot be attached
 /// to a second workspace by anything a user is able to type.
+/// Commerce measurement (2026-11-24): one row per add-to-cart in our chat (success only), per failed add-to-cart
+/// (counted apart, no value), and per order attributed to the AI chat (once per order). Ids and amounts only:
+/// never a phone, an email or a name. Written and read only through services/ai commerce-measure/store.ts.
+model CommerceEvent {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  /// "add_to_cart" | "add_to_cart_failed" | "order_attributed"
+  kind           String
+  conversationId String?  @map("conversation_id")
+  channel        String?
+  /// "widget_card" | "chat_link" (add-to-cart rows)
+  source         String?
+  /// "woocommerce" | "shopify"
+  storePlatform  String   @map("store_platform")
+  productId      String?  @map("product_id")
+  variantId      String?  @map("variant_id")
+  quantity       Int?
+  unitPrice      Decimal? @map("unit_price") @db.Decimal(14, 2)
+  currency       String?
+  lineValue      Decimal? @map("line_value") @db.Decimal(14, 2)
+  orderId        String?  @map("order_id")
+  orderTotal     Decimal? @map("order_total") @db.Decimal(14, 2)
+  /// "token" | "utm" | "contact" (order rows)
+  matchedBy      String?  @map("matched_by")
+  failCode       String?  @map("fail_code")
+  /// Unique per tenant: "order:<platform>:<orderId>" makes each order count once.
+  dedupeKey      String   @map("dedupe_key")
+  /// When it happened (the order's own time for an order).
+  at             DateTime
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, kind, at])
+  @@map("commerce_events")
+}
+
+/// The opaque gc= token a store link the bot sent carries (2026-11-24): one per conversation, mapped back here
+/// only. The token is random; it holds no tenant, conversation or customer detail.
+model CommerceLinkToken {
+  token          String   @id
+  tenantId       String   @map("tenant_id")
+  /// Plain id (no cascade across the conversation's own lifecycle).
+  conversationId String   @unique @map("conversation_id")
+  channel        String
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("commerce_link_tokens")
+}
+
 model CommerceConnection {
   id       String           @id @default(cuid())
   tenantId String           @map("tenant_id")

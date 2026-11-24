@@ -5,9 +5,9 @@
  * Kept: an add-to-cart (success only), a failed add-to-cart (counted apart, no value), an attributed order (once
  * per order), and the conversation behind each link token. Ids and amounts only: never a phone, an email or a name.
  *
- * Until a durable store is chosen this module stores NOTHING: `durable` is false, writes say "not_stored" and log
- * ids only, a conversation gets no token (links carry utm only), and the attribution work that would need the
- * store is skipped by its callers.
+ * Without the tables this module stores NOTHING: `durable` is false, writes say "not_stored" and log ids only, a
+ * conversation gets no token (links carry utm only), and the attribution work that would need the store is
+ * skipped by its callers. With them (commerceStore() below), everything is kept in the tables.
  */
 
 export type StorePlatform = "woocommerce" | "shopify";
@@ -113,12 +113,49 @@ export const unstoredCommerceStore: CommerceStore = {
 };
 
 let current: CommerceStore = unstoredCommerceStore;
+let checkedAt = 0;
+let forced = false;
+const RECHECK_MS = 10 * 60_000;
 
+/**
+ * The store in use: the tables (tables-store.ts) once migration 20261124150000_commerce_measurement is applied,
+ * else nothing is stored. Checked in the background, again every 10 minutes until the tables are there, so a
+ * build that ships before the migration is applied simply stores nothing. COMMERCE_MEASURE_STORE=off keeps it off.
+ */
 export function commerceStore(): CommerceStore {
+  if (!forced && current === unstoredCommerceStore && Date.now() - checkedAt > RECHECK_MS) {
+    checkedAt = Date.now();
+    void detectCommerceTables().catch(() => undefined);
+  }
   return current;
+}
+
+/** Whether the tables exist (and the store is not switched off); sets the store in use accordingly. */
+export async function detectCommerceTables(db?: any, env: Record<string, string | undefined> = process.env): Promise<boolean> {
+  if (forced) return current.durable;
+  if (String(env.COMMERCE_MEASURE_STORE ?? "").toLowerCase() === "off") { current = unstoredCommerceStore; return false; }
+  try {
+    const d = db ?? (await import("@chatcenter/shared")).prisma;
+    const rows: any[] = await d.$queryRawUnsafe(
+      `SELECT (to_regclass('public.commerce_events') IS NOT NULL AND to_regclass('public.commerce_link_tokens') IS NOT NULL) AS ok`,
+    );
+    if (rows?.[0]?.ok === true) {
+      const { tablesCommerceStore } = await import("./tables-store");
+      current = tablesCommerceStore(db);
+      console.log("[commerce] measurement tables found: storing");
+      return true;
+    }
+    current = unstoredCommerceStore;
+    return false;
+  } catch {
+    current = unstoredCommerceStore;
+    return false;
+  }
 }
 
 /** Tests only. */
 export function setCommerceStoreForTests(s: CommerceStore | null): void {
   current = s ?? unstoredCommerceStore;
+  forced = !!s;
+  checkedAt = Date.now();
 }
