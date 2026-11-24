@@ -1,7 +1,8 @@
 /**
- * The bot's replies, with the tenant's store links tagged (links.ts), at the one place every engine's reply leaves
- * this service: POST /api/ai-bot/reply (v2, v3 and the legacy path, for WhatsApp, Instagram, the website widget and
- * Shopify chat alike). The cross-sell cards the widget route writes itself are tagged where they are built.
+ * The bot's replies, with the tenant's store links tagged (links.ts), where every engine's reply leaves this service:
+ * POST /api/ai-bot/reply (v2 and the legacy path, for WhatsApp, Instagram, the website widget and Shopify chat alike)
+ * and, on the lines that have it, POST /api/ai-bot/v3/turn (after the turn's last gate: the tag never changes what the
+ * gate or the audit saw). The cross-sell cards the widget route writes itself are tagged where they are built.
  * Sandbox turns call the engine directly and are never tagged.
  *
  * Never in the way of a reply: any failure here sends the reply as it was.

@@ -139,6 +139,29 @@ describe("★ the reply's way out", () => {
     expect(a.reply).toContain(`gc=${tok}`);
     expect(b.reply).toContain(`gc=${tok}`);
   });
+  it("★ a v3 turn's output: the reply and its cards tagged; the card state, claims, hand-over and trace as they were", async () => {
+    const s = memoryStore();
+    setCommerceStoreForTests(s);
+    const card = { focus: "צעיף משי", shown: [{ title: "צעיף משי", url: "https://alea.co.il/p/scarf" }] };
+    const claims = [{ kind: "fact", text: "https://alea.co.il/p/scarf" }];
+    const trace = { outcome: "answered", lastGate: "https://alea.co.il/p/scarf" };
+    const out = {
+      reply: "יש לנו את צעיף המשי: https://alea.co.il/p/scarf.",
+      claims, handoff: null, actions: [], card, sideEffect: false, trace, auditId: "a1",
+      structuredMessages: [{ messageType: "product_card", body: "", metadata: { productUrl: "https://alea.co.il/p/scarf", imageUrl: "https://alea.co.il/i/scarf.jpg" } }],
+    };
+    const before = JSON.stringify(out);
+    const r = await tagBotReply("t1", "c1", out, db());
+    const tok = [...s.tokens.keys()][0];
+    expect(r.reply).toBe(`יש לנו את צעיף המשי: https://alea.co.il/p/scarf?utm_source=gotcha&utm_medium=whatsapp&utm_campaign=ai_chat&gc=${tok}.`);
+    expect(r.structuredMessages[0].metadata).toEqual({ productUrl: `https://alea.co.il/p/scarf?utm_source=gotcha&utm_medium=whatsapp&utm_campaign=ai_chat&gc=${tok}`, imageUrl: "https://alea.co.il/i/scarf.jpg" });
+    expect(r.card).toBe(card);
+    expect(r.claims).toBe(claims);
+    expect(r.trace).toBe(trace);
+    expect([r.handoff, r.auditId, r.sideEffect]).toEqual([null, "a1", false]);
+    // The turn's own object (what its last gate and audit saw) is never changed.
+    expect(JSON.stringify(out)).toBe(before);
+  });
   it("any failure: the reply as it was", async () => {
     setCommerceStoreForTests(memoryStore());
     const down = { ...db(), conversation: { findFirst: async () => { throw new Error("db down"); } } };
