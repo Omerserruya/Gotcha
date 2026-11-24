@@ -653,6 +653,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     reply = null;
     (trace as any).storeDecidesHandoff = true;
   }
+  // A customer's real text never ends in silence (2026-11-24, prod Smoovee ...e39853 turn eea915d9: "תמי 4", the model's
+  // respond had an empty reply and no hand-over, 133 tokens of claims and card, and nothing was sent). An empty answer on
+  // the main route is a real hand-over with the approved line. Small talk (the micro route) and the edges stay as they are.
+  if (!handoff && out && !skipModel && router === "main" && !reply && String(incoming ?? "").trim()) {
+    handoff = "the model gave an empty reply to a customer's message";
+    sideEffect = true;
+    out = { ...out, reply: "", handoff };
+    (trace as any).emptyReplyHandoff = true;
+  }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).join(" ").trim() : "";

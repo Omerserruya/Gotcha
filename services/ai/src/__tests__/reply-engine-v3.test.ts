@@ -1001,3 +1001,24 @@ describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, an
     for (const x of ["שואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות.", "אפשר לבחור צבע בחנות.", "משלוח תוך 3 ימי עסקים."]) expect([x, STORE_DECIDES.test(x)]).toEqual([x, false]);
   });
 });
+
+describe("★ a customer's text never ends in silence (2026-11-24, prod Smoovee ...e39853 turn eea915d9)", () => {
+  it("the prod turn: \"תמי 4\", the model answered with an empty reply and no hand-over: the approved line, a real hand-over", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי מה מתאים לי לתמי 4?", createdAt: new Date("2026-11-24T18:01:00Z") },
+      { direction: "OUTBOUND", body: "לתמי 4 מתאים סמובי אלכסה.", createdAt: new Date("2026-11-24T18:01:17Z") },
+      { direction: "INBOUND", body: "תמי 4", createdAt: new Date("2026-11-24T18:01:31Z") },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "תמי 4" }, deps([respond({ reply: "", claims: [], card: { intent: "fit", stage: "advice" } })]));
+    expect(r.reply).toBe(HAND);
+    expect(r.handoff).not.toBeNull();
+    expect(r.result.escalation).not.toBeNull();
+    expect(r.trace.outcome).toBe("handoff");
+    expect((r.trace as any).emptyReplyHandoff).toBe(true);
+  });
+  it("small talk on the micro route may still go without words (unchanged)", async () => {
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: "" })]));
+    expect(r.trace.router).toBe("micro");
+    expect((r.trace as any).emptyReplyHandoff).toBeUndefined();
+  });
+});
