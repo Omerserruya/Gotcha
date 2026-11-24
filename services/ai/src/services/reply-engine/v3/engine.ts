@@ -123,7 +123,7 @@ const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזו�
  */
 const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|שירות\s+(?:ה)?לקוחות|מוקד\s+(?:ה)?שירות|(?:כדי\s+)?ש(?:נציג|נציגה)\s+(?:י|ת)חזור|נציג(?:ה)?\s+(?:י|ת)חזור|(?:י|נ)חזרו\s+אלי(?:ך|כם)|לפנות\s+(?:ל|אל)|תפנו\s+(?:ל|אל)|לשלוח\s+פנייה|טופס\s+(?:ה)?פנייה)(?![\u0590-\u05FF])|\b(?:contact (?:us|page|form|customer service)|customer service|reach out to)\b/iu;
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
-const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
+const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
 /** A product search that found nothing fitting, said to the customer. */
 const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;
@@ -145,7 +145,7 @@ function askStems(t: string): string[] {
  * hand-over; "האם המוצרים עמידים?" + "הטינט עמיד. על עמידות הגלוס לא מצוין" is an answer.
  */
 export function missingWhatSheAsked(reply: string, incoming: string): boolean {
-  const clauses = String(reply ?? "").split(/[.;!?\n]+/).map((x) => x.trim()).filter(Boolean);
+  const clauses = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter(Boolean);
   const nk = clauses.filter((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x));
   if (!nk.length) return false;
   const asked = new Set(askStems(incoming));
@@ -154,7 +154,7 @@ export function missingWhatSheAsked(reply: string, incoming: string): boolean {
 }
 
 export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<string, V3Source>): boolean {
-  const kept = String(reply ?? "").split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x)).join(" ");
+  const kept = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x)).join(" ");
   const ws = kept.split(/\s+/).filter(Boolean);
   if (ws.length < 6) return false;
   if ((claims ?? []).some((c) => c.kind !== "action" && !checkClaim(c, sources))) return true;
@@ -452,7 +452,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Omer: search before "don't know", and missing means a real hand-over. A "not known" with no hand-over: re-ask.
       // A partial answer stands (Supervisor's item 4): what is left once every not-known or pass clause is set aside
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
-      const answered = o.reply.split(/[.;!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
+      const answered = o.reply.split(/[.;,!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
       if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
       // Long dashes are no re-ask: every outbound text is normalised.
       // "No matching product" only after the store was searched (2026-11-23, prod replay: the mixer's measurements).
@@ -502,7 +502,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
       } else out = salvage(firstOut, firstV);
       // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
-      if (!out && router === "micro") { out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null }; (trace as any).template = true; }
+      if (!out && router === "micro") {
+        out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null };
+        (trace as any).template = true;
+        // The sent text is the template's (2026-11-24, replay 8: "בשמחה!" counted as invented sent); the drafts apart.
+        (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
+        trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
+      }
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }
@@ -518,6 +524,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
   let handoff = out?.handoff ?? handoffWhy;
+  // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
+  // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the
+  // answer stays beside the approved line. Omer: truly missing goes to a human.
+  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && missingWhatSheAsked(out.reply, incoming)) {
+    out = { ...out, handoff: "what the customer asked is not stated" };
+    handoff = out.handoff;
+    (trace as any).handoffAddedForMissing = true;
+  }
   // Superseded before anything was done: nothing is written, the next turn answers every message.
   live();
   if (handoff) sideEffect = true;
