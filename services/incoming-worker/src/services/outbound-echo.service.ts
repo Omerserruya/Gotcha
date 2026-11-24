@@ -1,5 +1,5 @@
 import { Job } from "bullmq";
-import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff } from "@chatcenter/shared";
+import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff, recordHandover } from "@chatcenter/shared";
 import type { MediaFacts } from "../workers/incoming.worker";
 
 /**
@@ -172,14 +172,20 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   // a flag the bot is free to ignore.
   const aiWasDriving = !conversation.isHandedOver && !conversation.assignedAgentId;
 
-  await prisma.conversation.update({
-    where: { id: conversation.id },
-    data: {
-      lastMessageAt: new Date(),
-      ...(aiWasDriving
+  await prisma.conversation.update({ where: { id: conversation.id }, data: { lastMessageAt: new Date() } });
+  // Through recordHandover (reason human_replied), so handled_by and the
+  // history row agree (Omer, 2026-11-24: any business-side person writing
+  // moves the conversation to a person). Also when someone was assigned but
+  // handled_by still said ai_agent: the column must say who drives it.
+  if (conversation.handledBy !== "human" || !conversation.isHandedOver) {
+    await recordHandover({
+      tenantId,
+      conversationId: conversation.id,
+      to: "human",
+      reason: "human_replied",
+      data: aiWasDriving
         ? {
             isHandedOver: true,
-            handledBy: "human",
             // OPEN, not WAITING. WAITING means "queued for a human to pick
             // up"; here the human already answered, and marking it WAITING
             // would put an already-handled chat back in the needs-attention
@@ -191,9 +197,9 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
             chatbotFlowId: null,
             chatbotNodeId: null,
           }
-        : {}),
-    },
-  });
+        : { isHandedOver: true },
+    });
+  }
 
   // The owner took it from the phone: in a workspace of one, it is theirs
   // (sole-member.ts). A conversation the echo created is a takeover too.

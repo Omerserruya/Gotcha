@@ -45,6 +45,8 @@ vi.mock("@chatcenter/shared", async () => {
     decryptCredentials: (v: any) => v,
     lastInboundAtForRecipient: async () => H.lastInbound,
     publishEvent: async (e: any) => { H.published.push(e); },
+    // human-replied-takeover.test covers the takeover; here only the reopen.
+    recordHandover: async () => null,
   };
 });
 vi.mock("../lib/socket", () => ({
@@ -94,8 +96,8 @@ describe("a person sends into a CLOSED conversation", () => {
     expect(upd2.include).toEqual({ assignedAgent: { select: { id: true, name: true, email: true } } });
   });
 
-  it("an open conversation sends no status event", async () => {
-    prisma.conversation.findFirst.mockResolvedValue(closed("WEBCHAT", { status: "OPEN" }));
+  it("an open conversation a person already has sends no status event", async () => {
+    prisma.conversation.findFirst.mockResolvedValue(closed("WEBCHAT", { status: "OPEN", handledBy: "human", isHandedOver: true }));
     await send();
     expect(H.emits.filter((e) => e.event === "conversation:updated")).toHaveLength(0);
     expect(H.published).toHaveLength(0);

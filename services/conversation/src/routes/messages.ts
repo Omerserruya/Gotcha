@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { reopenOnSend, applyReopenOnSend } from "../services/reopen-on-send";
+import { reopenOnSend, applyReopenOnSend, takeOverOnHumanReply } from "../services/reopen-on-send";
 import { z } from "zod";
 import fs from "fs";
 import path from "path";
@@ -142,6 +142,8 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
     // visitor socket and re-reads it on reconnect. Enqueuing an outbound
     // send here would only produce a no-op job and a misleading PENDING.
     if (channel === "WEBCHAT" || channel === "SHOPIFY_LIVE_CHAT") {
+      // A person answered: the AI stops here until it is returned (reopen-on-send).
+      await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
       const reopen = reopenOnSend(conversation, req.user as any);
       if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
       const message = await messageService.create({
@@ -186,7 +188,9 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
     if (refused) { res.status(refused.status).json(refused.body); return; }
 
     // A person writing into a CLOSED conversation reopens it (reopen-on-send);
-    // after the window check, so a refused send changes nothing.
+    // after the window check, so a refused send changes nothing. A person
+    // answering takes the conversation from the AI first (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
     const reopen = reopenOnSend(conversation, req.user as any);
     if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
 
@@ -331,6 +335,8 @@ router.post("/:conversationId/messages/template", validate(sendTemplateSchema), 
 
     const values = Object.fromEntries(Object.entries(variables ?? {}).map(([k, v]) => [k, String(v)]));
     const body = renderTemplateText(tmpl as any, values);
+    // A person sent it: the AI stops here until it is returned (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, "template");
     const message = await messageService.create({
       tenantId: req.tenantId!,
       conversationId,
@@ -438,6 +444,9 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     // (2026-10-10). The worker has no PUBLIC_URL of its own, so the origin
     // travels with the job.
     const publicBaseUrl = process.env.PUBLIC_URL || process.env.NEXT_PUBLIC_API_URL || "";
+
+    // A person sent it: the AI stops here until it is returned (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
 
     const message = await messageService.create({
       tenantId: req.tenantId!,

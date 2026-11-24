@@ -701,11 +701,23 @@ export async function claim(tenantId: string, conversationId: string, agentId: s
         where: { id: conversationId, tenantId },
         include: { assignedAgent: { select: { id: true, name: true, email: true } } },
       })
-    : await prisma.conversation.update({
-        where: { id: conversationId },
-        data: { assignedAgentId: agentId, isHandedOver: true },
-        include: { assignedAgent: { select: { id: true, name: true, email: true } } },
-      });
+    : await (async () => {
+        // Through recordHandover, so handled_by says a person drives it and the
+        // move has a history row (prod Alea 2026-11-23: a claim left handled_by
+        // at ai_agent with no row).
+        await recordHandover({
+          tenantId,
+          conversationId,
+          to: "human",
+          actorUserId: agentId,
+          reason: "takeover",
+          data: { assignedAgentId: agentId, isHandedOver: true },
+        });
+        return prisma.conversation.findFirst({
+          where: { id: conversationId, tenantId },
+          include: { assignedAgent: { select: { id: true, name: true, email: true } } },
+        });
+      })();
 
   if (!updated) throw Object.assign(new Error("Conversation not found"), { status: 404 });
 
