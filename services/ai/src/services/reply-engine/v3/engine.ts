@@ -308,7 +308,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : buildV3Prefix({
     customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
     agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },
-    company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: false, storePlatform, ownerRules,
+    // The channel shows cards when its product turn can stage them (cards.ts): the model is told so, as v2 tells it.
+    company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
   });
   const surface = router === "micro" ? { tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } } : await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
     .catch(() => ({ tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } }));

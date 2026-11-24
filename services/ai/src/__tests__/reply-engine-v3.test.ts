@@ -814,6 +814,16 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
     expect(productSlug("https://www.smoovee-ltd.com/he/product/%D7%90%D7%9C%D7%9B%D7%A1%D7%94/", HOSTS)).toBe("אלכסה");
     expect(productSlug("https://smoovee-ltd.com/he/shop/", HOSTS)).toBeNull();
   });
+  it("★ the model is told the channel shows cards only where cards are staged (v2's rule: name it, no link in the text)", async () => {
+    const d = webchat([ALEXA], cardTurn(), [respond({ reply: REPLY, claims: KCLAIMS })]);
+    await runV3Turn(say(ASK), d);
+    const prefix = String((d.generate.mock.calls[0] as any)[0].messages[0].content);
+    expect(prefix).toContain("Channel: WEBCHAT (shows product cards).");
+    expect(prefix).toContain("do not write its link or list prices in the text");
+    const wa = webchat([ALEXA], null, [respond({ reply: REPLY, claims: KCLAIMS })]);
+    await runV3Turn(say(ASK), wa);
+    expect(String((wa.generate.mock.calls[0] as any)[0].messages[0].content)).toContain("(text only, no cards).");
+  });
   it("a slow store: no card, past the wait", async () => {
     const slow = { staged: [], sendShopifyProducts: () => new Promise<any>(() => {}) };
     expect(await stageV3Cards(slow as any, [{ productId: "812" }], 20)).toEqual({ cards: [], why: "late" });
