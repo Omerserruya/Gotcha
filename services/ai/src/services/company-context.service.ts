@@ -38,7 +38,22 @@ export interface CompanyContext {
  * no profile exists or it has no organization name. Never throws - on error the
  * agent simply runs without the company block (degrades, doesn't break).
  */
+/**
+ * The replay's voice, in memory (scripts/replay-v2 --voice memory): a voice
+ * built from the tenant's history for this process only, used instead of the
+ * stored observedVoice so a new voice can be compared on real turns without
+ * writing it anywhere. Set by the replay script, never by the server. An empty
+ * string means "no voice".
+ */
+export const replayVoiceOverride = new Map<string, string>();
+
 export async function getCompanyContext(tenantId: string): Promise<CompanyContext | null> {
+  const ctx = await loadCompanyContext(tenantId);
+  if (!ctx || !replayVoiceOverride.has(tenantId)) return ctx;
+  return { ...ctx, observedVoice: replayVoiceOverride.get(tenantId) || null };
+}
+
+async function loadCompanyContext(tenantId: string): Promise<CompanyContext | null> {
   try {
     const bp: any = await (prisma as any).businessProfile.findUnique({
       where: { tenantId },

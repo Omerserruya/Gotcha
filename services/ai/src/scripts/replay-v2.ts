@@ -39,8 +39,13 @@ import { runReplyEngineTurn } from "../services/reply-engine/engine";
 import { ENGINE_PROMPT_VERSION } from "../services/reply-engine/prompt";
 import { isCannedTeamLine, automatedInbound, claimsTeam, promisesPerson } from "../services/reply-engine/gates";
 import { HANDOFF_LINE } from "../services/reply-engine/engine";
+import { replayVoiceOverride } from "../services/company-context.service";
+import { collectHumanVoice, learnVoice } from "../services/voice-learn";
+import { machineReason, toRawVoiceMessage } from "../services/historical-intelligence/brand-voice-input";
+import { isPlaceholder } from "../services/historical-intelligence/brand-voice";
+import { judgeTurn, judgeRow, JUDGE_TABLE_HEAD, newTally, tally } from "./replay-voice-judge";
 
-interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null }
+interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null; voice: "stored" | "memory"; judge: boolean }
 
 export function parseArgs(argv: string[]): Args {
   const get = (k: string) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
@@ -63,6 +68,11 @@ export function parseArgs(argv: string[]): Args {
     ids: parseIds(get("--ids")),
     // Pinned turns: exactly these customer messages (2026-11-23: the 51 team-pass turns of the Q1b list).
     turns,
+    // "memory": the voice is built from the tenant's history in this process and used instead of the
+    // stored observedVoice; nothing is written (2026-11-24). Default: the stored voice.
+    voice: parseVoice(get("--voice")),
+    // The blind judge: on turns a person really answered, "which reply did the business write?".
+    judge: argv.includes("--judge"),
   };
 }
 
@@ -90,6 +100,13 @@ export function teamPassVerdict(sentAfter: string[], reply: string | null | unde
   return { before, after: handedOver ? "handoff" : text.trim() ? "answered" : "silent", passLines, transferClaim: !handedOver && (passLines > 0 || promisesPerson(own)) };
 }
 
+/** "--voice stored|memory"; anything else is refused, never ignored. */
+export function parseVoice(v: string | undefined): "stored" | "memory" {
+  if (v === undefined || v === "stored") return "stored";
+  if (v === "memory") return "memory";
+  throw new Error(`--voice must be stored or memory, got ${JSON.stringify(v)}`);
+}
+
 /** "--ids a,b,c" or "--ids @file" (one id per line or comma separated); null when absent; empty is refused. */
 export function parseIds(v: string | undefined, read: (p: string) => string = (p) => fs.readFileSync(p, "utf8")): string[] | null {
   if (v === undefined) return null;
@@ -107,7 +124,7 @@ export function parseBefore(v: string | undefined): Date | null {
   return new Date(t);
 }
 
-export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip }
+export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip; sentAfterHuman?: string[] }
 
 /** Why live would not have called the AI for this message (the worker's Gate 1, as of it). */
 export type ReplaySkip = "handed_over" | "human_owned" | "owner_recent" | "automated";
@@ -362,7 +379,7 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
         // With pinned ids and --before, only the messages before it: the same turns run after run.
         where: { tenantId, conversationId: c.id, origin: "LIVE", ...(args.ids && args.before ? { createdAt: { lt: args.before } } : {}) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { id: true, direction: true, body: true, createdAt: true, senderName: true, metadata: true, origin: true, messageType: true },
+        select: { id: true, direction: true, body: true, createdAt: true, senderName: true, metadata: true, origin: true, messageType: true, broadcastId: true },
       });
       const handovers: any[] = await db.conversationHandover?.findMany({
         where: { tenantId, conversationId: c.id }, orderBy: { at: "asc" }, select: { toHandler: true, at: true },
@@ -395,12 +412,16 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
           ?? (automatedInbound({ channel: c.channel, sender: c.customerExternalId, body: m.body, metadata: m.metadata, platformSender }) ? "automated" as const : null);
         // What actually went out after this message, until the customer's next one.
         const sentAfter: string[] = [];
+        // What a PERSON at the business sent (the judge's real reply): the voice filter's author rule.
+        const sentAfterHuman: string[] = [];
         for (let j = i + 1; j < msgs.length && msgs[j].direction !== "INBOUND"; j++) {
           const kind = (msgs[j].metadata as any)?.kind;
           if (kind === "interim_ack" || kind === "holding" || msgs[j].messageType === "system") continue;
           sentAfter.push(`${msgs[j].senderName ?? "?"}: ${String(msgs[j].body ?? "").trim()}`);
+          const raw = toRawVoiceMessage({ ...msgs[j], conversationId: c.id });
+          if (!machineReason(raw) && String(raw.body).trim() && !isPlaceholder(raw.body)) sentAfterHuman.push(String(raw.body).trim());
         }
-        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId, ...(skip ? { skip } : {}) });
+        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId, ...(skip ? { skip } : {}), ...(sentAfterHuman.length ? { sentAfterHuman } : {}) });
         // A skipped turn costs no model call: only the ones that run count against the cap.
         if (!skip) total++;
       }
@@ -450,6 +471,7 @@ async function main() {
 
   const md: string[] = [`# Reply engine v2 replay (${new Date().toISOString()})`, "", reportHeadLine(process.env.REPLY_ENGINE_MODEL || process.env.OPENAI_DEFAULT_MODEL || "default"), ""];
   const summaries: TenantSummary[] = [];
+  const judgeRows: string[] = [];
   const replayed = new Set<string>();
   // The team-pass verdicts of a --turns run (numbers only: safe for the console).
   const passTally = { turns: 0, before: { team_pass: 0, handoff: 0, answer: 0, nothing: 0 }, after: { handoff: 0, answered: 0, silent: 0 }, passLines: 0, transferClaims: 0, knowledgeSearched: 0, unlookedPass: 0 };
@@ -465,6 +487,23 @@ async function main() {
     const rewriteMs: number[] = [];
     const autoMs: number[] = [];
     md.push(`## Tenant ${tenantId}`, "");
+    // The business's real writing (the judge's yardstick) and, with --voice memory, the voice built from it.
+    const judged = { n: 0, fooled: 0 };
+    const botStyle = newTally();
+    const realStyle = newTally();
+    let voiceLabel = "stored";
+    if (args.voice === "memory" || args.judge) {
+      const human = await withCrossTenantAccess(() => collectHumanVoice(tenantId));
+      for (const r of human.replies) tally(realStyle, r.body);
+      md.push(`- people's replies: ${human.stats.messagesAnalyzed} in ${human.stats.conversationsAnalyzed} conversations; excluded ${JSON.stringify(human.excluded)}`);
+      if (args.voice === "memory") {
+        const learned = await withCrossTenantAccess(() => learnVoice(tenantId, human, "replay_brand_voice"));
+        replayVoiceOverride.set(tenantId, learned.status === "learned" ? learned.text : "");
+        voiceLabel = learned.status === "learned" ? "memory" : `memory:${learned.status}`;
+        md.push(`- voice: built in memory (${learned.status}); not stored`, ...(learned.status === "learned" ? ["", "```", learned.text, "```"] : []));
+      }
+      md.push("");
+    }
     let lastConv = "";
     for (const t of turns) {
       replayed.add(t.conversationId);
@@ -534,6 +573,14 @@ async function main() {
           if ((r.trace?.gate3?.problems ?? []).some((p: any) => p.kind === "unlooked_pass")) passTally.unlookedPass++;
         }
         if (r.trace?.teamQuestionRepeat) s.teamQuestionRepeats++;
+        let judgeLine: string | null = null;
+        if (args.judge && r.reply) {
+          tally(botStyle, r.reply);
+          if (t.sentAfterHuman?.length) {
+            const j = await withCrossTenantAccess(() => judgeTurn({ tenantId, turnId: t.messageId, customer: t.body, real: t.sentAfterHuman!.join("\n"), bot: r.reply }));
+            if (j) { judged.n++; if (j.fooled) judged.fooled++; judgeLine = `- judge: ${j.fooled ? "picked the bot (fooled)" : "picked the person"}; the person wrote: ${oneLine(t.sentAfterHuman.join(" / "), 400)}`; }
+          }
+        }
         md.push(
           `**Customer:** ${oneLine(t.body)}`,
           "",
@@ -547,6 +594,7 @@ async function main() {
           `- gate3: ${r.trace?.gate3?.rewrite ?? "?"}${r.trace?.gate3?.problems?.length ? ` [${r.trace.gate3.problems.map((p: any) => p.kind).join(", ")}]` : ""}${cutLine(r.trace)}`,
           `- handoff: ${handoff ?? "none"}; team question: ${teamQ ? oneLine(teamQ, 200) : r.trace?.teamQuestionRepeat ? "(repeat of the open one, not recorded)" : "none"}`,
           ...(verdict ? [`- team pass: live ${verdict.before} -> v2 ${verdict.after}; pass lines ${verdict.passLines}; transfer claim without a hand-over: ${verdict.transferClaim ? "YES" : "no"}`] : []),
+          ...(judgeLine ? [judgeLine] : []),
           `- rounds ${r.trace?.rounds ?? "?"}, ${took}ms`,
           stagesLine(r.trace),
           // Always a search line (rating 1771ba14: none for the "בובות" turn): the args the store was asked, and
@@ -567,6 +615,7 @@ async function main() {
     s.rewriteMsP95 = pct(rewriteMs, 95);
     s.autoLookupMsP95 = pct(autoMs, 95);
     summaries.push(s);
+    if (args.judge) judgeRows.push(judgeRow(tenantId, voiceLabel, judged.n, judged.fooled, botStyle, realStyle));
     // As each tenant finishes (a cut run kept only the tenants written before it, 2026-11-17).
     console.log(`[replay] ${JSON.stringify(s)}`);
     try { fs.writeFileSync(args.out, [...md, "", "(partial: written as each tenant finished)"].join("\n") + "\n"); } catch { /* the final write still runs */ }
@@ -583,6 +632,10 @@ async function main() {
       "|---|---|---|---|---|---|---|---|---|---|---|",
       `| ${passTally.turns} | ${passTally.before.team_pass} | ${passTally.before.handoff} | ${passTally.before.answer} | ${passTally.after.answered} | ${passTally.after.handoff} | ${passTally.after.silent} | ${passTally.passLines} | ${passTally.transferClaims} | ${passTally.knowledgeSearched} | ${passTally.unlookedPass} |`);
     console.log(`[replay] team pass ${JSON.stringify(passTally)}`);
+  }
+  if (args.judge) {
+    md.push("", "## Voice: the blind judge and the style (bot / the business's people)", "", ...JUDGE_TABLE_HEAD, ...judgeRows);
+    for (const row of judgeRows) console.log(`[replay] voice ${row.split("|").slice(1, 5).map((x) => x.trim()).join(" ")}`);
   }
   // Ends with a newline, so a report cat'ed after another starts on a line of its own.
   fs.writeFileSync(args.out, md.join("\n") + "\n");
