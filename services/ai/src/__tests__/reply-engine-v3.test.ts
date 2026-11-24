@@ -43,7 +43,8 @@ import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueC
 import { verifyTurn } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
-import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP } from "../services/reply-engine/v3/cards";
+import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
+import { heldCatalogue, primeCatalogCache } from "../services/connectors/woocommerce.adapter";
 
 const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
@@ -772,7 +773,7 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
     expect(r.structuredMessages[0]).toMatchObject({ messageType: "woo_product", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" } } });
     expect(r.result.structuredMessages).toEqual(r.structuredMessages);
     expect(r.reply).toBe(REPLY);
-    expect((r.trace as any).productCards).toEqual({ staged: 1, why: null, titles: ["סמובי אלכסה"] });
+    expect((r.trace as any).productCards).toMatchObject({ staged: 1, why: null, titles: ["סמובי אלכסה"] });
     expect((r.trace as any).cards).toBeUndefined();
   });
   it("the product was not prefetched (the answer came from the catalogue text): the card from the link's slug", async () => {
@@ -815,5 +816,56 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
   it("a slow store: no card, past the wait", async () => {
     const slow = { staged: [], sendShopifyProducts: () => new Promise<any>(() => {}) };
     expect(await stageV3Cards(slow as any, [{ productId: "812" }], 20)).toEqual({ cards: [], why: "late" });
+  });
+});
+
+describe("★ a product named with no link gets its card (2026-11-24, prod Smoovee widget 19:34Z: no_product)", () => {
+  // The store's names as Smoovee's catalogue writes them: brand, model, "משטח הזזה", size.
+  const CAT = [
+    ["801", "סמובי אלכסה - משטח הזזה 35*28 ס\"מ"], ["802", "סמובי אדם - משטח הזזה 50*30 ס\"מ"], ["803", "סמובי אריאל - משטח הזזה 45*30 ס\"מ"],
+    ["804", "סמובי אליס - משטח הזזה 31*41 ס\"מ"], ["805", "סמובי אסף - משטח הזזה 46*33 ס\"מ"], ["806", "סמובי נועה - משטח הזזה 40*30 ס\"מ"],
+    ["807", "סמובי בר פרו - משטח הזזה 60*40 ס\"מ"], ["808", "סמובי טל פרו - משטח הזזה 55*35 ס\"מ"],
+  ].map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+  const PROD_REPLY = "לתמי 4 מתאים משטח אלכסה, במידות 35×28 ס״מ. הוא מתאים גם לדגמי תמי 4 השונים.";
+  const none = { claims: [] as any[], sources: new Map(), hosts: new Set<string>() };
+
+  it("the prod reply: the Alexa card from the catalogue, by its distinctive word", () => {
+    expect(pickCards({ reply: PROD_REPLY, shown: [], catalogue: CAT, ...none })).toEqual({ refs: [{ productId: "801" }], pool: 8, named: [CAT[0].title] });
+  });
+  it("the same, when only the search hits hold it (no catalogue)", () => {
+    expect(cardRefs({ reply: PROD_REPLY, shown: [CAT[0], CAT[5]], ...none })).toEqual([{ productId: "801" }]);
+  });
+  it("two named: two cards, in the reply's order", () => {
+    expect(cardRefs({ reply: "יש את סמובי אדם או סמובי אריאל, שניהם מתאימים לבר מים.", shown: [], catalogue: CAT, ...none })).toEqual([{ productId: "802" }, { productId: "803" }]);
+  });
+  it("a generic word, the brand, a size or a word two names share never makes a card", () => {
+    for (const reply of ["יש לנו משטח הזזה מעולה.", "סמובי מתאים לכל מכשיר.", "במידות 35×28 ס״מ.", "דגם פרו מתאים לך.", "אין משטח מתאים בדיוק."]) {
+      expect([reply, cardRefs({ reply, shown: [], catalogue: CAT, ...none })]).toEqual([reply, []]);
+    }
+    // A word inside another word is not the name ("אליסון" is not "אליס").
+    expect(namedByWord("המשטח של אליסון", CAT)).toEqual([]);
+    // With a prefix letter it is ("ולאלכסה" no; "ואלכסה" yes).
+    expect(namedByWord("יש אסף ואלכסה", CAT).map((x) => x.p.ref).sort()).toEqual(["801", "805"]);
+    expect(cardRefs({ reply: "יש אסף ואלכסה", shown: [], catalogue: CAT, ...none })).toEqual([{ productId: "805" }, { productId: "801" }]);
+  });
+  it("★ on the turn: the catalogue the process holds names it, and the trace says what it chose from", async () => {
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: "סמובי אלכסה", metadata: { commerce: { products } } }); return { ok: true }; }) };
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: PROD_REPLY, claims: [{ kind: "size", value: "35×28", sourceId: "K1" }] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set(["smoovee-ltd.com"])), catalogue: vi.fn(() => CAT) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ.");
+    const r = await runV3Turn(say("היי מה מתאים לי לתמי 4?"), d);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "801" }]);
+    expect(r.structuredMessages).toHaveLength(1);
+    expect((r.trace as any).productCards).toMatchObject({ staged: 1, why: null, pool: 8, catalogue: 8, named: [CAT[0].title] });
+  });
+  it("the held catalogue: no store read, the asked language first, null when not held", () => {
+    const base = "https://held-cat.example.com/wp-json/wc/v3";
+    expect(heldCatalogue("https://held-cat.example.com", "he")).toBeNull();
+    primeCatalogCache(base, "", [{ id: 1, name: "Default list", permalink: "https://held-cat.example.com/p/1", slug: "one" }]);
+    expect(heldCatalogue("https://held-cat.example.com/", "he")).toEqual([{ id: "1", name: "Default list", permalink: "https://held-cat.example.com/p/1", slug: "one" }]);
+    primeCatalogCache(base, "he", [{ id: 2, name: "סמובי אלכסה" }, { id: null, name: "x" }]);
+    expect(heldCatalogue("https://held-cat.example.com", "he")).toEqual([{ id: "2", name: "סמובי אלכסה", permalink: null, slug: null }]);
   });
 });

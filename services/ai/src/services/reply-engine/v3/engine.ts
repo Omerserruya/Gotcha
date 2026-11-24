@@ -43,7 +43,8 @@ import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown } from "../gates";
-import { cardRefs, stageV3Cards, type CardTurn } from "./cards";
+import { pickCards, stageV3Cards, type CardTurn, type ShownProduct } from "./cards";
+import { heldCatalogue } from "../../connectors/woocommerce.adapter";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
@@ -107,6 +108,8 @@ export interface V3Deps {
   productTurn: (tenantId: string, conversationId: string) => Promise<CardTurn | null>;
   /** The tenant's store hosts (a link in the reply is a product page only on them). */
   storeHosts: (tenantId: string) => Promise<ReadonlySet<string>>;
+  /** The store's catalogue this process holds, for naming a product with no link (no store read); null when none. */
+  catalogue: (turn: CardTurn, locale: string) => ShownProduct[] | null;
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
@@ -122,6 +125,11 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     ((await prepareShopifyTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null)
     ?? ((await prepareWebchatCommerceTurn({ tenantId, conversationId }).catch(() => null)) as CardTurn | null),
   storeHosts: (tenantId) => storeHostsFor(tenantId),
+  catalogue: (turn, locale) => {
+    const t: any = turn;
+    if (t?.provider !== "woocommerce" || typeof t.storeUrl !== "string") return null;
+    return heldCatalogue(t.storeUrl, locale)?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
+  },
 });
 
 /** The fixed short line for small talk whose drafts failed: a greeting is greeted, anything else acknowledged. */
@@ -646,19 +654,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
   // gate, beside the state write. The reply text is not changed by them.
+  let cardPick: { pool: number; catalogue: number | null; named: string[] } | null = null;
   const cardsP = (async () => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { cards: [], why: "not_an_answer" };
     const pt = await productTurnP;
     if (!pt?.sendShopifyProducts) return { cards: [], why: "no_card_channel" };
     const hosts = /https?:\/\//i.test(reply) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
-    const refs = cardRefs({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts });
-    return stageV3Cards(pt, refs);
-  })().catch(() => ({ cards: [], why: "error" }));
+    let catalogue: ShownProduct[] | null = null;
+    try { catalogue = d.catalogue(pt, locale); } catch { catalogue = null; }
+    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue });
+    // What it chose from: the search hits and the held catalogue, and the products it named.
+    cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, named: pick.named };
+    return stageV3Cards(pt, pick.refs);
+  })().catch(() => ({ cards: [] as any[], why: "error" }));
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
   mark("save");
   const structuredMessages = staged.cards;
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
-  (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)) };
+  (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)), ...(cardPick ?? {}) };
 
   if (reply) reply = normaliseOutbound(reply);
   const approval = turnTools.approvals[0];

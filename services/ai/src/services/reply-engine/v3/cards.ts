@@ -7,6 +7,10 @@
  *
  * Which products: the ones the reply is about, from the turn's own data only, never invented:
  *   - a prefetched product the reply names (its title) or a claim cites (its source's id)
+ *   - a product of the store's catalogue (the search hits and the catalogue this process holds) whose distinctive
+ *     name word the reply says (2026-11-24, prod: "לתמי 4 מתאים משטח אלכסה" named "סמובי אלכסה - משטח הזזה 35*28
+ *     ס"מ" with no link, and no card went). Distinctive: not a number or a size, not a generic product word, not
+ *     a word most of the catalogue's names share (the brand "סמובי", "משטח", "הזזה"), and in this product's name only.
  *   - a link in the reply to the store's product page (Woo /product/<slug>, Shopify /products/<handle>): the
  *     prefetched product with that page, else the store's own product by that slug (the stager re-reads it; an
  *     unknown slug gives no card)
@@ -59,13 +63,47 @@ const sourceProductId = (s: V3Source | undefined): string | null => {
   try { const id = JSON.parse(s.text)?.id; return id == null || id === "" ? null : String(id); } catch { return null; }
 };
 
+const H = "\u0590-\u05FF";
+/** Words no product name makes distinctive. */
+const GENERIC = new Set(["משטח", "משטחים", "הזזה", "מגש", "סט", "דגם", "מוצר", "מארז", "חבילה", "ערכה", "גודל", "מידה", "מידות", "צבע", "לבן", "שחור", "אפור", "שקוף", "חדש", "חדשה", "מבצע", "מתאים", "מתאימה", "של", "עם", "בלי", "לכל", "גדול", "קטן", "בינוני", "product", "set", "pack", "new", "the", "and", "with", "for"]);
+const nameWords = (title: string): string[] =>
+  [...new Set((String(title ?? "").toLowerCase().match(/[\p{L}]+/gu) ?? []).filter((w) => w.length >= 3 && !GENERIC.has(w) && !/^(?:ס"?מ|cm|mm)$/.test(w)))];
+/** The word said in the reply as a word, with at most one Hebrew prefix letter (ו, ה, ב, ל, מ, ש, כ). */
+const says = (reply: string, w: string) => new RegExp(`(?<![${H}\\p{L}])(?:[והבלמשכ])?${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![${H}\\p{L}])`, "iu").test(reply);
+
+/**
+ * The products whose distinctive name word the reply says. A word is distinctive when it is in only this product's
+ * name and in less than 40% of the pool's names (with four names or more; fewer, the generic list alone decides).
+ */
+export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: ShownProduct; word: string; pos: number }> {
+  const words = pool.map((p) => nameWords(p.title));
+  const df = new Map<string, number>();
+  for (const ws of words) for (const w of ws) df.set(w, (df.get(w) ?? 0) + 1);
+  const common = (w: string) => pool.length >= 4 && (df.get(w) ?? 0) / pool.length >= 0.4;
+  const out: Array<{ p: ShownProduct; word: string; pos: number }> = [];
+  pool.forEach((p, k) => {
+    const hit = words[k].find((w) => (df.get(w) ?? 0) === 1 && !common(w) && says(reply, w));
+    if (hit) out.push({ p, word: hit, pos: Math.max(0, reply.toLowerCase().indexOf(hit)) });
+  });
+  return out;
+}
+
+export interface CardPick { refs: CardRef[]; pool: number; named: string[] }
+
 /** The products the reply is about, in its order, each once, capped. */
-export function cardRefs(i: { reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string> }): CardRef[] {
+export function cardRefs(i: { reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null }): CardRef[] {
+  return pickCards(i).refs;
+}
+/** cardRefs, with what it chose from (for the trace: the next "no_product" is explained). */
+export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null }): CardPick {
   const reply = String(i.reply ?? "");
-  if (!reply.trim()) return [];
+  const poolMap = new Map<string, ShownProduct>();
+  for (const p of [...i.shown, ...(i.catalogue ?? [])]) if (p?.ref && p.title && !poolMap.has(p.ref)) poolMap.set(p.ref, p);
+  const pool = [...poolMap.values()];
+  if (!reply.trim()) return { refs: [], pool: pool.length, named: [] };
   const at: Array<{ pos: number; ref: CardRef; key: string }> = [];
   const bySlug = new Map<string, ShownProduct>();
-  for (const p of i.shown) {
+  for (const p of pool) {
     const s = (p.url && productSlug(p.url, i.hosts)) || (p.handle ? String(p.handle).toLowerCase() : null);
     if (s && !bySlug.has(s)) bySlug.set(s, p);
   }
@@ -75,6 +113,8 @@ export function cardRefs(i: { reply: string; shown: ShownProduct[]; claims: V3Cl
     const pos = reply.indexOf(t) >= 0 ? reply.indexOf(t) : reply.indexOf(t.split(/\s+/).slice(0, 3).join(" "));
     at.push({ pos, ref: { productId: p.ref }, key: `id:${p.ref}` });
   }
+  const byWord = namedByWord(reply, pool);
+  for (const x of byWord) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
@@ -95,7 +135,8 @@ export function cardRefs(i: { reply: string; shown: ShownProduct[]; claims: V3Cl
     out.push(x.ref);
     if (out.length >= V3_CARD_CAP) break;
   }
-  return out;
+  const titleOf = (r: CardRef) => (r.productId ? poolMap.get(r.productId)?.title : null) ?? r.handle ?? "";
+  return { refs: out, pool: pool.length, named: out.map((r) => String(titleOf(r)).slice(0, 80)) };
 }
 
 /** The cards for these products through the conversation's own stager; [] on any failure or past the timeout. */

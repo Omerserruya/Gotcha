@@ -748,6 +748,23 @@ export function descriptionTokens(text: unknown): string[][] {
 }
 
 const catalogCache = new Map<string, { at: number; value: any[] | null }>();
+/**
+ * The store's catalogue as this process holds it (the warm pass and searches keep it), never a store read: id, name,
+ * page and slug of each published product, in the language asked, else the store's default list. Null when it is
+ * not held (a cold process, a store over the local limit). For the reply's product cards (reply-engine v3 cards.ts).
+ */
+export function heldCatalogue(storeUrl: string, lang: string | null): Array<{ id: string; name: string; permalink: string | null; slug: string | null }> | null {
+  const base = `${String(storeUrl ?? "").replace(/\/+$/, "")}/wp-json/wc/v3`;
+  for (const l of lang ? [lang, ""] : [""]) {
+    const hit = catalogCache.get(`catalog|${base}|${l}`);
+    if (hit && Array.isArray(hit.value) && Date.now() - hit.at < CATALOG_STALE_MS) {
+      return hit.value
+        .filter((p: any) => p && p.id != null && typeof p.name === "string")
+        .map((p: any) => ({ id: String(p.id), name: String(p.name), permalink: typeof p.permalink === "string" ? p.permalink : null, slug: typeof p.slug === "string" ? p.slug : null }));
+    }
+  }
+  return null;
+}
 
 /**
  * A product search on a small store answered from its cached catalogue (2026-11-17,
