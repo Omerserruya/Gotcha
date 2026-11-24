@@ -7,7 +7,7 @@ import { describe, it, expect } from "vitest";
 import { VOICE_RENDERED_MAX, voiceEditError } from "@chatcenter/shared";
 import {
   exampleSituation, safeExample, pickVoiceExamples, renderVoiceExamples, voiceLinesFor, examplesFromVoice, copiedExample,
-  EXAMPLES_HEADER, COPY_RUN_WORDS, EXAMPLE_MAX_CHARS, voiceLengthLine, voiceMedianWords, tooLongForVoice,
+  EXAMPLES_HEADER, COPY_RUN_WORDS, EXAMPLE_MAX_CHARS, voiceLengthLine, voiceMedianWords, tooLongForVoice, voiceGreetingShare, opensUnlikeVoice,
 } from "../services/historical-intelligence/voice-examples";
 import { renderObservedVoice } from "../services/historical-intelligence/brand-voice.stage";
 import { voiceForPrompt, buildStablePrefix } from "../services/reply-engine/prompt";
@@ -163,22 +163,31 @@ describe("★ the business's usual length as a target (Alea proof: the bot 12 wo
     expect(voiceMedianWords("- היי")).toBeNull();
     expect(voiceForPrompt(v, null)).toContain("Reply length: usually 5 words");
   });
-  it("★ over 3x (and over 15 words) with nothing she asked for in it: too long", () => {
-    expect(tooLongForVoice(five, 5)).toBe(true);
-    expect(tooLongForVoice(Array.from({ length: 15 }, () => "מילה").join(" "), 5)).toBe(false);
-    // A 3-word business: the floor of 15 holds.
-    expect(tooLongForVoice(Array.from({ length: 14 }, () => "מילה").join(" "), 3)).toBe(false);
-    expect(tooLongForVoice(Array.from({ length: 31 }, () => "מילה").join(" "), 10)).toBe(true);
-    expect(tooLongForVoice(Array.from({ length: 30 }, () => "מילה").join(" "), 10)).toBe(false);
+  it("★ over 2N + 2 words: too long (Alea, N = 5: 12)", () => {
+    const w = (n: number) => Array.from({ length: n }, () => "מילה").join(" ");
+    expect(tooLongForVoice(w(13), 5)).toBe(true);
+    expect(tooLongForVoice(w(12), 5)).toBe(false);
+    expect(tooLongForVoice(w(23), 10)).toBe(true);
+    expect(tooLongForVoice(w(22), 10)).toBe(false);
   });
-  it("not when it carries what she asked for: a number (price, hours, size), a list, products, a hand-over; not without a target", () => {
-    expect(tooLongForVoice(`${five} 149 ₪`, 5)).toBe(false);
-    expect(tooLongForVoice(`${five} א-ה 9:00`, 5)).toBe(false);
-    expect(tooLongForVoice(`${five}\n- שולחן\n- כיסא`, 5)).toBe(false);
-    expect(tooLongForVoice(five, 5, { candidateCount: 2 })).toBe(false);
-    expect(tooLongForVoice(five, 5, { listAppended: true })).toBe(false);
+  it("★ numbers, a list or products are exempt only when she asked for facts", () => {
+    const long = `${five} 149 ₪`;
+    expect(tooLongForVoice(long, 5, { incoming: "כמה עולה המשטח?" })).toBe(false);
+    expect(tooLongForVoice(long, 5, { incoming: "היי, רציתי לשאול משהו" })).toBe(true);
+    expect(tooLongForVoice(`${five}\n- שולחן\n- כיסא`, 5, { incoming: "אילו דגמים יש?" })).toBe(false);
+    expect(tooLongForVoice(five, 5, { candidateCount: 2, incoming: "יש לכם שולחן בלבן?" })).toBe(false);
+    expect(tooLongForVoice(five, 5, { candidateCount: 2, incoming: "תודה רבה" })).toBe(true);
+    expect(tooLongForVoice(five, 5, { listAppended: true, incoming: "מה המחיר?" })).toBe(false);
+  });
+  it("a hand-over is never too long; no target, no check", () => {
     expect(tooLongForVoice(five, 5, { handedOff: true })).toBe(false);
     expect(tooLongForVoice(five, null)).toBe(false);
+  });
+  it("★ gate3 reads her message for the exemption: a long reply with a price, to a price question, is fine", () => {
+    const reply = "היי! המשטח הקטן עולה 149 ₪ והגדול עולה 199 ₪, ושניהם מגיעים עם גלגלים ובסיס פרספקס";
+    const codes = (incoming: string) => ((gate3({ ...G3, incomingMessage: incoming, reply, voiceMedianWords: 5 } as any).problems.find((p: any) => p.kind === "style") as any)?.codes ?? []);
+    expect(codes("כמה עולה המשטח?")).not.toContain("too_long_for_voice");
+    expect(codes("היי, רציתי לשאול משהו")).toContain("too_long_for_voice");
   });
   it("gate3 makes it a style re-ask with its note", () => {
     const v = gate3({ ...G3, reply: "היי! תודה רבה על הפנייה, שמחות מאוד שפנית אלינו היום ונשמח מאוד לעזור לך בכל שאלה שיש לך על המוצרים שלנו", voiceMedianWords: 5 } as any);
@@ -240,5 +249,29 @@ describe("★ how the business opens, from its own replies", () => {
   it("in the voice, after the length line", () => {
     const v = renderObservedVoice({ summary: "קצר.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5, openingLine: "- Opening: x" });
     expect(v.indexOf("- Opening: x")).toBeGreaterThan(v.indexOf("- Reply length"));
+  });
+});
+
+describe("★ the business's opening habit reaches the prompt and is checked (Alea: 84%; the bot opened \"קיבלנו\")", () => {
+  const OPEN = "- Opening: the first reply in a conversation opens with a greeting (often with the customer's name) in 84% of conversations; later replies open straight with the answer (\"כן\", \"אפשר\"), with a greeting only 6% of the time.";
+  const voice = renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5, openingLine: OPEN });
+  it("the line is in the engine's prompt, and its share is read back", () => {
+    const company = { organizationName: "ALEA", businessDescription: null, industry: null, websiteDomain: null, observedVoice: voice, address: null } as any;
+    expect(buildStablePrefix({ agent: { name: "נועה", role: "support" }, company, locale: "he", skills: [], channel: "whatsapp", cardsChannel: false } as any)).toContain(OPEN);
+    expect(voiceGreetingShare(voice)).toBe(84);
+    expect(voiceGreetingShare("- היי")).toBeNull();
+  });
+  it("★ a first reply that opens without a greeting is re-asked; a greeting, a later reply or a hand-over is not", () => {
+    expect(opensUnlikeVoice("קיבלנו את המידות, נבדוק ונחזור", 84, { isFirstReply: true })).toBe(true);
+    expect(opensUnlikeVoice("היי! קיבלנו את המידות", 84, { isFirstReply: true })).toBe(false);
+    expect(opensUnlikeVoice("בוקר טוב, קיבלנו", 84, { isFirstReply: true })).toBe(false);
+    expect(opensUnlikeVoice("קיבלנו את המידות", 84, { isFirstReply: false })).toBe(false);
+    expect(opensUnlikeVoice("קיבלנו את המידות", 84, { isFirstReply: true, handedOff: true })).toBe(false);
+    expect(opensUnlikeVoice("קיבלנו את המידות", 40, { isFirstReply: true })).toBe(false);
+  });
+  it("gate3 adds the style code and the note names the habit", () => {
+    const v = gate3({ ...G3, isFirstReply: true, reply: "קיבלנו את המידות, נבדוק ונחזור", voiceGreetingShare: 84 } as any);
+    expect((v.problems.find((p: any) => p.kind === "style") as any)?.codes).toContain("voice_opening");
+    expect(correctionNote([{ kind: "style", codes: ["voice_opening"] }], "he")).toMatch(/opens a conversation with a greeting/);
   });
 });

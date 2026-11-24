@@ -8,7 +8,7 @@
  * service owns: the employee is ACTIVE, the tenant may spend AI, and the cost
  * budget allows a turn.
  */
-import { copiedExample, tooLongForVoice } from "../historical-intelligence/voice-examples";
+import { copiedExample, tooLongForVoice, opensUnlikeVoice } from "../historical-intelligence/voice-examples";
 import { checkAiAllowed } from "@chatcenter/shared";
 import { ungroundedPrices, stripPrices, checkReplyStyle, addressFormsUsed, ADDRESS_WORDS, thirdPersonSubjectBefore, type StyleViolationKind } from "../reply-style-check.service";
 import { validateActionHonesty } from "../action-honesty.service";
@@ -1804,6 +1804,19 @@ export interface Gate3Input {
   voiceExamples?: string[];
   /** The business's people's median reply length, from the voice (voiceMedianWords): far over it is a re-ask. */
   voiceMedianWords?: number | null;
+  /** The share of the business's first replies that open with a greeting, from the voice (voiceGreetingShare). */
+  voiceGreetingShare?: number | null;
+}
+
+/** A delivery time or range the reply says is not known or not fixed. */
+// A word may sit between ("אין לי טווח ימים מדויק", "אין צפי הגעה מדויק": the replay of a8776016, both missed).
+const RANGE_DENIED = /(?<![\u0590-\u05FF])(?:אין\s+(?:כאן\s+|לנו\s+|לי\s+)?(?:טווח|זמן|זמני|מועד|תאריך|צפי|הערכה|הערכת\s+זמן)(?:\s+[\u0590-\u05FF]+)?\s+(?:מדויק|מדויקת|מדויקים|קבוע|קבועה|ידוע|ידועה|מוגדר|מוגדרת|ברור)|לא\s+(?:מופיע|מצוין|ידוע|מוגדר)(?:\s+(?:אצלנו|כאן|לנו))?\s+(?:טווח|זמן|מועד)|(?:זמני|מועד|זמן)\s+(?:ה)?(?:אספקה|משלוח|הגעה)\s+(?:תלוי|תלויים|תלויה)\s+ב|אין\s+(?:לי\s+|לנו\s+)?מידע\s+על\s+(?:זמני|מועד|זמן))|\b(?:no (?:fixed|exact|set) (?:time|range|date)|depends on the (?:courier|carrier))\b/iu;
+/** A delivery range in the knowledge ("בין 3-7 ימי עסקים", "תוך 5 ימי עבודה", "3 to 7 business days"). */
+const RANGE_KNOWN = /(?:בין\s+)?\d+\s*(?:-|עד|ל-?)\s*\d+\s+ימי\s*(?:עסקים|עבודה)?|תוך\s+\d+\s+ימי\s*(?:עסקים|עבודה)?|\b\d+\s*(?:-|to)\s*\d+\s+(?:business|working)\s+days\b/iu;
+export function rangeDeniedButKnown(reply: string, knowledge: string): string | null {
+  if (!RANGE_DENIED.test(String(reply ?? ""))) return null;
+  const m = RANGE_KNOWN.exec(String(knowledge ?? ""));
+  return m ? m[0].trim() : null;
 }
 
 export function gate3(input: Gate3Input): Gate3Verdict {
@@ -1821,6 +1834,10 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   // problem whoever said it first.
   const neverHit = neverSaid(reply, i.never);
   if (neverHit.length) problems.push({ kind: "owner_never", claims: neverHit });
+  // "No fixed range" while the knowledge states one (Smoovee 2026-11-24: "זמני האספקה תלויים בחברת השילוח, ואין כאן טווח
+  // מדויק", with "בין 3-7 ימי עסקים" in the FAQ it had searched).
+  const range = rangeDeniedButKnown(reply, i.knowledge ?? "");
+  if (range) problems.push({ kind: "range_in_knowledge", claims: [range] });
   // A real example reply is the business's style, never this customer's answer (2026-11-24).
   const copied = copiedExample(reply, i.voiceExamples);
   if (copied) problems.push({ kind: "copied_example", claims: [copied] });
@@ -1969,7 +1986,8 @@ export function gate3(input: Gate3Input): Gate3Verdict {
     // Prices are the claims check above, with the same grounding.
     .filter((k) => HARD_STYLE.has(k) && k !== "ungrounded_price") as string[];
   // Far longer than the business writes, with nothing she asked for in it (2026-11-24, Alea: 12 words vs 5).
-  if (tooLongForVoice(reply, i.voiceMedianWords, { candidateCount: i.candidateCount, listAppended: i.listAppended, handedOff: i.handedOff })) style.push("too_long_for_voice");
+  if (tooLongForVoice(reply, i.voiceMedianWords, { candidateCount: i.candidateCount, listAppended: i.listAppended, handedOff: i.handedOff, incoming: i.incomingMessage })) style.push("too_long_for_voice");
+  if (opensUnlikeVoice(reply, i.voiceGreetingShare, { isFirstReply: i.isFirstReply, handedOff: i.handedOff })) style.push("voice_opening");
   // card_narration is dropped only when every card mention in the reply is a bare payment-card one.
   if (herCardTalk(i)) {
     const cardSentences = (String(reply ?? "").match(/(?:https?:\/\/[^\s]*[^\s.!?,;:)\]"'״]|[^.!?\n])+[.!?]*/g) ?? []).filter((x) => /כרטיס|\bcards?\b/iu.test(x));
@@ -2477,6 +2495,7 @@ export function correctionNote(problems: ClaimProblem[], locale: "he" | "en", ow
   const lines = ["Your reply cannot be sent as is. Rewrite it once, fixing exactly this, and call respond again:"];
   for (const p of problems) {
     if (p.kind === "owner_never") lines.push(neverSaidNote(p.claims));
+    if (p.kind === "range_in_knowledge") lines.push(`- The business's knowledge above states it: "${p.claims[0]}". Give that (as the usual time), and do not say there is no fixed or exact range.`);
     if (p.kind === "copied_example") lines.push(`- You copied one of the business's example replies ("${p.claims[0]}"). The examples only show how the business sounds: write your own words for this customer and this message, in that style, and take no fact from an example.`);
     if (p.kind === "ungrounded_price") lines.push(`- These prices are not in any tool result or the knowledge: ${p.prices.join(", ")}. Remove them or state only prices a tool returned.`);
     if (p.kind === "unsupported_action") lines.push(`- You said something was done that no tool did this turn, or that the team cannot be reached (${p.claims.join("; ")}). Say only what really happened. When it truly needs a person, hand over: set handoff.`);
@@ -2527,6 +2546,7 @@ export function correctionNote(problems: ClaimProblem[], locale: "he" | "en", ow
       if (form && (c.has("gendered_address") || c.has("slash_form"))) lines.push(`- The business's rule sets the ${form} form of address: address the customer in the ${form} form only (${FORM_WORDS[form].you}), never the ${otherForm(form)} form and no slash forms.`);
       else if (c.has("gendered_address") || c.has("slash_form")) lines.push(locale === "he" ? "- Address the customer neutrally (לך / אפשר + infinitive), no gendered verbs and no slash forms." : "- Address the customer neutrally.");
       if (c.has("self_gender")) lines.push("- Speak of yourself in your configured gender, or neutrally.");
+      if (c.has("voice_opening")) lines.push("- This business opens a conversation with a greeting (\"היי\", \"בוקר טוב\", often with the customer's name; the Opening line in the voice): start the reply with one, then the answer.");
       if (c.has("too_long_for_voice")) lines.push("- Too long for this business: its people usually write far shorter (the Reply length line in the voice). Say the same answer in a few words, the way they would; keep only what answers the customer.");
       if (c.has("banned_phrase") || c.has("self_intro")) lines.push("- Drop stock phrases and self-introductions; answer directly.");
       if (c.has("card_narration")) lines.push("- Do not describe the cards, their pictures or buttons; they are on screen.");

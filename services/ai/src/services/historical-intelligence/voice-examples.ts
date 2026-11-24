@@ -216,20 +216,30 @@ export function voiceMedianWords(voice: string | null | undefined): number | nul
   return m ? Number(m[1]) : null;
 }
 
-/** Never below this: a 5-word business still answers a real question in a sentence or two. */
-export const TOO_LONG_FLOOR_WORDS = 15;
+/** The longest reply in the business's own length: 2N + 2 words (Alea, N = 5: 12). */
+export function tooLongLimit(medianWords: number): number {
+  return 2 * medianWords + 2;
+}
 
 /**
- * Over three times the business's usual length, and not because it carries what the customer asked for: a number
- * (a price, hours, a date, a size), a list, products shown, or a hand-over. A style re-ask, never a cut.
+ * She asked for facts a longer reply carries: a price or an amount, a time or hours, a size or a measure, how many,
+ * which ones, or the options.
  */
-export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean } = {}): boolean {
-  if (!medianWords || medianWords <= 0) return false;
+const ASKS_FOR_FACTS = /(?<![\u0590-\u05FF])(?:כמה|מחיר|המחיר|עולה|עולים|מתי|שעות|שעה|פתוחים|מידה|מידות|גודל|מה הגודל|אורך|רוחב|גובה|משקל|איזה|איזו|אילו|אלו|אפשרויות|צבעים|דגמים|מה יש|יש לכם|יש לך)(?![\u0590-\u05FF])|\b(?:how much|how many|price|cost|when|hours|size|which|what (?:sizes|colou?rs|options))\b/iu;
+
+/**
+ * Longer than the business writes (over 2N + 2 words), unless what makes it long is what she asked for: numbers, a list
+ * or products, on a message that asks for facts. A hand-over is never too long. A style re-ask, never a cut.
+ * (Alea proof, 2026-11-24: the voice said "usually 5 words" and the bot's median stayed 16, because anything with a
+ * digit, a list or a product was exempt and the limit was 15.)
+ */
+export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string } = {}): boolean {
+  if (!medianWords || medianWords <= 0 || ctx.handedOff) return false;
   const text = String(reply ?? "");
   const n = text.split(/\s+/).filter(Boolean).length;
-  if (n <= Math.max(3 * medianWords, TOO_LONG_FLOOR_WORDS)) return false;
-  if (/\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text)) return false;
-  if ((ctx.candidateCount ?? 0) > 0 || ctx.listAppended || ctx.handedOff) return false;
+  if (n <= tooLongLimit(medianWords)) return false;
+  const carriesFacts = /\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
+  if (carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) return false;
   return true;
 }
 
@@ -251,4 +261,22 @@ export function voiceOpeningLine(pairs: VoicePair[], minEach = 10): string | nul
   for (const x of later) { if (GREETING.test(x.trim())) continue; const w = firstWord(x); if (w) words.set(w, (words.get(w) ?? 0) + 1); }
   const top = [...words.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([w]) => `"${w}"`);
   return `- Opening: the first reply in a conversation opens with a greeting (often with the customer's name) in ${pct(first)}% of conversations; later replies open straight with the answer${top.length ? ` (${top.join(", ")})` : ""}, with a greeting only ${pct(later)}% of the time.`;
+}
+
+/** The voice's first-reply greeting share (the Opening line), or null. */
+export function voiceGreetingShare(voice: string | null | undefined): number | null {
+  const m = /^- Opening: the first reply in a conversation opens with a greeting[^\n]*? in (\d+)% of conversations/m.exec(String(voice ?? ""));
+  return m ? Number(m[1]) : null;
+}
+
+/** At or above this share, a first reply that does not greet is not how the business opens. */
+export const GREETING_HABIT_SHARE = 70;
+
+/**
+ * The first reply of a conversation, from a business that greets first (Alea: 84%), that opens without a greeting
+ * (Alea proof, 2026-11-24: the bot opened "קיבלנו", "כדי", "לפי"). A style re-ask.
+ */
+export function opensUnlikeVoice(reply: string, share: number | null | undefined, ctx: { isFirstReply?: boolean; handedOff?: boolean }): boolean {
+  if (!ctx.isFirstReply || ctx.handedOff || share == null || share < GREETING_HABIT_SHARE) return false;
+  return !GREETING.test(String(reply ?? "").trim());
 }

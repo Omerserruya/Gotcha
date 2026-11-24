@@ -11,7 +11,8 @@
  * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
  * finishes so what was done is reported truthfully.
  */
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -456,6 +457,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const voiceExamples = examplesFromVoice((company as any)?.observedVoice);
     const voiceMedian = voiceMedianWords((company as any)?.observedVoice);
+    const greetShare = voiceGreetingShare((company as any)?.observedVoice);
+    // What the knowledge gave this turn (the prefetched sources), for "no exact range" against a stated one.
+    const knowledgeText = () => [...sources.values()].filter((x: any) => x.kind === "knowledge").map((x: any) => String(x.text ?? "")).join("\n");
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
@@ -464,7 +468,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
       // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0 })) st.push(`the reply is far longer than this business writes (its people usually write about ${voiceMedian} words): say the same answer in a few words, the way they would`);
+      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming })) {
+        st.push(`the reply is far longer than this business writes (its people usually write about ${voiceMedian} words): say the same answer in a few words, the way they would`);
+        (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
+      }
+      // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
+      if (opensUnlikeVoice(o.reply, greetShare, { isFirstReply: firstReply, handedOff: !!o.handoff })) st.push(`this business opens a conversation with a greeting (${greetShare}% of first replies: "היי", "בוקר טוב", often with the name): start with one, then the answer`);
+      // "No exact range" while the knowledge states one (Smoovee 2026-11-24).
+      const range = rangeDeniedButKnown(o.reply, knowledgeText());
+      if (range) st.push(`the business's knowledge states it: "${range}": give that as the usual time, and do not say there is no fixed or exact range`);
       if (copied) st.push(`the reply copies one of the business's example replies ("${copied.slice(0, 80)}"): the examples show the style only; write your own words for this customer and take no fact from an example`);
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
@@ -601,6 +613,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     }
   }
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
+  if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.
   if (lane === "live" && handoff && !skipModel && !(trace as any).damaged && incoming.trim()) {
     void Promise.resolve(recordUnansweredQuestion({ tenantId: input.tenantId, question: incoming.slice(0, 300), reason: "no_knowledge", askerKey: input.conversationId } as any)).catch(() => {});

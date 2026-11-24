@@ -94,3 +94,37 @@ describe("★ v3 and the business's real example replies (2026-11-24)", () => {
     expect(voiceWithoutExamples(null)).toBeNull();
   });
 });
+
+describe("★ v3 checks the business's length, its opening, and a range the knowledge states (2026-11-24)", () => {
+  const OPEN = "- Opening: the first reply in a conversation opens with a greeting (often with the customer's name) in 84% of conversations; later replies open straight with the answer (\"כן\", \"אפשר\"), with a greeting only 6% of the time.";
+  const voice5 = renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5, openingLine: OPEN });
+  it("★ no exact range while the knowledge says 3-7 business days: re-asked with the range", async () => {
+    H.company = { organizationName: "Smoovee" };
+    const knowledge = vi.fn(async () => "### Source 1: שאלות נפוצות\nQ: תוך כמה זמן הסמובי מגיע אלי הביתה? A: המשלוחים יוצאים תוך יום עסקים, ומגיעים בין 3-7 ימי עסקים.");
+    const d = deps([respond({ reply: "שתי ההזמנות נשלחו. אין לי טווח ימים מדויק לגבי ההגעה." }), respond({ reply: "בדרך כלל 3-7 ימי עסקים, ושתי ההזמנות כבר נשלחו." }, "r2")], { knowledge });
+    const r = await runV3Turn(say("בוקר אור תוך כמה ימים מגיעים ההזמנות ? יש לי 2 בדרך"), d);
+    const reask = (d.generate.mock.calls[1] as any)?.[0]?.messages.at(-1).content ?? "";
+    expect(reask).toMatch(/בין 3-7 ימי עסקים/);
+    expect(r.reply).toContain("3-7 ימי עסקים");
+  });
+  it("★ the first reply opening without the business's greeting is re-asked", async () => {
+    H.company = { organizationName: "ALEA", observedVoice: voice5 };
+    const d = deps([respond({ reply: "קיבלנו את המידות, תודה." }), respond({ reply: "היי! קיבלנו את המידות, תודה." }, "r2")]);
+    const r = await runV3Turn(say("שלחתי לכם מידות"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/opens a conversation with a greeting/);
+    expect(r.reply).toBe("היי! קיבלנו את המידות, תודה.");
+  });
+  it("★ far longer than the business writes: re-asked, and the trace says how long each draft was", async () => {
+    H.company = { organizationName: "ALEA", observedVoice: voice5 };
+    H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }];
+    const long = "היי, תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים";
+    const d = deps([respond({ reply: long }), respond({ reply: "בשמחה, מה צריך?" }, "r2")]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "רציתי לשאול משהו" } as any, d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/far longer than this business writes/);
+    const t = (r.trace as any).tooLong;
+    expect(t.fired).toBe(true);
+    expect(t.firstWords).toBeGreaterThan(12);
+    expect(t.sentWords).toBe(String(r.reply).split(/\s+/).filter(Boolean).length);
+    expect(t.sentWords).toBeLessThan(t.firstWords);
+  });
+});

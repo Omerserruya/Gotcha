@@ -171,6 +171,7 @@ vi.mock("../services/tool-surface-adapters", () => ({
     { type: "function", function: { name: "woocommerce.create_coupon", description: "coupon", parameters: { type: "object", properties: {} } } },
     { type: "function", function: { name: "woocommerce.get_product", description: "one product", parameters: { type: "object", properties: { product_id: { type: "string" } } } } },
     { type: "function", function: { name: "woocommerce.delete_everything", description: "denied", parameters: { type: "object", properties: {} } } },
+    ...((h as any).offerOrders ? [{ type: "function", function: { name: "woocommerce.list_customer_orders", description: "her orders", parameters: { type: "object", properties: {} } } }] : []),
   ],
 }));
 vi.mock("../services/orchestrator", () => ({
@@ -1484,6 +1485,26 @@ describe("person_recent respects a hand-back to the AI", () => {
     expect(h.calls).toHaveLength(0);
     expect(String((r.trace as any).gate1)).toMatch(/^human_owned/);
   });
+  it("★ a judge-only replay turn (replay --judge) is answered although a person wrote; a plain replay turn is not", async () => {
+    h.history = [{ direction: "INBOUND", body: "היי", metadata: null, createdAt: new Date(Date.now() - 3 * 3600_000) }, person];
+    for (const id of ["jo1", "jo2", "jo3"]) h.responses.push({ toolCalls: [respond(id, { reply: "כן, יש תיק בד קנבס." })] });
+    const asOf = new Date();
+    // The replay reads the history as of the message from the store itself.
+    const { prisma } = await import("@chatcenter/shared");
+    const findManyWas = (prisma as any).message.findMany;
+    (prisma as any).message.findMany = async () => [...(h.history ?? [])].reverse();
+    try {
+    const judged = await runReplyEngineTurn({ ...opts, incomingMessage: "יש לכם תיק בד?", replay: { asOf, messageId: "m9", judgeOnly: true } } as any, "autonomous");
+    expect(h.calls.length).toBeGreaterThan(0);
+    expect(judged.reply).toBeTruthy();
+    expect(String((judged.trace as any).gate1 ?? "")).not.toMatch(/^human_owned/);
+    const callsBefore = h.calls.length;
+    const plain = await runReplyEngineTurn({ ...opts, incomingMessage: "יש לכם תיק בד?", replay: { asOf, messageId: "m9" } } as any, "autonomous");
+    expect(plain.reply).toBeNull();
+    expect(h.calls.length).toBe(callsBefore);
+    expect(String((plain.trace as any).gate1)).toMatch(/^human_owned:person_recent/);
+    } finally { (prisma as any).message.findMany = findManyWas; }
+  });
   it("★ a handover row to the AI after the person's message counts too", async () => {
     const { handedBackSince } = await import("../services/reply-engine/engine");
     const since = new Date(Date.now() - 2 * 3600_000);
@@ -2159,6 +2180,43 @@ describe("an order read that fails is the team's", () => {
     try { r = await runReplyEngineTurn({ ...opts, incomingMessage: "איפה ההזמנה שלי?" }, "autonomous"); }
     finally { delete process.env.REPLY_ENGINE_TOOL_TIMEOUT_MS; delete process.env.REPLY_ENGINE_ORDER_TIMEOUT_MS; }
     expect(r.trace.tools.filter((x: any) => x.tool === "woocommerce.list_customer_orders").map((x: any) => x.outcome)).not.toContain("timeout");
+  });
+  it("★ her orders are read before the model on a WhatsApp order turn (Smoovee 2026-11-24: the model did not look)", async () => {
+    h.channel = "WHATSAPP";
+    (h as any).offerOrders = true;
+    const { prisma } = await import("@chatcenter/shared");
+    const contactWas = (prisma as any).contact.findFirst;
+    (prisma as any).contact.findFirst = async () => ({ id: "ct1", phone: "+972501234567", email: null, metadata: {} });
+    h.responses.push({ toolCalls: [respond("po1", { reply: "שתי ההזמנות שלך נשלחו עם יהב." })] });
+    let r: any;
+    try { r = await runReplyEngineTurn({ ...opts, incomingMessage: "בוקר אור תוך כמה ימים מגיעים ההזמנות ? יש לי 2 בדרך" }, "autonomous"); }
+    finally { (prisma as any).contact.findFirst = contactWas; (h as any).offerOrders = false; }
+    expect(h.dispatched.filter((d: any) => d.name === "woocommerce.list_customer_orders")).toHaveLength(1);
+    const first = JSON.stringify(h.calls[0]?.messages ?? []);
+    expect(first).toContain("pre_orders_1");
+    expect(r.trace.ordersPreloaded).toMatchObject({ tool: "woocommerce.list_customer_orders" });
+    // The read comes before her message: hers stays the last thing the model reads before it answers.
+    const msgs: any[] = h.calls[0].messages;
+    const pre = msgs.findIndex((m) => m.role === "tool" && m.tool_call_id === "pre_orders_1");
+    const hers = msgs.findIndex((m) => m.role === "user" && String(m.content).includes("יש לי 2 בדרך"));
+    expect(pre).toBeGreaterThan(0);
+    expect(hers).toBeGreaterThan(pre);
+  });
+  it("not on a thanks, and not when the store cannot find her (web chat, no email)", async () => {
+    const { prisma } = await import("@chatcenter/shared");
+    const contactWas = (prisma as any).contact.findFirst;
+    (prisma as any).contact.findFirst = async () => ({ id: "ct1", phone: "+972501234567", email: null, metadata: {} });
+    (h as any).offerOrders = true;
+    try {
+      h.channel = "WHATSAPP";
+      h.responses.push({ toolCalls: [respond("po2", { reply: "בכיף!" })] });
+      await runReplyEngineTurn({ ...opts, incomingMessage: "תודה רבה!" }, "autonomous");
+      expect(h.dispatched.filter((d: any) => d.name === "woocommerce.list_customer_orders")).toHaveLength(0);
+      h.channel = "WEBCHAT";
+      h.responses.push({ toolCalls: [respond("po3", { reply: "אפשר את מספר ההזמנה?" })] });
+      await runReplyEngineTurn({ ...opts, incomingMessage: "איפה ההזמנה שלי?" }, "autonomous");
+      expect(h.dispatched.filter((d: any) => d.name === "woocommerce.list_customer_orders")).toHaveLength(0);
+    } finally { (prisma as any).contact.findFirst = contactWas; (h as any).offerOrders = false; }
   });
   it("★ the order read waits longer than other reads (600 here against 500)", async () => {
     process.env.REPLY_ENGINE_TOOL_TIMEOUT_MS = "500";

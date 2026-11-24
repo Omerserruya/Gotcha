@@ -4,7 +4,8 @@
  * already finds; and it said there is "no fixed range" while the FAQ says 3-7 business days.
  */
 import { describe, it, expect } from "vitest";
-import { orderTurn, ORDER_ASK } from "../services/reply-engine/gates";
+import { orderTurn, ORDER_ASK, rangeDeniedButKnown, gate3, correctionNote } from "../services/reply-engine/gates";
+import { preloadOrderTool } from "../services/reply-engine/engine";
 import { refuseOrderRead } from "../services/reply-engine/engine";
 import { chunkDocument, faqChunks } from "../services/embedding.service";
 
@@ -55,5 +56,43 @@ describe("★ an FAQ is one chunk per question with its answer", () => {
   it("a document with section breaks is still split by them first", () => {
     const chunks = chunkDocument(`תמי 4\nכיסא לתינוק\n\f\nתמי 5\nשולחן`);
     expect(chunks).toEqual(["תמי 4\nכיסא לתינוק", "תמי 5\nשולחן"]);
+  });
+});
+
+describe("★ her orders are read before the model, when the store can find her", () => {
+  const SURFACE = ["search_knowledge", "woocommerce.list_products", "woocommerce.list_customer_orders"];
+  it("an order turn on WhatsApp, or with a known email", () => {
+    expect(preloadOrderTool(SURFACE, TURN1, [], { channel: "WHATSAPP" })).toBe("woocommerce.list_customer_orders");
+    expect(preloadOrderTool(SURFACE, TURN1, [], { channel: "WEBCHAT", email: "dana@x.com" })).toBe("woocommerce.list_customer_orders");
+    expect(preloadOrderTool(["shopify.find_latest_order"], TURN1, [], { channel: "WHATSAPP" })).toBe("shopify.find_latest_order");
+  });
+  it("not on a thanks, not when nothing identifies her, not without the tool", () => {
+    expect(preloadOrderTool(SURFACE, "תודה רבה!", [], { channel: "WHATSAPP" })).toBeNull();
+    expect(preloadOrderTool(SURFACE, TURN1, [], { channel: "WEBCHAT", email: null })).toBeNull();
+    expect(preloadOrderTool(["search_knowledge"], TURN1, [], { channel: "WHATSAPP" })).toBeNull();
+  });
+});
+
+describe("★ \"no exact range\" never wins over a range the knowledge states", () => {
+  const K = "Q: תוך כמה זמן הסמובי מגיע אלי הביתה? A: המשלוחים יוצאים תוך יום עסקים, ומגיעים בין 3-7 ימי עסקים.";
+  it("her turn-1 reply, against the FAQ it had searched", () => {
+    expect(rangeDeniedButKnown("זמני האספקה תלויים בחברת השילוח, ואין כאן טווח מדויק.", K)).toBe("בין 3-7 ימי עסקים");
+    // The replay of a8776016, turn 1 and turn 2: a word between, and "צפי".
+    expect(rangeDeniedButKnown("שתי ההזמנות הפעילות נשלחו עם יהב לוגיסטיקה. אין לי טווח ימים מדויק לגבי ההגעה.", K)).toBe("בין 3-7 ימי עסקים");
+    expect(rangeDeniedButKnown("אין צפי הגעה מדויק, אפשר לעקוב לפי מספר המשלוח.", K)).toBe("בין 3-7 ימי עסקים");
+    // A sentence about something else with "מדויק" is not it.
+    expect(rangeDeniedButKnown("אין לי מספר מדויק של יחידות במלאי.", K)).toBeNull();
+    // The live v2 reply's own words.
+    expect(rangeDeniedButKnown("מועד האספקה לא מופיע אצלנו טווח קבוע", K)).toBe("בין 3-7 ימי עסקים");
+    expect(rangeDeniedButKnown("לא מופיע אצלנו טווח קבוע לאספקה", K)).toBe("בין 3-7 ימי עסקים");
+  });
+  it("no range in the knowledge, or the reply gives the range: nothing", () => {
+    expect(rangeDeniedButKnown("אין כאן טווח מדויק", "המשלוח בהתאם לחברת השילוח")).toBeNull();
+    expect(rangeDeniedButKnown("בדרך כלל 3-7 ימי עסקים", K)).toBeNull();
+  });
+  it("gate3 sends it back with the range in the note", () => {
+    const v = gate3({ reply: "זמני האספקה תלויים בחברת השילוח, ואין כאן טווח מדויק.", claims: [], cards: [], candidateCount: 0, tools: [], grounding: K, knowledge: K, locale: "he", incomingMessage: TURN1, isFirstReply: false, employeeGender: null, employeeName: "נועה", toolsOffered: ["respond"], shopFloor: true, handedOff: false, approvalPending: false } as any);
+    expect(v.problems).toContainEqual({ kind: "range_in_knowledge", claims: ["בין 3-7 ימי עסקים"] });
+    expect(correctionNote([{ kind: "range_in_knowledge", claims: ["בין 3-7 ימי עסקים"] }], "he")).toMatch(/בין 3-7 ימי עסקים/);
   });
 });

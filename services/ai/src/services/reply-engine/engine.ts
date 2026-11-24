@@ -2,7 +2,7 @@
  * Reply engine v2: one turn, end to end. See contract.ts and
  * docs/architecture/reply-engine-v2.md.
  */
-import { examplesFromVoice, voiceMedianWords } from "../historical-intelligence/voice-examples";
+import { examplesFromVoice, voiceMedianWords, voiceGreetingShare } from "../historical-intelligence/voice-examples";
 import { prisma, recordUnansweredQuestion, readDurableSetting } from "@chatcenter/shared";
 import { generateResponse, platformPaidScope } from "../ai.service";
 import { resolveAgentModel } from "../../lib/agent-model";
@@ -49,7 +49,11 @@ export interface EngineTurnOpts {
   closedHours?: { nextOpeningIso: string | null; timezone: string; nextOpeningText?: { en?: string; he?: string } | null };
   sandbox?: { enabled: true; writes: "safe" | "real" };
   /** Replay a past turn: history is cut at this message (nothing after it is visible); lane "replay". */
-  replay?: { asOf: Date; messageId: string };
+  /**
+   * judgeOnly (replay --judge only, never live): the turn a person at the business answered, replayed so the blind
+   * judge can compare; the engine answers it although a person wrote here in the last 24 h (the person_recent gate).
+   */
+  replay?: { asOf: Date; messageId: string; judgeOnly?: boolean };
 }
 
 const HEB = /[֐-׿]/;
@@ -173,6 +177,22 @@ export function scrubOrderSelectors(toolFunctionName: string, args: Record<strin
 const ORDER_READ = /^(?:woocommerce\.(?:get_order|list_customer_orders|list_orders)|shopify\.(?:get_order|order_lookup|get_orders|search_orders|get_customer_orders|find_latest_order))$/;
 const SINGLE_ORDER = /^(?:woocommerce\.get_order|shopify\.(?:get_order|order_lookup|find_latest_order))$/;
 /** Why an order read is refused on this turn, or null (prod rating 2026-11-17: orders volunteered on a "thanks"). */
+/** The order read the engine runs before the model, at most this long (the store's own search is the slow part). */
+export const PRELOAD_ORDERS_MS = 6000;
+
+/**
+ * The order tool to read before the model, or null: an order turn (refuseOrderRead lets it), the store's
+ * customer-order tool on the surface, and a customer the store can find without asking (a WhatsApp phone, or a known
+ * email). Smoovee 2026-11-24: left to the model, the lookup was not made and her order numbers were asked for.
+ */
+export function preloadOrderTool(surfaceNames: string[], incoming: string, history: any[], who: { channel: string; email?: string | null }): string | null {
+  const tool = surfaceNames.find((n) => n === "woocommerce.list_customer_orders" || n === "shopify.find_latest_order") ?? null;
+  if (!tool) return null;
+  if (refuseOrderRead(tool, incoming, history)) return null;
+  const identifiable = /^WHATSAPP$/i.test(who.channel) || !!String(who.email ?? "").trim();
+  return identifiable ? tool : null;
+}
+
 export function refuseOrderRead(toolFunctionName: string, incoming: string, history: any[]): string | null {
   if (!ORDER_READ.test(toolFunctionName)) return null;
   const lastOut = [...(history ?? [])].reverse().find((m: any) => m?.direction === "OUTBOUND")?.body ?? null;
@@ -1623,7 +1643,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     // ...unless the conversation was handed back to the AI since that message (the inbox's "return to
     // AI": a returned_to_ai system message and a handover row to ai_agent). Then the AI answers, as before.
     const handedBack = lastPerson ? await handedBackSince(opts.tenantId, opts.conversationId, new Date(lastPerson.createdAt ?? 0), hist1, opts.replay?.asOf ? new Date(opts.replay.asOf) : null).catch(() => false) : false;
-    if (lastPerson && !handedBack) {
+    if (lastPerson && !handedBack && !opts.replay?.judgeOnly) {
       trace.gate1 = "human_owned:person_recent";
       trace.gate3 = { ok: true, problems: [], rewrite: "none" };
       return empty({ reply: null });
@@ -1975,6 +1995,24 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   const last = windowed.pop();
   const messages: any[] = [{ role: "system", content: prefix }, ...windowed, { role: "system", content: turnPart }, ...(last ? [last] : [])];
 
+  // ── Her orders, read before the model (Smoovee 2026-11-24) ──
+  // "תוך כמה ימים מגיעים ההזמנות ? יש לי 2 בדרך": the order read was allowed, and the model still searched only the
+  // knowledge and answered without her orders. On an order turn from a customer the store can find (WhatsApp: the
+  // phone; else a known email), the engine reads them itself, through the same tool round (policy, audit, the
+  // customer guard), and the model starts with the result in front of it.
+  const preOrderTool = preloadOrderTool(surface.names, opts.incomingMessage ?? "", history, { channel: String(conversation.channel ?? ""), email: contactRow?.email ?? null });
+  if (preOrderTool) {
+    const tp = Date.now();
+    const pre: ModelToolCall = { id: "pre_orders_1", type: "function", function: { name: preOrderTool, arguments: "{}" } } as any;
+    const tail = messages.pop();
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: pre.id, type: "function", function: pre.function }] });
+    await waited(() => runToolRound({ ...env, toolTimeoutMs: Math.min(env.toolTimeoutMs, PRELOAD_ORDERS_MS) }, [pre]));
+    const rec = turnTools.records.find((x) => x.callId === pre.id);
+    messages.push({ role: "tool", tool_call_id: pre.id, content: rec?.content ?? "" });
+    if (tail) messages.push(tail);
+    (trace as any).ordersPreloaded = { tool: preOrderTool, outcome: rec?.outcome ?? null, ms: Date.now() - tp };
+  }
+
   // ── Model rounds ──
   let output: ModelTurnOutput | null = null;
   let respondCallId: string | null = null;
@@ -2041,6 +2079,15 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     }
   }
   mark("model");
+  // What the knowledge gave this turn, by source (title and head), for the replay report (2026-11-24, Smoovee: was the
+  // FAQ's delivery answer among the results?). The prompt's chunks, then each search_knowledge result's sources.
+  (trace as any).knowledgeSeen = [
+    ...(knowledgeChunks as any[]).map((c: any) => `${String(c?.title ?? "").slice(0, 40)}: ${String(c?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}`),
+    ...turnTools.knowledgeText.flatMap((t) => String(t ?? "").split(/^### Source \d+: /m).slice(1).map((part) => {
+      const nl = part.indexOf("\n");
+      return `${(nl < 0 ? part : part.slice(0, nl)).trim().slice(0, 40)}: ${(nl < 0 ? "" : part.slice(nl + 1)).replace(/\s+/g, " ").trim().slice(0, 60)}`;
+    })),
+  ].slice(0, 12);
   // The model itself reads the message as a forwarded or automated notification, on an email
   // channel: automated mail, answered by no one (prod replay 2026-11-17, a held-out store).
   if (output?.reply && /^(?:EMAIL|GMAIL|OUTLOOK)$/i.test(String(conversation.channel ?? "")) && MODEL_SAYS_AUTOMATED.test(output.reply)) {
@@ -2144,6 +2191,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     businessAddress: [company?.address, profileHasStreet(company?.address) ? null : docAddress].filter(Boolean).join("; ") || null,
     voiceExamples: examplesFromVoice(company?.observedVoice),
     voiceMedianWords: voiceMedianWords(company?.observedVoice),
+    voiceGreetingShare: voiceGreetingShare(company?.observedVoice),
     // Everything but the customer's own words: tools, products, state, knowledge, a person's lines.
     sourceText: [
       ...turnTools.records.map((r) => r.content),
@@ -2170,6 +2218,9 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   let cutRemoved: string[] = [];
   (trace as any).rewriteRounds = 0;
   let firstDraft = String(output?.reply ?? "");
+  // How often the business's length sent a draft back, and what it came back as (the replay tallies it).
+  const wordsOf = (t: unknown) => String(t ?? "").split(/\s+/).filter(Boolean).length;
+  if (verdict.problems.some((p: any) => p.kind === "style" && (p.codes ?? []).includes("too_long_for_voice"))) (trace as any).tooLong = { fired: true, firstWords: wordsOf(output?.reply) };
   if (!verdict.ok) {
     // ONE targeted rewrite, at most TWO more model calls (prod replay 5: p95 17s).
     const correction = correctionNote(verdict.problems, locale, { rules: hasOwnerRules(ownerRules), handover: ownerRules.handover.length, address: ownerAddress });
@@ -3485,6 +3536,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
   trace.tools = turnTools.records;
   // The model's first draft, for a turn that went out rewritten, cleaned, replaced or silent (the bot's own words only).
   if (firstDraft.trim() && (trace.gate3?.rewrite !== "none" || !String(reply ?? "").trim())) (trace as any).firstDraft = firstDraft.replace(/\s+/g, " ").trim().slice(0, 400);
+  if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // A hand-over that went out naming one of the owner's hand-over rules: the number, for the reader to judge.
   if (final.handoff && citesOwnerHandover(final.handoffRule, ownerRules.handover.length)) (trace as any).ownerHandoverRule = final.handoffRule;
 

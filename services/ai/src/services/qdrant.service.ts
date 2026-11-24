@@ -143,3 +143,10 @@ export async function searchSimilar(
     documentId: (r.payload as any).documentId,
   }));
 }
+
+/** Delete exactly these points (a chunk's point id is its KnowledgeChunk id): a document's old chunks after its new ones are in. */
+export async function deletePointsByIds(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await ensureCollection();
+  await getQdrantClient().delete(COLLECTION_NAME, { points: ids });
+}

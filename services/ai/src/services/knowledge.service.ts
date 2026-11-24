@@ -244,6 +244,8 @@ const LEXICAL_EXPANSIONS: Array<[RegExp, string[]]> = [
   [/איסוף|לאסוף|pick ?up/iu, ["איסוף", "לאסוף", "עצמי", "נקודת", "נקודות"]],
   [/שעות|פתוח|פתוחים|סגור|hours|open/iu, ["שעות", "פתוחים", "פתיחה"]],
   [/משלוח|שליח|shipping|delivery/iu, ["משלוח", "משלוחים", "שליח"]],
+  // How long it takes (Smoovee 2026-11-24): the answer is written "בין 3-7 ימי עסקים", never "תוך כמה ימים".
+  [/תוך\s+כמה\s+(?:ימים|זמן)|כמה\s+זמן|מתי\s+(?:יגיע|תגיע|יגיעו|מגיע|מגיעה|מגיעים|אקבל)|זמני?\s+(?:ה)?(?:אספקה|משלוח|הגעה)|how long|when will .* arrive|delivery time/iu, ["ימי עסקים", "ימי עבודה", "זמן אספקה", "זמני אספקה", "אספקה", "מגיע"]],
   [/החזר|החלפ|return|exchange/iu, ["החזרה", "החזרות", "החלפה", "זיכוי"]],
   [/טלפון|וואטסאפ|מייל|ליצור קשר|contact|phone|email/iu, ["טלפון", "וואטסאפ", "מייל"]],
   // The same asks in English, answered in English documents (the held-out check, 2026-11-17).
@@ -260,6 +262,14 @@ const LEXICAL_EXPANSIONS: Array<[RegExp, string[]]> = [
 // name and a number ("לכתובת תהילה רוזנבאום, יוסף לוי 8/2 נהריה"; "נקודת איסוף
 // ... מסילה 23 נשר"). Prod replay 6: Tehila's street address is only in the
 // returns-by-mail text, and lost to generic chunks at a flat score.
+/** How long a delivery takes (Smoovee 2026-11-24: "תוך כמה ימים מגיעים ההזמנות ? יש לי 2 בדרך"). */
+export const DELIVERY_TIME_ASK = /(?<![\u0590-\u05FF])(?:תוך\s+כמה\s+(?:ימים|זמן)|כמה\s+זמן\s+(?:לוקח|זה\s+לוקח|מגיע|עד)|מתי\s+(?:יגיע|תגיע|יגיעו|מגיע|מגיעה|מגיעים|מגיעות|אקבל)|זמני?\s+(?:ה)?(?:אספקה|משלוח|הגעה))(?![\u0590-\u05FF])|\b(?:how long (?:does|will) (?:it|delivery|shipping)|when will (?:it|my order) arrive|delivery time)\b/iu;
+/** A chunk that states how long delivery takes: a range or a count of (business) days. */
+export const STATES_DAYS = /\d+\s*(?:-|עד|ל-?)\s*\d+\s+ימי|תוך\s+\d+\s+ימי|\d+\s*(?:-|to)\s*\d+\s+(?:business|working)\s+days/iu;
+
+/** And it is about delivery (a returns window is days too: "החזרה תוך 14 ימים"). */
+const DELIVERY_WORDS = /משלוח|משלוחים|מגיע|מגיעים|מגיעה|אספקה|הגעה|יוצא|יוצאים|נשלח|נשלחים|שליח|deliver|ship|arriv/iu;
+
 export const LOCATION_ASK = /(?<![\u0590-\u05FF])(?:איפה|כתובת|הכתובת|מיקום|נמצאים|ממוקמים|סטודיו|הסטודיו|סניף|חנות פיזית|לאסוף|איסוף)(?![\u0590-\u05FF])|\b(?:address|location|where are you|located|pick ?up)\b/iu;
 // A house number is not a price, a duration or a size ("בדואר רשום בעלות 15 ש"ח").
 const NOT_AFTER_NUMBER = String.raw`(?!\d|\s*(?:ש["״']?ח|₪|%|אחוז|שקל|ימי|ימים|יום|שעות|שעה|דקות|ס["״']?מ|מ["״']?מ|ק["״']?ג|ק["״']?מ|יח))`;
@@ -330,19 +340,25 @@ export async function lexicalKnowledge(
     take: 200,
   });
   const location = LOCATION_ASK.test(query);
+  const deliveryTime = DELIVERY_TIME_ASK.test(query);
   const scored = rows.map((r) => {
     const text = String(r.content ?? "").toLowerCase();
     const ownHits = own.filter((t) => text.includes(t)).length;
     const expHits = expanded.filter((t) => text.includes(t)).length;
+    // A chunk that says how many days wins a delivery-time ask: "ההזמנות" pulled in every ordering procedure
+    // (Smoovee 2026-11-24), and the one chunk with "3-7 ימי עסקים" was left out of ten.
+    const days = deliveryTime && STATES_DAYS.test(String(r.content ?? "")) && DELIVERY_WORDS.test(String(r.content ?? ""));
     // Distinct terms: the ask's own words count double; an address in the chunk wins a location ask.
-    const points = 2 * ownHits + expHits + (location && hasAddress(String(r.content ?? "")) ? 6 : 0);
-    return { r, ownHits, expHits, points };
-  }).filter((x) => x.ownHits > 0 || x.expHits >= 2)
-    .sort((a, b) => b.points - a.points);
-  return scored.slice(0, location ? Math.max(limit, 8) : limit).map(({ r, points }) => ({
+    const points = 2 * ownHits + expHits + (location && hasAddress(String(r.content ?? "")) ? 6 : 0) + (days ? 8 : 0);
+    return { r, ownHits, expHits, points, days };
+  }).filter((x) => x.ownHits > 0 || x.expHits >= 2 || x.days)
+    // For a delivery-time ask the chunk that states the days IS the answer: it comes first, whatever else matched.
+    .sort((a, b) => Number(b.days) - Number(a.days) || b.points - a.points);
+  return scored.slice(0, location || deliveryTime ? Math.max(limit, 8) : limit).map(({ r, points, days }) => ({
     content: r.content,
-    // From the gap line up by points: an address chunk for a location ask ranks with a strong vector match.
-    score: Math.min(KNOWLEDGE_GAP_SCORE + 0.02 * points, 0.55),
+    // From the gap line up by points: an address chunk for a location ask ranks with a strong vector match. The days
+    // chunk of a delivery-time ask ranks above one.
+    score: days ? 0.7 : Math.min(KNOWLEDGE_GAP_SCORE + 0.02 * points, 0.55),
     documentTitle: r.document?.title ?? "",
     chunkIndex: r.chunkIndex,
     documentId: r.documentId,
@@ -362,7 +378,7 @@ export function mergeKnowledge(vector: SearchResult[], lexical: SearchResult[], 
 }
 
 /** How many chunks a question gets: a location ask keeps more (the address may sit in a returns text). */
-export const knowledgeLimit = (query: string) => (LOCATION_ASK.test(query ?? "") ? 8 : 5);
+export const knowledgeLimit = (query: string) => (LOCATION_ASK.test(query ?? "") || DELIVERY_TIME_ASK.test(query ?? "") ? 8 : 5);
 
 const addressCache = new Map<string, { at: number; value: string | null }>();
 /**

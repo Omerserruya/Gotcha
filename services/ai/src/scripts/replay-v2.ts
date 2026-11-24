@@ -534,7 +534,12 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
         if (!skip || judgeOnly) total++;
       }
     }
-    if (args.judge && args.judgeDays) turns.push(...(await planJudgeTurns(db, tenantId, args, fallbackAgent?.id ?? null, new Set(turns.map((x) => x.messageId)))));
+    if (args.judge && args.judgeDays) {
+      const extra = await planJudgeTurns(db, tenantId, args, fallbackAgent?.id ?? null, new Set(turns.map((x) => x.messageId)));
+      turns.push(...extra);
+      // Counts only (2026-11-24: "--judge-days added nothing" could not be told from the log).
+      console.log(`[replay] tenant=${tenantId} --judge-days ${args.judgeDays}: ${extra.length} more judge-only turns (live conversations; the replay's own turns not repeated)`);
+    }
     plan.set(tenantId, turns);
   }
   // A pinned turn that no conversation above carried (test, sandbox, not LIVE, or the message not an inbound): named.
@@ -619,7 +624,10 @@ async function main() {
     };
     let judgeOnlyTurns = 0;
     // Why a judge-only turn was not judged: the bot handed over or said nothing, the judge gave no verdict, an error.
-    const judgeDrops = { handoff: 0, no_reply: 0, judge_failed: 0, error: 0 };
+    const judgeDrops: Record<string, number> = {};
+    // How often the business's length sent a draft back, and how often the redraft came back shorter (trace.tooLong).
+    const tooLong = { fired: 0, shorter: 0 };
+    const noteTooLong = (r: any) => { const t = r?.trace?.tooLong; if (!t?.fired) return; tooLong.fired++; if (Number(t.sentWords) < Number(t.firstWords)) tooLong.shorter++; };
     let voiceLabel = "stored";
     if (args.voice === "memory" || args.judge) {
       const human = await withCrossTenantAccess(() => collectHumanVoice(tenantId));
@@ -646,15 +654,17 @@ async function main() {
           try {
             const r: any = eng === "v2"
               ? await withCrossTenantAccess(() => runReplyEngineTurn(
-                { tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf, messageId: t.messageId } },
+                { tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf, messageId: t.messageId, judgeOnly: true } },
                 "autonomous",
               ))
               : await withCrossTenantAccess(() => runV3Turn({ tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf } }));
+            noteTooLong(r);
             const line = await judgeReply(eng, t, r.reply);
-            if (!line) judgeDrops[!r.reply ? (r.escalation || r.handoff ? "handoff" : "no_reply") : "judge_failed"]++;
+            // The bot's silence by its own reason (the gate that stopped it), so a drop says why.
+            if (!line) { const why = !r.reply ? (r.escalation || r.handoff ? "handoff" : `no_reply:${r.trace?.gate1 && r.trace.gate1 !== "reply" ? r.trace.gate1 : r.trace?.gate3?.rewrite ?? r.trace?.outcome ?? "?"}`) : "judge_failed"; judgeDrops[`${eng}:${why}`] = (judgeDrops[`${eng}:${why}`] ?? 0) + 1; }
             md.push(`**${eng}:** ${oneLine(r.reply ?? "(no reply)")}`, "", line ?? `- ${eng} judge: no verdict`, "");
           } catch (err: any) {
-            judgeDrops.error++;
+            judgeDrops[`${eng}:error`] = (judgeDrops[`${eng}:error`] ?? 0) + 1;
             md.push(`- ${eng} judge-only ERROR: ${oneLine(err?.message ?? err, 300)}`, "");
           }
         }
@@ -727,6 +737,7 @@ async function main() {
           if ((r.trace?.gate3?.problems ?? []).some((p: any) => p.kind === "unlooked_pass")) passTally.unlookedPass++;
         }
         if (r.trace?.teamQuestionRepeat) s.teamQuestionRepeats++;
+        noteTooLong(r);
         const judgeLine = await judgeReply("v2", t, r.reply);
         md.push(
           `**Customer:** ${oneLine(t.body)}`,
@@ -747,6 +758,7 @@ async function main() {
           // Always a search line (rating 1771ba14: none for the "בובות" turn): the args the store was asked, and
           // every product search the turn's tools ran with its outcome and count, or "none".
           `- search: ${searchLine(r.trace as any, searches.take())}`,
+          ...(((r.trace as any)?.knowledgeSeen ?? []).length ? [`- knowledge: ${((r.trace as any).knowledgeSeen as string[]).map((x) => `[${x}]`).join(" ")}`] : []),
           "",
         );
       } catch (err: any) {
@@ -796,6 +808,8 @@ async function main() {
       }
       console.log(`[replay] tenant=${tenantId} judge-only turns ${judgeOnlyTurns}, ${["v2", "v3"].map((e) => `${e} judged ${vj[e as "v2" | "v3"].n} fooled ${vj[e as "v2" | "v3"].fooled}`).join(", ")}, not judged ${JSON.stringify(judgeDrops)}`);
       md.push("", `- judge-only turns ${judgeOnlyTurns}; not judged: ${JSON.stringify(judgeDrops)}`, "");
+      console.log(`[replay] tenant=${tenantId} too long for the voice: fired ${tooLong.fired}, the redraft shorter ${tooLong.shorter}`);
+      md.push(`- too long for the voice: fired ${tooLong.fired}, the redraft came back shorter ${tooLong.shorter}`);
     }
     // As each tenant finishes (a cut run kept only the tenants written before it, 2026-11-17).
     console.log(`[replay] ${JSON.stringify(s)}`);
