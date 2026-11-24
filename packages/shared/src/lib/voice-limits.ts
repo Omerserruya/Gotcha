@@ -29,6 +29,10 @@ const SITUATION_LABEL = 40;
 /** The examples' header line and each example's label ("- a product or price question (feminine address): "). */
 const EXAMPLES_HEADER_TEXT = 120;
 const EXAMPLE_LABEL = 60;
+/** "- Reply length: usually N words, rarely over 2N." */
+const LENGTH_LINE = 60;
+/** "- Opening: the first reply ... opens with a greeting ... in N% ...; later replies open straight with ..." */
+const OPENING_LINE = 260;
 
 export const VOICE_RENDERED_MAX =
   VOICE_LIMITS.summary + 2 +
@@ -37,7 +41,8 @@ export const VOICE_RENDERED_MAX =
   SITUATIONS_HEADER +
   VOICE_LIMITS.situationCount * (SITUATION_LABEL + VOICE_LIMITS.situation + 1) +
   2 + EXAMPLES_HEADER_TEXT +
-  VOICE_LIMITS.realExampleCount * (EXAMPLE_LABEL + VOICE_LIMITS.realExample + 1);
+  VOICE_LIMITS.realExampleCount * (EXAMPLE_LABEL + VOICE_LIMITS.realExample + 1) +
+  LENGTH_LINE + 1 + OPENING_LINE + 1;
 
 export const VOICE_EDIT_MIN = 40;
 

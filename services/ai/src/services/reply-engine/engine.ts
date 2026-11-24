@@ -2,7 +2,7 @@
  * Reply engine v2: one turn, end to end. See contract.ts and
  * docs/architecture/reply-engine-v2.md.
  */
-import { examplesFromVoice } from "../historical-intelligence/voice-examples";
+import { examplesFromVoice, voiceMedianWords } from "../historical-intelligence/voice-examples";
 import { prisma, recordUnansweredQuestion, readDurableSetting } from "@chatcenter/shared";
 import { generateResponse, platformPaidScope } from "../ai.service";
 import { resolveAgentModel } from "../../lib/agent-model";
@@ -2137,6 +2137,7 @@ async function runTurn(opts: EngineTurnOpts, mode: ReplyEngineMode, lane: StateL
     searchFailed: turnTools.records.some((r) => /list_products|search_products/.test(r.tool) && (r.outcome === "timeout" || r.outcome === "error")),
     businessAddress: [company?.address, profileHasStreet(company?.address) ? null : docAddress].filter(Boolean).join("; ") || null,
     voiceExamples: examplesFromVoice(company?.observedVoice),
+    voiceMedianWords: voiceMedianWords(company?.observedVoice),
     // Everything but the customer's own words: tools, products, state, knowledge, a person's lines.
     sourceText: [
       ...turnTools.records.map((r) => r.content),
