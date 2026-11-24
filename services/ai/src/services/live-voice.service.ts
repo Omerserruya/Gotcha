@@ -63,23 +63,21 @@
  * answer about a voice nobody has.
  * ════════════════════════════════════════════════════════════════════════════
  */
-import { prisma } from "@chatcenter/shared";
-import { structuredCall } from "./historical-intelligence/llm";
-import {
-  analyzeBrandVoice,
-  renderVoiceStats,
-  pairAgentReplies,
-  renderSituationEvidence,
-  type VoiceMessage,
-  type VoicePair,
-} from "./historical-intelligence/brand-voice";
-import {
-  VoiceSchema,
-  VOICE_SYSTEM_PROMPT,
-  MIN_VOICE_MESSAGES,
-  renderObservedVoice,
-} from "./historical-intelligence/brand-voice.stage";
-import { tenantPromptLanguage, languageDirective } from "./historical-intelligence/stage-utils";
+import { prisma as defaultPrisma, getRedis } from "@chatcenter/shared";
+import { collectHumanVoice, learnVoice } from "./voice-learn";
+
+/**
+ * 2026-11-24 (NE'A, Tehila: no voice ever): this ran only when someone pressed
+ * "learn my tone", counted only inbox sends (an "@" sender) so a reply typed on
+ * the phone never counted, and needed 50. Now it is the same pipeline as the
+ * import (voice-learn.ts): the business's PEOPLE's replies by the allow-list of
+ * brand-voice-input.ts (inbox sends, phone echoes, imported history; the AI,
+ * automations, broadcasts and the app's automatic messages excluded and
+ * counted), the real examples (voice-examples.ts), and a threshold of 30. The
+ * allow-list keeps the one rule above: the product's own writing is never
+ * learned as the business's voice.
+ */
+export const LIVE_MIN_VOICE_MESSAGES = 30;
 
 export type LearnVoiceStatus =
   | "learned"
@@ -90,152 +88,99 @@ export type LearnVoiceStatus =
 
 export interface LearnVoiceResult {
   status: LearnVoiceStatus;
-  /** Outbound messages a signed-in person wrote. The corpus. */
+  /** Replies the business's people wrote. The corpus. */
   humanWritten: number;
-  /** Outbound messages the product wrote. Reported, never analysed. */
+  /** Outbound messages left out (the product's, automatic ones, templates). Reported, never analysed. */
   machineWritten: number;
   required: number;
   guidance?: string;
   summary?: string;
   conversationsAnalysed?: number;
-}
-
-/** How many outbound messages to weigh, most recent first. */
-const MAX_CORPUS = 2000;
-
-/**
- * Count live outbound writing, split by author.
- *
- * `origin: "LIVE"` is stated explicitly. The shared client injects exactly
- * this filter into bulk Message queries anyway, but naming it SUPPRESSES that
- * injection (`mentionsOrigin`) and applies it by hand instead - the same
- * result, and it stays the same result if the default ever changes. This path
- * must never read imported records: they belong to the import stage, which
- * stores its evidence on the import row.
- */
-async function collectLiveWriting(tenantId: string): Promise<{
-  human: VoiceMessage[];
-  machineWritten: number;
-  /** The customer message before each human reply (P4 situation evidence). */
-  pairs: VoicePair[];
-}> {
-  const base = {
-    tenantId,
-    origin: "LIVE" as const,
-    direction: "OUTBOUND" as const,
-    NOT: { body: "" },
-    // A rehearsal is not the business talking to a customer. Sandbox rows carry
-    // `isTest: false`, so the external-id prefix is the predicate that actually
-    // catches them - filtering on `isTest` alone would let every setup
-    // rehearsal into the corpus.
-    conversation: {
-      is: {
-        isTest: false,
-        NOT: { customerExternalId: { startsWith: "sandbox:" } },
-      },
-    },
-  };
-
-  // The machine count is TOTAL MINUS HUMAN rather than a negated sender
-  // filter. Spreading `base` and adding a second `NOT` would have replaced the
-  // `NOT: { body: "" }` already in it, and Prisma's NOT-with-a-list is easy to
-  // read as the wrong one of "not both" and "neither". Subtraction has one
-  // reading, and it also guarantees the two numbers sum to the total, which is
-  // the property the screen's sentence depends on.
-  const [total, human, humanCount] = await Promise.all([
-    prisma.message.count({ where: base }),
-    prisma.message.findMany({
-      where: { ...base, senderName: { contains: "@" } },
-      select: { body: true, conversationId: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-      take: MAX_CORPUS,
-    }),
-    prisma.message.count({ where: { ...base, senderName: { contains: "@" } } }),
-  ]);
-
-  const humanMsgs = human
-    .filter((m) => m.conversationId)
-    .map((m) => ({ body: m.body, conversationId: m.conversationId!, at: m.createdAt }));
-  const conversationIds = Array.from(new Set(humanMsgs.map((m) => m.conversationId))).slice(0, 500);
-  const inbound = conversationIds.length
-    ? await prisma.message.findMany({
-        where: { tenantId, origin: "LIVE", direction: "INBOUND", conversationId: { in: conversationIds }, NOT: { body: "" } },
-        select: { body: true, conversationId: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-        take: MAX_CORPUS * 2,
-      })
-    : [];
-  const pairs = pairAgentReplies([
-    ...humanMsgs.map((m) => ({ ...m, direction: "OUTBOUND" as const })),
-    ...inbound.filter((m) => m.conversationId).map((m) => ({ body: m.body, conversationId: m.conversationId!, at: m.createdAt, direction: "INBOUND" as const })),
-  ]);
-
-  return { human: humanMsgs, machineWritten: total - humanCount, pairs };
+  examples?: number;
 }
 
 /**
  * Learn and apply, or explain why not.
  *
  * REFUSES TO OVERWRITE A HAND-EDITED VOICE, and says so rather than returning
- * a success that changed nothing. The existing revert - saving an empty
- * guidance through `PUT /api/workspace/voice` - clears the edit stamp and
- * hands the box back to the learner, so there is a way through that the person
- * chooses deliberately. Overwriting on a click would throw away a correction
- * somebody made on purpose; doing nothing while reporting success would be a
- * button that lies.
+ * a success that changed nothing. Saving an empty guidance through
+ * `PUT /api/workspace/voice` clears the edit stamp and hands the box back.
  */
-export async function learnVoiceFromLiveWriting(tenantId: string): Promise<LearnVoiceResult> {
-  const profile = await prisma.businessProfile.findUnique({
+export async function learnVoiceFromLiveWriting(tenantId: string, db: any = defaultPrisma): Promise<LearnVoiceResult> {
+  const profile = await db.businessProfile.findUnique({
     where: { tenantId },
     select: { id: true, observedVoiceEditedAt: true },
   });
-
-  const { human, machineWritten, pairs } = await collectLiveWriting(tenantId);
-  const counts = { humanWritten: human.length, machineWritten, required: MIN_VOICE_MESSAGES };
+  const human = await collectHumanVoice(tenantId, db);
+  const counts = {
+    humanWritten: human.stats.messagesAnalyzed,
+    machineWritten: Object.values(human.excluded).reduce((a, b) => a + b, 0),
+    required: LIVE_MIN_VOICE_MESSAGES,
+  };
 
   if (!profile) return { status: "no_profile", ...counts };
   if (profile.observedVoiceEditedAt) return { status: "edited_by_hand", ...counts };
+  if (human.stats.messagesAnalyzed < LIVE_MIN_VOICE_MESSAGES) return { status: "too_little_writing", ...counts };
 
-  // Checked on the raw corpus before the analyser runs, and again on what the
-  // analyser actually counted: `analyzeBrandVoice` drops messages it cannot
-  // read, so a corpus of 60 can become an analysed 12.
-  if (human.length < MIN_VOICE_MESSAGES) return { status: "too_little_writing", ...counts };
+  const learned = await learnVoice(tenantId, human, "live_brand_voice", LIVE_MIN_VOICE_MESSAGES);
+  if (learned.status !== "learned") return { status: learned.status === "too_little_writing" ? "too_little_writing" : "model_unavailable", ...counts };
 
-  const stats = analyzeBrandVoice(human, 15);
-  if (stats.messagesAnalyzed < MIN_VOICE_MESSAGES) {
-    return { status: "too_little_writing", ...counts, humanWritten: stats.messagesAnalyzed };
-  }
-
-  const language = await tenantPromptLanguage(tenantId);
-  const voice = await structuredCall({
-    tenantId,
-    schema: VoiceSchema,
-    system: VOICE_SYSTEM_PROMPT + languageDirective(language),
-    user: `${renderVoiceStats(stats)}\n\n${renderSituationEvidence(pairs)}`,
-    // Its own feature name, not the import stage's. These are two different
-    // populations and the cost of each should be answerable separately.
-    feature: "live_brand_voice",
-    maxTokens: 2000,
-  });
-
-  if (!voice) return { status: "model_unavailable", ...counts };
-
-  const guidance = renderObservedVoice(voice);
-
-  // `observedVoiceEditedAt` is left null on purpose: this is a learned voice,
-  // not an edit. The workspace GET reads exactly that to tell "learned" from
-  // "edited", and stamping it here would make the next learn refuse itself.
-  await prisma.businessProfile.update({
-    where: { tenantId },
-    data: { observedVoice: guidance },
-  });
+  // `observedVoiceEditedAt` stays null: this is a learned voice, not an edit.
+  await db.businessProfile.update({ where: { tenantId }, data: { observedVoice: learned.text } });
 
   return {
     status: "learned",
     ...counts,
-    humanWritten: stats.messagesAnalyzed,
-    guidance,
-    summary: voice.summary,
-    conversationsAnalysed: stats.conversationsAnalyzed,
+    guidance: learned.text,
+    summary: learned.summary,
+    conversationsAnalysed: human.stats.conversationsAnalyzed,
+    examples: learned.examples.length,
   };
+}
+
+// ── Once, on its own (2026-11-24) ──
+//
+// A tenant with no voice yet learns one as soon as its people have written
+// LIVE_MIN_VOICE_MESSAGES replies: once, never over an existing or edited
+// voice. Only the tenants LIVE_VOICE_AUTO_TENANTS names (explicit ids; empty
+// or absent = off), so a deploy changes nobody's prompt until one is listed.
+
+export function autoVoiceTenants(env: NodeJS.ProcessEnv = process.env): string[] {
+  return String(env.LIVE_VOICE_AUTO_TENANTS ?? "").split(",").map((s) => s.trim()).filter((s) => s && s !== "*");
+}
+
+export const LIVE_VOICE_TICK_MS = 6 * 60 * 60 * 1000;
+export const LIVE_VOICE_LOCK_KEY = "live-voice:tick-lock";
+
+/** One pass: each listed tenant with no voice at all is learned (or reported as too little). */
+export async function autoLearnVoices(deps: { db?: any; learn?: typeof learnVoiceFromLiveWriting; tenants?: string[] } = {}): Promise<Array<{ tenantId: string; status: string; humanWritten?: number }>> {
+  const db = deps.db ?? defaultPrisma;
+  const out: Array<{ tenantId: string; status: string; humanWritten?: number }> = [];
+  for (const tenantId of deps.tenants ?? autoVoiceTenants()) {
+    const bp = await db.businessProfile.findUnique({ where: { tenantId }, select: { observedVoice: true, observedVoiceEditedAt: true } }).catch(() => null);
+    if (!bp) { out.push({ tenantId, status: "no_profile" }); continue; }
+    if (bp.observedVoiceEditedAt || String(bp.observedVoice ?? "").trim()) { out.push({ tenantId, status: "has_voice" }); continue; }
+    const r = await (deps.learn ?? learnVoiceFromLiveWriting)(tenantId, db).catch((err: any) => ({ status: `error:${err?.message ?? err}`, humanWritten: undefined } as any));
+    out.push({ tenantId, status: r.status, humanWritten: r.humanWritten });
+  }
+  return out;
+}
+
+export async function autoLearnVoicesIfLeader(owner = `${process.pid}:${Math.random().toString(36).slice(2)}`): Promise<unknown> {
+  if (!autoVoiceTenants().length) return null;
+  const won = await getRedis().set(LIVE_VOICE_LOCK_KEY, owner, "PX", LIVE_VOICE_TICK_MS - 60_000, "NX");
+  if (won !== "OK") return null;
+  const r = await autoLearnVoices();
+  // Ids and counts only.
+  console.log(`[live-voice] auto ${JSON.stringify(r)}`);
+  return r;
+}
+
+let timer: NodeJS.Timeout | null = null;
+export function startLiveVoiceAuto(): void {
+  if (timer || !autoVoiceTenants().length) return;
+  const tick = () => { autoLearnVoicesIfLeader().catch((err) => console.warn("[live-voice] tick failed:", err?.message)); };
+  setTimeout(tick, 60_000).unref?.();
+  timer = setInterval(tick, LIVE_VOICE_TICK_MS);
+  timer.unref?.();
 }
