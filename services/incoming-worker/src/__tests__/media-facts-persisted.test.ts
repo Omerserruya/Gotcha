@@ -38,6 +38,8 @@ vi.mock("fs", () => {
 vi.mock("@chatcenter/shared", () => ({
   // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
   assignSoleMemberOnHandoff: async () => null,
+  // The echo takes over through recordHandover (human_replied); the facts are what this file checks.
+  recordHandover: async () => null,
   probeUploadsDir: () => ({ ok: true, dir: "/tmp/uploads" }),
   describeUploadsProbe: () => "uploads ok",
   classifyMediaFailure: () => "download_failed",
