@@ -88,3 +88,13 @@ describe("★ the inbox is told the AI has it", () => {
     expect(updates().some((d: any) => d.handledBy === "ai_agent")).toBe(false);
   });
 });
+
+describe("★ a turn that never happened leaves no AI holding it", () => {
+  it("processAIBot throws: the assignment is cleared and announced, the error goes on", async () => {
+    processAIBot.mockRejectedValueOnce(new Error("ai service down"));
+    await expect(executeMainFlow({ tenantId: TENANT, conversationId: CONV, message: "היי", channel: "whatsapp" } as any)).rejects.toThrow("ai service down");
+    expect(conversation.update).toHaveBeenCalledWith({ where: { id: CONV }, data: { assignedAiAgentId: null } });
+    expect(updates()).toContainEqual({ id: CONV, assignedAiAgentId: null });
+    expect(updates().some((d: any) => d.handledBy === "ai_agent")).toBe(false);
+  });
+});

@@ -2075,8 +2075,16 @@ async function dispatchRoute(
     // reply. assignedAiAgentId is what the inbox counts as the AI's; ownership (handledBy) still waits for the turn.
     publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, assignedAiAgentId: targetId } }).catch(() => {});
 
-    if (startSkillId) await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId, startSkillId);
-    else await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId);
+    try {
+      if (startSkillId) await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId, startSkillId);
+      else await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId);
+    } catch (err) {
+      // The turn never happened: the assignment goes, so the inbox does not show the AI holding a conversation nobody
+      // answers (the inbox counts an assigned employee as the AI's, 2026-11-24). Announced, then the error goes on.
+      await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { assignedAiAgentId: null } }).catch(() => {});
+      publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, assignedAiAgentId: null } }).catch(() => {});
+      throw err;
+    }
 
     // Ownership transfers only once the AI employee has actually taken the
     // turn. This used to be written BEFORE the call, so a turn the AI
