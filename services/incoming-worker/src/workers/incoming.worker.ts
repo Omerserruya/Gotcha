@@ -570,6 +570,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       const soleMember = await assignSoleMemberOnHandoff(tenantId, openedId);
       // The same row object as `conversation` (opened.conversation), so later reads see it.
       if (soleMember) (opened.conversation as { assignedAgentId?: string | null }).assignedAgentId = soleMember;
+      // The customer wrote, not the owner: tell the owner it is theirs (conversation.assigned).
+      if (soleMember) {
+        const { emitAssigned } = await import("../services/notifications-emit");
+        emitAssigned({ tenantId, conversationId: openedId, userId: soleMember, customerName: displayName || senderId, channel });
+      }
       // The timeline says why the AI is not answering (the phone-takeover divider).
       await prisma.message.create({
         data: {

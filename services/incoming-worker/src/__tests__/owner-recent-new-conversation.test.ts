@@ -98,9 +98,12 @@ const H = vi.hoisted(() => {
   return { db, redis, redisState, locks, prisma, getRedis, tick, failNextMessageCreate: false, ownerQueryFails: false, ownerQueries: [] as any[], aiTurns: vi.fn(async () => true), route: vi.fn(async () => ({ handledByAI: true })) };
 });
 
+const N = vi.hoisted(() => ({ sole: null as string | null, assigned: [] as any[] }));
+vi.mock("../services/notifications-emit", () => ({ emitAssigned: (e: any) => { N.assigned.push(e); }, emitEscalated: () => {} }));
+
 vi.mock("@chatcenter/shared", () => ({
-  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
-  assignSoleMemberOnHandoff: async () => null,
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned (N.sole sets one).
+  assignSoleMemberOnHandoff: async () => N.sole,
   probeUploadsDir: () => ({ ok: true, dir: "/tmp/uploads" }),
   describeUploadsProbe: () => "uploads ok",
   classifyMediaFailure: () => "download_failed",
@@ -160,7 +163,7 @@ const wa = (mid: string, from = CUSTOMER, channel = "WHATSAPP") => ({
 }) as any;
 
 /** A finished thread with one business-side message, `ago` ms back. */
-function pastThread(o: { ago: number; kind: "echo" | "history" | "bot" | "agent"; customer?: string; channel?: string }) {
+function pastThread(o: { ago: number; kind: "echo" | "auto_echo" | "history" | "bot" | "agent"; customer?: string; channel?: string }) {
   const conv = { id: `old-${Math.random()}`, tenantId: "t1", channel: o.channel ?? "WHATSAPP", customerExternalId: o.customer ?? CUSTOMER, status: "CLOSED",
     isHandedOver: o.kind === "echo", origin: o.kind === "history" ? "HISTORICAL_IMPORT" : "LIVE" };
   H.db.conversations.push(conv);
@@ -168,7 +171,7 @@ function pastThread(o: { ago: number; kind: "echo" | "history" | "bot" | "agent"
     id: `m-${Math.random()}`, tenantId: "t1", channel: conv.channel, conversationId: conv.id, direction: "OUTBOUND",
     createdAt: new Date(Date.now() - o.ago),
     origin: o.kind === "history" ? "HISTORICAL_IMPORT" : "LIVE",
-    metadata: o.kind === "echo" ? { source: "whatsapp_business_app", echo: true } : o.kind === "agent" ? { sentByUserId: "u1" } : { aiGenerated: true },
+    metadata: o.kind === "echo" ? { source: "whatsapp_business_app", echo: true } : o.kind === "auto_echo" ? { source: "whatsapp_business_app_auto", echo: true, autoReason: "near_inbound" } : o.kind === "agent" ? { sentByUserId: "u1" } : { aiGenerated: true },
   });
 }
 
@@ -184,6 +187,7 @@ beforeEach(() => {
   H.redis.clear();
   H.ownerQueryFails = false;
   H.ownerQueries.length = 0;
+  N.sole = null; N.assigned = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -206,6 +210,31 @@ describe("★ the owner wrote from the phone in the last 24 hours: the new conve
     await settle();
     expect(live()[0]).toMatchObject({ isHandedOver: true, handledBy: "human" });
     expect(aiTurns()).toBe(0);
+  });
+
+  it("★ the app's automatic away message 2 hours back is not the owner writing: the AI answers (prod Alea 2026-11-24, cmwubfth10)", async () => {
+    pastThread({ ago: 2 * HOUR, kind: "auto_echo" });
+    await dispatch(wa("wamid.AUTO"));
+    await settle();
+    expect(live()[0]).toMatchObject({ isHandedOver: false });
+    expect(live()[0].handledBy ?? null).not.toBe("human");
+    expect(divider()).toHaveLength(0);
+    expect(aiTurns()).toBe(1);
+  });
+
+  it("★ a one-person workspace: the owner is told the new conversation is theirs (conversation.assigned)", async () => {
+    N.sole = "u_owner";
+    pastThread({ ago: 2 * HOUR, kind: "echo" });
+    await dispatch(wa("wamid.A5"));
+    await settle();
+    expect(N.assigned).toEqual([expect.objectContaining({ tenantId: "t1", conversationId: live()[0].id, userId: "u_owner", channel: "WHATSAPP" })]);
+  });
+
+  it("nobody is assigned (two or more members): no assigned notice", async () => {
+    pastThread({ ago: 2 * HOUR, kind: "echo" });
+    await dispatch(wa("wamid.A6"));
+    await settle();
+    expect(N.assigned).toHaveLength(0);
   });
 
   it("no timer: the customer's next message, hours later, still gets no AI turn", async () => {

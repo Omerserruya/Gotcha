@@ -16,7 +16,12 @@ export async function isFirstUnanswered(
   conversation: { id: string; handledBy?: string | null; assignedAiAgentId?: string | null; chatbotNodeId?: string | null; automationRunId?: string | null },
   automationAnsweredBefore: (tenantId: string, conversationId: string) => Promise<boolean>,
 ): Promise<boolean> {
-  const messageCount = await prisma.message.count({ where: { conversationId: conversation.id } });
+  // The app's automatic away/greeting message (auto-echo.service) is no answer:
+  // counted, it would keep routing from ever giving the conversation to the AI.
+  const autoEchoes = await prisma.message.count({
+    where: { conversationId: conversation.id, direction: "OUTBOUND", metadata: { path: ["source"], equals: "whatsapp_business_app_auto" } } as any,
+  });
+  const messageCount = (await prisma.message.count({ where: { conversationId: conversation.id } })) - autoEchoes;
   if (messageCount <= 1) return true;
   const unowned = !conversation.handledBy && !conversation.assignedAiAgentId && !conversation.chatbotNodeId && !conversation.automationRunId;
   if (!unowned) return false;
@@ -29,5 +34,5 @@ export async function isFirstUnanswered(
       OR: [{ senderName: null }, { senderName: { not: "System" } }],
     } as any,
   });
-  return answers === 0;
+  return answers - autoEchoes === 0;
 }

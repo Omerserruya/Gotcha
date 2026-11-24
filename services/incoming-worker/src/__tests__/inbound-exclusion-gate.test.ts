@@ -36,6 +36,14 @@ const { isInboundExcluded, prisma, publishEvent } = vi.hoisted(() => ({
 
 prismaRef.current = prisma;
 
+// Whether an echo is the app's automatic message is whatsapp-app-auto-echo.test's; here a person wrote.
+vi.mock("../services/auto-echo.service", () => ({
+  awaitInboundNear: async () => null,
+  personWroteBefore: async () => true,
+  AUTO_ECHO_SOURCE: "whatsapp_business_app_auto",
+  AUTO_ECHO_WAIT_MS: 8_000,
+  AUTO_ECHO_WAIT_EXISTING_MS: 3_000,
+}));
 vi.mock("@chatcenter/shared", () => ({
   // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
   assignSoleMemberOnHandoff: async () => null,
