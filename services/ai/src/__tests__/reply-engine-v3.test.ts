@@ -46,6 +46,8 @@ import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache } from "../services/connectors/woocommerce.adapter";
 import { defersCheck } from "../services/reply-engine/gates";
+import * as surfaceModule from "../services/reply-engine/surface";
+import * as skillsModule from "../services/reply-engine/skills";
 
 const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
@@ -922,5 +924,33 @@ describe("★ a check left undone is a real hand-over (2026-11-24, prod Smoovee 
   it("the detector, on real phrasing", () => {
     for (const x of ["צריך לבדוק בחנות איזה משטח מתאים.", "נצטרך לברר איזה דגם מתאים לך", "אבדוק איזה משטח מתאים", "צריך לבדוק אם יש במלאי", "צריכה לוודא מול המחסן", "We will check which one fits."]) expect([x, defersCheck(x)]).toEqual([x, true]);
     for (const x of ["כדי לבחור צריך לבדוק את רוחב ועומק הבסיס של המכשיר.", "כדאי לבדוק שהמשטח יציב", "יש אסף 46×33 אבל לא מגיע ל-40×40.", "אפשר לשלוח רוחב ועומק בסיס המכשיר?", "תודה, קיבלתי את המידות.", "בדקתי במלאי: יש."]) expect([x, defersCheck(x)]).toEqual([x, false]);
+  });
+});
+
+describe("★ the prompt stage loads beside the prefetch (2026-11-24, prod: 2.0 s of skills then surface after a 1.2 s prefetch)", () => {
+  it("the tool surface and the playbooks are loaded while the knowledge search still runs, and each has its own time", async () => {
+    const order: string[] = [];
+    const surf = vi.spyOn(surfaceModule, "buildSurface").mockImplementation(async () => { order.push("surface"); return { tools: [], names: [], dropped: { policy: [], cap: [] } } as any; });
+    const sk = vi.spyOn(skillsModule, "loadEngineSkills").mockImplementation(async () => { order.push("skills"); return [] as any; });
+    try {
+      const d = deps([respond({ reply: "החלפה תוך 14 יום.", claims: [{ kind: "fact", value: "החלפה תוך 14 יום", sourceId: "K1" }] })]);
+      d.knowledge = vi.fn(async () => { await new Promise((r) => setTimeout(r, 40)); order.push("knowledge"); return "### Source 1: מדיניות\nהחלפה תוך 14 יום."; });
+      const r = await runV3Turn(say("מה מדיניות ההחלפות?"), d);
+      expect(order.indexOf("surface")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("surface")).toBeLessThan(order.indexOf("knowledge"));
+      expect(order.indexOf("skills")).toBeLessThan(order.indexOf("knowledge"));
+      expect(r.trace.stageMs).toHaveProperty("surface_ms");
+      expect(r.trace.stageMs).toHaveProperty("skills_ms");
+    } finally {
+      surf.mockRestore();
+      sk.mockRestore();
+    }
+  });
+  it("small talk builds no tool surface", async () => {
+    const surf = vi.spyOn(surfaceModule, "buildSurface");
+    try {
+      await runV3Turn(say("היי"), deps([respond({ reply: "היי, איך אפשר לעזור?" })]));
+      expect(surf).not.toHaveBeenCalled();
+    } finally { surf.mockRestore(); }
   });
 });

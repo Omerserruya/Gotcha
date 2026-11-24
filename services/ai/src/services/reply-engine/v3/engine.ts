@@ -289,6 +289,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", args: {} })
       .then((o: any) => labelInactiveOrders(storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", input.replay ? o : o)) : null,
   };
+  // The playbooks and the tool surface need nothing the prefetch reads: they load beside it, not after it (2026-11-24,
+  // prod: a 2.0 s prompt stage after a 1.2 s prefetch, skills then surface one after the other). Each one's own time
+  // is in stageMs (skills_ms, surface_ms).
+  const router: "micro" | "main" = smallTalk(incoming) && !YES_NO.test(String(incoming ?? "").trim()) && !openQ ? "micro" : "main";
+  const took = <T,>(k: string, p: Promise<T>): Promise<T> => { const s0 = d.now(); return p.finally(() => { stageMs[`${k}_ms`] = d.now() - s0; }); };
+  const skillsP = took("skills", Promise.resolve().then(() => loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any)).catch(() => [] as any[]));
+  const noSurface = { tools: [] as any[], names: [] as string[], dropped: { policy: [] as string[], cap: [] as string[] } };
+  const surfaceP = router === "micro" ? Promise.resolve(noSurface)
+    : took("surface", Promise.resolve().then(() => buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })).catch(() => noSurface));
   // Its own window, not what is left of the task budget (2026-11-23, dev: the hours were in the knowledge, and the
   // 3 s budget left the search too little time; late, the turn was a hand-over).
   const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
@@ -298,10 +307,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   deadline = Math.max(deadline, d.now() + budget.ms);
   if (pf.late.length) console.warn(`[reply-engine-v3] prefetch late: ${pf.late.join(",")} conv=${input.conversationId}`);
   // ── Prompt ──
-  const router: "micro" | "main" = smallTalk(incoming) && !YES_NO.test(String(incoming ?? "").trim()) && !openQ ? "micro" : "main";
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   const styleAddress = styleCustomerAddress(config.style);
-  const skills = await loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any).catch(() => [] as any[]);
+  const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
   const prefix = router === "micro"
     ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED })
@@ -311,8 +319,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The channel shows cards when its product turn can stage them (cards.ts): the model is told so, as v2 tells it.
     company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
   });
-  const surface = router === "micro" ? { tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } } : await buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })
-    .catch(() => ({ tools: [] as any[], names: [] as string[], dropped: { policy: [], cap: [] } }));
+  const surface = await surfaceP;
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
   const lookups = discovery.hold ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
