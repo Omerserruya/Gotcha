@@ -46,6 +46,8 @@ export async function ownerWroteRecently(args: {
       conversation: { customerExternalId: args.customerExternalId, ...(args.accountScope ?? {}) },
       OR: [
         { origin: "HISTORICAL_IMPORT" },
+        // Exactly this source: the app's automatic away/greeting message is stored as
+        // whatsapp_business_app_auto (auto-echo.service) and is not the owner writing.
         { metadata: { path: ["source"], equals: "whatsapp_business_app" } },
       ],
     } as any,

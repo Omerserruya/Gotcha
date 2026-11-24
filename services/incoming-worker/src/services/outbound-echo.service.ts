@@ -1,6 +1,7 @@
 import { Job } from "bullmq";
 import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff, recordHandover } from "@chatcenter/shared";
 import type { MediaFacts } from "../workers/incoming.worker";
+import { awaitInboundNear, personWroteBefore, AUTO_ECHO_SOURCE, AUTO_ECHO_WAIT_MS, AUTO_ECHO_WAIT_EXISTING_MS } from "./auto-echo.service";
 
 /**
  * Business-app echo ingestion (WhatsApp Coexistence).
@@ -78,6 +79,33 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
     },
     orderBy: { createdAt: "desc" },
   });
+
+  // An automatic message from the app (its away or greeting message), not the
+  // owner typing: it lands within seconds of the customer's inbound, before any
+  // person on the business side wrote (auto-echo.service, prod Alea 2026-11-23).
+  // Meta can deliver the echo BEFORE the inbound, so an echo nobody has written
+  // around yet waits (bounded) for it. An automatic echo is kept in the thread
+  // and takes nothing over: the AI answers the customer as usual.
+  const echoAt = new Date(echo.timestamp);
+  let autoReason: "near_inbound" | null = null;
+  if (!conversation || !(await personWroteBefore(conversation, echoAt))) {
+    const inbound = await awaitInboundNear(
+      { tenantId, channel, customerExternalId: echo.customerExternalId, accountScope },
+      echoAt,
+      { maxWaitMs: conversation ? AUTO_ECHO_WAIT_EXISTING_MS : AUTO_ECHO_WAIT_MS },
+    );
+    if (inbound) {
+      // The inbound's own conversation: it may have been opened while the echo waited.
+      const own = inbound.conversationId && inbound.conversationId !== conversation?.id
+        ? await prisma.conversation.findFirst({ where: { id: inbound.conversationId, tenantId } })
+        : conversation;
+      if (own && own.status !== "CLOSED") conversation = own;
+      if (conversation && !(await personWroteBefore(conversation, echoAt))) autoReason = "near_inbound";
+    }
+  }
+  const automatic = autoReason !== null;
+  // A redelivery may have landed while this one waited.
+  if (await prisma.message.findFirst({ where: { externalMessageId: echo.externalMessageId }, select: { id: true } })) return;
 
   // The business can also START a conversation from the app, with someone we
   // have never heard from. That thread is human-owned from its first message:
@@ -157,8 +185,9 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
       mediaUrl: resolvedMediaUrl,
       fileName: resolvedFileName,
       metadata: {
-        source: "whatsapp_business_app",
+        source: automatic ? AUTO_ECHO_SOURCE : "whatsapp_business_app",
         echo: true,
+        ...(automatic ? { autoReason } : {}),
         ...(echo.businessExternalId ? { businessExternalId: echo.businessExternalId } : {}),
         ...(mediaError ? { mediaError } : {}),
         ...(media ? { media } : {}),
@@ -173,6 +202,11 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   const aiWasDriving = !conversation.isHandedOver && !conversation.assignedAgentId;
 
   await prisma.conversation.update({ where: { id: conversation.id }, data: { lastMessageAt: new Date() } });
+  if (automatic) {
+    await publishEvent({ event: "message:new", tenantId, data: { message, conversationId: conversation.id, channel } });
+    console.log(`[incoming-worker] business-app echo conv=${conversation.id} msg=${message.id} automatic (${autoReason}): no takeover`);
+    return;
+  }
   // Through recordHandover (reason human_replied), so handled_by and the
   // history row agree (Omer, 2026-11-24: any business-side person writing
   // moves the conversation to a person). Also when someone was assigned but

@@ -34,7 +34,8 @@ const { prisma, mocks } = vi.hoisted(() => {
     message: {
       findFirst: vi.fn(async () => null),
       create: vi.fn(async (a: any) => ({ id: "m1", createdAt: new Date(), ...a.data })),
-      count: vi.fn(async () => S.messageCount),
+      // The app's automatic echoes (first-unanswered) are their own count: none here.
+      count: vi.fn(async (a: any) => (a?.where?.metadata ? 0 : S.messageCount)),
     },
     conversation: {
       // 1st read: the lookup; later reads: the refresh after automations ran.
