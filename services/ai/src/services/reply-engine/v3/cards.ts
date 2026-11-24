@@ -18,7 +18,7 @@
  *
  * Never in the reply's way: a failure or a slow store gives no card, the reply goes as it is.
  */
-import { hostKey } from "../../commerce-measure/links";
+import { storeHostKey } from "@chatcenter/shared";
 import type { V3Claim, V3Source } from "./verify";
 
 /** v2's cap (engine.ts: picked.slice(0, 6)). */
@@ -42,7 +42,7 @@ const TRAILING = /[.,!?;:…»"'*_~״׳\])}]+$/;
 export function productSlug(raw: string, hosts: ReadonlySet<string>): string | null {
   let u: URL;
   try { u = new URL(String(raw ?? "").replace(TRAILING, "")); } catch { return null; }
-  const host = hostKey(u.hostname);
+  const host = storeHostKey(u.href);
   if (!host || !hosts.has(host)) return null;
   const parts = u.pathname.split("/").filter(Boolean);
   const at = parts.findIndex((p) => p === "product" || p === "products");

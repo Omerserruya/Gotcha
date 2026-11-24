@@ -12,6 +12,7 @@
  *   - trailing punctuation, WhatsApp *bold* / _italic_ marks and an unbalanced ")" stay outside the link
  *   - images (by extension) are not tagged
  */
+import { storeHostKey } from "@chatcenter/shared";
 
 export type StoreHosts = ReadonlySet<string>;
 
@@ -50,15 +51,14 @@ export function hostKey(host: string | null | undefined): string | null {
   return h.replace(/^www\./, "");
 }
 
-/** The host of a URL or a bare domain ("store.co.il", "https://store.co.il/shop"). */
+/**
+ * The store key of a URL or a bare domain ("store.co.il", "https://www.store.co.il/shop"): the shared storeHostKey,
+ * the same compare the Woo plugin connect and frontend-v2 use (www or not is one store; a non-default port is not).
+ */
 export function hostOf(urlOrDomain: string | null | undefined): string | null {
-  const raw = String(urlOrDomain ?? "").trim();
-  if (!raw) return null;
-  try {
-    return hostKey(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`).hostname);
-  } catch {
-    return null;
-  }
+  const k = storeHostKey(urlOrDomain);
+  // Only a real domain is a store here (no "localhost", no word that parsed as a host).
+  return k && hostKey(k.split(":")[0]) ? k : null;
 }
 
 /** Split a matched URL from the punctuation the sentence put after it. */
@@ -81,7 +81,7 @@ export function tagUrl(raw: string, hosts: StoreHosts, tags: LinkTags): string |
   let u: URL;
   try { u = new URL(raw); } catch { return null; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-  const host = hostKey(u.hostname);
+  const host = storeHostKey(u.href);
   if (!host || !hosts.has(host)) return null;
   if (IMAGE.test(u.pathname)) return null;
   if (u.searchParams.has("gc")) return null;

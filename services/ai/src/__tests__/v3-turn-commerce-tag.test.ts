@@ -13,7 +13,7 @@ const db = vi.hoisted(() => ({
   commerceConnection: { findMany: async () => [] },
   conversation: { findFirst: async () => ({ channel: "WHATSAPP" }) as any },
 }));
-vi.mock("@chatcenter/shared", () => ({ prisma: db, requireInternalKey: (_req: any, _res: any, next: any) => next() }));
+vi.mock("@chatcenter/shared", async (orig) => ({ ...((await orig()) as any), prisma: db, requireInternalKey: (_req: any, _res: any, next: any) => next() }));
 vi.mock("../services/shopify-live-chat.service", () => ({ listChannels: vi.fn(async () => []) }));
 vi.mock("../services/ai-bot.service", () => ({ generateAIBotReply: vi.fn(), generateAIBotOneshot: vi.fn(), generateExecutionMessage: vi.fn() }));
 vi.mock("../services/reply-engine/v3/flags", () => ({ v3Enabled: () => true }));

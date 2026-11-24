@@ -10,6 +10,7 @@
  * refuses a payload from another store or another widget (a store swapped on
  * the workspace must not keep showing the old store's products).
  */
+import { sameStoreHost } from "./store-host";
 
 export const WOO_MESSAGE_TYPES = {
   PRODUCT: "woo_product",
@@ -71,9 +72,6 @@ export interface WooCommercePayload {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : null);
 
-function hostOf(url: string): string {
-  try { return new URL(url).host.toLowerCase(); } catch { return ""; }
-}
 
 function httpsUrl(v: unknown): string | null {
   if (typeof v !== "string") return null;
@@ -109,7 +107,8 @@ export function buildWooProductCard(
   if (!productId) return null;
   const base = opts.storeUrl.replace(/\/+$/, "");
   const link = httpsUrl(raw.permalink);
-  const productUrl = link && hostOf(link) === hostOf(base) ? link : `${base}/?p=${encodeURIComponent(productId)}`;
+  // The product's own page when it is on the store, www or not (storeHostKey); else the store's ?p= link.
+  const productUrl = link && sameStoreHost(link, base) ? link : `${base}/?p=${encodeURIComponent(productId)}`;
   const onSale = !!str(raw.sale_price) && str(raw.regular_price) !== str(raw.sale_price);
 
   let variants: WooCardVariant[];
@@ -171,7 +170,7 @@ export function projectWooCommerce(
 ): { addToCartEnabled: boolean; products: Array<Record<string, unknown>> } | null {
   const p = (meta as any)?.commerce as WooCommercePayload | undefined;
   if (!p || p.kind !== "woo_commerce" || !ctx.storeUrl) return null;
-  if (hostOf(p.storeUrl) !== hostOf(ctx.storeUrl) || p.channelAccountId !== ctx.channelAccountId) return null;
+  if (!sameStoreHost(p.storeUrl, ctx.storeUrl) || p.channelAccountId !== ctx.channelAccountId) return null;
   if (!Array.isArray(p.products) || !p.products.length) return null;
   return {
     addToCartEnabled: p.addToCartEnabled === true,
