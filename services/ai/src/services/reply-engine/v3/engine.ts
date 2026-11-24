@@ -42,7 +42,7 @@ import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown } from "../gates";
+import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
 import { pickCards, stageV3Cards, type CardTurn, type ShownProduct } from "./cards";
 import { heldCatalogue } from "../../connectors/woocommerce.adapter";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
@@ -607,6 +607,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && /[?？]/.test(reply) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
     handoff = null;
+  }
+  // A check left undone is no answer (2026-11-24, prod Smoovee WhatsApp: "תודה, קיבלתי את המידות. צריך לבדוק בחנות איזה
+  // משטח מתאים." with no hand-over, a dead end). The sentence goes; what else the reply said stays beside the approved
+  // line, and the hand-over is real. Omer's rule: an answer or a real hand-over, never a pass line.
+  if (!handoff && out && !skipModel && reply) {
+    const pieces = (reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+    const deferred = pieces.filter((x) => defersCheck(x));
+    if (deferred.length) {
+      handoff = "the reply said it still has to be checked: a person takes it";
+      sideEffect = true;
+      out = { ...out, reply: pieces.filter((x) => !defersCheck(x)).join(" ").trim(), handoff };
+      reply = out.reply || null;
+      (trace as any).deferralHandoff = deferred.length;
+    }
   }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).

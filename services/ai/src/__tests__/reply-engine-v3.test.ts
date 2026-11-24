@@ -45,6 +45,7 @@ import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache } from "../services/connectors/woocommerce.adapter";
+import { defersCheck } from "../services/reply-engine/gates";
 
 const HAND = "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.";
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
@@ -867,5 +868,49 @@ describe("★ a product named with no link gets its card (2026-11-24, prod Smoov
     expect(heldCatalogue("https://held-cat.example.com/", "he")).toEqual([{ id: "1", name: "Default list", permalink: "https://held-cat.example.com/p/1", slug: "one" }]);
     primeCatalogCache(base, "he", [{ id: 2, name: "סמובי אלכסה" }, { id: null, name: "x" }]);
     expect(heldCatalogue("https://held-cat.example.com", "he")).toEqual([{ id: "2", name: "סמובי אלכסה", permalink: null, slug: null }]);
+  });
+});
+
+describe("★ a check left undone is a real hand-over (2026-11-24, prod Smoovee WhatsApp cmwv38nq: a dead end after the measurements)", () => {
+  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד.";
+  const thread = () => {
+    const t = (m: number) => new Date(Date.parse("2026-11-24T19:29:00Z") + m * 1000);
+    H.history = [
+      { direction: "INBOUND", body: "היי, יש משטח בגודל 40*40?", createdAt: t(0) },
+      { direction: "OUTBOUND", body: "אין 40×40 בדיוק. יש אליס 31×41: https://smoovee-ltd.com/he/product/alice/", createdAt: t(10) },
+      { direction: "INBOUND", body: "אני חייב מינימום 40*40, אין משהו גדול יותר?", createdAt: t(30) },
+      { direction: "OUTBOUND", body: "יש אסף 46×33 אבל לא מגיע ל-40×40. אפשר לשלוח רוחב ועומק בסיס המכשיר...", createdAt: t(40) },
+      { direction: "INBOUND", body: "38*38", createdAt: t(60) },
+    ];
+    return { ...IN, incomingMessage: "38*38" };
+  };
+  it("the prod turn: the undone check goes, the rest stays beside the approved line, and the hand-over is set", async () => {
+    const d = deps([respond({ reply: "תודה, קיבלתי את המידות. צריך לבדוק בחנות איזה משטח מתאים." })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(thread(), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.result.escalation).not.toBeNull();
+    expect(r.reply).toBe(`תודה, קיבלתי את המידות. ${HAND}`);
+    expect(r.sideEffect).toBe(true);
+    expect((r.trace as any).deferralHandoff).toBe(1);
+    expect(r.trace.outcome).toBe("handoff");
+  });
+  it("the undone check alone: the approved line alone", async () => {
+    const d = deps([respond({ reply: "צריך לבדוק בחנות איזה משטח מתאים." })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(thread(), d);
+    expect(r.reply).toBe(HAND);
+    expect(r.handoff).not.toBeNull();
+  });
+  it("an answer, or a question that asks the customer for the measurements: no hand-over", async () => {
+    const d = deps([respond({ reply: "כדי למצוא משטח מתאים, אפשר לשלוח רוחב ועומק של בסיס המכשיר?" })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(thread(), d);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).deferralHandoff).toBeUndefined();
+  });
+  it("the detector, on real phrasing", () => {
+    for (const x of ["צריך לבדוק בחנות איזה משטח מתאים.", "נצטרך לברר איזה דגם מתאים לך", "אבדוק איזה משטח מתאים", "צריך לבדוק אם יש במלאי", "צריכה לוודא מול המחסן", "We will check which one fits."]) expect([x, defersCheck(x)]).toEqual([x, true]);
+    for (const x of ["כדי לבחור צריך לבדוק את רוחב ועומק הבסיס של המכשיר.", "כדאי לבדוק שהמשטח יציב", "יש אסף 46×33 אבל לא מגיע ל-40×40.", "אפשר לשלוח רוחב ועומק בסיס המכשיר?", "תודה, קיבלתי את המידות.", "בדקתי במלאי: יש."]) expect([x, defersCheck(x)]).toEqual([x, false]);
   });
 });

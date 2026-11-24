@@ -37,7 +37,7 @@ import { cacheCounts, searchRequestCounts } from "../services/connectors/woocomm
 import { WARM_EVERY_MS, warmWooCachesOnce } from "../services/woo-cache-warmer.service";
 import { runReplyEngineTurn } from "../services/reply-engine/engine";
 import { ENGINE_PROMPT_VERSION } from "../services/reply-engine/prompt";
-import { isCannedTeamLine, automatedInbound, claimsTeam, promisesPerson } from "../services/reply-engine/gates";
+import { isCannedTeamLine, automatedInbound, claimsTeam, promisesPerson, defersCheck } from "../services/reply-engine/gates";
 import { HANDOFF_LINE } from "../services/reply-engine/engine";
 import { runV3Turn } from "../services/reply-engine/v3/engine";
 import { replayVoiceOverride } from "../services/company-context.service";
@@ -147,7 +147,8 @@ export function teamPassVerdict(sentAfter: string[], reply: string | null | unde
   const before = !live.length ? "nothing" : live.some((x) => claimsTeam(x)) ? "team_pass" : live.some((x) => promisesPerson(x)) ? "handoff" : "answer";
   const text = String(reply ?? "");
   const own = text.replace(HANDOFF_LINE.he, "").replace(HANDOFF_LINE.en, "");
-  const passLines = sentencesOf(own).filter((x) => claimsTeam(x)).length;
+  // A check left undone with no hand-over is a pass line too (defersCheck, 2026-11-24).
+  const passLines = sentencesOf(own).filter((x) => claimsTeam(x) || (!escalation && defersCheck(x))).length;
   const handedOver = !!escalation;
   return { before, after: handedOver ? "handoff" : text.trim() ? "answered" : "silent", passLines, transferClaim: !handedOver && (passLines > 0 || promisesPerson(own)) };
 }

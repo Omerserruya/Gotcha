@@ -257,6 +257,18 @@ export const transferClaimed = (reply: string) => TRANSFER_CLAIM.test(APPROVED_H
 /** The reply says the team has it, is on it, or will answer (any wording above, or the older lines, or a transfer). */
 export const claimsTeam = (reply: string) => teamPassIn(reply) || TEAM_WAIT.test(reply ?? "") || transferClaimed(reply);
 /**
+ * A check left undone, said to the customer with no one named (2026-11-24, prod Smoovee WhatsApp, v3, after the
+ * customer gave her device's measurements: "תודה, קיבלתי את המידות. צריך לבדוק בחנות איזה משטח מתאים." and no
+ * hand-over; the knowledge said the store picks the surface). No team, no promise to come back, so claimsTeam and
+ * the promise detectors missed it. Omer's rule (2026-11-23): an answer or a real hand-over, never a pass line.
+ *   - "need to check" with what is to be checked: which / whether / what fits / in the store / the stock / with someone
+ *     ("צריך לבדוק בחנות", "נצטרך לברר איזה דגם מתאים"); not advice to the customer ("צריך לבדוק את רוחב הבסיס",
+ *     "כדאי לבדוק שהמשטח...")
+ *   - "I/we will check" + which / whether / in the store ("אבדוק איזה משטח מתאים")
+ */
+const DEFERS = /(?<![\u0590-\u05FF])(?:[וש]?(?:צריך|צריכה|צריכים|נצטרך|אצטרך|נדרש|נדרשת|נדרשים)\s+(?:עוד\s+|קודם\s+|רק\s+)?(?:לבדוק|לברר|לוודא|לאמת)(?=\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בחנות|במלאי|במחסן|איזה|איזו|אילו|אם|מה\s+מתאים|מתאים|מתאימה|זמינות|מול|עם\s+(?:ה)?(?:חנות|מחסן|ספק)))|[וש]?(?:אבדוק|נבדוק|אברר|נברר|אוודא|נוודא)\s+(?:[\u0590-\u05FF]+\s+){0,1}?(?:בחנות|במלאי|במחסן|איזה|איזו|אילו|אם|מה\s+מתאים))(?![\u0590-\u05FF])|\b(?:(?:it|this|that) (?:needs|has) to be (?:checked|verified)|(?:we|i)(?:'ll| will) (?:need to )?(?:check|find out) (?:which|whether|if|what fits|in (?:the )?store))\b/iu;
+export const defersCheck = (text: string | null | undefined): boolean => DEFERS.test(String(text ?? ""));
+/**
  * A connector left hanging where a cut ended a clause (2026-11-23: "אין לנו מידע מתי ההנחה תופיע באתר, אז." once the
  * hand-over line the model wrote after "אז" was taken out): the connector goes, the sentence ends.
  */
