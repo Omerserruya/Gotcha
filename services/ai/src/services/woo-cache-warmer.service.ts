@@ -13,7 +13,7 @@
  */
 import { prisma, withCrossTenantAccess } from "@chatcenter/shared";
 import { loadConnection } from "./connectors/integration-framework";
-import { warmWooCatalog } from "./connectors/woocommerce.adapter";
+import { warmWooCatalog, inBackgroundLane } from "./connectors/woocommerce.adapter";
 import { replyEngineMode } from "./reply-engine/flags";
 
 export const WARM_EVERY_MS = 8 * 60_000;
@@ -49,7 +49,8 @@ export async function warmWooCachesOnce(deps: WarmDeps = {}): Promise<Array<{ te
       const conn = await (deps.load ?? loadConnection)({ tenantId, slug: "woocommerce" });
       if (!conn) continue;
       // The interval goes with it: a catalogue that would go stale before the next pass is reloaded in this one.
-      const r = await (deps.warm ?? warmWooCatalog)(conn.credentials, conn.config, WARM_EVERY_MS);
+      // Nobody waits on the warm pass: it yields the store to a customer's read (inBackgroundLane).
+      const r = await inBackgroundLane(() => (deps.warm ?? warmWooCatalog)(conn.credentials, conn.config, WARM_EVERY_MS));
       out.push({ tenantId, ...r });
     } catch (err: any) {
       console.warn(`[woo-warm] tenant=${tenantId} failed:`, err?.message ?? err);

@@ -378,7 +378,7 @@ export async function swrCached<T>(
   };
   const kind = key.split("|")[0];
   if (hit && age < freshMs) { countCache(kind, "hit"); return hit.value; }
-  if (hit && age < staleMs) { countCache(kind, age < readerFreshMs ? "warmReload" : "stale"); refresh().catch(() => {}); return hit.value; }
+  if (hit && age < staleMs) { countCache(kind, age < readerFreshMs ? "warmReload" : "stale"); inBackgroundLane(refresh).catch(() => {}); return hit.value; }
   countCache(kind, "miss");
   return refresh();
 }
@@ -781,21 +781,23 @@ export function heldCatalogue(storeUrl: string, lang: string | null): Array<{ id
  */
 export const MAX_LOCAL_CATALOGUE = 500;
 export const LIVE_SEARCH_CAP = 4;
-interface SearchScope { local: number; live: number; capped: number; kinds: Record<string, number>; timeouts: number }
+export interface SearchScope { local: number; live: number; capped: number; kinds: Record<string, number>; timeouts: number; slotWaitMs?: number; storeMs?: number[] }
 
 /**
  * Live search timing per tenant per hour (2026-11-17: timeouts still drove most of Tehila's and NE'A's
  * misses in the replay; is live slow too after warm-up, and what still goes to the network?). One
  * "[woo-perf]" line per tenant and hour: calls, ms p50/p95, timeouts, local/live/capped requests, and
  * the live requests by kind (search, category, list, include). Numbers only.
+ * Store or us (2026-11-24, Smoovee: list_products past the engine's 3 s window in both engines): wait_p95 is the
+ * call's time waiting for a store slot (our queue), store_p95 one live request's own time at the store.
  */
-interface PerfBucket { hour: string; ms: number[]; timeouts: number; local: number; live: number; capped: number; kinds: Record<string, number> }
+interface PerfBucket { hour: string; ms: number[]; timeouts: number; local: number; live: number; capped: number; kinds: Record<string, number>; waits?: number[]; store?: number[] }
 const perf = new Map<string, PerfBucket>();
 const hourOf = (t: number) => new Date(t).toISOString().slice(0, 13);
 const pct = (a: number[], q: number) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor((q / 100) * s.length))]; };
 export function wooPerfLine(tenant: string, b: PerfBucket): string {
   const kinds = Object.entries(b.kinds).map(([k, n]) => `${k}=${n}`).join(",") || "-";
-  return `[woo-perf] tenant=${tenant} hour=${b.hour} calls=${b.ms.length} p50=${pct(b.ms, 50)} p95=${pct(b.ms, 95)} timeouts=${b.timeouts} local=${b.local} live=${b.live} capped=${b.capped} live_by_kind=${kinds}`;
+  return `[woo-perf] tenant=${tenant} hour=${b.hour} calls=${b.ms.length} p50=${pct(b.ms, 50)} p95=${pct(b.ms, 95)} timeouts=${b.timeouts} local=${b.local} live=${b.live} capped=${b.capped} live_by_kind=${kinds} wait_p95=${pct(b.waits ?? [], 95)} store_p95=${pct(b.store ?? [], 95)}`;
 }
 export function recordWooPerf(tenant: string, ms: number, scope: SearchScope, now = Date.now()): void {
   const hour = hourOf(now);
@@ -804,6 +806,8 @@ export function recordWooPerf(tenant: string, ms: number, scope: SearchScope, no
   if (!b) { b = { hour, ms: [], timeouts: 0, local: 0, live: 0, capped: 0, kinds: {} }; perf.set(tenant, b); }
   b.ms.push(ms); b.timeouts += scope.timeouts; b.local += scope.local; b.live += scope.live; b.capped += scope.capped;
   for (const [k, n] of Object.entries(scope.kinds)) b.kinds[k] = (b.kinds[k] ?? 0) + n;
+  (b.waits ??= []).push(scope.slotWaitMs ?? 0);
+  (b.store ??= []).push(...(scope.storeMs ?? []));
 }
 /** Every tenant's bucket for a past hour, logged and dropped (called hourly; tests call it directly). */
 export function flushWooPerf(now = Date.now()): string[] {
@@ -814,6 +818,10 @@ export function flushWooPerf(now = Date.now()): string[] {
 const perfTimer = setInterval(() => flushWooPerf(), 10 * 60_000);
 perfTimer.unref?.();
 const searchScope = new AsyncLocalStorage<SearchScope>();
+/** One list_products call's scope: its local answers, live requests, slot wait and store times. */
+export function runInSearchScope<T>(scope: SearchScope, fn: () => Promise<T>): Promise<T> {
+  return searchScope.run(scope, fn);
+}
 /** Local answers, live requests and capped ones, for the timing script. */
 export const searchRequestCounts = { local: 0, live: 0, capped: 0 };
 
@@ -937,7 +945,7 @@ async function wholeCatalog(auth: string, base: string, lang: string | null, fre
   // the caller's wait.
   const over = overLimit.get(key);
   if (over !== undefined) {
-    if (Date.now() - over >= CATALOG_OVER_LIMIT_MS) void loadCatalog(auth, base, lang, key, freshMs).catch(() => {});
+    if (Date.now() - over >= CATALOG_OVER_LIMIT_MS) void inBackgroundLane(() => loadCatalog(auth, base, lang, key, freshMs)).catch(() => {});
     return null;
   }
   return loadCatalog(auth, base, lang, key, freshMs);
@@ -1538,7 +1546,7 @@ const WooCommerceAdapter: ProviderAdapter = {
           const scope: SearchScope = { local: 0, live: 0, capped: 0, kinds: {}, timeouts: 0 };
           const t0 = Date.now();
           try {
-            const out = await searchScope.run(scope, () => WooCommerceAdapter.execute({ toolName, args, credentials, config, ctx } as any));
+            const out = await runInSearchScope(scope, () => WooCommerceAdapter.execute({ toolName, args, credentials, config, ctx } as any));
             console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}`);
             return out;
           } finally {
@@ -2077,23 +2085,65 @@ export async function debugStoreDelay(env: NodeJS.ProcessEnv = process.env): Pro
 let requestSeam: ((method: string, url: string, body?: unknown) => Promise<unknown>) | null = null;
 export function setWooRequestSeam(fn: typeof requestSeam) { requestSeam = fn; }
 
-const storeSlots = new Map<string, { active: number; queue: Array<() => void> }>();
+/**
+ * Store reads nobody is waiting on (the warm pass, a stale entry's refresh, learning a category's members): they
+ * yield the store's slots to a customer's read (2026-11-24, Smoovee: every 8 minutes the warm pass queued its
+ * catalogue pages and up to 60 categories per language, three languages, in front of a customer's search, which
+ * then ran past the engine's 3 s window before the store was even asked).
+ */
+const backgroundLane = new AsyncLocalStorage<true>();
+export function inBackgroundLane<T>(fn: () => Promise<T>): Promise<T> {
+  return backgroundLane.run(true, fn);
+}
+
+interface StoreSlot { active: number; bg: number; fg: Array<() => void>; bgq: Array<() => void> }
+const storeSlots = new Map<string, StoreSlot>();
 const storeConcurrency = () => { const n = Number(process.env.WOO_STORE_CONCURRENCY); return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 3; };
-/** Run fn with one of the store's slots: at most storeConcurrency() at a time per store origin; the rest wait in order. */
+/** Hand freed slots on: a waiting customer read first; a background one only below its share. */
+function pumpSlot(s: StoreSlot, n: number, bgMax: number): void {
+  for (;;) {
+    if (s.active >= n) return;
+    const fg = s.fg.shift();
+    if (fg) { s.active++; fg(); continue; }
+    if (s.bgq.length && s.bg < bgMax) { s.active++; s.bg++; s.bgq.shift()!(); continue; }
+    return;
+  }
+}
+/**
+ * Run fn with one of the store's slots: at most storeConcurrency() at a time per store origin. A customer's read
+ * waits only for other customer reads in flight: background reads never take the last free slot (at most n - 1 of
+ * them, at least one) and never pass a waiting customer read. Its wait is counted in the search scope.
+ */
 export async function withStoreSlot<T>(url: string, fn: () => Promise<T>): Promise<T> {
   let key: string;
   try { key = new URL(url).origin; } catch { key = url; }
   let slot = storeSlots.get(key);
-  if (!slot) { slot = { active: 0, queue: [] }; storeSlots.set(key, slot); }
+  if (!slot) { slot = { active: 0, bg: 0, fg: [], bgq: [] }; storeSlots.set(key, slot); }
   const s = slot;
-  if (s.active >= storeConcurrency()) await new Promise<void>((resolve) => s.queue.push(resolve));
-  s.active++;
+  const n = storeConcurrency();
+  const bgMax = Math.max(1, n - 1);
+  const bg = backgroundLane.getStore() === true;
+  const t0 = Date.now();
+  if (s.active < n && (!bg || (s.bg < bgMax && s.fg.length === 0))) { s.active++; if (bg) s.bg++; }
+  else await new Promise<void>((resolve) => (bg ? s.bgq : s.fg).push(resolve));
+  const scope = searchScope.getStore();
+  if (scope && !bg) scope.slotWaitMs = (scope.slotWaitMs ?? 0) + (Date.now() - t0);
+  const r0 = Date.now();
   try {
     return await fn();
   } finally {
+    if (scope && !bg) (scope.storeMs ??= []).push(Date.now() - r0);
     s.active--;
-    s.queue.shift()?.();
+    if (bg) s.bg--;
+    pumpSlot(s, n, bgMax);
   }
+}
+/** Tests only: a store's slot counts. */
+export function storeSlotState(url: string): { active: number; bg: number; waiting: number; waitingBg: number } {
+  let key: string;
+  try { key = new URL(url).origin; } catch { key = url; }
+  const s = storeSlots.get(key);
+  return { active: s?.active ?? 0, bg: s?.bg ?? 0, waiting: s?.fg.length ?? 0, waitingBg: s?.bgq.length ?? 0 };
 }
 
 async function wooRequest(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
@@ -2114,7 +2164,7 @@ async function wooRequest(authHeader: string, method: string, url: string, body?
     try {
       const u = new URL(url);
       const cat = u.searchParams.get("category");
-      if (cat && /^\d{1,12}$/.test(cat)) void categoryMemberIds(authHeader, `${u.origin}${u.pathname.replace(/\/products$/, "")}`, cat, u.searchParams.get("lang")).catch(() => null);
+      if (cat && /^\d{1,12}$/.test(cat)) void inBackgroundLane(() => categoryMemberIds(authHeader, `${u.origin}${u.pathname.replace(/\/products$/, "")}`, cat, u.searchParams.get("lang"))).catch(() => null);
     } catch { /* not a URL */ }
     return out;
   }
