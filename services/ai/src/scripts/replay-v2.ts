@@ -124,7 +124,15 @@ export function parseBefore(v: string | undefined): Date | null {
   return new Date(t);
 }
 
-export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip; sentAfterHuman?: string[] }
+export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip; sentAfterHuman?: string[]; judgeOnly?: true }
+
+/**
+ * With --judge, a turn live left to a person (they owned it, it was handed over, the owner wrote from the phone) and a
+ * person really answered is replayed anyway, judge-only (2026-11-24, Alea: every turn with a person's reply was one of
+ * these, so the judge found no pair). The bot answers as if it owned the conversation, from the history up to that
+ * message; it is judged and its style tallied, and it counts in nothing else (turns, handoffs, latency).
+ */
+export const JUDGE_ONLY_SKIPS: ReadonlySet<ReplaySkip> = new Set<ReplaySkip>(["human_owned", "handed_over", "owner_recent"]);
 
 /** Why live would not have called the AI for this message (the worker's Gate 1, as of it). */
 export type ReplaySkip = "handed_over" | "human_owned" | "owner_recent" | "automated";
@@ -421,9 +429,10 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
           const raw = toRawVoiceMessage({ ...msgs[j], conversationId: c.id });
           if (!machineReason(raw) && String(raw.body).trim() && !isPlaceholder(raw.body)) sentAfterHuman.push(String(raw.body).trim());
         }
-        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId, ...(skip ? { skip } : {}), ...(sentAfterHuman.length ? { sentAfterHuman } : {}) });
-        // A skipped turn costs no model call: only the ones that run count against the cap.
-        if (!skip) total++;
+        const judgeOnly = !!(args.judge && skip && JUDGE_ONLY_SKIPS.has(skip) && sentAfterHuman.length);
+        turns.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter, aiAgentId, ...(skip ? { skip } : {}), ...(sentAfterHuman.length ? { sentAfterHuman } : {}), ...(judgeOnly ? { judgeOnly: true as const } : {}) });
+        // A skipped turn costs no model call: only the ones that run (judge-only ones too) count against the cap.
+        if (!skip || judgeOnly) total++;
       }
     }
     plan.set(tenantId, turns);
@@ -489,6 +498,7 @@ async function main() {
     md.push(`## Tenant ${tenantId}`, "");
     // The business's real writing (the judge's yardstick) and, with --voice memory, the voice built from it.
     const judged = { n: 0, fooled: 0 };
+    let judgeOnlyTurns = 0;
     const botStyle = newTally();
     const realStyle = newTally();
     let voiceLabel = "stored";
@@ -508,6 +518,24 @@ async function main() {
     for (const t of turns) {
       replayed.add(t.conversationId);
       if (t.conversationId !== lastConv) { md.push(`### Conversation ${t.conversationId}`, ""); lastConv = t.conversationId; }
+      if (t.judgeOnly) {
+        // Live left it to a person, who answered: the bot answers it anyway, for the judge only (JUDGE_ONLY_SKIPS).
+        judgeOnlyTurns++;
+        try {
+          const r: any = await withCrossTenantAccess(() => runReplyEngineTurn(
+            { tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf, messageId: t.messageId } },
+            "autonomous",
+          ));
+          if (r.reply) tally(botStyle, r.reply);
+          const j = r.reply ? await withCrossTenantAccess(() => judgeTurn({ tenantId, turnId: t.messageId, customer: t.body, real: t.sentAfterHuman!.join("\n"), bot: r.reply })) : null;
+          if (j) { judged.n++; if (j.fooled) judged.fooled++; }
+          md.push(`**Customer:** ${oneLine(t.body)}`, "", `- judge-only (live: ${t.skip}); the person wrote: ${oneLine(t.sentAfterHuman!.join(" / "), 400)}`, "", `**v2:** ${oneLine(r.reply ?? "(no reply)")}`, "", `- judge: ${j ? (j.fooled ? "picked the bot (fooled)" : "picked the person") : "no verdict"}`, "");
+        } catch (err: any) {
+          md.push(`**Customer:** ${oneLine(t.body)}`, "", `- judge-only ERROR: ${oneLine(err?.message ?? err, 300)}`, "");
+        }
+        searches.take();
+        continue;
+      }
       if (t.skip) {
         // Live would not have called the AI here: not run, not rated.
         s.skipped++;
@@ -615,7 +643,10 @@ async function main() {
     s.rewriteMsP95 = pct(rewriteMs, 95);
     s.autoLookupMsP95 = pct(autoMs, 95);
     summaries.push(s);
-    if (args.judge) judgeRows.push(judgeRow(tenantId, voiceLabel, judged.n, judged.fooled, botStyle, realStyle));
+    if (args.judge) {
+      judgeRows.push(judgeRow(tenantId, voiceLabel, judged.n, judged.fooled, botStyle, realStyle));
+      console.log(`[replay] tenant=${tenantId} judge-only turns ${judgeOnlyTurns}, judged ${judged.n}, fooled ${judged.fooled}`);
+    }
     // As each tenant finishes (a cut run kept only the tenants written before it, 2026-11-17).
     console.log(`[replay] ${JSON.stringify(s)}`);
     try { fs.writeFileSync(args.out, [...md, "", "(partial: written as each tenant finished)"].join("\n") + "\n"); } catch { /* the final write still runs */ }

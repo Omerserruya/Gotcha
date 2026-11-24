@@ -94,6 +94,37 @@ describe("★ the real reply the judge compares with is a PERSON's", () => {
   });
 });
 
+describe("★ judge-only turns (Alea 2026-11-24: every turn with a person's reply was one live left to the person)", () => {
+  const at = (m: number) => new Date(Date.UTC(2026, 10, 10, 10, m));
+  const db = (msgs: any[], handovers: any[] = []) => ({
+    aIAgent: { findFirst: async () => ({ id: "noa" }) },
+    conversation: { findMany: async () => [{ id: "c1", assignedAiAgentId: "maya" }] },
+    message: { findMany: async () => msgs, findFirst: async () => null },
+    conversationHandover: { findMany: async () => handovers },
+  });
+  const handed = [{ toHandler: "human", at: at(0) }];
+  const msgs = [
+    { id: "m1", direction: "INBOUND", body: "יש לכם את השולחן בלבן?", createdAt: at(1) },
+    { id: "m2", direction: "OUTBOUND", body: "כן! יש בלבן מט 🙂", createdAt: at(2), senderName: "dana@alea.test", metadata: null },
+    { id: "m3", direction: "INBOUND", body: "מעולה", createdAt: at(3) },
+  ];
+  it("★ with --judge, a turn handed to a person who answered is planned judge-only", async () => {
+    const plan = (await planReplay(parseArgs(["--tenants", "t1", "--judge"]), db(msgs, handed))).get("t1")!;
+    expect(plan[0]).toMatchObject({ messageId: "m1", skip: "handed_over", judgeOnly: true, sentAfterHuman: ["כן! יש בלבן מט 🙂"] });
+    // Nobody answered the second one: skipped as before, nothing to judge.
+    expect(plan[1].judgeOnly).toBeUndefined();
+  });
+  it("without --judge it stays skipped", async () => {
+    const plan = (await planReplay(parseArgs(["--tenants", "t1"]), db(msgs, handed))).get("t1")!;
+    expect(plan[0].judgeOnly).toBeUndefined();
+    expect(plan[0].skip).toBe("handed_over");
+  });
+  it("judge-only turns cost a model call: they count against the cap", async () => {
+    const plan = (await planReplay(parseArgs(["--tenants", "t1", "--judge", "--cap", "1"]), db([...msgs, { id: "m4", direction: "OUTBOUND", body: "בכיף!", createdAt: at(4), senderName: "dana@alea.test" }], handed))).get("t1")!;
+    expect(plan.filter((p) => p.judgeOnly)).toHaveLength(1);
+  });
+});
+
 describe("★ the blind judge", () => {
   it("the order is fixed per turn, and both orders occur", () => {
     expect(botIsA("m1")).toBe(botIsA("m1"));
