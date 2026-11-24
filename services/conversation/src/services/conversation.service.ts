@@ -1,6 +1,6 @@
 // A pure module by its own path, so the many tests that mock "@chatcenter/shared" keep the real rule.
 import { irrelevantWhere, notIrrelevantWhere, withRelevance, RELEVANCE_OVERRIDES, RELEVANCE_CATEGORY_VALUES, type ConversationRelevanceView } from "@chatcenter/shared/src/lib/conversation-relevance";
-import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
+import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, aiHoldsClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
 import { randomUUID } from "crypto";
 import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
@@ -186,7 +186,8 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     where.AND = where.AND || [];
     where.AND.push({
       OR: [
-        { handledBy: null },
+        // Unowned and no AI employee taking it (an assigned one is GOTCHA's: aiHoldsClause).
+        { handledBy: null, assignedAiAgentId: null },
         { handledBy: { notIn: AUTOMATED_HANDLERS } },
         { isHandedOver: true },
         { assignedAgentId: { not: null } },
@@ -199,12 +200,10 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     // latch. A conversation failing any of them has a human on it and does
     // not belong in a section whose whole promise is "nobody is waiting on
     // you for these".
+    // Also an AI employee assigned whose first turn has not finished (aiHoldsClause, 2026-11-24): the row is the AI's
+    // from the moment the playbook hands it over, not only once the turn wrote handledBy.
     where.AND = where.AND || [];
-    where.AND.push({
-      handledBy: { in: AUTOMATED_HANDLERS },
-      isHandedOver: false,
-      assignedAgentId: null,
-    });
+    where.AND.push(aiHoldsClause());
     // The section is a live view, not an archive. Without this a closed AI
     // chat sits in it forever, since the caller passes no status.
     if (!status) where.status = { not: "CLOSED" };
@@ -213,7 +212,9 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     where.AND = where.AND || [];
     where.AND.push({
       OR: [
-        { handledBy: null },
+        // Unowned with no AI employee taking it; or one a person claimed before the AI's turn finished.
+        { handledBy: null, assignedAiAgentId: null },
+        { handledBy: null, assignedAgentId: { not: null } },
         { handledBy: "human" },
         { isHandedOver: true },
       ],

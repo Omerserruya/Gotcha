@@ -16,7 +16,8 @@ const { prisma } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@chatcenter/shared", () => ({
+vi.mock("@chatcenter/shared", async () => ({
+  aiHoldsClause: ((await vi.importActual("@chatcenter/shared/src/lib/conversation-queue")) as any).aiHoldsClause,
   prisma,
   publishEvent: vi.fn(),
   outgoingMessageQueue: { add: vi.fn() },
@@ -46,9 +47,10 @@ describe("inbox list - automatedOnly (the AI-handled section)", () => {
 
     const { and } = andClauses();
     expect(and).toContainEqual({
-      handledBy: { in: ["ai_agent", "flow"] },
       isHandedOver: false,
       assignedAgentId: null,
+      // 2026-11-24: an AI employee assigned whose first turn has not finished is the AI's too.
+      OR: [{ handledBy: { in: ["ai_agent", "flow"] } }, { handledBy: null, assignedAiAgentId: { not: null } }],
     });
   });
 
@@ -78,9 +80,10 @@ describe("inbox list - automatedOnly (the AI-handled section)", () => {
     await list("t1", { automatedOnly: true, includeAutomated: true });
 
     expect(andClauses().and).toContainEqual({
-      handledBy: { in: ["ai_agent", "flow"] },
       isHandedOver: false,
       assignedAgentId: null,
+      // 2026-11-24: an AI employee assigned whose first turn has not finished is the AI's too.
+      OR: [{ handledBy: { in: ["ai_agent", "flow"] } }, { handledBy: null, assignedAiAgentId: { not: null } }],
     });
   });
 
@@ -100,7 +103,7 @@ describe("inbox list - automatedOnly (the AI-handled section)", () => {
 
     const { where, and } = andClauses();
     expect(and).toContainEqual({
-      OR: [{ handledBy: null }, { handledBy: "human" }, { isHandedOver: true }],
+      OR: [{ handledBy: null, assignedAiAgentId: null }, { handledBy: null, assignedAgentId: { not: null } }, { handledBy: "human" }, { isHandedOver: true }],
     });
     expect(where.status).toBeUndefined();
   });

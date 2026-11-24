@@ -1075,7 +1075,7 @@ export { observeMfaRequirement } from "./middleware/mfa-server-gate";
 export { requireFeature, requireTenantFeature } from "./middleware/feature-gate";
 export { requirePermission, requirePermissionOrRole } from "./middleware/permission-gate";
 export { visibilityClause, canViewConversation, requireVisibleConversation, visibleConversationFrom, viewerOf, type Viewer } from "./lib/conversation-visibility";
-export { waitingForPersonWhere, waitingForPersonClause, WAITING_STATUSES } from "./lib/conversation-queue";
+export { waitingForPersonWhere, waitingForPersonClause, WAITING_STATUSES, aiHoldsClause, AUTOMATED_HANDLERS } from "./lib/conversation-queue";
 export { RELEVANCE_CHANNELS, relevanceChannel, RELEVANCE_CATEGORY_VALUES, IRRELEVANT_CATEGORIES, RELEVANCE_OVERRIDES, irrelevantWhere, notIrrelevantWhere, presentRelevance, withRelevance, type ConversationRelevanceCategory, type ConversationRelevanceView } from "./lib/conversation-relevance";
 export { relevanceHidden, notHiddenWhere, isConversationHidden, logHiddenSkip, HIDDEN_CONFIDENCE, AUTOMATION_HIDDEN_CATEGORIES, type RelevanceRow } from "./lib/relevance-hidden";
 export { soleHumanMember, assignSoleMemberOnHandoff } from "./lib/sole-member";
