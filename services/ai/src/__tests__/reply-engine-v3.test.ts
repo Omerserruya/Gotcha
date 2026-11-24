@@ -631,6 +631,29 @@ describe("★ the final replay's blocker (189f3658): a fake transfer never goes 
   });
 });
 
+describe("★ replay 10 (a525533a): a 'כן' to the bot's question is the main model's", () => {
+  it("routed main, cued from the bot's question, and a team promise in it is re-asked", async () => {
+    H.history = [{ direction: "OUTBOUND", body: "רוצה לשמוע על הנחות כמות?", createdAt: new Date() }, { direction: "INBOUND", body: "כן", createdAt: new Date() }];
+    const knowledge = vi.fn(async () => "### Source 1: הנחות\nהנחת כמות: 10% מ-3 משטחים");
+    const d = deps([respond({ reply: "אעלה בקשה מול הצוות לבדיקה מהירה של הנחות כמות." }), respond({ reply: "יש הנחת כמות של 10% מ-3 משטחים.", claims: [{ kind: "fact", value: "10% מ-3 משטחים", sourceId: "K1" }] }, "r2")], { knowledge });
+    const r = await runV3Turn({ ...IN, incomingMessage: "כן" }, d);
+    expect(r.trace.router).toBe("main");
+    expect((d.generate.mock.calls[0] as any)[0].model).toBe("main-model");
+    expect(knowledge).toHaveBeenCalled();
+    expect(r.reply).toBe("יש הנחת כמות של 10% מ-3 משטחים.");
+  });
+  it("a greeting that opens the conversation stays micro", async () => {
+    const d = deps([respond({ reply: "היי, איך אפשר לעזור?" })]);
+    const r = await runV3Turn(say("היי"), d);
+    expect(r.trace.router).toBe("micro");
+  });
+  it("a thanks after the bot asked something is the main model's", async () => {
+    H.history = [{ direction: "OUTBOUND", body: "מה המידות של הבסיס?", createdAt: new Date() }, { direction: "INBOUND", body: "תודה", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "תודה" }, deps([respond({ reply: "בשמחה! כשיהיו המידות, אפשר לכתוב אותן כאן." })]));
+    expect(r.trace.router).toBe("main");
+  });
+});
+
 describe("the card and the prefix", () => {
   it("keeps only details the customer said; a new intent resets the stage", () => {
     expect(saidByCustomer("40x23", ["המידות 40x23 בשחור"])).toBe(true);
