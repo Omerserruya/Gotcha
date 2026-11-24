@@ -34,6 +34,7 @@
  * No prompt section can override the BEL.
  */
 
+import { voiceLinesFor } from "./historical-intelligence/voice-examples";
 import fs from "fs";
 import { renderBusinessCoreBlock } from "./connectors/part-systems";
 import path from "path";
@@ -543,8 +544,8 @@ function buildObservedVoiceBlock(opts: BuildPromptOpts): string | null {
   // Rules only (2026-10-25, Omer): voices learned before 60b462ad carry the
   // quoted example opening and closing the learner wrote; those two lines are
   // dropped here so a stored voice reads the same as a new one.
-  const voice = (opts.company?.observedVoice ?? "")
-    .split("\n")
+  // Real example replies marked feminine are left out here: this path addresses the customer neutrally.
+  const voice = voiceLinesFor(opts.company?.observedVoice ?? "", null)
     .filter((l) => !/^- Example (?:opening|closing) in their voice:/.test(l.trim()))
     .join("\n");
   if (!voice.trim()) return null;

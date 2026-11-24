@@ -11,6 +11,7 @@
  * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
  * finishes so what was done is reported truthfully.
  */
+import { copiedExample, examplesFromVoice, voiceWithoutExamples } from "../../historical-intelligence/voice-examples";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -368,7 +369,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The bot's own earlier replies and the business profile are sources too (the model cites them as such).
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
-  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify(company) });
+  // Without the voice's real example replies: an example is style, never a source of a fact (2026-11-24).
+  if (company) sources.set("business", { id: "business", kind: "knowledge", text: JSON.stringify({ ...(company as any), observedVoice: voiceWithoutExamples((company as any).observedVoice) }) });
   // The business's own rules (2026-11-23, replay 6: the measurement guide's link is in a rule, and the claim failed).
   const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
   if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
@@ -452,11 +454,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (out && !skipModel) {
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
+    const voiceExamples = examplesFromVoice((company as any)?.observedVoice);
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
       const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
+      // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
+      const copied = copiedExample(o.reply, voiceExamples);
+      if (copied) st.push(`the reply copies one of the business's example replies ("${copied.slice(0, 80)}"): the examples show the style only; write your own words for this customer and take no fact from an example`);
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.
       // Beside a hand-over these sentences are stripped (the line goes alone with the answer); on an answer, re-asked.

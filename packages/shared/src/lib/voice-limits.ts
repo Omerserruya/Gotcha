@@ -17,19 +17,27 @@ export const VOICE_LIMITS = {
   situationCount: 6,
   emojiCount: 10,
   emoji: 16,
+  /** Real example replies (voice-examples.ts, 2026-11-24): how many, and each one's longest text. */
+  realExampleCount: 6,
+  realExample: 200,
 } as const;
 
 /** Fixed text the renderer adds around the parts (the emoji sentence, the situations header, a label per rule). */
 const EMOJI_LINE_TEXT = 120;
 const SITUATIONS_HEADER = 80;
 const SITUATION_LABEL = 40;
+/** The examples' header line and each example's label ("- a product or price question (feminine address): "). */
+const EXAMPLES_HEADER_TEXT = 120;
+const EXAMPLE_LABEL = 60;
 
 export const VOICE_RENDERED_MAX =
   VOICE_LIMITS.summary + 2 +
   VOICE_LIMITS.guidance + 1 +
   EMOJI_LINE_TEXT + VOICE_LIMITS.emojiCount * (VOICE_LIMITS.emoji + 1) + 2 +
   SITUATIONS_HEADER +
-  VOICE_LIMITS.situationCount * (SITUATION_LABEL + VOICE_LIMITS.situation + 1);
+  VOICE_LIMITS.situationCount * (SITUATION_LABEL + VOICE_LIMITS.situation + 1) +
+  2 + EXAMPLES_HEADER_TEXT +
+  VOICE_LIMITS.realExampleCount * (EXAMPLE_LABEL + VOICE_LIMITS.realExample + 1);
 
 export const VOICE_EDIT_MIN = 40;
 
