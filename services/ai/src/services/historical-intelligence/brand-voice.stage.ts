@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma, withHistoricalRecords } from "@chatcenter/shared";
 import { structuredCall } from "./llm";
 import { analyzeBrandVoice, renderVoiceStats, pairAgentReplies, renderSituationEvidence, type VoiceMessage } from "./brand-voice";
+import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT } from "./brand-voice-input";
 import {
   recordEvent,
   tenantPromptLanguage,
@@ -163,41 +164,28 @@ export async function runBrandVoiceStage(args: {
     return { ok: true, detail: { skipped: "no conversations" } };
   }
 
-  const outbound = await withHistoricalRecords(() =>
+  // Both directions, with what says who wrote each one: the voice is learned
+  // from the business's PEOPLE only (brand-voice-input.ts). Prod Alea 2026-11-23
+  // learned the app's away message as its voice.
+  const rows = await withHistoricalRecords(() =>
     prisma.message.findMany({
-      where: {
-        tenantId,
-        conversationId: { in: conversationIds },
-        // Outbound only. This is the same direction rule the knowledge
-        // extractor enforces: everything inbound is somebody else's voice.
-        direction: "OUTBOUND",
-        NOT: { body: "" },
-      },
-      select: { body: true, conversationId: true, createdAt: true },
+      where: { tenantId, conversationId: { in: conversationIds }, NOT: { body: "" } },
+      select: VOICE_MESSAGE_SELECT,
     }),
   );
-
-  const messages: VoiceMessage[] = outbound.map((m) => ({
-    body: m.body,
-    conversationId: m.conversationId!,
-    at: m.createdAt,
-  }));
+  const input = humanBusinessReplies(rows.map(toRawVoiceMessage));
+  const messages: VoiceMessage[] = input.outbound;
   // The customer message before each reply: the per-situation evidence (P4).
-  const inbound = await withHistoricalRecords(() =>
-    prisma.message.findMany({
-      where: { tenantId, conversationId: { in: conversationIds }, direction: "INBOUND", NOT: { body: "" } },
-      select: { body: true, conversationId: true, createdAt: true },
-    }),
-  );
   const pairs = pairAgentReplies([
     ...messages.map((m) => ({ ...m, direction: "OUTBOUND" as const })),
-    ...inbound.map((m) => ({ body: m.body, conversationId: m.conversationId!, at: m.createdAt, direction: "INBOUND" as const })),
+    ...input.inbound.map((m) => ({ ...m, direction: "INBOUND" as const })),
   ]);
-  const stats = analyzeBrandVoice(messages, 15);
+  const stats = { ...analyzeBrandVoice(messages, 15), excluded: input.excluded };
 
   if (stats.messagesAnalyzed < MIN_VOICE_MESSAGES) {
     await recordEvent(importId, "BRAND_VOICE", "SKIPPED", "too little writing to characterise", {
       messagesAnalyzed: stats.messagesAnalyzed,
+      excluded: input.excluded,
       required: MIN_VOICE_MESSAGES,
     });
     return { ok: true, detail: { skipped: "too few messages", messagesAnalyzed: stats.messagesAnalyzed } };
@@ -243,6 +231,7 @@ export async function runBrandVoiceStage(args: {
     {
       messagesAnalyzed: stats.messagesAnalyzed,
       conversationsAnalyzed: stats.conversationsAnalyzed,
+      excluded: input.excluded,
       emojiPalette: stats.emojis.length,
       appliedToProfile: applied,
     },
