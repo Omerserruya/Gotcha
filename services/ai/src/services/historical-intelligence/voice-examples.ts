@@ -53,13 +53,32 @@ export function exampleSituation(customer: string, firstOfConversation: boolean)
   return firstOfConversation ? "opening" : null;
 }
 
-const FEMININE_WORDS = /(?<![\u0590-\u05FF])(?:יקרה|מתוקה|מהממת|אהובה|חמודה|מלכה|נסיכה|גיבורה)(?![\u0590-\u05FF])/u;
+const FEMININE_WORDS = /(?<![\u0590-\u05FF])(?:יקרה|מתוקה|מהממת|אהובה|חמודה|מלכה|נסיכה|גיבורה|מאמי|מאמע|נשמה|אתן|בנות|רוצות|צריכות|מחפשות|מעוניינות|יכולות|אוהבות|חושבות|מעדיפות)(?![\u0590-\u05FF])/u;
 /** A feminine future second person ("תהני", "תבואי", "תעדכני"): marked feminine, never shown to a neutral employee. */
 const FEMININE_FUTURE = /(?<![\u0590-\u05FF])ת[\u0590-\u05FF]{2,5}י(?![\u0590-\u05FF])/u;
 const MASCULINE_WORDS = /(?<![\u0590-\u05FF])(?:יקר|מתוק|אהוב|חמוד|אחי|גבר|מלך|נסיך|גיבור)(?![\u0590-\u05FF])/u;
 const UNSAFE = /\[(?:email|link|phone|number)\]|\d|₪|ש["״']ח|(?<![\u0590-\u05FF])שח(?![\u0590-\u05FF])|\b(?:NIS|ILS|USD)\b|\$|€|https?:|www\./iu;
 const EMOJI = /\p{Extended_Pictographic}/u;
 const words = (s: string) => s.split(/\s+/).filter(Boolean);
+
+/** A reply that answers a product or price question: yes/no/availability words, or a word of the question itself. */
+const ANSWER_WORDS = /(?<![\u0590-\u05FF])(?:כן|לא|יש|אין|במלאי|זמין|זמינה|זמינים|מגיע|מגיעה|מגיעים|אפשר|נגמר|נגמרה|נשאר|נשארו|קיים|קיימת|yes|no|available|in stock)(?![\u0590-\u05FF])/iu;
+const GREETING_ONLY = /^(?:היי+|הי|שלום|אהלן|בוקר טוב|ערב טוב|hi|hey|hello)\b/iu;
+const STOP = new Set(["יש", "לכם", "לך", "את", "זה", "של", "עם", "על", "מה", "כמה", "האם", "גם", "אני", "רציתי", "לשאול"]);
+const contentWords = (s: string) => new Set(s.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter((w) => w.length >= 3 && !STOP.has(w)));
+/** A product example has to answer: not a greeting alone, and an answer word or a word of the customer's question. */
+export function answersQuestion(customer: string, agent: string): boolean {
+  const body = agent.replace(GREETING_ONLY, "").replace(/\[name\]/g, "").trim();
+  if (!body) return false;
+  if (ANSWER_WORDS.test(body)) return true;
+  const asked = contentWords(customer);
+  return [...contentWords(body)].some((w) => asked.has(w));
+}
+/** A close ends the exchange: thanks, enjoy, see you, done; never a question. */
+const CLOSE_WORDS = /תודה|בכיף|בשמחה|תהנ|נתראה|להתראות|יום טוב|ערב טוב|שבוע טוב|סופ"ש|בהצלחה|סגרנו|בוצע|הכל טוב|enjoy|bye|see you|welcome|thanks/iu;
+export function endsTheExchange(agent: string): boolean {
+  return !/[?؟]/.test(agent) && CLOSE_WORDS.test(agent);
+}
 
 /** The reply made safe to show, or null when it cannot be: and whether it addresses the customer in the feminine. */
 export function safeExample(agent: string): { text: string; feminine: boolean } | null {
@@ -85,14 +104,18 @@ export function pickVoiceExamples(pairs: VoicePair[], emojiShare: number): Voice
     if (!sit) continue;
     const safe = safeExample(p.agent);
     if (!safe) continue;
+    if (sit === "product" && !answersQuestion(p.customer, safe.text)) continue;
+    if (sit === "closing" && !endsTheExchange(safe.text)) continue;
     const arr = by.get(sit) ?? [];
     arr.push(safe);
     by.set(sit, arr);
   }
   const wantEmoji = emojiShare >= 0.5;
   const out: VoiceExample[] = [];
+  // One text, one situation: "היי [name] מה שלומך?" was both the opening and the product example (Alea, 2026-11-24).
+  const used = new Set<string>();
   for (const sit of EXAMPLE_SITUATIONS) {
-    const all = by.get(sit) ?? [];
+    const all = (by.get(sit) ?? []).filter((x) => !used.has(x.text));
     if (!all.length) continue;
     const neutral = all.filter((x) => !x.feminine);
     const pool = neutral.length ? neutral : all;
@@ -101,6 +124,7 @@ export function pickVoiceExamples(pairs: VoicePair[], emojiShare: number): Voice
     const best = pool
       .map((x, i) => ({ x, i, d: Math.abs(words(x.text).length - mid), e: EMOJI.test(x.text) === wantEmoji ? 0 : 1 }))
       .sort((a, b) => a.d - b.d || a.e - b.e || b.i - a.i)[0].x;
+    used.add(best.text);
     out.push({ situation: sit, text: best.text, ...(best.feminine ? { feminine: true as const } : {}) });
   }
   return out.slice(0, EXAMPLES_MAX);
@@ -176,4 +200,55 @@ export function voiceWithoutExamples(voice: string | null | undefined): string |
     out.push(l);
   }
   return out.join("\n").trimEnd();
+}
+
+// ── Length (2026-11-24, Alea proof: the bot 12 words, the business 5) ──
+
+/** The voice's length line, from the people's median reply length. */
+export function voiceLengthLine(medianWords: number): string | null {
+  const n = Math.round(Number(medianWords) || 0);
+  return n > 0 ? `- Reply length: usually ${n} words, rarely over ${2 * n}.` : null;
+}
+
+/** The median the voice's length line states, or null (a voice learned before it, or edited without it). */
+export function voiceMedianWords(voice: string | null | undefined): number | null {
+  const m = /^- Reply length: usually (\d+) words/m.exec(String(voice ?? ""));
+  return m ? Number(m[1]) : null;
+}
+
+/** Never below this: a 5-word business still answers a real question in a sentence or two. */
+export const TOO_LONG_FLOOR_WORDS = 15;
+
+/**
+ * Over three times the business's usual length, and not because it carries what the customer asked for: a number
+ * (a price, hours, a date, a size), a list, products shown, or a hand-over. A style re-ask, never a cut.
+ */
+export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean } = {}): boolean {
+  if (!medianWords || medianWords <= 0) return false;
+  const text = String(reply ?? "");
+  const n = text.split(/\s+/).filter(Boolean).length;
+  if (n <= Math.max(3 * medianWords, TOO_LONG_FLOOR_WORDS)) return false;
+  if (/\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text)) return false;
+  if ((ctx.candidateCount ?? 0) > 0 || ctx.listAppended || ctx.handedOff) return false;
+  return true;
+}
+
+// ── How the business opens (2026-11-24, Alea: the bot opened "לפי, כדי, אפשר"; the business "היי, בוקר, כן") ──
+
+const GREETING = /^(?:היי+|הי|שלום|אהלן|בוקר טוב|בוקר אור|ערב טוב|צהריים טובים|hi+|hey+|hello|good (?:morning|evening))(?![\p{L}])/iu;
+const firstWord = (s: string) => (String(s ?? "").trim().split(/\s+/)[0] ?? "").replace(/[^\p{L}\p{N}']/gu, "");
+
+/**
+ * The voice's opening line: how often the FIRST reply in a conversation opens with a greeting, and how later replies
+ * open (straight with the answer, in the business's own first words). Null with too little evidence.
+ */
+export function voiceOpeningLine(pairs: VoicePair[], minEach = 10): string | null {
+  const first = pairs.filter((p) => p.firstOfConversation).map((p) => p.agent);
+  const later = pairs.filter((p) => !p.firstOfConversation).map((p) => p.agent);
+  if (first.length < minEach || later.length < minEach) return null;
+  const pct = (xs: string[]) => Math.round((xs.filter((x) => GREETING.test(x.trim())).length / xs.length) * 100);
+  const words = new Map<string, number>();
+  for (const x of later) { if (GREETING.test(x.trim())) continue; const w = firstWord(x); if (w) words.set(w, (words.get(w) ?? 0) + 1); }
+  const top = [...words.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([w]) => `"${w}"`);
+  return `- Opening: the first reply in a conversation opens with a greeting (often with the customer's name) in ${pct(first)}% of conversations; later replies open straight with the answer${top.length ? ` (${top.join(", ")})` : ""}, with a greeting only ${pct(later)}% of the time.`;
 }

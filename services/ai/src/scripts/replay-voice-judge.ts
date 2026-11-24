@@ -37,7 +37,8 @@ export async function judgeTurn(args: { tenantId: string; turnId: string; custom
     system: JUDGE_SYSTEM,
     user: judgeUser(args.customer, a, b),
     feature: "replay_voice_judge",
-    maxTokens: 50,
+    // Room for a reasoning model's thinking: at 50 the default model returned no content and the turn had no verdict.
+    maxTokens: 600,
   });
   if (!out) return null;
   return { pick: out.pick, fooled: (out.pick === "A") === botA };

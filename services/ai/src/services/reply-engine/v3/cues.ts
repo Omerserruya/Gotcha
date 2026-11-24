@@ -2,6 +2,7 @@
  * What to prefetch for this message, decided in code with no model call (the doc's component 5): keyword cues, and a
  * short embedding match against cached cue phrases for what the keywords miss. "היי" cues nothing.
  */
+import { ORDER_ASK } from "../gates";
 import type { TaskType } from "./flags";
 
 export interface Cues { knowledge: boolean; products: boolean; orders: boolean; why: string[] }
@@ -33,7 +34,8 @@ export function keywordCues(incoming: string, card?: { stage?: string | null; pe
   const t = String(incoming ?? "");
   const why: string[] = [];
   if (smallTalk(t)) return { knowledge: false, products: false, orders: false, why: ["small_talk"] };
-  const orders = ORDER_CUE.test(t) || !!card?.pendingOrder || /order|החלפה|החזרה|משלוח/i.test(String(card?.stage ?? ""));
+  // The engine's own order words too (Smoovee 2026-11-24: "מגיעים ההזמנות ? יש לי 2 בדרך" had no order cue).
+  const orders = ORDER_CUE.test(t) || ORDER_ASK.test(t) || !!card?.pendingOrder || /order|החלפה|החזרה|משלוח/i.test(String(card?.stage ?? ""));
   // Any question reads the knowledge, an order question too (2026-11-23, prod replay: "נשמח להגיע לנשר, האם שם ניתן לשלם
   // במקום?" cued orders on "להגיע" and so no knowledge, and the policy that answers it was never fetched).
   const knowledge = KNOWLEDGE_CUE.test(t) || /\?|מה|איך|למה|האם|מתי|כמה|אפשר|ניתן|what|how|why|when|can i/i.test(t);

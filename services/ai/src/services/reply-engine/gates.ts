@@ -8,7 +8,7 @@
  * service owns: the employee is ACTIVE, the tenant may spend AI, and the cost
  * budget allows a turn.
  */
-import { copiedExample } from "../historical-intelligence/voice-examples";
+import { copiedExample, tooLongForVoice } from "../historical-intelligence/voice-examples";
 import { checkAiAllowed } from "@chatcenter/shared";
 import { ungroundedPrices, stripPrices, checkReplyStyle, addressFormsUsed, ADDRESS_WORDS, thirdPersonSubjectBefore, type StyleViolationKind } from "../reply-style-check.service";
 import { validateActionHonesty } from "../action-honesty.service";
@@ -375,7 +375,9 @@ export function unreadProduct(reply: string, incoming: string, tools: ToolRunRec
 }
 
 
-export const ORDER_ASK = /(?<![\u0590-\u05FF])(?:משלוח|המשלוח|מתי (?:יגיע|תגיע|זה מגיע|זה יגיע|אקבל)|הזמנה|ההזמנה|הזמנתי|מעקב|מספר מעקב|החבילה|איפה החבילה|נשלח|נשלחה|יצא|יצאה)(?![\u0590-\u05FF])|\b(?:delivery|shipping|shipped|tracking|my order|order status|where is my)\b/iu;
+// Plurals, "on the way", "when does it arrive" and status too (Smoovee 2026-11-24: "תוך כמה ימים מגיעים ההזמנות ? יש לי 2
+// בדרך" was refused an order lookup, and the bot asked for order numbers the phone already finds).
+export const ORDER_ASK = /(?<![\u0590-\u05FF])(?:משלוח|המשלוח|משלוחים|המשלוחים|מתי (?:יגיע|תגיע|יגיעו|זה מגיע|זה יגיע|אקבל|מגיע|מגיעה|מגיעים|מגיעות)|הזמנה|ההזמנה|הזמנות|ההזמנות|הזמנתי|הזמנו|הזמנתם|ההזמנה שלי|ההזמנות שלי|בדרך|מגיעים|מגיעות|יגיעו|תוך כמה (?:ימים|זמן)|כמה זמן (?:לוקח|זה לוקח)|איפה המשלוח|איפה ההזמנה|לא הגיע|לא הגיעה|לא הגיעו|עדיין לא קיבלתי|מעקב|המעקב|מספר מעקב|סטטוס|הסטטוס|החבילה|החבילות|איפה החבילה|נשלח|נשלחה|נשלחו|יצא|יצאה|יצאו)(?![\u0590-\u05FF])|\b(?:delivery|shipping|shipped|tracking|my order|order status|where is my)\b/iu;
 const COUPON_ASK = /(?<![\u0590-\u05FF])(?:קופון|הקופון|קוד הנחה|קוד קופון|קוד הטבה|להזין (?:את )?(?:הקוד|הקופון)|איפה (?:מזינים|שמים) (?:את )?(?:הקוד|הקופון)|מדיניות|החזרות|החלפה|החלפות)(?![\u0590-\u05FF])|\b(?:coupon|promo code|discount code|return policy|exchange)\b/iu;
 
 /** A delivery or order question sent to the team (or "no info") while order/tracking tools were there and none was called. */
@@ -1800,6 +1802,8 @@ export interface Gate3Input {
   never?: string[];
   /** The business's real example replies in its voice (style only): copying one is a re-ask. */
   voiceExamples?: string[];
+  /** The business's people's median reply length, from the voice (voiceMedianWords): far over it is a re-ask. */
+  voiceMedianWords?: number | null;
 }
 
 export function gate3(input: Gate3Input): Gate3Verdict {
@@ -1964,6 +1968,8 @@ export function gate3(input: Gate3Input): Gate3Verdict {
     .map((v) => v.kind)
     // Prices are the claims check above, with the same grounding.
     .filter((k) => HARD_STYLE.has(k) && k !== "ungrounded_price") as string[];
+  // Far longer than the business writes, with nothing she asked for in it (2026-11-24, Alea: 12 words vs 5).
+  if (tooLongForVoice(reply, i.voiceMedianWords, { candidateCount: i.candidateCount, listAppended: i.listAppended, handedOff: i.handedOff })) style.push("too_long_for_voice");
   // card_narration is dropped only when every card mention in the reply is a bare payment-card one.
   if (herCardTalk(i)) {
     const cardSentences = (String(reply ?? "").match(/(?:https?:\/\/[^\s]*[^\s.!?,;:)\]"'״]|[^.!?\n])+[.!?]*/g) ?? []).filter((x) => /כרטיס|\bcards?\b/iu.test(x));
@@ -2521,6 +2527,7 @@ export function correctionNote(problems: ClaimProblem[], locale: "he" | "en", ow
       if (form && (c.has("gendered_address") || c.has("slash_form"))) lines.push(`- The business's rule sets the ${form} form of address: address the customer in the ${form} form only (${FORM_WORDS[form].you}), never the ${otherForm(form)} form and no slash forms.`);
       else if (c.has("gendered_address") || c.has("slash_form")) lines.push(locale === "he" ? "- Address the customer neutrally (לך / אפשר + infinitive), no gendered verbs and no slash forms." : "- Address the customer neutrally.");
       if (c.has("self_gender")) lines.push("- Speak of yourself in your configured gender, or neutrally.");
+      if (c.has("too_long_for_voice")) lines.push("- Too long for this business: its people usually write far shorter (the Reply length line in the voice). Say the same answer in a few words, the way they would; keep only what answers the customer.");
       if (c.has("banned_phrase") || c.has("self_intro")) lines.push("- Drop stock phrases and self-introductions; answer directly.");
       if (c.has("card_narration")) lines.push("- Do not describe the cards, their pictures or buttons; they are on screen.");
       if (c.has("callback_promise")) lines.push("- No \"נחזור אליך\" or any callback: answer it now, or hand over (set handoff); nobody answers later in this chat.");

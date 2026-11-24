@@ -7,11 +7,12 @@ import { describe, it, expect } from "vitest";
 import { VOICE_RENDERED_MAX, voiceEditError } from "@chatcenter/shared";
 import {
   exampleSituation, safeExample, pickVoiceExamples, renderVoiceExamples, voiceLinesFor, examplesFromVoice, copiedExample,
-  EXAMPLES_HEADER, COPY_RUN_WORDS, EXAMPLE_MAX_CHARS,
+  EXAMPLES_HEADER, COPY_RUN_WORDS, EXAMPLE_MAX_CHARS, voiceLengthLine, voiceMedianWords, tooLongForVoice,
 } from "../services/historical-intelligence/voice-examples";
 import { renderObservedVoice } from "../services/historical-intelligence/brand-voice.stage";
 import { voiceForPrompt, buildStablePrefix } from "../services/reply-engine/prompt";
 import { gate3, correctionNote } from "../services/reply-engine/gates";
+import { answersQuestion, endsTheExchange, voiceOpeningLine } from "../services/historical-intelligence/voice-examples";
 import type { VoicePair } from "../services/historical-intelligence/brand-voice";
 
 const G3 = { claims: [], cards: [] as string[], candidateCount: 0, tools: [], grounding: "", locale: "he" as const, incomingMessage: "המשטח הגיע שבור", isFirstReply: false, employeeGender: null, employeeName: "נועה", toolsOffered: ["respond"], shopFloor: true, handedOff: false, approvalPending: false };
@@ -85,8 +86,8 @@ describe("★ one TYPICAL example per situation", () => {
   });
   it("a neutral reply wins over a feminine one even when the feminine is closer to the median", () => {
     const ex = pickVoiceExamples([
-      pair("יש בלבן?", "בטח, תרצי שאשלח תמונה?"),
-      pair("יש בשחור?", "בטח, תרצי תמונה?"),
+      pair("יש בלבן?", "כן, תרצי שאשלח תמונה?"),
+      pair("יש בשחור?", "כן, תרצי תמונה?"),
       pair("יש באפור?", "כן יש, שולחת לך תמונה של האפור עכשיו"),
     ], 0);
     expect(ex[0]).toEqual({ situation: "product", text: "כן יש, שולחת לך תמונה של האפור עכשיו" });
@@ -127,6 +128,7 @@ describe("★ in the voice and the prompt", () => {
     const max = renderObservedVoice(
       { summary: "x".repeat(300), guidance: "y".repeat(1800), emojiPalette: Array.from({ length: 10 }, () => "z".repeat(16)), situations: Object.fromEntries(["opening", "price", "out_of_stock", "shipping", "complaint", "closing"].map((k) => [k, "w".repeat(300)])) },
       Array.from({ length: 6 }, () => ({ situation: "product" as const, text: "ש".repeat(EXAMPLE_MAX_CHARS), feminine: true as const })),
+      { medianWords: 999, openingLine: "- Opening: " + "x".repeat(200) },
     );
     expect(max.length).toBeLessThanOrEqual(VOICE_RENDERED_MAX);
     expect(voiceEditError(max)).toBeNull();
@@ -147,5 +149,96 @@ describe(`★ copying ${COPY_RUN_WORDS}+ consecutive words of an example is sent
     expect(correctionNote([{ kind: "copied_example", claims: ex }], "he")).toMatch(/write your own words/);
     const clean = gate3({ ...G3, reply: "מצטערות! נטפל בזה מיד.", voiceExamples: ex } as any);
     expect(clean.problems.some((p) => p.kind === "copied_example")).toBe(false);
+  });
+});
+
+describe("★ the business's usual length as a target (Alea proof: the bot 12 words, the business 5)", () => {
+  const five = Array.from({ length: 16 }, () => "מילה").join(" ");
+  it("the voice states it, and it is read back", () => {
+    expect(voiceLengthLine(5)).toBe("- Reply length: usually 5 words, rarely over 10.");
+    expect(voiceLengthLine(0)).toBeNull();
+    const v = renderObservedVoice({ summary: "קצר.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 });
+    expect(v).toContain("- Reply length: usually 5 words, rarely over 10.");
+    expect(voiceMedianWords(v)).toBe(5);
+    expect(voiceMedianWords("- היי")).toBeNull();
+    expect(voiceForPrompt(v, null)).toContain("Reply length: usually 5 words");
+  });
+  it("★ over 3x (and over 15 words) with nothing she asked for in it: too long", () => {
+    expect(tooLongForVoice(five, 5)).toBe(true);
+    expect(tooLongForVoice(Array.from({ length: 15 }, () => "מילה").join(" "), 5)).toBe(false);
+    // A 3-word business: the floor of 15 holds.
+    expect(tooLongForVoice(Array.from({ length: 14 }, () => "מילה").join(" "), 3)).toBe(false);
+    expect(tooLongForVoice(Array.from({ length: 31 }, () => "מילה").join(" "), 10)).toBe(true);
+    expect(tooLongForVoice(Array.from({ length: 30 }, () => "מילה").join(" "), 10)).toBe(false);
+  });
+  it("not when it carries what she asked for: a number (price, hours, size), a list, products, a hand-over; not without a target", () => {
+    expect(tooLongForVoice(`${five} 149 ₪`, 5)).toBe(false);
+    expect(tooLongForVoice(`${five} א-ה 9:00`, 5)).toBe(false);
+    expect(tooLongForVoice(`${five}\n- שולחן\n- כיסא`, 5)).toBe(false);
+    expect(tooLongForVoice(five, 5, { candidateCount: 2 })).toBe(false);
+    expect(tooLongForVoice(five, 5, { listAppended: true })).toBe(false);
+    expect(tooLongForVoice(five, 5, { handedOff: true })).toBe(false);
+    expect(tooLongForVoice(five, null)).toBe(false);
+  });
+  it("gate3 makes it a style re-ask with its note", () => {
+    const v = gate3({ ...G3, reply: "היי! תודה רבה על הפנייה, שמחות מאוד שפנית אלינו היום ונשמח מאוד לעזור לך בכל שאלה שיש לך על המוצרים שלנו", voiceMedianWords: 5 } as any);
+    expect((v.problems.find((p: any) => p.kind === "style") as any)?.codes).toContain("too_long_for_voice");
+    expect(correctionNote([{ kind: "style", codes: ["too_long_for_voice"] }], "he")).toMatch(/Too long for this business/);
+    const short = gate3({ ...G3, reply: "היי! מה בא לך לראות?", voiceMedianWords: 5 } as any);
+    expect(((short.problems.find((p: any) => p.kind === "style") as any)?.codes ?? [])).not.toContain("too_long_for_voice");
+  });
+});
+
+describe("★ the three bugs of the Alea examples run (2026-11-24)", () => {
+  it("one text is never two situations' example", () => {
+    const ex = pickVoiceExamples([
+      pair("היי", "היי דנה מה שלומך? :)", true),
+      pair("יש לכם את השולחן?", "היי רותם מה שלומך? :)"),
+      pair("יש לכם את השולחן?", "כן, יש לנו אותו בשני גדלים"),
+    ], 0);
+    expect(ex.map((e) => e.text)).toEqual(["היי [name] מה שלומך? :)", "כן, יש לנו אותו בשני גדלים"]);
+  });
+  it("the same reply fitting two situations is used once; the next one takes its second best", () => {
+    const ex = pickVoiceExamples([
+      pair("וואו מהמם!", "בכיף, תהנו ממנו 🙂"),
+      pair("תודה רבה", "בכיף, תהנו ממנו 🙂"),
+      pair("תודה רבה", "תודה לכם, יום טוב"),
+    ], 0.9);
+    expect(ex).toEqual([{ situation: "enthusiasm", text: "בכיף, תהנו ממנו 🙂" }, { situation: "closing", text: "תודה לכם, יום טוב" }]);
+  });
+  it("★ a product or price example answers the question: a greeting alone does not", () => {
+    expect(answersQuestion("יש לכם את השולחן בלבן?", "היי [name] מה שלומך? :)")).toBe(false);
+    expect(answersQuestion("יש לכם את השולחן בלבן?", "כן! יש בלבן מט")).toBe(true);
+    expect(answersQuestion("מה עובי החומר?", "החומר בעובי של כמה מילימטרים, חזק מאוד")).toBe(true);
+    expect(pickVoiceExamples([pair("יש בלבן?", "היי [name] מה שלומך? :)")], 0)).toEqual([]);
+  });
+  it("★ a close ends the exchange; a question is no close", () => {
+    expect(endsTheExchange("בכיף מאמי איזה חומר אתן רוצות?")).toBe(false);
+    expect(endsTheExchange("בכיף, תהנו ממנו 🙂")).toBe(true);
+    expect(endsTheExchange("אחלה")).toBe(false);
+    expect(pickVoiceExamples([pair("תודה רבה", "בכיף מאמי איזה חומר אתן רוצות?")], 0)).toEqual([]);
+  });
+  it("★ feminine plural and \"מאמי\" are feminine: shown only to a feminine employee", () => {
+    for (const t of ["בכיף מאמי, תהנו", "מה אתן מחפשות?", "בשמחה בנות, תכף שולחת", "נשמה, תכף מעדכנת", "מה אתן רוצות לראות?"]) expect(safeExample(t)?.feminine, t).toBe(true);
+    expect(safeExample("בכיף, תהנו ממנו")?.feminine).toBe(false);
+  });
+});
+
+describe("★ how the business opens, from its own replies", () => {
+  const first = (t: string) => pair("היי, שאלה", t, true);
+  const later = (t: string) => pair("ומה עם משלוח?", t, false);
+  it("the first reply's greeting share, and how later replies open", () => {
+    const pairs = [
+      ...Array.from({ length: 8 }, () => first("היי דנה! מה שלומך?")), first("בוקר טוב, איך אפשר לעזור"), first("כן בטח"),
+      ...Array.from({ length: 6 }, () => later("כן, יש משלוח")), ...Array.from({ length: 3 }, () => later("אפשר גם איסוף")), later("היי, תכף בודקת"),
+    ];
+    expect(voiceOpeningLine(pairs)).toBe("- Opening: the first reply in a conversation opens with a greeting (often with the customer's name) in 90% of conversations; later replies open straight with the answer (\"כן\", \"אפשר\"), with a greeting only 10% of the time.");
+  });
+  it("too little evidence: no line", () => {
+    expect(voiceOpeningLine([first("היי"), later("כן")])).toBeNull();
+  });
+  it("in the voice, after the length line", () => {
+    const v = renderObservedVoice({ summary: "קצר.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5, openingLine: "- Opening: x" });
+    expect(v.indexOf("- Opening: x")).toBeGreaterThan(v.indexOf("- Reply length"));
   });
 });

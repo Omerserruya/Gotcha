@@ -20,6 +20,34 @@ export async function generateEmbedding(
   return result.embedding;
 }
 
+/**
+ * An FAQ, one chunk per question with its answer (Smoovee 2026-11-24: "תוך כמה ימים מגיעים ההזמנות?" missed
+ * "Q: תוך כמה זמן הסמובי מגיע אלי הביתה? A: ... בין 3-7 ימי עסקים": the FAQ sat in 500-word chunks of a dozen
+ * answers each, so one answer's meaning was diluted by the rest and a paraphrase did not find it). Two shapes:
+ * "Q: ... A: ..." / "שאלה: ... תשובה: ..." markers (inline or on their own lines), or lines ending in "?" each
+ * followed by its answer. At least three questions, or it is not an FAQ. Null when the text is not one.
+ */
+export function faqChunks(text: string): string[] | null {
+  const t = String(text ?? "");
+  const marker = /(?:^|\s)(?:(?:Q|שאלה)\s*[:.]|ש\s*:)\s/gu;
+  const starts = [...t.matchAll(marker)].map((m) => m.index! + (m[0].match(/^\s/) ? 1 : 0));
+  if (starts.length >= 3) {
+    const head = t.slice(0, starts[0]).trim();
+    const out = starts.map((st, k) => t.slice(st, starts[k + 1] ?? t.length).replace(/\s+/g, " ").trim()).filter((x) => x.length > 3);
+    return head ? [head, ...out] : out;
+  }
+  const lines = t.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const qIdx = lines.map((l, i) => (/[?؟]\s*$/.test(l) && l.length <= 200 ? i : -1)).filter((i) => i >= 0);
+  if (qIdx.length < 3) return null;
+  const out: string[] = [];
+  if (qIdx[0] > 0) out.push(lines.slice(0, qIdx[0]).join(" "));
+  qIdx.forEach((q, k) => {
+    const answer = lines.slice(q + 1, qIdx[k + 1] ?? lines.length).join(" ");
+    if (answer) out.push(`${lines[q]} ${answer}`);
+  });
+  return out.length >= 3 ? out : null;
+}
+
 export function chunkDocument(text: string, chunkSize = CHUNK_SIZE, overlap = CHUNK_OVERLAP): string[] {
   // A form feed on its own line is a section break its writer put (the
   // onboarding products document: one product per section, Smoovee
@@ -28,6 +56,12 @@ export function chunkDocument(text: string, chunkSize = CHUNK_SIZE, overlap = CH
   if (/\n\f\n/.test(text)) {
     return text.split(/\n\f\n/).map((s) => s.trim()).filter(Boolean).flatMap((s) => chunkDocument(s, chunkSize, overlap));
   }
+  const faq = faqChunks(text);
+  if (faq) return faq.flatMap((c) => (c.split(/\s+/).length > chunkSize ? chunkWindows(c, chunkSize, overlap) : [c]));
+  return chunkWindows(text, chunkSize, overlap);
+}
+
+function chunkWindows(text: string, chunkSize: number, overlap: number): string[] {
   const words = text.split(/\s+/);
   if (words.length <= chunkSize) return [text.trim()];
 

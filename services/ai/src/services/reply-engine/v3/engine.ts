@@ -11,7 +11,7 @@
  * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
  * finishes so what was done is reported truthfully.
  */
-import { copiedExample, examplesFromVoice, voiceWithoutExamples } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice } from "../../historical-intelligence/voice-examples";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
@@ -455,6 +455,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
     const styleOf = (text: string) => styleReasons(text, { locale, incoming, firstReply, addressForm: feminine ? "feminine" : null, smallTalk: router === "micro" });
     const voiceExamples = examplesFromVoice((company as any)?.observedVoice);
+    const voiceMedian = voiceMedianWords((company as any)?.observedVoice);
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
@@ -462,6 +463,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
+      // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
+      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0 })) st.push(`the reply is far longer than this business writes (its people usually write about ${voiceMedian} words): say the same answer in a few words, the way they would`);
       if (copied) st.push(`the reply copies one of the business's example replies ("${copied.slice(0, 80)}"): the examples show the style only; write your own words for this customer and take no fact from an example`);
       // v2's no-team-pass detectors (2026-11-23, prod replay: 20 pass lines): "בירור מול הצוות", "הועבר לצוות",
       // "כדי שנציג יחזור", a push to customer service or the contact page. Never said: answer, or set handoff.

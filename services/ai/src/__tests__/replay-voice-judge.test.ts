@@ -23,7 +23,7 @@ vi.mock("@chatcenter/shared", async () => {
 });
 vi.mock("../services/historical-intelligence/stage-utils", () => ({ tenantPromptLanguage: async () => "he", languageDirective: () => "", recordEvent: async () => undefined }));
 
-import { parseArgs, parseVoice, planReplay } from "../scripts/replay-v2";
+import { parseArgs, parseVoice, planReplay, planJudgeTurns, JUDGE_REPLY_WITHIN_MS } from "../scripts/replay-v2";
 import { botIsA, judgeTurn, judgeUser, openingWord, tally, newTally, median, judgeRow, JUDGE_SYSTEM } from "../scripts/replay-voice-judge";
 import { getCompanyContext, replayVoiceOverride } from "../services/company-context.service";
 import { collectHumanVoice, learnVoice } from "../services/voice-learn";
@@ -122,6 +122,38 @@ describe("★ judge-only turns (Alea 2026-11-24: every turn with a person's repl
   it("judge-only turns cost a model call: they count against the cap", async () => {
     const plan = (await planReplay(parseArgs(["--tenants", "t1", "--judge", "--cap", "1"]), db([...msgs, { id: "m4", direction: "OUTBOUND", body: "בכיף!", createdAt: at(4), senderName: "dana@alea.test" }], handed))).get("t1")!;
     expect(plan.filter((p) => p.judgeOnly)).toHaveLength(1);
+  });
+});
+
+describe("★ the judge's own turns: the last N days, every message a person answered within 2 h", () => {
+  const NOW = new Date(Date.UTC(2026, 10, 24, 12));
+  const ago = (min: number) => new Date(NOW.getTime() - min * 60_000);
+  const conv = (msgs: any[]) => ({
+    conversation: { findMany: async () => [{ id: "c1", assignedAiAgentId: null }] },
+    message: { findMany: async () => msgs },
+  });
+  const args = (o: string[] = []) => parseArgs(["--tenants", "t1", "--judge", "--judge-days", "30", ...o]);
+  it("★ a person's reply within 2 h: a judge-only turn; the AI's, or one after 2 h, or a planned turn: not", async () => {
+    const msgs = [
+      { id: "i1", direction: "INBOUND", body: "יש בלבן?", createdAt: ago(600) },
+      { id: "o1", direction: "OUTBOUND", body: "כן! יש 🙂", createdAt: ago(590), senderName: "dana@alea.test" },
+      { id: "i2", direction: "INBOUND", body: "ומשלוח?", createdAt: ago(500) },
+      { id: "o2", direction: "OUTBOUND", body: "עד שבוע", createdAt: ago(499), senderName: "AI Bot", metadata: { source: "ai_bot" } },
+      { id: "i3", direction: "INBOUND", body: "תודה", createdAt: ago(400) },
+      { id: "o3", direction: "OUTBOUND", body: "בכיף", createdAt: ago(400 - (JUDGE_REPLY_WITHIN_MS / 60_000) - 1), senderName: "dana@alea.test" },
+      { id: "i4", direction: "INBOUND", body: "היי", createdAt: ago(100) },
+      { id: "o4", direction: "OUTBOUND", body: "היי מותק", createdAt: ago(99), senderName: "ALEA", metadata: { source: "whatsapp_business_app" } },
+    ];
+    const out = await planJudgeTurns(conv(msgs), "t1", args(), "noa", new Set(["i4"]), NOW);
+    expect(out).toEqual([expect.objectContaining({ messageId: "i1", judgeOnly: true, sentAfterHuman: ["כן! יש 🙂"], aiAgentId: "noa" })]);
+  });
+  it("--judge-cap bounds them; without --judge-days there are none", async () => {
+    const msgs = Array.from({ length: 10 }, (_, k) => [
+      { id: `i${k}`, direction: "INBOUND", body: "היי", createdAt: ago(1000 - k * 10) },
+      { id: `o${k}`, direction: "OUTBOUND", body: "היי!", createdAt: ago(999 - k * 10), senderName: "dana@alea.test" },
+    ]).flat();
+    expect(await planJudgeTurns(conv(msgs), "t1", args(["--judge-cap", "3"]), "noa", new Set(), NOW)).toHaveLength(3);
+    expect(parseArgs(["--tenants", "t1", "--judge"]).judgeDays).toBeNull();
   });
 });
 

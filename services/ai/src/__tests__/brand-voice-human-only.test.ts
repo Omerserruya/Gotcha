@@ -167,5 +167,7 @@ describe("★ the import stage learns from people only", () => {
     expect(examples.map((e: any) => e.text).join(" ")).not.toContain("סגור כרגע");
     expect(S.profile[0].observedVoice).toContain("Examples of how this business writes (style only: never copy them, never take facts from them):");
     expect(S.profile[0].observedVoice).toContain(examples[0].text);
+    // The people's median length, as the target.
+    expect(S.profile[0].observedVoice).toMatch(/- Reply length: usually \d+ words, rarely over \d+\./);
   });
 });
