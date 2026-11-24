@@ -45,7 +45,7 @@ import { machineReason, toRawVoiceMessage } from "../services/historical-intelli
 import { isPlaceholder } from "../services/historical-intelligence/brand-voice";
 import { judgeTurn, judgeRow, JUDGE_TABLE_HEAD, newTally, tally } from "./replay-voice-judge";
 
-interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null; voice: "stored" | "memory"; judge: boolean }
+interface Args { tenants: string[]; perTenant: number; cap: number; dry: boolean; keep: boolean; out: string; before: Date | null; ids: string[] | null; turns: string[] | null; voice: "stored" | "memory"; judge: boolean; judgeDays: number | null; judgeCap: number }
 
 export function parseArgs(argv: string[]): Args {
   const get = (k: string) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
@@ -73,6 +73,10 @@ export function parseArgs(argv: string[]): Args {
     voice: parseVoice(get("--voice")),
     // The blind judge: on turns a person really answered, "which reply did the business write?".
     judge: argv.includes("--judge"),
+    // With --judge: also every customer message of the last N days a person answered within 2 h (judge-only), up to
+    // --judge-cap of them per tenant (2026-11-24, Alea: the replay set alone gave 7 pairs).
+    judgeDays: get("--judge-days") ? n(get("--judge-days"), 30) : null,
+    judgeCap: n(get("--judge-cap"), 120),
   };
 }
 
@@ -350,6 +354,47 @@ export function reportPath(out: string | undefined, now = new Date()): string {
 }
 
 /** The turns to replay: per tenant, newest conversations first, each one's customer messages in order; capped. */
+/** A person's reply counts for the judge only within this long after the customer's message. */
+export const JUDGE_REPLY_WITHIN_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * The judge's own turns: every customer message of the tenant's last args.judgeDays days that a PERSON at the business
+ * answered within JUDGE_REPLY_WITHIN_MS (before the customer's next message), newest first, up to args.judgeCap, skipping
+ * the ones the replay already plans. All judge-only: the bot answers as of that message, read-only, for the judge.
+ */
+export async function planJudgeTurns(db: any, tenantId: string, args: Args, fallbackAgent: string | null, planned: Set<string>, now = new Date()): Promise<PlannedTurn[]> {
+  const since = new Date(now.getTime() - (args.judgeDays ?? 30) * 86_400_000);
+  const convs: any[] = await db.conversation.findMany({
+    where: { tenantId, isTest: false, origin: "LIVE", NOT: { customerExternalId: { startsWith: "sandbox:" } }, lastMessageAt: { gte: since } },
+    orderBy: { lastMessageAt: "desc" },
+    select: { id: true, assignedAiAgentId: true },
+  });
+  const out: PlannedTurn[] = [];
+  for (const c of convs) {
+    if (out.length >= args.judgeCap) break;
+    const aiAgentId = c.assignedAiAgentId ?? fallbackAgent;
+    if (!aiAgentId) continue;
+    const msgs: any[] = await db.message.findMany({
+      where: { tenantId, conversationId: c.id, origin: "LIVE", createdAt: { gte: since } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, direction: true, body: true, createdAt: true, senderName: true, metadata: true, origin: true, messageType: true, broadcastId: true },
+    });
+    for (let i = msgs.length - 1; i >= 0 && out.length < args.judgeCap; i--) {
+      const m = msgs[i];
+      if (m.direction !== "INBOUND" || !String(m.body ?? "").trim() || (m.messageType ?? "text") === "system" || planned.has(m.id)) continue;
+      const sentAfterHuman: string[] = [];
+      for (let j = i + 1; j < msgs.length && msgs[j].direction !== "INBOUND"; j++) {
+        if (new Date(msgs[j].createdAt).getTime() - new Date(m.createdAt).getTime() > JUDGE_REPLY_WITHIN_MS) break;
+        const raw = toRawVoiceMessage({ ...msgs[j], conversationId: c.id });
+        if (!machineReason(raw) && String(raw.body).trim() && !isPlaceholder(raw.body)) sentAfterHuman.push(String(raw.body).trim());
+      }
+      if (!sentAfterHuman.length) continue;
+      out.push({ conversationId: c.id, messageId: m.id, asOf: m.createdAt, body: String(m.body), sentAfter: [], aiAgentId, sentAfterHuman, judgeOnly: true });
+    }
+  }
+  return out;
+}
+
 export async function planReplay(args: Args, db: any = prisma): Promise<Map<string, PlannedTurn[]>> {
   const plan = new Map<string, PlannedTurn[]>();
   let total = 0;
@@ -435,6 +480,7 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
         if (!skip || judgeOnly) total++;
       }
     }
+    if (args.judge && args.judgeDays) turns.push(...(await planJudgeTurns(db, tenantId, args, fallbackAgent?.id ?? null, new Set(turns.map((x) => x.messageId)))));
     plan.set(tenantId, turns);
   }
   return plan;
@@ -499,6 +545,8 @@ async function main() {
     // The business's real writing (the judge's yardstick) and, with --voice memory, the voice built from it.
     const judged = { n: 0, fooled: 0 };
     let judgeOnlyTurns = 0;
+    // Why a judge-only turn was not judged: the bot handed over or said nothing, the judge gave no verdict, an error.
+    const judgeDrops = { handoff: 0, no_reply: 0, judge_failed: 0, error: 0 };
     const botStyle = newTally();
     const realStyle = newTally();
     let voiceLabel = "stored";
@@ -529,8 +577,10 @@ async function main() {
           if (r.reply) tally(botStyle, r.reply);
           const j = r.reply ? await withCrossTenantAccess(() => judgeTurn({ tenantId, turnId: t.messageId, customer: t.body, real: t.sentAfterHuman!.join("\n"), bot: r.reply })) : null;
           if (j) { judged.n++; if (j.fooled) judged.fooled++; }
-          md.push(`**Customer:** ${oneLine(t.body)}`, "", `- judge-only (live: ${t.skip}); the person wrote: ${oneLine(t.sentAfterHuman!.join(" / "), 400)}`, "", `**v2:** ${oneLine(r.reply ?? "(no reply)")}`, "", `- judge: ${j ? (j.fooled ? "picked the bot (fooled)" : "picked the person") : "no verdict"}`, "");
+          else judgeDrops[!r.reply ? (r.escalation ? "handoff" : "no_reply") : "judge_failed"]++;
+          md.push(`**Customer:** ${oneLine(t.body)}`, "", `- judge-only (live: ${t.skip ?? "a person answered"}); the person wrote: ${oneLine(t.sentAfterHuman!.join(" / "), 400)}`, "", `**v2:** ${oneLine(r.reply ?? "(no reply)")}`, "", `- judge: ${j ? (j.fooled ? "picked the bot (fooled)" : "picked the person") : "no verdict"}`, "");
         } catch (err: any) {
+          judgeDrops.error++;
           md.push(`**Customer:** ${oneLine(t.body)}`, "", `- judge-only ERROR: ${oneLine(err?.message ?? err, 300)}`, "");
         }
         searches.take();
@@ -645,7 +695,8 @@ async function main() {
     summaries.push(s);
     if (args.judge) {
       judgeRows.push(judgeRow(tenantId, voiceLabel, judged.n, judged.fooled, botStyle, realStyle));
-      console.log(`[replay] tenant=${tenantId} judge-only turns ${judgeOnlyTurns}, judged ${judged.n}, fooled ${judged.fooled}`);
+      console.log(`[replay] tenant=${tenantId} judge-only turns ${judgeOnlyTurns}, judged ${judged.n}, fooled ${judged.fooled}, not judged ${JSON.stringify(judgeDrops)}`);
+      md.push("", `- judge-only turns ${judgeOnlyTurns}, judged ${judged.n}; not judged: ${JSON.stringify(judgeDrops)}`, "");
     }
     // As each tenant finishes (a cut run kept only the tenants written before it, 2026-11-17).
     console.log(`[replay] ${JSON.stringify(s)}`);
