@@ -188,7 +188,9 @@ export type ClaimProblem =
   /** A handoff the customer's words do not call for (it would silence the AI). */
   | { kind: "needless_handoff" }
   /** The reply repeats 8+ consecutive words of one of the business's real example replies (voice-examples.ts). */
-  | { kind: "copied_example"; claims: string[] };
+  | { kind: "copied_example"; claims: string[] }
+  /** The reply says there is no fixed delivery time or range, and the knowledge it saw states one (claims: that range). */
+  | { kind: "range_in_knowledge"; claims: string[] };
 
 export interface Gate3Verdict {
   ok: boolean;

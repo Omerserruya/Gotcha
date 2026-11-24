@@ -1752,6 +1752,16 @@ export interface Gate3Input {
   voiceMedianWords?: number | null;
 }
 
+/** A delivery time or range the reply says is not known or not fixed. */
+const RANGE_DENIED = /(?<![\u0590-\u05FF])(?:אין\s+(?:כאן\s+|לנו\s+|לי\s+)?(?:טווח|זמן|מועד|תאריך)(?:\s+(?:אספקה|משלוח|הגעה))?\s+(?:מדויק|קבוע|ידוע|מוגדר)|לא\s+(?:מופיע|מצוין|ידוע|מוגדר)(?:\s+(?:אצלנו|כאן|לנו))?\s+(?:טווח|זמן|מועד)|(?:זמני|מועד|זמן)\s+(?:ה)?(?:אספקה|משלוח|הגעה)\s+(?:תלוי|תלויים|תלויה)\s+ב|אין\s+(?:לי\s+|לנו\s+)?מידע\s+על\s+(?:זמני|מועד|זמן))|\b(?:no (?:fixed|exact|set) (?:time|range|date)|depends on the (?:courier|carrier))\b/iu;
+/** A delivery range in the knowledge ("בין 3-7 ימי עסקים", "תוך 5 ימי עבודה", "3 to 7 business days"). */
+const RANGE_KNOWN = /(?:בין\s+)?\d+\s*(?:-|עד|ל-?)\s*\d+\s+ימי\s*(?:עסקים|עבודה)?|תוך\s+\d+\s+ימי\s*(?:עסקים|עבודה)?|\b\d+\s*(?:-|to)\s*\d+\s+(?:business|working)\s+days\b/iu;
+export function rangeDeniedButKnown(reply: string, knowledge: string): string | null {
+  if (!RANGE_DENIED.test(String(reply ?? ""))) return null;
+  const m = RANGE_KNOWN.exec(String(knowledge ?? ""));
+  return m ? m[0].trim() : null;
+}
+
 export function gate3(input: Gate3Input): Gate3Verdict {
   const problems: ClaimProblem[] = [];
   // Every pattern reads ASCII quotes: the reply, the customer's words, what the business said.
@@ -1767,6 +1777,10 @@ export function gate3(input: Gate3Input): Gate3Verdict {
   // problem whoever said it first.
   const neverHit = neverSaid(reply, i.never);
   if (neverHit.length) problems.push({ kind: "owner_never", claims: neverHit });
+  // "No fixed range" while the knowledge states one (Smoovee 2026-11-24: "זמני האספקה תלויים בחברת השילוח, ואין כאן טווח
+  // מדויק", with "בין 3-7 ימי עסקים" in the FAQ it had searched).
+  const range = rangeDeniedButKnown(reply, i.knowledge ?? "");
+  if (range) problems.push({ kind: "range_in_knowledge", claims: [range] });
   // A real example reply is the business's style, never this customer's answer (2026-11-24).
   const copied = copiedExample(reply, i.voiceExamples);
   if (copied) problems.push({ kind: "copied_example", claims: [copied] });
@@ -2423,6 +2437,7 @@ export function correctionNote(problems: ClaimProblem[], locale: "he" | "en", ow
   const lines = ["Your reply cannot be sent as is. Rewrite it once, fixing exactly this, and call respond again:"];
   for (const p of problems) {
     if (p.kind === "owner_never") lines.push(neverSaidNote(p.claims));
+    if (p.kind === "range_in_knowledge") lines.push(`- The business's knowledge above states it: "${p.claims[0]}". Give that (as the usual time), and do not say there is no fixed or exact range.`);
     if (p.kind === "copied_example") lines.push(`- You copied one of the business's example replies ("${p.claims[0]}"). The examples only show how the business sounds: write your own words for this customer and this message, in that style, and take no fact from an example.`);
     if (p.kind === "ungrounded_price") lines.push(`- These prices are not in any tool result or the knowledge: ${p.prices.join(", ")}. Remove them or state only prices a tool returned.`);
     if (p.kind === "unsupported_action") lines.push(`- You said something was done that no tool did this turn, or that the team cannot be reached (${p.claims.join("; ")}). Say only what really happened. When it truly needs a person, hand over: set handoff.`);
