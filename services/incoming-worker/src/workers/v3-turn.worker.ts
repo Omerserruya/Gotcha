@@ -8,7 +8,7 @@ import {
   getOutboundAdapter,
   getInternalServiceKey,
   describeNextOpening,
-  isConversationHidden,
+  aiOwnershipNow,
   V3_TURN_QUEUE,
   V3_SEND_JOB,
   V3_RENEW_EVERY_MS,
@@ -384,11 +384,11 @@ async function loadConversation(tenantId: string, conversationId: string) {
   return prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, include: { channelAccount: true } });
 }
 
+/** The shared rule (aiOwnershipNow): the same one the outbox applies right before the provider call. */
 async function stillOurs(tenantId: string, conversationId: string): Promise<boolean> {
-  const c = await loadConversation(tenantId, conversationId);
-  if (!c || c.isHandedOver || c.assignedAgentId) return false;
-  if (await isConversationHidden(tenantId, conversationId, prisma)) return false;
-  return true;
+  const reason = await aiOwnershipNow(tenantId, conversationId, prisma);
+  if (reason) console.log(`[v3] conv=${conversationId}: not the AI's (${reason})`);
+  return reason === null;
 }
 
 async function closedHours(tenantId: string): Promise<V3BrainInput["closedHours"] | undefined> {

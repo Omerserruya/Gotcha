@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import type { Job } from "bullmq";
-import { prisma, notificationsQueue, reportOperationalFailure, ERROR_CODES, type OutgoingMessageJob } from "@chatcenter/shared";
+import { prisma, notificationsQueue, publishEvent, reportOperationalFailure, ERROR_CODES, aiOwnershipNow, type AiNotOwnedReason, type OutgoingMessageJob } from "@chatcenter/shared";
 import { processOutgoingMessage } from "./outgoing.worker";
 
 /**
@@ -19,27 +19,38 @@ import { processOutgoingMessage } from "./outgoing.worker";
  * - The ALERT on final failure: an error log, a Sentry operational failure, the admins' "tool.action_failed"
  *   notification (kind "reply_send") and an audit row "ai.reply_engine_v3_send_failed". Final is the last
  *   try, or a refusal the send path does not retry (the reply window closed, no channel account).
+ * - The OWNERSHIP GATE (2026-11-24, the prod Alea bug): right before the provider call, the conversation is
+ *   read again with the shared rule (aiOwnershipNow, the one the turn uses). A send can land up to about 30 s
+ *   after the turn's last check (5 tries, backoff from 2 s); a team member who took over in that window must
+ *   not get the AI's reply on top of theirs. Not the AI's: the row is marked FAILED with
+ *   sendError.type AI_NOT_OWNER (not retryable), no alert (nothing failed), and the job returns "gated".
+ *   The handoff line (metadata.escalation) is exempt: the handover it announces is what set those flags.
  */
 
-export type V3SendOutcome = "sent" | "duplicate" | "missing" | "retry" | "failed";
+export type V3SendOutcome = "sent" | "duplicate" | "missing" | "retry" | "failed" | "gated";
 
 export interface V3OutboxDeps {
   send: (job: Job<OutgoingMessageJob>) => Promise<void>;
   now: () => number;
   alert: (job: Job<OutgoingMessageJob>, reason: string) => Promise<void>;
+  /** Null: the conversation is still the AI's. Throws when it cannot be read (the job retries). */
+  owner: (tenantId: string, conversationId: string) => Promise<AiNotOwnedReason | null>;
+  notSent: (job: Job<OutgoingMessageJob>, reason: AiNotOwnedReason) => Promise<void>;
 }
 
 const defaultDeps: V3OutboxDeps = {
   send: processOutgoingMessage,
   now: () => Date.now(),
   alert: alertV3SendFailed,
+  owner: (tenantId, conversationId) => aiOwnershipNow(tenantId, conversationId, prisma),
+  notSent: markV3NotSent,
 };
 
 export async function processV3Reply(job: Job<OutgoingMessageJob>, deps: V3OutboxDeps = defaultDeps): Promise<V3SendOutcome> {
   const { tenantId, conversationId, messageId, turnId } = job.data;
   const row = await prisma.message.findUnique({
     where: { id: messageId },
-    select: { status: true, externalMessageId: true, createdAt: true },
+    select: { status: true, externalMessageId: true, createdAt: true, metadata: true },
   });
   if (!row) {
     console.warn(`[v3-outbox] turn=${turnId} outbox=${messageId}: the row is gone, nothing to send`);
@@ -48,6 +59,24 @@ export async function processV3Reply(job: Job<OutgoingMessageJob>, deps: V3Outbo
   if (row.externalMessageId && row.status !== "FAILED") {
     console.log(`[v3-outbox] turn=${turnId} outbox=${messageId}: already delivered, not sent again`);
     return "duplicate";
+  }
+
+  const handoffLine = (row.metadata as Record<string, unknown> | null)?.escalation === true;
+  if (conversationId && !handoffLine) {
+    let reason: AiNotOwnedReason | null;
+    try {
+      reason = await deps.owner(tenantId, conversationId);
+    } catch (err) {
+      // Not checked is not sent. Before the last try BullMQ retries; on the last one it is a final failure.
+      if (job.attemptsMade + 1 < (job.opts?.attempts ?? 1)) throw err;
+      await deps.alert(job, `ownership read failed: ${String((err as any)?.message ?? err).slice(0, 160)}`);
+      return "failed";
+    }
+    if (reason) {
+      console.log(`[v3] outbox gated conv=${conversationId} reason=${reason} turn=${turnId} outbox=${messageId}`);
+      await deps.notSent(job, reason);
+      return "gated";
+    }
   }
 
   let thrown: unknown = null;
@@ -93,6 +122,29 @@ export async function processV3Reply(job: Job<OutgoingMessageJob>, deps: V3Outbo
   }
   await deps.alert(job, reason);
   return "failed";
+}
+
+/**
+ * The reply the AI may no longer send: FAILED like any send that did not go out, so the inbox stops showing
+ * it as sending, with sendError.type AI_NOT_OWNER and the reason. No alert and no failure audit row.
+ */
+export async function markV3NotSent(job: Job<OutgoingMessageJob>, reason: AiNotOwnedReason): Promise<void> {
+  const { tenantId, conversationId, messageId, channel, turnId } = job.data;
+  const message = `Not sent: the AI no longer owns this conversation (${reason})`;
+  const sendError = { channel, phase: "send", type: "AI_NOT_OWNER", message, retryable: false, at: new Date().toISOString() };
+  const existing = await prisma.message.findUnique({ where: { id: messageId }, select: { metadata: true } });
+  const base = existing?.metadata && typeof existing.metadata === "object" ? (existing.metadata as Record<string, any>) : {};
+  await prisma.message.update({
+    where: { id: messageId },
+    data: { status: "FAILED", errorMessage: message, metadata: { ...base, sendError, v3NotSent: { reason, turnId: turnId ?? null } } as any },
+  });
+  if (conversationId) {
+    await publishEvent({
+      event: "message:status",
+      tenantId,
+      data: { messageId, conversationId, status: "FAILED", externalMessageId: null, error: message, sendError },
+    }).catch((err: any) => console.warn(`[v3-outbox] turn=${turnId} status event failed:`, err?.message));
+  }
 }
 
 export async function alertV3SendFailed(job: Job<OutgoingMessageJob>, reason: string): Promise<void> {
