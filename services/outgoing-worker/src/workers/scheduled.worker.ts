@@ -1,6 +1,7 @@
 import { prisma, outgoingMessageQueue, createWorker, scheduledMessageQueue, flowResumeQueue } from "@chatcenter/shared";
 import { isOptedOutOn } from "@chatcenter/shared/src/lib/marketing-optout";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
+import { takeOverOnScheduledSend } from "./scheduled-takeover";
 
 /** Walk the template body in placeholder order. Mirrors the broadcast
  *  worker's helper so scheduled template sends honor named + numeric
@@ -179,6 +180,12 @@ export async function processScheduledMessages(): Promise<void> {
         where: { id: scheduledMessage.id },
         data: { status: "SENT", sentAt: new Date() },
       });
+
+      // A person's own scheduled message going out now is a person writing to the
+      // customer: the AI stops in this conversation until it is returned (scheduled-takeover).
+      if (scheduledMessage.conversationId && (await writtenByPerson(scheduledMessage.tenantId, scheduledMessage.createdBy))) {
+        await takeOverOnScheduledSend({ tenantId: scheduledMessage.tenantId, conversationId: scheduledMessage.conversationId, userId: scheduledMessage.createdBy });
+      }
 
       // If a template is set, hydrate the template fields so the outgoing
       // worker can call sendTemplateMessage with the right name/language
