@@ -914,10 +914,15 @@ describe("★ a check left undone is a real hand-over (2026-11-24, prod Smoovee 
     expect(r.reply).toBe(HAND);
     expect(r.handoff).not.toBeNull();
   });
-  it("an answer, or a question that asks the customer for the measurements: no hand-over", async () => {
+  it("a question that asks for the measurements BEFORE they were given (turn 2): no hand-over", async () => {
     const d = deps([respond({ reply: "כדי למצוא משטח מתאים, אפשר לשלוח רוחב ועומק של בסיס המכשיר?" })]);
     d.knowledge = vi.fn(async () => KB);
-    const r = await runV3Turn(thread(), d);
+    H.history = [
+      { direction: "INBOUND", body: "היי, יש משטח בגודל 40*40?", createdAt: new Date("2026-11-24T19:29:00Z") },
+      { direction: "OUTBOUND", body: "אין 40×40 בדיוק. יש אליס 31×41: https://smoovee-ltd.com/he/product/alice/", createdAt: new Date("2026-11-24T19:29:10Z") },
+      { direction: "INBOUND", body: "אני חייב מינימום 40*40, אין משהו גדול יותר?", createdAt: new Date("2026-11-24T19:29:30Z") },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "אני חייב מינימום 40*40, אין משהו גדול יותר?" }, d);
     expect(r.handoff).toBeNull();
     expect((r.trace as any).deferralHandoff).toBeUndefined();
   });
@@ -1020,5 +1025,60 @@ describe("★ a customer's text never ends in silence (2026-11-24, prod Smoovee 
     const r = await runV3Turn(say("תודה"), deps([respond({ reply: "" })]));
     expect(r.trace.router).toBe("micro");
     expect((r.trace as any).emptyReplyHandoff).toBeUndefined();
+  });
+});
+
+describe("★ the replay of b5c26559 (2026-11-24): the re-ask of what she gave, and a card the search did not return", () => {
+  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד.\n### Source 2: קטלוג\nאליס 31×41 ס״מ. אסף 46×33 ס״מ.";
+  const thread = () => {
+    const t0 = Date.parse("2026-11-24T19:29:00Z");
+    H.history = [
+      ["INBOUND", "היי, יש משטח בגודל 40*40?"], ["OUTBOUND", "אין 40×40 בדיוק. יש אליס 31×41: https://smoovee-ltd.com/he/product/alice/"],
+      ["INBOUND", "אני חייב מינימום 40*40, אין משהו גדול יותר?"], ["OUTBOUND", "יש אסף 46×33 אבל לא מגיע ל-40×40. אפשר לשלוח רוחב ועומק בסיס המכשיר..."],
+      ["INBOUND", "38*38"],
+    ].map(([direction, body], k) => ({ direction, body, createdAt: new Date(t0 + k * 10_000) }));
+    return { ...IN, incomingMessage: "38*38" };
+  };
+  it("★ the exact 3-turn conversation: the reply asks again for the base's width and depth: a real hand-over, the line alone", async () => {
+    const d = deps([respond({ reply: "המשטח הכי קרוב הוא אליס, 31×41 ס״מ, אבל הוא לא מגיע ל־38×38. מה רוחב ועומק בסיס המכשיר?", claims: [{ kind: "size", value: "31×41", sourceId: "K2" }] })]);
+    d.knowledge = vi.fn(async () => KB);
+    const r = await runV3Turn(thread(), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).reaskedGiven).toBe(true);
+  });
+  it("the re-ask alone is the defect, even where the texts do not say the store picks", async () => {
+    const d = deps([respond({ reply: "תודה. מה המידות של הבסיס?" })]);
+    d.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
+    const r = await runV3Turn(thread(), d);
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).reaskedGiven).toBe(true);
+  });
+  const CAT = [["801", "סמובי אלכסה - משטח הזזה 35*28 ס\"מ"], ["802", "סמובי אדם - משטח הזזה 50*30 ס\"מ"], ["803", "סמובי אריאל - משטח הזזה 45*30 ס\"מ"], ["804", "סמובי אליס - משטח הזזה 31*41 ס\"מ"]]
+    .map(([ref, title]) => ({ ref, title, url: null, handle: null }));
+  const widget = (readCatalogue: any) => {
+    const staged: any[] = [];
+    const turn = { provider: "woocommerce", storeUrl: "https://smoovee-ltd.com", staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: "סמובי אלכסה", metadata: { commerce: { products } } }); return { ok: true }; }) };
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "לתמי 4 מתאים סמובי אלכסה, במידות 35×28 ס״מ.", claims: [{ kind: "size", value: "35×28", sourceId: "K1" }] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set(["smoovee-ltd.com"])), catalogue: vi.fn(() => null), readCatalogue });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ.");
+    return { d, turn };
+  };
+  it("★ the search did not return it and the process holds no catalogue: one bounded read, and the card", async () => {
+    const readCatalogue = vi.fn(async () => CAT);
+    const { d, turn } = widget(readCatalogue);
+    const r = await runV3Turn(say("היי מה מתאים לי לתמי 4?"), d);
+    expect(readCatalogue).toHaveBeenCalledTimes(1);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ productId: "801" }]);
+    expect((r.trace as any).productCards).toMatchObject({ staged: 1, catalogueRead: true, catalogue: 4, ids: ["801"] });
+  });
+  it("a store that does not answer the read: no card past its wait, the reply as it is", async () => {
+    const { d } = widget(vi.fn(() => new Promise(() => {})));
+    const t0 = Date.now();
+    const r = await runV3Turn(say("היי מה מתאים לי לתמי 4?"), d);
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(r.structuredMessages).toEqual([]);
+    expect(r.reply).toContain("סמובי אלכסה");
   });
 });

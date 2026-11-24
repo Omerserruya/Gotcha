@@ -44,7 +44,8 @@ import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
 import { pickCards, stageV3Cards, type CardTurn, type ShownProduct } from "./cards";
-import { heldCatalogue } from "../../connectors/woocommerce.adapter";
+import { heldCatalogue, loadWooCatalogue } from "../../connectors/woocommerce.adapter";
+import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
@@ -110,6 +111,8 @@ export interface V3Deps {
   storeHosts: (tenantId: string) => Promise<ReadonlySet<string>>;
   /** The store's catalogue this process holds, for naming a product with no link (no store read); null when none. */
   catalogue: (turn: CardTurn, locale: string) => ShownProduct[] | null;
+  /** The store's catalogue read now, when this process holds none (bounded by the caller). */
+  readCatalogue: (tenantId: string, turn: CardTurn, locale: string) => Promise<ShownProduct[] | null>;
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
@@ -130,6 +133,12 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     if (t?.provider !== "woocommerce" || typeof t.storeUrl !== "string") return null;
     return heldCatalogue(t.storeUrl, locale)?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
   },
+  readCatalogue: async (tenantId, turn, locale) => {
+    if ((turn as any)?.provider !== "woocommerce") return null;
+    const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
+    if (!conn?.credentials) return null;
+    return (await loadWooCatalogue(conn.credentials, conn.config ?? {}, locale))?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
+  },
 });
 
 /** The fixed short line for small talk whose drafts failed: a greeting is greeted, anything else acknowledged. */
@@ -148,6 +157,8 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[�
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/** The catalogue read for a card, at most this long (inside the cards' own wait). */
+export const V3_CATALOGUE_READ_MS = 1500;
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
 /** Measurements given ("38*38", "40 על 30", "35x28"). */
@@ -645,9 +656,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The business's texts say it picks the fit itself (Smoovee: "החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד."), the
   // bot asked for the measurements and the customer gave them: a real hand-over, never our own match (2026-11-24, prod
   // replay: after "38*38" the reply was a no-match and a guide link, no hand-over). The approved line alone.
-  if (!handoff && out && !skipModel && reply && !/[?？]/.test(reply) && GAVE_SIZE.test(incoming) && ASKED_SIZE.test(lastOut)
-    && [...sources.values()].some((x) => x.kind === "knowledge" && STORE_DECIDES.test(x.text))) {
-    handoff = "the business picks the fit from the measurements, and the customer gave them";
+  // The reply asks again for the measurements she just gave ("...מה רוחב ועומק בסיס המכשיר?" after "38*38", prod replay of
+  // b5c26559): a defect by itself, and with the store deciding, the hand-over is due either way.
+  const gaveAsked = GAVE_SIZE.test(incoming) && ASKED_SIZE.test(lastOut);
+  const asksSizeAgain = gaveAsked && !!reply && (reply.match(/[^.!?？\n]*[?？]/g) ?? []).some((q) => ASKED_SIZE.test(q));
+  const storeDecides = [...sources.values()].some((x) => x.kind === "knowledge" && STORE_DECIDES.test(x.text));
+  if (!handoff && out && !skipModel && reply && gaveAsked && (asksSizeAgain || (storeDecides && !/[?？]/.test(reply)))) {
+    handoff = asksSizeAgain ? "the reply asked again for the measurements the customer just gave" : "the business picks the fit from the measurements, and the customer gave them";
+    if (asksSizeAgain) (trace as any).reaskedGiven = true;
     sideEffect = true;
     out = { ...out, reply: "", handoff };
     reply = null;
@@ -708,7 +724,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
   // gate, beside the state write. The reply text is not changed by them.
-  let cardPick: { pool: number; catalogue: number | null; named: string[] } | null = null;
+  let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[] } | null = null;
   const cardsP = (async () => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { cards: [], why: "not_an_answer" };
     const pt = await productTurnP;
@@ -716,9 +732,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const hosts = /https?:\/\//i.test(reply) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
     let catalogue: ShownProduct[] | null = null;
     try { catalogue = d.catalogue(pt, locale); } catch { catalogue = null; }
+    // None held (a cold process, another language): one bounded read of the store's catalogue, so a card never
+    // depends on what the turn's search happened to return (2026-11-24, prod replay: "סמובי אלכסה" named, no card).
+    let catalogueRead = false;
+    if (!catalogue) {
+      catalogueRead = true;
+      catalogue = await Promise.race([
+        d.readCatalogue(input.tenantId, pt, locale).catch(() => null),
+        new Promise<null>((r) => setTimeout(() => r(null), V3_CATALOGUE_READ_MS)),
+      ]);
+    }
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue });
     // What it chose from: the search hits and the held catalogue, and the products it named.
-    cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, named: pick.named };
+    cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`) };
     return stageV3Cards(pt, pick.refs);
   })().catch(() => ({ cards: [] as any[], why: "error" }));
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);

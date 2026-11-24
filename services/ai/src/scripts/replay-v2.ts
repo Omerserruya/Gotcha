@@ -785,7 +785,7 @@ async function main() {
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${tr.salvaged ? `; salvaged ${tr.salvaged} (drafts failed: ${(tr.claimsDrafts ?? []).map((x: any) => x?.failed ?? 0).join(",")})` : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
-            `- v3 product cards: ${tr.productCards?.staged ? `${tr.productCards.staged} [${(tr.productCards.titles ?? []).map((x: string) => oneLine(x, 80)).join(" | ")}]` : `none (${tr.productCards?.why ?? "-"})`}`,
+            `- v3 product cards: ${tr.productCards?.staged ? `${tr.productCards.staged} [${(tr.productCards.titles ?? []).map((x: string) => oneLine(x, 80)).join(" | ")}]` : `none (${tr.productCards?.why ?? "-"})`}; pool ${tr.productCards?.pool ?? "-"} (catalogue ${tr.productCards?.catalogue ?? "none"}${tr.productCards?.catalogueRead ? ", read now" : ""}); named [${(tr.productCards?.named ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]; ids [${(tr.productCards?.ids ?? []).join(",")}]`,
             ...(inventedSentV3(r) ? [`- v3 INVENTED SENT: ${oneLine(inventedSentV3(r), 300)}`] : []),
             ...(v3Judge ? [v3Judge] : []),
             "",

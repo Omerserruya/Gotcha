@@ -984,6 +984,26 @@ function loadCatalog(auth: string, base: string, lang: string | null, key: strin
  * same store request slots as any stale refresh. Without it a pass that found the catalogue fresh at 8 minutes
  * left it, and searches read the store live from minute 10 until the pass at 16.
  */
+/**
+ * The store's catalogue in one language, read now if this process does not hold it (the same loader and cache as the
+ * warm pass: one or two pages of 100 on a small store). For a product card whose product the turn's search did not
+ * return (reply-engine v3 cards.ts). Null when it cannot be read or the store is over the local limit.
+ */
+export async function loadWooCatalogue(credentials: Record<string, any>, config: Record<string, any>, lang: string | null): Promise<Array<{ id: string; name: string; permalink: string | null; slug: string | null }> | null> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  const base = `${storeUrl}/wp-json/wc/v3`;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  const l = productLanguage({}, config) ? lang : null;
+  const list = await wholeCatalog(auth, base, l).catch(() => null);
+  if (!Array.isArray(list)) return null;
+  return list
+    .filter((p: any) => p && p.id != null && typeof p.name === "string")
+    .map((p: any) => ({ id: String(p.id), name: String(p.name), permalink: typeof p.permalink === "string" ? p.permalink : null, slug: typeof p.slug === "string" ? p.slug : null }));
+}
+
 export async function warmWooCatalog(credentials: Record<string, any>, config: Record<string, any>, nextPassMs = 0): Promise<{ ms: number; ok: boolean }> {
   const t0 = Date.now();
   try {
