@@ -446,11 +446,11 @@ describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from w
     expect(r.reply).toBe("משטח הזזה 40x23 מתאים לבסיס כזה.");
     expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ products: true });
   });
-  it("a partial answer stands: what is stated, and what is not, no re-ask and no hand-over", async () => {
+  it("a partial answer is no re-ask; what she asked not stated: the answer and a person (Omer, 2026-11-24)", async () => {
     const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.", claims: [] })]);
     const r = await runV3Turn(say("מה המידות של תיק האיפור?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe("המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.");
+    expect(r.reply).toBe(`המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה. ${HAND}`);
   });
   it("the card no longer tells the model the conversation was handed over", async () => {
     H.state = { ...H.state, facts: { "_v3.handoff": "handed over 2026-11-23: legal word or threat" } };
@@ -583,6 +583,34 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
   it("an ungrounded reply with a hand-over keeps the hand-over", async () => {
     const r = await runV3Turn(say("יש לכם מבצע לחג?"), deps([respond({ reply: "בודקים את זה בשבילך כעת עם הנהלה.", handoff: "holiday sale" })], { knowledge: vi.fn(async () => "") }));
     expect(r.reply).toBe(HAND);
+  });
+});
+
+describe("★ replay 8 (c28a2a0e): missing what she asked goes to a person both ways; the template is clean", () => {
+  it("no hand-over set, the asked thing not stated: answer + the approved line", async () => {
+    const cases: Array<[string, string]> = [
+      ["האם יש משטח שקוף", "המשטחים מגיעים בשחור ולבן, ולא מצוין אם יש דגם שקוף."],
+      ["יש הנחה למשרתי מילואים?", "לא מצוין שיש הנחה ייעודית למשרתי מילואים. יש 5% הנחה לחברי המועדון."],
+    ];
+    for (const [ask, ans] of cases) {
+      const d = deps([respond({ reply: ans, claims: [] })], { knowledge: vi.fn(async () => "### Source 1: מידע\nהמשטחים מגיעים בשחור ולבן. 5% הנחה לחברי המועדון.") });
+      const r = await runV3Turn(say(ask), d);
+      expect(r.handoff, ask).not.toBeNull();
+      expect(r.reply, ask).toBe(`${ans} ${HAND}`);
+    }
+  });
+  it("a side detail not stated, the question answered: no hand-over added", async () => {
+    const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
+    const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
+    expect(r.handoff).toBeNull();
+  });
+  it("the small-talk template after two failures: trace.claims is the template's, never invented sent", async () => {
+    const bad = "תודה רבה לך! שמחים לעזור, אם יש לך עוד שאלה על משלוח הזמנה החזר או כל דבר אחר ספר/י לנו";
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: bad }), respond({ reply: bad }, "r2")]));
+    expect(r.reply).toBe("בשמחה!");
+    expect(r.trace.claims.failed).toBe(0);
+    const { inventedSentV3 } = await import("../scripts/replay-v2");
+    expect(inventedSentV3(r)).toBeNull();
   });
 });
 
