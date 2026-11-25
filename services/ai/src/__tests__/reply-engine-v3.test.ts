@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -572,7 +572,8 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
     const d = deps([respond({ reply: "הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.", handoff: "gloss durability", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: טינט\nהטינט עמיד לאורך כל היום ולא נמרח") });
     const r = await runV3Turn(say("האם המוצרים עמידים?"), d);
     expect(r.handoff).toBeNull();
-    expect(r.reply).toBe("הטינט עמיד לאורך כל היום ולא נמרח. על עמידות הגלוס לא מצוין.");
+    // The "not stated" side detail is never the customer's answer (2026-11-25): the answer goes alone.
+    expect(r.reply).toBe("הטינט עמיד לאורך כל היום ולא נמרח.");
   });
   it("★ Omer: missing what she asked stays a hand-over, beside the answer (\"מה המידות של הקייס?\")", async () => {
     const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד.", handoff: "dimensions not listed", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: קייס\nקייס עור קומפקטי ונוח לנשיאה בתיק היד") });
@@ -594,16 +595,17 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
 
 describe("★ replay 8 (c28a2a0e): missing what she asked goes to a person both ways; the template is clean", () => {
   it("no hand-over set, the asked thing not stated: answer + the approved line", async () => {
-    // Beside the line only the answer stays; the "not stated" clause goes (2026-11-25, Supervisor: it reads robotic there).
+    // Beside the line only a whole answer sentence stays; a sentence holding a "not stated" clause goes whole (2026-11-25,
+    // Supervisor: a comma cut left fragments, "איך עובד הקמפיין.").
     const cases: Array<[string, string, string]> = [
-      ["האם יש משטח שקוף", "המשטחים מגיעים בשחור ולבן, ולא מצוין אם יש דגם שקוף.", "המשטחים מגיעים בשחור ולבן."],
+      ["האם יש משטח שקוף", "המשטחים מגיעים בשחור ולבן, ולא מצוין אם יש דגם שקוף.", ""],
       ["יש הנחה למשרתי מילואים?", "לא מצוין שיש הנחה ייעודית למשרתי מילואים. יש 5% הנחה לחברי המועדון.", "יש 5% הנחה לחברי המועדון."],
     ];
     for (const [ask, ans, kept] of cases) {
       const d = deps([respond({ reply: ans, claims: [] })], { knowledge: vi.fn(async () => "### Source 1: מידע\nהמשטחים מגיעים בשחור ולבן. 5% הנחה לחברי המועדון.") });
       const r = await runV3Turn(say(ask), d);
       expect(r.handoff, ask).not.toBeNull();
-      expect(r.reply, ask).toBe(`${kept} ${HAND}`);
+      expect(r.reply, ask).toBe(kept ? `${kept} ${HAND}` : HAND);
     }
   });
   it("a side detail not stated, the question answered: no hand-over added", async () => {
@@ -678,7 +680,8 @@ describe("★ replay 11 (664142b1), Tehila: never sent elsewhere; what is known,
     const d = deps([respond({ reply: "הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת.", claims: [{ kind: "material", value: "קטיפה", sourceId: "P1" }, { kind: "fact", value: "הדף מציג את הבובון בלי לציין מידות", sourceId: "P1" }] })], { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 5, name: "בובון קטיפה", description: "בובון קטיפה עם רצועות גמישות" }] })) });
     const r = await runV3Turn(say("האם הבובון הוא רק במידה אחת?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe(`הבובון עשוי קטיפה עם רצועות גמישות. ${HAND}`);
+    // One sentence holding the "not stated" clause: it goes whole, the line alone (2026-11-25).
+    expect(r.reply).toBe(HAND);
   });
   it("'מול העסק' alone is a push away, re-asked on an answer", async () => {
     const d = deps([respond({ reply: "את זה כדאי לברר מול העסק ישירות." }), respond({ reply: "יש 5% הנחה לחברי המועדון.", claims: [{ kind: "fact", value: "5% הנחה לחברי המועדון", sourceId: "K1" }] }, "r2")], { knowledge: vi.fn(async () => "### Source 1: הנחות\n5% הנחה לחברי המועדון") });
@@ -1320,6 +1323,41 @@ describe("★ the replay of c458051e with Smoovee's owner rule (2026-11-24)", ()
     const d = deps([respond({ reply: "יש סמובי אליס 31×41 או סמובי אסף 46×33. איזו אפשרות מתאימה לך?", claims: [{ kind: "size", value: "31×41", sourceId: "K1" }] })]);
     d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nסמובי אליס 31×41 ס״מ. סמובי אסף 46×33 ס״מ.");
     const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.trace.reasked).toBe(false);
+  });
+});
+
+describe("★ the replay of ed405a6e (2026-11-25): no \"not stated\" leftovers, no promise for later", () => {
+  it("★ Alea run 1: the comma cut's leftover (\"איך עובד הקמפיין.\") never goes; ';' still joins two sentences", () => {
+    expect(withoutNotKnown("איך עובד הקמפיין, לא מצוין.")).toBeNull();
+    expect(withoutNotKnown("המפות מיוצרות לפי הזמנה.")).toBe("המפות מיוצרות לפי הזמנה.");
+    expect(withoutNotKnown("המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.")).toBe("התיק מתואר כקומפקטי ונוח לנשיאה.");
+  });
+  it("★ Alea run 1 on the turn: the answer, then the line; nothing of the not-stated sentence", async () => {
+    const d = deps([respond({ reply: "המפות מיוצרות לפי הזמנה. איך עובד הקמפיין לא מצוין.", handoff: "campaign not stated" })]);
+    d.knowledge = vi.fn(async () => "### Source 1: מפות\nהמפות מיוצרות לפי הזמנה.");
+    const r = await runV3Turn(say("איך עובד הקמפיין ומתי המפה מגיעה?"), d);
+    expect(r.reply).toBe(`המפות מיוצרות לפי הזמנה. ${HAND}`);
+  });
+  it("★ Alea run 2: a not-stated sentence alone with no hand-over is never the answer: a real hand-over", async () => {
+    const d = deps([respond({ reply: "מי מתאם את הפרטים ומתי היא תגיע לא מצוין." })]);
+    d.knowledge = vi.fn(async () => "### Source 1: משלוחים\nמשלוח תוך 3 ימי עסקים.");
+    const r = await runV3Turn(say("מי מתאם את הפרטים ומתי היא תגיע?"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+  });
+  it("★ run 1's first 40×40 ask: \"אחפש משטח במידה הזו\" is a promise for later: asked again", async () => {
+    const first = respond({ reply: "היי! אחפש משטח במידה הזו. אפשר לשלוח גם את רוחב ועומק הבסיס?" });
+    const second = respond({ reply: "אין דגם בגודל הזה בדיוק. הכי קרוב סמובי אליס. מה רוחב ועומק הבסיס?" }, "r2");
+    const d = deps([first, second]);
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nסמובי אליס.");
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.trace.reasked).toBe(true);
+    expect(r.reply).not.toContain("אחפש");
+  });
+  it("a future search said of the customer is no promise of ours", async () => {
+    const d = deps([respond({ reply: "אפשר לחפש לפי שם המכשיר בתיבת החיפוש. מה המכשיר?" })]);
+    const r = await runV3Turn(say("איך מוצאים משטח?"), d);
     expect(r.trace.reasked).toBe(false);
   });
 });

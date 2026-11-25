@@ -157,6 +157,8 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[�
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/** A promise of our own for later ("אחפש", "אבדוק", "אחזור אלייך", "נעדכן", "I'll check"). */
+const SELF_PROMISE = /(?<![\u0590-\u05FF])[וש]?(?:אחפש|נחפש|אבדוק|נבדוק|אברר|נברר|אעדכן|נעדכן|אחזור\s+(?:אלי(?:ך|יך|כם))|נחזור\s+(?:אלי(?:ך|יך|כם))|אשלח\s+(?:לך|לכם)\s+(?:בהמשך|אחר\s+כך|מאוחר))(?![\u0590-\u05FF])|\b(?:i(?:'ll| will) (?:look|search|check|get back)|we(?:'ll| will) (?:look|search|check|get back))\b/iu;
 /** A question that asks her to choose an option ("איזו אפשרות מתאימה לך?", "איזה מהם?", "which one?"). */
 const DEAD_CHOICE = /(?<![\u0590-\u05FF])(?:איזו|איזה|אילו)\s+(?:מ?ה?)?(?:אפשרות|אפשרויות|מהם|מהן|מהאפשרויות|מהדגמים|מהמוצרים|דגם|מוצר)[^?？\n]{0,30}[?？]|\b(?:which (?:one|option|of (?:them|these))|what option)\b[^?\n]{0,30}\?/iu;
 /** A request to the customer for a detail, without a question mark ("אם תשלח את המידות", "שלחו לי", "אפשר לשלוח"). */
@@ -182,9 +184,11 @@ const CONNECTOR_START = /^(?:או|אבל|אך|אלא|כי|ולכן|וגם|ואז
 export function withoutNotKnown(sentence: string): string | null {
   const t = String(sentence ?? "").trim();
   if (!saysNotKnown(t) && !V3_NOT_KNOWN.test(t)) return t || null;
+  // ";" joins two sentences: each stands or goes alone. Within one, a "not stated" clause takes the whole sentence with
+  // it (2026-11-25, replay of ed405a6e: a comma cut left "איך עובד הקמפיין.").
   const end = /[.!?]+$/.exec(t)?.[0] ?? ".";
-  const parts = t.replace(/[.!?]+\s*$/, "").split(/\s*[;,]\s*/).filter((c) => c && !saysNotKnown(c) && !V3_NOT_KNOWN.test(c));
-  const left = parts.length ? `${parts.join(", ")}${end}` : "";
+  const parts = t.replace(/[.!?]+\s*$/, "").split(/\s*;\s*/).filter((c) => c && !saysNotKnown(c) && !V3_NOT_KNOWN.test(c));
+  const left = parts.length ? `${parts.join("; ")}${end}` : "";
   return left && !isFragment(left) ? left : null;
 }
 export const isFragment = (sentence: string) => {
@@ -582,6 +586,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
+      // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
+      // later. Search now with a tool, answer, or set handoff.
+      if (!o.handoff && SELF_PROMISE.test(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
       if (opensUnlikeVoice(o.reply, greetShare, { isFirstReply: firstReply, handedOff: !!o.handoff })) st.push(`this business opens a conversation with a greeting (${greetShare}% of first replies: "היי", "בוקר טוב", often with the name): start with one, then the answer`);
@@ -729,6 +736,21 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     out = { ...out, reply: "", handoff };
     reply = null;
     (trace as any).storeDecidesHandoff = true;
+  }
+  // A "not stated" sentence is never the answer itself (2026-11-25, replay of ed405a6e, Alea: "...מי מתאם את הפרטים ומתי היא
+  // תגיע לא מצוין" went out with no hand-over): it goes when an answer remains; when nothing does, a real hand-over.
+  if (!handoff && out && !skipModel && reply && (saysNotKnown(reply) || V3_NOT_KNOWN.test(reply))) {
+    const sentences = (reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+    const left = sentences.map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim();
+    if (left.split(/\s+/).filter(Boolean).length >= 4) {
+      if (left !== reply) { reply = left; out = { ...out, reply: left }; (trace as any).notStatedCut = true; }
+    } else {
+      handoff = "nothing known to answer with: the reply only said it is not stated";
+      sideEffect = true;
+      out = { ...out, reply: "", handoff };
+      reply = null;
+      (trace as any).notStatedHandoff = true;
+    }
   }
   // A customer's real text never ends in silence (2026-11-24, prod Smoovee ...e39853 turn eea915d9: "תמי 4", the model's
   // respond had an empty reply and no hand-over, 133 tokens of claims and card, and nothing was sent). An empty answer on
