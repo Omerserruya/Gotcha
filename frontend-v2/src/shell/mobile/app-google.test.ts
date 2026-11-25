@@ -81,6 +81,28 @@ describe('★ the verifier and the return', () => {
 });
 
 describe('★★ the iPhone trip', () => {
+  it('★★ the person’s language from the redeem is handed to the caller (Alea, 2026-11-25)', async () => {
+    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
+    redeemAppSignIn.mockResolvedValue({ locale: 'en' });
+    const landedIn = vi.fn();
+    expect(await signInWithGoogleInApp('he', landedIn)).toBe('signed_in');
+    expect(landedIn).toHaveBeenCalledWith('en');
+  });
+
+  it('★ a redeem that names none: told null; a failed one: never told', async () => {
+    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
+    redeemAppSignIn.mockResolvedValue({ locale: null });
+    const landedIn = vi.fn();
+    await signInWithGoogleInApp('he', landedIn);
+    expect(landedIn).toHaveBeenCalledWith(null);
+    landedIn.mockReset();
+    redeemAppSignIn.mockResolvedValue(false);
+    expect(await signInWithGoogleInApp('he', landedIn)).toBe('failed');
+    expect(landedIn).not.toHaveBeenCalled();
+  });
+
   it('★★ out to the start with the challenge, back with a code, the code redeemed', async () => {
     const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
     native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);

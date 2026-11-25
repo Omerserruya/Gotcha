@@ -11,6 +11,7 @@ import { appGoogleAvailable, signInWithGoogleInApp } from '@/shell/mobile/app-go
 import { useOutsideTheApp } from '@/shell/mobile/web-only';
 
 import styles from './SignIn.module.css';
+import { inLocale, type SignInLocale } from '@/auth/locale-landing';
 
 /**
  * The two halves of screens 00a and 00b, composed around one stage.
@@ -108,9 +109,15 @@ export function SignInScreen({
         // The page's own language, read when pressed (the path's first segment).
         const head = window.location.pathname.split('/').slice(1, 3);
         const locale = head.includes('en') ? 'en' : 'he';
-        const outcome = await signInWithGoogleInApp(locale);
-        if (outcome === 'signed_in')
-          window.location.assign(appPath(landingInApp(returnTo, locale)));
+        // The person's own language, when the sign-in record names one (as on the web).
+        let theirs = null as SignInLocale | null;
+        const outcome = await signInWithGoogleInApp(locale, (l) => {
+          theirs = l;
+        });
+        if (outcome === 'signed_in') {
+          const landing = landingInApp(returnTo, theirs ?? locale);
+          window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
+        }
         return outcome;
       }
     : undefined;

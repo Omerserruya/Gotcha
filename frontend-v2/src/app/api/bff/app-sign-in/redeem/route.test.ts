@@ -45,6 +45,25 @@ describe('★★ the WebView trades the code for the session (2026-11-24)', () =
     expect(response.cookies.get(TERMS_PENDING_COOKIE)?.value).toBe('');
   });
 
+  it('★★ the person’s language: the next-intl cookie, and the answer the app lands with', async () => {
+    const code = await sealHandoffCode(await s256(VERIFIER), {
+      s: 'S',
+      i: null,
+      t: false,
+      l: 'he',
+    });
+    const response = await redeem({ code, verifier: VERIFIER });
+    expect(await response.json()).toEqual({ ok: true, locale: 'he' });
+    expect(response.cookies.get('NEXT_LOCALE')).toMatchObject({ value: 'he', path: '/' });
+  });
+
+  it('★ none named: locale null, and no language cookie', async () => {
+    const code = await sealHandoffCode(await s256(VERIFIER), { s: 'S', i: null, t: false });
+    const response = await redeem({ code, verifier: VERIFIER });
+    expect(await response.json()).toEqual({ ok: true, locale: null });
+    expect(response.cookies.get('NEXT_LOCALE')).toBeUndefined();
+  });
+
   it('⚠⚠ another verifier: refused, and no cookie', async () => {
     const code = await sealHandoffCode(await s256(VERIFIER), { s: 'S', i: 'I', t: false });
     const response = await redeem({ code, verifier: 'w'.repeat(43) });

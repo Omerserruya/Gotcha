@@ -30,7 +30,18 @@ describe('★★ the app handoff code (2026-11-24)', () => {
 
   it('★★ the right verifier, in time: the session the callback sealed', async () => {
     const code = await sealHandoffCode(await s256(VERIFIER), SESSION, NOW);
-    expect(await redeemHandoffCode(code, VERIFIER, NOW + 10)).toEqual(SESSION);
+    expect(await redeemHandoffCode(code, VERIFIER, NOW + 10)).toEqual({ ...SESSION, l: null });
+  });
+
+  it('★ the person’s language rides along (Alea, 2026-11-25); one we do not serve is none', async () => {
+    const he = await sealHandoffCode(await s256(VERIFIER), { ...SESSION, l: 'he' }, NOW);
+    expect(await redeemHandoffCode(he, VERIFIER, NOW + 10)).toMatchObject({ l: 'he' });
+    const other = await sealHandoffCode(
+      await s256(VERIFIER),
+      { ...SESSION, l: 'fr' as never },
+      NOW,
+    );
+    expect(await redeemHandoffCode(other, VERIFIER, NOW + 10)).toMatchObject({ l: null });
   });
 
   it('⚠⚠ another verifier: nothing', async () => {
@@ -40,9 +51,10 @@ describe('★★ the app handoff code (2026-11-24)', () => {
 
   it('⚠⚠ past its 60 seconds: nothing', async () => {
     const code = await sealHandoffCode(await s256(VERIFIER), SESSION, NOW);
-    expect(await redeemHandoffCode(code, VERIFIER, NOW + APP_HANDOFF_CODE_SECONDS)).toEqual(
-      SESSION,
-    );
+    expect(await redeemHandoffCode(code, VERIFIER, NOW + APP_HANDOFF_CODE_SECONDS)).toEqual({
+      ...SESSION,
+      l: null,
+    });
     expect(await redeemHandoffCode(code, VERIFIER, NOW + APP_HANDOFF_CODE_SECONDS + 1)).toBeNull();
   });
 

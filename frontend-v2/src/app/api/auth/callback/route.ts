@@ -30,6 +30,7 @@ import { serverEnv } from '@/config/env.server';
 import { logger } from '@/observability/logger';
 import { appUrl } from '@/lib/base-path';
 import { refuseOnCredentialSurface } from '@/api/client/credential-surface';
+import { inLocale, LOCALE_COOKIE, localeCookieOptions } from '@/auth/locale-landing';
 
 /**
  * Completes sign-in.
@@ -219,6 +220,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     : connectSubject !== null && record?.method === 'google'
       ? CONNECT_LANDING
       : loginState.r;
+  /* The person's language, not the browser's that started the sign-in. */
+  const locale = record?.locale ?? null;
+  const localised = inLocale(landing, locale);
 
   /*
    * ══════════════════════════════════════════════════════════════════════
@@ -236,6 +240,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       s: sealed,
       i: sealedIdToken,
       t: record?.termsRequired === true,
+      l: record?.locale ?? null,
     });
     const back = new URL(APP_HANDOFF_RETURN);
     back.searchParams.set('code', code);
@@ -247,9 +252,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return uncached(toTheApp);
   }
 
-  const response = NextResponse.redirect(appUrl(landing as `/${string}`, env.APP_ORIGIN));
+  const response = NextResponse.redirect(appUrl(localised as `/${string}`, env.APP_ORIGIN));
   const cookieOptions = sessionCookieOptions();
   response.cookies.set(cookieOptions.name, sealed, cookieOptions);
+  if (locale) response.cookies.set(LOCALE_COOKIE, locale, localeCookieOptions);
 
   // Owed only when the record says so; anything else clears an old marker.
   if (record?.termsRequired) {
