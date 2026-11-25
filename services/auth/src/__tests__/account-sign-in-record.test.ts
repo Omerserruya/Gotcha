@@ -46,6 +46,10 @@ const H = vi.hoisted(() => ({
   failLinks: false,
   failConsentRead: false,
   failConsentWrite: false,
+  /** User.locale by user id, Tenant.defaultLocale by tenant id (the landing language). */
+  userLocale: {} as Record<string, string | null>,
+  tenantLocale: {} as Record<string, string | null>,
+  failLocale: false,
 }));
 
 vi.mock("@chatcenter/shared", async () => {
@@ -59,8 +63,15 @@ vi.mock("@chatcenter/shared", async () => {
           const row = H.users[a.where.id];
           return row ? { id: a.where.id, identityId: row.identityId, identity: { authentikSubject: row.subject } } : null;
         }),
+        findFirst: vi.fn(async (a: any) => {
+          if (H.failLocale) throw new Error("db down");
+          return a.where.id in H.userLocale ? { locale: H.userLocale[a.where.id] } : null;
+        }),
         findMany: vi.fn(async (a: any) =>
           Object.entries(H.users).filter(([, r]) => r.identityId === a.where.identityId).map(([id, r]) => ({ id, tenantId: r.tenantId }))),
+      },
+      tenant: {
+        findUnique: vi.fn(async (a: any) => (a.where.id in H.tenantLocale ? { defaultLocale: H.tenantLocale[a.where.id] } : null)),
       },
       consentRecord: {
         // Every condition the route gives must hold, each exactly: a condition the
@@ -221,6 +232,7 @@ beforeEach(() => {
   process.env.AUTHENTIK_API_TOKEN = "test-token";
   process.env.AUTHENTIK_GOOGLE_SOURCE_SLUG = "google";
   H.user = { userId: "u1", tenantId: "t1", role: "AGENT", identityId: "i-dana" };
+  H.userLocale = {}; H.tenantLocale = {}; H.failLocale = false;
   H.users = {
     u1: { identityId: "i-dana", subject: DANA.uuid, tenantId: "t1" },
     u1b: { identityId: "i-dana", subject: DANA.uuid, tenantId: "t2" },
@@ -262,14 +274,14 @@ describe("the method", () => {
     A.events = [login("ev-p1", DANA, T1, BY_PASSWORD)];
     const res = await post();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "password", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "password", google: null, termsRequired: false, locale: null });
   });
 
   it("a sign-in through the source the person's Google connection belongs to is 'google'", async () => {
     googleSignIn();
     const res = await post();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "google", google: null, termsRequired: false, locale: null });
   });
 
   it("Google followed by a two-step challenge is still 'google'", async () => {
@@ -287,14 +299,14 @@ describe("the method", () => {
   it("a sign-in through another source is 'unknown': not google, and never password", async () => {
     A.rows = [conn(31), conn(32, DANA, OTHER)];
     A.events = [login("ev-m1", DANA, T1, through(OTHER))];
-    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
   });
 
   it("a person whose only connection is to another source, signing in through it, is 'unknown'", async () => {
     A.rows = [conn(32, DANA, OTHER)];
     A.events = [login("ev-m2", DANA, T1, through(OTHER))];
     A.tokens = new Set([resetToken(DANA)]);
-    expect((await post({ connectSubject: NOA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post({ connectSubject: NOA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(addedLines()).toEqual([]);
     expect(A.tokens.has(resetToken(DANA))).toBe(true);
   });
@@ -307,7 +319,7 @@ describe("the method", () => {
   it("with no Google source configured nothing is 'google', and the connections are not asked for", async () => {
     delete process.env.AUTHENTIK_GOOGLE_SOURCE_SLUG;
     googleSignIn();
-    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(called("GET", /user_connections/)).toEqual([]);
   });
 
@@ -339,7 +351,7 @@ describe("the method", () => {
   });
 
   it("no login event at all is 'unknown'", async () => {
-    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
   });
 });
 
@@ -581,7 +593,7 @@ describe("the one-time password token", () => {
     googleSignIn();
     const res = await post();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "google", google: null, termsRequired: false, locale: null });
   });
 
   it("a failed removal never reaches the person: same answer, same lines", async () => {
@@ -591,7 +603,7 @@ describe("the one-time password token", () => {
     googleSignIn();
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false });
+    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false, locale: null });
     expect(signInLines()).toHaveLength(1);
     expect(addedLines()).toHaveLength(1);
     expect(linkOf("L1").usedAt).toBeInstanceOf(Date);
@@ -620,7 +632,7 @@ describe("the one-time password token", () => {
 describe("the connect answer", () => {
   it("the same person came back through Google: connected", async () => {
     googleSignIn();
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "google", google: "connected", termsRequired: false });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "google", google: "connected", termsRequired: false, locale: null });
   });
 
   it("the same subject written with dashes is the same person", async () => {
@@ -632,27 +644,27 @@ describe("the connect answer", () => {
     asNoa();
     googleSignIn("ev-g1", T1, NOA, 51);
     // Noa has no acceptance on file, so the Terms flag speaks of Noa, the person signed in.
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "google", google: "other_account", termsRequired: true });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "google", google: "other_account", termsRequired: true, locale: null });
   });
 
   it("another person signing in with a PASSWORD is no answer (a shared machine, a connect left unfinished)", async () => {
     asNoa();
     A.rows = [conn(51, NOA)];
     A.events = [login("ev-p1", NOA, T1, BY_PASSWORD)];
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "password", google: null, termsRequired: false });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "password", google: null, termsRequired: false, locale: null });
   });
 
   it("the same person coming back with a password did not connect anything", async () => {
     A.events = [login("ev-p1", DANA, T1, BY_PASSWORD)];
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "password", google: null, termsRequired: false });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "password", google: null, termsRequired: false, locale: null });
   });
 
   it("an unreadable sign-in is no answer either way", async () => {
     A.failEvents = true;
     A.rows = [conn(31)];
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     asNoa();
-    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post({ connectSubject: DANA.uuid })).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
   });
 
   it.each([
@@ -666,7 +678,7 @@ describe("the connect answer", () => {
     ["a subject too long to be one", { connectSubject: "a".repeat(129) }],
   ])("a Google sign-in with %s carries no connect answer", async (_name, body) => {
     googleSignIn();
-    expect((await post(body)).body).toEqual({ method: "google", google: null, termsRequired: false });
+    expect((await post(body)).body).toEqual({ method: "google", google: null, termsRequired: false, locale: null });
   });
 });
 
@@ -678,7 +690,7 @@ describe("always a 200", () => {
     H.links = [link("L1", "u1")];
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(signInLines().map((l) => l.metadata)).toEqual([{ method: "unknown" }]);
     expect(linkOf("L1").usedAt).toBeInstanceOf(Date);
   });
@@ -688,7 +700,7 @@ describe("always a 200", () => {
     A.failList = true;
     const res = await post({ connectSubject: NOA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(signInLines().map((l) => l.metadata)).toEqual([{ method: "unknown", loginEventId: "ev-g1" }]);
     expect(addedLines()).toEqual([]);
   });
@@ -698,7 +710,7 @@ describe("always a 200", () => {
     A.failEvents = true;
     H.links = [link("L1", "u1")];
     const res = await post();
-    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(signInLines()).toHaveLength(1);
     expect(addedLines()).toEqual([]);
     expect(linkOf("L1").usedAt).toBeInstanceOf(Date);
@@ -710,7 +722,7 @@ describe("always a 200", () => {
     googleSignIn();
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false });
+    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false, locale: null });
     expect(H.audits).toEqual([]);
     expect(linkOf("L1").usedAt).toBeInstanceOf(Date);
   });
@@ -730,14 +742,14 @@ describe("always a 200", () => {
     (prisma.user.findMany as any).mockResolvedValueOnce(null);
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false });
+    expect(res.body).toEqual({ method: "google", google: "connected", termsRequired: false, locale: null });
   });
 
   it("a member row with no identity: unknown, one line, no Authentik read", async () => {
     H.user = { userId: "legacy", tenantId: "t1", role: "AGENT", identityId: "i-legacy" };
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(A.calls).toEqual([]);
     expect(signInLines().map((l) => l.actorId)).toEqual(["legacy"]);
   });
@@ -747,7 +759,7 @@ describe("always a 200", () => {
     H.links = [link("L1", "u1")];
     const res = await post({ connectSubject: DANA.uuid });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect(res.body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(A.calls).toEqual([]);
     expect(H.audits).toEqual([]);
     expect(linkOf("L1").usedAt).toBeNull();
@@ -783,13 +795,13 @@ describe("termsRequired at sign-in", () => {
 
   it("a Google sign-in by a person with no acceptance on file asks for the Terms", async () => {
     googleSignIn();
-    expect((await post()).body).toEqual({ method: "google", google: null, termsRequired: true });
+    expect((await post()).body).toEqual({ method: "google", google: null, termsRequired: true, locale: null });
   });
 
   it("a Google sign-in by a person who accepted on the setup screen does not", async () => {
     H.consents = [accepted("u1", "t1")];
     googleSignIn();
-    expect((await post()).body).toEqual({ method: "google", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "google", google: null, termsRequired: false, locale: null });
   });
 
   it("an acceptance under the person's other membership counts", async () => {
@@ -813,14 +825,14 @@ describe("termsRequired at sign-in", () => {
 
   it("a password sign-in is never asked, with nothing on file, and the ledger is not even read", async () => {
     A.events = [login("ev-p1", DANA, T1, BY_PASSWORD)];
-    expect((await post()).body).toEqual({ method: "password", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "password", google: null, termsRequired: false, locale: null });
     expect(consentReads()).toBe(0);
   });
 
   it("a person who has a Google connection but came in with their password today is not asked", async () => {
     googleSignIn("ev-old", "2026-11-15T08:00:00.000000Z");
     A.events.push(login("ev-new", DANA, T1, BY_PASSWORD));
-    expect((await post()).body).toEqual({ method: "password", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "password", google: null, termsRequired: false, locale: null });
     expect(consentReads()).toBe(0);
   });
 
@@ -834,7 +846,7 @@ describe("termsRequired at sign-in", () => {
   it("a sign-in that could not be read from Authentik is not asked: only a known Google sign-in is", async () => {
     googleSignIn();
     A.failEvents = true;
-    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false });
+    expect((await post()).body).toEqual({ method: "unknown", google: null, termsRequired: false, locale: null });
     expect(consentReads()).toBe(0);
   });
 
@@ -849,7 +861,7 @@ describe("termsRequired at sign-in", () => {
     googleSignIn();
     const res = await post();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ method: "google", google: null, termsRequired: true });
+    expect(res.body).toEqual({ method: "google", google: null, termsRequired: true, locale: null });
     expect(signInLines()).toHaveLength(1);
   });
 
@@ -1124,5 +1136,38 @@ describe("POST /terms/accept", () => {
     expect(res.body).toEqual({ error: "forbidden" });
     expect(H.consents).toEqual([]);
     expect(grantLines()).toEqual([]);
+  });
+});
+
+// Frontend-Team, 2026-11-25: the landing language after sign-in. The person's own interface language, else the
+// workspace's, else null (the URL stays as it is). Best-effort: a failed read never fails the sign-in.
+import { signInLocale } from "../routes/account";
+describe("★ the landing language", () => {
+  it("the person's own language first, then the workspace's, else null; only he or en", () => {
+    expect(signInLocale("he", "en")).toBe("he");
+    expect(signInLocale(null, "he-IL")).toBe("he");
+    expect(signInLocale("en-US", "he")).toBe("en");
+    expect(signInLocale("", null)).toBeNull();
+    expect(signInLocale("ar", "fr")).toBeNull();
+  });
+  it("★ the sign-in answer carries it: a Hebrew account on an English workspace lands in he", async () => {
+    H.userLocale = { u1: "he" };
+    H.tenantLocale = { t1: "en" };
+    expect((await post()).body.locale).toBe("he");
+    H.userLocale = { u1: null };
+    H.tenantLocale = { t1: "he" };
+    expect((await post()).body.locale).toBe("he");
+  });
+  it("a failed read is null and the sign-in answers as before", async () => {
+    H.failLocale = true;
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.body.locale).toBeNull();
+    expect(res.body).toHaveProperty("method");
+  });
+  it("a service call gets null", async () => {
+    H.user = { userId: "system", tenantId: "t1", role: "ADMIN", isInternal: true };
+    H.userLocale = { system: "he" };
+    expect((await post()).body.locale).toBeNull();
   });
 });

@@ -571,10 +571,32 @@ async function termsAccepted(memberships: { id: string; tenantId: string }[]): P
   return !!row;
 }
 
+/**
+ * The language the app should land in after sign-in (Frontend-Team, 2026-11-25: a Hebrew account on an English browser
+ * worked in /en/ everywhere): the person's own interface language (User.locale, PUT /me/locale), else the workspace's
+ * (Tenant.defaultLocale), else null (leave the URL as it is). Only "he" or "en".
+ */
+export function signInLocale(userLocale: unknown, tenantLocale: unknown): "he" | "en" | null {
+  for (const v of [userLocale, tenantLocale]) {
+    const l = String(v ?? "").trim().toLowerCase();
+    if (l.startsWith("he")) return "he";
+    if (l.startsWith("en")) return "en";
+  }
+  return null;
+}
+
 router.post("/security/sign-in", async (req: Request, res: Response): Promise<void> => {
-  const answer: { method: SignInMethod; google: ConnectVerdict; termsRequired: boolean } = { method: "unknown", google: null, termsRequired: false };
+  const answer: { method: SignInMethod; google: ConnectVerdict; termsRequired: boolean; locale: "he" | "en" | null } = { method: "unknown", google: null, termsRequired: false, locale: null };
   if ((req.user as any)?.isInternal) { res.json(answer); return; }
   const { userId, tenantId } = req.user!;
+  // Best-effort like the rest of the record: a failed read is null, never a failed sign-in.
+  await quietly("locale", async () => {
+    const [user, tenant] = await Promise.all([
+      prisma.user.findFirst({ where: { id: userId, tenantId }, select: { locale: true } }),
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }),
+    ]);
+    answer.locale = signInLocale(user?.locale, tenant?.defaultLocale);
+  });
   try {
     const { identity, google, signIn, method } = await latestSignInOf(req);
     answer.method = method;
