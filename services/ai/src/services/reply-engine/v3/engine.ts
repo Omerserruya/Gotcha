@@ -164,7 +164,34 @@ const PROMISES_CHECK = /(?<![\u0590-\u05FF])(?:נוכל|אוכל|נשמח)\s+(?:
 /** What may stay beside the approved line: a statement, not a question, a request or a promised check. */
 const besideLine = (kept: string) => !/[?？]/.test(kept) && !ASKS_FOR.test(kept) && !PROMISES_CHECK.test(kept) && !defersCheck(kept);
 /** A clause about cards, pictures or something "below" (never said: the cards are the code's). */
-const CARD_TALK = /(?<![\u0590-\u05FF])(?:ה?כרטיס(?:ים|יה|יות)?|בכרטיס(?:ים|יה)?|ה?תמונה|בתמונה|למטה|כאן\s+למטה|בהמשך)(?![\u0590-\u05FF])|\b(?:card|cards|below|pictured)\b/iu;
+// Our cards, or something "below": never a photo the customer may send ("אפשר לשלוח תמונה של המכשיר"; 2026-11-25, prod:
+// the bare "תמונה" cut that clause and sent "או לכתוב את רוחב ועומק הבסיס בס״מ.").
+const CARD_TALK = /(?<![\u0590-\u05FF])(?:ה?כרטיס(?:ים|יה|יות)?|בכרטיס(?:ים|יה)?|(?:ה|ב)תמונה\s+(?:ש)?(?:למטה|כאן|המצורפת|שמצורפת)|כאן\s+למטה|למטה)(?![\u0590-\u05FF])|\b(?:card|cards|below|pictured)\b/iu;
+/**
+ * What a cut leaves that is no sentence (2026-11-25, prod Smoovee: "או לכתוב את רוחב ועומק הבסיס בס״מ.", "אם הוא לא
+ * מופיע ברשימה."): it starts with a connector, or it is a lone condition with no main clause.
+ */
+const CONNECTOR_START = /^(?:או|אבל|אך|אלא|כי|ולכן|וגם|ואז|ושם|or|but|and|because)(?![\u0590-\u05FF\p{L}])/iu;
+/**
+ * A sentence without its "not stated" clauses ("המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי." keeps "התיק מתואר
+ * כקומפקטי."): beside the approved line the hand-over says it (2026-11-25, prod Alea). Null when nothing is left, or a
+ * fragment.
+ */
+export function withoutNotKnown(sentence: string): string | null {
+  const t = String(sentence ?? "").trim();
+  if (!saysNotKnown(t) && !V3_NOT_KNOWN.test(t)) return t || null;
+  const end = /[.!?]+$/.exec(t)?.[0] ?? ".";
+  const parts = t.replace(/[.!?]+\s*$/, "").split(/\s*[;,]\s*/).filter((c) => c && !saysNotKnown(c) && !V3_NOT_KNOWN.test(c));
+  const left = parts.length ? `${parts.join(", ")}${end}` : "";
+  return left && !isFragment(left) ? left : null;
+}
+export const isFragment = (sentence: string) => {
+  const t = String(sentence ?? "").trim().replace(/^[\s"'״׳(]+/, "");
+  if (!t) return true;
+  if (CONNECTOR_START.test(t)) return true;
+  // "אם ..." / "if ..." with nothing after the condition.
+  return /^(?:ו?אם|if)(?![\u0590-\u05FF\p{L}])/iu.test(t) && !/[,،]/.test(t.replace(/[.!?]+$/, ""));
+};
 /** The reply without its clauses about cards (when no card went with it). Null when nothing would be left. */
 export function withoutCardTalk(text: string): string | null {
   const sentences = String(text ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? [];
@@ -172,7 +199,9 @@ export function withoutCardTalk(text: string): string | null {
     if (!CARD_TALK.test(sen)) return sen.trim();
     const end = /[.!?]+$/.exec(sen.trim())?.[0] ?? ".";
     const parts = sen.replace(/[.!?]+\s*$/, "").split(/,\s*/).filter((c) => !CARD_TALK.test(c));
-    return parts.length ? `${parts.join(", ").trim()}${end}` : "";
+    const left = parts.length ? `${parts.join(", ").trim()}${end}` : "";
+    // What the cut leaves must still be a sentence; a fragment goes whole.
+    return left && !isFragment(left) ? left : "";
   }).filter(Boolean).join(" ").trim();
   return kept || null;
 }
@@ -705,7 +734,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
-    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).join(" ").trim() : "";
+    // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
+    // מעבירים..."): the hand-over says it.
+    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
     // The grounded answer stays beside the line (2026-11-23); the line goes alone when what is left asks, requests a detail
     // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
     reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
@@ -728,7 +759,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       (trace as any).lastGateCut = pieces.filter(bad).length;
       const real = kept.split(/\s+/).filter(Boolean).length >= 4;
       if (real && !handoff) reply = kept;
-      else if (real && handoff && besideLine(kept)) reply = `${kept} ${line}`;
+      else if (real && handoff) {
+        const statement = pieces.filter((x) => !bad(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim();
+        reply = statement && besideLine(statement) ? `${statement} ${line}` : line;
+      }
       else { handoff = handoff ?? "a team or push-back line was all the reply had"; sideEffect = true; reply = line; }
     }
   }

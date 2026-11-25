@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -398,7 +398,7 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
     const d = deps([respond(bad), respond(bad, "r2")]);
     const r = await runV3Turn(say("יש תמונה לכל גוון?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe(`לא מופיע לי מידע אם יש תמונה נפרדת לכל גוון. ${HAND}`);
+    expect(r.reply).toBe(`${HAND}`);
   });
   it("a long dash, an en dash or a non-breaking hyphen: normalised to \"-\" on every outbound text, no re-ask", async () => {
     const d = deps([respond({ reply: "עובי החומר 2.2\u20132.5 מ\"מ \u2014 לפי הדגם\u2011ים.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }] })], { knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") });
@@ -456,7 +456,7 @@ describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from w
     const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.", claims: [] })]);
     const r = await runV3Turn(say("מה המידות של תיק האיפור?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe(`המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה. ${HAND}`);
+    expect(r.reply).toBe(`התיק מתואר כקומפקטי ונוח לנשיאה. ${HAND}`);
   });
   it("the card no longer tells the model the conversation was handed over", async () => {
     H.state = { ...H.state, facts: { "_v3.handoff": "handed over 2026-11-23: legal word or threat" } };
@@ -578,7 +578,7 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
     const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד.", handoff: "dimensions not listed", claims: [] })], { knowledge: vi.fn(async () => "### Source 1: קייס\nקייס עור קומפקטי ונוח לנשיאה בתיק היד") });
     const r = await runV3Turn(say("מה המידות של הקייס?"), d);
     expect(r.handoff).not.toBeNull();
-    expect(r.reply).toBe(`המידות המדויקות לא מצוינות; הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד. ${HAND}`);
+    expect(r.reply).toBe(`הקייס מתואר כקומפקטי ונוח לנשיאה בתיק היד. ${HAND}`);
   });
   it("missingWhatSheAsked: the asked word unanswered, or answered by another sentence", async () => {
     const { missingWhatSheAsked } = await import("../services/reply-engine/v3/engine");
@@ -594,15 +594,16 @@ describe("★ final replay (5c28fc53), NE'A: the product's own text, the product
 
 describe("★ replay 8 (c28a2a0e): missing what she asked goes to a person both ways; the template is clean", () => {
   it("no hand-over set, the asked thing not stated: answer + the approved line", async () => {
-    const cases: Array<[string, string]> = [
-      ["האם יש משטח שקוף", "המשטחים מגיעים בשחור ולבן, ולא מצוין אם יש דגם שקוף."],
-      ["יש הנחה למשרתי מילואים?", "לא מצוין שיש הנחה ייעודית למשרתי מילואים. יש 5% הנחה לחברי המועדון."],
+    // Beside the line only the answer stays; the "not stated" clause goes (2026-11-25, Supervisor: it reads robotic there).
+    const cases: Array<[string, string, string]> = [
+      ["האם יש משטח שקוף", "המשטחים מגיעים בשחור ולבן, ולא מצוין אם יש דגם שקוף.", "המשטחים מגיעים בשחור ולבן."],
+      ["יש הנחה למשרתי מילואים?", "לא מצוין שיש הנחה ייעודית למשרתי מילואים. יש 5% הנחה לחברי המועדון.", "יש 5% הנחה לחברי המועדון."],
     ];
-    for (const [ask, ans] of cases) {
+    for (const [ask, ans, kept] of cases) {
       const d = deps([respond({ reply: ans, claims: [] })], { knowledge: vi.fn(async () => "### Source 1: מידע\nהמשטחים מגיעים בשחור ולבן. 5% הנחה לחברי המועדון.") });
       const r = await runV3Turn(say(ask), d);
       expect(r.handoff, ask).not.toBeNull();
-      expect(r.reply, ask).toBe(`${ans} ${HAND}`);
+      expect(r.reply, ask).toBe(`${kept} ${HAND}`);
     }
   });
   it("a side detail not stated, the question answered: no hand-over added", async () => {
@@ -664,20 +665,20 @@ describe("★ replay 11 (664142b1), Tehila: never sent elsewhere; what is known,
   it("beside the hand-over line, a 'check with the business by phone' sentence is stripped", async () => {
     const d = deps([respond({ reply: "לא מצוין באתר אם יש הנחה למשרתי מילואים. אפשר לבדוק מול העסק בטלפון 050-6668088.", handoff: "reserve-duty discount not stated", claims: [] })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(say("יש הנחה למשרתי מילואים?"), d);
-    expect(r.reply).toBe(`לא מצוין באתר אם יש הנחה למשרתי מילואים. ${HAND}`);
+    expect(r.reply).toBe(`${HAND}`);
     expect(r.reply).not.toMatch(/050|מול העסק/);
   });
   it("as an answer, the push to the business's phone or e-mail is re-asked", async () => {
     const d = deps([respond({ reply: "אפשר לפנות לגבי הנחת מילואים לכתובת המייל של העסק: info@tehila.co.il." }), respond({ reply: "יש 5% הנחה לחברי המועדון. על הנחת מילואים לא מצוין.", claims: [{ kind: "fact", value: "5% הנחה לחברי המועדון", sourceId: "K1" }] }, "r2")], { knowledge: vi.fn(async () => "### Source 1: הנחות\n5% הנחה לחברי המועדון") });
     const r = await runV3Turn(say("יש הנחה למשרתי מילואים?"), d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/team or a person will check|get back/);
-    expect(r.reply).toBe(`יש 5% הנחה לחברי המועדון. על הנחת מילואים לא מצוין. ${HAND}`);
+    expect(r.reply).toBe(`יש 5% הנחה לחברי המועדון. ${HAND}`);
   });
   it("the bubon: the known part, no re-ask for an absence claim, then the line", async () => {
     const d = deps([respond({ reply: "הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת.", claims: [{ kind: "material", value: "קטיפה", sourceId: "P1" }, { kind: "fact", value: "הדף מציג את הבובון בלי לציין מידות", sourceId: "P1" }] })], { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 5, name: "בובון קטיפה", description: "בובון קטיפה עם רצועות גמישות" }] })) });
     const r = await runV3Turn(say("האם הבובון הוא רק במידה אחת?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe(`הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת. ${HAND}`);
+    expect(r.reply).toBe(`הבובון עשוי קטיפה עם רצועות גמישות. ${HAND}`);
   });
   it("'מול העסק' alone is a push away, re-asked on an answer", async () => {
     const d = deps([respond({ reply: "את זה כדאי לברר מול העסק ישירות." }), respond({ reply: "יש 5% הנחה לחברי המועדון.", claims: [{ kind: "fact", value: "5% הנחה לחברי המועדון", sourceId: "K1" }] }, "r2")], { knowledge: vi.fn(async () => "### Source 1: הנחות\n5% הנחה לחברי המועדון") });
@@ -1266,5 +1267,31 @@ describe("★ no store's words in the engine (Omer 2026-11-24): each store's pro
     const src = readFileSync(join(__dirname, "../services/reply-engine/v3/cards.ts"), "utf8");
     const lists = src.split("\n").filter((l) => /^const (GENERIC|REF_NOUNS) = /.test(l)).join("\n");
     for (const w of ["משטח", "הזזה", "מציאון", "וודי"]) expect(lists).not.toContain(w);
+  });
+});
+
+describe("★ never a fragment (2026-11-25, prod Smoovee and Alea)", () => {
+  it("★ a photo the customer may send is no card talk: the sentences stay whole", () => {
+    // The intact replies behind the two fragments sent on 25.11 (09:43, 09:06).
+    expect(withoutCardTalk("אפשר לשלוח תמונה של המכשיר, או לכתוב את רוחב ועומק הבסיס בס״מ. מה המכשיר הראשון?")).toBe("אפשר לשלוח תמונה של המכשיר, או לכתוב את רוחב ועומק הבסיס בס״מ. מה המכשיר הראשון?");
+    expect(withoutCardTalk("בטח. לאיזה מכשיר מחפשים משטח? אם הוא לא מופיע ברשימה, אפשר לשלוח תמונה של התווית.")).toBe("בטח. לאיזה מכשיר מחפשים משטח? אם הוא לא מופיע ברשימה, אפשר לשלוח תמונה של התווית.");
+  });
+  it("★ a cut that would leave a fragment drops the whole sentence", () => {
+    expect(withoutCardTalk("ראו בכרטיס למטה, או לכתוב את המידות. מה המכשיר?")).toBe("מה המכשיר?");
+    expect(withoutCardTalk("בטח. אם הוא לא מופיע ברשימה, ראו בכרטיס כאן למטה.")).toBe("בטח.");
+    expect(withoutCardTalk("לתמי 4 מתאים סמובי אלכסה, שמופיע בכרטיס כאן למטה.")).toBe("לתמי 4 מתאים סמובי אלכסה.");
+  });
+  it("what a fragment is", () => {
+    for (const x of ["או לכתוב את רוחב ועומק הבסיס בס״מ.", "אם הוא לא מופיע ברשימה.", "אבל זה לא הכל.", "ואם לא מתאים.", "כי זה חשוב."]) expect([x, isFragment(x)]).toEqual([x, true]);
+    for (const x of ["אם הוא לא מופיע ברשימה, אפשר לשלוח את המידות.", "אפשר לשלוח את המידות.", "אורך המשטח 35 ס״מ.", "אבלה היא שם של דגם."]) expect([x, isFragment(x)]).toEqual([x, false]);
+  });
+  it("★ Alea 11:43: no \"...לא מצוינים\" sentence beside the approved line; the answer stays", async () => {
+    const reply = "אפשר לבחור מידה בעמוד המפה; מפות בהתאמה אישית הן בצבע חלק. פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.";
+    const d = deps([respond({ reply, handoff: "campaign coordination and arrival time are not stated" })]);
+    d.knowledge = vi.fn(async () => "### Source 1: מפות\nאפשר לבחור מידה בעמוד המפה. מפות בהתאמה אישית הן בצבע חלק.");
+    const r = await runV3Turn(say("מתי זה מגיע ואיך מתאמים את הקמפיין?"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).not.toContain("לא מצוינים");
+    expect(r.reply).toBe(`אפשר לבחור מידה בעמוד המפה; מפות בהתאמה אישית הן בצבע חלק. ${HAND}`);
   });
 });
