@@ -1004,6 +1004,40 @@ export async function loadWooCatalogue(credentials: Record<string, any>, config:
     .map((p: any) => ({ id: String(p.id), name: String(p.name), permalink: typeof p.permalink === "string" ? p.permalink : null, slug: typeof p.slug === "string" ? p.slug : null }));
 }
 
+/**
+ * The store's own category names in one language, from the same cache the category search reads (fresh 6h, stale up
+ * to 24h): what a customer's word is matched against when no fixed product word is in the message (reply-engine v3,
+ * 2026-11-25, Tehila: "מה לגבי סוליקה בנדנה גינס?" had no product cue; "בנדנה" is her category). Null when unreadable.
+ */
+export async function wooCategoryNames(credentials: Record<string, any>, config: Record<string, any>, lang: string | null): Promise<string[] | null> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  const base = `${storeUrl}/wp-json/wc/v3`;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  const hit = await storeCategories(auth, base, productLanguage({}, config) ? lang : null).catch(() => null);
+  if (!hit) return null;
+  return hit.list
+    .filter((c: any) => Number(c?.count) > 0)
+    .map((c: any) => String(c?.name ?? "").replace(/&amp;/g, "&").trim())
+    .filter((n: string) => n && !/^uncategori[sz]ed$/i.test(n));
+}
+
+/**
+ * Does the text name something by one of these store names (categories, titles)? By the category search's own stems,
+ * Hebrew or Latin, three letters or more, without synonyms: a word of the customer's that is a word of the store's.
+ */
+export function namesStoreWord(text: unknown, names: string[]): boolean {
+  const own = (t: string) => {
+    const x = t.toLowerCase().replace(/&quot;/g, '"').replace(/&#\d+;/g, " ");
+    return [...(x.match(/[a-z]{3,}/g) ?? []).map(categoryStem), ...hebrewStems(x)].filter((w) => w.length >= 3);
+  };
+  const wanted = new Set(own(String(text ?? "")));
+  if (!wanted.size) return false;
+  return names.some((n) => own(String(n ?? "")).some((w) => wanted.has(w)));
+}
+
 export async function warmWooCatalog(credentials: Record<string, any>, config: Record<string, any>, nextPassMs = 0): Promise<{ ms: number; ok: boolean }> {
   const t0 = Date.now();
   try {

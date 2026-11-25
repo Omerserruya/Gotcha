@@ -44,7 +44,7 @@ import { verifyTurn } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
-import { heldCatalogue, primeCatalogCache } from "../services/connectors/woocommerce.adapter";
+import { heldCatalogue, primeCatalogCache, namesStoreWord } from "../services/connectors/woocommerce.adapter";
 import { defersCheck } from "../services/reply-engine/gates";
 import * as surfaceModule from "../services/reply-engine/surface";
 import * as skillsModule from "../services/reply-engine/skills";
@@ -1471,5 +1471,43 @@ describe("★ the customer's language (2026-11-25, live-build replay, Tehila: \"
     const r = await runV3Turn(say("תודה"), deps([respond({ reply: "בכיף, תמיד כאן!" })]));
     expect(r.reply).toBe("בכיף, תמיד כאן!");
     expect((r.trace as any).wrongScript).toBeUndefined();
+  });
+});
+
+describe("★ a word of the store's own cues its products (2026-11-25, live-build replay, Tehila: \"מה לגבי סוליקה בנדנה גינס?\" was handed over with no search)", () => {
+  const TEHILA_NAMES = ["בנדנות", "מטפחות חגיגיות", "מטפחות יומיום", "שרשראות", "אנה", "פרינט- קרואלה"];
+  const turn = { provider: "woocommerce", storeUrl: "https://tehila.example", staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) };
+  it("the matcher: her words against her names, by stem; a word that is no name of hers is nothing", () => {
+    expect(namesStoreWord("מה לגבי סוליקה בנדנה גינס?", TEHILA_NAMES)).toBe(true);
+    expect(namesStoreWord("יש מטפחת חגיגית לשבת?", TEHILA_NAMES)).toBe(true);
+    expect(namesStoreWord("מה שעות הפעילות שלכם?", TEHILA_NAMES)).toBe(false);
+    expect(namesStoreWord("", TEHILA_NAMES)).toBe(false);
+  });
+  it("★ no fixed product word, a store word: the store is searched and the products reach the model", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "יש בנדנות סוליקה בחציל ובפוקסיה, 79 ₪.", claims: [{ kind: "price", value: "79", sourceId: "P1" }] })], {
+      productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), storeNames: vi.fn(async () => TEHILA_NAMES), knowledge: vi.fn(async () => ""),
+    });
+    d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: [{ id: 11, name: "סוליקה", price: "79", stock_status: "instock", categories: [{ name: "בנדנות" }], description: "בנדנה בחציל ובפוקסיה" }] } : { ok: true, result: [] }));
+    const r = await runV3Turn(say("מה לגבי סוליקה בנדנה גינס?"), d);
+    expect(r.trace.cues.why).toContain("products:store_word");
+    expect(d.adapter.mock.calls.some((c: any[]) => /list_products/.test(c[0].toolFunctionName))).toBe(true);
+    expect(r.reply).toBe("יש בנדנות סוליקה בחציל ובפוקסיה, 79 ₪.");
+  });
+  it("a question with no word of the store's: no product cue from it; a slow read is no cue", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), storeNames: vi.fn(async () => TEHILA_NAMES) });
+    const r = await runV3Turn(say("אפשר לשאול משהו?"), d);
+    expect(r.trace.cues.why).not.toContain("products:store_word");
+    const slow = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), storeNames: vi.fn(() => new Promise(() => {})) });
+    const r2 = await runV3Turn(say("מה לגבי סוליקה בנדנה גינס?"), slow);
+    expect(r2.trace.cues.why).not.toContain("products:store_word");
+  });
+  it("a message with a fixed product word already: the store's names are not read (no extra wait)", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const storeNames = vi.fn(async () => TEHILA_NAMES);
+    const d = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), storeNames });
+    await runV3Turn(say("יש לכם את זה בשחור?"), d);
+    expect(storeNames).not.toHaveBeenCalled();
   });
 });

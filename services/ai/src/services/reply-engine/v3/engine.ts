@@ -44,7 +44,7 @@ import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, type CardTurn, type ShownProduct } from "./cards";
-import { heldCatalogue, loadWooCatalogue } from "../../connectors/woocommerce.adapter";
+import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
@@ -111,6 +111,8 @@ export interface V3Deps {
   storeHosts: (tenantId: string) => Promise<ReadonlySet<string>>;
   /** The store's catalogue this process holds, for naming a product with no link (no store read); null when none. */
   catalogue: (turn: CardTurn, locale: string) => ShownProduct[] | null;
+  /** The store's own category names (and held titles), for the store-word cue. Optional: none, no such cue. */
+  storeNames?: (tenantId: string, turn: CardTurn, locale: string) => Promise<string[] | null>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
   readCatalogue: (tenantId: string, turn: CardTurn, locale: string) => Promise<ShownProduct[] | null>;
 }
@@ -132,6 +134,15 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     const t: any = turn;
     if (t?.provider !== "woocommerce" || typeof t.storeUrl !== "string") return null;
     return heldCatalogue(t.storeUrl, locale)?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
+  },
+  storeNames: async (tenantId, turn, locale) => {
+    const t: any = turn;
+    if (t?.provider !== "woocommerce") return null;
+    const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
+    if (!conn?.credentials) return null;
+    const cats = (await wooCategoryNames(conn.credentials, conn.config ?? {}, locale).catch(() => null)) ?? [];
+    const titles = typeof t.storeUrl === "string" ? (heldCatalogue(t.storeUrl, locale) ?? []).map((p) => p.name) : [];
+    return cats.length || titles.length ? [...cats, ...titles] : null;
   },
   readCatalogue: async (tenantId, turn, locale) => {
     if ((turn as any)?.provider !== "woocommerce") return null;
@@ -248,6 +259,8 @@ export function withoutCardTalk(text: string): string | null {
 }
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
+/** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
+export const V3_STORE_NAMES_MS = 700;
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
 /** Measurements given ("38*38", "40 על 30", "35x28"). */
@@ -373,7 +386,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Only when it has no cue of its own: a short question ("מה שעות הפעילות?") keeps its own cues and budget.
   const shortFollowUp = !answersBot && !kw0.knowledge && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && /[\p{L}\p{N}]/u.test(incoming);
   const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || !!storePlatform, why: [...kw0.why, "short_follow_up"] } : kw0;
-  const kw = discovery.noCards ? { ...kw1, products: false } : kw1;
+  // A word of the store's own (2026-11-25, live-build replay, Tehila: "מה לגבי סוליקה בנדנה גינס?" cued no product, no
+  // search ran, and it was handed over; "בנדנה" is her category): when no fixed product word is in the message, the
+  // store's category names and held titles are, so its products are read. Bounded; late or failed, no cue.
+  let kw2 = kw1;
+  if (!kw1.products && !skipModel && !discovery.noCards && storePlatform && d.storeNames && !smallTalk(incoming)) {
+    const pt = await productTurnP;
+    const names = pt ? await Promise.race([d.storeNames(input.tenantId, pt, locale).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), V3_STORE_NAMES_MS))]) : null;
+    if (names && namesStoreWord(incoming, names)) kw2 = { ...kw1, products: true, why: [...kw1.why, "products:store_word"] };
+  }
+  const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
     : discovery.noCards ? { ...cues0, products: false } : cues0;
