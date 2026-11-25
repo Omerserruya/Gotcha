@@ -45,10 +45,16 @@ export function textLanguage(...texts: Array<string | null | undefined>): Busine
   return majorityLanguage(texts, 1) ?? "en";
 }
 
+/**
+ * A stored locale as he or en, else null (2026-11-25, prod: default_locale "English" for GOTCHA, "Hebrew" for Mineraz).
+ * A code, a region code, the English or the Hebrew name; anything else is unknown, never a guess of English.
+ */
 export const localeLanguage = (locale: unknown): BusinessLang | null => {
   const l = String(locale ?? "").trim().toLowerCase();
   if (!l) return null;
-  return l.startsWith("he") || l === "עברית" || l === "hebrew" ? "he" : "en";
+  if (/^(he|iw)([-_].*)?$/.test(l) || l === "hebrew" || l === "עברית") return "he";
+  if (/^en([-_].*)?$/.test(l) || l === "english" || l === "אנגלית") return "en";
+  return null;
 };
 
 export interface BusinessLanguageSource {

@@ -16,7 +16,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
-import { businessLanguage } from "../services/business-language";
+import { businessLanguage, localeLanguage } from "../services/business-language";
 import { Prisma } from "@prisma/client";
 import { authenticate, resolveTenant, requireOnboardingOrActiveTenant, requireRole, prisma, defaultIntegrationAccess, normalizeGuardrails, GuardrailsError, requireEntitlement, requireCapacity } from "@chatcenter/shared";
 import {
@@ -100,10 +100,12 @@ function buildSeededGreeting(lang: string, draft: BuilderDraftSnapshot, seeded: 
 }
 
 async function resolveLocale(tenantId: string, bodyLocale: unknown): Promise<string> {
-  if (typeof bodyLocale === "string" && bodyLocale.length >= 2) return bodyLocale.toLowerCase();
+  // he or en only: a stored "Hebrew" (Mineraz, 2026-11-25) missed every he/en table and ran the builder in English.
+  const asked = localeLanguage(bodyLocale);
+  if (asked) return asked;
   try {
     const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } });
-    return ((t as any)?.defaultLocale || "en").toLowerCase();
+    return localeLanguage((t as any)?.defaultLocale) ?? "en";
   } catch {
     return "en";
   }

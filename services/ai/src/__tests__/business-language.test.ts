@@ -15,7 +15,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
   },
 }));
 
-import { businessLanguage, majorityLanguage, clearBusinessLanguageCache, textLanguage, CACHE_MS, type BusinessLanguageSource } from "../services/business-language";
+import { businessLanguage, majorityLanguage, clearBusinessLanguageCache, textLanguage, localeLanguage, CACHE_MS, type BusinessLanguageSource } from "../services/business-language";
 import { tenantPromptLanguage } from "../services/historical-intelligence/stage-utils";
 import { generateIdentityBlock } from "../services/agent-config-generator";
 import { buildQuestionsPrompt, buildJudgePrompt, computeScore, type ReadinessContext } from "../services/agent-readiness.service";
@@ -145,5 +145,20 @@ describe("★ the readiness questions", () => {
     expect(r.totals).toEqual({ full: 2, partial: 0, none: 0, total: 2, offTopic: 3 });
     expect(computeScore([q("full"), q("none")]).score).toBe(50);
     expect(computeScore([q("full"), q("none")]).totals).toEqual({ full: 1, partial: 0, none: 1, total: 2 });
+  });
+});
+
+describe("★ a stored locale, normalized (prod 2026-11-25: \"English\" and \"Hebrew\" in default_locale)", () => {
+  it("codes, region codes and names; unknown words are null, never English", () => {
+    for (const v of ["he", "he-IL", "iw", "Hebrew", "עברית"]) expect(localeLanguage(v)).toBe("he");
+    for (const v of ["en", "en-US", "English", "אנגלית"]) expect(localeLanguage(v)).toBe("en");
+    for (const v of ["", null, "French", "henna", "eng"]) expect(localeLanguage(v)).toBeNull();
+  });
+  it("a workspace stored as \"Hebrew\" with too little text of its own is Hebrew; an unknown word falls to English at the end", async () => {
+    DB.locale = "Hebrew";
+    expect(await businessLanguage("t9")).toBe("he");
+    clearBusinessLanguageCache();
+    DB.locale = "French";
+    expect(await businessLanguage("t9")).toBe("en");
   });
 });
