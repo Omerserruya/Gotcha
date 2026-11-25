@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -1572,7 +1572,7 @@ describe("★ replay of 0fbca75a (2026-11-25): the club's discount, the variant 
     expect(cleanSearchArgs({ query: w } as any, w).query).toBe("סוליקה בנדנה גינס");
   });
   it("the prompt: a product not in the named colour or material is answered with the ones it comes in", () => {
-    expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("say which ones it does\n  come in, from its data. That is the answer, not a handoff.");
+    expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("That is\n  the answer, not a handoff. A missing fact (a price, a policy, a time) or a product that is not in the data at all:\n  handoff.");
   });
 });
 
@@ -1701,5 +1701,63 @@ describe("★ replay of f5a1c7f2 (2026-11-25): modal pass lines, a slash form sa
     const r = await runV3Turn(say("המידות של הבסיס 38*38"), d);
     expect(r.reply).not.toContain("נשלחו");
     expect(r.reply).toBe(`נשמח לעזור גם בכל שאלה נוספת על המשטחים. ${HAND}`);
+  });
+});
+
+describe("★ a variant the store does not have is the answer (Omer, 2026-11-25: replaces the 24.11 hand-over for variants)", () => {
+  const withProducts = (products: any[], responses: any[]) => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps(responses, { knowledge: vi.fn(async () => "") });
+    d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: products } : { ok: true, result: [] }));
+    return d;
+  };
+  it("★ Teva: \"יש לכם קמח תורמוס לבן מתוק?\" is answered with what exists, no hand-over", async () => {
+    const REPLY = "יש קמח תורמוס במשקל, לבן מתוק לא מופיע אצלנו כרגע.";
+    const d = withProducts([{ id: 31, name: "קמח תורמוס במשקל", price: "24", stock_status: "instock" }], [respond({ reply: REPLY })]);
+    const r = await runV3Turn(say("הי, יש לכם קמח תורמוס לבן מתוק?"), d);
+    expect(r.reply).toBe(REPLY);
+    expect(r.trace.outcome).not.toBe("handoff");
+  });
+  it("★ Tehila: the Soliqa bandana in jeans is answered with the colour it has", async () => {
+    const REPLY = "יש בנדנת סוליקה בצבע פוקסיה, אבל דגם ג׳ינס לא מופיע כאן.";
+    const d = withProducts([{ id: 11, name: "סוליקה", price: "79", stock_status: "instock", categories: [{ name: "בנדנות" }], description: "בנדנה בפוקסיה" }], [respond({ reply: REPLY })]);
+    const r = await runV3Turn(say("יש לכם בנדנה סוליקה בצבע ג׳ינס?"), d);
+    expect(r.reply).toBe(REPLY);
+    expect(r.trace.outcome).not.toBe("handoff");
+  });
+  it("★ \"שקוף\": the store has pads but none transparent: \"אין שקוף, יש X\"", async () => {
+    const REPLY = "משטח שקוף לא מופיע אצלנו כרגע, יש את סמובי אלכסה עם בסיס פרספקס.";
+    const d = withProducts([{ id: 1433, name: "סמובי אלכסה - משטח הזזה 35*28 ס\"מ", price: "149", stock_status: "instock", description: "בסיס : פרספקס" }],
+      [respond({ reply: REPLY, claims: [{ kind: "material", value: "פרספקס", sourceId: "P1" }] })]);
+    const r = await runV3Turn(say("האם יש משטח שקוף?"), d);
+    expect(r.reply).toBe(REPLY);
+    expect(r.trace.outcome).not.toBe("handoff");
+  });
+  it("\"לא מופיע לי\" for the variant (the model's own not-known form): the variant line is kept, not cut", async () => {
+    const REPLY = "יש קמח תורמוס במשקל, לבן מתוק לא מופיע לי כרגע.";
+    const d = withProducts([{ id: 31, name: "קמח תורמוס במשקל", price: "24", stock_status: "instock" }], [respond({ reply: REPLY })]);
+    const r = await runV3Turn(say("הי, יש לכם קמח תורמוס לבן מתוק?"), d);
+    expect(r.reply).toBe(REPLY);
+  });
+  it("a missing FACT still goes to a person: the price is not stated", async () => {
+    const d = withProducts([{ id: 31, name: "קמח תורמוס במשקל", stock_status: "instock" }], [respond({ reply: "יש קמח תורמוס במשקל, המחיר לא מצוין כאן." })]);
+    const r = await runV3Turn(say("כמה עולה קמח תורמוס?"), d);
+    expect(String(r.reply).endsWith(HAND)).toBe(true);
+  });
+  it("a product not in the data at all still goes to a person", async () => {
+    const d = withProducts([], [respond({ reply: "קמח תורמוס לבן מתוק לא מופיע אצלנו כרגע." })]);
+    const r = await runV3Turn(say("הי, יש לכם קמח תורמוס לבן מתוק?"), d);
+    expect(String(r.reply).endsWith(HAND)).toBe(true);
+  });
+  it("the predicate: a variant beside a named product; never a fact; never with no product", () => {
+    const shown = [{ ref: "31", title: "קמח תורמוס במשקל" }] as any;
+    expect(variantAnswered("יש קמח תורמוס במשקל, לבן מתוק לא מופיע אצלנו כרגע.", shown)).toBe(true);
+    expect(variantAnswered("יש קמח תורמוס במשקל, המחיר לא מצוין.", shown)).toBe(false);
+    expect(variantAnswered("לבן מתוק לא מופיע אצלנו כרגע.", shown)).toBe(false);
+    expect(variantAnswered("יש קמח תורמוס במשקל, לבן מתוק לא מופיע.", [])).toBe(false);
+    // A fact said as "not there" is still a fact: shipping to Eilat.
+    expect(variantAnswered("יש קמח תורמוס במשקל, משלוח לאילת לא מופיע אצלנו.", shown)).toBe(false);
+    // Not stated is not "not there": the data is silent, a person checks (the bubon).
+    expect(variantAnswered("יש קמח תורמוס במשקל, ולא מצוין אם יש לבן מתוק.", shown)).toBe(false);
   });
 });

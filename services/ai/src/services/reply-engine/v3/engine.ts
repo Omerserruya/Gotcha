@@ -317,6 +317,30 @@ export function missingWhatSheAsked(reply: string, incoming: string): boolean {
   return nk.some((x) => askStems(x).some((st) => asked.has(st) && !answered.has(st)));
 }
 
+/** What a missing FACT is about (a price, a policy, a time): never a variant, always a person (Omer 2026-11-24/25). */
+const FACT_ASK = /(?<![\u0590-\u05FF])[והבלמש]?(?:מחיר|מחירים|עולה|עולים|עלות|תשלום|משלוח|משלוחים|מדיניות|החזר|החזרה|החלפה|אחריות|מתי|זמן|זמנים|שעות|שעה|תאריך|מועד|הנחה|הנחות|קופון|מבצע)(?![\u0590-\u05FF])|₪|\b(?:price|cost|shipping|delivery|policy|refund|return|warranty|when|time|hours|date|discount|coupon)\b/iu;
+/**
+ * The not-stated part is a VARIANT of a product this turn's data has (Omer, 2026-11-25, via the Supervisor: "יש קמח
+ * תורמוס במשקל; לבן מתוק לא מופיע אצלנו כרגע" is the answer, with no hand-over; it replaces the 24.11 "שקוף" hand-over
+ * for variants): the answered part names a product of the turn's data, and no not-stated clause is about a fact
+ * (price, policy, time). A missing fact, or no product named (whether it exists at all), stays a person's.
+ */
+export function variantAnswered(reply: string, shown: ShownProduct[]): boolean {
+  const clauses = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter(Boolean);
+  const nk = clauses.filter((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x) || VARIANT_MISSING.test(x));
+  if (!nk.length || nk.some((x) => FACT_ASK.test(x))) return false;
+  // "Not there" (the data shows what exists, and the asked one is not among it), never "not stated" (the data is silent:
+  // "לא מצוין אם יש יותר ממידה אחת" stays a person's, the bubon replay of 2026-11-25).
+  if (nk.some((x) => !VARIANT_MISSING.test(x) || NOT_STATED_WORD.test(x))) return false;
+  const answered = clauses.filter((x) => !nk.includes(x)).join(". ");
+  return !!answered && (shown ?? []).length > 0 && namedByWord(answered, shown).length > 0;
+}
+const NOT_STATED_WORD = /(?<![\u0590-\u05FF])(?:מצוין|מצוינ(?:ת|ים|ות)|מפורט|מפורטת|ידוע|ידועה)(?![\u0590-\u05FF])|\b(?:stated|listed|mentioned|known)\b/iu;
+/** The reply says something is not there ("לא מופיע אצלנו"), not that it is not stated. */
+export const saysNotThere = (reply: string) => String(reply ?? "").split(/[.;,!?\n]+/).some((x) => VARIANT_MISSING.test(x) && !NOT_STATED_WORD.test(x));
+/** "לא מופיע אצלנו", "אין ... ב...", "לא קיים": what a reply says of a variant the data does not have. */
+const VARIANT_MISSING = /(?<![\u0590-\u05FF])(?:לא\s+(?:מופיע(?:ה|ים|ות)?|קיים|קיימת|קיימים|קיימות|זמין|זמינה)|אין\s+(?:לנו\s+)?(?:[\u0590-\u05FF]+\s+){0,2}?(?:ב|כרגע))(?![\u0590-\u05FF])/u;
+
 export function groundedAnswer(reply: string, claims: V3Claim[], sources: Map<string, V3Source>): boolean {
   const kept = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x)).join(" ");
   const ws = kept.split(/\s+/).filter(Boolean);
@@ -740,7 +764,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // ("המידות לא מצוינות; הוא מתואר כקומפקטי") is still an answer.
       const answered = o.reply.split(/[.;,!?\n]+/).map((x) => x.trim()).filter((x) => x && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !claimsTeam(x)).join(" ").split(/\s+/).filter(Boolean).length >= 4;
       // Not known about what she asked: the code adds the hand-over beside the answer (missingWhatSheAsked), no re-ask.
-      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered && !missingWhatSheAsked(o.reply, incoming)) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
+      if (!o.handoff && (saysNotKnown(o.reply) || V3_NOT_KNOWN.test(o.reply)) && !answered && !missingWhatSheAsked(o.reply, incoming) && !variantAnswered(o.reply, pf.shown)) st.push("the reply says something is not known: answer from the context or a tool, or set handoff");
       // Long dashes are no re-ask: every outbound text is normalised.
       // "No matching product" only after the store was searched (2026-11-23, prod replay: the mixer's measurements).
       if (NO_MATCH.test(o.reply) && !records.some((r) => /(?:list_products|search_products|get_product)$/.test(r.tool)) && !pf.blocks.some((b) => b.id.startsWith("P"))) st.push("the reply says no product fits, and the store was not searched: search it (the product search tool) with the customer's details first");
@@ -826,10 +850,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
   // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the
   // answer stays beside the approved line. Omer: truly missing goes to a human.
-  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && missingWhatSheAsked(out.reply, incoming)) {
+  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && missingWhatSheAsked(out.reply, incoming) && !variantAnswered(out.reply, pf.shown)) {
     out = { ...out, handoff: "what the customer asked is not stated" };
     handoff = out.handoff;
     (trace as any).handoffAddedForMissing = true;
+  }
+  // "Not there" with no product of this turn's data named: whether the store has it at all is a person's (Omer,
+  // 2026-11-25). The reply stays beside the line, as above.
+  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && saysNotThere(out.reply) && namedByWord(out.reply, pf.shown).length === 0) {
+    out = { ...out, handoff: "the product she asked for is not in the data" };
+    handoff = out.handoff;
+    (trace as any).notThereHandoff = true;
   }
   // Superseded before anything was done: nothing is written, the next turn answers every message.
   live();
@@ -865,7 +896,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
   // The model's hand-over beside a grounded answer (2026-11-23, replay: "הטינט עמיד. על עמידות הגלוס לא מצוין" + a
   // hand-over): the answer stands and the hand-over goes. One rule: hand over only when the reply does not answer.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources) && !missingWhatSheAsked(reply, incoming)) {
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources) && (!missingWhatSheAsked(reply, incoming) || variantAnswered(reply, pf.shown))) {
     (trace as any).handoffDroppedForAnswer = out.handoff;
     handoff = null;
   }
@@ -920,7 +951,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   // A "not stated" sentence is never the answer itself (2026-11-25, replay of ed405a6e, Alea: "...מי מתאם את הפרטים ומתי היא
   // תגיע לא מצוין" went out with no hand-over): it goes when an answer remains; when nothing does, a real hand-over.
-  if (!handoff && out && !skipModel && reply && (saysNotKnown(reply) || V3_NOT_KNOWN.test(reply))) {
+  // A variant the data does not have, said beside the product that does exist, is the answer itself: it stays.
+  if (!handoff && out && !skipModel && reply && (saysNotKnown(reply) || V3_NOT_KNOWN.test(reply)) && !variantAnswered(reply, pf.shown)) {
     const sentences = (reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
     const left = sentences.map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim();
     if (left.split(/\s+/).filter(Boolean).length >= 4) {
