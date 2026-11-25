@@ -185,6 +185,14 @@ export function withoutStrayLetter(reply: string, locale: "he" | "en"): string {
     ? s.replace(/(^|[\s"'(\[])[A-Za-z](?=[\u0590-\u05FF]{2,})/g, "$1")
     : s.replace(/(^|[\s"'(\[])[\u0590-\u05FF](?=[A-Za-z]{2,})/g, "$1");
 }
+/** A hand-over reason that cites an owner rule ("owner rule 1: ...", as V3_OWNER_HANDOVER_HOW asks). */
+const OWNER_RULE_CITED = /\bowner\s+rule\s*\d|כלל\s+(?:של\s+)?(?:הבעלים|העסק)\s*\d?/iu;
+/** The reason says the rule's condition does not hold (yet): "not met", "not yet", "לא נשלחו", "עדיין לא", "כעת נשלח דגם בלבד". */
+const CONDITION_NOT_MET = /\b(?:not|isn['’]t|wasn['’]t|hasn['’]t|haven['’]t|aren['’]t)\s+(?:yet\s+)?(?:been\s+)?(?:met|satisfied|fulfilled|the\s+case|given|sent|provided)\b|\bnot\s+yet\b|(?<![\u0590-\u05FF])(?:לא\s+(?:מתקיים|מתקיימ(?:ת|ים|ות)|התקיים|התקיימ(?:ה|ו)|נשלח(?:ה|ו)?|ניתנ(?:ה|ו)|ניתן|סופק(?:ה|ו)?)|עדיין\s+לא|טרם|(?:כעת|עכשיו|רק)\s+נשלח(?:ה|ו)?[^;.\n]{0,40}בלבד)(?![\u0590-\u05FF])/iu;
+export function ownerRuleNotMet(reason: string | null | undefined): boolean {
+  const r = String(reason ?? "");
+  return OWNER_RULE_CITED.test(r) && CONDITION_NOT_MET.test(r);
+}
 /** The banned list less what the approved greeting itself says ("היי, איך אפשר לעזור?" holds "איך אפשר לעזור"). */
 const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזור?".includes(b));
 /**
@@ -662,6 +670,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         pf.shown.push(...more.shown);
       }
     }
+  }
+
+  // An owner rule's hand-over whose own reason says the rule's condition is not met (2026-11-25, prod Smoovee: "owner rule
+  // 1: צריך להעביר לנציג כשנשלחות מידות רוחב ועומק בסיס המכשיר; כעת נשלח דגם בלבד"): not taken. The model is asked
+  // again, once, to answer; it hands over on the rule only once the condition holds.
+  if (out?.handoff && !skipModel && ownerRuleNotMet(out.handoff)) {
+    (trace as any).ownerRuleNotMet = String(out.handoff).slice(0, 200);
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: "Not sent: your handoff reason says the owner rule's condition is not met yet. Hand over on an owner rule only when its condition is met in this conversation now. Answer the customer instead; when the rule waits for details she has not given, ask for them. Set handoff only for another real reason." });
+    const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    if (a && typeof a.reply === "string") {
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+      respondId = r2?.toolCalls?.[0]?.id ?? respondId;
+    }
+    // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
+    // engine cannot write it; the hand-over stands, and the trace says so.
+    if (out?.handoff && ownerRuleNotMet(out.handoff)) (trace as any).ownerRuleNotMetAgain = true;
   }
 
   // ── Verify: one re-ask with the reason, then a hand-over ──

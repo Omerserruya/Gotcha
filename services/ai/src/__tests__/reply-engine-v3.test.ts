@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -1573,5 +1573,40 @@ describe("★ replay of 0fbca75a (2026-11-25): the club's discount, the variant 
   });
   it("the prompt: a product not in the named colour or material is answered with the ones it comes in", () => {
     expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("say which ones it does\n  come in, from its data. That is the answer, not a handoff.");
+  });
+});
+
+describe("★ an owner rule hands over only when its condition holds (2026-11-25, prod Smoovee nightly)", () => {
+  const PROD_REASON = "owner rule 1: צריך להעביר לנציג כשנשלחות מידות רוחב ועומק בסיס המכשיר; כעת נשלח דגם בלבד";
+  it("the reason negates the condition: the prod reason and its kin", () => {
+    expect(ownerRuleNotMet(PROD_REASON)).toBe(true);
+    expect(ownerRuleNotMet("owner rule 2: the base measurements were not given yet")).toBe(true);
+    expect(ownerRuleNotMet("owner rule 1: עדיין לא נשלחו מידות")).toBe(true);
+    expect(ownerRuleNotMet("owner rule 1: טרם התקבלו מידות הבסיס")).toBe(true);
+  });
+  it("a rule that applies, or a hand-over that names no rule, is not touched", () => {
+    expect(ownerRuleNotMet("owner rule 1: הלקוחה שלחה מידות רוחב ועומק 38×38")).toBe(false);
+    expect(ownerRuleNotMet("owner rule 1: the customer sent the base width and depth")).toBe(false);
+    expect(ownerRuleNotMet("the price is not stated")).toBe(false);
+    // Not about an owner rule: the not-met words alone are another hand-over's business.
+    expect(ownerRuleNotMet("the base size was not given yet")).toBe(false);
+    expect(ownerRuleNotMet(null)).toBe(false);
+  });
+  it("★ the prod hand-over is asked again, and the answer goes out with no hand-over", async () => {
+    const d = deps([
+      respond({ reply: "", handoff: PROD_REASON }),
+      respond({ reply: "כדי להתאים משטח צריך את רוחב ועומק הבסיס של המכשיר, מה המידות?" }),
+    ]);
+    const r = await runV3Turn(say("יש לי ninja foodi קטן"), d);
+    expect(r.reply).toBe("כדי להתאים משטח צריך את רוחב ועומק הבסיס של המכשיר, מה המידות?");
+    expect((r.trace as any).ownerRuleNotMet).toBe(PROD_REASON);
+    const reasked = JSON.stringify((d.generate.mock.calls.at(-1) as any[])[0].messages);
+    expect(reasked).toContain("your handoff reason says the owner rule's condition is not met yet");
+  });
+  it("asked again and still not met: the hand-over stands (never a guess), and the trace says so", async () => {
+    const d = deps([respond({ reply: "", handoff: PROD_REASON }), respond({ reply: "", handoff: PROD_REASON }), respond({ reply: "", handoff: PROD_REASON })]);
+    const r = await runV3Turn(say("יש לי ninja foodi קטן"), d);
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).ownerRuleNotMetAgain).toBe(true);
   });
 });
