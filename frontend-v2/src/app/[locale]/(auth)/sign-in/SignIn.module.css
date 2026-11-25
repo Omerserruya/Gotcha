@@ -15,6 +15,21 @@
   }
 
   /*
+   * ★★ THE SIGN-IN SCREENS DO NOT MOVE (Omer on the iPhone app, 2026-11-25)
+   * The frame is the screen's own height, so the document has nothing to
+   * scroll: while a frame is on the page, the page itself neither scrolls
+   * sideways nor rubber-bands. The form scrolls inside `.surface` only when
+   * it cannot fit (a small phone with the keyboard up), and that scroll does
+   * not hand its bounce on to the page.
+   */
+  :root:has(.frame),
+  :root:has(.frame) body {
+    overflow: hidden;
+    overflow-x: clip;
+    overscroll-behavior: none;
+  }
+
+  /*
    * ═════════════════════════════════════════════════════════════════════════
    * ★★ 508px IS THE DESIGN'S NUMBER, NOT A CHOICE
    * ═════════════════════════════════════════════════════════════════════════
@@ -396,7 +411,9 @@
     align-items: center;
     justify-content: center;
     padding: var(--space-40);
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: none;
   }
 
   /*
