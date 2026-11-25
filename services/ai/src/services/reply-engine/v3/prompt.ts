@@ -130,7 +130,7 @@ export function buildV3MicroPrefix(i: { businessName: string; agentName: string;
     "- A thanks or a goodbye: a short warm acknowledgement. No question.",
     "- A yes or a no that answers your last question: answer it in one line from the conversation; if it needs anything you do not have, set handoff.",
     "- State no fact about products, prices, orders or policies (claims stay empty).",
-    i.locale === "he" ? `- Hebrew. ${i.feminine ? "Address the customer in the feminine." : "Address the customer neutrally (plural or impersonal forms), never a slash form like ספר/י."} Never write: ${i.banned.join(" | ")}` : "- English, neutral.",
+    i.locale === "he" ? `- Write in Hebrew only, never a word of English. ${i.feminine ? "Address the customer in the feminine." : "Address the customer neutrally (plural or impersonal forms), never a slash form like ספר/י."} Never write: ${i.banned.join(" | ")}` : "- Write in English only, neutral.",
     `(prompt ${V3_PROMPT_VERSION} micro)`,
   ].join("\n");
 }

@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -1428,5 +1428,48 @@ describe("★ the replay of e0e49965 (2026-11-25), run 2: \"צריך להעבי�
     expect(r.handoff).not.toBeNull();
     expect(r.reply).toBe(HAND);
     expect((r.trace as any).transferHandoff).toBe(true);
+  });
+});
+
+describe("★ the customer's language (2026-11-25, live-build replay, Tehila: \"תודה\" -> \"אYou're welcome\")", () => {
+  it("★ \"תודה\" answered in English on the micro route: the fixed Hebrew line goes instead", async () => {
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: "אYou're welcome" })]));
+    expect(r.trace.router).toBe("micro");
+    expect(r.reply).toBe("בשמחה!");
+    expect(r.trace as any).toMatchObject({ wrongScript: true, template: true });
+  });
+  it("the same after an English history: the customer's latest Hebrew message makes the turn Hebrew", async () => {
+    const at = new Date();
+    H.history = [
+      { direction: "INBOUND", body: "Hello, do you ship to London? I would like to order two bandanas for my daughters", createdAt: at },
+      { direction: "OUTBOUND", body: "Hi, yes we ship worldwide, it takes about ten business days.", createdAt: at },
+      { direction: "INBOUND", body: "Great, and what sizes do the bandanas come in please?", createdAt: at },
+      { direction: "OUTBOUND", body: "They come in one size that fits most, ninety by ninety.", createdAt: at },
+    ];
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: "You're welcome!" })]));
+    expect(r.reply).toBe("בשמחה!");
+  });
+  it("a real answer in the wrong language is never sent: a hand-over", async () => {
+    // No claim in it, so only the language stops it.
+    const r = await runV3Turn(say("אפשר לשאול משהו על ההזמנה?"), deps([respond({ reply: "Sure, go ahead and ask.", claims: [] })], { knowledge: vi.fn(async () => "") }));
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).wrongScript).toBe(true);
+  });
+  it("a Hebrew reply with English product names is Hebrew; a stray letter of the other script is dropped", async () => {
+    expect(wrongScript("יש לנו Velvet Matte Lipstick ו-Glossy Lip Oil", "he")).toBe(false);
+    expect(wrongScript("אYou're welcome", "he")).toBe(true);
+    expect(wrongScript("https://tehila.co.il/x", "he")).toBe(false);
+    expect(wrongScript("בשמחה!", "en")).toBe(true);
+    expect(withoutStrayLetter("aבשמחה!", "he")).toBe("בשמחה!");
+    expect(withoutStrayLetter("המפה עשויה בPVC עמיד", "he")).toBe("המפה עשויה בPVC עמיד");
+    expect(withoutStrayLetter("אYou're welcome", "en")).toBe("You're welcome");
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: "aבשמחה!" })]));
+    expect(r.reply).toBe("בשמחה!");
+    expect((r.trace as any).strayLetter).toBe(true);
+  });
+  it("a Hebrew thanks answered in Hebrew is sent as written", async () => {
+    const r = await runV3Turn(say("תודה"), deps([respond({ reply: "בכיף, תמיד כאן!" })]));
+    expect(r.reply).toBe("בכיף, תמיד כאן!");
+    expect((r.trace as any).wrongScript).toBeUndefined();
   });
 });

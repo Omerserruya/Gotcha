@@ -147,6 +147,27 @@ export function smallTalkLine(incoming: string, locale: "he" | "en"): string {
   if (locale === "he") return greet ? "היי, איך אפשר לעזור?" : "בשמחה!";
   return greet ? "Hi, how can I help?" : "You're welcome!";
 }
+/**
+ * A reply in the customer's language (2026-11-25, live-build replay, Tehila: "תודה" -> "אYou're welcome", sent).
+ * wrongScript: a Hebrew conversation's reply with no Hebrew word at all and some Latin text, or the other way round.
+ * Links and emails do not count. Product names in English inside a Hebrew reply are fine: one Hebrew word is enough.
+ */
+export function wrongScript(reply: string, locale: "he" | "en"): boolean {
+  const t = String(reply ?? "").replace(/https?:\/\/\S+|\S+@\S+/g, " ");
+  const heWords = (t.match(/[\u0590-\u05FF]{2,}/g) ?? []).length;
+  const enWords = (t.match(/[A-Za-z]{2,}/g) ?? []).length;
+  return locale === "he" ? heWords === 0 && enWords > 0 : enWords === 0 && heWords > 0;
+}
+/**
+ * A single letter of the other script glued to the front of a word ("אYou're", "aשלום"): dropped. A Hebrew prefix
+ * letter before a Latin name in a Hebrew reply ("בPVC") is Hebrew grammar and stays.
+ */
+export function withoutStrayLetter(reply: string, locale: "he" | "en"): string {
+  const s = String(reply ?? "");
+  return locale === "he"
+    ? s.replace(/(^|[\s"'(\[])[A-Za-z](?=[\u0590-\u05FF]{2,})/g, "$1")
+    : s.replace(/(^|[\s"'(\[])[\u0590-\u05FF](?=[A-Za-z]{2,})/g, "$1");
+}
 /** The banned list less what the approved greeting itself says ("היי, איך אפשר לעזור?" holds "איך אפשר לעזור"). */
 const MICRO_BANNED = BANNED_HE.filter((b) => !"היי, איך אפשר לעזור?".includes(b));
 /**
@@ -708,6 +729,30 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff) sideEffect = true;
   const line = HANDOFF_LINE[locale];
   let reply: string | null = out?.reply?.trim() || null;
+  // The customer's language, before every other gate (2026-11-25, Tehila "אYou're welcome"): a stray letter of the other
+  // script goes; a reply in the other script is never sent. Small talk gets its fixed line; a real answer is handed over.
+  if (reply && out && !skipModel) {
+    // conversationLocale counts the customer's latest message first, so "תודה" is a Hebrew turn.
+    const lang = locale;
+    const cleaned = withoutStrayLetter(reply, lang);
+    if (cleaned !== reply) { reply = cleaned; out = { ...out, reply: cleaned }; (trace as any).strayLetter = true; }
+    if (wrongScript(reply, lang)) {
+      (trace as any).wrongScript = true;
+      if (router === "micro") {
+        reply = smallTalkLine(incoming, lang);
+        out = { reply, claims: [], handoff: null };
+        (trace as any).template = true;
+      } else if (!handoff) {
+        handoff = "the reply was not in the customer's language";
+        sideEffect = true;
+        out = { ...out, reply: "", handoff };
+        reply = null;
+      } else {
+        out = { ...out, reply: "" };
+        reply = null;
+      }
+    }
+  }
   // Never a question and a hand-over together. The model's own hand-over beside a question it asks the customer: the
   // question goes and the hand-over does not (2026-11-23, prod replay: most of v3's extra hand-overs were a clarifying
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
