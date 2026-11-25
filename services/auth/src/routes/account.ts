@@ -573,15 +573,15 @@ async function termsAccepted(memberships: { id: string; tenantId: string }[]): P
 
 /**
  * The language the app should land in after sign-in (Frontend-Team, 2026-11-25: a Hebrew account on an English browser
- * worked in /en/ everywhere): the person's own interface language (User.locale, PUT /me/locale), else the workspace's
- * (Tenant.defaultLocale), else null (leave the URL as it is). Only "he" or "en".
+ * worked in /en/ everywhere): the person's own interface language (User.locale, PUT /me/locale), else null, which
+ * leaves the browser's choice. Only "he" or "en".
+ * Not Tenant.defaultLocale (the Supervisor, 2026-11-25): its column default is "en", so a workspace that never chose
+ * would push a Hebrew owner on a Hebrew browser into /en/. It comes back after the default_locale backfill.
  */
-export function signInLocale(userLocale: unknown, tenantLocale: unknown): "he" | "en" | null {
-  for (const v of [userLocale, tenantLocale]) {
-    const l = String(v ?? "").trim().toLowerCase();
-    if (l.startsWith("he")) return "he";
-    if (l.startsWith("en")) return "en";
-  }
+export function signInLocale(userLocale: unknown): "he" | "en" | null {
+  const l = String(userLocale ?? "").trim().toLowerCase();
+  if (l.startsWith("he")) return "he";
+  if (l.startsWith("en")) return "en";
   return null;
 }
 
@@ -591,11 +591,8 @@ router.post("/security/sign-in", async (req: Request, res: Response): Promise<vo
   const { userId, tenantId } = req.user!;
   // Best-effort like the rest of the record: a failed read is null, never a failed sign-in.
   await quietly("locale", async () => {
-    const [user, tenant] = await Promise.all([
-      prisma.user.findFirst({ where: { id: userId, tenantId }, select: { locale: true } }),
-      prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }),
-    ]);
-    answer.locale = signInLocale(user?.locale, tenant?.defaultLocale);
+    const user = await prisma.user.findFirst({ where: { id: userId, tenantId }, select: { locale: true } });
+    answer.locale = signInLocale(user?.locale);
   });
   try {
     const { identity, google, signIn, method } = await latestSignInOf(req);

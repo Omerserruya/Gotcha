@@ -1139,24 +1139,31 @@ describe("POST /terms/accept", () => {
   });
 });
 
-// Frontend-Team, 2026-11-25: the landing language after sign-in. The person's own interface language, else the
-// workspace's, else null (the URL stays as it is). Best-effort: a failed read never fails the sign-in.
+// Frontend-Team, 2026-11-25: the landing language after sign-in. The person's own interface language, else null (the
+// browser's choice stays). Never the workspace's column, whose default "en" is no choice. Best-effort.
 import { signInLocale } from "../routes/account";
 describe("★ the landing language", () => {
-  it("the person's own language first, then the workspace's, else null; only he or en", () => {
-    expect(signInLocale("he", "en")).toBe("he");
-    expect(signInLocale(null, "he-IL")).toBe("he");
-    expect(signInLocale("en-US", "he")).toBe("en");
-    expect(signInLocale("", null)).toBeNull();
-    expect(signInLocale("ar", "fr")).toBeNull();
+  it("the person's own language, else null; only he or en", () => {
+    expect(signInLocale("he")).toBe("he");
+    expect(signInLocale("en-US")).toBe("en");
+    expect(signInLocale("")).toBeNull();
+    expect(signInLocale(null)).toBeNull();
+    expect(signInLocale("ar")).toBeNull();
   });
-  it("★ the sign-in answer carries it: a Hebrew account on an English workspace lands in he", async () => {
+  it("★ set: that locale, whatever the workspace says (a Hebrew account on an English workspace lands in he)", async () => {
     H.userLocale = { u1: "he" };
     H.tenantLocale = { t1: "en" };
     expect((await post()).body.locale).toBe("he");
-    H.userLocale = { u1: null };
+    H.userLocale = { u1: "en" };
     H.tenantLocale = { t1: "he" };
-    expect((await post()).body.locale).toBe("he");
+    expect((await post()).body.locale).toBe("en");
+  });
+  it("★ unset: null, so the browser's choice stays; the workspace's \"en\" alone, or even \"he\", is not used", async () => {
+    H.userLocale = { u1: null };
+    H.tenantLocale = { t1: "en" };
+    expect((await post()).body.locale).toBeNull();
+    H.tenantLocale = { t1: "he" };
+    expect((await post()).body.locale).toBeNull();
   });
   it("a failed read is null and the sign-in answers as before", async () => {
     H.failLocale = true;
