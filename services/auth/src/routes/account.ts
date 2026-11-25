@@ -44,6 +44,7 @@ import {
 import { sendEmailChangeVerification } from "../services/notification.service";
 import { googleSourceSlug, hasAnotherWayIn, emailChangeGoogleStep } from "../lib/google-sign-in";
 import { acceptanceOf, termsConsentRows, TERMS_PURPOSE } from "../lib/terms-consent";
+import { normalizeWorkspaceLocale } from "../lib/workspace-locale";
 
 const router = Router();
 router.use(authenticate);
@@ -86,7 +87,8 @@ router.get("/", async (req: Request, res: Response): Promise<void> => {
     user,
     departmentName: member?.department?.name ?? null,
     tenantName: tenant?.name ?? null,
-    tenantDefaultLocale: tenant?.defaultLocale ?? "en",
+    // he or en only (2026-11-25: a stored "English"/"Hebrew" reached the app raw).
+    tenantDefaultLocale: normalizeWorkspaceLocale(tenant?.defaultLocale) ?? "en",
   });
 });
 
