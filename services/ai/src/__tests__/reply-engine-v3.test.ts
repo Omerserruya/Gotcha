@@ -42,7 +42,7 @@ import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
-import { buildV3Prefix } from "../services/reply-engine/v3/prompt";
+import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache } from "../services/connectors/woocommerce.adapter";
 import { defersCheck } from "../services/reply-engine/gates";
@@ -1293,5 +1293,33 @@ describe("★ never a fragment (2026-11-25, prod Smoovee and Alea)", () => {
     expect(r.handoff).not.toBeNull();
     expect(r.reply).not.toContain("לא מצוינים");
     expect(r.reply).toBe(`אפשר לבחור מידה בעמוד המפה; מפות בהתאמה אישית הן בצבע חלק. ${HAND}`);
+  });
+});
+
+describe("★ the replay of c458051e with Smoovee's owner rule (2026-11-24)", () => {
+  it("★ the owner's hand-over rules are said in v3's terms: no handoff_rule field, nothing about a person", () => {
+    const p = { agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" } as any, locale: "he" as const, skills: [], channel: "WEBCHAT", cardsChannel: true,
+      ownerRules: { rules: [], handover: ["הלקוח שלח את המידות של בסיס המכשיר: מעבירים לנציג."], never: [] } } as any;
+    const prefix = buildV3Prefix(p);
+    expect(prefix).toContain("הלקוח שלח את המידות של בסיס המכשיר");
+    expect(prefix).toContain(V3_OWNER_HANDOVER_HOW);
+    expect(prefix).not.toContain("handoff_rule");
+    expect(prefix).not.toContain("tell the customer a person from the team will continue here");
+  });
+  it("★ \"איזו אפשרות מתאימה לך?\" with no option named: asked again, and the reply names them", async () => {
+    // As on the replay, with no size in it (so nothing else asks it again): only the dead choice.
+    const first = respond({ reply: "היי! אין דגם בגודל הזה בדיוק. איזו אפשרות מתאימה לך?" });
+    const second = respond({ reply: "אין דגם בדיוק 40×40. הכי קרוב סמובי אליס 31×41 או סמובי אסף 46×33. מה מידות הבסיס?", claims: [{ kind: "size", value: "31×41", sourceId: "K1" }] }, "r2");
+    const d = deps([first, second]);
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nסמובי אליס 31×41 ס״מ. סמובי אסף 46×33 ס״מ.");
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.trace.reasked).toBe(true);
+    expect(r.reply).toContain("סמובי אליס");
+  });
+  it("a choice that names its options is no dead question", async () => {
+    const d = deps([respond({ reply: "יש סמובי אליס 31×41 או סמובי אסף 46×33. איזו אפשרות מתאימה לך?", claims: [{ kind: "size", value: "31×41", sourceId: "K1" }] })]);
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nסמובי אליס 31×41 ס״מ. סמובי אסף 46×33 ס״מ.");
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.trace.reasked).toBe(false);
   });
 });

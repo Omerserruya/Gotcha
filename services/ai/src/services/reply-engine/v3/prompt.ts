@@ -5,8 +5,18 @@
  */
 import { createHash } from "crypto";
 import { buildStablePrefix, PLATFORM_RULES, type PrefixInput } from "../prompt";
+import { OWNER_HANDOVER_HOW } from "../owner-rules";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.1";
+/**
+ * The owner's hand-over rules in v3's own terms (2026-11-24: Smoovee's rule, written for v2's schema, told v3 to set
+ * respond.handoff_rule, a field v3 does not have, and to tell the customer a person will continue, which v3's rules
+ * forbid; the replay's hand-overs changed with it).
+ */
+export const V3_OWNER_HANDOVER_HOW =
+  "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
+  "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
+
+export const V3_PROMPT_VERSION = "reply-engine-v3.2";
 
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
@@ -62,7 +72,7 @@ Rules:
 
 /** The prefix: v2's stable prefix with v3's platform rules in place of v2's. Byte-stable for the same input. */
 export function buildV3Prefix(p: PrefixInput): string {
-  const v2 = buildStablePrefix(p);
+  const v2 = buildStablePrefix(p).split(OWNER_HANDOVER_HOW).join(V3_OWNER_HANDOVER_HOW);
   const body = v2.startsWith(PLATFORM_RULES) ? v2.slice(PLATFORM_RULES.length) : v2;
   return `${V3_RULES}${body}\n\n(prompt ${V3_PROMPT_VERSION})`;
 }
