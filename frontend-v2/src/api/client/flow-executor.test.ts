@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { startFlow, submitStage, completeAuthorization } from './flow-executor';
+import {
+  completeAuthorization,
+  endProviderSession,
+  providerSession,
+  startFlow,
+  submitStage,
+} from './flow-executor';
 
 /**
  * The module that carries the password.
@@ -563,5 +569,76 @@ describe('★★ where a source starts: the provider’s origin, per build (2026
     const m = await import('./flow-executor');
     expect(m.servesSources()).toBe(true);
     expect(m.providerOrigin()).toBe(window.location.origin);
+  });
+});
+
+describe('★★ who the provider already holds, and ending it (Binyamina Market, 2026-11-25)', () => {
+  const url = (i: number) => String(fetchMock.mock.calls[i]![0]);
+
+  it.each([
+    [jsonResponse({ detail: 'no' }, 403), { signedIn: false }],
+    [jsonResponse({ detail: 'no' }, 401), { signedIn: false }],
+    [
+      jsonResponse({ user: { email: 'dana@teva.example', username: 'dana' } }),
+      { signedIn: true, email: 'dana@teva.example' },
+    ],
+    [
+      jsonResponse({ user: { email: '', username: 'akadmin' } }),
+      { signedIn: true, email: 'akadmin' },
+    ],
+    [jsonResponse({ user: {} }), { signedIn: 'unknown' }],
+    [jsonResponse({ detail: 'down' }, 502), { signedIn: 'unknown' }],
+  ])('users/me answering %#', async (response, want) => {
+    fetchMock.mockResolvedValueOnce(response);
+    expect(await providerSession()).toEqual(want);
+    expect(url(0)).toMatch(/\/auth-api\/core\/users\/me\/$/);
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ credentials: 'same-origin' });
+  });
+
+  it('a thrown fetch is unknown, never nobody', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await providerSession()).toEqual({ signedIn: 'unknown' });
+  });
+
+  it('★★ ends it with the BRAND’s invalidation flow, then checks that nobody is left', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ flow_invalidation: 'renamed-invalidation' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ type: 'redirect', component: 'xak-flow-redirect', to: '/' }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: 'no' }, 403));
+    expect(await endProviderSession()).toBe(true);
+    expect(url(0)).toMatch(/\/auth-api\/core\/brands\/current\/$/);
+    expect(url(1)).toMatch(/\/auth-api\/flows\/executor\/renamed-invalidation\/$/);
+    expect(url(2)).toMatch(/\/auth-api\/core\/users\/me\/$/);
+  });
+
+  it('⚠⚠ a session that survived the flow is a failure (measured once before: it can)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ flow_invalidation: 'default-invalidation-flow' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ type: 'redirect', component: 'xak-flow-redirect', to: '/' }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ user: { email: 'dana@teva.example' } }));
+    expect(await endProviderSession()).toBe(false);
+  });
+
+  it.each([
+    ['no brand', [jsonResponse({}, 500)]],
+    ['no invalidation flow named', [jsonResponse({ flow_invalidation: null })]],
+    ['a slug that is not one', [jsonResponse({ flow_invalidation: '../admin' })]],
+    [
+      'the flow refused',
+      [jsonResponse({ flow_invalidation: 'default-invalidation-flow' }), jsonResponse({}, 500)],
+    ],
+  ])('⚠ %s: false, and no executor call it cannot stand behind', async (_, answers) => {
+    for (const a of answers) fetchMock.mockResolvedValueOnce(a);
+    expect(await endProviderSession()).toBe(false);
+    expect(fetchMock.mock.calls.length).toBe(answers.length);
+  });
+
+  it('a thrown fetch is false', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await endProviderSession()).toBe(false);
   });
 });

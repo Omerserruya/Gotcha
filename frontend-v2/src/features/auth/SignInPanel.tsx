@@ -12,7 +12,13 @@ import {
   staySignedInBody,
   type FlowStep,
 } from '@/api/contracts/auth-flow';
-import { providerOrigin, startFlow, submitStage } from '@/api/client/flow-executor';
+import {
+  endProviderSession,
+  providerOrigin,
+  providerSession,
+  startFlow,
+  submitStage,
+} from '@/api/client/flow-executor';
 import { GoogleButton } from '@/design-system/brand/GoogleButton';
 import { OrRule } from '@/design-system/patterns/OrRule';
 import { Button } from '@/design-system/primitives/button/Button';
@@ -244,6 +250,38 @@ export function SignInPanel({
   const [leaving, setLeaving] = useState(false);
   const followedGoogleRef = useRef(false);
   /*
+   * ★★ SOMEBODY THE PROVIDER ALREADY HOLDS (Binyamina Market, 2026-11-25).
+   *   An Authentik session with no session of ours behind it: theirs outlived
+   *   ours, or a sign-in ended on the auth host. Pressing Google then ends on
+   *   Authentik's own "Permission denied / Flow does not apply to current
+   *   user", rendered inside its callback where nothing of ours runs. So the
+   *   panel asks first, names who is signed in, and offers to continue as
+   *   them or to sign them out - before any button.
+   *
+   *   `checking` until the provider answers. Not asked when resuming a flow
+   *   (the source flow back from Google owns that session) or on
+   *   `?google=start` (its handover runs the same check itself).
+   */
+  const [held, setHeld] = useState<'checking' | { readonly email: string } | null>(
+    flow || followGoogle ? null : 'checking',
+  );
+  const [ending, setEnding] = useState(false);
+  /* Bumped to start the authentication flow again after a sign-out. */
+  const [restart, setRestart] = useState(0);
+
+  useEffect(() => {
+    if (flow || followGoogle) return;
+    let live = true;
+    void providerSession().then((session) => {
+      if (!live) return;
+      // A failed read draws the ordinary panel: Google's handover checks again.
+      setHeld(session.signedIn === true ? { email: session.email } : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [flow, followGoogle]);
+  /*
    * A stage only ever exists in the browser (the flow is started by an
    * effect), so reading the provider's origin from `window` here is safe.
    */
@@ -270,14 +308,62 @@ export function SignInPanel({
     return () => {
       live = false;
     };
-  }, [handOverHref, flow, flowQuery]);
+  }, [handOverHref, flow, flowQuery, restart]);
+
+  /*
+   * ★★ EVERY HANDOVER TO GOOGLE CLEARS A HELD SESSION FIRST. The card covers
+   *   the session the panel found on load; this covers one that appeared
+   *   since (another tab) and `?google=start`, which shows no card. Anything
+   *   but a clear "nobody" - a person, or a read that failed - ends the
+   *   session before leaving, and a session that would not end is an error
+   *   here, never a trip to Authentik's refusal.
+   */
+  /**
+   * Clear whatever the provider holds before a Google sign-in, and say so if
+   * it would not clear: `false` means stop. Shared by the web handover below
+   * and the app's native Google press, whose trip replaces only our cookies,
+   * so a held Authentik session would otherwise outlive it (Mobile-Team).
+   */
+  const endHeldSession = async (): Promise<boolean> => {
+    setProblem(null);
+    const session = await providerSession();
+    if (session.signedIn !== false && !(await endProviderSession())) {
+      setProblem(t('signIn.held.failed'));
+      return false;
+    }
+    return true;
+  };
+
+  const leaveForGoogle = async (url: string) => {
+    setLeaving(true);
+    if (!(await endHeldSession())) {
+      setLeaving(false);
+      return;
+    }
+    window.location.assign(url);
+  };
+
+  /* Sign the held person out, then the ordinary panel from a fresh flow. */
+  const signOutHeld = async () => {
+    setEnding(true);
+    setProblem(null);
+    const ended = await endProviderSession();
+    setEnding(false);
+    if (!ended) {
+      setProblem(t('signIn.held.failed'));
+      return;
+    }
+    setHeld(null);
+    setStep(null);
+    setRestart((n) => n + 1);
+  };
 
   /* `?google=start`: once, and only to the stage's own Google source. */
   useEffect(() => {
     if (!followGoogle || !googleUrl || followedGoogleRef.current) return;
     followedGoogleRef.current = true;
-    setLeaving(true);
-    window.location.assign(googleUrl);
+    void leaveForGoogle(googleUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on the first usable URL
   }, [followGoogle, googleUrl]);
 
   /*
@@ -421,6 +507,51 @@ export function SignInPanel({
    *   a password. Rendering it would draw a password box the stage will reject.
    *   The recovery screen renders that stage instead.
    */
+  if (held === 'checking') {
+    return <p className={styles.loading}>{t('signIn.starting')}</p>;
+  }
+
+  if (held) {
+    return (
+      <div className={styles.form} data-testid="sign-in-held">
+        <div className={styles.intro}>
+          <Text role="title" as="h1">
+            {t.rich('signIn.held.title', {
+              email: () => (
+                <bdi dir="ltr" data-testid="sign-in-held-email">
+                  {held.email}
+                </bdi>
+              ),
+            })}
+          </Text>
+        </div>
+        {problem ? (
+          <p className={styles.problem} role="alert" data-testid="sign-in-problem">
+            {problem}
+          </p>
+        ) : null}
+        <Button
+          variant="primary"
+          fullWidth
+          data-testid="sign-in-held-continue"
+          disabled={ending}
+          onClick={() => window.location.assign(handOverHref)}
+        >
+          {t('signIn.held.continue')}
+        </Button>
+        <Button
+          variant="secondary"
+          fullWidth
+          data-testid="sign-in-held-other"
+          disabled={ending}
+          onClick={() => void signOutHeld()}
+        >
+          {t('signIn.held.other')}
+        </Button>
+      </div>
+    );
+  }
+
   if (
     !step ||
     step.kind === 'done' ||
@@ -761,9 +892,12 @@ export function SignInPanel({
             href={googleUrl}
             label={leaving ? t('google.busy') : t('google.continue')}
             testId="google-sign-in"
-            onClick={() => {
+            onClick={(event) => {
+              // The handover is ours to start: a held session is cleared first.
+              event.preventDefault();
+              if (leaving) return;
               keepRememberAnswer(remember);
-              setLeaving(true);
+              void leaveForGoogle(googleUrl);
             }}
           />
         </>
