@@ -1661,3 +1661,45 @@ describe("★ the customer's own size is context, not a claim (2026-11-25, prod 
     expect(v.failed.some((f) => /size/.test(String(f.reason)))).toBe(false);
   });
 });
+
+describe("★ replay of f5a1c7f2 (2026-11-25): modal pass lines, a slash form salvaged, no transfer beside the line", () => {
+  it("the modal and passive pass lines", () => {
+    expect(passesOn("אם התכוונת ל-18×18 ס״מ, החנות יכולה לבחור את המשטח המתאים לפי המידות.")).toBe(true);
+    expect(passesOn("המידות הגיעו, צריך לבדוק.")).toBe(true);
+    expect(passesOn("המידות נשלחו לבדיקת התאמה.")).toBe(true);
+    // Not a pass: her own check, an ask, an answer.
+    expect(passesOn("צריך לבדוק את רוחב ועומק הבסיס של המכשיר, מה המידות?")).toBe(false);
+    expect(passesOn("המשטח נשלח תוך 3 ימי עסקים.")).toBe(false);
+  });
+  it("★ \"18/18\": the store-can-choose line is a real hand-over, the approved line alone", async () => {
+    const d = deps([respond({ reply: "אם התכוונת ל-18×18 ס״מ, החנות יכולה לבחור את המשטח המתאים לפי המידות. צריך לבדוק." })]);
+    const at = new Date();
+    H.history = [{ direction: "OUTBOUND", body: "מה רוחב ועומק הבסיס של המכשיר?", createdAt: at }, { direction: "INBOUND", body: "18/18", createdAt: at }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "18/18" }, d);
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).transferHandoff).toBe(true);
+  });
+  it("★ a slash form fails twice: the sentence that holds it goes, the answer stays, no hand-over", async () => {
+    const SLASH = "אם תרצה/י, אפשר לבחור בכרטיס.";
+    const d = deps([
+      respond({ reply: `לשולחן זכוכית מתאים השקוף המט, יש גם דגם עגול. ${SLASH}` }),
+      respond({ reply: `לשולחן זכוכית מתאים השקוף המט, יש גם דגם עגול. ${SLASH}` }),
+    ], { knowledge: vi.fn(async () => "### Source 1: מפות שקופות\nלשולחן זכוכית מתאים השקוף המט. יש דגם עגול.") });
+    const r = await runV3Turn(say("מה מתאים לשולחן זכוכית?"), d);
+    expect(r.reply).toBe("לשולחן זכוכית מתאים השקוף המט, יש גם דגם עגול.");
+    expect((r.trace as any).salvaged).toBe(1);
+  });
+  it("a grounded answer with a \"sent to a check\" line in it: a transfer, the approved line alone (Omer's rule)", async () => {
+    const d = deps([respond({ reply: "המידות נשלחו לבדיקת התאמה. הבסיס של המשטח עשוי פרספקס, וההחלפה אפשרית תוך 14 יום.", claims: [{ kind: "material", value: "פרספקס", sourceId: "K1" }, { kind: "fact", value: "החלפה תוך 14 יום", sourceId: "K1" }] })]);
+    const r = await runV3Turn(say("המידות של הבסיס 38*38"), d);
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).transferHandoff).toBe(true);
+  });
+  it("★ beside the approved line, a \"sent to a check\" sentence goes", async () => {
+    // The model's own hand-over stands (no full answer beside it), so the line goes with what is kept.
+    const d = deps([respond({ reply: "המידות נשלחו לבדיקת התאמה. נשמח לעזור גם בכל שאלה נוספת על המשטחים.", handoff: "a person picks the fit" })]);
+    const r = await runV3Turn(say("המידות של הבסיס 38*38"), d);
+    expect(r.reply).not.toContain("נשלחו");
+    expect(r.reply).toBe(`נשמח לעזור גם בכל שאלה נוספת על המשטחים. ${HAND}`);
+  });
+});

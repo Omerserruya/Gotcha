@@ -215,6 +215,12 @@ const PASSES_ON = new RegExp([
   "[וש]?(?:אעביר|נעביר|מעבירה|מעביר|מעבירים)\\s+(?:את\\s+)?(?:[\\u0590-\\u05FF\"׳״']+\\s+){0,2}?(?:ל|אל\\s+)(?:ה)?(?:בדיקה|צוות|חנות|נציג|נציגה)",
   "(?:נבדק|נבדקת|נבדקים|נבדקות|נקבע|נקבעת)\\s+(?:ב|על\\s+ידי\\s+|ע\"י\\s+|אצל\\s+)(?:ה)?(?:חנות|צוות|נציג|נציגה|מחלקה)",
   "[וש]?(?:ה)?(?:חנות|צוות|נציג|נציגה)\\s+(?:[\\u0590-\\u05FF]+\\s+){0,1}?(?:בוחר|בוחרת|בוחרים|יבחר|תבחר|יבחרו|יבדוק|תבדוק|יבדקו|יתאים|תתאים|קובע|קובעת|יקבע|תקבע)",
+  // The modal forms (2026-11-25, replay of f5a1c7f2: "...החנות יכולה לבחור את המשטח המתאים לפי המידות... צריך לבדוק").
+  "[וש]?(?:ה)?(?:חנות|צוות|נציג|נציגה)\\s+(?:יכול|יכולה|יכולים|תוכל|יוכל|יוכלו|צריך|צריכה|צריכים|אמור|אמורה|אמורים)\\s+(?:ל)?(?:בחור|בדוק|קבוע|התאים|לבחור|לבדוק|לקבוע|להתאים)",
+  // A check left to someone, ending its clause: "צריך לבדוק." (not "צריך לבדוק את המידות של המכשיר").
+  "(?:צריך|צריכה|צריכים|יש)\\s+(?:עוד\\s+)?לבדוק(?=\\s*(?:[.!…]|$))",
+  // Sent or moved to a check, in the passive (2026-11-25: "המידות נשלחו לבדיקת התאמה." beside the line).
+  "(?:נשלח|נשלחה|נשלחו|הועבר|הועברה|הועברו)\\s+(?:ל|אל\\s+)(?:ה)?(?:בדיקה|בדיקת|צוות|חנות|נציג|נציגה|מחלקה)",
 ].map((x) => `(?<![\\u0590-\\u05FF])${x}(?![\\u0590-\\u05FF])`).join("|"), "u");
 export const passesOn = (t: string) => PASSES_ON.test(String(t ?? ""));
 /** A promise of our own for later ("אחפש", "אבדוק", "אחזור אלייך", "נעדכן", "I'll check"). */
@@ -744,6 +750,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const salvage = (o: typeof out, vv: ReturnType<typeof check>) => {
       if (!o) return null;
       const bad = vv.failed.map((f: any) => String(f.claim?.value ?? "").trim().slice(0, 25)).filter((x) => x.length >= 2);
+      // A style failure quotes what it found ('style: slash form ("מתאר/ת")'): the sentence that holds it goes too
+      // (2026-11-25, replay of f5a1c7f2: a slash form could never be salvaged, and a good answer was handed over).
+      for (const f of vv.failed as any[]) {
+        const m = /^style: [^(]*\("(.+)"\)$/.exec(String(f.reason ?? ""));
+        // The main route's answers only: small talk failing twice keeps its fixed short line.
+        if (router === "main" && !f.claim && m && m[1].trim().length >= 2) bad.push(m[1].trim().slice(0, 25));
+      }
       // A dot between digits ("2.2") or inside a link ends no sentence.
       const pieces = (o.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
       const keep = pieces.filter((x) => !bad.some((b) => x.includes(b)) && !DONE_ACTION.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x) && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !NO_MATCH.test(x) && !/\d[\d,.]*\s*(?:₪|ש"ח|ש״ח)/.test(x));
@@ -933,7 +946,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
     // מעבירים..."): the hand-over says it.
-    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
+    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x) && !passesOn(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
     // The grounded answer stays beside the line (2026-11-23); the line goes alone when what is left asks, requests a detail
     // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
     reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
