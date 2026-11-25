@@ -267,7 +267,7 @@ describe('★★ Google sign-in: the record, the connect answer, the Terms (2026
   });
 });
 
-const { APP_HANDOFF_COOKIE, redeemHandoffCode, s256, sealHandoffStart } =
+const { APP_HANDOFF_COOKIE, APP_TRIP_COOKIE, redeemHandoffCode, s256, sealHandoffStart } =
   await import('@/auth/app-handoff');
 
 describe('★★ the app’s sign-in: the cookies go to the app, not to this browser (2026-11-24)', () => {
@@ -295,6 +295,7 @@ describe('★★ the app’s sign-in: the cookies go to the app, not to this bro
     expect(set.some((line) => line.includes('sealed-session'))).toBe(false);
     expect(response.cookies.get(APP_HANDOFF_COOKIE)?.value).toBe('');
     expect(response.cookies.get(LOGIN_STATE_COOKIE)?.value).toBe('');
+    expect(response.cookies.get(APP_TRIP_COOKIE)?.value).toBe('');
   });
 
   it('★ without the app’s cookie: the website’s callback, unchanged', async () => {

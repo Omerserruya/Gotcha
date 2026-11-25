@@ -49,6 +49,14 @@ export const APP_HANDOFF_CODE_SECONDS = 60;
 /** Where the callback sends the code: the app's registered scheme. */
 export const APP_HANDOFF_RETURN = 'gotcha://auth/done';
 
+/**
+ * Says only "this sign-in is the app's trip", to the page the provider
+ * returns to (/<locale>/sign-in, which the handoff cookie's /api/auth path
+ * never reaches): it shows "back to the app" instead of "one moment".
+ * Carries nothing - the challenge stays in the handoff cookie.
+ */
+export const APP_TRIP_COOKIE = 'gotcha_app_trip';
+
 /** The provider's session cookie, which the start expires (see its route). */
 export const AUTHENTIK_SESSION_COOKIE = 'authentik_session';
 

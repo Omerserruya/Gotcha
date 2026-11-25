@@ -80,6 +80,10 @@
    *   both outcomes because it does not move.
    */
   .finishing {
+    /* The whole frame's width: as a content-wide flex item it sat at the
+       inline start, which read as a half-drawn page (the app's auth sheet,
+       2026-11-25). */
+    flex: 1;
     min-block-size: 100%;
     display: flex;
     flex-direction: column;

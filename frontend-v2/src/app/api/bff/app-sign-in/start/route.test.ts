@@ -8,7 +8,7 @@ vi.mock('@/config/env.server', () => ({
 }));
 
 const { GET } = await import('./route');
-const { APP_HANDOFF_COOKIE, unsealHandoffStart } = await import('@/auth/app-handoff');
+const { APP_HANDOFF_COOKIE, APP_TRIP_COOKIE, unsealHandoffStart } = await import('@/auth/app-handoff');
 
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const start = (query: string) =>
@@ -37,6 +37,15 @@ describe('★★ the app’s Google sign-in starts here (2026-11-24)', () => {
     expect(cookie?.path).toBe('/api/auth');
     expect(cookie?.httpOnly).toBe(true);
     expect(await unsealHandoffStart(cookie?.value)).toBe(CHALLENGE);
+  });
+
+  it('★ marks the trip for the page the provider returns to, and only that', async () => {
+    const response = await start(`challenge=${CHALLENGE}`);
+    const trip = response.cookies.get(APP_TRIP_COOKIE);
+    expect(trip?.value).toBe('1');
+    expect(trip?.path).toBe('/');
+    expect(trip?.httpOnly).toBe(true);
+    expect(trip?.maxAge).toBe(600);
   });
 
   it('★★ ends any Authentik session in that browser: at the apex AND on this host', async () => {

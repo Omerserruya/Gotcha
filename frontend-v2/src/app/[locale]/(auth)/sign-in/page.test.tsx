@@ -52,9 +52,29 @@ vi.mock('@/auth/oidc', async (importOriginal) => {
 });
 
 /* The hop is tested on its own; here it only has to be identifiable. */
+const jar = vi.hoisted(() => ({ trip: undefined as string | undefined }));
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => (name === 'gotcha_app_trip' && jar.trip ? { value: jar.trip } : undefined),
+  }),
+}));
+
 vi.mock('./FinishSignIn', () => ({
-  FinishSignIn: ({ authorizeUrl, callbackUrl }: { authorizeUrl: string; callbackUrl: string }) => (
-    <div data-testid="finishing" data-authorize={authorizeUrl} data-callback={callbackUrl} />
+  FinishSignIn: ({
+    authorizeUrl,
+    callbackUrl,
+    toApp = false,
+  }: {
+    authorizeUrl: string;
+    callbackUrl: string;
+    toApp?: boolean;
+  }) => (
+    <div
+      data-testid="finishing"
+      data-authorize={authorizeUrl}
+      data-callback={callbackUrl}
+      data-to-app={String(toApp)}
+    />
   ),
 }));
 
@@ -329,6 +349,16 @@ describe('⚠⚠ the authorize URL handed back by our own login route', () => {
     expect(hop?.getAttribute('data-authorize')).toBe(REAL);
     // And the panel is NOT also rendered: sign-in is already finished here.
     expect(container.querySelector('[data-testid="hand-over"]')).toBeNull();
+  });
+
+  it('★ tells the hop it is the app’s trip only when the start marked it', async () => {
+    jar.trip = '1';
+    const app = render(await SignInPage({ searchParams: Promise.resolve({ authorize: REAL }) }));
+    expect(app.container.querySelector('[data-testid="finishing"]')?.getAttribute('data-to-app')).toBe('true');
+    app.unmount();
+    jar.trip = undefined;
+    const web = render(await SignInPage({ searchParams: Promise.resolve({ authorize: REAL }) }));
+    expect(web.container.querySelector('[data-testid="finishing"]')?.getAttribute('data-to-app')).toBe('false');
   });
 
   it('⚠⚠ DROPS a forged parameter and renders the ordinary panel', async () => {

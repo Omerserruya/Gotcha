@@ -12,6 +12,7 @@ import {
 import {
   APP_HANDOFF_COOKIE,
   APP_HANDOFF_COOKIE_PATH,
+  APP_TRIP_COOKIE,
   APP_HANDOFF_RETURN,
   sealHandoffCode,
   unsealHandoffStart,
@@ -240,6 +241,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     back.searchParams.set('code', code);
     const toTheApp = NextResponse.redirect(back.toString());
     toTheApp.cookies.delete({ name: APP_HANDOFF_COOKIE, path: APP_HANDOFF_COOKIE_PATH });
+    toTheApp.cookies.delete({ name: APP_TRIP_COOKIE, path: '/' });
     toTheApp.cookies.delete({ name: LOGIN_STATE_COOKIE, path: LOGIN_STATE_COOKIE_PATH });
     logger.info('auth.callback.app_handoff', { sessionId: session.sid });
     return uncached(toTheApp);

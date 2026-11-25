@@ -6,6 +6,7 @@ import {
   APP_HANDOFF_COOKIE,
   APP_HANDOFF_COOKIE_PATH,
   APP_HANDOFF_MAX_AGE_SECONDS,
+  APP_TRIP_COOKIE,
   AUTHENTIK_SESSION_COOKIE,
   isChallenge,
   sealHandoffStart,
@@ -59,6 +60,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     secure,
     sameSite: 'lax',
     path: APP_HANDOFF_COOKIE_PATH,
+    maxAge: APP_HANDOFF_MAX_AGE_SECONDS,
+  });
+  response.cookies.set(APP_TRIP_COOKIE, '1', {
+    httpOnly: true,
+    secure,
+    sameSite: 'lax',
+    path: '/',
     maxAge: APP_HANDOFF_MAX_AGE_SECONDS,
   });
 
