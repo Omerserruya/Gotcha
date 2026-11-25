@@ -62,6 +62,17 @@ describe("★ the business's language", () => {
     expect(await businessLanguage("t5", src([], true))).toBe("he");
     expect(await businessLanguage("t5", src([EN_DOC]))).toBe("en");
   });
+  it("★ a Hebrew business with an English catalogue is Hebrew (dev report: 2648 Hebrew letters to 3991 Latin)", async () => {
+    const he = "אנחנו חנות קוסמטיקה טבעית, משלוחים לכל הארץ תוך שלושה ימי עסקים ";
+    const en = "Velvet Matte Lipstick Rose Nude Glossy Lip Oil Cherry Silk Foundation Light ";
+    DB.docs = [he.repeat(2), en.repeat(6)];
+    DB.locale = "en";
+    expect(await businessLanguage("t7")).toBe("he");
+    clearBusinessLanguageCache();
+    // An English business that names one Israeli city is still English.
+    DB.docs = [EN_DOC + " We also deliver to תל אביב."];
+    expect(await businessLanguage("t8")).toBe("en");
+  });
   it("letters, not words: an English product name in a Hebrew text does not flip it", () => {
     expect(majorityLanguage(["המפה עשויה PVC ומגיעה עם הדפס של Disney"], 1)).toBe("he");
     expect(majorityLanguage(["short"])).toBeNull();

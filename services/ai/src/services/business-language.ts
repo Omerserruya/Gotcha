@@ -16,13 +16,19 @@ export type BusinessLang = "he" | "en";
 export const BUSINESS_LANG_NAMES: Record<BusinessLang, string> = { he: "Hebrew", en: "English" };
 /** Letters needed before the business's own text decides. */
 export const MIN_LETTERS = 200;
+/**
+ * The share of Hebrew letters that makes a business Hebrew (2026-11-25, dev report: a Hebrew workspace's content was
+ * 2648 Hebrew letters to 3991 Latin, its product names in English). An English business has next to no Hebrew; a
+ * Hebrew one with an English catalogue still has plenty.
+ */
+export const HEBREW_SHARE = 0.2;
 export const CACHE_MS = 10 * 60 * 1000;
 const DOCS = 30;
 const DOC_CHARS = 2000;
 const QUESTIONS = 50;
 
-/** The majority language of these texts by letters, or null below `min` letters. Hebrew needs only to match Latin. */
-export function majorityLanguage(texts: Array<string | null | undefined>, min = MIN_LETTERS): BusinessLang | null {
+/** The language of these texts by letters, or null below `min` letters: Hebrew at `heShare` of the letters or more. */
+export function majorityLanguage(texts: Array<string | null | undefined>, min = MIN_LETTERS, heShare = 0.5): BusinessLang | null {
   let he = 0;
   let en = 0;
   for (const t of texts) {
@@ -31,7 +37,7 @@ export function majorityLanguage(texts: Array<string | null | undefined>, min = 
     en += (s.match(/[A-Za-z]/g) ?? []).length;
   }
   if (he + en < min) return null;
-  return he >= en ? "he" : "en";
+  return he >= heShare * (he + en) ? "he" : "en";
 }
 
 /** The language one short text is written in: Hebrew when it has Hebrew letters at least as many as Latin ones. */
@@ -71,7 +77,7 @@ export async function businessLanguage(tenantId: string, source: BusinessLanguag
   if (hit && now - hit.at < CACHE_MS) return hit.lang;
   try {
     const [profile, docs, questions] = await Promise.all([source.profile(tenantId), source.documents(tenantId), source.questions(tenantId)]);
-    const own = majorityLanguage([profile?.organizationName, profile?.businessDescription, ...docs, ...questions]);
+    const own = majorityLanguage([profile?.organizationName, profile?.businessDescription, ...docs, ...questions], MIN_LETTERS, HEBREW_SHARE);
     const lang = own ?? localeLanguage(await source.defaultLocale(tenantId)) ?? "en";
     cache.set(tenantId, { lang, at: now });
     return lang;
