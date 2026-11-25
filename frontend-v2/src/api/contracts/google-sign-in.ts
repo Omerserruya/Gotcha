@@ -54,9 +54,11 @@ export const signInRecordSchema = z.looseObject({
   google: z.enum(['connected', 'other_account']).nullable().catch(null).default(null),
   termsRequired: z.boolean().catch(false).default(false),
   /**
-   * The language this person works in: their own interface language, else
-   * the workspace's, else null (Backend). Anything we do not serve is null,
-   * and null leaves the landing URL as it was.
+   * The language this person chose for themselves (User.locale), else null
+   * (Backend). Not the workspace's: Tenant.defaultLocale defaults to "en",
+   * which would push a never-set Hebrew workspace into /en/ (Supervisior,
+   * 2026-11-25); it returns after a backfill Omer approves. Anything we do
+   * not serve is null, and null leaves the landing URL as it was.
    */
   locale: z
     .string()

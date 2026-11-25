@@ -6,8 +6,13 @@
  *   (`PUT /me/locale`) and the workspace's (`Tenant.defaultLocale`) were
  *   stored and never read for it, so a Hebrew account on an English browser
  *   worked in /en/ on every screen. The sign-in record now answers `locale`
- *   (the person's, else the workspace's, else null) and the landing follows
- *   it. `null` is today's behaviour exactly.
+ *   (the language the person chose, else null) and the landing follows it.
+ *   `null` is today's behaviour exactly: browser detection.
+ *
+ * ⚠ NOT THE WORKSPACE'S, YET. Tenant.defaultLocale defaults to "en", so a
+ *   workspace that never chose would answer "en" and push a Hebrew owner on
+ *   a Hebrew browser out of /he/. It joins the rule after a backfill Omer
+ *   approves (Supervisior, 2026-11-25).
  */
 
 /**
