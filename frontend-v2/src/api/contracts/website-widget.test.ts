@@ -122,3 +122,36 @@ describe('★★ the WhatsApp number: connected, or typed (Omer, 2026-11-02)', (
     });
   });
 });
+
+describe('★ product cards are on unless the widget turned them off (Omer, 2026-11-24)', () => {
+  it('no commerce block: cards on, add to cart and add-ons off', () => {
+    expect(read().commerce).toMatchObject({
+      productMessagingEnabled: true,
+      addToCartEnabled: false,
+      suggestComplementary: false,
+    });
+  });
+
+  it('a block whose cards value is missing or not a yes/no: on', () => {
+    const base = { addToCartEnabled: false, promotions: { couponIds: [] } };
+    for (const productMessagingEnabled of [undefined, null, 'yes', 1]) {
+      const parsed = widgetSettingsSchema.parse({
+        ...read(),
+        commerce: { ...base, productMessagingEnabled },
+      });
+      expect(parsed.commerce.productMessagingEnabled).toBe(true);
+    }
+  });
+
+  it('an explicit off stays off', () => {
+    const parsed = widgetSettingsSchema.parse({
+      ...read(),
+      commerce: {
+        productMessagingEnabled: false,
+        addToCartEnabled: false,
+        promotions: { couponIds: [] },
+      },
+    });
+    expect(parsed.commerce.productMessagingEnabled).toBe(false);
+  });
+});

@@ -40,8 +40,13 @@ const url = z.string().nullable().catch(null).default(null);
 /** At most this many coupons show on the widget (the server keeps the first five). */
 export const MAX_PROMOTION_COUPONS = 5;
 
+/**
+ * No commerce block (or one that is not an object): what the server resolves
+ * for a widget that never set it. Product cards are on by default (Omer,
+ * 2026-11-24; shared defaultWebchatConfig); add to cart and add-ons stay off.
+ */
 const NO_COMMERCE = {
-  productMessagingEnabled: false,
+  productMessagingEnabled: true,
   addToCartEnabled: false,
   suggestComplementary: false,
   promotions: { couponIds: [] as string[] },
@@ -107,12 +112,13 @@ export const webchatConfigSchema = z.object({
   }),
   /**
    * ★ W9 (Backend 7eb3810a, 2db313bb): products from the connected WooCommerce
-   * store, add to cart, and the coupons chosen to show (at most 5). Off by
-   * default; the server keeps add to cart off while products are off.
+   * store, add to cart, and the coupons chosen to show (at most 5). Product
+   * cards are on unless the widget turned them off (Omer, 2026-11-24); add to
+   * cart is off by default, and the server keeps it off while cards are off.
    */
   commerce: z
     .object({
-      productMessagingEnabled: z.boolean().catch(false),
+      productMessagingEnabled: z.boolean().catch(true),
       addToCartEnabled: z.boolean().catch(false),
       /**
        * Backend f7c36959: after the customer chose a product, the AI may show

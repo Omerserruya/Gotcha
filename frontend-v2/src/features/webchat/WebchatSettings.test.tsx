@@ -310,8 +310,9 @@ describe('★★ no Save button: a change is saved after a pause, the last one w
     expect(bodyOfWidget(settings)).toEqual({
       ...expected,
       nameSource: 'custom',
+      // A widget that never set commerce: product cards on (Omer, 2026-11-24).
       commerce: {
-        productMessagingEnabled: false,
+        productMessagingEnabled: true,
         addToCartEnabled: false,
         suggestComplementary: false,
         promotions: { couponIds: [] },
@@ -1728,9 +1729,25 @@ describe('★★ W9: products, cart and deals from a WooCommerce store connected
   beforeEach(() => {
     actions.loadWidgetPromotions.mockReset();
   });
+  /** A widget whose merchant turned product cards off. */
+  const cardsOff: WebchatConfig = {
+    ...config,
+    commerce: {
+      productMessagingEnabled: false,
+      addToCartEnabled: false,
+      suggestComplementary: false,
+      promotions: { couponIds: [] },
+    },
+  };
+
+  it('★ a widget that never set product cards shows them on (Omer, 2026-11-24)', () => {
+    show('behaviour', { read: woo() });
+    expect(screen.getByTestId('webchat-products-switch')).toBeChecked();
+    expect(screen.queryByTestId('webchat-cart-unavailable')).toBeNull();
+  });
 
   it("★ the switches are the merchant's: products on is saved; cart waits for products, then saves", async () => {
-    show('behaviour', { read: woo() });
+    show('behaviour', { read: woo(), initial: cardsOff });
     expect(screen.getByTestId('webchat-cart-unavailable')).toHaveTextContent(
       'Turn on Recommend products first',
     );
@@ -1746,7 +1763,7 @@ describe('★★ W9: products, cart and deals from a WooCommerce store connected
   });
 
   it('★ complementary products wait for product cards, then save (Backend f7c36959)', async () => {
-    show('behaviour', { read: woo() });
+    show('behaviour', { read: woo(), initial: cardsOff });
     expect(screen.getByTestId('webchat-complementary-unavailable')).toHaveTextContent(
       'add-ons show as product cards',
     );
