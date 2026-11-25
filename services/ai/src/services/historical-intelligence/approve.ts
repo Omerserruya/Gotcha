@@ -14,24 +14,44 @@ import { autoApprovable, unresolvedConflict, humanSourcedIds, autoApproveEnabled
  * knowing the job. Labelled so the model reads it as background rather than as
  * something to recite back to the customer.
  */
+/** The labels a knowledge document carries, in the business's language (Omer 2026-11-25: no English scaffolding). */
+export type KnowledgeLang = "he" | "en";
+export const KNOWLEDGE_LABELS: Record<KnowledgeLang, { approach: string; liveLookup: string }> = {
+  he: {
+    approach: "איך אנחנו נוהגים:",
+    liveLookup: "זה תלוי בזמינות בפועל. זה הדפוס הרגיל ולא התחייבות: לבדוק ביומן או במלאי לפני שאומרים ללקוח משהו מסוים.",
+  },
+  en: {
+    approach: "How we approach this:",
+    liveLookup: "This depends on live availability. Treat it as the usual pattern, not a commitment: check the calendar or current stock before telling a customer anything specific.",
+  },
+};
+/** The language a text is written in: Hebrew when Hebrew letters outnumber Latin ones, else English. */
+export function textLanguage(...texts: Array<string | null | undefined>): KnowledgeLang {
+  const t = texts.map((x) => String(x ?? "")).join(" ");
+  const he = (t.match(/[\u0590-\u05FF]/g) ?? []).length;
+  const en = (t.match(/[A-Za-z]/g) ?? []).length;
+  return he > 0 && he >= en ? "he" : "en";
+}
+
 export function knowledgeDocumentBody(
   question: string,
   answer: string,
   reasoning: string | null,
   requiresLiveLookup = false,
+  // The business's language; by default the language its own question and answer are written in.
+  lang: KnowledgeLang = textLanguage(question, answer),
 ): string {
+  const labels = KNOWLEDGE_LABELS[lang];
   const parts = [question.trim(), "", answer.trim()];
   if (requiresLiveLookup) {
     // Inside the document, not in metadata, because only what is in the body
     // reaches the model through retrieval. Without it an agent reads "usually
     // Thursday and Friday" and promises a slot nobody checked.
-    parts.push(
-      "",
-      "This depends on live availability. Treat it as the usual pattern, not a commitment: check the calendar or current stock before telling a customer anything specific.",
-    );
+    parts.push("", labels.liveLookup);
   }
   if (reasoning && reasoning.trim()) {
-    parts.push("", `How we approach this: ${reasoning.trim()}`);
+    parts.push("", `${labels.approach} ${reasoning.trim()}`);
   }
   return parts.join("\n");
 }
