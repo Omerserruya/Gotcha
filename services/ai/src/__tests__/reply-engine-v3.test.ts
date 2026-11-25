@@ -1387,7 +1387,9 @@ describe("★ the replay of e9c01a90 (2026-11-25): a matter handed on in words i
     expect(r.reply).toBe(HAND);
   });
   it("the words, both ways", () => {
-    for (const x of ["ולכן צריך להעביר את הבחירה לבדיקה.", "התאמה לפי מידות נבדקת בחנות", "והחנות בוחרת את המשטח המתאים", "הצוות יבדוק ויחליט", "אעביר את הבקשה לצוות"]) expect([x, passesOn(x)]).toEqual([x, true]);
+    for (const x of ["ולכן צריך להעביר את הבחירה לבדיקה.", "התאמה לפי מידות נבדקת בחנות", "והחנות בוחרת את המשטח המתאים", "הצוות יבדוק ויחליט", "אעביר את הבקשה לצוות",
+      // The replay of e0e49965, run 2: any thing moved, or nothing named.
+      "צריך להעביר את המידות לבדיקה כדי לבחור משטח מתאים.", "צריך להעביר לבדיקה.", "נעביר את פרטי ההזמנה לצוות"]) expect([x, passesOn(x)]).toEqual([x, true]);
     for (const x of ["הצוות שלנו בודק כל משטח לפני משלוח.", "אפשר לבחור צבע בחנות.", "החנות פתוחה עד 18:00.", "אפשר להעביר את המשטח בין מכשירים.", "המשלוח נבדק לפני יציאה."]) expect([x, passesOn(x)]).toEqual([x, false]);
   });
 });
@@ -1410,5 +1412,21 @@ describe("★ a style-only failure is asked again even when the turn is late (20
     const r = await runV3Turn(say("כמה עולה המשטח?"), d);
     expect((r.trace as any).styleOnlyReask).toBeUndefined();
     expect(r.trace.reasked).toBe(false);
+  });
+});
+
+describe("★ the replay of e0e49965 (2026-11-25), run 2: \"צריך להעביר את המידות לבדיקה\"", () => {
+  it("the exact line, after the measurements were asked for: a real hand-over, the line alone", async () => {
+    const t0 = Date.parse("2026-11-25T12:00:00Z");
+    H.history = [
+      { direction: "INBOUND", body: "היי, יש משטח בגודל 40*40?", createdAt: new Date(t0) },
+      { direction: "OUTBOUND", body: "אין דגם בדיוק 40×40. אפשר לשלוח את רוחב ועומק בסיס המכשיר?", createdAt: new Date(t0 + 10_000) },
+      { direction: "INBOUND", body: "18/18", createdAt: new Date(t0 + 20_000) },
+    ];
+    const d = deps([respond({ reply: "מה שם המכשיר? צריך להעביר את המידות לבדיקה כדי לבחור משטח מתאים. אפשר גם לשלוח תמונה של המכשיר." })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "18/18" }, d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).transferHandoff).toBe(true);
   });
 });
