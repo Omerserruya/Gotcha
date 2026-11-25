@@ -1134,7 +1134,11 @@ export function cleanSearchArgs<T extends Record<string, any>>(args: T, incoming
 /** She asks for men's or women's items in so many words (not her own verb's gender). */
 const AUDIENCE_WORDS = /(?<![\u0590-\u05FF])[ו]?(?:לגבר|לגברים|לבעלי|לבן\s+הזוג|גברים|גברי|לאישה|לאשה|לנשים|נשים|נשי|לאשתי|לבת\s+הזוג|לבחור|לבחורה|לילד|לילדה)(?![\u0590-\u05FF])|\b(?:men'?s|women'?s|for (?:men|women|him|her|my (?:husband|wife|boyfriend|girlfriend)))\b/iu;
 /** The words a query never needs ("היי", "אני מחפשת", "יש לכם"). */
-const SEARCH_FILLER = new Set(["היי", "הי", "שלום", "אהלן", "אני", "מחפשת", "מחפש", "מחפשים", "רוצה", "רוצים", "צריכה", "צריך", "יש", "לכם", "לך", "את", "של", "על", "עם", "זה", "אם", "בבקשה", "תודה", "hi", "hello", "i", "am", "looking", "for", "want", "need", "do", "you", "have", "please", "the", "a"]);
+const SEARCH_FILLER = new Set(["היי", "הי", "שלום", "אהלן", "אני", "מחפשת", "מחפש", "מחפשים", "רוצה", "רוצים", "צריכה", "צריך", "יש", "לכם", "לך", "את", "של", "על", "עם", "זה", "אם", "בבקשה", "תודה",
+  // Question words name no product (2026-11-25, Tehila: "מה לגבי סוליקה בנדנה גינס?" searched "מה לגבי סוליקה בנדנה" and
+  // lost "גינס" to the four-word cap).
+  "מה", "לגבי", "האם", "איזה", "איזו", "אילו", "כמה", "גם", "עוד", "קצת", "בעצם", "what", "about", "is", "there", "any",
+  "hi", "hello", "i", "am", "looking", "for", "want", "need", "do", "you", "have", "please", "the", "a"]);
 /** A how-to or video ask, for the link fallback. */
 const HOWTO_LINK_ASK = /(?<![\u0590-\u05FF])[וה]?(?:סרטון|סרטונים|הדרכה|מדריך|קישור|לינק)(?![\u0590-\u05FF])|\b(?:video|tutorial|guide|link)\b/iu;
 // The part every holding line shares, whatever its noun (stillCheckingLine).

@@ -46,6 +46,7 @@ import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache, namesStoreWord } from "../services/connectors/woocommerce.adapter";
 import { defersCheck } from "../services/reply-engine/gates";
+import { cleanSearchArgs } from "../services/reply-engine/engine";
 import * as surfaceModule from "../services/reply-engine/surface";
 import * as skillsModule from "../services/reply-engine/skills";
 
@@ -1540,5 +1541,37 @@ describe("★ a coupon ask is answered (2026-11-25, live-build replay, Tehila: \
     await runV3Turn(say("אפשר לשאול משהו?"), d);
     expect(promotions).not.toHaveBeenCalled();
     expect(ctxOf(d)).not.toContain("A coupon or discount ask");
+  });
+});
+
+describe("★ replay of 0fbca75a (2026-11-25): the club's discount, the variant she named", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  it("★ a coupon ask also reads the knowledge for discounts: the club's 5% her words alone did not retrieve is a source", async () => {
+    const knowledge = vi.fn(async (_t: string, q: string) => (/מועדון/.test(q) ? "### Source 1: מועדון לקוחות\nחברות המועדון מקבלות 5% הנחה על כל רכישה." : ""));
+    const d = deps([respond({ reply: "באתר אפשר להצטרף למועדון ולקבל 5% הנחה על כל רכישה.", claims: [{ kind: "price", value: "5%", sourceId: "CK1" }] })], { knowledge, promotions: vi.fn(async () => []) });
+    const r = await runV3Turn(say("מה קוד קופון לרכישה"), d);
+    expect(ctxOf(d)).toContain("[CK1] Knowledge: מועדון לקוחות");
+    expect(r.reply).toBe("באתר אפשר להצטרף למועדון ולקבל 5% הנחה על כל רכישה.");
+  });
+  it("where a code is entered is a source (the platform's store fact), not only the prompt", async () => {
+    const d = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { knowledge: vi.fn(async () => ""), promotions: vi.fn(async () => [{ code: "WELCOME10", amount: "10", discountType: "percent", expiresAt: null, minimumAmount: null }]) });
+    await runV3Turn(say("יש קוד הנחה?"), d);
+    const c = ctxOf(d);
+    expect(c).toContain("WELCOME10: 10% off");
+    expect(c).toContain("[S1] Store facts (the platform's, always true)");
+    expect(c).toContain("Say only what a source says about how or where a code is used");
+  });
+  it("★ the replay's draft: where the code is entered, cited to the store fact, is sent (was handed over: no source)", async () => {
+    const d = deps([respond({ reply: "קוד קופון מזינים בשדה \"קוד קופון\" בעגלה או בעמוד התשלום.", claims: [{ kind: "fact", value: "a coupon code is entered in the \"קוד קופון\" field", sourceId: "S1" }] })], { knowledge: vi.fn(async () => ""), promotions: vi.fn(async () => []) });
+    const r = await runV3Turn(say("מה קוד קופון לרכישה"), d);
+    expect(r.reply).toBe("קוד קופון מזינים בשדה \"קוד קופון\" בעגלה או בעמוד התשלום.");
+    expect(r.trace.claims).toMatchObject({ failed: 0 });
+  });
+  it("question words are not search words: \"מה לגבי סוליקה בנדנה גינס?\" searches the three nouns", () => {
+    const w = "מה לגבי סוליקה בנדנה גינס?";
+    expect(cleanSearchArgs({ query: w } as any, w).query).toBe("סוליקה בנדנה גינס");
+  });
+  it("the prompt: a product not in the named colour or material is answered with the ones it comes in", () => {
+    expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("say which ones it does\n  come in, from its data. That is the answer, not a handoff.");
   });
 });

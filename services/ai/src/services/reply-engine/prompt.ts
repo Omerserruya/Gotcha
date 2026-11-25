@@ -24,6 +24,12 @@ function readPrompt(name: string): string {
 }
 const HEBREW = readPrompt("hebrew.md");
 
+/** Where a store's code is entered, the platform's fact. The prefix states it; v3 makes it a source on a coupon ask. */
+export const STORE_CODE_FACT: Record<"woocommerce" | "shopify", string> = {
+  woocommerce: "a coupon code is entered in the \"קוד קופון\" field in the cart or on the checkout page, then applied.",
+  shopify: "a discount code is entered in the \"קוד הנחה\" field on the checkout page, then applied.",
+};
+
 export const ENGINE_PROMPT_VERSION = "reply-engine-v2.2";
 
 export const PLATFORM_RULES = `# How you work
@@ -210,8 +216,7 @@ export function buildStablePrefix(p: PrefixInput): string {
   }
   biz.push(`Channel: ${p.channel}${p.cardsChannel ? " (shows product cards)" : " (text only, no cards)"}.`);
   // A generic shop fact, true on these platforms (prod replay 12: "where to enter the coupon is being checked with the team").
-  if (p.storePlatform === "woocommerce") biz.push("Store facts (the platform's, always true): a coupon code is entered in the \"קוד קופון\" field in the cart or on the checkout page, then applied.");
-  if (p.storePlatform === "shopify") biz.push("Store facts (the platform's, always true): a discount code is entered in the \"קוד הנחה\" field on the checkout page, then applied.");
+  if (p.storePlatform === "woocommerce" || p.storePlatform === "shopify") biz.push(`Store facts (the platform's, always true): ${STORE_CODE_FACT[p.storePlatform]}`);
   parts.push(biz.join("\n"));
 
   const { inline, listed } = splitInline(p.skills);

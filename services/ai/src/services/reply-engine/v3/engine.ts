@@ -38,6 +38,7 @@ import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
+import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
@@ -463,7 +464,27 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       pf.blocks.push({ id, title: "Promotions the business shows on its website (codes exactly as written)", text });
       pf.sources.set(id, { id, kind: "knowledge", text });
     }
-    couponNote = "## A coupon or discount ask\nAnswer it: the promotions above (a code exactly as written, applied by the customer at checkout) and any discount the knowledge states (a club, a sale, a first-order discount). No code is created, checked or applied in this chat: when nothing above gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
+    // Where a code is entered: the platform's fact the prefix states, a source too (2026-11-25, replay of 0fbca75a: "a
+    // coupon code is entered in the קוד קופון field", the prefix's own words, failed the check and was handed over).
+    if (storePlatform === "woocommerce" || storePlatform === "shopify") {
+      const text = STORE_CODE_FACT[storePlatform];
+      pf.blocks.push({ id: "S1", title: "Store facts (the platform's, always true)", text });
+      pf.sources.set("S1", { id: "S1", kind: "knowledge", text });
+    }
+    // The discounts the knowledge states (a club, a sale) are read for the ask too: the customer's words alone ("מה קוד
+    // קופון לרכישה") may not retrieve the club's 5% that v2 answered with. Bounded; added after the turn's own blocks.
+    {
+      const more = await prefetch({ cues: { knowledge: true, products: false, orders: false, why: ["coupon"] }, query: `${incoming} הנחה מועדון מבצע קופון discount club sale`.slice(0, 400), timeoutMs: prefetchTimeoutMs(), deps: { ...pdeps, products: null, orders: null, focusProduct: null } as any }).catch(() => null);
+      const have = new Set([...pf.sources.values()].map((x) => x.text));
+      for (const b of more?.blocks ?? []) {
+        const src = more!.sources.get(b.id);
+        if (!src || have.has(src.text)) continue;
+        const nid = `C${b.id}`;
+        pf.blocks.push({ ...b, id: nid });
+        pf.sources.set(nid, { ...src, id: nid });
+      }
+    }
+    couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, and any discount the knowledge states (a club, a sale, a first-order discount). Say only what a source says about how or where a code is used. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
     couponTrace = { promotions: pf.sources.has("D1") };
   }
   // ── Prompt ──
