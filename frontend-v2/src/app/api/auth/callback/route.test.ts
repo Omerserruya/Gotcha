@@ -302,4 +302,43 @@ describe('★★ the app’s sign-in: the cookies go to the app, not to this bro
     const response = await get();
     expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/inbox');
   });
+
+  it('★★ an abandoned app trip, then a website sign-in, lands on the website', async () => {
+    /*
+     * Android: the trip ran in Chrome's jar and was closed halfway, so Chrome
+     * still holds the handoff. The person then opens our sign-in in Chrome;
+     * the page sees the trip's marker and calls cancel from that browser.
+     * The cookies the cancel deletes leave the jar; the callback that follows
+     * is the website's.
+     */
+    const { POST: cancel } = await import('@/app/api/bff/app-sign-in/cancel/route');
+    const jar = new Map<string, string>([
+      [LOGIN_STATE_COOKIE, 'sealed'],
+      [APP_HANDOFF_COOKIE, await sealHandoffStart(await s256(VERIFIER))],
+      [APP_TRIP_COOKIE, '1'],
+    ]);
+    const cleared = await cancel(
+      new NextRequest('https://dev.gotcha.co.il/v2/api/bff/app-sign-in/cancel', {
+        method: 'POST',
+        // This file's APP_ORIGIN carries the /v2 base, and the check compares to it.
+        headers: { origin: 'https://dev.gotcha.co.il/v2' },
+      }),
+    );
+    expect(cleared.status).toBe(204);
+    for (const name of [APP_HANDOFF_COOKIE, APP_TRIP_COOKIE]) {
+      if (cleared.cookies.get(name)?.value === '') jar.delete(name);
+    }
+
+    const request = new NextRequest(CODE_URL);
+    for (const [name, value] of jar) request.cookies.set(name, value);
+    const response = await GET(request);
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/inbox');
+    expect(response.headers.get('location')).not.toContain('gotcha://');
+  });
+
+  it('⚠ and without the cancel, that same website sign-in would have gone to the app', async () => {
+    // The control: proves the jar above really held a live handoff.
+    const response = await getFromApp();
+    expect(response.headers.get('location')).toContain('gotcha://auth/done');
+  });
 });

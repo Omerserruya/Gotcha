@@ -11,6 +11,18 @@ import { appPath } from '@/lib/base-path';
  *   the cookies it sets, not a body to parse. Same-origin, so the browser
  *   sends the Origin header the route checks.
  */
+/** Clears an abandoned app trip's cookies in this browser (see the route). */
+export async function cancelAppTrip(): Promise<void> {
+  try {
+    await fetch(appPath('/api/bff/app-sign-in/cancel'), {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+  } catch {
+    /* Best effort: the cookie expires on its own within 5 minutes. */
+  }
+}
+
 export async function redeemAppSignIn(code: string, verifier: string): Promise<boolean> {
   try {
     const response = await fetch(appPath('/api/bff/app-sign-in/redeem'), {

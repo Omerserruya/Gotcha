@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { serverEnv } from '@/config/env.server';
 
-import { LOGIN_STATE_COOKIE_PATH, LOGIN_STATE_MAX_AGE_SECONDS } from './login-state';
+import { LOGIN_STATE_COOKIE_PATH } from './login-state';
 
 /**
  * ════════════════════════════════════════════════════════════════════════════
@@ -42,8 +42,13 @@ import { LOGIN_STATE_COOKIE_PATH, LOGIN_STATE_MAX_AGE_SECONDS } from './login-st
 export const APP_HANDOFF_COOKIE = 'gotcha_app_handoff';
 /** Where the callback reads it: the login state's own scope. */
 export const APP_HANDOFF_COOKIE_PATH = LOGIN_STATE_COOKIE_PATH;
-/** As long as the sign-in itself may take. */
-export const APP_HANDOFF_MAX_AGE_SECONDS = LOGIN_STATE_MAX_AGE_SECONDS;
+/**
+ * As long as a Google sign-in with two-step really takes: 5 minutes, not the
+ * login state's 10. On Android the trip runs in Chrome's own cookie jar, so
+ * an abandoned trip's cookie outlives the tab (the Supervisor, 2026-11-25);
+ * the website clears it too (`/api/bff/app-sign-in/cancel`).
+ */
+export const APP_HANDOFF_MAX_AGE_SECONDS = 300;
 /** How long the code lives between the callback and the app's redeem. */
 export const APP_HANDOFF_CODE_SECONDS = 60;
 /** Where the callback sends the code: the app's registered scheme. */

@@ -31,6 +31,11 @@ describe('★★ the app’s Google sign-in starts here (2026-11-24)', () => {
     );
   });
 
+  it('★ for five minutes: a Google sign-in with two-step, not the login state’s ten', async () => {
+    const response = await start(`challenge=${CHALLENGE}`);
+    expect(response.cookies.get(APP_HANDOFF_COOKIE)?.maxAge).toBe(300);
+  });
+
   it('★★ seals the challenge for the callback, where the callback reads it', async () => {
     const response = await start(`challenge=${CHALLENGE}`);
     const cookie = response.cookies.get(APP_HANDOFF_COOKIE);
@@ -45,7 +50,7 @@ describe('★★ the app’s Google sign-in starts here (2026-11-24)', () => {
     expect(trip?.value).toBe('1');
     expect(trip?.path).toBe('/');
     expect(trip?.httpOnly).toBe(true);
-    expect(trip?.maxAge).toBe(600);
+    expect(trip?.maxAge).toBe(300);
   });
 
   it('★★ ends any Authentik session in that browser: at the apex AND on this host', async () => {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -54,11 +54,15 @@ vi.mock('@/shell/mobile/app-google', () => ({
   signInWithGoogleInApp: vi.fn(),
 }));
 
+const cancelAppTrip = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/api/client/app-sign-in', () => ({ cancelAppTrip, redeemAppSignIn: vi.fn() }));
+
 const { SignInScreen, landingInApp } = await import('./SignInScreen');
 
-const show = () =>
+const show = (extra: { staleAppTrip?: boolean } = {}) =>
   render(
     <SignInScreen
+      {...extra}
       handOverHref="/api/auth/login"
       recoverPath="/v2/en/recover"
       brand={<div>GOTCHA</div>}
@@ -231,5 +235,20 @@ describe('★★ Google in the app, the phone’s way (2026-11-24)', () => {
     ['/he/mx', '/he/m/inbox'],
   ])('★ after Google the app lands on a phone screen: %s -> %s', (returnTo, landing) => {
     expect(landingInApp(returnTo, 'he')).toBe(landing);
+  });
+});
+
+describe('★★ an abandoned app trip in this browser is cleared (2026-11-25)', () => {
+  it('★★ a fresh visit with the trip’s marker clears it, once', async () => {
+    cancelAppTrip.mockClear();
+    show({ staleAppTrip: true });
+    await waitFor(() => expect(cancelAppTrip).toHaveBeenCalledTimes(1));
+  });
+
+  it('⚠ and an ordinary visit asks nothing', async () => {
+    cancelAppTrip.mockClear();
+    show();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cancelAppTrip).not.toHaveBeenCalled();
   });
 });

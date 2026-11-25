@@ -1,6 +1,8 @@
 'use client';
 
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+
+import { cancelAppTrip } from '@/api/client/app-sign-in';
 
 import { SignInPanel, type SignInScreenName } from '@/features/auth/SignInPanel';
 import { appPath } from '@/lib/base-path';
@@ -45,6 +47,7 @@ export function SignInScreen({
   flow,
   flowQuery,
   followGoogle,
+  staleAppTrip = false,
   notice,
   brand,
   status,
@@ -59,6 +62,12 @@ export function SignInScreen({
   readonly flow?: string;
   readonly flowQuery?: string;
   readonly followGoogle?: boolean;
+  /**
+   * A fresh visit while an app trip's marker is in this browser: an
+   * abandoned trip (Android's Custom Tabs share Chrome's jar). Cleared here,
+   * so this website sign-in lands on the website.
+   */
+  readonly staleAppTrip?: boolean;
   /** The `?error=` explanation, when there is one. Sign-in only. */
   readonly notice?: ReactNode;
   readonly brand: ReactNode;
@@ -78,6 +87,9 @@ export function SignInScreen({
   readonly footnote: ReactNode;
 }) {
   const [screen, setScreen] = useState<SignInScreenName>('signIn');
+  useEffect(() => {
+    if (staleAppTrip) void cancelAppTrip();
+  }, [staleAppTrip]);
   /* No Google LINK inside the app: it would finish in the system browser (useOutsideTheApp). */
   const outsideTheApp = useOutsideTheApp();
   /*

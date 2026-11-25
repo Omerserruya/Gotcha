@@ -277,6 +277,12 @@ export default async function SignInPage({
       flow={flow}
       flowQuery={flowQuery}
       followGoogle={googleMarker === 'start'}
+      staleAppTrip={
+        !googleMarker &&
+        !flow &&
+        !connecting &&
+        (await cookies()).get(APP_TRIP_COOKIE)?.value === '1'
+      }
       brand={
         <div className={styles.brand}>
           <Logo variant="framed" size={38} />

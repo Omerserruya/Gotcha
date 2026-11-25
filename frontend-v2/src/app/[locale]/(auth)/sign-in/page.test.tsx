@@ -53,6 +53,8 @@ vi.mock('@/auth/oidc', async (importOriginal) => {
 
 /* The hop is tested on its own; here it only has to be identifiable. */
 const jar = vi.hoisted(() => ({ trip: undefined as string | undefined }));
+const cancelAppTrip = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/api/client/app-sign-in', () => ({ cancelAppTrip, redeemAppSignIn: vi.fn() }));
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) => (name === 'gotcha_app_trip' && jar.trip ? { value: jar.trip } : undefined),
@@ -576,5 +578,35 @@ describe('★★ the way to self sign-up (2026-11-22)', () => {
     } finally {
       signUp.enabled = false;
     }
+  });
+});
+
+describe('★★ which visit clears an abandoned app trip (2026-11-25)', () => {
+  const visit = async (search: Record<string, string>) => {
+    cancelAppTrip.mockClear();
+    const view = render(await SignInPage({ searchParams: Promise.resolve(search) }));
+    await new Promise((r) => setTimeout(r, 0));
+    view.unmount();
+    return cancelAppTrip.mock.calls.length;
+  };
+
+  it('★★ a fresh website visit with the marker clears it', async () => {
+    jar.trip = '1';
+    expect(await visit({})).toBe(1);
+    expect(await visit({ returnTo: '/he/inbox' })).toBe(1);
+    jar.trip = undefined;
+  });
+
+  it('⚠⚠ never during the app’s own trip: the start, a Google outcome, a flow to resume', async () => {
+    jar.trip = '1';
+    expect(await visit({ google: 'start' })).toBe(0);
+    expect(await visit({ google: 'no-account' })).toBe(0);
+    expect(await visit({ flow: 'gotcha-authentication' })).toBe(0);
+    jar.trip = undefined;
+  });
+
+  it('⚠ and nothing without the marker', async () => {
+    jar.trip = undefined;
+    expect(await visit({})).toBe(0);
   });
 });
