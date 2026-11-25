@@ -1511,3 +1511,34 @@ describe("★ a word of the store's own cues its products (2026-11-25, live-buil
     expect(storeNames).not.toHaveBeenCalled();
   });
 });
+
+describe("★ a coupon ask is answered (2026-11-25, live-build replay, Tehila: \"מה קוד קופון לרכישה\" was handed over; v2 gave the club's 5%)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  it("★ the note tells the model to answer from the knowledge and never hand over for asking; the club's discount is sent", async () => {
+    const d = deps([respond({ reply: "בהצטרפות למועדון מקבלים 5% הנחה על כל רכישה.", claims: [{ kind: "price", value: "5%", sourceId: "K1" }] })], {
+      knowledge: vi.fn(async () => "### Source 1: מועדון לקוחות\nחברות וחברי המועדון מקבלים 5% הנחה על כל רכישה."),
+      promotions: vi.fn(async () => []),
+    });
+    const r = await runV3Turn(say("מה קוד קופון לרכישה"), d);
+    expect(ctxOf(d)).toContain("Never hand over only because a discount was asked");
+    expect(r.reply).toBe("בהצטרפות למועדון מקבלים 5% הנחה על כל רכישה.");
+    expect((r.trace as any).couponAsk).toEqual({ promotions: false });
+  });
+  it("the codes the business chose to show are a source, exactly as written", async () => {
+    const d = deps([respond({ reply: "יש קוד WELCOME10 ל-10% הנחה, מזינים אותו בקופה.", claims: [{ kind: "price", value: "10%", sourceId: "D1" }] })], {
+      knowledge: vi.fn(async () => ""),
+      promotions: vi.fn(async () => [{ code: "WELCOME10", amount: "10", discountType: "percent", expiresAt: null, minimumAmount: null }]),
+    });
+    const r = await runV3Turn(say("יש קוד הנחה?"), d);
+    expect(ctxOf(d)).toContain("[D1] Promotions the business shows on its website");
+    expect(ctxOf(d)).toContain("WELCOME10: 10% off");
+    expect(r.reply).toBe("יש קוד WELCOME10 ל-10% הנחה, מזינים אותו בקופה.");
+  });
+  it("no coupon in the message: no note and no promotions read", async () => {
+    const promotions = vi.fn(async () => []);
+    const d = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { promotions });
+    await runV3Turn(say("אפשר לשאול משהו?"), d);
+    expect(promotions).not.toHaveBeenCalled();
+    expect(ctxOf(d)).not.toContain("A coupon or discount ask");
+  });
+});

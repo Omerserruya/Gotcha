@@ -45,6 +45,8 @@ import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, type CardTurn, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
+import { detectCouponIntent } from "../../product-intent.service";
+import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
@@ -113,6 +115,8 @@ export interface V3Deps {
   catalogue: (turn: CardTurn, locale: string) => ShownProduct[] | null;
   /** The store's own category names (and held titles), for the store-word cue. Optional: none, no such cue. */
   storeNames?: (tenantId: string, turn: CardTurn, locale: string) => Promise<string[] | null>;
+  /** The coupons the business chose to show on its website widget (v2's webchatPromotionsFor). Optional. */
+  promotions?: (tenantId: string, conversationId: string) => Promise<Array<{ code: string; amount: string; discountType: string; expiresAt: string | null; minimumAmount: string | null }>>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
   readCatalogue: (tenantId: string, turn: CardTurn, locale: string) => Promise<ShownProduct[] | null>;
 }
@@ -135,6 +139,7 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     if (t?.provider !== "woocommerce" || typeof t.storeUrl !== "string") return null;
     return heldCatalogue(t.storeUrl, locale)?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
   },
+  promotions: (tenantId, conversationId) => webchatPromotionsFor(tenantId, conversationId),
   storeNames: async (tenantId, turn, locale) => {
     const t: any = turn;
     if (t?.provider !== "woocommerce") return null;
@@ -442,6 +447,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
 
   deadline = Math.max(deadline, d.now() + budget.ms);
   if (pf.late.length) console.warn(`[reply-engine-v3] prefetch late: ${pf.late.join(",")} conv=${input.conversationId}`);
+  // A coupon or discount ask (2026-11-25, live-build replay, Tehila: "מה קוד קופון לרכישה" was handed over; v2 answered
+  // with her club's 5%): as v2, the codes the business chose to show are a source, and the ask is answered from them and
+  // the knowledge. Never a hand-over for asking. Bounded; late or failed, no promotions block, the note still stands.
+  const couponAsk = !skipModel && router === "main" && detectCouponIntent(incoming);
+  let couponNote: string | undefined;
+  let couponTrace: { promotions: boolean } | null = null;
+  if (couponAsk) {
+    const promos = d.promotions
+      ? (await Promise.race([d.promotions(input.tenantId, input.conversationId).catch(() => []), new Promise<[]>((r) => setTimeout(() => r([]), V3_STORE_NAMES_MS))])) ?? []
+      : [];
+    if (promos.length) {
+      const id = "D1";
+      const text = promos.map((p) => `${p.code}: ${p.discountType === "percent" ? `${p.amount}% off` : p.discountType === "fixed_product" ? `${p.amount} off each eligible product` : `${p.amount} off the cart`}${p.minimumAmount ? `, on orders from ${p.minimumAmount}` : ""}${p.expiresAt ? `, until ${String(p.expiresAt).slice(0, 10)}` : ""}`).join("\n");
+      pf.blocks.push({ id, title: "Promotions the business shows on its website (codes exactly as written)", text });
+      pf.sources.set(id, { id, kind: "knowledge", text });
+    }
+    couponNote = "## A coupon or discount ask\nAnswer it: the promotions above (a code exactly as written, applied by the customer at checkout) and any discount the knowledge states (a club, a sale, a first-order discount). No code is created, checked or applied in this chat: when nothing above gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
+    couponTrace = { promotions: pf.sources.has("D1") };
+  }
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   const styleAddress = styleCustomerAddress(config.style);
@@ -463,7 +487,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined,
+    budgetNote: [couponNote, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
@@ -478,6 +502,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
+  if (couponTrace) (trace as any).couponAsk = couponTrace;
   const call = async (choice: any) => {
     live();
     const s0 = d.now();
