@@ -7,6 +7,7 @@ import { redeemHandoffCode } from '@/auth/app-handoff';
 import { TERMS_PENDING_COOKIE, termsPendingCookieOptions } from '@/auth/google-sign-in';
 import { idTokenCookieOptions, sessionCookieOptions } from '@/auth/session';
 import { logger } from '@/observability/logger';
+import { LOCALE_COOKIE, localeCookieOptions } from '@/auth/locale-landing';
 
 /**
  * The app's WebView trades the code from gotcha://auth/done for the session
@@ -41,7 +42,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return uncached(NextResponse.json({ error: 'invalid_code' }, { status: 400 }));
   }
 
-  const response = NextResponse.json({ ok: true });
+  /*
+   * The person's language (the sign-in record's, carried in the code): the
+   * cookie next-intl reads, and the answer the app lands with, so the WebView
+   * opens in it as the web does after sign-in. `null`: today's behaviour.
+   */
+  const response = NextResponse.json({ ok: true, locale: session.l });
+  if (session.l) response.cookies.set(LOCALE_COOKIE, session.l, localeCookieOptions);
   const sessionOptions = sessionCookieOptions();
   response.cookies.set(sessionOptions.name, session.s, sessionOptions);
   if (session.i) {

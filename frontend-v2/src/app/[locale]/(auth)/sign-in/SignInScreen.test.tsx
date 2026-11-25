@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -37,21 +37,27 @@ vi.mock('@/features/auth/SignInPanel', () => ({
     offerGoogle?: boolean;
     onGoogle?: () => Promise<string>;
   }) => (
-    <button
-      type="button"
-      data-offer-google={String(offerGoogle)}
-      data-native-google={String(onGoogle !== undefined)}
-      onClick={() => onScreen?.('secondFactor')}
-    >
-      advance
-    </button>
+    <>
+      <button
+        type="button"
+        data-offer-google={String(offerGoogle)}
+        data-native-google={String(onGoogle !== undefined)}
+        onClick={() => onScreen?.('secondFactor')}
+      >
+        advance
+      </button>
+      <button type="button" onClick={() => void onGoogle?.()}>
+        native google
+      </button>
+    </>
   ),
 }));
 
 const appGoogle = vi.hoisted(() => ({ available: false }));
+const signInWithGoogleInApp = vi.hoisted(() => vi.fn());
 vi.mock('@/shell/mobile/app-google', () => ({
   appGoogleAvailable: () => appGoogle.available,
-  signInWithGoogleInApp: vi.fn(),
+  signInWithGoogleInApp,
 }));
 
 const { SignInScreen, landingInApp } = await import('./SignInScreen');
@@ -231,5 +237,49 @@ describe('★★ Google in the app, the phone’s way (2026-11-24)', () => {
     ['/he/mx', '/he/m/inbox'],
   ])('★ after Google the app lands on a phone screen: %s -> %s', (returnTo, landing) => {
     expect(landingInApp(returnTo, 'he')).toBe(landing);
+  });
+});
+
+describe('★★ the app lands in the person’s language, as the web does (Alea, 2026-11-25)', () => {
+  const assign = vi.fn();
+  const atSignIn = (pathname: string) =>
+    Object.defineProperty(window, 'location', {
+      value: { assign, pathname, origin: 'https://app.gotcha.co.il' },
+      writable: true,
+      configurable: true,
+    });
+
+  it('★★ a Hebrew account pressing Google on /en/ lands on /he/m/inbox', async () => {
+    appGoogle.available = true;
+    atSignIn('/en/sign-in');
+    assign.mockReset();
+    signInWithGoogleInApp.mockImplementation(
+      async (_locale: string, landedIn?: (l: string | null) => void) => {
+        landedIn?.('he');
+        return 'signed_in';
+      },
+    );
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(String(assign.mock.calls[0]![0])).toMatch(/\/he\/m\/inbox$/);
+    appGoogle.available = false;
+  });
+
+  it('⚠ no language named: the page’s own, as before', async () => {
+    appGoogle.available = true;
+    atSignIn('/en/sign-in');
+    assign.mockReset();
+    signInWithGoogleInApp.mockImplementation(
+      async (_locale: string, landedIn?: (l: string | null) => void) => {
+        landedIn?.(null);
+        return 'signed_in';
+      },
+    );
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(String(assign.mock.calls[0]![0])).toMatch(/\/en\/m\/inbox$/);
+    appGoogle.available = false;
   });
 });

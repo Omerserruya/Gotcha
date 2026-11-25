@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { servedLocale } from '@/auth/locale-landing';
 
 /**
  * Sign in with Google (Omer, 2026-11-22) - every wire the web side reads,
@@ -52,6 +53,17 @@ export const signInRecordSchema = z.looseObject({
   method: z.string().catch('unknown').default('unknown'),
   google: z.enum(['connected', 'other_account']).nullable().catch(null).default(null),
   termsRequired: z.boolean().catch(false).default(false),
+  /**
+   * The language this person works in: their own interface language, else
+   * the workspace's, else null (Backend). Anything we do not serve is null,
+   * and null leaves the landing URL as it was.
+   */
+  locale: z
+    .string()
+    .nullable()
+    .catch(null)
+    .default(null)
+    .transform((v) => servedLocale(v)),
 });
 export type SignInRecord = z.infer<typeof signInRecordSchema>;
 

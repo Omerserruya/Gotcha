@@ -286,7 +286,7 @@ describe('★★ the app’s sign-in: the cookies go to the app, not to this bro
     const location = new URL(response.headers.get('location') ?? '');
     expect(`${location.protocol}//${location.host}${location.pathname}`).toBe('gotcha://auth/done');
     const redeemed = await redeemHandoffCode(location.searchParams.get('code') ?? '', VERIFIER);
-    expect(redeemed).toEqual({ s: 'sealed-session', i: null, t: true });
+    expect(redeemed).toEqual({ s: 'sealed-session', i: null, t: true, l: null });
   });
 
   it('⚠⚠ sets no session in this browser, and spends both one-trip cookies', async () => {
@@ -297,8 +297,96 @@ describe('★★ the app’s sign-in: the cookies go to the app, not to this bro
     expect(response.cookies.get(LOGIN_STATE_COOKIE)?.value).toBe('');
   });
 
+  it('★★ the person’s language rides in the code to the app', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'google',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await getFromApp();
+    const location = new URL(response.headers.get('location') ?? '');
+    const redeemed = await redeemHandoffCode(location.searchParams.get('code') ?? '', VERIFIER);
+    expect(redeemed).toMatchObject({ l: 'he' });
+  });
+
   it('★ without the app’s cookie: the website’s callback, unchanged', async () => {
     const response = await get();
     expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/inbox');
+  });
+});
+
+describe('★★ the landing follows the person’s language, not the browser’s (Alea, 2026-11-25)', () => {
+  it('★★ a Hebrew account that started on /en/ lands on /he/, and the cookie agrees', async () => {
+    unsealLoginState.mockResolvedValue({
+      v: 'verifier',
+      s: 'the-state',
+      r: '/en/studio/employees/e1',
+      n: 'nonce',
+    });
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await get();
+    expect(response.headers.get('location')).toBe(
+      'https://dev.gotcha.co.il/he/studio/employees/e1',
+    );
+    expect(response.cookies.get('NEXT_LOCALE')).toMatchObject({
+      value: 'he',
+      path: '/',
+      sameSite: 'lax',
+    });
+  });
+
+  it('a path with no prefix gets the person’s', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/he/inbox');
+  });
+
+  it('★ the connected-accounts card too', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'google',
+      google: 'connected',
+      termsRequired: false,
+      locale: 'he',
+    });
+    const request = new NextRequest(CODE_URL);
+    request.cookies.set(LOGIN_STATE_COOKIE, 'sealed');
+    request.cookies.set(CONNECT_COOKIE, await sealConnectIntent('user-1'));
+    const response = await GET(request);
+    expect(response.headers.get('location')).toBe(
+      'https://dev.gotcha.co.il/he/settings/security?google=connected',
+    );
+  });
+
+  it('⚠⚠ no language named (or no record): exactly today’s landing, and no cookie', async () => {
+    unsealLoginState.mockResolvedValue({
+      v: 'verifier',
+      s: 'the-state',
+      r: '/en/inbox',
+      n: 'nonce',
+    });
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: null,
+    });
+    let response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/en/inbox');
+    expect(response.cookies.get('NEXT_LOCALE')).toBeUndefined();
+    recordSignIn.mockResolvedValue(null);
+    response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/en/inbox');
+    expect(response.cookies.get('NEXT_LOCALE')).toBeUndefined();
   });
 });

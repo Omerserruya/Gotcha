@@ -4,6 +4,7 @@ import { redeemAppSignIn } from '@/api/client/app-sign-in';
 import { appPath } from '@/lib/base-path';
 
 import { appPlugin, authPlugin, browserPlugin, hasNativeMethod, nativePlatform } from './native';
+import type { SignInLocale } from '@/auth/locale-landing';
 
 /**
  * ════════════════════════════════════════════════════════════════════════════
@@ -126,7 +127,11 @@ function androidTrip(url: string): Promise<string | null> {
  * session inside the WebView. `signed_in` means the cookies are set; the
  * caller goes on to the app.
  */
-export async function signInWithGoogleInApp(locale: string): Promise<AppGoogleOutcome> {
+export async function signInWithGoogleInApp(
+  locale: string,
+  /** Told the person's own language, when the sign-in record named one. */
+  landedIn?: (locale: SignInLocale | null) => void,
+): Promise<AppGoogleOutcome> {
   try {
     const { verifier, challenge } = await makeVerifier();
     const start = new URL(appPath('/api/bff/app-sign-in/start'), window.location.origin);
@@ -141,7 +146,10 @@ export async function signInWithGoogleInApp(locale: string): Promise<AppGoogleOu
     const code = codeFrom(back);
     if (!code) return 'failed';
 
-    return (await redeemAppSignIn(code, verifier)) ? 'signed_in' : 'failed';
+    const redeemed = await redeemAppSignIn(code, verifier);
+    if (!redeemed) return 'failed';
+    landedIn?.(typeof redeemed === 'object' ? redeemed.locale : null);
+    return 'signed_in';
   } catch {
     return 'failed';
   }

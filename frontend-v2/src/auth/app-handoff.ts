@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { serverEnv } from '@/config/env.server';
 
 import { LOGIN_STATE_COOKIE_PATH, LOGIN_STATE_MAX_AGE_SECONDS } from './login-state';
+import { servedLocale, type SignInLocale } from './locale-landing';
 
 /**
  * ════════════════════════════════════════════════════════════════════════════
@@ -87,9 +88,19 @@ const codeSchema = z.object({
   i: z.string().min(1).nullable(),
   /** The Terms marker: owed on a first Google sign-in. */
   t: z.boolean(),
+  /**
+   * The person's language from the sign-in record, or none. Absent in a code
+   * sealed before this field existed: read as none, never a refusal.
+   */
+  l: z.string().nullable().catch(null).default(null),
 });
 
-export type HandoffSession = { readonly s: string; readonly i: string | null; readonly t: boolean };
+export type HandoffSession = {
+  readonly s: string;
+  readonly i: string | null;
+  readonly t: boolean;
+  readonly l: SignInLocale | null;
+};
 
 let keyPromise: Promise<CryptoKey> | undefined;
 
@@ -141,7 +152,8 @@ export async function unsealHandoffStart(sealed: string | undefined): Promise<st
 
 export function sealHandoffCode(
   challenge: string,
-  session: HandoffSession,
+  /** `l` may be left out: no language named, as before it existed. */
+  session: Omit<HandoffSession, 'l'> & { readonly l?: SignInLocale | null },
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<string> {
   return seal({
@@ -149,6 +161,7 @@ export function sealHandoffCode(
     c: challenge,
     e: nowSeconds + APP_HANDOFF_CODE_SECONDS,
     ...session,
+    l: session.l ?? null,
   });
 }
 
@@ -165,8 +178,8 @@ export async function redeemHandoffCode(
   if (!isVerifier(verifier)) return null;
   const parsed = codeSchema.safeParse(await open(code));
   if (!parsed.success) return null;
-  const { c, e, s, i, t } = parsed.data;
+  const { c, e, s, i, t, l } = parsed.data;
   if (nowSeconds > e) return null;
   if ((await s256(verifier)) !== c) return null;
-  return { s, i, t };
+  return { s, i, t, l: servedLocale(l) };
 }
