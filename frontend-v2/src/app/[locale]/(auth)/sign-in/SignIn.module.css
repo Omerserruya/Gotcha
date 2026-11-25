@@ -11,7 +11,10 @@
     background-color: var(--frame-base);
     padding: var(--size-frame-inset);
     font-family: var(--font-sans);
-    overflow: hidden;
+    /* `clip`, not `hidden`: a hidden box can still be scrolled by focus or
+       script (an iPhone lifting a field above the keyboard), and stay
+       shifted after; a clipped one is not a scroll box at all. */
+    overflow: clip;
   }
 
   /*
@@ -21,6 +24,8 @@
    * sideways nor rubber-bands. The form scrolls inside `.surface` only when
    * it cannot fit (a small phone with the keyboard up), and that scroll does
    * not hand its bounce on to the page.
+   * ★ `hidden` on the root, not `clip`: the root's overflow goes to the
+   *   viewport, where the spec reads `clip` as `hidden` anyway.
    */
   :root:has(.frame),
   :root:has(.frame) body {
