@@ -98,16 +98,29 @@ const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
   ["size", SIZE_IN_TEXT],
 ];
 
+/** A sentence that says the store has, makes or sells something (in a size): an availability claim, never her need. */
+const ASSERTS_AVAILABLE = /(?<![\u0590-\u05FF])(?:יש(?:\s+לנו)?|קיים|קיימת|קיימים|קיימות|מגיע(?:ה|ים|ות)?\s+ב|זמינ(?:ה|ים|ות)?|זמין|מייצרים|מייצרת|מייצר|מוכרים|אפשר\s+להזמין|ניתן\s+להזמין|אפשר\s+לקבל|ניתן\s+לקבל)(?![\u0590-\u05FF])|\b(?:we\s+have|in\s+stock|available\s+in|comes?\s+in|we\s+make|we\s+sell|can\s+(?:be\s+)?order(?:ed)?)\b/iu;
+/** A source that says the business makes to measure: then her own size is one it can make. */
+const MADE_TO_MEASURE = /(?<![\u0590-\u05FF])(?:לפי\s+מידה|לפי\s+(?:ה)?מידות|בכל\s+מידה|כל\s+מידה|בהתאמה\s+אישית|מידה\s+מדויקת|בהזמנה\s+אישית|במידה\s+אישית)(?![\u0590-\u05FF])|\b(?:made\s+to\s+measure|custom(?:\s+|-)?(?:size|made|sizes)|any\s+size)\b/iu;
+
 /**
  * The reply's sizes that only repeat the customer's own (2026-11-25, prod Alea: "מפה שקופה לשולחן זכוכית קטן בקוטר 50"
- * was answered from the knowledge, echoed "בקוטר 50 ס״מ", and failed as an undeclared size): every number of every size
- * in the reply is one she wrote this turn or in her last messages. Her words are context, not a claim.
+ * was answered from the knowledge, echoed "בקוטר 50 ס״מ", and failed as an undeclared size). Per sentence with a size:
+ * every number is one she wrote this turn or in her last messages, AND the sentence restates her need. A sentence that
+ * says the store has, makes or sells it in that size ("יש מפה בקוטר 50 ס״מ") is an availability claim and needs a source,
+ * unless a source of this turn says the business makes to measure (the Supervisor, 2026-11-25).
  */
-export function sizesAreTheCustomers(reply: string, customerSaid: string | undefined): boolean {
+export function sizesAreTheCustomers(reply: string, customerSaid: string | undefined, sources?: Map<string, V3Source>): boolean {
   if (!customerSaid) return false;
   const hers = new Set(numbers(customerSaid));
-  const sizes = String(reply ?? "").match(new RegExp(SIZE_IN_TEXT.source, "giu")) ?? [];
-  return sizes.length > 0 && sizes.every((m) => numbers(m).every((n) => hers.has(n)));
+  const sentences = (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).filter((x) => SIZE_IN_TEXT.test(x));
+  if (!sentences.length) return false;
+  const custom = [...(sources?.values() ?? [])].some((x) => (x.kind === "knowledge" || x.kind === "product") && MADE_TO_MEASURE.test(x.text));
+  return sentences.every((x) => {
+    const sizes = x.match(new RegExp(SIZE_IN_TEXT.source, "giu")) ?? [];
+    if (!sizes.every((m) => numbers(m).every((n) => hers.has(n)))) return false;
+    return !ASSERTS_AVAILABLE.test(x) || custom;
+  });
 }
 
 export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string }): VerifyResult {
@@ -134,7 +147,7 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   // claim): stock, material, an order's status, a size or measurement. Undeclared, it is a re-ask reason.
   for (const [kind, re] of UNDECLARED) {
     if (!re.test(reply) || (i.claims ?? []).some((c) => c.kind === kind)) continue;
-    if (kind === "size" && sizesAreTheCustomers(reply, i.customerSaid)) continue;
+    if (kind === "size" && sizesAreTheCustomers(reply, i.customerSaid, i.sources)) continue;
     failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
   }
   return { ok: failed.length === 0, verified, failed };

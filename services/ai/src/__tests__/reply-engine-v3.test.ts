@@ -1640,6 +1640,22 @@ describe("★ the customer's own size is context, not a claim (2026-11-25, prod 
     const r = await runV3Turn({ ...IN, incomingMessage: "זכוכית, מה מתאים?" }, d);
     expect(r.trace.claims).toMatchObject({ failed: 0 });
   });
+  it("★ the store HAS it in her size: an availability claim, which needs a source (the Supervisor, 2026-11-25)", () => {
+    const none = new Map();
+    expect(verifyTurn({ reply: "יש מפה בקוטר 50 ס״מ.", claims: [], sources: none, handoff: false, customerSaid: ASK }).failed.map((f) => f.reason))
+      .toContain("the reply states a size it did not declare as a claim with its source");
+    expect(sizesAreTheCustomers("אפשר להזמין מפה בקוטר 50 ס״מ.", ASK, none)).toBe(false);
+    expect(sizesAreTheCustomers("זה זמין בקוטר 50 ס״מ.", ASK, none)).toBe(false);
+    // Her need restated, beside an availability sentence with no size: fine.
+    expect(sizesAreTheCustomers("לשולחן בקוטר 50 ס״מ מתאימה מפה שקופה.", ASK, none)).toBe(true);
+  });
+  it("★ a made-to-measure source: \"אפשר להזמין בקוטר 50\" is what the business can do", () => {
+    const kb = new Map([["K1", { id: "K1", kind: "knowledge" as const, text: "מפות PVC שקופות בהזמנה לפי מידה מדויקת, עגולות או מלבניות." }]]);
+    const v = verifyTurn({ reply: "אפשר להזמין מפה שקופה בקוטר 50 ס״מ.", claims: [], sources: kb, handoff: false, customerSaid: ASK });
+    expect(v.failed.some((f) => /size/.test(String(f.reason)))).toBe(false);
+    // Not her size: still a claim, made to measure or not.
+    expect(sizesAreTheCustomers("אפשר להזמין מפה בקוטר 60 ס״מ.", ASK, kb)).toBe(false);
+  });
   it("her size from an earlier message counts too", () => {
     const v = verifyTurn({ reply: "למכשיר של 38×38 ס״מ מתאים משטח גדול.", claims: [], sources: new Map(), handoff: false, customerSaid: "המידות 38*38\nמה מתאים?" });
     expect(v.failed.some((f) => /size/.test(String(f.reason)))).toBe(false);
