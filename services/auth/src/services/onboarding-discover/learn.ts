@@ -419,7 +419,8 @@ export function learnStages(deps: LearnDeps = {}) {
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
     await mergeDiscovery(tenantId, (d) => ({
       // The language the documents were written in; an edit writes in it too.
-      knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), lang } },
+      // siteLang: only what the site declares (null otherwise), the workspace's language at the confirm step.
+      knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), lang, siteLang: declaredSiteLanguage(pages[0]?.html) } },
       technology: normalizeDiscoveryTechnology({
         ...d.technology,
         platform: harvest.platform ? { slug: harvest.platform, name: harvest.platform === "shopify" ? "Shopify" : "WooCommerce" } : d.technology.platform,

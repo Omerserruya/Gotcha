@@ -431,3 +431,19 @@ describe("★ onboarding takes the workspace's language from the site", () => {
     expect(H.tenants[0].defaultLocale).toBe("en");
   });
 });
+
+import { siteDeclaredLanguage } from "../services/onboarding-discover/learned";
+describe("★ the confirm step keeps the site's declared language", () => {
+  it("the scan stores what the site declares (siteLang) beside the language it wrote in", async () => {
+    H.tenants = [{ id: "T", status: "PENDING_ONBOARDING", defaultLocale: "en" }];
+    await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: '<html lang="he" dir="rtl"><body>x</body></html>' } : p)) }).ctx as any);
+    expect(H.disc.knowledge.structured.siteLang).toBe("he");
+    expect(H.tenants[0].defaultLocale).toBe("he");
+    expect(await siteDeclaredLanguage("T")).toBe("he");
+  });
+  it("nothing declared: null, so the confirm step's own locale stands", async () => {
+    await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: "<html><body>x</body></html>" } : p)) }).ctx as any);
+    expect(H.disc.knowledge.structured.siteLang).toBeNull();
+    expect(await siteDeclaredLanguage("T")).toBeNull();
+  });
+});

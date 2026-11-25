@@ -3,6 +3,7 @@ import { getInternalServiceKey, safeFetch,
   canvasHasRunnableProcess,
   requirePermission } from "@chatcenter/shared";
 import { Router, Request, Response } from "express";
+import { siteDeclaredLanguage } from "../services/onboarding-discover/learned";
 import { CORE_SYSTEM_SLUGS, connectedCoreSystem } from "../services/onboarding-state.service";
 import { z } from "zod";
 import * as crypto from "crypto";
@@ -630,11 +631,15 @@ router.post("/business-profile", requirePermission("settings:workspace:update"),
 
     // Mirror name + locale onto Tenant so the dashboard, AI content, and
     // routing read the same values without joining BusinessProfile.
+    // The language the business's own site declares wins over the page's (2026-11-25: the confirm step sent the
+    // onboarding page's "en" for Hebrew businesses whose extraction listed no language).
+    const siteLang = await siteDeclaredLanguage(req.tenantId!);
+    const workspaceLocale = siteLang ?? locale;
     await prisma.tenant.update({
       where: { id: req.tenantId! },
       data: {
         name: organizationName,
-        ...(locale ? { defaultLocale: locale } : {}),
+        ...(workspaceLocale ? { defaultLocale: workspaceLocale } : {}),
         ...(tenant.status === "PENDING_ADMIN_SETUP" ? { status: "PENDING_ONBOARDING" as const } : {}),
       },
     });
