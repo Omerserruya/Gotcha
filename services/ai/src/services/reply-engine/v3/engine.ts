@@ -157,6 +157,18 @@ const PUSH_BACK = /(?<![\u0590-\u05FF])(?:צור\s+קשר|יצירת\s+קשר|[�
 /** v3's own not-known forms seen on dev and in the prod replay ("לא מופיעות לי שעות", "לא מצוין", "אין לי דרך לוודא"). */
 const V3_NOT_KNOWN = /(?<![\u0590-\u05FF])ו?(?:לא\s+מופיע(?:ה|ים|ות)?\s+(?:לי|אצלי|במידע)|לא\s+מצוין|לא\s+מצוינ(?:ת|ים|ות)|לא\s+ידוע|אין\s+לי\s+(?:מידע|פרטים|דרך|אפשרות|זמן|מועד|תאריך|תשובה|עדכון)|אין\s+(?:לנו\s+)?מידע)(?![\u0590-\u05FF])|\b(?:i don'?t have (?:that|this|the) information|not (?:listed|stated|mentioned))\b/iu;
 export const V3_TOOL_FLOOR_MS = 3000;
+/**
+ * The matter handed on in words (Hebrew phrasing, no business named): it must be moved ("צריך להעביר את הבחירה
+ * לבדיקה", "אעביר לצוות"), it is checked by the store or the team ("נבדקת בחנות", "נבדק על ידי הצוות"), or the store or
+ * the team chooses or checks it ("החנות בוחרת את המשטח", "הצוות יבדוק"). claimsTeam and defersCheck catch the rest.
+ */
+const PASSES_ON = new RegExp([
+  "(?:צריך|צריכה|צריכים|יש|נצטרך|אצטרך|אפשר)\\s+להעביר(?:\\s+(?:את\\s+)?(?:ה)?(?:בחירה|בקשה|פנייה|שאלה|עניין|נושא|זה|התאמה|פרטים))?(?:\\s+(?:ל|אל\\s+)(?:ה)?(?:בדיקה|צוות|חנות|נציג|נציגה|מחלקה))",
+  "[וש]?(?:אעביר|נעביר|מעבירה|מעביר|מעבירים)\\s+(?:את\\s+)?(?:ה)?(?:בחירה|בקשה|פנייה|שאלה|עניין|נושא|זה|פרטים)\\s+(?:ל|אל\\s+)(?:ה)?(?:בדיקה|צוות|חנות|נציג)",
+  "(?:נבדק|נבדקת|נבדקים|נבדקות|נקבע|נקבעת)\\s+(?:ב|על\\s+ידי\\s+|ע\"י\\s+|אצל\\s+)(?:ה)?(?:חנות|צוות|נציג|נציגה|מחלקה)",
+  "[וש]?(?:ה)?(?:חנות|צוות|נציג|נציגה)\\s+(?:[\\u0590-\\u05FF]+\\s+){0,1}?(?:בוחר|בוחרת|בוחרים|יבחר|תבחר|יבחרו|יבדוק|תבדוק|יבדקו|יתאים|תתאים|קובע|קובעת|יקבע|תקבע)",
+].map((x) => `(?<![\\u0590-\\u05FF])${x}(?![\\u0590-\\u05FF])`).join("|"), "u");
+export const passesOn = (t: string) => PASSES_ON.test(String(t ?? ""));
 /** A promise of our own for later ("אחפש", "אבדוק", "אחזור אלייך", "נעדכן", "I'll check"). */
 const SELF_PROMISE = /(?<![\u0590-\u05FF])[וש]?(?:אחפש|נחפש|אבדוק|נבדוק|אברר|נברר|אעדכן|נעדכן|אחזור\s+(?:אלי(?:ך|יך|כם))|נחזור\s+(?:אלי(?:ך|יך|כם))|אשלח\s+(?:לך|לכם)\s+(?:בהמשך|אחר\s+כך|מאוחר))(?![\u0590-\u05FF])|\b(?:i(?:'ll| will) (?:look|search|check|get back)|we(?:'ll| will) (?:look|search|check|get back))\b/iu;
 /** A question that asks her to choose an option ("איזו אפשרות מתאימה לך?", "איזה מהם?", "which one?"). */
@@ -636,7 +648,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
     const firstOut = out;
     const firstV = v;
-    if (!v.ok && d.now() >= deadline + 3000) {
+    // Only style-type reasons failed (a slash form, a promise for later, a dead choice; no claim): the draft invents
+    // nothing, so it is asked again even when the turn is late, never handed over on its first try (2026-11-25, replay
+    // of e9c01a90: "שלח/י" + "אחפש" went straight to a hand-over).
+    const styleOnly = !v.ok && v.failed.every((f: any) => !f.claim && !/^the reply states an? /.test(String(f.reason ?? "")));
+    if (styleOnly) (trace as any).styleOnlyReask = true;
+    if (!v.ok && !styleOnly && d.now() >= deadline + 3000) {
       // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
       out = salvage(out, v);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
@@ -704,6 +721,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
     handoff = null;
+  }
+  // The reply says the matter goes to the store, the team or a check (2026-11-25, replay of e9c01a90: "התאמה לפי מידות
+  // נבדקת בחנות, ולכן צריך להעביר את הבחירה לבדיקה.", "...והחנות בוחרת את המשטח המתאים לפי המידות. אפשר לשלוח..."), with
+  // no hand-over behind it: Omer's rule (2026-11-23), a real hand-over, the approved line alone, whatever it asks after.
+  if (!handoff && out && !skipModel && reply && passesOn(reply)) {
+    handoff = "the reply says it goes to the store or the team";
+    sideEffect = true;
+    out = { ...out, reply: "", handoff };
+    reply = null;
+    (trace as any).transferHandoff = true;
   }
   // A check left undone is no answer (2026-11-24, prod Smoovee WhatsApp: "תודה, קיבלתי את המידות. צריך לבדוק בחנות איזה
   // משטח מתאים." with no hand-over, a dead end). The sentence goes; what else the reply said stays beside the approved

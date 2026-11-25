@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn } from "../services/reply-engine/v3/verify";
@@ -1358,6 +1358,57 @@ describe("★ the replay of ed405a6e (2026-11-25): no \"not stated\" leftovers, 
   it("a future search said of the customer is no promise of ours", async () => {
     const d = deps([respond({ reply: "אפשר לחפש לפי שם המכשיר בתיבת החיפוש. מה המכשיר?" })]);
     const r = await runV3Turn(say("איך מוצאים משטח?"), d);
+    expect(r.trace.reasked).toBe(false);
+  });
+});
+
+describe("★ the replay of e9c01a90 (2026-11-25): a matter handed on in words is a real hand-over", () => {
+  const thread = (incoming: string) => {
+    const t0 = Date.parse("2026-11-25T10:00:00Z");
+    H.history = [
+      { direction: "INBOUND", body: "היי, יש משטח בגודל 40*40?", createdAt: new Date(t0) },
+      { direction: "OUTBOUND", body: "אין דגם בדיוק 40×40. אפשר לשלוח את רוחב ועומק בסיס המכשיר?", createdAt: new Date(t0 + 10_000) },
+      { direction: "INBOUND", body: incoming, createdAt: new Date(t0 + 20_000) },
+    ];
+    return { ...IN, incomingMessage: incoming };
+  };
+  it("★ run 2, \"18/18\": \"...נבדקת בחנות, ולכן צריך להעביר את הבחירה לבדיקה.\" with no hand-over: the line alone", async () => {
+    const d = deps([respond({ reply: "קיבלתי את המידות. התאמה לפי מידות נבדקת בחנות, ולכן צריך להעביר את הבחירה לבדיקה." })]);
+    const r = await runV3Turn(thread("18/18"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+    expect((r.trace as any).transferHandoff).toBe(true);
+  });
+  it("★ run 1, \"38*38\": the reply says the store picks, then asks for a photo: a hand-over anyway", async () => {
+    const d = deps([respond({ reply: "רוחב ועומק בסיס המכשיר הם 38×38 ס״מ, והחנות בוחרת את המשטח המתאים לפי המידות. אפשר לשלוח תמונה של המכשיר?", claims: [{ kind: "size", value: "38", sourceId: "K1" }] })]);
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nסמובי אריאל 34×38 ס״מ.");
+    const r = await runV3Turn(thread("38*38"), d);
+    expect(r.handoff).not.toBeNull();
+    expect(r.reply).toBe(HAND);
+  });
+  it("the words, both ways", () => {
+    for (const x of ["ולכן צריך להעביר את הבחירה לבדיקה.", "התאמה לפי מידות נבדקת בחנות", "והחנות בוחרת את המשטח המתאים", "הצוות יבדוק ויחליט", "אעביר את הבקשה לצוות"]) expect([x, passesOn(x)]).toEqual([x, true]);
+    for (const x of ["הצוות שלנו בודק כל משטח לפני משלוח.", "אפשר לבחור צבע בחנות.", "החנות פתוחה עד 18:00.", "אפשר להעביר את המשטח בין מכשירים.", "המשלוח נבדק לפני יציאה."]) expect([x, passesOn(x)]).toEqual([x, false]);
+  });
+});
+
+describe("★ a style-only failure is asked again even when the turn is late (2026-11-25)", () => {
+  it("past the budget, a slash form and a promise for later: re-asked, not handed over", async () => {
+    let t = Date.parse("2026-11-25T10:00:00Z");
+    const first = respond({ reply: "היי! אחפש משטח במידה הזו. שלח/י את רוחב ועומק הבסיס." });
+    const second = respond({ reply: "אין דגם בגודל הזה בדיוק. מה רוחב ועומק בסיס המכשיר?" }, "r2");
+    const d = deps([first, second], { now: () => (t += 4000) });
+    const r = await runV3Turn(say("היי, יש משטח בגודל 40*40?"), d);
+    expect(r.trace.reasked).toBe(true);
+    expect((r.trace as any).styleOnlyReask).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("אין דגם בגודל הזה בדיוק. מה רוחב ועומק בסיס המכשיר?");
+  });
+  it("late, an undeclared fact: never asked again (salvage or the line, as before)", async () => {
+    let t = Date.parse("2026-11-25T10:00:00Z");
+    const d = deps([respond({ reply: "המשטח עולה 149 ₪ ויש במלאי." })], { now: () => (t += 4000) });
+    const r = await runV3Turn(say("כמה עולה המשטח?"), d);
+    expect((r.trace as any).styleOnlyReask).toBeUndefined();
     expect(r.trace.reasked).toBe(false);
   });
 });
