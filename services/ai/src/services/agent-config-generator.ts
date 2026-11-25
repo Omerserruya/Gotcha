@@ -10,6 +10,7 @@
  */
 
 import { prisma, defaultIntegrationAccess } from "@chatcenter/shared";
+import { businessLanguage, textLanguage, type BusinessLang } from "./business-language";
 import { getDefaultModel } from "./ai.service";
 import { aiAgentCreationDefaults } from "./ai-agent-defaults";
 
@@ -43,30 +44,68 @@ export interface DepartmentData {
   autoCloseMinutes: number | null;
 }
 
-export function generateIdentityBlock(profile: BusinessProfileData, dept: DepartmentData) {
-  const roleMap: Record<string, string> = {
-    "Sales": "Sales Representative",
-    "Customer Support": "Customer Support Agent",
-    "Technical Support": "Technical Support Specialist",
-    "Operations": "Operations Coordinator",
-  };
+/** A department by kind, whichever language its name is in. */
+const DEPT_KIND: Record<string, "sales" | "support" | "tech" | "ops"> = {
+  "sales": "sales", "מכירות": "sales",
+  "customer support": "support", "שירות לקוחות": "support",
+  "technical support": "tech", "תמיכה טכנית": "tech",
+  "operations": "ops", "תפעול": "ops",
+};
 
-  const responsibilityMap: Record<string, string> = {
-    "Sales": "Handle inbound sales inquiries, qualify leads, present solutions, and drive conversions",
-    "Customer Support": "Resolve customer issues, answer questions, and ensure customer satisfaction",
-    "Technical Support": "Diagnose technical problems, provide step-by-step solutions, and escalate complex issues",
-    "Operations": "Coordinate operational requests, manage internal workflows, and facilitate cross-department communication",
-  };
-
-  return {
-    role: roleMap[dept.name] || `${dept.name} Agent`,
-    responsibility: responsibilityMap[dept.name] || `Handle all ${dept.name.toLowerCase()} related inquiries and tasks`,
-    representationGuidelines: [
-      `Represent ${profile.organizationName} professionally`,
-      `Operate within the ${dept.name} department scope`,
-      `Maintain awareness of ${profile.industry} industry standards`,
+/**
+ * The identity texts, per language (Omer 2026-11-25: Alea's employee read "Handle all שירות לקוחות related inquiries
+ * and tasks"). Hebrew is neutral in gender. The employee's prompt reads them, and the employee page shows them.
+ */
+const IDENTITY_TEXT: Record<BusinessLang, {
+  role: Record<"sales" | "support" | "tech" | "ops", string>;
+  responsibility: Record<"sales" | "support" | "tech" | "ops", string>;
+  roleOther: (dept: string) => string;
+  responsibilityOther: (dept: string) => string;
+  guidelines: (org: string, dept: string, industry: string) => string[];
+}> = {
+  en: {
+    role: { sales: "Sales Representative", support: "Customer Support Agent", tech: "Technical Support Specialist", ops: "Operations Coordinator" },
+    responsibility: {
+      sales: "Handle inbound sales inquiries, qualify leads, present solutions, and drive conversions",
+      support: "Resolve customer issues, answer questions, and ensure customer satisfaction",
+      tech: "Diagnose technical problems, provide step-by-step solutions, and escalate complex issues",
+      ops: "Coordinate operational requests, manage internal workflows, and facilitate cross-department communication",
+    },
+    roleOther: (dept) => `${dept} Agent`,
+    responsibilityOther: (dept) => `Handle all ${dept.toLowerCase()} related inquiries and tasks`,
+    guidelines: (org, dept, industry) => [
+      `Represent ${org} professionally`,
+      `Operate within the ${dept} department scope`,
+      `Maintain awareness of ${industry} industry standards`,
       `Align communication with the organization's brand identity`,
     ],
+  },
+  he: {
+    role: { sales: "צוות מכירות", support: "צוות שירות לקוחות", tech: "צוות תמיכה טכנית", ops: "צוות תפעול" },
+    responsibility: {
+      sales: "מענה לפניות מכירה, הבנת הצורך של הלקוח, הצגת הפתרון המתאים וקידום לרכישה",
+      support: "פתרון בעיות של לקוחות, מענה על שאלות ודאגה לשביעות רצון הלקוחות",
+      tech: "אבחון תקלות טכניות, הסבר פתרון צעד אחר צעד והעברה של מקרים מורכבים לצוות",
+      ops: "תיאום בקשות תפעוליות, ניהול תהליכים פנימיים וקישור בין המחלקות",
+    },
+    roleOther: (dept) => `צוות ${dept}`,
+    responsibilityOther: (dept) => `טיפול בכל הפניות והמשימות של ${dept}`,
+    guidelines: (org, dept, industry) => [
+      `ייצוג מקצועי של ${org}`,
+      `עבודה בתחום של מחלקת ${dept}`,
+      `היכרות עם הסטנדרטים המקובלים בתחום ${industry}`,
+      `תקשורת שמתאימה לזהות המותג של העסק`,
+    ],
+  },
+};
+
+export function generateIdentityBlock(profile: BusinessProfileData, dept: DepartmentData, lang: BusinessLang = textLanguage(dept.name, profile.organizationName)) {
+  const t = IDENTITY_TEXT[lang];
+  const kind = DEPT_KIND[String(dept.name ?? "").trim().toLowerCase()];
+  return {
+    role: kind ? t.role[kind] : t.roleOther(dept.name),
+    responsibility: kind ? t.responsibility[kind] : t.responsibilityOther(dept.name),
+    representationGuidelines: t.guidelines(profile.organizationName, dept.name, profile.industry),
   };
 }
 
@@ -335,7 +374,7 @@ export async function buildAgentFields(input: {
   const discovery = { primaryGoal: input.primaryGoal ?? null };
   const profile = { businessGoals: input.extraGoals ?? [] };
   const config = {
-    identity: generateIdentityBlock(profileData, deptData),
+    identity: generateIdentityBlock(profileData, deptData, await businessLanguage(tenantId)),
     goals: generateGoalsBlock(profileData, deptData, discovery?.primaryGoal),
     tone: generateToneBlock(profileData, deptData),
     behavioral: generateBehavioralBlock(profileData, deptData),

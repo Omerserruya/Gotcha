@@ -16,6 +16,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
+import { businessLanguage } from "../services/business-language";
 import { Prisma } from "@prisma/client";
 import { authenticate, resolveTenant, requireOnboardingOrActiveTenant, requireRole, prisma, defaultIntegrationAccess, normalizeGuardrails, GuardrailsError, requireEntitlement, requireCapacity } from "@chatcenter/shared";
 import {
@@ -614,7 +615,8 @@ router.post("/:id/complete", async (req: Request, res: Response) => {
       // "running" is written BEFORE the answer, so the page's first read of
       // the employee already shows the check in progress.
       const runId = await markReadinessRunning(tenantId, agentId);
-      void resolveLocale(tenantId, req.body?.locale)
+      // The business's language, not the page's (Omer 2026-11-25: Alea's questions came out in English).
+      void businessLanguage(tenantId)
         .then((locale) => runAndStoreReadiness(tenantId, agentId, locale, runId))
         .then((r) => { if ("error" in r) console.warn(`[readiness] after hire ${agentId}: ${r.error}`); })
         .catch((err: any) => console.warn(`[readiness] after hire ${agentId} failed:`, err?.message));
@@ -701,7 +703,7 @@ router.post("/:id/readiness-test", async (req: Request, res: Response) => {
     const agent = await prisma.aIAgent.findFirst({ where: { id: agentId, tenantId }, select: { id: true } });
     if (!agent) { res.status(404).json({ error: "draft not found" }); return; }
 
-    const locale = await resolveLocale(tenantId, req.body?.locale);
+    const locale = await businessLanguage(tenantId);
     // regenerateQuestions: a fresh question set; otherwise the stored one is
     // judged again, and an unchanged input returns the same report (B6).
     const report = await runAndStoreReadiness(tenantId, agentId, locale, undefined, { regenerateQuestions: req.body?.regenerateQuestions === true });

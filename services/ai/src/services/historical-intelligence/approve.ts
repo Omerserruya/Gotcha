@@ -1,5 +1,6 @@
 import { prisma, writeAudit, AuditAction } from "@chatcenter/shared";
 import { processDocument } from "../embedding.service";
+import { textLanguage } from "../business-language";
 import { findExistingKnowledge } from "./candidate-index";
 import { autoApprovable, unresolvedConflict, humanSourcedIds, autoApproveEnabled } from "./knowledge-review.stage";
 
@@ -26,13 +27,7 @@ export const KNOWLEDGE_LABELS: Record<KnowledgeLang, { approach: string; liveLoo
     liveLookup: "This depends on live availability. Treat it as the usual pattern, not a commitment: check the calendar or current stock before telling a customer anything specific.",
   },
 };
-/** The language a text is written in: Hebrew when Hebrew letters outnumber Latin ones, else English. */
-export function textLanguage(...texts: Array<string | null | undefined>): KnowledgeLang {
-  const t = texts.map((x) => String(x ?? "")).join(" ");
-  const he = (t.match(/[\u0590-\u05FF]/g) ?? []).length;
-  const en = (t.match(/[A-Za-z]/g) ?? []).length;
-  return he > 0 && he >= en ? "he" : "en";
-}
+export { textLanguage };
 
 export function knowledgeDocumentBody(
   question: string,

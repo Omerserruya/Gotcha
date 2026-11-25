@@ -115,6 +115,10 @@ const T: Record<string, Record<string, string>> = {
     refundMethod: "אופן ההחזר", refundDays: "ימים להחזר", months: "חודשי אחריות", yes: "כן", no: "לא",
     count: "מספר מוצרים", categories: "קטגוריות", itemPrice: "מחיר", itemCategory: "קטגוריה", itemLink: "קישור", price: "טווח מחירים", examples: "דוגמאות", live: "מידע עדכני על מוצרים והזמנות מגיע מחיבור החנות.",
     hours: "שעות פעילות", address: "כתובת", contact: "יצירת קשר",
+    q: "שאלה", a: "תשובה",
+    personality: "אישיות", voice: "קול", tone: "טון", style: "סגנון", audience: "קהל יעד", positioning: "מיצוב",
+    ctaStyle: "סגנון הנעה לפעולה", greetingExample: "דוגמה לפתיחה", vocabulary: "אוצר מילים",
+    preferredTerminology: "מונחים מועדפים", forbiddenWords: "מילים שלא משתמשים בהן", languages: "שפות",
   },
   en: {
     returns: "Returns policy", exchange: "Exchange policy", shipping: "Shipping", refund: "Refunds", warranty: "Warranty",
@@ -124,6 +128,10 @@ const T: Record<string, Record<string, string>> = {
     refundMethod: "Refund method", refundDays: "Days to refund", months: "Warranty months", yes: "yes", no: "no",
     count: "Number of products", categories: "Categories", itemPrice: "Price", itemCategory: "Category", itemLink: "Link", price: "Price range", examples: "Examples", live: "Live product and order details come from the store connection.",
     hours: "Hours", address: "Address", contact: "Contact",
+    q: "Q", a: "A",
+    personality: "personality", voice: "voice", tone: "tone", style: "style", audience: "audience", positioning: "positioning",
+    ctaStyle: "ctaStyle", greetingExample: "greetingExample", vocabulary: "vocabulary",
+    preferredTerminology: "preferredTerminology", forbiddenWords: "forbiddenWords", languages: "languages",
   },
 };
 const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
@@ -159,7 +167,9 @@ export function policyDoc(p: any, lang: string): KnowledgeDoc {
 }
 
 export function faqDoc(faq: Array<{ q: string; a: string }>, lang: string): KnowledgeDoc {
-  return { key: "faq", title: tr(lang).faq!, content: faq.map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n\n"), sourceUrl: null };
+  // The knowledge chunker splits on "Q:" and on "שאלה:" alike (embedding.service).
+  const t = tr(lang);
+  return { key: "faq", title: t.faq!, content: faq.map((f) => `${t.q}: ${f.q}\n${t.a}: ${f.a}`).join("\n\n"), sourceUrl: null };
 }
 
 /** A section break the knowledge chunker honours (a form feed on its own line). */
@@ -202,11 +212,13 @@ export function profileDoc(r: any, lang: string): KnowledgeDoc {
 }
 
 export function brandDoc(b: any, lang: string): KnowledgeDoc {
+  // Labelled in the site's language (Omer 2026-11-25: no English scaffolding in a Hebrew business's knowledge).
+  const t = tr(lang);
   const fields = ["personality", "voice", "tone", "style", "audience", "positioning", "ctaStyle", "greetingExample"]
-    .map((k) => (b[k] ? `${k}: ${b[k]}` : null));
+    .map((k) => (b[k] ? `${t[k] ?? k}: ${b[k]}` : null));
   const lists = ["vocabulary", "preferredTerminology", "forbiddenWords", "languages"]
-    .map((k) => (Array.isArray(b[k]) && b[k].length ? `${k}: ${b[k].join(", ")}` : null));
-  return { key: "brand", title: tr(lang).brand!, content: [...fields, ...lists].filter(Boolean).join("\n"), sourceUrl: null };
+    .map((k) => (Array.isArray(b[k]) && b[k].length ? `${t[k] ?? k}: ${b[k].join(", ")}` : null));
+  return { key: "brand", title: t.brand!, content: [...fields, ...lists].filter(Boolean).join("\n"), sourceUrl: null };
 }
 
 /** The tenant's "Website knowledge" base (scope all: every employee reads it), created once. */

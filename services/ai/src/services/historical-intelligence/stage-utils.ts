@@ -1,4 +1,5 @@
 import { prisma, withHistoricalRecords } from "@chatcenter/shared";
+import { businessLanguage, BUSINESS_LANG_NAMES } from "../business-language";
 import { isPersonOutbound } from "../conversation-history.service";
 
 export interface StageResult {
@@ -246,12 +247,9 @@ const PROMPT_LANGUAGE_NAMES: Record<string, string> = {
   es: "Spanish",
 };
 
+/** The business's language (business-language.ts), as the stages' prompts name it. Omer 2026-11-25: not the UI's. */
 export async function tenantPromptLanguage(tenantId: string): Promise<string> {
-  const t = await prisma.tenant.findUnique({
-    where: { id: tenantId },
-    select: { defaultLocale: true },
-  });
-  return resolvePromptLanguage(t?.defaultLocale);
+  return BUSINESS_LANG_NAMES[await businessLanguage(tenantId)];
 }
 
 export function resolvePromptLanguage(defaultLocale: string | null | undefined): string {

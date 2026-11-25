@@ -393,3 +393,18 @@ describe("the go-live employee follows every policy change", () => {
       .rejects.toMatchObject({ code: "NOTHING_FOUND", status: 422, detail: { skipped: { policies: ["returns"] } } });
   });
 });
+
+// Omer 2026-11-25: no English scaffolding in a Hebrew business's knowledge. The scan's FAQ and brand documents are
+// labelled in the site's language; an English site keeps the English ones.
+import { faqDoc, brandDoc } from "../services/onboarding-discover/learn";
+describe("★ the scan's documents in the site's language", () => {
+  it("a Hebrew site: שאלה/תשובה and Hebrew brand labels; an English site: Q/A and the English keys", () => {
+    const he = faqDoc([{ q: "יש משלוח?", a: "כן, עד 5 ימי עסקים." }], "he").content;
+    expect(he).toBe("שאלה: יש משלוח?\nתשובה: כן, עד 5 ימי עסקים.");
+    expect(faqDoc([{ q: "Do you ship?", a: "Yes." }], "en").content).toBe("Q: Do you ship?\nA: Yes.");
+    const b = { voice: "חם ואישי", vocabulary: ["מפה", "פלייסמט"] };
+    expect(brandDoc(b, "he").content).toBe("קול: חם ואישי\nאוצר מילים: מפה, פלייסמט");
+    expect(brandDoc(b, "he").content).not.toMatch(/[A-Za-z]/);
+    expect(brandDoc(b, "en").content).toBe("voice: חם ואישי\nvocabulary: מפה, פלייסמט");
+  });
+});

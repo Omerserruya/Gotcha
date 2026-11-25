@@ -1,0 +1,82 @@
+/**
+ * The business's language: the one language everything GOTCHA generates into its knowledge is written in (Omer
+ * 2026-11-25: labels, headings, summaries, generated questions and answers, voice notes; no English scaffolding).
+ *
+ * Resolved once per tenant, in this order:
+ *   1. the majority language of the business's own text: its profile (name, description), its knowledge documents and
+ *      the customer questions its imports found. Enough letters to count (MIN_LETTERS), else no answer from it.
+ *   2. the workspace's system language (Tenant.defaultLocale).
+ *   3. English.
+ * Not the language of the page the owner happens to be browsing: a Hebrew business seen through /en/ is still Hebrew.
+ * Cached per tenant for CACHE_MS; a failed read is not cached.
+ */
+import { prisma } from "@chatcenter/shared";
+
+export type BusinessLang = "he" | "en";
+export const BUSINESS_LANG_NAMES: Record<BusinessLang, string> = { he: "Hebrew", en: "English" };
+/** Letters needed before the business's own text decides. */
+export const MIN_LETTERS = 200;
+export const CACHE_MS = 10 * 60 * 1000;
+const DOCS = 30;
+const DOC_CHARS = 2000;
+const QUESTIONS = 50;
+
+/** The majority language of these texts by letters, or null below `min` letters. Hebrew needs only to match Latin. */
+export function majorityLanguage(texts: Array<string | null | undefined>, min = MIN_LETTERS): BusinessLang | null {
+  let he = 0;
+  let en = 0;
+  for (const t of texts) {
+    const s = String(t ?? "");
+    he += (s.match(/[֐-׿]/g) ?? []).length;
+    en += (s.match(/[A-Za-z]/g) ?? []).length;
+  }
+  if (he + en < min) return null;
+  return he >= en ? "he" : "en";
+}
+
+/** The language one short text is written in: Hebrew when it has Hebrew letters at least as many as Latin ones. */
+export function textLanguage(...texts: Array<string | null | undefined>): BusinessLang {
+  return majorityLanguage(texts, 1) ?? "en";
+}
+
+export const localeLanguage = (locale: unknown): BusinessLang | null => {
+  const l = String(locale ?? "").trim().toLowerCase();
+  if (!l) return null;
+  return l.startsWith("he") || l === "עברית" || l === "hebrew" ? "he" : "en";
+};
+
+export interface BusinessLanguageSource {
+  profile(tenantId: string): Promise<{ organizationName?: string | null; businessDescription?: string | null } | null>;
+  documents(tenantId: string): Promise<string[]>;
+  questions(tenantId: string): Promise<string[]>;
+  defaultLocale(tenantId: string): Promise<string | null>;
+}
+
+const prismaSource: BusinessLanguageSource = {
+  profile: (tenantId) => prisma.businessProfile.findUnique({ where: { tenantId }, select: { organizationName: true, businessDescription: true } }),
+  documents: async (tenantId) =>
+    (await prisma.knowledgeDocument.findMany({ where: { tenantId }, select: { content: true }, orderBy: { updatedAt: "desc" }, take: DOCS }))
+      .map((d: any) => String(d.content ?? "").slice(0, DOC_CHARS)),
+  questions: async (tenantId) =>
+    (await prisma.knowledgeCandidate.findMany({ where: { tenantId }, select: { question: true }, orderBy: { createdAt: "desc" }, take: QUESTIONS }))
+      .map((c: any) => String(c.question ?? "")),
+  defaultLocale: async (tenantId) => (await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }))?.defaultLocale ?? null,
+};
+
+const cache = new Map<string, { lang: BusinessLang; at: number }>();
+export const clearBusinessLanguageCache = () => cache.clear();
+
+export async function businessLanguage(tenantId: string, source: BusinessLanguageSource = prismaSource, now = Date.now()): Promise<BusinessLang> {
+  const hit = cache.get(tenantId);
+  if (hit && now - hit.at < CACHE_MS) return hit.lang;
+  try {
+    const [profile, docs, questions] = await Promise.all([source.profile(tenantId), source.documents(tenantId), source.questions(tenantId)]);
+    const own = majorityLanguage([profile?.organizationName, profile?.businessDescription, ...docs, ...questions]);
+    const lang = own ?? localeLanguage(await source.defaultLocale(tenantId)) ?? "en";
+    cache.set(tenantId, { lang, at: now });
+    return lang;
+  } catch (err: any) {
+    console.warn(`[business-language] ${tenantId}: ${err?.message ?? err}; trying the workspace language`);
+    return localeLanguage(await source.defaultLocale(tenantId).catch(() => null)) ?? "en";
+  }
+}
