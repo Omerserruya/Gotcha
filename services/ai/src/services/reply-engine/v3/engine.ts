@@ -704,7 +704,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
-      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff });
+      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n") });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);

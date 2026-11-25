@@ -40,7 +40,7 @@ vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterT
 import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
-import { verifyTurn } from "../services/reply-engine/v3/verify";
+import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
@@ -1608,5 +1608,40 @@ describe("★ an owner rule hands over only when its condition holds (2026-11-25
     const r = await runV3Turn(say("יש לי ninja foodi קטן"), d);
     expect(r.reply).toBe(HAND);
     expect((r.trace as any).ownerRuleNotMetAgain).toBe(true);
+  });
+});
+
+describe("★ the customer's own size is context, not a claim (2026-11-25, prod Alea 17:50Z: the line alone)", () => {
+  const ASK = "היי, אני צריכה מפה שקופה לשולחן זכוכית קטן בקוטר 50 יש לכם?";
+  const KB = "### Source 1: איזו מפה שקופה מתאימה לשולחן זכוכית\nלשולחן זכוכית מתאימה מפת PVC שקופה, בהזמנה לפי מידה מדויקת, עגולה או מלבנית.";
+  it("★ the prod turn: the grounded answer that repeats her \"בקוטר 50\" is sent, no re-ask, no hand-over", async () => {
+    const d = deps([respond({ reply: "כן, לשולחן זכוכית בקוטר 50 ס״מ מתאימה מפת PVC שקופה בהזמנה לפי מידה מדויקת.", claims: [{ kind: "fact", value: "מפת PVC שקופה, בהזמנה לפי מידה מדויקת", sourceId: "K1" }] })], { knowledge: vi.fn(async () => KB) });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.reply).toBe("כן, לשולחן זכוכית בקוטר 50 ס״מ מתאימה מפת PVC שקופה בהזמנה לפי מידה מדויקת.");
+    expect(r.trace.claims).toMatchObject({ failed: 0 });
+    expect(d.generate).toHaveBeenCalledTimes(1);
+  });
+  it("a size she did not give still needs its source", () => {
+    expect(sizesAreTheCustomers("יש מפה בקוטר 60 ס״מ", ASK)).toBe(false);
+    expect(sizesAreTheCustomers("לשולחן בקוטר 50 ס״מ יש מפה של 60 ס״מ", ASK)).toBe(false);
+    expect(sizesAreTheCustomers("לשולחן בקוטר 50 ס״מ", ASK)).toBe(true);
+    expect(sizesAreTheCustomers("לשולחן בקוטר 50 ס״מ", undefined)).toBe(false);
+    const v = verifyTurn({ reply: "יש מפה בקוטר 60 ס״מ.", claims: [], sources: new Map(), handoff: false, customerSaid: ASK });
+    expect(v.failed.map((f) => f.reason)).toContain("the reply states a size it did not declare as a claim with its source");
+  });
+  it("★ through the engine: her size two messages back is hers too", async () => {
+    const at = new Date();
+    H.history = [
+      { direction: "INBOUND", body: "קוטר השולחן 50", createdAt: at },
+      { direction: "OUTBOUND", body: "מעולה, איזה סוג שולחן?", createdAt: at },
+      { direction: "INBOUND", body: "זכוכית, מה מתאים?", createdAt: at },
+    ];
+    const d = deps([respond({ reply: "לשולחן זכוכית בקוטר 50 ס״מ מתאימה מפת PVC שקופה בהזמנה לפי מידה מדויקת.", claims: [{ kind: "fact", value: "מפת PVC שקופה, בהזמנה לפי מידה מדויקת", sourceId: "K1" }] })], { knowledge: vi.fn(async () => KB) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "זכוכית, מה מתאים?" }, d);
+    expect(r.trace.claims).toMatchObject({ failed: 0 });
+  });
+  it("her size from an earlier message counts too", () => {
+    const v = verifyTurn({ reply: "למכשיר של 38×38 ס״מ מתאים משטח גדול.", claims: [], sources: new Map(), handoff: false, customerSaid: "המידות 38*38\nמה מתאים?" });
+    expect(v.failed.some((f) => /size/.test(String(f.reason)))).toBe(false);
   });
 });

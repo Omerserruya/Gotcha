@@ -90,14 +90,27 @@ export function styleReasons(reply: string, i: { locale: "he" | "en"; incoming: 
   return [...new Set(out)];
 }
 
+const SIZE_IN_TEXT = /\d+(?:[.,]\d+)?\s*(?:ס["״']?מ|מ["״']?מ|cm|mm)(?![\u0590-\u05FF\w])/iu;
 const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
   ["stock", /(?<![\u0590-\u05FF])(?:במלאי|אזל(?:ה|ו)?|לא\s+במלאי|חסר\s+במלאי|יש\s+במלאי)(?![\u0590-\u05FF])|\b(?:in stock|out of stock|sold out)\b/iu],
   ["material", /(?<![\u0590-\u05FF])(?:עשוי|עשויה|עשויים|עשויות|מיוצר|מיוצרת)\s+מ|\bmade (?:of|from)\b/iu],
   ["status", /(?<![\u0590-\u05FF])(?:ההזמנה|החבילה|המשלוח)\s+(?:שלך\s+|שלכם\s+)?(?:נשלחה|נשלח|בדרך|נמסרה|נמסר|בהכנה|בטיפול|בוטלה|הגיעה|מוכנה)(?![\u0590-\u05FF])|\b(?:has been|was) (?:shipped|delivered|cancelled)\b/iu],
-  ["size", /\d+(?:[.,]\d+)?\s*(?:ס["״']?מ|מ["״']?מ|cm|mm)(?![\u0590-\u05FF\w])/iu],
+  ["size", SIZE_IN_TEXT],
 ];
 
-export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean }): VerifyResult {
+/**
+ * The reply's sizes that only repeat the customer's own (2026-11-25, prod Alea: "מפה שקופה לשולחן זכוכית קטן בקוטר 50"
+ * was answered from the knowledge, echoed "בקוטר 50 ס״מ", and failed as an undeclared size): every number of every size
+ * in the reply is one she wrote this turn or in her last messages. Her words are context, not a claim.
+ */
+export function sizesAreTheCustomers(reply: string, customerSaid: string | undefined): boolean {
+  if (!customerSaid) return false;
+  const hers = new Set(numbers(customerSaid));
+  const sizes = String(reply ?? "").match(new RegExp(SIZE_IN_TEXT.source, "giu")) ?? [];
+  return sizes.length > 0 && sizes.every((m) => numbers(m).every((n) => hers.has(n)));
+}
+
+export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
   for (const c of i.claims ?? []) {
@@ -119,6 +132,10 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   }
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no
   // claim): stock, material, an order's status, a size or measurement. Undeclared, it is a re-ask reason.
-  for (const [kind, re] of UNDECLARED) if (re.test(reply) && !(i.claims ?? []).some((c) => c.kind === kind)) failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
+  for (const [kind, re] of UNDECLARED) {
+    if (!re.test(reply) || (i.claims ?? []).some((c) => c.kind === kind)) continue;
+    if (kind === "size" && sizesAreTheCustomers(reply, i.customerSaid)) continue;
+    failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
+  }
   return { ok: failed.length === 0, verified, failed };
 }
