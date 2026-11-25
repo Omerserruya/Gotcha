@@ -13,6 +13,31 @@
 (function () {
   "use strict";
 
+  /**
+   * Where the launcher sits (Omer, 2026-11-24): the merchant's distance from
+   * the chosen side and from the bottom, on a computer and on a phone
+   * (ux.launcher offsetSide / offsetBottom / mobileOffsetSide /
+   * mobileOffsetBottom, 0-200px). Unset is design 7's place. The host carries
+   * them as --gotcha-side / --gotcha-bottom so the pop-up and the panel move
+   * with the launcher (the chat bundle reads the same two).
+   */
+  window.__gotchaLauncherPlace = function (host, L, side, mobile, defaultSide) {
+    function px(v, d) {
+      var n = Number(v);
+      return v != null && v !== "" && isFinite(n) ? Math.max(0, Math.min(200, Math.round(n))) : d;
+    }
+    var at = {
+      side: px(mobile ? L.mobileOffsetSide : L.offsetSide, defaultSide),
+      bottom: px(mobile ? L.mobileOffsetBottom : L.offsetBottom, 22),
+    };
+    host.style.setProperty(side, at.side + "px");
+    host.style.setProperty("bottom", at.bottom + "px");
+    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    host.style.setProperty("--gotcha-side", at.side + "px");
+    host.style.setProperty("--gotcha-bottom", at.bottom + "px");
+    return at;
+  };
+
   // ── The WhatsApp kind (design 7's "GOTCHA WhatsApp widget") ──────
   //
   // No chat on the site: WhatsApp's own panel, whose message opens wa.me to
@@ -57,9 +82,7 @@
     var L = (widget.ux && widget.ux.launcher) || {};
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
-    host.style.setProperty(side, "18px");
-    host.style.setProperty("bottom", "22px");
-    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    window.__gotchaLauncherPlace(host, L, side, mobile, 18);
 
     var style = document.createElement("style");
     style.textContent = [
@@ -833,17 +856,16 @@ window.__gotchaSiteMount = function (opts) {
     var L = (widget.ux && widget.ux.launcher) || {};
     // The WhatsApp look: a round green launcher with the WhatsApp mark.
     var wa = !!(widget.ux && widget.ux.look === "whatsapp");
-    if (wa) L = { size: 56, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
+    if (wa) L = { size: 56, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetSide: L.mobileOffsetSide, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
     var appearance = widget.appearance || {};
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
     var accent = appearance.primaryColor || L.backgroundColor || "#2B2622";
     var online = startData && startData.availability !== "offline";
 
-    // Design 7's place for both looks: 22px from the side and the bottom.
-    host.style.setProperty(side, "22px");
-    host.style.setProperty("bottom", "22px");
-    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    // Design 7's place for both looks, 22px from the side and the bottom,
+    // unless the merchant moved it (the pop-up and the panel follow).
+    window.__gotchaLauncherPlace(host, L, side, mobile, 22);
 
     var style = document.createElement("style");
     style.textContent = [
@@ -874,7 +896,8 @@ window.__gotchaSiteMount = function (opts) {
       ".bdg[data-show='1']{display:block;}",
 
       // ── The pop-up (design 7): who is writing, typing, then the message ──
-      ".pop{position:fixed;bottom:90px;" + side + ":22px;width:min(330px, calc(100vw - 44px));z-index:1;",
+      // 68px above the launcher's bottom edge (90px at the default 22).
+      ".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 68px);" + side + ":var(--gotcha-side, 22px);width:min(330px, calc(100vw - 44px));z-index:1;",
       "  font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;",
       "  color:#2B2622;animation:pin .35s cubic-bezier(.2,.75,.2,1);}",
       ".pop-c{position:relative;background:#fff;border-radius:" + (side === "right" ? "18px 18px 6px 18px" : "18px 18px 18px 6px") + ";",
@@ -1241,7 +1264,11 @@ window.__gotchaSiteMount = function (opts) {
     var last = resuming
       ? loadMessages(store.get("conversation")).then(function (messages) {
           var m = messages.filter(function (it) { return it.body; }).pop();
-          return m ? String(m.body).split("\n")[0] : "";
+          if (!m) return "";
+          // A link in the line is said by its label, as in the chat itself.
+          var line = String(m.body).split("\n")[0];
+          var links = window.__gotchaLinks;
+          return links ? links.plain(line, window.location.href, lang) : line;
         })
       : Promise.resolve("");
     Promise.all([typed, last]).then(function (r) { reveal(r[1]); }, function () { reveal(""); });

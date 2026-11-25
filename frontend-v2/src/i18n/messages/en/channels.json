@@ -783,6 +783,14 @@
         "right": "Right",
         "left": "Left"
       },
+      "place": {
+        "side": "Distance from the side",
+        "bottom": "Distance from the bottom",
+        "desktop": "On a computer",
+        "mobile": "On a phone",
+        "hint": "In pixels, up to {max}. The button, the pop-up and the chat move together.",
+        "bad": "Not saved: a whole number from 0 to {max}"
+      },
       "replace": "Replace",
       "look": "Look",
       "lookHint": "What customers see on your site",

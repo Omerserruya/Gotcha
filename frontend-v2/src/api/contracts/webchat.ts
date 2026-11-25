@@ -37,6 +37,28 @@ export const PALETTE = ['#121212', '#3A3833', '#C96A4B', '#4F7A2E', '#3E5C99', '
 
 const url = z.string().nullable().catch(null).default(null);
 
+/**
+ * Where the launcher sits (Omer, 2026-11-24): px from the chosen side and from
+ * the bottom, on a computer and on a phone. Unset is design 7's 22px; the
+ * route clamps to 0-200.
+ */
+export const LAUNCHER_PLACE = { default: 22, max: 200 } as const;
+export const LAUNCHER_PLACE_KEYS = [
+  'offsetSide',
+  'offsetBottom',
+  'mobileOffsetSide',
+  'mobileOffsetBottom',
+] as const;
+export type LauncherPlaceKey = (typeof LAUNCHER_PLACE_KEYS)[number];
+
+const placePx = z
+  .number()
+  .int()
+  .min(0)
+  .max(LAUNCHER_PLACE.max)
+  .catch(LAUNCHER_PLACE.default)
+  .default(LAUNCHER_PLACE.default);
+
 /** At most this many coupons show on the widget (the server keeps the first five). */
 export const MAX_PROMOTION_COUPONS = 5;
 
@@ -73,7 +95,13 @@ export const webchatConfigSchema = z.object({
       assistantName: z.string().catch(''),
       suggestedQuestions: z.array(z.string()).catch([]),
     }),
-    launcher: z.object({ position: z.enum(['left', 'right']).catch('right') }),
+    launcher: z.object({
+      position: z.enum(['left', 'right']).catch('right'),
+      offsetSide: placePx,
+      offsetBottom: placePx,
+      mobileOffsetSide: placePx,
+      mobileOffsetBottom: placePx,
+    }),
     hero: z.object({
       mediaType: z.string().catch('none'),
       mediaUrl: url,
@@ -174,6 +202,10 @@ export function bodyOfConfig(config: WebchatConfig) {
       launcher: {
         position: config.ux.launcher.position,
         mobilePosition: config.ux.launcher.position,
+        offsetSide: config.ux.launcher.offsetSide,
+        offsetBottom: config.ux.launcher.offsetBottom,
+        mobileOffsetSide: config.ux.launcher.mobileOffsetSide,
+        mobileOffsetBottom: config.ux.launcher.mobileOffsetBottom,
         backgroundColor: color,
       },
       hero: { mediaType: cover ? 'image' : 'none', mediaUrl: cover },

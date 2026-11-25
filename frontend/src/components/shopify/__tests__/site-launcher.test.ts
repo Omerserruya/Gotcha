@@ -211,3 +211,75 @@ describe("★★ talk to a person reaches the server (gotcha-site.js, 2026-10-26
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => {
+  const phone = (on: boolean) => {
+    (window as any).matchMedia = vi.fn().mockImplementation((q: string) => ({
+      matches: on && q.includes("max-width: 560px"),
+      media: q,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    }));
+  };
+  const host = () => document.getElementById("gotcha-chat-root")!;
+  const place = () => ({
+    right: host().style.right,
+    left: host().style.left,
+    bottom: host().style.bottom,
+    side: host().style.getPropertyValue("--gotcha-side"),
+    up: host().style.getPropertyValue("--gotcha-bottom"),
+  });
+  const css = () =>
+    Array.from(host().shadowRoot!.querySelectorAll("style")).map((s) => s.textContent).join("");
+
+  it("unset: design 7's 22px from the side and the bottom, as before", () => {
+    mountSite(widget());
+    expect(place()).toEqual({ right: "22px", left: "auto", bottom: "22px", side: "22px", up: "22px" });
+  });
+
+  it("a computer: the merchant's distances, on the chosen side; the pop-up follows", () => {
+    mountSite(widget({ ux: { launcher: { position: "left", offsetSide: 40, offsetBottom: 80, mobileOffsetSide: 5, mobileOffsetBottom: 160 } } }));
+    expect(place()).toEqual({ right: "auto", left: "40px", bottom: "80px", side: "40px", up: "80px" });
+    expect(css()).toContain(".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 68px);left:var(--gotcha-side, 22px);");
+  });
+
+  it("a phone: the phone's distances", () => {
+    phone(true);
+    mountSite(widget({ ux: { launcher: { position: "right", mobilePosition: "right", offsetSide: 40, offsetBottom: 80, mobileOffsetSide: 5, mobileOffsetBottom: 160 } } }));
+    expect(place()).toMatchObject({ right: "5px", bottom: "160px", side: "5px", up: "160px" });
+  });
+
+  it.each([
+    [{ offsetBottom: 900 }, "200px"],
+    [{ offsetBottom: -5 }, "0px"],
+    [{ offsetBottom: "abc" }, "22px"],
+    [{ offsetBottom: null }, "22px"],
+    [{ offsetBottom: 0 }, "0px"],
+  ])("%o: bottom %s", (launcher, bottom) => {
+    mountSite(widget({ ux: { launcher: { position: "right", ...launcher } } }));
+    expect(host().style.bottom).toBe(bottom);
+  });
+
+  it("the WhatsApp kind moves too, and keeps its own 18px side when unset", () => {
+    (0, eval)(SITE_SOURCE);
+    // The real WhatsApp widget, drawing into a host of our own.
+    const h = document.createElement("div");
+    document.body.appendChild(h);
+    const shadow = h.attachShadow({ mode: "open" });
+    const draw = (launcher: Record<string, unknown>) =>
+      (window as any).__gotchaWhatsappWidget({
+        host: h,
+        shadow,
+        widget: { ux: { kind: "whatsapp", launcher }, appearance: {}, welcome: {} },
+        lang: "he",
+        session: () => null,
+        start: async () => "https://wa.me/1",
+      });
+    draw({ position: "right" });
+    expect([h.style.right, h.style.bottom]).toEqual(["18px", "22px"]);
+    draw({ position: "right", offsetSide: 30, offsetBottom: 70 });
+    expect([h.style.right, h.style.bottom]).toEqual(["30px", "70px"]);
+  });
+});
