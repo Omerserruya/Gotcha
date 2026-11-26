@@ -19,8 +19,10 @@ import styles from '@/features/inbox/Inbox.module.css';
 import {
   countViews,
   withRelevance,
+  withUnread,
   viewQuery,
   parseChannelFilter,
+  parseUnreadFilter,
   parseInboxView,
   shownView,
   parsePeriod,
@@ -92,6 +94,8 @@ export default async function Page({
     readonly cursor?: string;
     readonly view?: string;
     readonly channel?: string;
+    /** "לא נקראו": `1` is on. */
+    readonly unread?: string;
     /** A period (workspace days, `to` inclusive) - the assistant's sources link here. */
     readonly from?: string;
     readonly to?: string;
@@ -125,6 +129,7 @@ export default async function Page({
   const relevance = inboxRelevanceOn();
   const askedView = parseInboxView(rawView, relevance);
   const channel = parseChannelFilter(rawChannel);
+  const unread = parseUnreadFilter(params.unread);
   const asked = parsePeriod(from, to);
   // A period the route would refuse is not sent - and the list says it is not applied.
   const period = asked === 'invalid' ? null : asked;
@@ -139,7 +144,7 @@ export default async function Page({
       period,
       explicit,
       null,
-      withRelevance(viewQuery, relevance),
+      withUnread(withRelevance(viewQuery, relevance), unread),
     ),
     loadSlaSettings(),
     loadFilterChips(channel),
@@ -266,6 +271,7 @@ export default async function Page({
             view={view}
             channel={channel}
             period={period}
+            unread={unread}
             periodInvalid={asked === 'invalid'}
             clear={clear ? <ClearQueueList clear={clear} /> : null}
             sla={sla}
