@@ -1,6 +1,6 @@
 // A pure module by its own path, so the many tests that mock "@chatcenter/shared" keep the real rule.
 import { irrelevantWhere, notIrrelevantWhere, withRelevance, RELEVANCE_OVERRIDES, RELEVANCE_CATEGORY_VALUES, type ConversationRelevanceView } from "@chatcenter/shared/src/lib/conversation-relevance";
-import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, aiHoldsClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
+import { getInternalServiceKey, readDurableSetting, recordHandover, employeeForChannel, waitingForPersonClause, aiHoldsClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
 import { randomUUID } from "crypto";
 import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
@@ -760,8 +760,18 @@ export async function release(tenantId: string, conversationId: string) {
 export async function returnToAi(tenantId: string, conversationId: string) {
   const conversation = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId } });
   if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
-  if (!(conversation as any).assignedAiAgentId) {
-    throw Object.assign(new Error("No AI employee is bound to this conversation"), { status: 409 });
+  // No employee on it (2026-11-26, prod Alea: 9 of 28 WhatsApp conversations, most opened from the business's phone or
+  // taken by a person before any AI turn): the one the channel's routing hands such a conversation to, else the
+  // department's or the workspace's only active employee. Refused only when no employee covers the channel.
+  let assignedAiAgentId: string | null = (conversation as any).assignedAiAgentId ?? null;
+  let assignedVia: string | null = null;
+  if (!assignedAiAgentId) {
+    const found = await employeeForChannel(tenantId, String((conversation as any).channel ?? ""), (conversation as any).departmentId ?? null, prisma);
+    if (!found) {
+      throw Object.assign(new Error("No AI employee covers this conversation's channel"), { status: 409, code: "no_ai_employee_for_channel" });
+    }
+    assignedAiAgentId = found.aiAgentId;
+    assignedVia = found.via;
   }
 
   await recordHandover({
@@ -769,8 +779,14 @@ export async function returnToAi(tenantId: string, conversationId: string) {
     conversationId,
     to: "ai_agent",
     reason: "return_to_ai",
-    data: { assignedAgentId: null, isHandedOver: false, status: "OPEN" },
+    data: {
+      assignedAgentId: null,
+      isHandedOver: false,
+      status: "OPEN",
+      ...(assignedVia ? { assignedAiAgentId } : {}),
+    },
   });
+  if (assignedVia) console.log(`[return-to-ai] conversation=${conversationId} employee=${assignedAiAgentId} via=${assignedVia}`);
   const updated = await prisma.conversation.findUniqueOrThrow({
     where: { id: conversationId },
     include: { assignedAgent: { select: { id: true, name: true, email: true } } },

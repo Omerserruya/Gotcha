@@ -634,6 +634,17 @@ export {
   type ConversationHandler,
   type HandoverReason,
 } from "./lib/conversation-handover";
+// The employee a channel's routing hands a conversation to (return to the AI, 2026-11-26).
+export {
+  employeeForChannel,
+  routedEmployee,
+  employeeOnSinglePath,
+  playbookEntryFor,
+  employeeOfNode,
+  automationForChannel,
+  type ChannelEmployee,
+  type ChannelAutomation,
+} from "./lib/channel-employee";
 export {
   recordUnansweredQuestion,
   recordProductDemand,

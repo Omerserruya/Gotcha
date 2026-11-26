@@ -266,7 +266,7 @@ router.post("/:id/return-to-ai", async (req: Request, res: Response) => {
     const conversation = await conversationService.returnToAi(req.tenantId!, req.params.id as string);
     res.json({ data: conversation });
   } catch (err: any) {
-    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI" });
+    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI", ...(err.code ? { code: err.code } : {}) });
   }
 });
 
