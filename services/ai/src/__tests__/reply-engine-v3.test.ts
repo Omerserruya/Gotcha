@@ -45,7 +45,7 @@ import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
 import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache, namesStoreWord } from "../services/connectors/woocommerce.adapter";
-import { defersCheck } from "../services/reply-engine/gates";
+import { defersCheck, materialClaimContradicted } from "../services/reply-engine/gates";
 import { cleanSearchArgs } from "../services/reply-engine/engine";
 import * as surfaceModule from "../services/reply-engine/surface";
 import * as skillsModule from "../services/reply-engine/skills";
@@ -1759,5 +1759,19 @@ describe("★ a variant the store does not have is the answer (Omer, 2026-11-25:
     expect(variantAnswered("יש קמח תורמוס במשקל, משלוח לאילת לא מופיע אצלנו.", shown)).toBe(false);
     // Not stated is not "not there": the data is silent, a person checks (the bubon).
     expect(variantAnswered("יש קמח תורמוס במשקל, ולא מצוין אם יש לבן מתוק.", shown)).toBe(false);
+  });
+});
+
+describe("★ the material check reads one material by its names and families (2026-11-26, the water bar hand-over)", () => {
+  it("acrylic is perspex, in Hebrew and English", () => {
+    expect(materialClaimContradicted("הבסיס עשוי מאקריל שקוף.", "בסיס : פרספקס")).toBe(false);
+    expect(materialClaimContradicted("It is made of acrylic.", "בסיס : פרספקס")).toBe(false);
+  });
+  it("the general word is true of the data's specific metal", () => {
+    expect(materialClaimContradicted("המעמד עשוי ממתכת.", "חומר: נירוסטה")).toBe(false);
+  });
+  it("a real contradiction still fails: wood for perspex, metal for bamboo", () => {
+    expect(materialClaimContradicted("המשטח עשוי מעץ.", "בסיס : פרספקס")).toBe(true);
+    expect(materialClaimContradicted("המעמד עשוי ממתכת.", "חומר: במבוק")).toBe(true);
   });
 });

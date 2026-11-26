@@ -118,7 +118,7 @@ describe("★ v3 checks the business's length, its opening, and a range the know
     H.company = { organizationName: "ALEA", observedVoice: voice5 };
     H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }];
     const long = "היי, תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים";
-    const d = deps([respond({ reply: long }), respond({ reply: "בשמחה, מה צריך?" }, "r2")]);
+    const d = deps([respond({ reply: long }), respond({ reply: "היי! בשמחה, על מה רציתם לשאול?" }, "r2")]);
     const r = await runV3Turn({ ...IN, incomingMessage: "רציתי לשאול משהו" } as any, d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/far longer than this business writes/);
     const t = (r.trace as any).tooLong;
@@ -126,5 +126,33 @@ describe("★ v3 checks the business's length, its opening, and a range the know
     expect(t.firstWords).toBeGreaterThan(12);
     expect(t.sentWords).toBe(String(r.reply).split(/\s+/).filter(Boolean).length);
     expect(t.sentWords).toBeLessThan(t.firstWords);
+  });
+});
+
+describe("★ length is style, never a hand-over (2026-11-26, replay of 3470dd85, Teva \"יש מבצעים או הטבות למועדון?\")", () => {
+  beforeEach(() => {
+    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
+  });
+  const turn = (q: string) => { H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }]; return { ...IN, incomingMessage: q } as any; };
+  const LONG = "היי! אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים שמגיעים לחנות לפני כולם, כך שכדאי מאוד להצטרף כבר עכשיו.";
+  it("★ too long twice: the second draft goes out, no hand-over", async () => {
+    const LONG2 = LONG.replace("כבר עכשיו", "היום באתר שלנו");
+    const d = deps([respond({ reply: LONG }), respond({ reply: LONG2 })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
+    expect(r.reply).toBe(LONG2);
+    expect((r.trace as any).lengthAccepted).toBe(true);
+    expect(r.trace.outcome).not.toBe("handoff");
+  });
+  it("too long, then a shorter draft that fails on something else (gendered address): the first draft, never a hand-over", async () => {
+    const d = deps([respond({ reply: LONG }), respond({ reply: "היי! מה צריך?" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
+    expect(r.reply).toBe(LONG);
+    expect((r.trace as any).lengthAccepted).toBe(true);
+  });
+  it("too long, then short: the short one, as before", async () => {
+    const d = deps([respond({ reply: LONG }), respond({ reply: "היי! אפשר להצטרף למועדון באתר ולקבל הטבות." })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
+    expect(r.reply).toBe("היי! אפשר להצטרף למועדון באתר ולקבל הטבות.");
+    expect((r.trace as any).lengthAccepted).toBeUndefined();
   });
 });

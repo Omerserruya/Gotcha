@@ -3120,13 +3120,24 @@ function colourInEvidence(c: string, evidence: string): boolean {
 const MATERIAL_WORDS = "עץ|פלסטיק|מתכת|ברזל|נירוסטה|זכוכית|פרספקס|אקריל|עור|בד|כותנה|במבוק|סיליקון|גומי|אלומיניום|פלד(?:ה|ת)|קרטון|פשתן|צמר|pvc|wood|plastic|metal|glass|leather|cotton|bamboo|acrylic|silicone|steel";
 const MADE_OF = new RegExp(`(?<![\\u0590-\\u05FF])(?:עשוי(?:ה|ים|ות)?|מיוצר(?:ת|ים|ות)?)\\s+(?:מ|מן\\s+|כולו\\s+מ|כולה\\s+מ)(${MATERIAL_WORDS})(?![\\u0590-\\u05FF])|\\bmade (?:of|from) (${MATERIAL_WORDS})\\b`, "giu");
 const MATERIAL_FIELD = new RegExp(`(?<![\\u0590-\\u05FF])(?:עשוי(?:ה|ים|ות)?|חומר(?:ים)?|בסיס|מיוצר(?:ת)?|material|made of)\\s*[:\\-]?\\s*(?:מ|מן\\s+)?(${MATERIAL_WORDS})(?![\\u0590-\\u05FF])`, "giu");
-const materialKey = (m: string) => m.toLowerCase().replace(/^פלדת$/u, "פלדה");
+/** One name per material, whatever language or trade name says it (2026-11-26: "אקריל" against "בסיס : פרספקס"). */
+const MATERIAL_SAME: Record<string, string> = {
+  "פרספקס": "acrylic", "אקריל": "acrylic", acrylic: "acrylic",
+  "עץ": "wood", wood: "wood", "פלסטיק": "plastic", plastic: "plastic", "מתכת": "metal", metal: "metal",
+  "זכוכית": "glass", glass: "glass", "עור": "leather", leather: "leather", "כותנה": "cotton", cotton: "cotton",
+  "במבוק": "bamboo", bamboo: "bamboo", "סיליקון": "silicone", silicone: "silicone", "פלדה": "steel", "פלדת": "steel", steel: "steel",
+};
+const materialKey = (m: string) => { const k = m.toLowerCase(); return MATERIAL_SAME[k] ?? k; };
+/** The general word is true of every material of its family the data names ("ממתכת" of a stainless steel base). */
+const MATERIAL_FAMILY: Record<string, string[]> = { metal: ["metal", "ברזל", "נירוסטה", "אלומיניום", "steel"] };
 export function materialClaimContradicted(sentence: string, evidence: string): boolean {
   const said = [...String(sentence ?? "").matchAll(MADE_OF)].map((m) => materialKey(m[1] ?? m[2] ?? ""));
   if (!said.length) return false;
   const ev = String(evidence ?? "");
   const field = new Set([...ev.matchAll(MATERIAL_FIELD)].map((m) => materialKey(m[1])));
-  return said.some((m) => (field.size ? !field.has(m) : !ev.toLowerCase().includes(m)));
+  const has = (m: string) => field.has(m) || (MATERIAL_FAMILY[m] ?? []).some((x) => field.has(x));
+  const inText = (m: string) => { const low = ev.toLowerCase(); return low.includes(m) || Object.entries(MATERIAL_SAME).some(([w, k]) => k === m && low.includes(w)); };
+  return said.some((m) => (field.size ? !has(m) : !inText(m)));
 }
 /**
  * The data's own material, as a sentence (2026-11-23, the 2e4bc5f1 replay: the wrong "עשוי מעץ" was cut and the

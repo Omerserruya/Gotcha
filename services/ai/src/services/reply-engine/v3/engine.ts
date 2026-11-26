@@ -798,6 +798,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       trace.claims = { declared: claims.length, verified: cv.verified, failed: 0, reasons: [] };
       return cand;
     };
+    // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply is far longer than this business writes/.test(String(f.reason ?? "")));
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
     const firstOut = out;
@@ -823,7 +825,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
         // A second failure: the failing sentences go when a real answer remains, else the hand-over line.
         out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
-      } else out = salvage(firstOut, firstV);
+        // Only the length is still wrong: style, never a fact; the shorter of the drafts is sent, never a hand-over
+        // (2026-11-26, replay of 3470dd85, Teva "יש מבצעים או הטבות למועדון?").
+        if (!out && onlyLength(v)) { out = second; (trace as any).lengthAccepted = true; }
+        else if (!out && onlyLength(firstV)) { out = firstOut; (trace as any).lengthAccepted = true; }
+      } else {
+        out = salvage(firstOut, firstV);
+        if (!out && onlyLength(firstV)) { out = firstOut; (trace as any).lengthAccepted = true; }
+      }
       // Small talk that failed twice gets the fixed short line, not a hand-over (the doc's safe template).
       if (!out && router === "micro") {
         out = { reply: smallTalkLine(incoming, locale), claims: [], handoff: null };
