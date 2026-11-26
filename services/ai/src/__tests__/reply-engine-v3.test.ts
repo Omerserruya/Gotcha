@@ -1784,11 +1784,18 @@ describe("★ nightly 26.11", () => {
     // Words decide when there are any.
     expect(conversationLocale(["[Unknown message]", "hi, do you ship abroad?"], [], "he")).toBe("en");
     expect(conversationLocale(["[Unknown message]"], ["היי, איך אפשר לעזור?"], "en")).toBe("he");
+    // Emoji only (prod Smoovee 09:02: two 🙏, "You're welcome!" in English): no words either.
+    expect(conversationLocale(["🙏🙏"], [], "he")).toBe("he");
+    expect(conversationLocale(["👍"], [], "en")).toBe("en");
   });
   it("★ prod Teva IG: \"[Unknown message]\" on a Hebrew business gets the Hebrew hand-over line", async () => {
     const d = deps([respond({ reply: "", handoff: "unsupported media" })], { businessLanguage: async () => "he", knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(say("[Unknown message]"), d);
     expect(r.reply).toBe(HAND);
+  });
+  it("★ prod Smoovee: \"🙏🙏\" on a new conversation of a Hebrew business is thanked in Hebrew", async () => {
+    const r = await runV3Turn(say("🙏🙏"), deps([respond({ reply: "You're welcome! If you need anything else, I'm here to help." })], { businessLanguage: async () => "he" }));
+    expect(r.reply).toBe("בשמחה!");
   });
   it("★ a check in the present as the whole reply is a promise (prod Teva: \"בודקת אילו אגוזים...\"); a question is not", () => {
     expect(selfPromise("בודקת אילו אגוזים ופירות יבשים יש כרגע.")).toBe(true);

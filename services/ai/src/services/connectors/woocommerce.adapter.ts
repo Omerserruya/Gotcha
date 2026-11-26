@@ -2265,7 +2265,18 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
   const out = await res.json();
   const ms = Date.now() - startedAt;
   // One line per store request: which kind, how long (her host is slow only at moments).
-  if (ms > 3000) console.warn(`[woo-request] slow ${method} ${new URL(url).pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms`);
+  // The query's shape too (2026-11-26: 9-15 s /products reads on four stores; which reads are they?): the page size,
+  // a search or a category, the fields asked for, the item count. No values that could be a customer's words.
+  if (ms > 3000) {
+    const u = new URL(url);
+    const q = u.searchParams;
+    const shape = [
+      q.get("per_page") ? `per_page=${q.get("per_page")}` : null, q.get("page") ? `page=${q.get("page")}` : null,
+      q.has("search") ? "search" : null, q.has("category") ? "category" : null, q.has("include") ? "include" : null,
+      q.get("_fields") ? `_fields=${q.get("_fields")!.split(",").length}` : "all_fields", q.has("lang") ? `lang=${q.get("lang")}` : null,
+    ].filter(Boolean).join(" ");
+    console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"}`);
+  }
   // Step-by-step timing for the timing script (WOO_REQUEST_TRACE=1): the path and the
   // parameter NAMES only, never their values (a search value is the customer's words).
   if (process.env.WOO_REQUEST_TRACE === "1") {
