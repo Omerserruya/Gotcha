@@ -90,8 +90,15 @@ export function parseEngine(v: string | undefined): "v2" | "v3" | "both" {
 }
 
 /** One engine's numbers over a run, for the side-by-side table. */
-export interface EngineTally { turns: number; errors: number; ms: number[]; calls: number; passLines: number; invented: number; inventedSent: number; handoffs: number; answered: number; silent: number; cached: number; input: number }
-export const newTally = (): EngineTally => ({ turns: 0, errors: 0, ms: [], calls: 0, passLines: 0, invented: 0, inventedSent: 0, handoffs: 0, answered: 0, silent: 0, cached: 0, input: 0 });
+export interface EngineTally { turns: number; errors: number; ms: number[]; calls: number; passLines: number; invented: number; inventedSent: number; styleReasks: number; handoffs: number; answered: number; silent: number; cached: number; input: number }
+export const newTally = (): EngineTally => ({ turns: 0, errors: 0, ms: [], calls: 0, passLines: 0, invented: 0, inventedSent: 0, styleReasks: 0, handoffs: 0, answered: 0, silent: 0, cached: 0, input: 0 });
+
+/**
+ * A verifier reason that is about how the reply reads, not about a fact (2026-11-26, the Supervisor: style re-asks
+ * showed as "invented facts sent"): style lines, the voice's length and opening, a repeat, a promise, a dead choice.
+ */
+const STYLE_REASON = /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|asks again for/i;
+export const factReasons = (reasons: unknown): string[] => (Array.isArray(reasons) ? reasons.map(String) : []).filter((x) => !STYLE_REASON.test(x));
 /** A first draft with a fact no source holds: v2's gate3 factual problems, v3's failed claims (caught, re-asked). */
 const V2_INVENTED = /^(?:ungrounded_|unread_|price_of_other_product|order_state_unread|material)/;
 export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: number, sentAfter: string[]): void {
@@ -106,7 +113,12 @@ export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: numbe
     t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
   } else {
     t.calls += (r?.trace?.calls ?? []).length;
-    if (r?.trace?.reasked || (r?.trace?.claimsDrafts ?? []).some((x: any) => Number(x?.failed ?? 0) > 0)) t.invented++;
+    // A first draft with a FACT that did not check out; a style re-ask is counted apart.
+    const drafts = [...(r?.trace?.claimsDrafts ?? []), r?.trace?.claims].filter(Boolean);
+    // A failed draft with no reasons recorded counts as a fact (the safe side).
+    const factFailed = (x: any) => Number(x?.failed ?? 0) > 0 && (!Array.isArray(x?.reasons) || !x.reasons.length || factReasons(x.reasons).length > 0);
+    if (drafts.some(factFailed)) t.invented++;
+    else if (r?.trace?.reasked) t.styleReasks++;
     // Sent with a failed claim: never by construction (a second failure is a hand-over); counted to prove it.
     if (inventedSentV3(r)) t.inventedSent++;
     t.cached += Number(r?.trace?.tokens?.cached ?? 0); t.input += Number(r?.trace?.tokens?.input ?? 0);
@@ -115,15 +127,18 @@ export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: numbe
 /** A v3 turn that went out as an answer with its claims still failed: the reason, else null. */
 export function inventedSentV3(r: any): string | null {
   if (!r?.reply || r?.handoff || Number(r?.trace?.claims?.failed ?? 0) <= 0) return null;
-  return (r?.trace?.claims?.reasons ?? []).join("; ") || "a failed claim";
+  // Only a fact: a long reply sent as it is (lengthAccepted) or a style line is not an invented fact.
+  const facts = factReasons(r?.trace?.claims?.reasons);
+  if (Array.isArray(r?.trace?.claims?.reasons) && r.trace.claims.reasons.length && !facts.length) return null;
+  return facts.join("; ") || "a failed claim";
 }
 
 export function compareTable(v2: EngineTally, v3: EngineTally): string[] {
-  const row = (name: string, t: EngineTally) => `| ${name} | ${t.turns} | ${t.errors} | ${pct(t.ms, 50)} | ${pct(t.ms, 95)} | ${t.turns ? (t.calls / t.turns).toFixed(2) : "-"} | ${t.passLines} | ${t.invented} | ${t.inventedSent} | ${t.handoffs} | ${t.answered} | ${t.silent} | ${t.input ? Math.round((100 * t.cached) / t.input) : 0}% |`;
+  const row = (name: string, t: EngineTally) => `| ${name} | ${t.turns} | ${t.errors} | ${pct(t.ms, 50)} | ${pct(t.ms, 95)} | ${t.turns ? (t.calls / t.turns).toFixed(2) : "-"} | ${t.passLines} | ${t.invented} | ${t.inventedSent} | ${t.styleReasks} | ${t.handoffs} | ${t.answered} | ${t.silent} | ${t.input ? Math.round((100 * t.cached) / t.input) : 0}% |`;
   return [
     "## v2 and v3 on the same turns", "",
-    "| engine | turns | errors | p50 ms | p95 ms | model calls per turn | pass lines | invented facts in a first draft | invented facts sent | hand-overs | answered | silent | cached input |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| engine | turns | errors | p50 ms | p95 ms | model calls per turn | pass lines | invented facts in a first draft | invented facts sent | style re-asks | hand-overs | answered | silent | cached input |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     row("v2", v2), row("v3", v3),
   ];
 }

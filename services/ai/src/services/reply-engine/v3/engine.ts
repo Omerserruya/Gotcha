@@ -483,7 +483,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // were discussed had no product to read; v2 read it from its state).
   const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
   const focusRef = focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : String(lastShown?.ref ?? "");
-  const query = [incoming, focus].filter(Boolean).join(" ").slice(0, 400);
+  // A turn with no words (a sticker, "[Unknown message]") after a real question (2026-11-26, replay: Teva's nuts turn
+  // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
+  // customer's latest worded message instead.
+  const hasWords = (t: string) => /[\p{L}]{2,}/u.test(String(t ?? "").replace(/\[[^\]]*\]/g, " "));
+  const searchText = hasWords(incoming) ? incoming : ([...inboundAll].reverse().find(hasWords) ?? incoming);
+  const queryFrom = searchText !== incoming ? "last_worded_message" : null;
+  const query = [searchText, focus].filter(Boolean).join(" ").slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
@@ -589,6 +595,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
   if (couponTrace) (trace as any).couponAsk = couponTrace;
+  if (queryFrom) (trace as any).queryFrom = queryFrom;
   const call = async (choice: any) => {
     live();
     const s0 = d.now();

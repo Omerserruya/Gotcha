@@ -1821,3 +1821,17 @@ describe("★ nightly 26.11", () => {
     expect(r.reply).toBe("בטח, על מה רצית לשאול?");
   });
 });
+
+describe("★ a turn with no words after a real question searches the real question (2026-11-26, replay: Teva's nuts)", () => {
+  it("★ \"[Unknown message]\" after \"יש לכם אגוזים?\": the store is searched for the nuts", async () => {
+    const at = new Date();
+    H.history = [{ direction: "INBOUND", body: "יש לכם אגוזים ופירות יבשים?", createdAt: at }, { direction: "INBOUND", body: "[Unknown message]", createdAt: at }];
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "יש אגוזי מלך ושקדים." })], { knowledge: vi.fn(async () => "") });
+    const queries: string[] = [];
+    d.adapter = vi.fn(async (o: any) => { if (/list_products/.test(o.toolFunctionName)) queries.push(String(o.args?.query ?? "")); return { ok: true, result: [{ id: 1, name: "אגוזי מלך", price: "30", stock_status: "instock" }] }; });
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Unknown message]" }, d);
+    expect(queries.some((q) => q.includes("אגוזים"))).toBe(true);
+    expect((r.trace as any).queryFrom).toBe("last_worded_message");
+  });
+});
