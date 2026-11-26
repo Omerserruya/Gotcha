@@ -146,7 +146,11 @@
         "all": "Show every date"
       },
       "wooChat": "WooCommerce chat",
-      "unread": "Unread"
+      "unread": "Unread",
+      "emptyUnread": {
+        "title": "Nothing unread here",
+        "all": "Show every conversation"
+      }
     },
     "menu": {
       "label": "Actions on this conversation",

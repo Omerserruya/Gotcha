@@ -777,6 +777,23 @@ export async function ConversationList({
 
             {dated.length === 0 && undated.length === 0 && clear ? (
               clear
+            ) : dated.length === 0 && undated.length === 0 && unread ? (
+              /*
+                "לא נקראו" with nothing in it: said as that - never "nothing
+                waiting", and never "no WhatsApp conversations" when there are
+                some and all are read. The way out turns only this off.
+              */
+              <div className={styles.clearHead} data-testid="queue-empty-unread">
+                <p className={styles.clearTitle}>{t('queue.filter.emptyUnread.title')}</p>
+                <Link
+                  href={{ pathname: '/inbox', query: inboxQuery({ view, channel, period }) }}
+                  prefetch={false}
+                  className={styles.emptyWayOut}
+                  data-testid="queue-empty-unread-way-out"
+                >
+                  {t('queue.filter.emptyUnread.all')}
+                </Link>
+              </div>
             ) : dated.length === 0 && undated.length === 0 && (channel !== null || period) ? (
               /*
               ★★ A FILTER WITH NOTHING IN IT IS DRAWN, NOT LEFT BLANK (Omer,

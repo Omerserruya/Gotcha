@@ -2032,3 +2032,36 @@ describe('★★ "לא נקראו": on or off over whatever else is chosen (Omer
     expect(rowLink && params(rowLink).get('unread')).toBe('1');
   });
 });
+
+describe('★ "לא נקראו" with nothing unread says so (Backend 28be91b8: an empty list)', () => {
+  const params = (el: Element) =>
+    new URL(el.getAttribute('href') ?? '', 'https://x.test').searchParams;
+
+  it('never "nothing waiting", never "no WhatsApp conversations"; the way out keeps the rest', async () => {
+    render(
+      await ConversationList({
+        rows: [],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+        view: 'resolved',
+        channel: 'WHATSAPP',
+        unread: true,
+      }),
+    );
+    expect(screen.getByTestId('queue-empty-unread')).toHaveTextContent('Nothing unread here');
+    expect(screen.queryByTestId('queue-empty-filtered')).toBeNull();
+    expect(screen.queryByTestId('queue-empty')).toBeNull();
+    const out = screen.getByTestId('queue-empty-unread-way-out');
+    expect(out).toHaveTextContent('Show every conversation');
+    expect(params(out).get('unread')).toBeNull();
+    expect(params(out).get('channel')).toBe('WHATSAPP');
+    expect(params(out).get('view')).toBe('resolved');
+  });
+
+  it('off: the empty states as before', async () => {
+    render(await ConversationList({ rows: [], cap: 10, now: NOW, hasMore: false }));
+    expect(screen.queryByTestId('queue-empty-unread')).toBeNull();
+    expect(screen.getByTestId('queue-empty')).toBeInTheDocument();
+  });
+});
