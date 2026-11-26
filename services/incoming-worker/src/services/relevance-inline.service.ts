@@ -24,6 +24,11 @@ const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://ai:4006";
 export const INLINE_WAIT_MS = 3000;
 /** A brand-new conversation's first inbound waits longer (2026-11-22): its reply must never answer a personal message. */
 export const INLINE_WAIT_NEW_MS = 8000;
+/**
+ * The classify request itself may run this long (2026-11-26): the inbound stops waiting at the wait above, but the
+ * label still lands, and on the reply engine v3 path a pending label holds the turn's first write until it does.
+ */
+export const INLINE_REQUEST_MAX_MS = 20_000;
 
 export interface InlineRelevance {
   hidden: boolean;
@@ -31,6 +36,8 @@ export interface InlineRelevance {
   outcome: "stored" | "labelled" | "no_label" | "timeout" | "error" | "not_classified";
   category: string | null;
   ms: number;
+  /** On a timeout: the same request, still going; it settles with the label (or no label). */
+  late?: Promise<InlineRelevance>;
 }
 
 type ConversationLike = {
@@ -71,6 +78,9 @@ export async function relevanceBeforeDispatch(tenantId: string, conversation: Co
       return done({ hidden: relevanceHidden(conversation, true), outcome: "stored", category: conversation.relevanceCategory ?? null });
     }
     const eligible = relevanceChannel(conversation.channel) && shared.relevanceClassifyEnabled(tenantId);
+    // Said once per process (2026-11-26, prod: no inline label for 22 h and not one log line): a relevance channel
+    // with the classifier off in THIS process is otherwise silent.
+    if (relevanceChannel(conversation.channel) && !eligible) noteNotClassified(tenantId);
     // Nothing stored and nothing to classify (a site chat, a tenant the classifier does not cover): one read less.
     if (!conversation.relevanceCategory && !eligible) return done({ hidden: false, outcome: "not_classified", category: null });
 
@@ -98,14 +108,39 @@ export async function relevanceBeforeDispatch(tenantId: string, conversation: Co
   }
 }
 
+const notedOff = new Set<string>();
+function noteNotClassified(tenantId: string): void {
+  const v = String(process.env.RELEVANCE_CLASSIFY_TENANTS ?? "").trim();
+  const key = v ? tenantId : "*";
+  if (notedOff.has(key)) return;
+  notedOff.add(key);
+  console.warn(v
+    ? `[relevance] inline not_classified: tenant ${tenantId} is not in RELEVANCE_CLASSIFY_TENANTS of this process`
+    : "[relevance] inline not_classified: RELEVANCE_CLASSIFY_TENANTS is empty in this process, so no conversation is labelled before it is answered");
+}
+
 async function classifyNow(tenantId: string, conversationId: string, filterOn: boolean, deps: InlineDeps): Promise<Omit<InlineRelevance, "ms"> & { source?: string | null }> {
   const started = Date.now();
+  const waitMs = deps.waitMs ?? (deps.newConversation ? INLINE_WAIT_NEW_MS : INLINE_WAIT_MS);
+  // The request runs to INLINE_REQUEST_MAX_MS; the inbound waits waitMs for it. On a timeout the rest of the
+  // request is the `late` label.
+  const request = classifyRequest(tenantId, conversationId, filterOn, deps, started);
+  let timer: NodeJS.Timeout | undefined;
+  const waited = await Promise.race([request, new Promise<null>((r) => { timer = setTimeout(() => r(null), waitMs); })]);
+  if (timer) clearTimeout(timer);
+  if (waited) return waited;
+  console.log(`[relevance] inline conv=${conversationId} outcome=timeout ms=${Date.now() - started} (the label still lands, up to ${INLINE_REQUEST_MAX_MS} ms)`);
+  const late = request.then((r) => ({ ...r, ms: Date.now() - started } as InlineRelevance));
+  return { hidden: false, outcome: "timeout", category: null, late } as any;
+}
+
+async function classifyRequest(tenantId: string, conversationId: string, filterOn: boolean, deps: InlineDeps, started: number): Promise<Omit<InlineRelevance, "ms"> & { source?: string | null }> {
   try {
     const res = await (deps.fetch ?? fetch)(`${AI_SERVICE_URL.replace(/\/$/, "")}/api/internal/relevance/classify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Key": shared.getInternalServiceKey() },
       body: JSON.stringify({ tenantId, conversationId, ...(deps.newConversation ? { newConversation: true } : {}) }),
-      signal: AbortSignal.timeout(deps.waitMs ?? (deps.newConversation ? INLINE_WAIT_NEW_MS : INLINE_WAIT_MS)),
+      signal: AbortSignal.timeout(Math.max(INLINE_REQUEST_MAX_MS, deps.waitMs ?? 0)),
     });
     if (!res.ok) throw new Error(`classify ${res.status}`);
     const body: any = await res.json();

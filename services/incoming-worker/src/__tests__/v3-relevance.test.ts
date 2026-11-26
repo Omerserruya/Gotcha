@@ -71,3 +71,20 @@ describe("dispatchRelevance: who waits for the label", () => {
     expect(d.states).toEqual([]);
   });
 });
+
+describe("★ a new conversation's label that did not come in time (2026-11-26)", () => {
+  it("★ pending, then the late label: the v3 turn's first write waits for it", async () => {
+    const d = deps();
+    const r = await dispatchRelevance("C", Promise.resolve({ hidden: false, outcome: "timeout" as const, category: null, ms: 8000, late: later(30, label(true)) }), { queuePath: true, newConversation: true }, d);
+    expect(r.outcome).toBe("pending");
+    await later(60, null);
+    expect(d.states).toEqual(["pending", "hidden"]);
+  });
+  it("a label in time is as before; outside the v3 queue path a timeout is as before", async () => {
+    const d = deps();
+    expect(await dispatchRelevance("C", Promise.resolve(label(false)), { queuePath: true, newConversation: true }, d)).toEqual(label(false));
+    const t = { hidden: false, outcome: "timeout" as const, category: null, ms: 8000, late: later(10, label(true)) };
+    expect((await dispatchRelevance("C", Promise.resolve(t), { queuePath: false, newConversation: true }, d)).outcome).toBe("timeout");
+    expect(d.states).toEqual([]);
+  });
+});
