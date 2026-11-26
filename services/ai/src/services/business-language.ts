@@ -92,3 +92,18 @@ export async function businessLanguage(tenantId: string, source: BusinessLanguag
     return localeLanguage(await source.defaultLocale(tenantId).catch(() => null)) ?? "en";
   }
 }
+
+/**
+ * The language GOTCHA answers the business's own people in (the Copilot, the command bar; Omer 2026-11-26: the Copilot
+ * answered a Hebrew owner in English): the person's own interface language (User.locale, set by PUT /me/locale), else
+ * the business's language. Never the page's (a browser on /en/ is no choice), never English by default.
+ */
+export async function ownerLanguage(tenantId: string, userId: string | null | undefined, db: any = prisma): Promise<BusinessLang> {
+  if (userId) {
+    // Best-effort: a failed read (or none) falls through to the business's language.
+    const u = await (async () => db.user.findFirst({ where: { id: userId, tenantId }, select: { locale: true } }))().catch(() => null);
+    const own = localeLanguage(u?.locale);
+    if (own) return own;
+  }
+  return businessLanguage(tenantId).catch(() => "en" as BusinessLang);
+}

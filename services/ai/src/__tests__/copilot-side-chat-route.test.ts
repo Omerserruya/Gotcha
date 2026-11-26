@@ -35,6 +35,8 @@ const H = vi.hoisted(() => {
   return {
     store, redis,
     user: "agent1",
+    userLocale: null as string | null,
+    profile: null as any,
     entitled: true,
     entitlementKeys: [] as string[],
     audits: [] as any[],
@@ -77,6 +79,12 @@ vi.mock("@chatcenter/shared", () => ({
     },
     message: { findMany: async () => [{ direction: "INBOUND", body: "יש במלאי?", senderName: null, createdAt: new Date() }] },
     auditLog: { create: async (a: any) => { H.audits.push(a.data); return {}; } },
+    // The owner's language (2026-11-26): their own setting, then the business's own text.
+    user: { findFirst: async () => ({ locale: H.userLocale ?? null }) },
+    businessProfile: { findUnique: async () => H.profile ?? null },
+    knowledgeDocument: { findMany: async () => [] },
+    knowledgeCandidate: { findMany: async () => [] },
+    tenant: { findUnique: async () => ({ defaultLocale: "en" }) },
   },
 }));
 
@@ -110,7 +118,7 @@ const send = (message: any, extra: any = {}) => request(app).post("/api/ai-assis
 const read = () => request(app).get("/api/ai-assist/c1/chat");
 
 beforeEach(() => {
-  H.store.clear(); H.user = "agent1"; H.entitled = true; H.audits = []; H.rounds = []; H.hold = null;
+  H.store.clear(); H.userLocale = null; H.profile = null; H.user = "agent1"; H.entitled = true; H.audits = []; H.rounds = []; H.hold = null;
   H.answer = { text: "She can order today.", toolsCalled: [] };
 });
 
@@ -204,5 +212,28 @@ describe("failures and limits", () => {
     expect((await send("x".repeat(4001))).body.code).toBe("MESSAGE_TOO_LONG");
     expect((await request(app).post("/api/ai-assist/other/chat").send({ message: "hi" })).status).toBe(404);
     expect(H.rounds).toHaveLength(0);
+  });
+});
+
+describe("★ the Copilot answers the business's person in their language (2026-11-26, Omer: an English refusal to a Hebrew owner)", () => {
+  const HE_PROFILE = { organizationName: "אליה", businessDescription: "מפות שולחן, פלייסמטים, טפטים ומדבקות מ-PVC בהתאמה אישית לכל שולחן ולכל חדר בבית, עם משלוח לכל הארץ. ".repeat(3) };
+  it("what they wrote decides: a Hebrew question is answered in Hebrew, whatever the page says", async () => {
+    await send("מה לענות לה?", { locale: "en" });
+    expect(H.rounds.at(-1).locale).toBe("he");
+  });
+  it("★ a message with no language (a quick action, \"?\"): their own setting, not the page's English", async () => {
+    H.userLocale = "he";
+    await send("?", { locale: "en" });
+    expect(H.rounds.at(-1).locale).toBe("he");
+  });
+  it("no setting of their own: the business's language, never English by default", async () => {
+    H.profile = HE_PROFILE;
+    await send("?", { locale: "en" });
+    expect(H.rounds.at(-1).locale).toBe("he");
+  });
+  it("an English question is answered in English", async () => {
+    H.userLocale = "he";
+    await send("what do I tell her?");
+    expect(H.rounds.at(-1).locale).toBe("en");
   });
 });

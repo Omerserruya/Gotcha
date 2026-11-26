@@ -17,6 +17,8 @@ import {
 import * as aiService from "../services/ai-assist.service";
 import { runDeduped } from "../services/copilot-dedup.service";
 import * as copilotChat from "../services/copilot-chat.service";
+import { ownerLanguage } from "../services/business-language";
+import { questionLanguage } from "../lib/reader-locale";
 import {
   generateAndStore,
   readStoredSuggestions,
@@ -994,7 +996,10 @@ router.post("/:conversationId/chat", requireEntitlement("ai.copilot"), async (re
       // A draft is for the customer, so it is in the CUSTOMER's language.
       resolveConversationLocale({ tenantId, conversationId: convId, fallbackUserId: userId }).catch(() => undefined),
     ]);
-    const agentLocale = (typeof req.body?.locale === "string" && req.body.locale) || undefined;
+    // The Copilot answers the business's person: in the language they wrote in, else their own setting, else the
+    // business's (2026-11-26, Omer: "There's no AI employee on this conversation..." in English to a Hebrew owner).
+    // Never the page's locale, never English by default. Drafts for the customer keep the customer's (draftLocale).
+    const agentLocale = questionLanguage(message) ?? (await ownerLanguage(tenantId, userId, prisma));
 
     const answer = await aiService.chatWithAgentStructured({
       tenantId,
