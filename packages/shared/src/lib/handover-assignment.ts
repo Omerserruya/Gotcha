@@ -1,0 +1,177 @@
+/**
+ * What happens when the AI hands a conversation to a person (2026-11-26, Omer via support, NE'A: 11 hand-overs in 30
+ * days, 7 claimed by hand later, 4 never). A HandoverPolicy of three parts, each inherited separately:
+ *   assign        a person, a department (its own distribution), or nobody (the queue, today's behavior);
+ *   notify        in-app/push, email, a chosen person's WhatsApp (stage 2: carried on the hand-over's event);
+ *   firstMessage  the owner's own text, sent as the assigned person right after the hand-over line.
+ * Three levels, the most specific source of the customer first (the Supervisor for Omer, 2026-11-26): the channel
+ * account (a WhatsApp number), then the AI employee, then the workspace default. A null part inherits from the next.
+ * Stored as durable settings (no migration): HANDOVER_ASSIGN_KEY holds { default, channels }, and
+ * `agent:<id>:handover` an employee's policy, as `department:<id>:sla` does for SLA.
+ *
+ * Applied only to the AI's own hand-over (the reply engine, v2 and v3). A conversation already assigned stays its
+ * person's. A person who is not an active member, or a department that is gone or inactive, is no target: the
+ * hand-over goes as with "none", which keeps a one-member workspace's auto-assign. A department uses its own
+ * distribution, as a transfer to it does (conversation.service transferToDepartment): a ROUND_ROBIN department gives it
+ * to its least-busy active member; any other waits unassigned in its queue.
+ */
+import { prisma } from "./prisma";
+import { readDurableSetting } from "./durable-settings";
+import { assignSoleMemberOnHandoff } from "./sole-member";
+
+export const HANDOVER_ASSIGN_KEY = "handoverAssignment";
+export const employeeHandoverKey = (aiAgentId: string) => `agent:${aiAgentId}:handover`;
+export const FIRST_MESSAGE_MAX = 1000;
+
+export type HandoverTarget = { kind: "user"; userId: string } | { kind: "department"; departmentId: string } | { kind: "none" };
+export interface HandoverNotify { inApp: boolean; email: boolean; whatsapp: { userId: string } | null }
+export interface HandoverFirstMessage { enabled: boolean; text: string }
+export interface HandoverPolicy { assign: HandoverTarget | null; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null }
+export interface WorkspaceHandover { default: HandoverPolicy; channels: Array<{ channelAccountId: string; policy: HandoverPolicy | null }> }
+export type PolicyPart = keyof HandoverPolicy;
+export const POLICY_PARTS: PolicyPart[] = ["assign", "notify", "firstMessage"];
+export const EMPTY_POLICY: HandoverPolicy = { assign: null, notify: null, firstMessage: null };
+export const NO_TARGET: HandoverTarget = { kind: "none" };
+/** When nothing is set anywhere: the queue, today's notifications, no first message. */
+export const BUILTIN_POLICY: { assign: HandoverTarget; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null } = { assign: NO_TARGET, notify: null, firstMessage: null };
+
+/** The placeholders, stored language-neutral; the Hebrew and snake-case forms are accepted on the way in. */
+export function normalizeTokens(text: string): string {
+  return String(text ?? "")
+    .replace(/\{\s*(?:שם\s+הנציג|שם\s+הנציגה|agent_name|agentName)\s*\}/g, "{agentName}")
+    .replace(/\{\s*(?:שם\s+העסק|business_name|businessName)\s*\}/g, "{businessName}");
+}
+export function renderFirstMessage(text: string, v: { agentName: string; businessName: string }): string {
+  return normalizeTokens(text).replace(/\{agentName\}/g, v.agentName).replace(/\{businessName\}/g, v.businessName).trim();
+}
+
+export function parseTarget(raw: unknown): HandoverTarget | null {
+  const r = raw as any;
+  if (!r || typeof r !== "object") return null;
+  if (r.kind === "user" && typeof r.userId === "string" && r.userId) return { kind: "user", userId: r.userId };
+  if (r.kind === "department" && typeof r.departmentId === "string" && r.departmentId) return { kind: "department", departmentId: r.departmentId };
+  if (r.kind === "none") return NO_TARGET;
+  return null;
+}
+export function parseNotify(raw: unknown): HandoverNotify | null {
+  const r = raw as any;
+  if (!r || typeof r !== "object") return null;
+  const wa = r.whatsapp && typeof r.whatsapp === "object" && typeof r.whatsapp.userId === "string" && r.whatsapp.userId ? { userId: String(r.whatsapp.userId) } : null;
+  return { inApp: r.inApp !== false, email: r.email === true, whatsapp: wa };
+}
+export function parseFirstMessage(raw: unknown): HandoverFirstMessage | null {
+  const r = raw as any;
+  if (!r || typeof r !== "object") return null;
+  return { enabled: r.enabled === true, text: normalizeTokens(String(r.text ?? "")).slice(0, FIRST_MESSAGE_MAX) };
+}
+export function parsePolicy(raw: unknown): HandoverPolicy | null {
+  const r = raw as any;
+  if (!r || typeof r !== "object") return null;
+  return { assign: parseTarget(r.assign), notify: parseNotify(r.notify), firstMessage: parseFirstMessage(r.firstMessage) };
+}
+const parseJson = (raw: string | null | undefined) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
+export function parseWorkspaceHandover(raw: string | null | undefined): WorkspaceHandover {
+  const v = parseJson(raw);
+  const channels = Array.isArray(v?.channels)
+    ? v.channels.filter((c: any) => c && typeof c.channelAccountId === "string" && c.channelAccountId).map((c: any) => ({ channelAccountId: String(c.channelAccountId), policy: parsePolicy(c.policy) }))
+    : [];
+  return { default: parsePolicy(v?.default) ?? { ...EMPTY_POLICY }, channels };
+}
+
+export type PartSource = "channel" | "employee" | "workspace" | "none";
+export interface ResolvedPolicy {
+  assign: { value: HandoverTarget; from: PartSource };
+  notify: { value: HandoverNotify | null; from: PartSource };
+  firstMessage: { value: HandoverFirstMessage | null; from: PartSource };
+}
+
+/** Field by field: the number's, else the employee's, else the workspace's, else the built-in (pure). */
+export function resolvePolicy(levels: { channel?: HandoverPolicy | null; employee?: HandoverPolicy | null; workspace?: HandoverPolicy | null }): ResolvedPolicy {
+  const order: Array<[PartSource, HandoverPolicy | null | undefined]> = [["channel", levels.channel], ["employee", levels.employee], ["workspace", levels.workspace]];
+  const pick = <K extends PolicyPart>(part: K): { value: any; from: PartSource } => {
+    for (const [from, p] of order) if (p && p[part] != null) return { value: p[part], from };
+    return { value: BUILTIN_POLICY[part], from: "none" };
+  };
+  return { assign: pick("assign"), notify: pick("notify"), firstMessage: pick("firstMessage") };
+}
+
+/** The policy for a hand-over by this employee on this number, read from the stored settings. */
+export async function policyFor(tenantId: string, aiAgentId: string | null | undefined, channelAccountId: string | null | undefined): Promise<ResolvedPolicy> {
+  const [ws, emp] = await Promise.all([
+    readDurableSetting(tenantId, HANDOVER_ASSIGN_KEY).catch(() => null),
+    aiAgentId ? readDurableSetting(tenantId, employeeHandoverKey(aiAgentId)).catch(() => null) : Promise.resolve(null),
+  ]);
+  const workspace = parseWorkspaceHandover(ws);
+  const channel = channelAccountId ? workspace.channels.find((c) => c.channelAccountId === channelAccountId)?.policy ?? null : null;
+  return resolvePolicy({ channel, employee: parsePolicy(parseJson(emp)), workspace: workspace.default });
+}
+
+export interface HandoverAssignment {
+  /** Whom it was assigned to, or null (in a queue). */
+  assignedAgentId: string | null;
+  /** The department set on the conversation, when the target was one. */
+  departmentId: string | null;
+  via: "user" | "department" | "sole_member" | "none";
+  /** The resolved policy, for the caller's first message (and, stage 2, notify). */
+  policy: ResolvedPolicy | null;
+}
+
+/**
+ * After the AI handed a conversation to a person: assign it as the policy says. Never throws (the hand-over stands).
+ * Only a conversation nobody is assigned to, never a test or sandbox one; WAITING becomes OPEN when someone has it.
+ */
+export async function assignOnAiHandover(tenantId: string, conversationId: string, aiAgentId: string | null | undefined, db: any = prisma): Promise<HandoverAssignment> {
+  const none: HandoverAssignment = { assignedAgentId: null, departmentId: null, via: "none", policy: null };
+  try {
+    const conv = await db.conversation.findFirst({
+      where: { id: conversationId, tenantId },
+      select: { id: true, channelAccountId: true, assignedAgentId: true, isTest: true, customerExternalId: true },
+    });
+    if (!conv || conv.isTest || String(conv.customerExternalId ?? "").startsWith("sandbox:")) return none;
+    const policy = await policyFor(tenantId, aiAgentId ?? null, conv.channelAccountId);
+    if (conv.assignedAgentId) return { assignedAgentId: conv.assignedAgentId, departmentId: null, via: "none", policy };
+    const target = policy.assign.value;
+
+    if (target.kind === "user") {
+      const user = await db.user.findFirst({ where: { id: target.userId, tenantId, kind: "member", isActive: true }, select: { id: true } });
+      if (user && (await assignTo(db, tenantId, conversationId, user.id, null))) return { assignedAgentId: user.id, departmentId: null, via: "user", policy };
+    } else if (target.kind === "department") {
+      const dept = await db.department.findFirst({
+        where: { id: target.departmentId, tenantId, isActive: true },
+        select: {
+          id: true, queueMode: true,
+          members: { select: { userId: true, user: { select: { id: true, isActive: true, kind: true, _count: { select: { conversations: { where: { status: { not: "CLOSED" } } } } } } } } },
+        },
+      });
+      if (dept) {
+        let pick: string | null = null;
+        if (dept.queueMode === "ROUND_ROBIN") {
+          const active = (dept.members ?? []).filter((m: any) => m.user?.isActive && (m.user?.kind ?? "member") === "member");
+          active.sort((a: any, b: any) => (a.user._count?.conversations ?? 0) - (b.user._count?.conversations ?? 0));
+          pick = active[0]?.userId ?? null;
+        }
+        if (pick && (await assignTo(db, tenantId, conversationId, pick, dept.id))) return { assignedAgentId: pick, departmentId: dept.id, via: "department", policy };
+        // Its queue: the department is set, nobody is assigned, it waits.
+        await db.conversation.updateMany({ where: { id: conversationId, tenantId, assignedAgentId: null }, data: { departmentId: dept.id } });
+        return { assignedAgentId: null, departmentId: dept.id, via: "department", policy };
+      }
+    }
+    // None set, or a target that is gone: today's behavior.
+    const sole = await assignSoleMemberOnHandoff(tenantId, conversationId, db);
+    return sole ? { assignedAgentId: sole, departmentId: null, via: "sole_member", policy } : { ...none, policy };
+  } catch (err: any) {
+    console.warn(`[handover-assign] conv=${conversationId}: ${err?.message ?? err}`);
+    return none;
+  }
+}
+
+async function assignTo(db: any, tenantId: string, conversationId: string, userId: string, departmentId: string | null): Promise<boolean> {
+  const r = await db.conversation.updateMany({
+    where: { id: conversationId, tenantId, assignedAgentId: null },
+    data: { assignedAgentId: userId, ...(departmentId ? { departmentId } : {}) },
+  });
+  if (!r.count) return false;
+  await db.conversation.updateMany({ where: { id: conversationId, tenantId, status: "WAITING" }, data: { status: "OPEN" } });
+  console.log(`[handover-assign] conv=${conversationId} user=${userId}${departmentId ? ` department=${departmentId}` : ""}`);
+  return true;
+}

@@ -1,7 +1,9 @@
 import { toolCallRecord } from "@chatcenter/shared/src/lib/tool-call-record";
 import { routingWithdrawn, releaseWithdrawnRouting } from "./routing-withdrawn.service";
 import { localizedFallback } from "./escalation-language";
-import { emitEscalated } from "./notifications-emit";
+import { emitEscalated, emitAssigned } from "./notifications-emit";
+import { assignOnAiHandover } from "@chatcenter/shared/src/lib/handover-assignment";
+import { sendHandoverGreeting } from "./handover-greeting.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
 // Deep import: the pure switch, because this file's tests mock the barrel.
@@ -1240,15 +1242,20 @@ export async function escalateToHuman(
   // by it, which is what let a refused AI turn keep presenting itself as an
   // AI-owned conversation. recordHandover writes the column and the history in
   // one transaction, so the two cannot drift.
-  await recordHandover({
+  const handover = await recordHandover({
     tenantId,
     conversationId,
     to: "human",
     reason: "escalation",
     data: { isHandedOver: true, status: "WAITING" },
   });
-  // A workspace of one: the handoff is theirs, not a queue's (sole-member.ts).
-  const soleMember = await assignSoleMemberOnHandoff(tenantId, conversationId);
+  // Whom it goes to (2026-11-26, Omer: NE'A): the hand-over policy of this number, this employee or the workspace;
+  // with none set, a workspace of one gives it to that one (sole-member.ts), as before.
+  const assignment = await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
+  const soleMember = assignment.assignedAgentId;
+  if (assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department")) {
+    emitAssigned({ tenantId, conversationId, userId: assignment.assignedAgentId, channel: sendContext.channel });
+  }
 
   await prisma.message.create({
     data: {
@@ -1272,8 +1279,16 @@ export async function escalateToHuman(
   await publishEvent({
     event: "conversation:updated",
     tenantId,
-    data: { id: conversationId, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(reason ? { escalationCase: reason.case } : {}) },
+    data: { id: conversationId, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(assignment.departmentId ? { departmentId: assignment.departmentId } : {}), ...(reason ? { escalationCase: reason.case } : {}) },
   });
+
+  // The assigned person's first message, after the hand-over line (once, never over a person's own reply).
+  if (handover && assignment.assignedAgentId && assignment.policy?.firstMessage.value) {
+    await sendHandoverGreeting({
+      tenantId, conversationId, assignedAgentId: assignment.assignedAgentId,
+      firstMessage: assignment.policy.firstMessage.value, handoverAt: new Date((handover as any).at ?? Date.now()),
+    }).catch((err: any) => console.warn(`[handover-greeting] conv=${conversationId}: ${err?.message ?? err}`));
+  }
 
   // Tell the team (the notifications service routes it), unless the AI turn
   // that decided this escalation already did.
