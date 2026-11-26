@@ -95,6 +95,8 @@ router.get("/", async (req: Request, res: Response) => {
       excludeClosed: excludeClosed === "true",
       view: view === "queue" ? "queue" : view === "open" ? "open" : view === "irrelevant" ? "irrelevant" : undefined,
       hideIrrelevant: req.query.hideIrrelevant === "true",
+      // "לא נקראו": only the conversations unread for the requesting person (2026-11-26).
+      unread: req.query.unread === "true",
       // Present-but-invalid is refused (400), not ignored: a link that says
       // "this week" must never open every conversation.
       from: from === undefined ? undefined : String(from),

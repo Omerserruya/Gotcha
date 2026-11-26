@@ -6,7 +6,7 @@ import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, noti
 import { getIO } from "../lib/socket";
 import { visibilityClause } from "../lib/conversation-visibility";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
-import { unreadStates } from "../lib/unread-state";
+import { unreadStates, unreadConversationIds } from "../lib/unread-state";
 import { waitingSinceFor } from "../lib/waiting-since";
 import { continuedFromFor, mergedAwayWhere, type ContinuedFrom } from "../lib/merged-thread";
 import * as messageService from "./message.service";
@@ -125,6 +125,8 @@ export interface ConversationFilters {
    * caller that does not send it sees exactly what it saw before (2026-11-17).
    */
   hideIrrelevant?: boolean;
+  /** Only the conversations unread for the viewer (userId), by the unread rule (lib/unread-state). */
+  unread?: boolean;
   /**
    * A period in the workspace's days (YYYY-MM-DD, `to` inclusive): the
    * conversations STARTED in it, cut at the business-hours time zone's
@@ -271,6 +273,13 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
         { customerName: { contains: search, mode: "insensitive" } },
       ],
     });
+  }
+  // "לא נקראו" (2026-11-26, Omer): only what is unread for THIS viewer. With no viewer, nothing: a filter that cannot
+  // be applied never shows everything under its name.
+  if (filters.unread) {
+    const ids = filters.userId ? await unreadConversationIds(tenantId, filters.userId) : [];
+    where.AND = where.AND || [];
+    where.AND.push({ id: { in: ids } });
   }
   return where;
 }

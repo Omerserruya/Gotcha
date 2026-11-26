@@ -23,6 +23,33 @@ export interface UnreadState {
   lastReadAt: string | null;
 }
 
+/**
+ * The ids of the conversations of this workspace that are unread for this viewer, by exactly the rule above (marked
+ * unread, or a LIVE customer message after their last read, or never opened with a customer message). The inbox's
+ * "לא נקראו" filter (2026-11-26, Omer): applied in the list's own where, so a page, the keyset and the total all see it.
+ */
+export async function unreadConversationIds(
+  tenantId: string,
+  userId: string,
+  db: { $queryRaw: typeof prisma.$queryRaw } = prisma,
+): Promise<string[]> {
+  const rows = await db.$queryRaw<Array<{ id: string }>>`
+    SELECT c.id
+      FROM conversations c
+      LEFT JOIN conversation_read_states rs
+        ON rs.conversation_id = c.id AND rs.user_id = ${userId} AND rs.tenant_id = ${tenantId}
+     WHERE c.tenant_id = ${tenantId}
+       AND (rs.marked_unread = true OR EXISTS (
+             SELECT 1 FROM messages m
+              WHERE m.tenant_id = ${tenantId}
+                AND m.conversation_id = c.id
+                AND m.direction = 'INBOUND'
+                AND m.message_type <> 'system'
+                AND m.origin = 'LIVE'
+                AND (rs.last_read_at IS NULL OR m.created_at > rs.last_read_at)))`;
+  return rows.map((r) => String(r.id));
+}
+
 type Row = { id: string; marked_unread: boolean | null; last_read_at: Date | null; new_inbound: bigint | number | null };
 
 /** One query for any number of conversations: no N+1 on a page or a count. */
