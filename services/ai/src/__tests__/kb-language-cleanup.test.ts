@@ -30,7 +30,7 @@ vi.mock("../services/ai.service", async (orig) => ({
 }));
 
 import { knowledgeDocumentBody, textLanguage, KNOWLEDGE_LABELS } from "../services/historical-intelligence/approve";
-import { relabel, englishSentences, rewrite, cleanup, parseCleanupArgs, translateSentences } from "../scripts/kb-language-cleanup";
+import { relabel, englishSentences, rewrite, cleanup, parseCleanupArgs, translateSentences, main } from "../scripts/kb-language-cleanup";
 
 beforeEach(() => { H.docs = []; H.updates = []; H.processed = []; T.fn = async () => ({ content: "{\"items\":[]}" }); });
 
@@ -112,5 +112,19 @@ describe("★ the clean-up", () => {
   });
   it("rewrite: the translations in place", () => {
     expect(rewrite("A b c d.", "he", new Map([["A b c d.", "א ב ג ד."]]))).toBe("א ב ג ד.");
+  });
+});
+
+describe("★ a one-off run ends (2026-11-25, prod: both runs stayed up 18h after the summary)", () => {
+  it("done: the connections are closed, then exit 0", async () => {
+    const order: string[] = [];
+    await main(["--tenant", "t1"], { run: async () => { order.push("run"); return {} as any; }, close: async () => { order.push("close"); }, exit: (c) => { order.push(`exit ${c}`); } });
+    expect(order).toEqual(["run", "close", "exit 0"]);
+  });
+  it("failed (a bad argument or a thrown run): closed, then exit 1; a failing close still exits", async () => {
+    const codes: number[] = [];
+    await main([], { run: async () => ({}) as any, close: async () => undefined, exit: (c) => { codes.push(c); } });
+    await main(["--tenant", "t1"], { run: async () => { throw new Error("boom"); }, close: async () => { throw new Error("redis gone"); }, exit: (c) => { codes.push(c); } });
+    expect(codes).toEqual([1, 1]);
   });
 });

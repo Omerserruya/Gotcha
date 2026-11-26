@@ -16,7 +16,7 @@
  * and three sample diffs (business text only).
  */
 import fs from "fs";
-import { prisma, withCrossTenantAccess } from "@chatcenter/shared";
+import { prisma, withCrossTenantAccess, closeRedis } from "@chatcenter/shared";
 import { initAIService, generateResponse, getDefaultModel, platformPaidScope } from "../services/ai.service";
 import { processDocument } from "../services/embedding.service";
 import { KNOWLEDGE_LABELS, type KnowledgeLang } from "../services/historical-intelligence/approve";
@@ -137,12 +137,30 @@ export async function cleanup(a: CleanupArgs, log: (s: string) => void = console
   return { docs: docs.length, labelled, changed: changes.length, translated, after };
 }
 
-if (require.main === module) {
-  (async () => {
-    const a = parseCleanupArgs(process.argv.slice(2));
-    if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set: run this inside the ai container");
-    initAIService({ apiKey: process.env.OPENAI_API_KEY, baseURL: process.env.OPENAI_BASE_URL || undefined, defaultModel: process.env.OPENAI_DEFAULT_MODEL || undefined, defaultEmbeddingModel: process.env.EMBEDDING_MODEL || undefined });
-    await cleanup(a);
-    await prisma.$disconnect();
-  })().catch((err) => { console.error(err?.message ?? err); process.exit(1); });
+/**
+ * The one-off run, start to end (2026-11-25, prod: the dry run and the write each kept their container up 18h after the
+ * summary, holding connections). Whatever the shared imports opened (Redis, queues, clients) keeps the event loop alive,
+ * so it ends explicitly: connections closed, best-effort, then the exit code (0 done, 1 failed).
+ */
+export async function main(argv: string[], deps: { run?: typeof cleanup; close?: () => Promise<void>; exit?: (code: number) => void } = {}): Promise<void> {
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  const close = deps.close ?? (async () => {
+    await Promise.allSettled([prisma.$disconnect(), closeRedis()]);
+  });
+  let code = 0;
+  try {
+    const a = parseCleanupArgs(argv);
+    if (!deps.run) {
+      if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set: run this inside the ai container");
+      initAIService({ apiKey: process.env.OPENAI_API_KEY, baseURL: process.env.OPENAI_BASE_URL || undefined, defaultModel: process.env.OPENAI_DEFAULT_MODEL || undefined, defaultEmbeddingModel: process.env.EMBEDDING_MODEL || undefined });
+    }
+    await (deps.run ?? cleanup)(a);
+  } catch (err: any) {
+    console.error(err?.message ?? err);
+    code = 1;
+  }
+  await close().catch(() => undefined);
+  exit(code);
 }
+
+if (require.main === module) void main(process.argv.slice(2));
