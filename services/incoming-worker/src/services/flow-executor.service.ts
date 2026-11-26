@@ -950,6 +950,20 @@ async function walk(
       }
 
       case "send_message_text": {
+        // As the assigned person (2026-11-26, the ai_handover automation): the hand-over greeting's own path, so the
+        // same rules hold (a person assigned, once, never over a person's own reply, the free-form window) and it
+        // goes through the outbox after the hand-over line. Placeholders {agentName} {businessName}, then {{vars}}.
+        if (node.data?.sender === "assignee" && ctx.conversationId) {
+          const conv = await prisma.conversation.findFirst({ where: { id: ctx.conversationId, tenantId: ctx.tenantId }, select: { assignedAgentId: true } });
+          const { sendHandoverGreeting } = await import("./handover-greeting.service");
+          const outcome = await sendHandoverGreeting({
+            tenantId: ctx.tenantId, conversationId: ctx.conversationId, assignedAgentId: conv?.assignedAgentId ?? null,
+            firstMessage: { enabled: true, text: interpolate(String(node.data?.text || ""), ctx.vars) }, handoverAt: new Date(),
+          }).catch((err: any) => { console.warn(`[flow.assignee] conv=${ctx.conversationId}: ${err?.message ?? err}`); return "failed"; });
+          ctx.trace.push({ nodeId: node.id, type: node.type, action: outcome === "sent" ? "sent_as_assignee" : `skip_${outcome}` });
+          currentId = outgoing[0]?.target || null;
+          break;
+        }
         // Conversation-bound runs use ctx.sendCtx (unchanged). Context-free
         // webhook runs carry no sendCtx - resolve an explicit recipient from the
         // node so the text still dispatches through the existing outbound path.
@@ -1418,6 +1432,13 @@ async function walk(
           if (to === "person" && node.data?.userId) Object.assign(data, { assignedAgentId: String(node.data.userId), status: "OPEN" });
           else Object.assign(data, { status: "WAITING", ...(node.data?.departmentId ? { departmentId: String(node.data.departmentId) } : {}) });
           await prisma.conversation.update({ where: { id: ctx.conversationId }, data });
+          // A team by its own distribution (2026-11-26): a ROUND_ROBIN department's least-busy active member, as a
+          // transfer to it does; any other department keeps it in its queue.
+          if (to !== "person" && node.data?.departmentId) {
+            const { assignToDepartment } = await import("@chatcenter/shared/src/lib/handover-assignment");
+            const picked = await assignToDepartment(ctx.tenantId, ctx.conversationId, String(node.data.departmentId)).catch(() => null);
+            if (picked) Object.assign(data, { assignedAgentId: picked, status: "OPEN" });
+          }
           // To the team with no one named: in a workspace of one, to that one (sole-member.ts).
           if (!data.assignedAgentId) {
             const { assignSoleMemberOnHandoff } = await import("@chatcenter/shared");
@@ -1469,12 +1490,22 @@ async function walk(
       }
 
       case "notify_team": {
+        // toAssignee (2026-11-26, the ai_handover automation): the conversation's assigned person too.
+        const assignee = node.data?.toAssignee && ctx.conversationId
+          ? (await prisma.conversation.findFirst({ where: { id: ctx.conversationId, tenantId: ctx.tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null
+          : null;
         const r = await notifyTeam(ctx, {
           message: interpolate(String(node.data?.message || ""), ctx.vars),
-          userIds: Array.isArray(node.data?.userIds) ? node.data.userIds.map(String) : [],
+          userIds: [...new Set([...(Array.isArray(node.data?.userIds) ? node.data.userIds.map(String) : []), ...(assignee ? [String(assignee)] : [])])],
           departmentId: node.data?.departmentId ? String(node.data.departmentId) : null,
         });
-        ctx.trace.push({ nodeId: node.id, type: node.type, action: r ? "notified" : "notify_failed" });
+        // The assignee hears it as any assignment is heard: conversation.assigned (its wording and their own
+        // in-app / push / email choices), whatever the step's message, which an empty template leaves out.
+        if (assignee && ctx.conversationId) {
+          const { emitAssigned } = await import("./notifications-emit");
+          emitAssigned({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, userId: String(assignee), channel: ctx.channel ? ctx.channel.toUpperCase() : null });
+        }
+        ctx.trace.push({ nodeId: node.id, type: node.type, action: r ? "notified" : assignee ? "notified_assignee" : "notify_failed" });
         currentId = outgoing[0]?.target || null;
         break;
       }

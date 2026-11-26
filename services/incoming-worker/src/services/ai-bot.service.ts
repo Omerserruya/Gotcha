@@ -1249,9 +1249,30 @@ export async function escalateToHuman(
     reason: "escalation",
     data: { isHandedOver: true, status: "WAITING" },
   });
+  // The business's "when the AI hands over" automations (2026-11-26, Omer: the user-facing way): one run per hand-over
+  // (the handover row is the event key). When one runs, it decides whom and what to send; the setting below is then
+  // not applied. Best-effort: a failed run never undoes the hand-over.
+  let automated = false;
+  if (handover) {
+    try {
+      const { runAutomationsForEvent } = await import("./automation-runner.service");
+      const conv = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true, contactId: true } as any });
+      const r = await runAutomationsForEvent({
+        tenantId, types: ["ai_handover"], eventKey: `handover:${(handover as any).id}`, conversationId,
+        contactId: (conv as any)?.contactId ?? null, channel: String(sendContext.channel ?? "").toLowerCase(), message: "",
+        channelAccountId: (conv as any)?.channelAccountId ?? null, aiAgentId: aiAgentId ?? null,
+      });
+      automated = r.runs.length > 0;
+      if (automated) console.log(`[handover] automations ran conv=${conversationId} runs=${r.runs.map((x) => `${x.flowId}:${x.status}`).join(",")}`);
+    } catch (err: any) {
+      console.warn(`[handover] automations failed conv=${conversationId}: ${err?.message ?? err}`);
+    }
+  }
   // Whom it goes to (2026-11-26, Omer: NE'A): the hand-over policy of this number, this employee or the workspace;
   // with none set, a workspace of one gives it to that one (sole-member.ts), as before.
-  const assignment = await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
+  const assignment = automated
+    ? { assignedAgentId: ((await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null) as string | null, departmentId: null, via: "automation" as const, policy: null }
+    : await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
   const soleMember = assignment.assignedAgentId;
   if (assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department")) {
     emitAssigned({ tenantId, conversationId, userId: assignment.assignedAgentId, channel: sendContext.channel });

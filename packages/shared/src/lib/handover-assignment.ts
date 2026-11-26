@@ -165,6 +165,22 @@ export async function assignOnAiHandover(tenantId: string, conversationId: strin
   }
 }
 
+/**
+ * A department's own distribution, for the automation's "assign to a team" (2026-11-26): its least-busy active member
+ * when it is ROUND_ROBIN (assigned, OPEN), else nobody (its queue). Returns whom it assigned, or null.
+ */
+export async function assignToDepartment(tenantId: string, conversationId: string, departmentId: string, db: any = prisma): Promise<string | null> {
+  const dept = await db.department.findFirst({
+    where: { id: departmentId, tenantId, isActive: true },
+    select: { id: true, queueMode: true, members: { select: { userId: true, user: { select: { id: true, isActive: true, kind: true, _count: { select: { conversations: { where: { status: { not: "CLOSED" } } } } } } } } } },
+  });
+  if (!dept || dept.queueMode !== "ROUND_ROBIN") return null;
+  const active = (dept.members ?? []).filter((m: any) => m.user?.isActive && (m.user?.kind ?? "member") === "member");
+  active.sort((a: any, b: any) => (a.user._count?.conversations ?? 0) - (b.user._count?.conversations ?? 0));
+  const pick = active[0]?.userId ?? null;
+  return pick && (await assignTo(db, tenantId, conversationId, pick, dept.id)) ? pick : null;
+}
+
 async function assignTo(db: any, tenantId: string, conversationId: string, userId: string, departmentId: string | null): Promise<boolean> {
   const r = await db.conversation.updateMany({
     where: { id: conversationId, tenantId, assignedAgentId: null },

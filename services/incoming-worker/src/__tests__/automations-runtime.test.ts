@@ -544,3 +544,70 @@ describe("★ a comment trigger can name its page", () => {
     expect(triggerMatches({ triggerType: "comment_received", triggerConfig: {} }, { type: "comment_received", channel: "MESSENGER", message: "hi", channelAccountId: "page_b" })).toBe(true);
   });
 });
+
+// ── The AI's hand-over as an automation trigger (2026-11-26, Omer: NE'A) ─────────────────────────────────────────────
+const HG = vi.hoisted(() => ({ greetings: [] as any[], deptPick: null as string | null, assigned: [] as any[] }));
+vi.mock("../services/notifications-emit", () => ({ emitAssigned: (a: any) => { HG.assigned.push(a); }, emitEscalated: () => undefined }));
+vi.mock("../services/handover-greeting.service", () => ({
+  sendHandoverGreeting: async (a: any) => { HG.greetings.push(a); return a.assignedAgentId ? "sent" : "no_person"; },
+}));
+vi.mock("@chatcenter/shared/src/lib/handover-assignment", () => ({
+  assignToDepartment: async (_t: string, conversationId: string) => {
+    if (!HG.deptPick) return null;
+    const c = H.db.conversation.find((x: any) => x.id === conversationId);
+    if (c) Object.assign(c, { assignedAgentId: HG.deptPick, status: "OPEN" });
+    return HG.deptPick;
+  },
+}));
+
+describe("★ ai_handover: the AI's hand-over as an automation trigger", () => {
+  const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
+  const hf = (cfg: any = {}) => ({ triggerType: "ai_handover", triggerConfig: cfg });
+  beforeEach(() => { HG.greetings = []; HG.deptPick = null; HG.assigned = []; });
+
+  it("the filters: a channel, one number, the employees that handed over; absent = any", () => {
+    expect(triggerMatches(hf(), { type: "ai_handover", channel: "WHATSAPP", aiAgentId: "noa" })).toBe(true);
+    expect(triggerMatches(hf({ channels: ["WEBCHAT"] }), { type: "ai_handover", channel: "WHATSAPP" })).toBe(false);
+    expect(triggerMatches(hf({ channelAccountId: "wa1" }), { type: "ai_handover", channel: "WHATSAPP", channelAccountId: "wa1" })).toBe(true);
+    expect(triggerMatches(hf({ channelAccountId: "wa1" }), { type: "ai_handover", channel: "WHATSAPP", channelAccountId: "wa2" })).toBe(false);
+    expect(triggerMatches(hf({ aiAgentIds: ["noa"] }), { type: "ai_handover", aiAgentId: "noa" })).toBe(true);
+    expect(triggerMatches(hf({ aiAgentIds: ["noa"] }), { type: "ai_handover", aiAgentId: "dana" })).toBe(false);
+    // Never another trigger's event.
+    expect(triggerMatches(hf(), { type: "message_received", message: "x" })).toBe(false);
+  });
+
+  it("★ NE'A's ready-made template: assign Chani, notify her, her first message as her; once per hand-over", async () => {
+    H.db.chatbotFlow.push(flow("f_ho", [
+      trig,
+      { id: "a", type: "assign", data: { to: "person", userId: CHANI } },
+      { id: "n", type: "notify_team", data: { message: "", toAssignee: true } },
+      { id: "s", type: "send_message_text", data: { sender: "assignee", text: "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור." } },
+    ], [e("t", "a"), e("a", "n"), e("n", "s")], { triggerType: "ai_handover", triggerConfig: { channelAccountId: "wa1" } }));
+    const fire = () => runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h1", conversationId: CONV, channel: "whatsapp", message: "", channelAccountId: "wa1", aiAgentId: "noa" });
+    const r = await fire();
+    expect(r.runs.length).toBe(1);
+    expect(conv()).toMatchObject({ assignedAgentId: CHANI, status: "OPEN" });
+    // Chani hears it as any assignment (conversation.assigned): the template's empty message adds nothing.
+    expect(HG.assigned).toEqual([expect.objectContaining({ conversationId: CONV, userId: CHANI })]);
+    expect(HG.greetings).toEqual([expect.objectContaining({ conversationId: CONV, assignedAgentId: CHANI, firstMessage: { enabled: true, text: "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור." } })]);
+    // Nothing sent as the bot ("Flow").
+    expect(H.sent).toEqual([]);
+    // The same hand-over again (a retry): no second run.
+    expect((await fire()).runs.length).toBe(0);
+    // Another number: not this automation.
+    expect((await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h2", conversationId: CONV, channel: "whatsapp", message: "", channelAccountId: "wa9" })).runs.length).toBe(0);
+  });
+
+  it("a team by its own distribution: a round-robin department's pick is the assignee", async () => {
+    HG.deptPick = "rr1";
+    H.db.chatbotFlow.push(flow("f_team", [trig, { id: "a", type: "assign", data: { to: "team", departmentId: "d1" } }], [e("t", "a")], { triggerType: "ai_handover" }));
+    await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h3", conversationId: CONV, channel: "whatsapp", message: "" });
+    expect(conv()).toMatchObject({ assignedAgentId: "rr1", status: "OPEN", departmentId: "d1" });
+  });
+
+  it("sender absent is the bot's text, as before", async () => {
+    H.db.chatbotFlow.push(flow("f_plain", [trig, { id: "s", type: "send_message_text", data: { text: "hello" } }], [e("t", "s")], { triggerType: "ai_handover" }));
+    await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h4", conversationId: CONV, channel: "whatsapp", message: "" });
+    expect(HG.greetings).toEqual([]);
+  });
+});

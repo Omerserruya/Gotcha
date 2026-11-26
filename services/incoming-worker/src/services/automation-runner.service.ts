@@ -27,7 +27,7 @@ import {
 
 export const LOOP_GUARD_PER_MIN = 5;
 
-export type AutomationTrigger = "message_received" | "conversation_started" | "new_customer" | "message_from_ad" | "button_tapped" | "tag_added" | "cart_abandoned" | "order_event" | "comment_received" | "story_mention" | "schedule" | "webhook" | "call_missed" | "call_answered";
+export type AutomationTrigger = "message_received" | "conversation_started" | "new_customer" | "message_from_ad" | "button_tapped" | "tag_added" | "cart_abandoned" | "order_event" | "comment_received" | "story_mention" | "schedule" | "webhook" | "call_missed" | "call_answered" | "ai_handover";
 
 export interface TriggerEvent {
   type: AutomationTrigger;
@@ -42,6 +42,8 @@ export interface TriggerEvent {
   postId?: string | null;
   /** The connected page / account the event came in on. */
   channelAccountId?: string | null;
+  /** The AI employee the event is about (ai_handover: the one that handed over). */
+  aiAgentId?: string | null;
 }
 
 // ── Matching (pure) ────────────────────────────────────────────────────────
@@ -54,6 +56,12 @@ export function triggerMatches(flow: { triggerType: string | null; triggerConfig
   const c = flow.triggerConfig && typeof flow.triggerConfig === "object" ? flow.triggerConfig : {};
   const channels: string[] = Array.isArray(c.channels) ? c.channels.map((x: string) => String(x).toUpperCase()) : [];
   if (channels.length && !channels.includes(String(ev.channel ?? "").toUpperCase())) return false;
+  // The AI's hand-over (2026-11-26, Omer: NE'A): one number, and one or more employees, when the trigger names them.
+  if (ev.type === "ai_handover") {
+    if (c.channelAccountId && String(c.channelAccountId) !== String(ev.channelAccountId ?? "")) return false;
+    const agents: string[] = Array.isArray(c.aiAgentIds) ? c.aiAgentIds.map(String).filter(Boolean) : [];
+    return !agents.length || agents.includes(String(ev.aiAgentId ?? ""));
+  }
   if (ev.type === "message_received" || ev.type === "comment_received") {
     if (ev.type === "comment_received") {
       // One page or account, when the trigger names one (2026-10-14): with two
@@ -235,6 +243,8 @@ export async function runAutomationsForEvent(ev: {
   vars?: Record<string, unknown>;
   /** Start at this node, not the trigger (a cart run on its "unreachable" branch). */
   startNodeId?: string | null;
+  channelAccountId?: string | null;
+  aiAgentId?: string | null;
 }): Promise<{ answered: boolean; runs: Array<{ id: string; flowId: string; status: string }> }> {
   const out = { answered: false, runs: [] as Array<{ id: string; flowId: string; status: string }> };
   const flows = await prisma.chatbotFlow.findMany({
@@ -243,7 +253,7 @@ export async function runAutomationsForEvent(ev: {
     select: { id: true, triggerType: true, triggerConfig: true },
   });
   const matching = routingFallbackLast(
-    flows.filter((f: any) => ev.types.some((type) => triggerMatches(f, { type, channel: ev.channel, message: ev.message, tag: ev.tag, adId: ev.adId, payload: ev.replyPayload }))),
+    flows.filter((f: any) => ev.types.some((type) => triggerMatches(f, { type, channel: ev.channel, message: ev.message, tag: ev.tag, adId: ev.adId, payload: ev.replyPayload, channelAccountId: ev.channelAccountId ?? null, aiAgentId: ev.aiAgentId ?? null }))),
   );
   if (!matching.length) return out;
 
