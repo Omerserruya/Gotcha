@@ -96,6 +96,27 @@ export function withRelevance(
   };
 }
 
+/**
+ * "לא נקראו" (Omer, 2026-11-26): only what is unread for the person looking,
+ * by the route's own rule (Backend: `unread=true`, a "mark as unread"
+ * included, and `total=1` counts it). Every view, combined with the rest.
+ */
+export function withUnread(
+  queryOf: (view: InboxView, meId: string | null) => Record<string, string> | null,
+  unread: boolean,
+): (view: InboxView, meId: string | null) => Record<string, string> | null {
+  if (!unread) return queryOf;
+  return (view, meId) => {
+    const query = queryOf(view, meId);
+    return query === null ? null : { ...query, unread: 'true' };
+  };
+}
+
+/** `?unread=1` in the address: the filter is on. Anything else: off. */
+export function parseUnreadFilter(raw: string | undefined): boolean {
+  return raw === '1';
+}
+
 /** The views the inbox offers, in the rail's order. The phone adds "All" first. */
 export function railViews(soleHuman: boolean, relevance = false): readonly InboxView[] {
   const tail: readonly InboxView[] = relevance
@@ -447,6 +468,8 @@ export function inboxQuery(state: {
   readonly c?: string | null;
   /** The period the list is narrowed to; kept by every link, like the channel. */
   readonly period?: InboxPeriod | null;
+  /** "לא נקראו": kept by every link in the list, like the channel. */
+  readonly unread?: boolean;
 }): Record<string, string> {
   return {
     // The default is the bare address; every other view, the queue included, is named.
@@ -454,6 +477,7 @@ export function inboxQuery(state: {
     ...(state.channel === null ? {} : { channel: state.channel }),
     ...(state.period?.from ? { from: state.period.from } : {}),
     ...(state.period?.to ? { to: state.period.to } : {}),
+    ...(state.unread ? { unread: '1' } : {}),
     ...(state.c ? { c: state.c } : {}),
   };
 }

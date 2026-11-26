@@ -145,7 +145,8 @@
         "title": "אין שיחות שנפתחו בתקופה הזאת",
         "all": "להצגת כל התאריכים"
       },
-      "wooChat": "צ׳אט WooCommerce"
+      "wooChat": "צ׳אט WooCommerce",
+      "unread": "לא נקראו"
     },
     "menu": {
       "label": "פעולות על השיחה",

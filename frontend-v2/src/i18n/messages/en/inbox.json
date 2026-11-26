@@ -145,7 +145,8 @@
         "title": "No conversations opened in this period",
         "all": "Show every date"
       },
-      "wooChat": "WooCommerce chat"
+      "wooChat": "WooCommerce chat",
+      "unread": "Unread"
     },
     "menu": {
       "label": "Actions on this conversation",

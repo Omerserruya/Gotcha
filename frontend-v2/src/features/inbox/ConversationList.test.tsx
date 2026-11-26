@@ -1831,7 +1831,8 @@ describe('★★ I2 - the chips the page hands over are the row', () => {
       ...screen.getByTestId('queue-filters').querySelectorAll('[data-testid^="filter-"]'),
     ]
       .map((el) => el.getAttribute('data-testid'))
-      .filter((id) => id !== 'filter-all');
+      // The channels only: "All" and "Unread" are not channels.
+      .filter((id) => id !== 'filter-all' && id !== 'filter-unread');
     expect(drawn).toEqual(['filter-WHATSAPP', 'filter-GMAIL', 'filter-WEBCHAT']);
     expect(screen.getByTestId('filter-GMAIL').querySelector('[data-glyph="gmail"]')).not.toBeNull();
     const web = screen.getByTestId('filter-WEBCHAT');
@@ -1983,5 +1984,51 @@ describe('★★ swipe to delete on the list (2026-11-22): the route’s admins,
       await ConversationList({ rows: rows(), cap: 50, now: NOW, hasMore: false, role: 'AGENT' }),
     );
     expect(screen.queryByTestId('row-delete-ordinary')).toBeNull();
+  });
+});
+
+describe('★★ "לא נקראו": on or off over whatever else is chosen (Omer, 2026-11-26)', () => {
+  const params = (el: Element) =>
+    new URL(el.getAttribute('href') ?? '', 'https://x.test').searchParams;
+  const rows = () => [row({ id: 'c1' }), row({ id: 'c2' })];
+
+  it('off: a chip that turns it on, keeping the view and the channel', async () => {
+    render(
+      await ConversationList({
+        rows: rows(),
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+        view: 'gotcha',
+        channel: 'WHATSAPP',
+      }),
+    );
+    const chip = screen.getByTestId('filter-unread');
+    expect(chip).toHaveTextContent('Unread');
+    expect(chip).not.toHaveAttribute('aria-current');
+    expect(params(chip).get('unread')).toBe('1');
+    expect(params(chip).get('view')).toBe('gotcha');
+    expect(params(chip).get('channel')).toBe('WHATSAPP');
+  });
+
+  it('★★ on: marked current, its link turns it off, and every other link in the list keeps it', async () => {
+    render(
+      await ConversationList({
+        rows: rows(),
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+        view: 'gotcha',
+        unread: true,
+      }),
+    );
+    const chip = screen.getByTestId('filter-unread');
+    expect(chip).toHaveAttribute('aria-current', 'true');
+    expect(params(chip).get('unread')).toBeNull();
+    expect(params(screen.getByTestId('filter-all')).get('unread')).toBe('1');
+    expect(params(screen.getByTestId('filter-WHATSAPP')).get('unread')).toBe('1');
+    // A row's link too: opening a conversation does not drop the filter.
+    const rowLink = screen.getAllByRole('link').find((a) => params(a).get('c') === 'c1');
+    expect(rowLink && params(rowLink).get('unread')).toBe('1');
   });
 });
