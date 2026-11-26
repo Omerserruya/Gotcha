@@ -48,6 +48,10 @@
     "storyThanks": {
       "name": "Story mention → thank you",
       "line": "A thank-you when someone tags you in their story"
+    },
+    "aiHandover": {
+      "name": "When the AI employee hands over to a person",
+      "line": "Hand over to a person or team, let them know, and send the customer a first message from that person."
     }
   },
   "columns": {
@@ -118,7 +122,8 @@
       "unknown": "Trigger",
       "message_from_ad": "Message from an ad",
       "button_tapped": "Button tapped",
-      "comment_received": "Comment on a post"
+      "comment_received": "Comment on a post",
+      "ai_handover": "When the AI employee hands over to a person"
     },
     "condition_group": "Condition",
     "opening_hours": "Opening hours",
@@ -183,7 +188,8 @@
       "unknown": "",
       "message_from_ad": "Click-to-WhatsApp and other ads",
       "button_tapped": "A button in a template or campaign",
-      "comment_received": "Instagram or Facebook, any post or chosen ones"
+      "comment_received": "Instagram or Facebook, any post or chosen ones",
+      "ai_handover": "After an AI employee hands a conversation to a person"
     },
     "condition_group": "If, else if, else",
     "opening_hours": "Open or closed",
@@ -517,7 +523,25 @@
     "subject": "Email subject",
     "cartChannel": "The channel is the first message's: choose it on that step.",
     "templateWhatsapp": "A template goes on WhatsApp.",
-    "fallbackNote": "Tried when the first message can't reach them - on the other channel."
+    "fallbackNote": "Tried when the first message can't reach them - on the other channel.",
+    "handoverNumber": "On which number",
+    "handoverAnyNumber": "None chosen: any number",
+    "handoverEmployees": "Which AI employee",
+    "handoverAnyEmployee": "None chosen: any employee",
+    "sentAs": "Sent as",
+    "sentAsOption": {
+      "flow": "The automation",
+      "assignee": "The assigned person"
+    },
+    "sentAsHint": "Sent only when the conversation went to a specific person, only if nobody has written to the customer yet, and only while a free-form message is allowed.",
+    "insert": {
+      "agent": "Person’s name",
+      "business": "Business name"
+    },
+    "preview": "What the customer sees",
+    "sampleAgent": "Dana",
+    "sampleBusiness": "Your business",
+    "notifyAssignee": "Also the person who got the conversation"
   },
   "runLog": {
     "reading": "Reading…",
@@ -598,7 +622,8 @@
     "unknown": "its trigger happens",
     "message_from_ad": "someone writes from one of your ads",
     "button_tapped": "a customer taps one of its buttons",
-    "comment_received": "someone comments on one of its posts"
+    "comment_received": "someone comments on one of its posts",
+    "ai_handover": "an AI employee hands a conversation to a person"
   },
   "forbidden": {
     "title": "You don't have access to automations",
@@ -614,7 +639,8 @@
     "commentReply": "Sent you a DM!",
     "priceAsk": "Want the price list?",
     "yes": "Yes",
-    "storyThanks": "Thank you for the mention!"
+    "storyThanks": "Thank you for the mention!",
+    "handoverGreeting": "Hi, I’m {agent}, I’ll be with you here. We’re handling a lot of requests right now, so feel free to write what it’s about in the meantime."
   },
   "notYet": "Not available yet",
   "loading": "Loading automations",

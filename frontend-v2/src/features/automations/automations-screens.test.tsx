@@ -1777,3 +1777,92 @@ describe('★★ the route onboarding wrote: a normal automation, said as made a
     expect(screen.getByTestId('new-automation-name')).toHaveValue('New conversation');
   });
 });
+
+describe('★★ when the AI employee hands over to a person (Omer, 2026-11-26)', () => {
+  const draftOf = (trigger: Record<string, unknown>, nodes: unknown[], edges: unknown[] = []) =>
+    automation({
+      status: 'draft',
+      trigger,
+      nodes,
+      edges,
+      stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+    });
+  const show = (a: Automation) =>
+    wrap(
+      <Builder
+        automation={a}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{
+          employees: [
+            { id: 'e1', name: 'Shira' },
+            { id: 'e2', name: 'Noa' },
+          ],
+          teams: [{ id: 'd1', name: 'Support' }],
+          members: [{ id: 'u1', name: 'Tzipi' }],
+          skills: [],
+          templates: [],
+          numbers: [{ id: 'ca1', name: 'Support line' }],
+        }}
+      />,
+    );
+  const trigger = [{ id: 't', type: 'automation_trigger', data: {} }];
+
+  it('★★ the trigger: any channel, number and employee unless chosen; each choice is kept', () => {
+    show(draftOf({ type: 'ai_handover', config: {} }, trigger));
+    fireEvent.click(screen.getByTestId('node-t'));
+    expect(screen.getByTestId('inspector-channel-WHATSAPP')).not.toBeChecked();
+    expect(screen.getByTestId('inspector-channel-WEBCHAT')).toBeInTheDocument();
+    expect(screen.getByText('None chosen: any number')).toBeInTheDocument();
+    expect(screen.getByText('None chosen: any employee')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('inspector-handover-number'), { target: { value: 'ca1' } });
+    expect(screen.getByTestId('inspector-handover-number')).toHaveValue('ca1');
+    fireEvent.click(screen.getByTestId('inspector-handover-employee-e2'));
+    expect(screen.getByTestId('inspector-handover-employee-e2')).toBeChecked();
+    expect(screen.getByTestId('inspector-handover-employee-e1')).not.toBeChecked();
+    expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
+  });
+
+  it('★★ a message sent as the assigned person: why it may not go, the two names, and the preview', () => {
+    show(
+      draftOf({ type: 'ai_handover', config: {} }, [
+        ...trigger,
+        { id: 'm', type: 'send_message_text', data: { text: 'Hi, I’m' } },
+      ]),
+    );
+    fireEvent.click(screen.getByTestId('node-m'));
+    expect(screen.getByTestId('inspector-sent-as-flow')).toBeChecked();
+    expect(screen.queryByTestId('inspector-sent-as-hint')).toBeNull();
+    fireEvent.click(screen.getByTestId('inspector-sent-as-assignee'));
+    expect(screen.getByTestId('inspector-sent-as-assignee')).toBeChecked();
+    expect(screen.getByTestId('inspector-sent-as-hint')).toHaveTextContent(
+      'Sent only when the conversation went to a specific person',
+    );
+    fireEvent.click(screen.getByTestId('inspector-insert-agent'));
+    expect(screen.getByTestId('inspector-text')).toHaveValue('Hi, I’m {agent_name}');
+    fireEvent.click(screen.getByTestId('inspector-insert-business'));
+    expect(screen.getByTestId('inspector-text')).toHaveValue(
+      'Hi, I’m {agent_name} {business_name}',
+    );
+    expect(screen.getByTestId('inspector-assignee-preview')).toHaveTextContent(
+      'Hi, I’m Dana Your business',
+    );
+    // Back to the automation: the option leaves nothing behind.
+    fireEvent.click(screen.getByTestId('inspector-sent-as-flow'));
+    expect(screen.queryByTestId('inspector-assignee-preview')).toBeNull();
+  });
+
+  it('★ notify: "also the person who got the conversation" is a choice of its own', () => {
+    show(
+      draftOf({ type: 'ai_handover', config: {} }, [
+        ...trigger,
+        { id: 'n', type: 'notify_team', data: { message: 'New hand-over' } },
+      ]),
+    );
+    fireEvent.click(screen.getByTestId('node-n'));
+    expect(screen.getByTestId('inspector-notify-assignee')).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('inspector-notify-assignee'));
+    expect(screen.getByTestId('inspector-notify-assignee')).toBeChecked();
+  });
+});

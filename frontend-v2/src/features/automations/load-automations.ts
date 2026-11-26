@@ -13,8 +13,9 @@ import {
   type NodeStats,
   type WebhookTrigger,
 } from '@/api/contracts/automations';
+import { channelsSchema } from '@/api/contracts/channels';
 import { templateListSchema } from '@/api/contracts/templates';
-import { automationEndpoints, templateEndpoints } from '@/api/endpoints/registry';
+import { automationEndpoints, channelEndpoints, templateEndpoints } from '@/api/endpoints/registry';
 import { loadPeople } from '@/features/people/load-people';
 import { loadSkillsLibrary } from '@/features/skills/load-skills';
 import { logger } from '@/observability/logger';
@@ -72,6 +73,8 @@ export interface BuilderRead {
   readonly teams: readonly { readonly id: string; readonly name: string }[] | null;
   readonly members: readonly { readonly id: string; readonly name: string }[] | null;
   readonly skills: readonly { readonly id: string; readonly name: string }[] | null;
+  /** The workspace's numbers and accounts, for the hand-over trigger's "which number". */
+  readonly numbers: readonly { readonly id: string; readonly name: string }[] | null;
   /** Approved WhatsApp templates, for "Send template". */
   readonly templates:
     | readonly {
@@ -85,7 +88,7 @@ export interface BuilderRead {
 /** 09d: the automation with its graph, its step stats, and who and what its steps can name. */
 export async function loadBuilder(id: string): Promise<BuilderRead> {
   const api = serverApi();
-  const [one, stats, webhook, people, library, templates] = await Promise.all([
+  const [one, stats, webhook, people, library, templates, numbers] = await Promise.all([
     api
       .get({ endpoint: automationEndpoints.one(id), payload: automationOneSchema, raw: true })
       .then((r) => ({ automation: r.data as Automation | null, missing: false, forbidden: false }))
@@ -130,6 +133,15 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
           .map((t) => ({ id: t.id, name: t.name, variables: t.variables.map((v) => v.key) })),
       )
       .catch(() => null),
+    api
+      .get({ endpoint: channelEndpoints.list(), payload: channelsSchema })
+      .then((rows) =>
+        rows
+          .filter((r) => r.isActive)
+          .map((r) => ({ id: r.id, name: (r.displayName || r.externalId || '').trim() }))
+          .filter((r) => r.name !== ''),
+      )
+      .catch(() => null),
   ]);
   const named = <T extends { id: string }>(rows: readonly T[] | null, name: (row: T) => string) =>
     rows?.map((r) => ({ id: r.id, name: name(r) })).filter((r) => r.name.trim() !== '') ?? null;
@@ -141,6 +153,7 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
     teams: named(people.teams, (t) => t.name),
     members: named(people.members, (m) => m.name || m.email || ''),
     templates,
+    numbers,
     skills: library.skills
       ? library.skills
           .filter((s) => s.status !== 'archived')

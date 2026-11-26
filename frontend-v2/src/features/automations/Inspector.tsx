@@ -29,6 +29,7 @@ import {
   type Graph,
 } from './graph';
 import styles from './Builder.module.css';
+import { assigneePreview } from './assignee-words';
 
 /** The route's limits (`LIMITS`): enforced here, where they are typed. */
 const LIMITS = { buttons: 3, buttonTitle: 20, listOptions: 10, listTitle: 24 } as const;
@@ -38,6 +39,18 @@ const CHANNELS_OF: Readonly<Record<string, readonly string[]>> = {
   message_received: TRIGGER_CHANNELS,
   // Every conversation channel the route's catalogue names for it.
   conversation_started: [
+    'WHATSAPP',
+    'INSTAGRAM',
+    'MESSENGER',
+    'EMAIL',
+    'GMAIL',
+    'OUTLOOK',
+    'WEBCHAT',
+    'SHOPIFY_LIVE_CHAT',
+    'SLACK',
+  ],
+  // A hand-over can happen on any conversation channel an AI employee answers.
+  ai_handover: [
     'WHATSAPP',
     'INSTAGRAM',
     'MESSENGER',
@@ -79,6 +92,8 @@ export interface Choices {
   readonly teams: readonly Named[] | null;
   readonly members: readonly Named[] | null;
   readonly skills: readonly Named[] | null;
+  /** The workspace's numbers and accounts (the hand-over trigger's filter). Optional: older callers. */
+  readonly numbers?: readonly Named[] | null;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -195,6 +210,7 @@ export function Inspector({
           automationId={automationId}
           webhook={webhook}
           onTrigger={onTrigger}
+          choices={choices}
         />
       ) : NOT_HERE.has(node.type) ? (
         <p className={styles.why} data-testid="inspector-not-here">
@@ -460,6 +476,97 @@ function Duration({
 }
 
 /** Message text; variables go in as chips' words, at the cursor. */
+/** Who a message step speaks as (Backend): the automation (today), or the person it was assigned to. */
+function SentAs({
+  value,
+  onChange,
+}: {
+  readonly value: 'flow' | 'assignee';
+  readonly onChange: (sender: 'flow' | 'assignee') => void;
+}) {
+  const t = useTranslations('automations');
+  return (
+    <div
+      className={styles.checks}
+      role="radiogroup"
+      aria-label={t('inspector.sentAs')}
+      data-testid="inspector-sent-as"
+    >
+      <span className={styles.fieldLabel}>{t('inspector.sentAs')}</span>
+      {(['flow', 'assignee'] as const).map((sender) => (
+        <label key={sender} className={styles.check}>
+          <input
+            type="radio"
+            name="sent-as"
+            checked={value === sender}
+            onChange={() => onChange(sender)}
+            data-testid={`inspector-sent-as-${sender}`}
+          />
+          {t(`inspector.sentAsOption.${sender}`)}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The assigned person's message: its two placeholders and what the customer
+ * will read. The server keeps {agentName} {businessName} and also reads the
+ * Hebrew and snake-case forms, so a Hebrew screen inserts the Hebrew ones.
+ * The preview fills every form with a sample, never the raw token.
+ */
+function AssigneeWords({
+  text,
+  onChange,
+}: {
+  readonly text: string;
+  readonly onChange: (text: string) => void;
+}) {
+  const t = useTranslations('automations');
+  const locale = useLocale();
+  const token = (which: 'agent' | 'business') =>
+    locale === 'he'
+      ? which === 'agent'
+        ? '{שם הנציג}'
+        : '{שם העסק}'
+      : which === 'agent'
+        ? '{agent_name}'
+        : '{business_name}';
+  const insert = (which: 'agent' | 'business') => {
+    const gap = text === '' || /\s$/.test(text) ? '' : ' ';
+    onChange(`${text}${gap}${token(which)}`);
+  };
+  const preview = assigneePreview(text, t('inspector.sampleAgent'), t('inspector.sampleBusiness'));
+  return (
+    <>
+      <p className={styles.quiet} data-testid="inspector-sent-as-hint">
+        {t('inspector.sentAsHint')}
+      </p>
+      <span className={styles.variables}>
+        {(['agent', 'business'] as const).map((which) => (
+          <button
+            key={which}
+            type="button"
+            className={styles.variable}
+            onClick={() => insert(which)}
+            data-testid={`inspector-insert-${which}`}
+          >
+            {t(`inspector.insert.${which}`)}
+          </button>
+        ))}
+      </span>
+      {text.trim() !== '' ? (
+        <div className={styles.field} data-testid="inspector-assignee-preview">
+          <span className={styles.fieldLabel}>{t('inspector.preview')}</span>
+          <p className={styles.quiet} dir="auto">
+            {preview}
+          </p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function Message({
   value,
   onChange,
@@ -528,7 +635,16 @@ function StepFields({
   switch (node.type) {
     case 'send_message_text':
       return (
-        <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+        <>
+          <SentAs
+            value={d.sender === 'assignee' ? 'assignee' : 'flow'}
+            onChange={(sender) => set({ sender: sender === 'flow' ? undefined : sender })}
+          />
+          <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+          {d.sender === 'assignee' ? (
+            <AssigneeWords text={str(d.text)} onChange={(text) => set({ text })} />
+          ) : null}
+        </>
       );
     case 'send_buttons':
     case 'send_list': {
@@ -914,6 +1030,15 @@ function StepFields({
             onChange={(departmentId) => set({ departmentId: departmentId || undefined })}
             testid="inspector-notify-team"
           />
+          <label className={styles.check}>
+            <input
+              type="checkbox"
+              checked={d.toAssignee === true}
+              onChange={(e) => set({ toAssignee: e.target.checked ? true : undefined })}
+              data-testid="inspector-notify-assignee"
+            />
+            {t('inspector.notifyAssignee')}
+          </label>
         </>
       );
     case 'close_conversation':
@@ -943,11 +1068,13 @@ function TriggerFields({
   automationId,
   webhook: initialWebhook,
   onTrigger,
+  choices,
 }: {
   readonly trigger: Trigger;
   readonly automationId: string;
   readonly webhook: WebhookTrigger | null;
   readonly onTrigger: (trigger: Trigger) => void;
+  readonly choices?: Choices;
 }) {
   const t = useTranslations('automations');
   const c = trigger.config;
@@ -1037,6 +1164,57 @@ function TriggerFields({
     case 'conversation_started':
     case 'new_customer':
       return channelPicker;
+    case 'ai_handover': {
+      // Optional filters on the trigger itself (Backend): channels, one
+      // number, which AI employees. None chosen: any.
+      const agents = strs(c.aiAgentIds);
+      const employees = choices?.employees ?? null;
+      return (
+        <>
+          {channelPicker}
+          <Pick
+            label={t('inspector.handoverNumber')}
+            value={str(c.channelAccountId)}
+            options={choices?.numbers ?? null}
+            onChange={(channelAccountId) =>
+              set({ channelAccountId: channelAccountId || undefined })
+            }
+            testid="inspector-handover-number"
+          />
+          <span className={styles.quiet}>{t('inspector.handoverAnyNumber')}</span>
+          <div
+            className={styles.checks}
+            role="group"
+            aria-label={t('inspector.handoverEmployees')}
+            data-testid="inspector-handover-employees"
+          >
+            <span className={styles.fieldLabel}>{t('inspector.handoverEmployees')}</span>
+            {employees === null ? (
+              <span className={styles.quiet}>{t('inspector.unread')}</span>
+            ) : (
+              employees.map((e) => (
+                <label key={e.id} className={styles.check}>
+                  <input
+                    type="checkbox"
+                    checked={agents.includes(e.id)}
+                    onChange={(ev) =>
+                      set({
+                        aiAgentIds: ev.target.checked
+                          ? [...agents, e.id]
+                          : agents.filter((x) => x !== e.id),
+                      })
+                    }
+                    data-testid={`inspector-handover-employee-${e.id}`}
+                  />
+                  {e.name}
+                </label>
+              ))
+            )}
+            <span className={styles.quiet}>{t('inspector.handoverAnyEmployee')}</span>
+          </div>
+        </>
+      );
+    }
     case 'message_from_ad':
       return (
         <>

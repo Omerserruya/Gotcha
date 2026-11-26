@@ -36,6 +36,7 @@ import {
   Bot,
   CircleCheck,
   Webhook,
+  UserRoundCheck,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -43,6 +44,7 @@ import {
 export const NODE_ICON: Readonly<Record<string, LucideIcon>> = {
   'trigger:message_received': MessageSquare,
   'trigger:conversation_started': MessageSquarePlus,
+  'trigger:ai_handover': UserRoundCheck,
   'trigger:message_from_ad': Megaphone,
   'trigger:button_tapped': MousePointerClick,
   'trigger:comment_received': MessagesSquare,

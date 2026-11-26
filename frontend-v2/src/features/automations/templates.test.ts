@@ -13,6 +13,7 @@ const words = {
   priceAsk: 'Want the price list?',
   yes: 'Yes',
   storyThanks: 'Thank you for the mention!',
+  handoverGreeting: 'Hi, I’m {agent_name}, I’ll be with you here.',
 };
 let n = 0;
 const newId = () => `id${++n}`;
@@ -35,11 +36,12 @@ function routeIssues(graph: Graph): readonly string[] {
 describe('★★ a template that runs today makes a real draft (Omer, 2026-10-07)', () => {
   const runnable = TEMPLATES;
 
-  it('ten of them, each with its trigger', () => {
+  it('eleven of them, each with its trigger', () => {
     expect(runnable.map((t) => [t.key, t.trigger])).toEqual([
       ['fileOnKeyword', 'message_received'],
       ['afterHours', 'message_received'],
       ['welcome', 'new_customer'],
+      ['aiHandover', 'ai_handover'],
       ['tagNotify', 'tag_added'],
       ['cart', 'cart_abandoned'],
       ['fromAd', 'message_from_ad'],
@@ -171,5 +173,17 @@ describe('★★ missed call and comment (Backend 742bb030, 612ffb17)', () => {
       'send_message_text',
       'hand_to_ai',
     ]);
+  });
+});
+
+describe('★★ the AI hand-over template (Omer, 2026-11-26)', () => {
+  it('assign to a person, tell them too, then greet in their name with the token in', () => {
+    const graph = TEMPLATES.find((t) => t.key === 'aiHandover')!.build!(words, newId);
+    const steps = graph.nodes.filter((x) => x.type !== TRIGGER_NODE);
+    expect(steps.map((x) => x.type)).toEqual(['assign', 'notify_team', 'send_message_text']);
+    expect(steps[0]!.data).toMatchObject({ to: 'person' });
+    expect(steps[1]!.data).toMatchObject({ toAssignee: true });
+    expect(steps[2]!.data).toMatchObject({ sender: 'assignee' });
+    expect(String(steps[2]!.data.text)).toContain('{agent_name}');
   });
 });

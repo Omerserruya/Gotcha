@@ -23,6 +23,12 @@ export const TRIGGER_TYPES = [
   'message_received',
   /** Once, before anyone answers (Backend d574d1de): who answers a new conversation. */
   'conversation_started',
+  /**
+   * When an AI employee hands a conversation to a person (Omer, 2026-11-26;
+   * Backend). Its optional filters: channels, one number (channelAccountId),
+   * and which AI employees (aiAgentIds). None chosen: any.
+   */
+  'ai_handover',
   'new_customer',
   'message_from_ad',
   'button_tapped',
@@ -338,6 +344,7 @@ export type Catalog = z.infer<typeof catalogSchema>['data'];
 export const CATALOG_NAMES: Readonly<Record<string, string>> = {
   'trigger:message_received': 'Message received',
   'trigger:conversation_started': 'New conversation',
+  'trigger:ai_handover': 'When the AI employee hands over to a person',
   'trigger:message_from_ad': 'Message from an ad',
   'trigger:button_tapped': 'Button tapped',
   'trigger:comment_received': 'Comment on a post',

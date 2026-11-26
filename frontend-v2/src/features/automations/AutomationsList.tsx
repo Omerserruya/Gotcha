@@ -16,6 +16,7 @@ import {
   ShoppingCart,
   Tag,
   UserPlus,
+  UserRoundCheck,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
@@ -52,6 +53,7 @@ import styles from './Automations.module.css';
 const TRIGGER_ICON: Readonly<Record<TriggerType, LucideIcon>> = {
   message_received: MessageSquare,
   conversation_started: MessageSquarePlus,
+  ai_handover: UserRoundCheck,
   new_customer: UserPlus,
   message_from_ad: Megaphone,
   button_tapped: MousePointerClick,

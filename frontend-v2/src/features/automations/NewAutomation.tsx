@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { useState } from 'react';
 
 import { TRIGGER_TYPES, type Catalog, type TriggerType } from '@/api/contracts/automations';
@@ -35,6 +35,7 @@ export function NewAutomation({
   readonly templateKey?: TemplateKey | null;
 }) {
   const t = useTranslations('automations');
+  const locale = useLocale();
   const template = templateOf(templateKey ?? undefined);
   const router = useRouter();
   const [trigger, setTrigger] = useState<TriggerType | null>(template?.trigger ?? null);
@@ -100,6 +101,10 @@ export function NewAutomation({
         priceAsk: t('templateWords.priceAsk'),
         yes: t('templateWords.yes'),
         storyThanks: t('templateWords.storyThanks'),
+        // The token goes in as itself (an ICU argument), in the screen's language.
+        handoverGreeting: t('templateWords.handoverGreeting', {
+          agent: locale === 'he' ? '{שם הנציג}' : '{agent_name}',
+        }),
       },
       () => crypto.randomUUID(),
     );

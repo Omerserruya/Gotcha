@@ -14,6 +14,7 @@ export const TEMPLATE_KEYS = [
   'fileOnKeyword',
   'afterHours',
   'welcome',
+  'aiHandover',
   'tagNotify',
   'cart',
   'fromAd',
@@ -46,6 +47,8 @@ export interface TemplateWords {
   readonly yes: string;
   /** Story mention: the thank-you. */
   readonly storyThanks: string;
+  /** The assigned person's first message, with {שם הנציג} (or {agent_name}) in it. */
+  readonly handoverGreeting: string;
 }
 
 export interface TemplateGraph {
@@ -115,6 +118,27 @@ export const TEMPLATES: readonly Template[] = [
           node(hello, 'send_message_text', { text: words.welcome }),
         ],
         edges: [edge(id(), 'trigger', hello)],
+      };
+    },
+  },
+  {
+    // The AI employee hands over (Omer, 2026-11-26): to a person (the author
+    // picks who), that person told, and the customer greeted in their name.
+    key: 'aiHandover',
+    trigger: 'ai_handover',
+    build: (words, id) => {
+      const assign = id();
+      const tell = id();
+      const greet = id();
+      return {
+        config: {},
+        nodes: [
+          node('trigger', TRIGGER_NODE),
+          node(assign, 'assign', { to: 'person' }),
+          node(tell, 'notify_team', { message: '', toAssignee: true }),
+          node(greet, 'send_message_text', { sender: 'assignee', text: words.handoverGreeting }),
+        ],
+        edges: [edge(id(), 'trigger', assign), edge(id(), assign, tell), edge(id(), tell, greet)],
       };
     },
   },
