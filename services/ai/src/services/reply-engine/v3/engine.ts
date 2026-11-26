@@ -47,6 +47,7 @@ import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown
 import { pickCards, stageV3Cards, namedByWord, type CardTurn, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
+import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
 import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
@@ -116,6 +117,8 @@ export interface V3Deps {
   catalogue: (turn: CardTurn, locale: string) => ShownProduct[] | null;
   /** The store's own category names (and held titles), for the store-word cue. Optional: none, no such cue. */
   storeNames?: (tenantId: string, turn: CardTurn, locale: string) => Promise<string[] | null>;
+  /** The business's language, for a conversation with no words in it (business-language.ts). */
+  businessLanguage?: (tenantId: string) => Promise<"he" | "en">;
   /** The coupons the business chose to show on its website widget (v2's webchatPromotionsFor). Optional. */
   promotions?: (tenantId: string, conversationId: string) => Promise<Array<{ code: string; amount: string; discountType: string; expiresAt: string | null; minimumAmount: string | null }>>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
@@ -225,6 +228,26 @@ const PASSES_ON = new RegExp([
 export const passesOn = (t: string) => PASSES_ON.test(String(t ?? ""));
 /** A promise of our own for later ("אחפש", "אבדוק", "אחזור אלייך", "נעדכן", "I'll check"). */
 const SELF_PROMISE = /(?<![\u0590-\u05FF])[וש]?(?:אחפש|נחפש|אבדוק|נבדוק|אברר|נברר|אעדכן|נעדכן|אחזור\s+(?:אלי(?:ך|יך|כם))|נחזור\s+(?:אלי(?:ך|יך|כם))|אשלח\s+(?:לך|לכם)\s+(?:בהמשך|אחר\s+כך|מאוחר))(?![\u0590-\u05FF])|\b(?:i(?:'ll| will) (?:look|search|check|get back)|we(?:'ll| will) (?:look|search|check|get back))\b/iu;
+/**
+ * A check of our own in the present, as the whole statement (2026-11-26, prod Teva: "בודקת אילו אגוזים ופירות יבשים יש
+ * כרגע." went out as the reply, and nothing came after). Only a sentence that asks nothing: "מחפשים משהו מסוים?" is
+ * a question to the customer, not a promise.
+ */
+const CHECKING_NOW = /^(?:רגע[,.]?\s*|שנייה[,.]?\s*|אני\s+)?(?:בודקת|בודק|בודקים|מחפשת|מחפש|מחפשים|מבררת|מברר|מבררים)(?=\s|$)/u;
+export function selfPromise(reply: string): boolean {
+  if (SELF_PROMISE.test(String(reply ?? ""))) return true;
+  return (String(reply ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).some((x) => !/[?？]/.test(x) && CHECKING_NOW.test(x.trim()));
+}
+/**
+ * The reply is the bot's previous line again (2026-11-26, prod Teva: "אפשר לכתוב את השאלה?" then "אפשר לכתוב את השאלה
+ * כאן?" twice in a row): the same words, punctuation and a trailing "כאן" aside. A short line (under three words) is
+ * not judged: "בשמחה!" twice is fine.
+ */
+export function repeatsPrevious(reply: string, previous: string): boolean {
+  const norm = (t: string) => String(t ?? "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/(?<![\u0590-\u05FF])כאן(?![\u0590-\u05FF])/gu, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  const a = norm(reply), b = norm(previous);
+  return !!a && !!b && a.split(" ").length >= 3 && a === b;
+}
 /** A question that asks her to choose an option ("איזו אפשרות מתאימה לך?", "איזה מהם?", "which one?"). */
 const DEAD_CHOICE = /(?<![\u0590-\u05FF])(?:איזו|איזה|אילו)\s+(?:מ?ה?)?(?:אפשרות|אפשרויות|מהם|מהן|מהאפשרויות|מהדגמים|מהמוצרים|דגם|מוצר)[^?？\n]{0,30}[?？]|\b(?:which (?:one|option|of (?:them|these))|what option)\b[^?\n]{0,30}\?/iu;
 /** A request to the customer for a detail, without a question mark ("אם תשלח את המידות", "שלחו לי", "אפשר לשלוח"). */
@@ -405,7 +428,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const inboundAll: string[] = (history as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? ""));
   const incoming = (picked as any[]).length ? (picked as any[]).map((m) => String(m.body ?? "")).filter(Boolean).join("\n")
     : String(input.incomingMessage ?? inboundAll.at(-1) ?? "");
-  const locale = conversationLocale([...inboundAll, incoming], (history as any[]).filter((m) => m.direction === "OUTBOUND").map((m) => String(m.body ?? "")));
+  // With no words of the customer's anywhere (a sticker, "[Unknown message]"): the business's language (2026-11-26).
+  const businessLang = await Promise.resolve().then(() => (d.businessLanguage ?? businessLanguage)(input.tenantId)).catch(() => "en" as const);
+  const locale = conversationLocale([...inboundAll, incoming], (history as any[]).filter((m) => m.direction === "OUTBOUND").map((m) => String(m.body ?? "")), businessLang);
   const storePlatform: "shopify" | "woocommerce" | null = (stores as any[]).some((r) => r.integration?.slug === "shopify") ? "shopify"
     : (stores as any[]).some((r) => r.integration?.slug === "woocommerce") ? "woocommerce" : null;
 
@@ -421,6 +446,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // after the bot asked something, or while the card holds an open question, is the main model's, and its cues are
   // read from the question it answers.
   const lastOut = String((history as any[]).filter((m) => m.direction === "OUTBOUND").at(-1)?.body ?? "");
+  // The bot's own last line (not a person's: an email sender or the business app), for the repeat guard.
+  const lastBotLine = String((history as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@") && (m.metadata as any)?.source !== "whatsapp_business_app").at(-1)?.body ?? "");
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
@@ -747,7 +774,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
-      if (!o.handoff && SELF_PROMISE.test(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
+      if (!o.handoff && repeatsPrevious(o.reply, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
       if (opensUnlikeVoice(o.reply, greetShare, { isFirstReply: firstReply, handedOff: !!o.handoff })) st.push(`this business opens a conversation with a greeting (${greetShare}% of first replies: "היי", "בוקר טוב", often with the name): start with one, then the answer`);

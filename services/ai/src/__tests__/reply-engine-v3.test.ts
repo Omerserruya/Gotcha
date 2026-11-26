@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -46,7 +46,7 @@ import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache, namesStoreWord } from "../services/connectors/woocommerce.adapter";
 import { defersCheck, materialClaimContradicted } from "../services/reply-engine/gates";
-import { cleanSearchArgs } from "../services/reply-engine/engine";
+import { cleanSearchArgs, conversationLocale } from "../services/reply-engine/engine";
 import * as surfaceModule from "../services/reply-engine/surface";
 import * as skillsModule from "../services/reply-engine/skills";
 
@@ -1773,5 +1773,44 @@ describe("★ the material check reads one material by its names and families (2
   it("a real contradiction still fails: wood for perspex, metal for bamboo", () => {
     expect(materialClaimContradicted("המשטח עשוי מעץ.", "בסיס : פרספקס")).toBe(true);
     expect(materialClaimContradicted("המעמד עשוי ממתכת.", "חומר: במבוק")).toBe(true);
+  });
+});
+
+describe("★ nightly 26.11", () => {
+  it("★ a placeholder is no words: \"[Unknown message]\" and a shared location fall to the business's language", () => {
+    expect(conversationLocale(["[Unknown message]"], [], "he")).toBe("he");
+    expect(conversationLocale(["[Shared location: 32.1, 34.8]"], [], "he")).toBe("he");
+    expect(conversationLocale(["[Image]"], [], "en")).toBe("en");
+    // Words decide when there are any.
+    expect(conversationLocale(["[Unknown message]", "hi, do you ship abroad?"], [], "he")).toBe("en");
+    expect(conversationLocale(["[Unknown message]"], ["היי, איך אפשר לעזור?"], "en")).toBe("he");
+  });
+  it("★ prod Teva IG: \"[Unknown message]\" on a Hebrew business gets the Hebrew hand-over line", async () => {
+    const d = deps([respond({ reply: "", handoff: "unsupported media" })], { businessLanguage: async () => "he", knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("[Unknown message]"), d);
+    expect(r.reply).toBe(HAND);
+  });
+  it("★ a check in the present as the whole reply is a promise (prod Teva: \"בודקת אילו אגוזים...\"); a question is not", () => {
+    expect(selfPromise("בודקת אילו אגוזים ופירות יבשים יש כרגע.")).toBe(true);
+    expect(selfPromise("רגע, מחפשת לך את זה.")).toBe(true);
+    expect(selfPromise("אחפש משטח במידה הזו.")).toBe(true);
+    expect(selfPromise("מחפשים משהו מסוים?")).toBe(false);
+    expect(selfPromise("יש אגוזי מלך ושקדים במלאי.")).toBe(false);
+  });
+  it("the promise is asked again; the answer goes out", async () => {
+    const d = deps([respond({ reply: "בודקת אילו אגוזים ופירות יבשים יש כרגע." }), respond({ reply: "אילו אגוזים מעניינים אותך?" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש לכם אגוזים?"), d);
+    expect(r.reply).toBe("אילו אגוזים מעניינים אותך?");
+    expect(JSON.stringify((d.generate.mock.calls.at(-1) as any[])[0].messages)).toContain("promises to search, check or come back later");
+  });
+  it("★ the bot's previous line again (prod Teva: \"אפשר לכתוב את השאלה כאן?\" twice) is asked again; a short line is not judged", async () => {
+    expect(repeatsPrevious("אפשר לכתוב את השאלה כאן?", "אפשר לכתוב את השאלה?")).toBe(true);
+    expect(repeatsPrevious("בשמחה!", "בשמחה!")).toBe(false);
+    expect(repeatsPrevious("אפשר לכתוב את המידות?", "אפשר לכתוב את השאלה?")).toBe(false);
+    const at = new Date();
+    H.history = [{ direction: "OUTBOUND", body: "אפשר לכתוב את השאלה?", senderName: "AI Bot", createdAt: at }, { direction: "INBOUND", body: "כן", createdAt: at }];
+    const d = deps([respond({ reply: "אפשר לכתוב את השאלה כאן?" }), respond({ reply: "בטח, על מה רצית לשאול?" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "כן" }, d);
+    expect(r.reply).toBe("בטח, על מה רצית לשאול?");
   });
 });

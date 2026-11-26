@@ -58,7 +58,10 @@ export interface EngineTurnOpts {
 
 const HEB = /[֐-׿]/;
 
-const MEDIA_ONLY = /^\s*\[(?:Image|Photo|Video|Voice message|Audio|Document|Sticker|File|Location|Contact)[^\]]*\]\s*$/i;
+// Any message that is wholly an adapter placeholder ("[Image]", "[Unknown message]", "[Shared location: ...]"): no
+// words of the customer's (2026-11-26, prod Teva IG: "[Unknown message]" read as English, the hand-over line went out
+// in English to a Hebrew business).
+const MEDIA_ONLY = /^\s*\[[^\]]*\]\s*$/;
 const LATIN_WORD = /[A-Za-z]{2,}/;
 
 /**
@@ -67,11 +70,13 @@ const LATIN_WORD = /[A-Za-z]{2,}/;
  * whole conversation does, ours included (prod replay 2: a Hebrew chat whose last
  * messages were photos and a number got an English fallback).
  */
-export function conversationLocale(inbound: string[], outbound: string[] = []): "he" | "en" {
+export function conversationLocale(inbound: string[], outbound: string[] = [], fallback: "he" | "en" = "en"): "he" | "en" {
   const words = inbound.filter((m) => !MEDIA_ONLY.test(String(m ?? ""))).slice(-4).join(" ");
   if (HEB.test(words)) return "he";
   if (LATIN_WORD.test(words.replace(/\bok\b/gi, ""))) return "en";
-  return [...inbound, ...outbound].some((m) => HEB.test(String(m ?? ""))) ? "he" : "en";
+  // No words anywhere: the business's own language (the caller's), not English by default.
+  if ([...inbound, ...outbound].some((m) => HEB.test(String(m ?? "")))) return "he";
+  return [...inbound, ...outbound].some((m) => !MEDIA_ONLY.test(String(m ?? "")) && LATIN_WORD.test(String(m ?? ""))) ? "en" : fallback;
 }
 
 /**
