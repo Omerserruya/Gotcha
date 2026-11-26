@@ -1256,11 +1256,13 @@ export async function escalateToHuman(
   if (handover) {
     try {
       const { runAutomationsForEvent } = await import("./automation-runner.service");
-      const conv = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true, contactId: true } as any });
+      // Typed (no cast): Conversation has no contactId (2026-11-26, prod: the cast hid it, and every hand-over's
+      // automations threw before running).
+      const conv = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true } });
       const r = await runAutomationsForEvent({
         tenantId, types: ["ai_handover"], eventKey: `handover:${(handover as any).id}`, conversationId,
-        contactId: (conv as any)?.contactId ?? null, channel: String(sendContext.channel ?? "").toLowerCase(), message: "",
-        channelAccountId: (conv as any)?.channelAccountId ?? null, aiAgentId: aiAgentId ?? null,
+        contactId: null, channel: String(sendContext.channel ?? "").toLowerCase(), message: "",
+        channelAccountId: conv?.channelAccountId ?? null, aiAgentId: aiAgentId ?? null,
       });
       automated = r.runs.length > 0;
       if (automated) console.log(`[handover] automations ran conv=${conversationId} runs=${r.runs.map((x) => `${x.flowId}:${x.status}`).join(",")}`);
