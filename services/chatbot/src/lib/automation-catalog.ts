@@ -32,13 +32,14 @@ export const TRIGGER_TYPES = [
   "message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "schedule", "webhook",
   "call_missed", "call_answered",
   "order_event", "cart_abandoned", "form_submitted", "story_mention",
+  "ai_handover",
 ] as const;
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
 
 /** Triggers whose events reach the dispatcher today. */
 // call_missed / call_answered: the shared call-state transition queues them
 // (inbound calls only); the reply goes to the caller on WhatsApp.
-const LIVE_TRIGGERS = new Set<TriggerType>(["message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "cart_abandoned", "order_event", "story_mention", "call_missed", "call_answered", "schedule", "webhook"]);
+const LIVE_TRIGGERS = new Set<TriggerType>(["message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "cart_abandoned", "order_event", "story_mention", "call_missed", "call_answered", "schedule", "webhook", "ai_handover"]);
 /**
  * Triggers that fire when the customer has not written to us: on WhatsApp the
  * 24 h service window is closed, so only an approved template can be sent.
@@ -69,6 +70,9 @@ const TRIGGERS: TriggerDef[] = [
   { type: "cart_abandoned", label: "Cart left behind", description: "After a delay you set. Sends only to customers who agreed to marketing", channels: [], synonyms: ["cart", "abandoned", "checkout", "recover", "reminder"] },
   { type: "form_submitted", label: "Form submitted", description: "Website or Instagram lead form", channels: ["WEBCHAT", "INSTAGRAM"], synonyms: ["form", "lead"] },
   { type: "story_mention", label: "Story mention", description: "Someone mentions you in their Instagram story", channels: ["INSTAGRAM"], synonyms: ["story", "mention", "instagram"] },
+  // The AI's own hand-over to a person (2026-11-26, Omer: NE'A): whom it goes to, who hears it, the person's first
+  // message. Fired once per hand-over, after the hand-over line; optional filters on the number and the employee.
+  { type: "ai_handover", label: "AI hands over to a person", description: "When an AI employee hands a conversation to a person, on any channel, one number or chosen employees", channels: ["WHATSAPP", "INSTAGRAM", "MESSENGER", "EMAIL", "GMAIL", "OUTLOOK", "WEBCHAT", "SHOPIFY_LIVE_CHAT"], synonyms: ["handover", "hand over", "escalation", "human", "agent", "assign", "person", "team"] },
   { type: "tag_added", label: "Tag added", description: "On a customer or conversation", channels: [], synonyms: ["tag", "label"] },
   { type: "schedule", label: "On a schedule", description: "Daily, weekly, a date", channels: [], synonyms: ["schedule", "daily", "weekly", "time", "cron"] },
   { type: "webhook", label: "Webhook received", description: "From any system", channels: [], synonyms: ["webhook", "api", "http"] },
@@ -171,6 +175,15 @@ export function normalizeTrigger(input: any): { type: TriggerType; config: Recor
       const st = strings(c.statuses, "trigger.config.statuses");
       if (st?.some((x) => !(ORDER_STATUSES as readonly string[]).includes(x))) throw new AutomationInputError("trigger.config.statuses", `statuses must be from ${ORDER_STATUSES.join(", ")}`);
       if (st?.length) config.statuses = st;
+      break;
+    }
+    case "ai_handover": {
+      const ch = channels(c.channels); if (ch?.length) config.channels = ch;
+      if (c.channelAccountId != null && c.channelAccountId !== "") {
+        if (typeof c.channelAccountId !== "string") throw new AutomationInputError("trigger.config.channelAccountId", "the number is an id");
+        config.channelAccountId = c.channelAccountId;
+      }
+      const agents = strings(c.aiAgentIds, "trigger.config.aiAgentIds"); if (agents?.length) config.aiAgentIds = agents;
       break;
     }
     case "call_missed":
