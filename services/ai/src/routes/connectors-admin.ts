@@ -72,7 +72,7 @@ import {
 } from "../services/shopify-install-intent.service";
 import { resolveShopifyBillingOutcome, CrossTenantShopError } from "../services/shopify-billing-bridge.service";
 import { retireReplacedStore } from "../services/shopify-store-replace.service";
-import { customAppBillingOutcome, markCustomAppInstalled } from "../services/shopify-custom-app-billing.service";
+import { customAppBillingOutcome, markCustomAppInstalled, revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
 import { shopifyUninstallResponse } from "../services/connectors/shopify-self-uninstall.service";
 import { shopifyApiVersion } from "@chatcenter/shared";
 import { splitErrorCode } from "../lib/error-code";
@@ -402,6 +402,17 @@ async function validateApiKeyCredentials(
         ? { ok: true }
         : { ok: false, error: resp.status === 401 || resp.status === 403 ? "invalid_token" : `airtable_http_${resp.status}` };
     }
+    if (slug === "konimbo") {
+      const { testKonimboConnection } = await import("../services/connectors/konimbo.adapter");
+      const r = await testKonimboConnection(credentials);
+      return r.ok ? { ok: true } : { ok: false, error: r.error ?? "konimbo_unreachable" };
+    }
+    if (slug === "baldar") {
+      // The courier's own service: its WSDL answers and has the three operations (2026-11-27, item B).
+      const { testBaldarConnection } = await import("../services/connectors/baldar.adapter");
+      const r = await testBaldarConnection(credentials);
+      return r.ok ? { ok: true } : { ok: false, error: r.error ?? "baldar_unreachable" };
+    }
     return { ok: true }; // no validator for this provider - keep prior behavior
   } catch (e: any) {
     // Network failure/timeouts on OUR side must not hard-block connecting.
@@ -417,6 +428,7 @@ router.post(
   // is exactly why "connect Fireberry" looked broken. Match the OAuth routes.
   authenticate, resolveTenant, requireOnboardingOrActiveTenant(), canConnectSystems,
   async (req: Request, res: Response) => {
+    if (req.params.slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
     const cat = await findCatalog(req.params.slug);
     if (!cat) { res.status(404).json({ error: "unknown_provider" }); return; }
     const credentials = req.body?.credentials || {};
@@ -424,6 +436,15 @@ router.post(
     if (!credentials || Object.keys(credentials).length === 0) {
       res.status(400).json({ error: "credentials_required" });
       return;
+    }
+    // Konimbo's webhooks call a public URL of ours: with none configured, the connect is refused, never half done.
+    if (req.params.slug === "konimbo") {
+      const { konimboWebhookBase } = await import("../services/konimbo-events.service");
+      if (!konimboWebhookBase()) {
+        console.error("[konimbo] connect refused: no APP_PUBLIC_URL, WEBHOOK_PUBLIC_URL or FRONTEND_URL in the ai service");
+        res.status(503).json({ error: "webhook_base_missing", code: "KONIMBO_WEBHOOK_BASE_MISSING" });
+        return;
+      }
     }
     const check = await validateApiKeyCredentials(String(req.params.slug), credentials);
     if (!check.ok) {
@@ -438,6 +459,10 @@ router.post(
       config,
       connectedBy: (req as any).userId,
     });
+    // Konimbo: the store's webhooks and the catalogue's first sync (2026-11-27, item C), after the answer is due.
+    if (req.params.slug === "konimbo") {
+      void import("../services/konimbo-events.service").then((m) => m.onKonimboConnected(req.tenantId!)).catch(() => undefined);
+    }
     res.json({ ok: true });
   },
 );
@@ -934,6 +959,8 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
     res.clearCookie(INSTALL_INTENT_COOKIE, { path: "/" });
 
     if (!linked.ok) {
+      // The custom app's grant was made before the link: a failed link takes it back (audit F gap 5).
+      if (app.kind === "custom") await revokeCustomAppEntitlements(tenantId).catch((e) => console.warn(`[shopify-oauth] custom grant not revoked after a failed link: ${e?.message}`));
       if (linked.reason === "shop_taken") {
         // Never silently moved. The merchant is told, and resolves it by
         // disconnecting in the workspace that holds it.

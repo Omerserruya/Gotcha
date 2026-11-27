@@ -10,7 +10,7 @@
  * skipped by its callers. With them (commerceStore() below), everything is kept in the tables.
  */
 
-export type StorePlatform = "woocommerce" | "shopify";
+export type StorePlatform = "woocommerce" | "shopify" | "konimbo";
 /** widget_card: the add-to-cart button on a product card in our chat. chat_link: a store link the bot sent. */
 export type CartSource = "widget_card" | "chat_link";
 export type MatchedBy = "token" | "utm" | "contact";

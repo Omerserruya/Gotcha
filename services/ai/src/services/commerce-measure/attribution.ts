@@ -88,6 +88,21 @@ export function shopifyOrderSignals(order: any): OrderSignals | null {
   };
 }
 
+/** A Konimbo order (the order_created webhook's "order", 2026-11-27, item C): no landing data, so the contact. */
+export function konimboOrderSignals(order: any): OrderSignals | null {
+  if (!order?.id) return null;
+  return {
+    orderId: String(order.id),
+    total: num(order.total_price),
+    currency: "ILS",
+    at: gmt(order.created_at) ?? new Date(),
+    token: trackingOf(str(order.full_url)).token,
+    utmSource: trackingOf(str(order.full_url)).utmSource,
+    phone: str(order.phone),
+    email: str(order.email),
+  };
+}
+
 /** The forms a phone is stored in here: E.164, its digits (WhatsApp ids), and the Israeli local form. */
 export function phoneForms(raw: string | null): string[] {
   if (!raw) return [];
@@ -180,4 +195,9 @@ export async function attributeShopifyOrder(tenantId: string, order: any, db: an
   if (order?.cancelled_at || order?.test === true) return "skipped";
   const s = shopifyOrderSignals(order);
   return s ? (await attributeOrder(tenantId, "shopify", s, db)).outcome : "skipped";
+}
+
+export async function attributeKonimboOrder(tenantId: string, order: any, db: any = prisma): Promise<AttributionOutcome> {
+  const s = konimboOrderSignals(order);
+  return s ? (await attributeOrder(tenantId, "konimbo", s, db)).outcome : "skipped";
 }

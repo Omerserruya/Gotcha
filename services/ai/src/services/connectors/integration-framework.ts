@@ -1245,7 +1245,8 @@ export async function executeAdapterTool(opts: {
     // requester's own entries.
     if (guardIdentity && opts.conversationId) {
       const guard = await import("./customer-access-guard");
-      const post = guard.checkResultAllowed(guardIdentity, toolName, result, slug === "woocommerce" ? "woocommerce" : "shopify");
+      // Konimbo's order carries its owner's phone and email at the top level: the Woo check reads exactly those.
+      const post = guard.checkResultAllowed(guardIdentity, toolName, result, slug === "woocommerce" || slug === "konimbo" ? "woocommerce" : "shopify");
       if (!post.allowed) {
         await guard.recordSecurityDenial({
           tenantId: opts.tenantId,
