@@ -188,8 +188,8 @@ export function defaultData(type: string, newId: () => string): Record<string, u
     case 'assign':
       return { to: 'team' };
     case 'continue_on_whatsapp':
-      // As the widget's own hand-off: the visitor's number, unless "a code" is chosen.
-      return { mode: 'phone' };
+      // As the widget's own hand-off: the number a collect step saved into {{phone}}.
+      return { mode: 'phone', phoneVariable: 'phone' };
     case 'ai_generate':
       // Sends by default; the employee who writes it is the author's to choose.
       return { prompt: '', aiAgentId: '', send: true };

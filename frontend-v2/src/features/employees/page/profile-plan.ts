@@ -112,11 +112,15 @@ export function whatsappBody(draft: WhatsappDraft): Record<string, unknown> {
   };
 }
 
-/** A custom rule with no words cannot be saved. */
-export function whatsappProblem(draft: WhatsappDraft | null): 'emptyRule' | null {
-  return draft && draft.enabled && draft.when === 'custom' && draft.rule.trim() === ''
-    ? 'emptyRule'
-    : null;
+/** Backend e3cdda6f: a custom rule is at most this long. */
+export const MAX_WHATSAPP_RULE = 500;
+
+/** A custom rule needs words, and no more than the route takes. */
+export function whatsappProblem(draft: WhatsappDraft | null): 'emptyRule' | 'longRule' | null {
+  // Only while on: a switched-off employee's rule is not on screen, so it cannot hold Save.
+  if (!draft || !draft.enabled || draft.when !== 'custom') return null;
+  if (draft.rule.trim() === '') return 'emptyRule';
+  return draft.rule.trim().length > MAX_WHATSAPP_RULE ? 'longRule' : null;
 }
 
 /** A new condition: words to write, on. */

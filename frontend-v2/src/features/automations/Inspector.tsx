@@ -855,8 +855,23 @@ function StepFields({
               </label>
             ))}
           </div>
+          {mode === 'phone' ? (
+            <Field label={t('inspector.waPhoneVariable')}>
+              <input
+                value={str(d.phoneVariable) || 'phone'}
+                maxLength={64}
+                dir="ltr"
+                spellCheck={false}
+                onChange={(e) => set({ phoneVariable: e.target.value.trim() })}
+                data-testid="inspector-wa-phone-variable"
+              />
+            </Field>
+          ) : null}
+          {/* Backend 8d8efa43: phone moves the run to WhatsApp; code keeps it in the website chat. */}
           <p className={styles.quiet} data-testid="inspector-wa-next">
-            {t('inspector.waNext')}
+            {mode === 'phone'
+              ? t('inspector.waNext')
+              : t('inspector.waNextCode', { token: '{{whatsapp_link}}' })}
           </p>
         </>
       );

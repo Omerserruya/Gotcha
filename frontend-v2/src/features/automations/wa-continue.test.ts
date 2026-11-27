@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { CATALOG_NAMES, type AutomationNode } from '@/api/contracts/automations';
+import { CATALOG_NAMES, ISSUE_CODES, type AutomationNode } from '@/api/contracts/automations';
 import en from '@/i18n/messages/en/automations.json';
 import he from '@/i18n/messages/he/automations.json';
 
@@ -22,7 +22,10 @@ describe('★★ "המשך בוואטסאפ": a step with its three exits (Backe
   });
 
   it('starts as the widget’s own hand-off: the visitor’s number', () => {
-    expect(defaultData('continue_on_whatsapp', () => 'x')).toEqual({ mode: 'phone' });
+    expect(defaultData('continue_on_whatsapp', () => 'x')).toEqual({
+      mode: 'phone',
+      phoneVariable: 'phone',
+    });
   });
 
   it('named, drawn and worded in both languages, its exits too', () => {
@@ -35,4 +38,12 @@ describe('★★ "המשך בוואטסאפ": a step with its three exits (Backe
       expect((m.branches as Record<string, unknown>).failed).toBeTruthy();
     }
   });
+});
+
+it('★ Backend’s refusal after it is worded, in both languages', () => {
+  expect(ISSUE_CODES).toContain('template_only_after_whatsapp_continue');
+  for (const m of [en, he])
+    expect(
+      (m.issues as Record<string, unknown>).template_only_after_whatsapp_continue,
+    ).toBeTruthy();
 });

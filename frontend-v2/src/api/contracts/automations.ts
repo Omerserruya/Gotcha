@@ -176,6 +176,8 @@ export const automationOneSchema = z.object({ data: automationSchema });
 
 /** The validator's codes (contract v1 §2), each said in the screen's words. */
 export const ISSUE_CODES = [
+  /** Backend 8d8efa43: after "continue on WhatsApp" (phone), only a template sends. */
+  'template_only_after_whatsapp_continue',
   'no_trigger',
   'trigger_node',
   'no_steps',

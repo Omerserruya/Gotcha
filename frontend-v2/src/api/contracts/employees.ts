@@ -133,7 +133,7 @@ export const employeeSchema = z.object({
   whatsappContinue: z
     .object({
       enabled: z.boolean().catch(false),
-      when: z.enum(WHATSAPP_CONTINUE_WHEN).catch('on_handover'),
+      when: z.enum(WHATSAPP_CONTINUE_WHEN).catch('visitor_asks'),
       rule: z.string().nullable().optional().catch(null),
     })
     .nullable()
@@ -143,7 +143,10 @@ export const employeeSchema = z.object({
   whatsappContinueAvailable: z
     .object({
       ok: z.boolean().catch(false),
-      why: z.enum(['no_whatsapp_number', 'template_not_approved']).optional().catch(undefined),
+      why: z
+        .enum(['no_website_chat', 'no_whatsapp_number', 'unavailable'])
+        .optional()
+        .catch(undefined),
     })
     .nullable()
     .catch(null)

@@ -103,7 +103,8 @@
     "via_mismatch": "one run's messages go on different channels",
     "unreachable_same_channel": "“If they can't be reached” tries the same channel again",
     "unreachable_only_on_first_send": "“If they can't be reached” is only on the first message",
-    "branch_unconnected": "a step has a branch with no next step: a customer who takes it gets no answer"
+    "branch_unconnected": "a step has a branch with no next step: a customer who takes it gets no answer",
+    "template_only_after_whatsapp_continue": "after \"Continue on WhatsApp\", only a template can send"
   },
   "nodes": {
     "trigger": {
@@ -551,7 +552,9 @@
       "phone": "The visitor leaves a number, and the business writes to them",
       "code": "The visitor opens WhatsApp with a code"
     },
-    "waNext": "After this step, the message to the customer on WhatsApp is an approved template: add a \"Template\" step."
+    "waNext": "A step before it must collect the number into this variable. After this step, the message to the customer on WhatsApp can only be an approved template: add a \"Template\" step.",
+    "waPhoneVariable": "The variable the phone number is saved in",
+    "waNextCode": "The conversation stays in the website chat. In the next message, send the WhatsApp link with {token}."
   },
   "runLog": {
     "reading": "Reading…",

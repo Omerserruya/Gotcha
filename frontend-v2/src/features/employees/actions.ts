@@ -64,7 +64,8 @@ export type EmployeeEditResult =
   | { readonly ok: true }
   | {
       readonly ok: false;
-      readonly reason: 'forbidden' | 'gone' | 'invalid_access' | 'invalid_rules' | 'failed';
+      readonly reason:
+        'forbidden' | 'gone' | 'invalid_access' | 'invalid_rules' | 'invalid_whatsapp' | 'failed';
     }
   | {
       /**
@@ -99,6 +100,9 @@ export async function saveEmployeeEdits(
       if (cause.code === 'INVALID_INTEGRATION_ACCESS')
         return { ok: false, reason: 'invalid_access' };
       if (cause.code === 'INVALID_ESCALATION_RULES') return { ok: false, reason: 'invalid_rules' };
+      // Backend e3cdda6f: 400 INVALID_WHATSAPP_CONTINUE.
+      if (cause.code === 'INVALID_WHATSAPP_CONTINUE')
+        return { ok: false, reason: 'invalid_whatsapp' };
       if (cause.code === 'GUARDRAILS_INVALID') {
         return {
           ok: false,
