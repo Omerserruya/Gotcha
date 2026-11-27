@@ -188,7 +188,7 @@ export type CredentialField = z.infer<typeof credentialFieldSchema>;
  *
  * ★ `authSchema` also carries `scopes` (raw OAuth scopes) and `helpText`
  * (Airtable's names the scopes it needs). Neither may reach a screen, so the
- * transform reads `oauth` and `fields` and nothing else leaves this contract.
+ * transform reads `oauth`, `fields` and `configFields`, and nothing else leaves this contract.
  *
  * `oauth` is the schema's own flag, not `authType`: Airtable is typed
  * `OAUTH2` and connects with a pasted token, and its schema says so. A field
@@ -200,9 +200,15 @@ export const connectSchema = z
   .transform((raw) => {
     const schema = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
     const fields = z.array(credentialFieldSchema).safeParse(schema.fields ?? []);
+    /*
+     * Settings that are not secrets, sent as `config` (Konimbo's store
+     * address for product links, Backend 2026-11-27). Unreadable: none.
+     */
+    const configFields = z.array(credentialFieldSchema).safeParse(schema.configFields ?? []);
     return {
       oauth: schema.oauth === true,
       fields: fields.success ? fields.data : [],
+      configFields: configFields.success ? configFields.data : [],
     };
   });
 export type ConnectShape = z.infer<typeof connectSchema>;

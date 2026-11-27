@@ -389,3 +389,65 @@ describe('★ NOT_CONFIGURED by its code, whatever the words', () => {
     expect(await startOAuth('shopify')).toEqual({ ok: false, reason: 'not_configured' });
   });
 });
+
+describe('★★ Baldar and Konimbo answers (Backend, 2026-11-27)', () => {
+  const konimbo = {
+    id: 'k',
+    slug: 'konimbo',
+    name: 'Konimbo',
+    authType: 'API_KEY',
+    authSchema: {
+      fields: [{ key: 'apiToken', type: 'password', label: 'API token', required: true }],
+      configFields: [{ key: 'storeUrl', type: 'url', label: 'Store URL', required: false }],
+    },
+  };
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+    get.mockResolvedValue([konimbo]);
+  });
+
+  it('the store address goes in config, trimmed; left empty, no config at all', async () => {
+    post.mockResolvedValue({ id: 'c' });
+    await connectIntegration('konimbo', { apiToken: 't' }, { storeUrl: ' https://shop.example ' });
+    expect(post.mock.calls[0]![0].body).toEqual({
+      credentials: { apiToken: 't' },
+      config: { storeUrl: 'https://shop.example' },
+    });
+    await connectIntegration('konimbo', { apiToken: 't' }, {});
+    expect(post.mock.calls[1]![0].body).toEqual({ credentials: { apiToken: 't' } });
+  });
+
+  it('a field the catalogue does not list is never sent in config', async () => {
+    post.mockResolvedValue({ id: 'c' });
+    await connectIntegration('konimbo', { apiToken: 't' }, { webhookBase: 'https://evil' });
+    expect(post.mock.calls[0]![0].body).toEqual({ credentials: { apiToken: 't' } });
+  });
+
+  it('400 invalid_credentials: "the details aren’t right", the detail code never shown', async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 400,
+        developerMessage: 'invalid_credentials',
+        detailText: 'invalid_token',
+      }),
+    );
+    expect(await connectIntegration('konimbo', { apiToken: 't' })).toEqual({
+      ok: false,
+      reason: 'validation',
+      code: 'credentials_invalid',
+      message: null,
+    });
+  });
+
+  it('503 (KONIMBO_WEBHOOK_BASE_MISSING, ours): "not right now"', async () => {
+    post.mockRejectedValue(
+      new ApiError({ kind: 'server', status: 503, code: 'KONIMBO_WEBHOOK_BASE_MISSING' }),
+    );
+    expect(await connectIntegration('konimbo', { apiToken: 't' })).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
+});

@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -7,17 +8,23 @@ import capabilitiesEn from '@/i18n/messages/en/capabilities.json';
 import capabilitiesHe from '@/i18n/messages/he/capabilities.json';
 
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
-vi.mock('./connect-actions', () => ({ connectIntegration: vi.fn() }));
+const connect = vi.hoisted(() => vi.fn());
+vi.mock('./connect-actions', () => ({ connectIntegration: connect }));
 
 import { ConnectForm } from './ConnectForm';
 
-const show = (slug: string, fields: CredentialField[], locale: 'en' | 'he' = 'en') =>
+const show = (
+  slug: string,
+  fields: CredentialField[],
+  locale: 'en' | 'he' = 'en',
+  configFields: CredentialField[] = [],
+) =>
   render(
     <NextIntlClientProvider
       locale={locale}
       messages={{ capabilities: locale === 'he' ? capabilitiesHe : capabilitiesEn }}
     >
-      <ConnectForm slug={slug} name={slug} fields={fields} />
+      <ConnectForm slug={slug} name={slug} fields={fields} configFields={configFields} />
     </NextIntlClientProvider>,
   );
 
@@ -54,5 +61,40 @@ describe('★ Baldar and Konimbo connect with the existing form (Omer, 2026-11-2
     show('some-crm', [field('tenantKey', 'Tenant key', 'text')]);
     expect(screen.queryByTestId('connect-help')).toBeNull();
     expect(screen.getByText('Tenant key')).toBeInTheDocument();
+  });
+});
+
+describe('★ Konimbo’s store address: optional, sent beside the token (Backend, 2026-11-27)', () => {
+  const token = field('apiToken', 'API token', 'password');
+  const store: CredentialField = {
+    key: 'storeUrl',
+    label: 'Store URL',
+    type: 'url',
+    required: false,
+  };
+
+  it('drawn as optional, in the screen’s words; the token alone is enough to connect', async () => {
+    connect.mockResolvedValue({ ok: true });
+    show('konimbo', [token], 'he', [store]);
+    expect(screen.getByText('כתובת החנות (לא חובה)')).toBeInTheDocument();
+    await userEvent.type(screen.getByTestId('connect-apiToken'), 't');
+    expect(screen.getByTestId('connect-submit')).toBeEnabled();
+    await userEvent.type(screen.getByTestId('connect-config-storeUrl'), 'https://shop.example');
+    await userEvent.click(screen.getByTestId('connect-submit'));
+    expect(connect).toHaveBeenCalledWith(
+      'konimbo',
+      { apiToken: 't' },
+      { storeUrl: 'https://shop.example' },
+    );
+  });
+
+  it('503: "not right now, the problem is ours"', async () => {
+    connect.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    show('konimbo', [token]);
+    await userEvent.type(screen.getByTestId('connect-apiToken'), 't');
+    await userEvent.click(screen.getByTestId('connect-submit'));
+    expect(await screen.findByTestId('connect-problem')).toHaveTextContent(
+      'The problem is on our side and we’re on it.',
+    );
   });
 });
