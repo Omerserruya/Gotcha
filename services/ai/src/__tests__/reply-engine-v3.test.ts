@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -1908,5 +1908,39 @@ describe("★ resolve before handing over (Omer 2026-11-27: hand over only when 
     expect(resolvableHandoff("x", { resolveRound: {} })).toBe(false);
     expect(resolvableHandoff(null)).toBe(false);
     expect(resolveInstruction("x")).toMatch(/resolve/);
+  });
+});
+
+describe("★ the customer's photo reaches the model (2026-11-27, item D)", () => {
+  it("the turn's image goes in the user message as an image part, and the trace counts it", async () => {
+    const d = deps([respond({ reply: "רואים בתמונה מיקסר קנווד, מתאים לו משטח הזזה למיקסר.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } }]) });
+    const r = await runV3Turn(say("[Image]"), d);
+    const user = (d.generate.mock.calls[0] as any)[0].messages.filter((m: any) => m.role === "user").at(-1);
+    expect(Array.isArray(user.content)).toBe(true);
+    expect(user.content.some((p: any) => p.type === "image_url" && /^data:image\/png/.test(p.image_url.url))).toBe(true);
+    expect(user.content[0].text).toMatch(/attached/);
+    expect((r.trace as any).images).toBe(1);
+  });
+  it("no image: the user message is text as before", async () => {
+    const d = deps([respond({ reply: "היי, במה אפשר לעזור?" })], { images: vi.fn(async () => []) });
+    await runV3Turn(say("היי"), d);
+    expect(typeof (d.generate.mock.calls[0] as any)[0].messages.at(-1).content).toBe("string");
+  });
+  it("the prompt: a photo of damage is described, never judged; no refund or replacement promise", () => {
+    const p = buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WHATSAPP" } as any);
+    expect(p).toMatch(/A photo of damage or a fault: describe what you see without judging it, never say it is a defect/);
+  });
+});
+
+describe("★ never commits the business on a claim (item D)", () => {
+  it("commitsOnClaim: a defect confirmed or a refund / replacement / repair promised; describing is fine", () => {
+    for (const t of ["זה פגם בייצור.", "נחליף לך את המוצר.", "תקבלי החזר מלא.", "We will refund you.", "It is defective."]) expect(commitsOnClaim(t), t).toBe(true);
+    for (const t of ["רואים בתמונה סדק בצד הימני של המכסה.", "מה מספר ההזמנה?", "מדיניות ההחזרות שלנו היא 14 יום."]) expect(commitsOnClaim(t), t).toBe(false);
+  });
+  it("a reply that promises a replacement is asked again", async () => {
+    const d = deps([respond({ reply: "רואים סדק, נחליף לך את המוצר." }), respond({ reply: "רואים בתמונה סדק במכסה. מה מספר ההזמנה?", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("הגיע לי שבור"), d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/never decide that/);
+    expect(r.reply).not.toMatch(/נחליף/);
   });
 });

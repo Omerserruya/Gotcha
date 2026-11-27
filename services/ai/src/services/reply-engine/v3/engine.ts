@@ -38,6 +38,7 @@ import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
+import { turnImageParts, type TurnMediaRow } from "./images";
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
@@ -101,6 +102,8 @@ export interface V3TurnResult {
 
 export interface V3Deps {
   generate: typeof generateResponse;
+  /** The turn's image parts (images.ts); a seam for tests. */
+  images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[]>;
   embed: (inputs: string[]) => Promise<number[][]>;
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
   adapter: typeof executeAdapterTool;
@@ -381,6 +384,10 @@ const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|rea
 
 function parseArgs(raw: string | undefined): any { try { return JSON.parse(raw || "{}"); } catch { return null; } }
 
+/** Committing the business on a claim: a defect confirmed, a refund / replacement / repair promised. */
+const COMMIT_ON_CLAIM = /(?:זה|זהו|מדובר ב|אכן|יש)\s*(?:פגם|מוצר פגום)|(?<![\u0590-\u05FF])(?:נחליף|נזכה|נחזיר לך|נחזיר לכם|נתקן)(?![\u0590-\u05FF])|(?:תקבל|תקבלי|תקבלו)\s+(?:החזר|זיכוי|מוצר חדש|החלפה)|\b(?:we(?:'| wi)ll (?:refund|replace|repair)|it is (?:a )?defect(?:ive)?|you(?:'| wi)ll (?:get|receive) a (?:refund|replacement))\b/i;
+export const commitsOnClaim = (reply: string): boolean => COMMIT_ON_CLAIM.test(String(reply ?? ""));
+
 /** A hand-over reason that is allowed as it stands (the prompt's codes, and the code's own fixed cases). */
 const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|owner[_ ]rule)\b|^owner rule \d/i;
 /** Whether a hand-over should first get a resolve round: not an allowed reason, not a damaged item, not the business
@@ -439,7 +446,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
     prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true } }).catch(() => null),
     input.inboundIds?.length
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { body: true } })
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } })
       : Promise.resolve([] as any[]),
   ]);
   mark("load");
@@ -603,7 +610,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
-  const messages: any[] = [{ role: "system", content: prefix }, ...chat, { role: "system", content: context }, lastUser ?? { role: "user", content: incoming }];
+  // The customer's images of this turn, as image input (2026-11-27, item D). The turn's own messages when known, else
+  // the latest inbound.
+  const mediaRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1))
+    .map((m: any) => ({ id: String(m.id ?? ""), messageType: m.messageType ?? null, mediaUrl: m.mediaUrl ?? null, mimeType: m.metadata?.media?.mimeType ?? null }))
+    .filter((m) => m.id);
+  const imageParts = skipModel ? [] : await (d.images ?? turnImageParts)(input.tenantId, mediaRows).catch(() => []);
+  const userText = typeof lastUser?.content === "string" ? lastUser.content : incoming;
+  const userMessage = imageParts.length
+    ? { role: "user", content: [{ type: "text", text: `${userText}\n(The customer sent ${imageParts.length === 1 ? "a photo" : `${imageParts.length} photos`}: it is attached.)` }, ...imageParts] }
+    : (lastUser ?? { role: "user", content: incoming });
+  const messages: any[] = [{ role: "system", content: prefix }, ...chat, { role: "system", content: context }, userMessage];
   mark("prompt");
 
   // ── Model ──
@@ -616,6 +633,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
+  if (imageParts.length) (trace as any).images = imageParts.length;
   const call = async (choice: any) => {
     live();
     const s0 = d.now();
@@ -804,6 +822,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
       if (!o.handoff && repeatsPrevious(o.reply, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
+      if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
