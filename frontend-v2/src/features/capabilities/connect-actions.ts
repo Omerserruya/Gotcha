@@ -45,6 +45,17 @@ const VALIDATION_CODES = {
 } as const;
 export type ValidationCode = (typeof VALIDATION_CODES)[keyof typeof VALIDATION_CODES];
 
+/**
+ * The backend's sentence for the merchant, never a code. An adapter's own
+ * refusal can reach the 422 as `invalid_token` or `baldar_400: ...`
+ * (e6e18f94); those read as the form's own "didn't accept those details".
+ */
+function merchantSentence(text: string | undefined): string | null {
+  const t = text?.trim() ?? '';
+  if (t === '' || /^[a-z][a-z0-9]*(_[a-z0-9]+)+(:|$)/.test(t)) return null;
+  return t;
+}
+
 function validationCodeOf(code: string | undefined): ValidationCode | null {
   return code && Object.hasOwn(VALIDATION_CODES, code)
     ? VALIDATION_CODES[code as keyof typeof VALIDATION_CODES]
@@ -106,7 +117,7 @@ export async function connectIntegration(
           ok: false,
           reason: 'validation',
           code: validationCodeOf(cause.code),
-          message: cause.userMessage?.trim() || null,
+          message: merchantSentence(cause.userMessage),
         };
       }
       if (cause.status === 402) return { ok: false, reason: 'entitlement' };
