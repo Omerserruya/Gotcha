@@ -5,9 +5,11 @@
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 
+// Redis in memory: the category member lists are kept there too since 2026-11-27.
+const R = vi.hoisted(() => { const kv = new Map<string, string>(); return { get: async (k: string) => kv.get(k) ?? null, set: async (k: string, v: string) => { kv.set(k, v); return "OK"; } }; });
 vi.mock("@chatcenter/shared", async (importOriginal) => {
   const actual: any = await importOriginal();
-  return { ...actual, assertPublicUrl: vi.fn(async () => undefined) };
+  return { ...actual, assertPublicUrl: vi.fn(async () => undefined), getRedis: () => R };
 });
 
 import Woo, { localProductList, primeCatalogCache, primeCategoryIds, warmWooCatalog, LIVE_SEARCH_CAP, MAX_LOCAL_CATALOGUE } from "../services/connectors/woocommerce.adapter";

@@ -3,8 +3,9 @@
  * category members read one at a time, only when past six hours, and a slow read rests the store.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-vi.mock("@chatcenter/shared", async (importOriginal) => ({ ...((await importOriginal()) as any), assertPublicUrl: vi.fn(async () => undefined) }));
-import { warmWooCatalog, primeCategoryIds, categoryIdsStale, storeResting, restStore, __resetWarmRest, WARM_SLOW_READ_MS } from "../services/connectors/woocommerce.adapter";
+const R = vi.hoisted(() => { const kv = new Map<string, string>(); return { kv, redis: { get: async (k: string) => kv.get(k) ?? null, set: async (k: string, v: string) => { kv.set(k, v); return "OK"; } } }; });
+vi.mock("@chatcenter/shared", async (importOriginal) => ({ ...((await importOriginal()) as any), assertPublicUrl: vi.fn(async () => undefined), getRedis: () => R.redis }));
+import { warmWooCatalog, primeCategoryIds, categoryIdsStale, storeResting, restStore, __resetWarmRest, WARM_SLOW_READ_MS, WARM_CATS_PER_PASS, __forgetCategoryIdsInMemory } from "../services/connectors/woocommerce.adapter";
 
 let n = 0;
 const STORE = () => `https://warm${++n}.example.com`;
@@ -30,7 +31,7 @@ function fakeStore(cats: number, slowAt: number | null = null) {
   return { f, catReads, max: () => maxInFlight };
 }
 
-beforeEach(() => { __resetWarmRest(); vi.unstubAllGlobals(); });
+beforeEach(() => { __resetWarmRest(); vi.unstubAllGlobals(); R.kv.clear(); });
 
 describe("★ the warm pass is gentle with a store", () => {
   it("★ category members one at a time, never several at once", async () => {
@@ -67,5 +68,31 @@ describe("★ the warm pass is gentle with a store", () => {
     restStore(url, 0);
     expect(storeResting(url, 29 * 60_000)).toBe(true);
     expect(storeResting(url, 31 * 60_000)).toBe(false);
+  });
+});
+
+describe("★ after a deploy (2026-11-27, prod after 30e59072: ~100 slow warm reads an hour)", () => {
+  it("★ at most WARM_CATS_PER_PASS category reads a pass: a cold store is spread over passes", async () => {
+    const s = fakeStore(30);
+    vi.stubGlobal("fetch", s.f);
+    const url = STORE();
+    await warmWooCatalog(creds, { storeUrl: url });
+    expect(s.catReads.length).toBe(WARM_CATS_PER_PASS);
+    s.catReads.length = 0;
+    await warmWooCatalog(creds, { storeUrl: url });
+    expect(s.catReads.length).toBe(WARM_CATS_PER_PASS);
+    expect(new Set(s.catReads).size).toBe(WARM_CATS_PER_PASS);
+  });
+  it("★ a restart starts warm: the lists come back from Redis, nothing is re-read", async () => {
+    const s = fakeStore(4);
+    vi.stubGlobal("fetch", s.f);
+    const url = STORE();
+    await warmWooCatalog(creds, { storeUrl: url });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.catReads.length).toBe(WARM_CATS_PER_PASS);
+    __forgetCategoryIdsInMemory();
+    s.catReads.length = 0;
+    await warmWooCatalog(creds, { storeUrl: url });
+    expect(s.catReads).toEqual([]);
   });
 });

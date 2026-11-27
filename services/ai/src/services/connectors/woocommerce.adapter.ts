@@ -842,7 +842,27 @@ export function primeCatalogCache(base: string, lang: string, list: any[] | null
 const CATEGORY_IDS_FRESH_MS = 6 * 60 * 60_000;
 const categoryIdsCache = new Map<string, { at: number; value: string[] | null }>();
 const catIdsKey = (base: string, lang: string, cat: string) => `catids|${base}|${lang}|${cat}`;
+/**
+ * The member lists outlive a restart (2026-11-27, prod after 30e59072: ~100 slow warm reads an hour, since every
+ * deploy emptied the in-memory cache and the first passes re-read every category of six stores). Kept in Redis as
+ * { at, value } for as long as they may be served (CATEGORY_STALE_MS); read only when this process has no copy, bounded.
+ */
+const catIdsRedisKey = (key: string) => `woo:${key}`;
+export async function hydrateCategoryIds(base: string, lang: string, cat: string, redis: any = getRedis()): Promise<boolean> {
+  const key = catIdsKey(base, lang, cat);
+  if (categoryIdsCache.has(key)) return true;
+  try {
+    const raw = await Promise.race([redis.get(catIdsRedisKey(key)), new Promise<null>((r) => setTimeout(() => r(null), 300))]);
+    const v = raw ? JSON.parse(String(raw)) : null;
+    if (v && typeof v.at === "number" && (v.value === null || Array.isArray(v.value))) { categoryIdsCache.set(key, { at: v.at, value: v.value }); return true; }
+  } catch { /* none kept: read from the store as before */ }
+  return false;
+}
+function keepCategoryIds(key: string, value: string[] | null, redis: any = getRedis()): void {
+  void Promise.resolve().then(() => redis.set(catIdsRedisKey(key), JSON.stringify({ at: Date.now(), value }), "PX", CATEGORY_STALE_MS)).catch(() => undefined);
+}
 async function categoryMemberIds(auth: string, base: string, cat: string, lang: string | null): Promise<string[] | null> {
+  await hydrateCategoryIds(base, lang ?? "", cat);
   return swrCached(categoryIdsCache, catIdsKey(base, lang ?? "", cat), CATEGORY_IDS_FRESH_MS, CATEGORY_STALE_MS, () => searchScope.exit(async () => {
     const ids: string[] = [];
     for (let page = 1; page <= 5; page++) {
@@ -851,12 +871,16 @@ async function categoryMemberIds(auth: string, base: string, cat: string, lang: 
       const l: any = await wooRequest(auth, "GET", `${base}/products?${p}`);
       if (!Array.isArray(l)) return null;
       for (const x of l) if (/^\d{1,12}$/.test(String(x?.id ?? ""))) ids.push(String(x.id));
-      if (l.length < 100) return ids;
+      if (l.length < 100) { keepCategoryIds(catIdsKey(base, lang ?? "", cat), ids); return ids; }
     }
+    keepCategoryIds(catIdsKey(base, lang ?? "", cat), null);
     return null; // more than 500: the store's own query stays the answer (kept, so it is not re-read every pass)
   }));
 }
-export const WARM_SLOW_READ_MS = 5_000;
+// The slow-read log's own threshold (3 s): a read the log calls slow rests the store (was 5 s, 2026-11-27).
+export const WARM_SLOW_READ_MS = 3_000;
+/** At most this many category reads per store per pass: a cold or expired set is spread over passes, never a burst. */
+export const WARM_CATS_PER_PASS = 8;
 export const WARM_REST_MS = 30 * 60_000;
 const restingUntil = new Map<string, number>();
 const originOf = (base: string) => { try { return new URL(base).origin; } catch { return base; } };
@@ -870,6 +894,8 @@ export function categoryIdsStale(base: string, lang: string, cat: string, now = 
 }
 /** Tests only. */
 export function __resetWarmRest(): void { restingUntil.clear(); }
+/** Tests only: this process forgets its category lists, as a restart does. */
+export function __forgetCategoryIdsInMemory(): void { categoryIdsCache.clear(); }
 
 /** Tests only: a category's members as if read at `at`. */
 export function primeCategoryIds(base: string, lang: string, cat: string, ids: string[] | null, at = Date.now()): void {
@@ -1074,15 +1100,18 @@ export async function warmWooCatalog(credentials: Record<string, any>, config: R
     // again). A read slower than WARM_SLOW_READ_MS stops this pass's category reads and rests the store for
     // WARM_REST_MS (2026-11-27: 633 slow category reads in 2 h, p95 117 s, hammering merchants' stores).
     if (!storeResting(base)) {
+      let reads = 0;
       for (const l of langs) {
         const cats = (await storeCategories(auth, base, l).catch(() => null))?.list ?? [];
         for (const c of cats.filter((c: any) => /^\d{1,12}$/.test(String(c?.id ?? "")) && Number(c?.count ?? 1) > 0).slice(0, 60)) {
+          await hydrateCategoryIds(base, l ?? "", String(c.id));
           if (!categoryIdsStale(base, l ?? "", String(c.id))) continue;
+          if (reads++ >= WARM_CATS_PER_PASS) break;
           const r0 = Date.now();
           await categoryMemberIds(auth, base, String(c.id), l).catch(() => null);
           if (Date.now() - r0 > WARM_SLOW_READ_MS) { restStore(base); break; }
         }
-        if (storeResting(base)) break;
+        if (storeResting(base) || reads > WARM_CATS_PER_PASS) break;
       }
     }
     return { ms: Date.now() - t0, ok: true };
