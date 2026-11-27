@@ -437,7 +437,8 @@
       "disclosesAi": "Whether it says it's AI",
       "handover": "When it hands over",
       "access": "The business systems it may use",
-      "limits": "Its rules"
+      "limits": "Its rules",
+      "whatsapp": "Whether it offers to continue on WhatsApp"
     },
     "saveProblem": {
       "limits": {
@@ -450,6 +451,26 @@
       "invalid_access": "One of the business systems isn't connected here any more. Reload and choose again.",
       "failed": "Not saved. Try again in a moment.",
       "invalid_rules": "A condition couldn't be saved: each needs words, up to {max} characters."
+    },
+    "whatsapp": {
+      "title": "Continue on WhatsApp",
+      "lead": "The employee offers the website visitor to continue the conversation on WhatsApp, in the same thread.",
+      "on": "Offers to continue on WhatsApp",
+      "off": "Doesn’t offer",
+      "when": "When to offer",
+      "whenOption": {
+        "on_handover": "When the conversation goes to a person",
+        "visitor_asks": "When the visitor asks",
+        "custom": "By your own rule"
+      },
+      "rule": "The rule",
+      "rulePlaceholder": "For example: when the customer asks about delivery",
+      "ruleNeeded": "Write when to offer it.",
+      "why": {
+        "no_whatsapp_number": "No WhatsApp number is connected here. Once you connect one, you can turn this on.",
+        "template_not_approved": "The WhatsApp continue template isn’t approved by Meta yet. Once it is, you can turn this on.",
+        "other": "This can’t be turned on right now."
+      }
     }
   },
   "knowsTab": {

@@ -26,11 +26,13 @@ import {
   MAX_RULE_LABEL,
   nameProblem,
   rulesProblem,
+  whatsappProblem,
   type ProfileDraft,
 } from './profile-plan';
 import { EmployeeLimits } from './EmployeeLimits';
 import { HandoverRules } from './HandoverRules';
 import styles from './EmployeePage.module.css';
+import { WhatsappContinue } from './WhatsappContinue';
 import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
 
 /**
@@ -80,7 +82,11 @@ export function EmployeeProfile({
   const set = (patch: Partial<ProfileDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const changes = changesIn(employee, draft, stored);
   const named = nameProblem(draft.name);
-  const problem = named ?? rulesProblem(draft.rules) ?? limitsProblem(draft.limits);
+  const problem =
+    named ??
+    rulesProblem(draft.rules) ??
+    limitsProblem(draft.limits) ??
+    whatsappProblem(draft.whatsapp);
   const [confirming, setConfirming] = useState(false);
   const [refused, setRefused] = useState<Exclude<EmployeeEditResult, { ok: true }> | null>(null);
   const [saved, setSaved] = useState(false);
@@ -323,6 +329,19 @@ export function EmployeeProfile({
             <p className={styles.quiet}>{t('handover.lead')}</p>
             <HandoverRules id="profile" rules={draft.rules} onChange={(rules) => set({ rules })} />
           </section>
+
+          {/* Omer, 2026-11-27: offer to continue on WhatsApp. Not drawn when the service does not send it. */}
+          {draft.whatsapp ? (
+            <section className={styles.section} data-testid="profile-whatsapp-section">
+              <h2 className={styles.title}>{t('whatsapp.title')}</h2>
+              <p className={styles.quiet}>{t('whatsapp.lead')}</p>
+              <WhatsappContinue
+                draft={draft.whatsapp}
+                available={employee.whatsappContinueAvailable}
+                onChange={(whatsapp) => set({ whatsapp })}
+              />
+            </section>
+          ) : null}
         </div>
       </div>
 

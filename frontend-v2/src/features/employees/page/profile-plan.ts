@@ -1,4 +1,4 @@
-import { disclosesAi, type Employee } from '@/api/contracts/employees';
+import { disclosesAi, type Employee, type WhatsappContinueWhen } from '@/api/contracts/employees';
 
 /**
  * The employee page's Profile tab - what it can change, and the body Save
@@ -62,10 +62,25 @@ export type ProfileDraft = {
    * never sent, since the list replaces what is stored.
    */
   readonly limits: readonly string[] | null;
+  /** Continue on WhatsApp; `null` when the service does not send it (then never sent). */
+  readonly whatsapp: WhatsappDraft | null;
+};
+
+export type WhatsappDraft = {
+  readonly enabled: boolean;
+  readonly when: WhatsappContinueWhen;
+  readonly rule: string;
 };
 
 export type ProfileField =
-  'name' | 'responsibility' | 'tone' | 'disclosesAi' | 'handover' | 'access' | 'limits';
+  | 'name'
+  | 'responsibility'
+  | 'tone'
+  | 'disclosesAi'
+  | 'handover'
+  | 'access'
+  | 'limits'
+  | 'whatsapp';
 
 /** `access`: the employee's allowlist as read (`GET /:id/integration-access`), or `null`. */
 export function draftOf(employee: Employee, access: readonly string[] | null = null): ProfileDraft {
@@ -77,7 +92,31 @@ export function draftOf(employee: Employee, access: readonly string[] | null = n
     disclosesAi: disclosesAi(employee),
     rules: employee.escalationRules.map((rule) => ({ ...rule })),
     limits: employee.customGuardrails === null ? null : [...employee.customGuardrails],
+    whatsapp:
+      employee.whatsappContinue === null
+        ? null
+        : {
+            enabled: employee.whatsappContinue.enabled,
+            when: employee.whatsappContinue.when,
+            rule: employee.whatsappContinue.rule ?? '',
+          },
   };
+}
+
+/** `whatsappContinue` as the route takes it: the rule only with "custom", trimmed. */
+export function whatsappBody(draft: WhatsappDraft): Record<string, unknown> {
+  return {
+    enabled: draft.enabled,
+    when: draft.when,
+    ...(draft.when === 'custom' ? { rule: draft.rule.trim() } : {}),
+  };
+}
+
+/** A custom rule with no words cannot be saved. */
+export function whatsappProblem(draft: WhatsappDraft | null): 'emptyRule' | null {
+  return draft && draft.enabled && draft.when === 'custom' && draft.rule.trim() === ''
+    ? 'emptyRule'
+    : null;
 }
 
 /** A new condition: words to write, on. */
@@ -147,6 +186,13 @@ export function changesIn(
   if (draft.limits !== null && stored.limits !== null && !sameList(draft.limits, stored.limits)) {
     changed.push('limits');
   }
+  if (
+    draft.whatsapp !== null &&
+    stored.whatsapp !== null &&
+    JSON.stringify(whatsappBody(draft.whatsapp)) !== JSON.stringify(whatsappBody(stored.whatsapp))
+  ) {
+    changed.push('whatsapp');
+  }
   return changed;
 }
 
@@ -168,6 +214,8 @@ export function editPatch(
       patch.disclosesAi = draft.disclosesAi;
     } else if (field === 'access') {
       patch.integrationAccess = [...(draft.access ?? [])].sort();
+    } else if (field === 'whatsapp') {
+      if (draft.whatsapp) patch.whatsappContinue = whatsappBody(draft.whatsapp);
     } else if (field === 'limits') {
       // The whole list: a rule left out is removed; `[]` clears them.
       patch.customGuardrails = (draft.limits ?? []).map((rule) => rule.trim());
