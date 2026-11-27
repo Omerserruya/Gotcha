@@ -417,6 +417,33 @@ async function defaultContinue(a: { tenantId: string; conversation: any; phone: 
 const COMMIT_ON_CLAIM = /(?:זה|זהו|מדובר ב|אכן|יש)\s*(?:פגם|מוצר פגום)|(?<![\u0590-\u05FF])(?:נחליף|נזכה|נחזיר לך|נחזיר לכם|נתקן)(?![\u0590-\u05FF])|(?:תקבל|תקבלי|תקבלו)\s+(?:החזר|זיכוי|מוצר חדש|החלפה)|\b(?:we(?:'| wi)ll (?:refund|replace|repair)|it is (?:a )?defect(?:ive)?|you(?:'| wi)ll (?:get|receive) a (?:refund|replacement))\b/i;
 export const commitsOnClaim = (reply: string): boolean => COMMIT_ON_CLAIM.test(String(reply ?? ""));
 
+/** A phone number (7+ digits, with spaces, dashes or a +) kept as its last two digits. */
+export function maskPhones(t: string | null | undefined): string {
+  return String(t ?? "").replace(/\+?\d[\d\s-]{5,}\d/g, (m) => {
+    const digits = m.replace(/\D/g, "");
+    return digits.length >= 7 ? `***${digits.slice(-2)}` : m;
+  });
+}
+function maskTracePhones(trace: any): any {
+  const t = { ...trace };
+  if (typeof t.handoffWhy === "string") t.handoffWhy = maskPhones(t.handoffWhy);
+  if (t.resolveRound) t.resolveRound = { ...t.resolveRound, why: maskPhones(t.resolveRound.why), modelHandoff: t.resolveRound.modelHandoff ? maskPhones(t.resolveRound.modelHandoff) : null, ...(t.resolveRound.stillHandoff ? { stillHandoff: maskPhones(t.resolveRound.stillHandoff) } : {}) };
+  if (typeof t.ownerRuleNotMet === "string") t.ownerRuleNotMet = maskPhones(t.ownerRuleNotMet);
+  if (typeof t.handoffDroppedForAnswer === "string") t.handoffDroppedForAnswer = maskPhones(t.handoffDroppedForAnswer);
+  if (typeof t.handoffDroppedForQuestion === "string") t.handoffDroppedForQuestion = maskPhones(t.handoffDroppedForQuestion);
+  return t;
+}
+
+/** How long a turn may run before a resolve round is no longer tried. */
+export const V3_RESOLVE_MAX_MS = 25_000;
+/** Every failure is about how the reply reads (style lines and the soft voice checks), none about a fact. */
+export function styleOnlyFailure(v: { failed: any[] }): boolean {
+  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies/.test(String(f.reason ?? "")));
+}
+/** A missing fact the business would be bound by: a price, a policy, a date or time, stock, an order, a commitment. */
+const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
+export const bindingMissingFact = (reason: string): boolean => BINDING_FACT.test(String(reason ?? "").replace(/^missing_fact:\s*/i, ""));
+
 /** A hand-over reason that is allowed as it stands (the prompt's codes, and the code's own fixed cases). */
 const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|owner[_ ]rule)\b|^owner rule \d/i;
 /** Whether a hand-over should first get a resolve round: not an allowed reason, not a damaged item, not the business
@@ -424,7 +451,11 @@ const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|ow
 export function resolvableHandoff(handoff: string | null, trace: Record<string, any> = {}): boolean {
   if (!handoff) return false;
   if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound) return false;
-  return !ALLOWED_HANDOFF.test(String(handoff).trim());
+  const h = String(handoff).trim();
+  // A missing_fact the business is not bound by (a country of origin, which shade is which) is resolved first:
+  // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
+  if (/^missing_fact\b/i.test(h)) return !bindingMissingFact(h);
+  return !ALLOWED_HANDOFF.test(h);
 }
 /** What the model is told in the resolve round: the reason, and how to resolve instead. */
 export function resolveInstruction(why: string, partLeft = false): string {
@@ -845,6 +876,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
 
   // The verifier, for the resolve round after the gates (2026-11-27).
   let checkDraft: ((o: { reply: string; claims: V3Claim[]; handoff: string | null }) => { ok: boolean; failed: any[]; verified: number }) | null = null;
+  let lastV: { ok: boolean; failed: any[] } | null = null;
+  let lastSecond: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any } | null = null;
   // ── Verify: one re-ask with the reason, then a hand-over ──
   if (out && !skipModel) {
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
@@ -933,6 +966,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
     const firstOut = out;
     const firstV = v;
+    lastV = v;
     // Only style-type reasons failed (a slash form, a promise for later, a dead choice; no claim): the draft invents
     // nothing, so it is asked again even when the turn is late, never handed over on its first try (2026-11-25, replay
     // of e9c01a90: "שלח/י" + "אחפש" went straight to a hand-over).
@@ -951,6 +985,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (a && typeof a.reply === "string") {
         const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
         v = check(second);
+        lastV = v; lastSecond = second;
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
         // A second failure: the failing sentences go when a real answer remains, else the hand-over line.
         out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
@@ -969,6 +1004,23 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         // The sent text is the template's (2026-11-24, replay 8: "בשמחה!" counted as invented sent); the drafts apart.
         (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
         trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
+      }
+      // Style only, twice (no fact, no claim): never a hand-over (2026-11-27, prod replay: "style: banned phrase",
+      // "style: gendered address", "style: source leak" became the bare hand-over line on a greeting). The failing
+      // sentences go; what is left is sent, else the fixed short line.
+      if (!out && router === "main" && lastV && styleOnlyFailure(lastV)) {
+        const lastDraft = lastSecond ?? firstOut;
+        const pieces = (lastDraft.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+        const quoted = (lastV.failed as any[]).map((f) => /\("(.+)"\)$/.exec(String(f.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
+        const kept = pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))).join(" ").trim();
+        // What is left once the failing sentences go; on small talk the fixed short line; otherwise the hand-over stands.
+        const text = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) || String(incoming ?? "").trim().split(/\s+/).length <= 6 ? smallTalkLine(incoming, locale) : null;
+        if (text) {
+          out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
+          (trace as any).styleOnlySent = text === kept ? "cut" : "template";
+          (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
+          trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
+        }
       }
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
@@ -1094,7 +1146,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     sideEffect = true;
     out = { ...out, reply: "", handoff };
     reply = null;
-    (trace as any).storeDecidesHandoff = true;
+    // The business's own rule (the store picks the fit) stands; asking again for what she gave is a defect, resolved.
+    if (!asksSizeAgain) (trace as any).storeDecidesHandoff = true;
   }
   // A "not stated" sentence is never the answer itself (2026-11-25, replay of ed405a6e, Alea: "...מי מתאם את הפרטים ומתי היא
   // תגיע לא מצוין" went out with no hand-over): it goes when an answer remains; when nothing does, a real hand-over.
@@ -1133,7 +1186,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const dropped = (trace as any).handoffDroppedForAnswer as string | undefined;
   const leftOpen = !handoff && !!dropped && resolvableHandoff(dropped, trace as any);
   const resolvable = resolvableHandoff(handoff, trace as any) || leftOpen;
-  if (resolvable && out && !skipModel && checkDraft && !input.signal?.aborted && d.now() < deadline + 6000) {
+  // Bounded by the turn's own age, not its budget deadline (2026-11-27, prod replay of ed1ccafe: the round never ran,
+  // since a turn about to hand over had always spent its 3-10 s budget on the re-ask already).
+  if (resolvable && out && !skipModel && checkDraft && !input.signal?.aborted && d.now() - t0 < V3_RESOLVE_MAX_MS) {
     const was = { handoff, reply, out, handoffWhy };
     messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
@@ -1256,7 +1311,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
   const row = lane !== "live" ? null : await d.audit({
     tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
-    metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation, trace },
+    // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
+    metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPhones(result.escalation.reason) } : null, trace: maskTracePhones(trace) },
   });
   return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, auditId: row?.id ?? null };
 }

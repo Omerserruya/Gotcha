@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -1969,5 +1969,88 @@ describe("★ continue on WhatsApp, the employee's tool (2026-11-27, item E)", (
       await runV3Turn(say("היי"), d);
       expect(toolNames(d)).not.toContain("continue_on_whatsapp");
     }
+  });
+});
+
+describe("★ the ed1ccafe replay (2026-11-27): the round runs on a real turn's clock; style never hands over", () => {
+  it("★ a turn already 12 s in (its budget spent on the re-ask) still gets the resolve round", async () => {
+    let off = 0;
+    const lupine = vi.fn(async () => ({ ok: true, result: [{ id: 31, name: "קמח תורמוס מתוק", price: "29", stock_status: "instock" }] }));
+    const d = deps([
+      respond({ reply: "היי, יש קמח תורמוס במשקל.", handoff: "the exact product is not in the data" }),
+      respond({ reply: "היי, יש קמח תורמוס מתוק, 29 ₪ לק\"ג.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, "r2"),
+    ], { adapter: lupine, now: () => Date.now() + off });
+    const gen = d.generate;
+    d.generate = vi.fn(async (...a: any[]) => { const r = await (gen as any)(...a); off += 12_000; return r; }) as any;
+    const r = await runV3Turn(say("יש לכם קמח תורמוס?"), d);
+    expect((r.trace as any).resolveRound).toMatchObject({ ok: true });
+    expect(r.reply).not.toContain(HAND);
+  });
+  it("★ a greeting whose drafts fail on style twice gets the fixed short line, not the hand-over line", async () => {
+    const d = deps([respond({ reply: "היי! מה אפשר לעזור?" }), respond({ reply: "שלום! איך אפשר לעזור?" }, "r2"), respond({ reply: "שלום! איך אפשר לעזור?" }, "r3")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("היי"), d);
+    expect(r.reply).not.toContain(HAND);
+    expect(r.handoff).toBeNull();
+  });
+  it("styleOnlyFailure: style lines and soft voice checks only; any fact or claim is not", () => {
+    expect(styleOnlyFailure({ failed: [{ reason: "style: banned phrase (\"מה אפשר לעזור\")" }, { reason: "style: gendered address (\"תרצה\")" }] })).toBe(true);
+    expect(styleOnlyFailure({ failed: [{ reason: "style: source leak" }, { reason: "the reply states a size it did not declare as a claim" }] })).toBe(false);
+    expect(styleOnlyFailure({ failed: [{ reason: "x", claim: { kind: "price" } }] })).toBe(false);
+    expect(styleOnlyFailure({ failed: [] })).toBe(false);
+  });
+  it("missing_fact: binding (price, policy, date, stock) stands; not binding (origin, which shade) is resolved first", () => {
+    for (const b of ["missing_fact: the price of the kit's large variant", "missing_fact: return policy for sale items", "missing_fact: the black friday dates", "missing_fact: opening hours on Friday", "missing_fact: מחיר הערכה"]) {
+      expect(bindingMissingFact(b), b).toBe(true);
+      expect(resolvableHandoff(b), b).toBe(false);
+    }
+    for (const n of ["missing_fact: country of origin of the maple syrup", "missing_fact: whether Pensticks suit the eye area", "missing_fact: which Opal shade is which"]) {
+      expect(bindingMissingFact(n), n).toBe(false);
+      expect(resolvableHandoff(n), n).toBe(true);
+    }
+  });
+  it("asking again for the measurements she gave is resolved; the store picking the fit stands", () => {
+    expect(resolvableHandoff("the reply asked again for the measurements the customer just gave", { reaskedGiven: true })).toBe(true);
+    expect(resolvableHandoff("the business picks the fit from the measurements, and the customer gave them", { storeDecidesHandoff: true })).toBe(false);
+  });
+  it("maskPhones: a phone number keeps its last two digits; short numbers stay", () => {
+    expect(maskPhones("missing_fact: call back 050-123-4567 about order 1234")).toBe("missing_fact: call back ***67 about order 1234");
+    expect(maskPhones("+972 50 123 4567")).toBe("***67");
+    expect(maskPhones("size 40x23, 12 ₪")).toBe("size 40x23, 12 ₪");
+  });
+});
+
+describe("★ the ed1ccafe replay, engine paths", () => {
+  it("★ an answer that fails on style twice (gendered address) is sent without the failing sentence, not handed over", async () => {
+    const draft = { reply: "כן, יש לנו משטח הזזה שמתאים לבסיס כזה. תרצה שאשלח קישור?" };
+    const d = deps([respond(draft), respond(draft, "r2"), respond(draft, "r3")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש לכם משטח הזזה לבסיס של מיקסר?"), d);
+    expect(r.reply).not.toContain(HAND);
+    expect(r.reply).not.toMatch(/תרצה/);
+  });
+  it("★ asking again for the measurements she just gave is resolved, not handed over", async () => {
+    const at = new Date();
+    H.history = [{ direction: "INBOUND", body: "יש משטח למיקסר?", createdAt: at }, { direction: "OUTBOUND", body: "מה רוחב ועומק בסיס המכשיר?", senderName: "Noa", createdAt: at }, { direction: "INBOUND", body: "38*38", createdAt: at }];
+    const d = deps([respond({ reply: "הבסיס הוא 38×38 ס״מ?" }), respond({ reply: "למידות 38 על 38 מתאים משטח הזזה.", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "38*38" }, d);
+    expect((r.trace as any).resolveRound).toBeTruthy();
+    expect(r.reply).toBe("למידות 38 על 38 מתאים משטח הזזה.");
+  });
+});
+
+describe("★ the ed1ccafe replay, the short opener and the audit", () => {
+  it("★ an opener that fails on a banned phrase twice: the fixed short line, never the bare hand-over line", async () => {
+    const d = deps([respond({ reply: "היי! מה אפשר לעזור?" }), respond({ reply: "היי! איך אפשר לעזור?" }, "r2"), respond({ reply: "היי! איך אפשר לעזור?" }, "r3")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("היי, יש לי שאלה"), d);
+    expect(r.reply).not.toContain(HAND);
+    expect(r.handoff).toBeNull();
+  });
+  it("the audit keeps no customer's phone number in a hand-over reason", async () => {
+    const d = deps([respond({ reply: "", handoff: "person_requested: call her at 050-123-4567" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה עם ההזמנה שלי?"), d);
+    expect(r.handoff).toBeTruthy();
+    expect(d.audit).toHaveBeenCalled();
+    const meta = JSON.stringify((d.audit.mock.calls.at(-1) as any)?.[0]?.metadata ?? {});
+    expect(meta).toMatch(/\*\*\*67/);
+    expect(meta).not.toMatch(/123-4567|1234567/);
   });
 });

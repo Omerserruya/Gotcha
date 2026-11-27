@@ -797,6 +797,9 @@ async function main() {
             "",
             `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}${tr.edge ? `; edge ${tr.edgeAction}: ${tr.edge}` : ""}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
             `- v3 calls: ${(tr.calls ?? []).map((c: any) => `${c.model} ${c.ms}ms in ${c.input} (cached ${c.cached}) out ${c.output}${c.tools?.length ? ` [${c.tools.join(",")}]` : ""}`).join(" | ") || "none"}`,
+            // The resolve round (2026-11-27): per turn, whether it ran, why, and what it gave.
+            ...(tr.resolveRound ? [`- v3 resolve: ${tr.resolveRound.ok ? "draft ok" : "draft failed"}; why: ${oneLine(tr.resolveRound.why, 200)}${tr.resolveRound.modelHandoff ? `; model handoff: ${oneLine(tr.resolveRound.modelHandoff, 120)}` : ""}${tr.resolveRound.stillHandoff ? `; still handed over: ${oneLine(tr.resolveRound.stillHandoff, 160)}` : ""}`] : tr.outcome === "handoff" ? [`- v3 resolve: not run (allowed reason or no time)`] : []),
+            ...(tr.styleOnlySent ? [`- v3 style only: sent (${tr.styleOnlySent})`] : []),
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${tr.salvaged ? `; salvaged ${tr.salvaged} (drafts failed: ${(tr.claimsDrafts ?? []).map((x: any) => x?.failed ?? 0).join(",")})` : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
