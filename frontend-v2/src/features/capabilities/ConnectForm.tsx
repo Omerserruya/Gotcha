@@ -30,6 +30,8 @@ export function ConnectForm({
 }) {
   const t = useTranslations('capabilities.available');
   const tf = useTranslations('capabilities.fieldLabels');
+  /* A line on where a system's credentials come from, for the systems we have one for. */
+  const th = useTranslations('capabilities.connectHelp');
   /*
    * The catalogue's labels are its own English ("API key"). The common ones
    * are said in the screen's language; any other is shown as the catalogue
@@ -110,6 +112,11 @@ export function ConnectForm({
           )}
         </label>
       ))}
+      {th.has(slug) ? (
+        <p className={styles.connectNote} data-testid="connect-help">
+          {th(slug as 'konimbo')}
+        </p>
+      ) : null}
       <div className={styles.connectFoot}>
         <button
           type="submit"
