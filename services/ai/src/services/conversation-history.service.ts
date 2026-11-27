@@ -52,8 +52,38 @@ export async function loadRecentHistory<T = any>(
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit,
   });
-  return (newestFirst as T[]).reverse();
+  const own = (newestFirst as T[]).reverse();
+  // A WhatsApp conversation that continued a website chat (2026-11-27, item E: the agent sees ONE thread): the website
+  // chat's messages before the arrival come first, within the same limit. Never throws: without them, the turn is as
+  // before.
+  if (own.length >= limit) return own;
+  const before = await websiteChatBefore<T>(tenantId, conversationId, limit - own.length).catch(() => [] as T[]);
+  return before.length ? [...before, ...own] : own;
 }
+
+/** The system event a WhatsApp conversation gets when a website visitor arrives on it (conversation/merged-thread.ts). */
+export const CONTINUED_FROM_WEBSITE = "continued_from_website";
+
+async function websiteChatBefore<T>(tenantId: string, conversationId: string, take: number, db: any = prisma): Promise<T[]> {
+  if (take <= 0) return [];
+  const arrival = await db.message.findFirst({
+    where: { tenantId, conversationId, messageType: "system", metadata: { path: ["systemEvent"], equals: CONTINUED_FROM_WEBSITE } },
+    orderBy: { createdAt: "desc" },
+    select: { metadata: true, createdAt: true },
+  });
+  const from = (arrival?.metadata as any)?.fromConversationId;
+  if (typeof from !== "string" || !from || from === conversationId) return [];
+  // The same tenant's website chat only.
+  const web = await db.conversation.findFirst({ where: { id: from, tenantId, channel: "WEBCHAT" }, select: { id: true } });
+  if (!web) return [];
+  const rows = await db.message.findMany({
+    where: { tenantId, conversationId: from, createdAt: { lte: arrival.createdAt }, messageType: { not: "system" } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take,
+  });
+  return (rows as T[]).reverse();
+}
+export const __websiteChatBefore = websiteChatBefore;
 
 /**
  * Who wrote an outbound message. `senderName` is the only record: a person
