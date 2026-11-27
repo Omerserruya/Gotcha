@@ -31,9 +31,11 @@ const field = (key: string, label: string, type: CredentialField['type']): Crede
 describe('★ Baldar and Konimbo connect with the existing form (Omer, 2026-11-27)', () => {
   it('★★ Konimbo: the token field, and where to create it', () => {
     show('konimbo', [field('apiToken', 'API token', 'password')], 'he');
-    expect(screen.getByText('טוקן API')).toBeInTheDocument();
+    expect(screen.getByText('מפתח גישה')).toBeInTheDocument();
     expect(screen.getByTestId('connect-apiToken')).toHaveAttribute('type', 'password');
-    expect(screen.getByTestId('connect-help')).toHaveTextContent('תחת משתמשי API');
+    expect(screen.getByTestId('connect-help')).toHaveTextContent(
+      'את מפתח הגישה יוצרים בממשק הניהול של קונימבו, תחת משתמשי API',
+    );
   });
 
   it('Baldar: the server address and the customer code, in the screen’s words; no help line', () => {
