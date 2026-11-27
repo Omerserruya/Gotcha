@@ -44,7 +44,7 @@ import {
   disableChatForUninstalledShop,
 } from "../services/shopify-chat-install.service";
 import { notifyShopifyUninstalled } from "../services/shopify-billing-bridge.service";
-import { customAppForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { webhookSecretForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
 import { revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
 import { cartEventFromShopifyCheckout, cartCompletionFromShopifyOrder, orderEventFromShopifyOrder } from "../services/shopify-cart-events";
 import { withErrorCode } from "../lib/error-code";
@@ -82,8 +82,9 @@ interface VerifiedWebhook {
  */
 async function verify(req: Request, res: Response, secret: string, expectedTopic: Topic): Promise<VerifiedWebhook | null> {
   const shopHeader = normalizeShopifyShopDomain(req.get("x-shopify-shop-domain") ?? (req.body as any)?.shop_domain);
-  const custom = await customAppForShop(shopHeader).catch(() => null);
-  const secrets = [custom?.clientSecret, secret].filter((s): s is string => !!s);
+  // The shop's own app, also after a console revoke (its uninstall and shop/redact still come; audit F gap 2).
+  const customSecret = await webhookSecretForShop(shopHeader).catch(() => null);
+  const secrets = [customSecret, secret].filter((s): s is string => !!s);
   if (!secrets.length) {
     // Refusing is the only safe answer: without the secret we cannot tell a
     // real Shopify delivery from a forged one, and processing an unverified

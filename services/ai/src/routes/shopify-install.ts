@@ -64,6 +64,7 @@ import {
   discardInstallIntent,
   peekPendingConnection,
   peekPendingAccessToken,
+  peekPendingAppClientId,
   consumePendingConnection,
   clearPendingInstallCookie,
   discardPendingConnection,
@@ -82,8 +83,8 @@ import {
 } from "../services/shopify-connection-link.service";
 import { resolveShopifyBillingOutcome, CrossTenantShopError } from "../services/shopify-billing-bridge.service";
 import { retireReplacedStore } from "../services/shopify-store-replace.service";
-import { customAppBillingOutcome, markCustomAppInstalled } from "../services/shopify-custom-app-billing.service";
-import { customAppForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { customAppBillingOutcome, markCustomAppInstalled, revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
+import { customAppForShop, appForClientId, readCustomAppRecord } from "@chatcenter/shared/src/lib/shopify-custom-app";
 
 const router = Router();
 
@@ -261,6 +262,13 @@ router.get(
         res.json({ url, mode: "reconnect" });
         return;
       }
+    }
+    // A workspace whose own custom app was made and its link sent (audit F gap 9, 2026-11-27): that app's link,
+    // never the official one (which would install the public app and bill it through Shopify).
+    const ownApp = await readCustomAppRecord(req.tenantId!).catch(() => null);
+    if (ownApp?.status === "link_sent" && typeof ownApp.installLink === "string" && /^https:\/\/admin\.shopify\.com\//.test(ownApp.installLink)) {
+      res.json({ url: ownApp.installLink, mode: "custom_app_link" });
+      return;
     }
     // A workspace with no store yet: the app's install link from the Partner Dashboard, when one is set
     // (SHOPIFY_INSTALL_LINK_URL, an https Shopify URL). The merchant picks the store at Shopify.
@@ -655,7 +663,16 @@ router.post(
     const accessToken = await peekPendingAccessToken(handle);
     // A store on a per-merchant custom app (2026-11-22): made for ONE workspace, and billed by GOTCHA
     // (no Shopify Billing for custom distribution), never authorized by the OAuth alone.
-    const customApp = await customAppForShop(summary.shopDomain).catch(() => null);
+    // By the app that issued THIS token (2026-11-27, audit F gap 3): a shop with a custom app on record that installed
+    // the public app is a public install (Shopify Billing), never the custom grant. Installs that did not record
+    // the app fall back to the shop's record, as before.
+    const issuerId = await peekPendingAppClientId(handle).catch(() => null);
+    const issuer = issuerId ? await appForClientId(issuerId).catch(() => null) : null;
+    // A client id we no longer know (a revoked custom app) is never taken for a public install.
+    if (issuerId && !issuer) { res.status(409).json({ error: "unknown_app" }); return; }
+    const customApp = issuerId
+      ? (issuer?.kind === "custom" ? issuer : null)
+      : await customAppForShop(summary.shopDomain).catch(() => null);
     if (customApp && customApp.tenantId !== req.tenantId) {
       res.status(409).json({ error: "custom_app_for_another_workspace" });
       return;
@@ -692,9 +709,12 @@ router.post(
       return;
     }
 
+    // A custom app's grant was made above: any exit that does not link the store takes it back (audit F gap 5).
+    const undoGrant = async () => { if (customApp) await revokeCustomAppEntitlements(req.tenantId!).catch((e) => console.warn(`[shopify-install] custom grant not revoked after a failed link: ${e?.message}`)); };
     const pending = await consumePendingConnection(handle);
     if (!pending) {
       // Lost the race, or already claimed. Single-use, by construction.
+      await undoGrant();
       res.status(409).json({ error: "pending_install_already_used" });
       return;
     }
@@ -708,6 +728,7 @@ router.post(
     });
 
     if (!linked.ok) {
+      await undoGrant();
       if (linked.reason === "another_store_connected") {
         // Should be unreachable - the pre-consume check below answers this
         // first, precisely so the single-use handle is not spent on a question.

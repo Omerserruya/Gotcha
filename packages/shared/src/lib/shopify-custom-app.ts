@@ -39,6 +39,11 @@ export interface CustomAppRecord {
   clientId?: string | null;
   /** encryptCredentials({ clientSecret }); never returned to any browser. */
   clientSecretEnc?: string | null;
+  /**
+   * After a revoke: the same sealed secret, kept ONLY to verify that app's own webhooks for its own shop (its
+   * app/uninstalled and shop/redact still arrive; 2026-11-27, audit F gap 2). Never used to install or call Shopify.
+   */
+  webhookSecretEnc?: string | null;
   installLink?: string | null;
   linkExpiresAt?: string | null;
   linkSentAt?: string | null;
@@ -105,9 +110,9 @@ export async function writeCustomAppRecord(tenantId: string, record: CustomAppRe
 }
 
 /** The record without its secret: what any API answers. */
-export function publicCustomAppRecord(r: CustomAppRecord | null): Omit<CustomAppRecord, "clientSecretEnc"> | null {
+export function publicCustomAppRecord(r: CustomAppRecord | null): Omit<CustomAppRecord, "clientSecretEnc" | "webhookSecretEnc"> | null {
   if (!r) return null;
-  const { clientSecretEnc: _s, ...rest } = r;
+  const { clientSecretEnc: _s, webhookSecretEnc: _w, ...rest } = r;
   return rest;
 }
 
@@ -181,6 +186,22 @@ export async function appForClientId(clientId: unknown): Promise<ResolvedApp | n
  * The secrets a signed request for this shop may carry: its custom app's (when it has one) and the
  * official app's. Never a secret of an app we do not know; empty secrets are dropped.
  */
+/** The secret this shop's custom app signs webhooks with: its live app's, else a revoked app's kept one. */
+export async function webhookSecretForShop(shopDomain: unknown, list?: Array<{ tenantId: string; record: CustomAppRecord }>): Promise<string | null> {
+  const shop = normalizeShopifyShopDomain(shopDomain);
+  if (!shop) return null;
+  const records = list ?? (await listCustomAppRecords().catch(() => []));
+  const live = await customAppForShop(shop, records);
+  if (live) return live.clientSecret;
+  const revoked = records.find((x) => x.record.shopDomain === shop && x.record.status === "revoked" && x.record.webhookSecretEnc);
+  if (!revoked) return null;
+  try {
+    return String(decryptCredentials(revoked.record.webhookSecretEnc!).clientSecret ?? "") || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function signingSecretsForShop(shopDomain: unknown): Promise<string[]> {
   const custom = await customAppForShop(shopDomain);
   return [custom?.clientSecret, officialApp().clientSecret].filter((s): s is string => !!s);

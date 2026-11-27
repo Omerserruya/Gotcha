@@ -459,6 +459,21 @@ export async function peekPendingConnection(
  * Shopify. Same rule as `consumePendingConnection`: the token goes nowhere but
  * the shop-identity call.
  */
+/** The app that issued the pending install's token (its client id), or null when the install did not record it. */
+export async function peekPendingAppClientId(handle: unknown): Promise<string | null> {
+  if (!isHandle(handle)) return null;
+  try {
+    const raw = await readPendingRaw(handle);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingConnection;
+    if (!parsed?.credentialsBlob) return null;
+    const id = (decryptCredentials(parsed.credentialsBlob) as Record<string, any>)?.appClientId;
+    return typeof id === "string" && id ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function peekPendingAccessToken(handle: unknown): Promise<string | null> {
   if (!isHandle(handle)) return null;
   try {

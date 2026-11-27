@@ -817,6 +817,9 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
   try {
     const slug = req.params.slug as string;
     const { credentials, config } = req.body;
+    // Shopify connects only by its install (OAuth, the public or the shop's own custom app), never by pasted
+    // credentials: this path had no ownership, billing or custom-app check (2026-11-27, audit F gap 4).
+    if (slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
 
     const entry = await prisma.integrationCatalog.findUnique({
       where: { slug },
@@ -1228,6 +1231,9 @@ router.put("/:slug/credentials", canConnectSystems, async (req: Request, res: Re
   try {
     const slug = req.params.slug as string;
     const { credentials, config } = req.body;
+    // Shopify connects only by its install (OAuth, the public or the shop's own custom app), never by pasted
+    // credentials: this path had no ownership, billing or custom-app check (2026-11-27, audit F gap 4).
+    if (slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
 
     if (!credentials || typeof credentials !== "object") {
       res.status(400).json({ error: "credentials are required" });

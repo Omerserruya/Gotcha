@@ -157,10 +157,15 @@ router.post("/system/shopify-custom-apps/:tenantId/revoke", ...consoleGate, asyn
   const tenantId = String(req.params.tenantId);
   const record = await readCustomAppRecord(tenantId);
   if (!record || record.status === "revoked") { res.status(409).json({ error: "nothing_to_revoke" }); return; }
-  const next: CustomAppRecord = { ...record, status: "revoked", clientSecretEnc: null, installLink: null, revokedAt: new Date().toISOString(), revokedReason: "console" };
+  // The secret is kept sealed for the app's own webhooks only (its uninstall and shop/redact still arrive), and the
+  // store it connected is disconnected: its token cannot be refreshed any more (audit F gap 2, 2026-11-27).
+  const next: CustomAppRecord = { ...record, status: "revoked", clientSecretEnc: null, webhookSecretEnc: record.clientSecretEnc ?? record.webhookSecretEnc ?? null, installLink: null, revokedAt: new Date().toISOString(), revokedReason: "console" };
   await writeCustomAppRecord(tenantId, next, (req as any).user?.userId);
   const revoked = await revokeCustomAppEntitlements(tenantId).catch(() => 0);
-  res.json({ data: { ...publicCustomAppRecord(next), entitlementsRevoked: revoked } });
+  const disconnected = record.status === "installed"
+    ? await prisma.tenantIntegration.updateMany({ where: { tenantId, status: { in: ["CONNECTED", "ERROR"] as any }, integration: { slug: "shopify" } }, data: { status: "DISCONNECTED" as any } }).then((r: any) => r.count).catch(() => 0)
+    : 0;
+  res.json({ data: { ...publicCustomAppRecord(next), entitlementsRevoked: revoked, storesDisconnected: disconnected } });
 });
 
 router.post("/system/shopify-custom-apps/:tenantId/grant", ...consoleGate, async (req: Request, res: Response) => {

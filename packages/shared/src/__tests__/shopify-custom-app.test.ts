@@ -25,7 +25,7 @@ vi.mock("../lib/encryption", () => ({
 import {
   parsePrivateAppsSettings, readPrivateAppsSettings, writePrivateAppsSettings, customAppForShop, appForClientId,
   signingSecretsForShop, verifyAppEntryForShop, verifyOAuthCallbackForShop, verifyWebhookForShop, validInstallLink,
-  sealClientSecret, publicCustomAppRecord, parseCustomAppRecord,
+  sealClientSecret, publicCustomAppRecord, parseCustomAppRecord, webhookSecretForShop,
 } from "../lib/shopify-custom-app";
 
 const SHOP = "random-randomizer.myshopify.com";
@@ -110,5 +110,27 @@ describe("the install link", () => {
   it("https on admin.shopify.com only", () => {
     expect(validInstallLink("https://admin.shopify.com/oauth/install_custom_app?client_id=x&signature=y")).toMatch(/^https:\/\/admin\.shopify\.com\//);
     for (const bad of ["http://admin.shopify.com/x", "https://evil.example/oauth", "javascript:alert(1)", "", null]) expect(validInstallLink(bad)).toBeNull();
+  });
+});
+
+describe("★ after a console revoke (2026-11-27, audit F gap 2)", () => {
+  it("the app's own webhooks still verify, for its own shop only; it can never install or refresh again", async () => {
+    const revoked = record({ status: "revoked", clientSecretEnc: null, webhookSecretEnc: sealClientSecret("custom-secret") });
+    H.rows = [{ tenantId: "T1", key: "shopifyCustomApp", value: JSON.stringify(revoked) }];
+    expect(await webhookSecretForShop(SHOP)).toBe("custom-secret");
+    expect(await webhookSecretForShop("someone-else.myshopify.com")).toBeNull();
+    expect(await customAppForShop(SHOP)).toBeNull();
+    expect(await appForClientId("custom_client_1")).toBeNull();
+  });
+  it("a live app's secret is the webhook secret; no record, none", async () => {
+    H.rows = [{ tenantId: "T1", key: "shopifyCustomApp", value: JSON.stringify(record()) }];
+    expect(await webhookSecretForShop(SHOP)).toBe("custom-secret");
+    H.rows = [];
+    expect(await webhookSecretForShop(SHOP)).toBeNull();
+  });
+  it("the public record never carries either sealed secret", () => {
+    const pub = publicCustomAppRecord(record({ webhookSecretEnc: sealClientSecret("x") }) as any);
+    expect(pub).not.toHaveProperty("clientSecretEnc");
+    expect(pub).not.toHaveProperty("webhookSecretEnc");
   });
 });

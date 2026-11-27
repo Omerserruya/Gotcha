@@ -98,6 +98,9 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 vi.mock("@chatcenter/shared/src/lib/shopify-custom-app", async (orig) => ({
   ...(await orig<any>()),
   customAppForShop: async () => H.customApp.current,
+  // A custom client id resolves only while its app is on record; any other id is the official app.
+  appForClientId: async (id: string) => (H.customApp.current && H.customApp.current.clientId === id ? H.customApp.current : String(id).startsWith("custom") ? null : { kind: "official", clientId: id, clientSecret: "x" }),
+  readCustomAppRecord: async () => null,
 }));
 vi.mock("../services/shopify-custom-app-billing.service", () => ({
   customAppBillingOutcome: async (t: string) => { H.customOutcomes.push(t); return { state: "CUSTOM_APP_GRANTED", requiresPlanSelection: false, planSelectionUrl: null, grandfathered: false, connectionId: null }; },
@@ -108,6 +111,8 @@ vi.mock("../services/shopify-custom-app-billing.service", () => ({
 // handle, no token to the browser), not for its Redis wiring.
 vi.mock("../services/shopify-install-intent.service", () => ({
   INSTALL_INTENT_COOKIE: "gotcha_shopify_intent",
+  // The app that issued the pending token: unknown in these tests unless set (the shop's record decides, as before).
+  peekPendingAppClientId: async (h: string) => H.pendings.get(h)?.credentials?.appClientId ?? null,
   INSTALL_INTENT_TTL_SECONDS: 1800,
   PENDING_INSTALL_COOKIE: "gotcha_shopify_pending",
   // Real cookie writes, so the tests assert the header the browser actually
@@ -1220,6 +1225,24 @@ describe("a per-merchant custom app (2026-11-22): the install entry and the clai
     expect(H.customOutcomes).toEqual(["tenant-A"]);
     expect(H.installedCustom).toEqual(["tenant-A"]);
     expect(r.body.data).toMatchObject({ billingState: "CUSTOM_APP_GRANTED", planSelectionUrl: null });
+  });
+
+  it("★ audit F gap 3: a shop with a custom app on record that installed the PUBLIC app is a public install", async () => {
+    H.customApp.current = CUSTOM;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new", appClientId: "official_client" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(H.customOutcomes).toEqual([]);
+    expect(H.installedCustom).toEqual([]);
+    expect(r.body?.data?.billingState).not.toBe("CUSTOM_APP_GRANTED");
+  });
+
+  it("★ audit F gap 3: a token from a custom app no longer on record is refused, nothing spent", async () => {
+    H.customApp.current = null;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new", appClientId: "custom_revoked_9" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("unknown_app");
+    expect(H.linkCalls).toEqual([]);
   });
 
   it("★ a custom app made for another workspace cannot be claimed here, and nothing is spent", async () => {

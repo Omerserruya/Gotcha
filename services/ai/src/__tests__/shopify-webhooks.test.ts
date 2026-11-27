@@ -94,6 +94,7 @@ vi.mock("../services/shopify-billing-bridge.service", async (importOriginal) => 
 vi.mock("@chatcenter/shared/src/lib/shopify-custom-app", async (orig) => ({
   ...(await orig<any>()),
   customAppForShop: async (shop: string) => (H.custom.current && H.custom.current.shop === shop ? H.custom.current : null),
+  webhookSecretForShop: async (shop: string) => (H.custom.current && H.custom.current.shop === shop ? H.custom.current.clientSecret : null),
 }));
 vi.mock("../services/shopify-custom-app-billing.service", () => ({
   revokeCustomAppEntitlements: async (t: string) => { H.customRevoked.push(t); return 4; },
