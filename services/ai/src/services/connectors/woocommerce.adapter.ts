@@ -877,7 +877,7 @@ async function categoryMemberIds(auth: string, base: string, cat: string, lang: 
     return null; // more than 500: the store's own query stays the answer (kept, so it is not re-read every pass)
   }));
 }
-// The slow-read log's own threshold (3 s): a read the log calls slow rests the store (was 5 s, 2026-11-27).
+// A category read in the warm pass slower than this (3 s) rests the store (was 5 s, 2026-11-27).
 export const WARM_SLOW_READ_MS = 3_000;
 /** At most this many category reads per store per pass: a cold or expired set is spread over passes, never a burst. */
 export const WARM_CATS_PER_PASS = 8;
@@ -2204,6 +2204,18 @@ export function setWooRequestSeam(fn: typeof requestSeam) { requestSeam = fn; }
  * then ran past the engine's 3 s window before the store was even asked).
  */
 const backgroundLane = new AsyncLocalStorage<true>();
+export type WooLane = "turn" | "warm" | "bg";
+/**
+ * When the slow-read line calls a store read slow, by lane (2026-11-27). A customer's turn waits on its reads: over
+ * 3 s. A warm or background read waits for no one: over 8 s. On prod after 138cd52a the warm lane still logged ~110
+ * reads an hour at 3-6 s, every one the planned refresh of a whole catalogue (two pages of 100 per language, one read
+ * at a time per store, every 8 min, so a search answers prices and stock locally): normal for those stores and off any
+ * turn. The line now counts what a customer waited on, and a background read only when it is out of the ordinary.
+ * The warm pass's own rest (WARM_SLOW_READ_MS, category reads) is timed apart and does not depend on this line.
+ */
+export function slowReadMs(lane: WooLane): number {
+  return lane === "turn" ? 3_000 : 8_000;
+}
 /** Who reads the store, for the slow-read line (2026-11-27: 633 slow reads in 2 h with no tenant or caller). */
 const wooCaller = new AsyncLocalStorage<{ tenantId: string | null; caller: "turn" | "warm" }>();
 export function asWooCaller<T>(c: { tenantId: string | null; caller: "turn" | "warm" }, fn: () => Promise<T>): Promise<T> {
@@ -2332,7 +2344,9 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
   // One line per store request: which kind, how long (her host is slow only at moments).
   // The query's shape too (2026-11-26: 9-15 s /products reads on four stores; which reads are they?): the page size,
   // a search or a category, the fields asked for, the item count. No values that could be a customer's words.
-  if (ms > 3000) {
+  const who = wooCaller.getStore();
+  const lane: WooLane = backgroundLane.getStore() === true ? (who?.caller === "warm" ? "warm" : "bg") : "turn";
+  if (ms > slowReadMs(lane)) {
     const u = new URL(url);
     const q = u.searchParams;
     const shape = [
@@ -2340,8 +2354,6 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
       q.has("search") ? "search" : null, q.has("category") ? "category" : null, q.has("include") ? "include" : null,
       q.get("_fields") ? `_fields=${q.get("_fields")!.split(",").length}` : "all_fields", q.has("lang") ? `lang=${q.get("lang")}` : null,
     ].filter(Boolean).join(" ");
-    const who = wooCaller.getStore();
-    const lane = backgroundLane.getStore() === true ? (who?.caller === "warm" ? "warm" : "bg") : "turn";
     console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"} store=${u.host} tenant=${who?.tenantId ?? "-"} lane=${lane}`);
   }
   // Step-by-step timing for the timing script (WOO_REQUEST_TRACE=1): the path and the
