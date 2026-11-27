@@ -24,7 +24,7 @@ describe("★ continue on WhatsApp (flow step)", () => {
     expect(r.sendCtx).toMatchObject({ channel: "WHATSAPP", recipientId: "972501234567", channelAccountExternalId: "phone-1" });
     const body = JSON.parse((f.mock.calls[0] as any)[1].body);
     expect(body).toMatchObject({ tenantId: "t1", conversationId: "c1", mode: "phone", phone: "0501234567", flowId: "f1" });
-    expect(String((f.mock.calls[0] as any)[0])).toMatch(/\/api\/internal\/whatsapp-continue$/);
+    expect(String((f.mock.calls[0] as any)[0])).toMatch(/\/api\/internal\/automation-actions\/whatsapp-continue$/);
   });
   it("code: the wa.me link for the next step, no sending switch", async () => {
     const r = await continueOnWhatsapp({ mode: "code" }, ctx({ vars: {} }), { fetch: ai(200, { outcome: "link", url: "https://wa.me/972500000000?text=X" }) });

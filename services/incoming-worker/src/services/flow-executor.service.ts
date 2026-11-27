@@ -2549,7 +2549,7 @@ export async function continueOnWhatsapp(
   const phone = mode === "phone" ? String(ctx.vars?.[varName] ?? "").trim() : "";
   if (mode === "phone" && !phone) return { branch: "no_number", outcome: "no_phone_in_flow" };
   try {
-    const r = await (deps.fetch ?? fetch)(`${AI_SERVICE_URL}/api/internal/whatsapp-continue`, {
+    const r = await (deps.fetch ?? fetch)(`${AI_SERVICE_URL}/api/internal/automation-actions/whatsapp-continue`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Key": internalKey(), "x-tenant-id": ctx.tenantId },
       body: JSON.stringify({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, mode, phone: phone || undefined, flowId: ctx.flowId ?? ctx.run?.flowId ?? null }),
