@@ -31,6 +31,7 @@
  */
 
 import { prisma, shopifyConnectorVerdict, coreAllowsShopifyConnect, SHOPIFY_FUNDED_ENTITLEMENTS } from "@chatcenter/shared";
+import { CUSTOM_APP_GRANT_REASON } from "@chatcenter/shared/src/lib/shopify-custom-app";
 import type { ProviderSubscriptionStatus } from "@prisma/client";
 import {
   shopifyBillingEnabled,
@@ -232,9 +233,17 @@ export async function getShopifyAccessSnapshot(tenantId: string): Promise<Shopif
     coreAllowsShopifyConnect(tenantId),
     prisma.tenantIntegration.findFirst({
       where: { tenantId, integration: { slug: "shopify" } },
-      select: { config: true },
+      select: { config: true, status: true, createdAt: true },
     }),
   ]);
+  // A store on its own per-merchant custom app (2026-11-27, audit F gap 1): GOTCHA's grant (source ADDON, reason
+  // shopify_custom_app), the same rows the data gate counts; no Shopify Billing and no billing-side store record.
+  // Read only: the snapshot shows what the tenant holds, nothing is written.
+  const customGrant = await prisma.tenantEntitlement.findMany({
+    where: { tenantId, entitlementKey: { in: [...SHOPIFY_FUNDED_ENTITLEMENTS] }, source: "ADDON" as any, reason: CUSTOM_APP_GRANT_REASON },
+    select: { entitlementKey: true, value: true, expiresAt: true },
+  }).then((rows) => rows.filter((r: any) => r.value !== false && r.value !== "false" && (!r.expiresAt || r.expiresAt > new Date())).map((r) => r.entitlementKey)).catch(() => [] as string[]);
+  const customApp = customGrant.length > 0;
   const requestedAt = (integration?.config as any)?.uninstallRequestedAt;
 
   const core = link
@@ -271,6 +280,10 @@ export async function getShopifyAccessSnapshot(tenantId: string): Promise<Shopif
   } else if (activeGrant) {
     state = "NOT_REQUIRED_GRANDFATHERED";
     reason = activeGrant.reason;
+  } else if (customApp) {
+    // Billed by GOTCHA, not Shopify: nothing is required of the merchant at Shopify, like a grandfathered store.
+    state = "NOT_REQUIRED_GRANDFATHERED";
+    reason = CUSTOM_APP_GRANT_REASON;
   } else if (!providerSub) {
     state = "PLAN_SELECTION_REQUIRED";
     reason = "no_shopify_subscription";
@@ -340,14 +353,24 @@ export async function getShopifyAccessSnapshot(tenantId: string): Promise<Shopif
           ? null
           : plan.entitlements,
     uninstallRequestedAt: typeof requestedAt === "string" && !Number.isNaN(Date.parse(requestedAt)) ? new Date(requestedAt) : null,
-    installation: {
-      status: connection?.status ?? "NONE",
-      shopDomain,
-      externalShopId: connection?.externalShopId ?? null,
-      connectionId: connection?.id ?? null,
-      installedAt: connection?.installedAt ?? null,
-      uninstalledAt: connection?.uninstalledAt ?? null,
-    },
+    // A custom-app store has no billing-side record: its installation is the store connection itself.
+    installation: !connection && customApp && integration
+      ? {
+          status: String(integration.status ?? "NONE"),
+          shopDomain: (integration.config as any)?.shopDomain ?? (integration.config as any)?.shop ?? null,
+          externalShopId: null,
+          connectionId: null,
+          installedAt: integration.createdAt ?? null,
+          uninstalledAt: null,
+        }
+      : {
+          status: connection?.status ?? "NONE",
+          shopDomain,
+          externalShopId: connection?.externalShopId ?? null,
+          connectionId: connection?.id ?? null,
+          installedAt: connection?.installedAt ?? null,
+          uninstalledAt: connection?.uninstalledAt ?? null,
+        },
     shopify: {
       state,
       reason,
@@ -370,7 +393,7 @@ export async function getShopifyAccessSnapshot(tenantId: string): Promise<Shopif
           paidSince: activeGrant.paidSince,
         }
       : null,
-    entitlements: funded.map((f) => f.entitlementKey),
+    entitlements: [...new Set([...funded.map((f) => f.entitlementKey), ...customGrant])],
     planSelectionUrl: shopDomain ? shopifyPlanSelectionUrl(shopDomain) : null,
     availablePlanCount: available.length,
   };

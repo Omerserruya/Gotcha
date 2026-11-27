@@ -33,6 +33,7 @@ const DB = vi.hoisted(() => ({
   core: null as any,
   providerSub: null as any,
   entitlements: [] as string[],
+  customGrant: [] as string[],
   coreConnect: { allowed: true, reason: null as string | null },
   audits: [] as any[],
   changePlanError: null as any,
@@ -53,7 +54,8 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       tenantIntegration: { findFirst: async () => DB.integration },
       subscription: { findUnique: async () => DB.core },
       providerSubscription: { findUnique: async () => DB.providerSub },
-      tenantEntitlement: { findMany: async () => DB.entitlements.map((entitlementKey) => ({ entitlementKey })) },
+      // As Prisma filters: GOTCHA's custom-app grant (source ADDON) apart from Shopify's own.
+      tenantEntitlement: { findMany: async (a: any) => (a?.where?.source === "ADDON" ? DB.customGrant.map((entitlementKey) => ({ entitlementKey, value: true, expiresAt: null })) : DB.entitlements.map((entitlementKey) => ({ entitlementKey }))) },
       auditLog: { create: async (a: any) => { DB.audits.push(a.data); return a.data; } },
     },
   };
@@ -82,7 +84,7 @@ beforeEach(() => {
   Object.assign(DB, {
     link: { billableEntityId: "be1" }, connection: null, grant: null, integration: null,
     core: { status: "ACTIVE", planKey: "call_pilot", billingSource: "ICOUNT" },
-    providerSub: null, entitlements: [], coreConnect: { allowed: true, reason: null }, audits: [], changePlanError: null,
+    providerSub: null, entitlements: [], customGrant: [], coreConnect: { allowed: true, reason: null }, audits: [], changePlanError: null,
   });
 });
 
@@ -247,5 +249,28 @@ describe("the Connector's history is append-only", () => {
   it("written by the sync on a change and by the uninstall", () => {
     const src = readFileSync(join(__dirname, "../services/provider-subscription.service.ts"), "utf8");
     expect(src.match(/await recordProviderSubscriptionChange\(/g)?.length).toBe(2);
+  });
+});
+
+describe("★ a store on its own custom app (2026-11-27, audit F gap 1): read only", () => {
+  it("the custom grant and the store connection: active, every capability, no plan page", async () => {
+    DB.customGrant = FOUR;
+    DB.integration = { status: "CONNECTED", config: { shopDomain: "acme.myshopify.com" }, createdAt: new Date("2026-11-20") };
+    const s = await state();
+    expect(s.grantsAccess).toBe(true);
+    expect(Object.values(s.capabilities).every((x) => x === true)).toBe(true);
+    expect(s.connector.status).toBe("active");
+    expect(DB.audits).toEqual([]);
+  });
+  it("no grant: as before, not installed", async () => {
+    DB.integration = { status: "CONNECTED", config: { shopDomain: "acme.myshopify.com" }, createdAt: new Date() };
+    const s = await state();
+    expect(s.grantsAccess).toBe(false);
+    expect(s.connector.status).toBe("not_installed");
+  });
+  it("the grant with a disconnected store grants nothing", async () => {
+    DB.customGrant = FOUR;
+    DB.integration = { status: "DISCONNECTED", config: { shopDomain: "acme.myshopify.com" }, createdAt: new Date() };
+    expect((await state()).grantsAccess).toBe(false);
   });
 });
