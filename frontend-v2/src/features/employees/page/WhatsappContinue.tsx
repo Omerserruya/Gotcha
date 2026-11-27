@@ -6,7 +6,7 @@ import { WHATSAPP_CONTINUE_WHEN, type Employee } from '@/api/contracts/employees
 
 import { typedDir } from '@/lib/typed-dir';
 
-import type { WhatsappDraft } from './profile-plan';
+import { MAX_WHATSAPP_RULE, whatsappProblem, type WhatsappDraft } from './profile-plan';
 import hire from '../hire/Hire.module.css';
 import styles from './EmployeePage.module.css';
 
@@ -27,6 +27,7 @@ export function WhatsappContinue({
 }) {
   const t = useTranslations('employees.profile.whatsapp');
   const blocked = available !== null && !available.ok;
+  const problem = whatsappProblem(draft);
   return (
     <div data-testid="profile-whatsapp-body">
       <label className={styles.switchRow}>
@@ -76,9 +77,11 @@ export function WhatsappContinue({
               onChange={(e) => onChange({ ...draft, rule: e.target.value })}
             />
           ) : null}
-          {draft.when === 'custom' && draft.rule.trim() === '' ? (
+          {problem ? (
             <p className={styles.problem} data-testid="profile-whatsapp-rule-needed">
-              {t('ruleNeeded')}
+              {problem === 'emptyRule'
+                ? t('ruleNeeded')
+                : t('ruleTooLong', { max: MAX_WHATSAPP_RULE })}
             </p>
           ) : null}
         </div>

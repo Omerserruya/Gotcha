@@ -450,7 +450,8 @@
       "gone": "This employee isn't here any more.",
       "invalid_access": "One of the business systems isn't connected here any more. Reload and choose again.",
       "failed": "Not saved. Try again in a moment.",
-      "invalid_rules": "A condition couldn't be saved: each needs words, up to {max} characters."
+      "invalid_rules": "A condition couldn't be saved: each needs words, up to {max} characters.",
+      "invalid_whatsapp": "The continue on WhatsApp setting wasn’t saved. Check that you wrote when to offer it."
     },
     "whatsapp": {
       "title": "Continue on WhatsApp",
@@ -467,10 +468,12 @@
       "rulePlaceholder": "For example: when the customer asks about delivery",
       "ruleNeeded": "Write when to offer it.",
       "why": {
+        "no_website_chat": "There’s no website chat here. The offer to continue on WhatsApp comes up only in a website conversation.",
         "no_whatsapp_number": "No WhatsApp number is connected here. Once you connect one, you can turn this on.",
-        "template_not_approved": "The WhatsApp continue template isn’t approved by Meta yet. Once it is, you can turn this on.",
+        "unavailable": "This can’t be turned on right now.",
         "other": "This can’t be turned on right now."
-      }
+      },
+      "ruleTooLong": "Up to {max} characters."
     }
   },
   "knowsTab": {

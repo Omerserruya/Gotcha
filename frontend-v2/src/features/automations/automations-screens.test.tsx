@@ -1890,19 +1890,61 @@ describe('★★ "המשך בוואטסאפ" in the inspector (Omer, 2026-11-27)
       />,
     );
 
-  it('how it continues: the number by default, a code when chosen, and what to add after it', () => {
+  it('how it continues: the number by default, a code when chosen, and what follows it', () => {
     show({ mode: 'phone' });
     fireEvent.click(screen.getByTestId('node-w'));
     expect(screen.getByTestId('inspector-wa-mode-phone')).toBeChecked();
     fireEvent.click(screen.getByTestId('inspector-wa-mode-code'));
     expect(screen.getByTestId('inspector-wa-mode-code')).toBeChecked();
     expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
-    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('add a "Template" step');
+    // Code keeps the run in the website chat (Backend 8d8efa43): the link, not a template.
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('stays in the website chat');
   });
 
   it('its two named exits are on the canvas', () => {
     show({ mode: 'phone' });
     expect(screen.getByTestId('add-w-no_number')).toBeInTheDocument();
     expect(screen.getByTestId('add-w-failed')).toBeInTheDocument();
+  });
+});
+
+describe('★ "המשך בוואטסאפ": Backend 8d8efa43 (the number’s variable, what follows by mode)', () => {
+  const show = (data: Record<string, unknown>) =>
+    wrap(
+      <Builder
+        automation={automation({
+          status: 'draft',
+          trigger: { type: 'conversation_started', config: { channels: ['WEBCHAT'] } },
+          nodes: [
+            { id: 't', type: 'automation_trigger', data: {} },
+            { id: 'w', type: 'continue_on_whatsapp', data },
+          ],
+          edges: [{ id: 'e', source: 't', target: 'w', sourceHandle: null }],
+          stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+        })}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{ employees: [], teams: [], members: [], skills: [], templates: [] }}
+      />,
+    );
+
+  it('phone: the variable, "phone" when unset, written as typed; only a template after it', () => {
+    show({ mode: 'phone' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    const field = screen.getByTestId('inspector-wa-phone-variable');
+    expect(field).toHaveValue('phone');
+    fireEvent.change(field, { target: { value: 'mobile' } });
+    expect(screen.getByTestId('inspector-wa-phone-variable')).toHaveValue('mobile');
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent(
+      'can only be an approved template',
+    );
+  });
+
+  it('code: no variable; the run stays in the website chat, with {{whatsapp_link}}', () => {
+    show({ mode: 'code' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    expect(screen.queryByTestId('inspector-wa-phone-variable')).toBeNull();
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('{{whatsapp_link}}');
   });
 });

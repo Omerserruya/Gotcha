@@ -277,12 +277,12 @@ describe('★ continue on WhatsApp in the draft (Omer, 2026-11-27)', () => {
     });
   });
 
-  it('an unknown "when" from the service reads as on a hand-over', () => {
+  it('an unknown "when" from the service reads as Backend’s default, the visitor asks', () => {
     expect(
       employee({ whatsappContinue: { enabled: true, when: 'later' } }).whatsappContinue,
     ).toEqual({
       enabled: true,
-      when: 'on_handover',
+      when: 'visitor_asks',
     });
   });
 });
