@@ -72,6 +72,7 @@ export function ConnectFor({
           slug={integration.slug}
           name={integration.name}
           fields={fields}
+          configFields={integration.authSchema.configFields}
           {...(formLabel ? { label: formLabel } : {})}
         />
       ) : (oauth || integration.slug === 'shopify') && oauthHere(integration.slug, reconnect) ? (

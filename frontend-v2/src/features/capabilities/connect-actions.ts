@@ -10,7 +10,7 @@ import { integrationsSchema } from '@/api/contracts/integrations';
 import { CONNECT_FLOWS, integrationEndpoints, type ConnectFlow } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
-import { credentialsFor } from './connect-form';
+import { configFor, credentialsFor } from './connect-form';
 import { OAUTH_HERE, SALESFORCE_HOSTS, storeAddressOf } from './oauth';
 import { signInIfSignedOut } from '@/api/client/signed-out';
 
@@ -23,7 +23,8 @@ export type ConnectResult =
        * `not_here` - this system connects at its provider (OAuth) or not by a
        * form at all; `entitlement` · `forbidden` · `failed`.
        */
-      readonly reason: 'missing' | 'not_here' | 'entitlement' | 'forbidden' | 'failed';
+      readonly reason:
+        'missing' | 'not_here' | 'entitlement' | 'forbidden' | 'unavailable' | 'failed';
     }
   /**
    * 422: the keys did not work; nothing was written. `code` says which way
@@ -60,6 +61,8 @@ function validationCodeOf(code: string | undefined): ValidationCode | null {
 export async function connectIntegration(
   slug: string,
   values: Readonly<Record<string, string>>,
+  /** The catalogue's `configFields`, typed (Konimbo's store address). */
+  configValues: Readonly<Record<string, string>> = {},
 ): Promise<ConnectResult> {
   const api = serverApi();
   try {
@@ -74,11 +77,14 @@ export async function connectIntegration(
     }
     const credentials = credentialsFor(entry.authSchema.fields, values);
     if (credentials === null) return { ok: false, reason: 'missing' };
+    // `?? []`: an entry read without the contract (or before configFields) has none.
+    const config = configFor(entry.authSchema.configFields ?? [], configValues);
+    if (config === null) return { ok: false, reason: 'missing' };
 
     await api.post({
       endpoint: integrationEndpoints.connect(slug),
       payload: z.object({ id: z.string() }),
-      body: { credentials },
+      body: Object.keys(config).length > 0 ? { credentials, config } : { credentials },
     });
     revalidatePath('/[locale]/(app)/studio/capabilities', 'page');
     revalidatePath('/[locale]/(app)/settings/systems', 'page');
@@ -87,7 +93,14 @@ export async function connectIntegration(
     await signInIfSignedOut(cause);
     logger.warn('capabilities.connect_failed', { slug, cause });
     if (isApiError(cause)) {
+      // Baldar and Konimbo (Backend 2026-11-27): a refused token or an
+      // unreachable server is 400 invalid_credentials; its `detail` is a code, never shown.
+      if (cause.status === 400 && cause.developerMessage === 'invalid_credentials') {
+        return { ok: false, reason: 'validation', code: 'credentials_invalid', message: null };
+      }
       if (cause.status === 400) return { ok: false, reason: 'missing' };
+      // Ours, not the merchant's (KONIMBO_WEBHOOK_BASE_MISSING): "not right now, we're on it".
+      if (cause.status === 503) return { ok: false, reason: 'unavailable' };
       if (cause.status === 422) {
         return {
           ok: false,

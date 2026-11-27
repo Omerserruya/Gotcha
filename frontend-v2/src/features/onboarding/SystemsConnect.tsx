@@ -206,6 +206,7 @@ export function SystemsConnect({
           slug={integration.slug}
           name={integration.name}
           fields={integration.authSchema.fields}
+          configFields={integration.authSchema.configFields}
           label={label}
         />
       </div>
