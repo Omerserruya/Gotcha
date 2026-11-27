@@ -303,8 +303,8 @@ describe("a store over the local limit is not read again every pass", () => {
     // Answered (the store's own query found nothing for it) while no catalogue page has come back.
     expect(await search(UNFOUND)).toEqual([]);
     expect(s.own).toBeGreaterThan(own);
-    // The read began (the first two pages of one language are out) and has not landed.
-    expect(s.pages).toBe(12);
+    // The read began (its first page is out: one background read per store since 2026-11-27) and has not landed.
+    expect(s.pages).toBe(11);
     release();
     s.hold = null;
     await vi.advanceTimersByTimeAsync(1000);

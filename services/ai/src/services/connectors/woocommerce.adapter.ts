@@ -838,7 +838,8 @@ export function primeCatalogCache(base: string, lang: string, list: any[] | null
  * (membership changes rarely; price and stock come from the 10-minute catalogue it is
  * joined to). Filled by the warmer, and after any live category read.
  */
-const CATEGORY_IDS_FRESH_MS = 60 * 60_000;
+// Six hours (was one, 2026-11-27): membership changes rarely, and each re-read is a heavy tax query on the store.
+const CATEGORY_IDS_FRESH_MS = 6 * 60 * 60_000;
 const categoryIdsCache = new Map<string, { at: number; value: string[] | null }>();
 const catIdsKey = (base: string, lang: string, cat: string) => `catids|${base}|${lang}|${cat}`;
 async function categoryMemberIds(auth: string, base: string, cat: string, lang: string | null): Promise<string[] | null> {
@@ -855,6 +856,21 @@ async function categoryMemberIds(auth: string, base: string, cat: string, lang: 
     return null; // more than 500: the store's own query stays the answer (kept, so it is not re-read every pass)
   }));
 }
+export const WARM_SLOW_READ_MS = 5_000;
+export const WARM_REST_MS = 30 * 60_000;
+const restingUntil = new Map<string, number>();
+const originOf = (base: string) => { try { return new URL(base).origin; } catch { return base; } };
+/** The store answered a background read slowly: no background category reads for WARM_REST_MS. */
+export function restStore(base: string, now = Date.now()): void { restingUntil.set(originOf(base), now + WARM_REST_MS); console.warn(`[woo-warm] ${originOf(base)} answers slowly: category warming rests ${WARM_REST_MS / 60_000} min`); }
+export function storeResting(base: string, now = Date.now()): boolean { return (restingUntil.get(originOf(base)) ?? 0) > now; }
+/** Whether a category's member list is missing or past its six hours (the warm pass reads only those). */
+export function categoryIdsStale(base: string, lang: string, cat: string, now = Date.now()): boolean {
+  const hit = categoryIdsCache.get(catIdsKey(base, lang, cat));
+  return !hit || now - hit.at >= CATEGORY_IDS_FRESH_MS;
+}
+/** Tests only. */
+export function __resetWarmRest(): void { restingUntil.clear(); }
+
 /** Tests only: a category's members as if read at `at`. */
 export function primeCategoryIds(base: string, lang: string, cat: string, ids: string[] | null, at = Date.now()): void {
   categoryIdsCache.set(catIdsKey(base, lang, cat), { at, value: ids });
@@ -1054,12 +1070,21 @@ export async function warmWooCatalog(credentials: Record<string, any>, config: R
       ...langs.flatMap((l) => [storeCategories(auth, base, l), wholeCatalog(auth, base, l, Math.max(0, CATALOG_FRESH_MS - nextPassMs)).catch(() => null)]),
       ...(allowed ? [allowedProductIds(auth, base, allowed).catch(() => null)] : []),
     ]);
-    // Each category's members as the store lists them (only those past their hour are read again).
-    await Promise.all(langs.map(async (l) => {
-      const cats = (await storeCategories(auth, base, l).catch(() => null))?.list ?? [];
-      await Promise.all(cats.filter((c: any) => /^\d{1,12}$/.test(String(c?.id ?? "")) && Number(c?.count ?? 1) > 0).slice(0, 60)
-        .map((c: any) => categoryMemberIds(auth, base, String(c.id), l).catch(() => null)));
-    }));
+    // Each category's members as the store lists them, ONE AT A TIME (only those past their six hours are read
+    // again). A read slower than WARM_SLOW_READ_MS stops this pass's category reads and rests the store for
+    // WARM_REST_MS (2026-11-27: 633 slow category reads in 2 h, p95 117 s, hammering merchants' stores).
+    if (!storeResting(base)) {
+      for (const l of langs) {
+        const cats = (await storeCategories(auth, base, l).catch(() => null))?.list ?? [];
+        for (const c of cats.filter((c: any) => /^\d{1,12}$/.test(String(c?.id ?? "")) && Number(c?.count ?? 1) > 0).slice(0, 60)) {
+          if (!categoryIdsStale(base, l ?? "", String(c.id))) continue;
+          const r0 = Date.now();
+          await categoryMemberIds(auth, base, String(c.id), l).catch(() => null);
+          if (Date.now() - r0 > WARM_SLOW_READ_MS) { restStore(base); break; }
+        }
+        if (storeResting(base)) break;
+      }
+    }
     return { ms: Date.now() - t0, ok: true };
   } catch {
     return { ms: Date.now() - t0, ok: false };
@@ -1497,7 +1522,7 @@ export async function validateWooKeys(
 }
 
 
-const WooCommerceAdapter: ProviderAdapter = {
+const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<unknown> } = {
   slug: "woocommerce",
   tools: () => TOOLS,
 
@@ -1532,7 +1557,11 @@ const WooCommerceAdapter: ProviderAdapter = {
           : `The store could not be reached to check the keys (${v.reason}).` };
   },
 
-  async execute({ toolName, args, credentials, config, ctx }: any) {
+  async execute(opts: any) {
+    if (!wooCaller.getStore()) return asWooCaller({ tenantId: opts?.ctx?.tenantId ?? null, caller: "turn" }, () => WooCommerceAdapter.executeInner(opts));
+    return WooCommerceAdapter.executeInner(opts);
+  },
+  async executeInner({ toolName, args, credentials, config, ctx }: any) {
     const consumerKey = credentials.consumerKey || credentials.consumer_key;
     const consumerSecret = credentials.consumerSecret || credentials.consumer_secret;
     const storeUrl = String(config.storeUrl || credentials.storeUrl || credentials.store_url || "").replace(/\/$/, "");
@@ -2146,6 +2175,11 @@ export function setWooRequestSeam(fn: typeof requestSeam) { requestSeam = fn; }
  * then ran past the engine's 3 s window before the store was even asked).
  */
 const backgroundLane = new AsyncLocalStorage<true>();
+/** Who reads the store, for the slow-read line (2026-11-27: 633 slow reads in 2 h with no tenant or caller). */
+const wooCaller = new AsyncLocalStorage<{ tenantId: string | null; caller: "turn" | "warm" }>();
+export function asWooCaller<T>(c: { tenantId: string | null; caller: "turn" | "warm" }, fn: () => Promise<T>): Promise<T> {
+  return wooCaller.run(c, fn);
+}
 export function inBackgroundLane<T>(fn: () => Promise<T>): Promise<T> {
   return backgroundLane.run(true, fn);
 }
@@ -2175,7 +2209,9 @@ export async function withStoreSlot<T>(url: string, fn: () => Promise<T>): Promi
   if (!slot) { slot = { active: 0, bg: 0, fg: [], bgq: [] }; storeSlots.set(key, slot); }
   const s = slot;
   const n = storeConcurrency();
-  const bgMax = Math.max(1, n - 1);
+  // One background read per store at a time (2026-11-27: the warm pass's category reads, 2 at once beside the
+  // customers', made merchants' stores answer in 14 s at the median). WOO_BG_CONCURRENCY raises it.
+  const bgMax = Math.max(1, Math.min(n - 1, Number(process.env.WOO_BG_CONCURRENCY) >= 1 ? Math.floor(Number(process.env.WOO_BG_CONCURRENCY)) : 1));
   const bg = backgroundLane.getStore() === true;
   const t0 = Date.now();
   if (s.active < n && (!bg || (s.bg < bgMax && s.fg.length === 0))) { s.active++; if (bg) s.bg++; }
@@ -2218,7 +2254,7 @@ async function wooRequest(authHeader: string, method: string, url: string, body?
     try {
       const u = new URL(url);
       const cat = u.searchParams.get("category");
-      if (cat && /^\d{1,12}$/.test(cat)) void inBackgroundLane(() => categoryMemberIds(authHeader, `${u.origin}${u.pathname.replace(/\/products$/, "")}`, cat, u.searchParams.get("lang"))).catch(() => null);
+      if (cat && /^\d{1,12}$/.test(cat) && !storeResting(u.origin)) void inBackgroundLane(() => categoryMemberIds(authHeader, `${u.origin}${u.pathname.replace(/\/products$/, "")}`, cat, u.searchParams.get("lang"))).catch(() => null);
     } catch { /* not a URL */ }
     return out;
   }
@@ -2275,7 +2311,9 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
       q.has("search") ? "search" : null, q.has("category") ? "category" : null, q.has("include") ? "include" : null,
       q.get("_fields") ? `_fields=${q.get("_fields")!.split(",").length}` : "all_fields", q.has("lang") ? `lang=${q.get("lang")}` : null,
     ].filter(Boolean).join(" ");
-    console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"}`);
+    const who = wooCaller.getStore();
+    const lane = backgroundLane.getStore() === true ? (who?.caller === "warm" ? "warm" : "bg") : "turn";
+    console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"} store=${u.host} tenant=${who?.tenantId ?? "-"} lane=${lane}`);
   }
   // Step-by-step timing for the timing script (WOO_REQUEST_TRACE=1): the path and the
   // parameter NAMES only, never their values (a search value is the customer's words).

@@ -29,13 +29,14 @@ function held(url: string, order: string[], name: string) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("★ store slots: a customer read before background reads", () => {
-  it("three background reads take two slots at most: the third slot stays for a customer read", async () => {
+  // One background read per store at a time since 2026-11-27 (merchants' stores answered in 14 s at the median).
+  it("three background reads take one slot at a time: the other slots stay for customer reads", async () => {
     const url = store();
     const order: string[] = [];
     const bg = [1, 2, 3].map((i) => inBackgroundLane(async () => held(url, order, `bg${i}`)));
     const bgHeld = await Promise.all(bg);
     await tick();
-    expect(storeSlotState(url)).toMatchObject({ active: 2, bg: 2, waitingBg: 1 });
+    expect(storeSlotState(url)).toMatchObject({ active: 1, bg: 1, waitingBg: 2 });
     const customer = held(url, order, "customer");
     await tick();
     expect(order).toContain("start:customer");
@@ -87,7 +88,7 @@ describe("★ the warm pass runs in the background lane", () => {
       warm: (async () => { holds = [1, 2, 3].map((i) => held(url, order, `warm${i}`)); await Promise.all(holds.map((h) => h.done)); return { ms: 1, ok: true }; }) as any,
     });
     await tick(); await tick();
-    expect(storeSlotState(url)).toMatchObject({ bg: 2, waitingBg: 1 });
+    expect(storeSlotState(url)).toMatchObject({ bg: 1, waitingBg: 2 });
     const customer = held(url, order, "customer");
     await tick();
     expect(order).toContain("start:customer");
