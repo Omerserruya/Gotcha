@@ -381,6 +381,26 @@ const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|rea
 
 function parseArgs(raw: string | undefined): any { try { return JSON.parse(raw || "{}"); } catch { return null; } }
 
+/** A hand-over reason that is allowed as it stands (the prompt's codes, and the code's own fixed cases). */
+const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|owner[_ ]rule)\b|^owner rule \d/i;
+/** Whether a hand-over should first get a resolve round: not an allowed reason, not a damaged item, not the business
+ * picking the fit, not an edge (an outside rule's own hand-over). */
+export function resolvableHandoff(handoff: string | null, trace: Record<string, any> = {}): boolean {
+  if (!handoff) return false;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound) return false;
+  return !ALLOWED_HANDOFF.test(String(handoff).trim());
+}
+/** What the model is told in the resolve round: the reason, and how to resolve instead. */
+export function resolveInstruction(why: string, partLeft = false): string {
+  return (partLeft
+    ? `Not sent: the reply answers only part of what the customer asked, and you wanted to hand over the rest (${why.slice(0, 200)}). Answer the whole of it. `
+    : `Not sent: this reply would hand the customer to a person (${why.slice(0, 200)}). `) + "Your goal is to resolve what the customer asked. " +
+    "Instead: search again with other words (the product or knowledge tools) when something was not found; when the closest product is obviously what " +
+    "the customer means, name it and answer from its data (price, unit, stock); when it is not there, say so and name the closest that are; give the " +
+    "part the context does answer; when you need one detail to answer, ask for it. Write it in the customer's language, as a direct answer, never " +
+    "saying it still has to be checked or that someone will get back. Set handoff only with one of its allowed codes, when that is really true.";
+}
+
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
@@ -754,6 +774,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (out?.handoff && ownerRuleNotMet(out.handoff)) (trace as any).ownerRuleNotMetAgain = true;
   }
 
+  // The verifier, for the resolve round after the gates (2026-11-27).
+  let checkDraft: ((o: { reply: string; claims: V3Claim[]; handoff: string | null }) => { ok: boolean; failed: any[]; verified: number }) | null = null;
   // ── Verify: one re-ask with the reason, then a hand-over ──
   if (out && !skipModel) {
     const firstReply = !(history as any[]).some((m) => m.direction === "OUTBOUND");
@@ -835,6 +857,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply is far longer than this business writes/.test(String(f.reason ?? "")));
+    checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
     const firstOut = out;
@@ -890,18 +913,28 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
-  let handoff = out?.handoff ?? handoffWhy;
+  const line = HANDOFF_LINE[locale];
+  let handoff: string | null = null;
+  let reply: string | null = null;
+  const sideBefore = sideEffect;
+  let resolvedRound = false;
+  // Every gate that turns a reply into a hand-over, in one place, so a resolve round can run them again.
+  const decide = () => {
+  handoff = out?.handoff ?? handoffWhy;
   // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
   // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the
   // answer stays beside the approved line. Omer: truly missing goes to a human.
-  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && missingWhatSheAsked(out.reply, incoming) && !variantAnswered(out.reply, pf.shown)) {
+  // After a resolve round the model judged it: a fact the business is not bound by, said not stated beside what is,
+  // is the answer (Omer 2026-11-27); a binding one it hands over itself with missing_fact.
+  if (!handoff && out && !skipModel && out.reply && !resolvedRound && !/[?？]/.test(out.reply) && missingWhatSheAsked(out.reply, incoming) && !variantAnswered(out.reply, pf.shown)) {
     out = { ...out, handoff: "what the customer asked is not stated" };
     handoff = out.handoff;
     (trace as any).handoffAddedForMissing = true;
   }
   // "Not there" with no product of this turn's data named: whether the store has it at all is a person's (Omer,
   // 2026-11-25). The reply stays beside the line, as above.
-  if (!handoff && out && !skipModel && out.reply && !/[?？]/.test(out.reply) && saysNotThere(out.reply) && namedByWord(out.reply, pf.shown).length === 0) {
+  // Superseded by Omer 2026-11-27 after a resolve round: searched again, "not there" is the answer.
+  if (!handoff && out && !skipModel && out.reply && !resolvedRound && !/[?？]/.test(out.reply) && saysNotThere(out.reply) && namedByWord(out.reply, pf.shown).length === 0) {
     out = { ...out, handoff: "the product she asked for is not in the data" };
     handoff = out.handoff;
     (trace as any).notThereHandoff = true;
@@ -909,8 +942,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Superseded before anything was done: nothing is written, the next turn answers every message.
   live();
   if (handoff) sideEffect = true;
-  const line = HANDOFF_LINE[locale];
-  let reply: string | null = out?.reply?.trim() || null;
+  reply = out?.reply?.trim() || null;
   // The customer's language, before every other gate (2026-11-25, Tehila "אYou're welcome"): a stray letter of the other
   // script goes; a reply in the other script is never sent. Small talk gets its fixed line; a real answer is handed over.
   if (reply && out && !skipModel) {
@@ -1017,6 +1049,41 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     sideEffect = true;
     out = { ...out, reply: "", handoff };
     (trace as any).emptyReplyHandoff = true;
+  }
+  };
+  decide();
+  // Resolve before handing over (Omer 2026-11-27: "hand over only when there is truly no option"). A hand-over that is
+  // not one of the allowed reasons (the customer asked for a person, an action only a person can do, a binding fact
+  // missing after looking, an owner rule, a damaged item, the business picking the fit) gets ONE more round: the model
+  // is told why its reply would be handed over and to resolve instead. Its new draft is sent only if it checks out; then
+  // the same gates decide again. Otherwise the hand-over stands as it was.
+  // Or the model's own hand-over dropped beside a partial answer: what it handed over for is still unanswered (2026-11-27,
+  // prod Smoovee: Tami 4 answered, the Dabo half handed over in the same reply).
+  const dropped = (trace as any).handoffDroppedForAnswer as string | undefined;
+  const leftOpen = !handoff && !!dropped && resolvableHandoff(dropped, trace as any);
+  const resolvable = resolvableHandoff(handoff, trace as any) || leftOpen;
+  if (resolvable && out && !skipModel && checkDraft && !input.signal?.aborted && d.now() < deadline + 6000) {
+    const was = { handoff, reply, out, handoffWhy };
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
+    const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card } : null;
+    const cv = draft ? checkDraft(draft) : null;
+    (trace as any).resolveRound = { why: String(handoff).slice(0, 200), ok: !!cv?.ok, modelHandoff: draft?.handoff ? String(draft.handoff).slice(0, 120) : null };
+    if (draft && cv?.ok) {
+      out = draft;
+      handoffWhy = null;
+      respondId = r3?.toolCalls?.[0]?.id ?? respondId;
+      trace.claims = { declared: draft.claims.length, verified: cv.verified, failed: 0, reasons: [] };
+      sideEffect = sideBefore;
+      resolvedRound = true;
+      decide();
+      // Still a hand-over for a reason that is not allowed: the earlier decision, unchanged.
+      if (resolvableHandoff(handoff, trace as any) && handoff !== null) (trace as any).resolveRound.stillHandoff = String(handoff).slice(0, 200);
+    } else {
+      ({ handoff, reply, out, handoffWhy } = was);
+    }
   }
   if (handoff) {
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).

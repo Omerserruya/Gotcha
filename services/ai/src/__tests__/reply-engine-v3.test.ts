@@ -37,7 +37,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -398,7 +398,9 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
     const bad = { reply: "לא מופיע לי מידע אם יש תמונה נפרדת לכל גוון." };
     const d = deps([respond(bad), respond(bad, "r2")]);
     const r = await runV3Turn(say("יש תמונה לכל גוון?"), d);
-    expect(d.generate).toHaveBeenCalledTimes(1);
+    // 2026-11-27: one resolve round first; the same bare "not known" again leaves nothing to answer with: a person.
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect((r.trace as any).resolveRound).toBeTruthy();
     expect(r.reply).toBe(`${HAND}`);
   });
   it("a long dash, an en dash or a non-breaking hyphen: normalised to \"-\" on every outbound text, no re-ask", async () => {
@@ -454,10 +456,15 @@ describe("★ prod replay of 79ff72ab (240 turns): hand over less, answer from w
     expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ products: true });
   });
   it("a partial answer is no re-ask; what she asked not stated: the answer and a person (Omer, 2026-11-24)", async () => {
-    const d = deps([respond({ reply: "המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.", claims: [] })]);
+    const partial = { reply: "המידות המדויקות לא מצוינות; התיק מתואר כקומפקטי ונוח לנשיאה.", claims: [] };
+    const d = deps([respond(partial), respond(partial, "r2")]);
     const r = await runV3Turn(say("מה המידות של תיק האיפור?"), d);
-    expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe(`התיק מתואר כקומפקטי ונוח לנשיאה. ${HAND}`);
+    // 2026-11-27 (Omer: a partial answer beats a hand-over): after the resolve round the model keeps the partial answer
+    // with no missing_fact, and it is sent as it is.
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    // The "not stated" clause goes (notStatedCut), the answer stays, and no hand-over.
+    expect(r.reply).toBe("התיק מתואר כקומפקטי ונוח לנשיאה.");
+    expect(r.handoff).toBeNull();
   });
   it("the card no longer tells the model the conversation was handed over", async () => {
     H.state = { ...H.state, facts: { "_v3.handoff": "handed over 2026-11-23: legal word or threat" } };
@@ -680,7 +687,7 @@ describe("★ replay 11 (664142b1), Tehila: never sent elsewhere; what is known,
   it("the bubon: the known part, no re-ask for an absence claim, then the line", async () => {
     const d = deps([respond({ reply: "הבובון עשוי קטיפה עם רצועות גמישות, ולא מצוין אם יש יותר ממידה אחת.", claims: [{ kind: "material", value: "קטיפה", sourceId: "P1" }, { kind: "fact", value: "הדף מציג את הבובון בלי לציין מידות", sourceId: "P1" }] })], { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 5, name: "בובון קטיפה", description: "בובון קטיפה עם רצועות גמישות" }] })) });
     const r = await runV3Turn(say("האם הבובון הוא רק במידה אחת?"), d);
-    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(d.generate).toHaveBeenCalledTimes(2);
     // One sentence holding the "not stated" clause: it goes whole, the line alone (2026-11-25).
     expect(r.reply).toBe(HAND);
   });
@@ -1572,7 +1579,7 @@ describe("★ replay of 0fbca75a (2026-11-25): the club's discount, the variant 
     expect(cleanSearchArgs({ query: w } as any, w).query).toBe("סוליקה בנדנה גינס");
   });
   it("the prompt: a product not in the named colour or material is answered with the ones it comes in", () => {
-    expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("That is\n  the answer, not a handoff. A missing fact (a price, a policy, a time) or a product that is not in the data at all:\n  handoff.");
+    expect(buildV3Prefix({ agent: { name: "Noa", role: "sales" }, company: { organizationName: "X" }, locale: "he", skills: [], channel: "WEBCHAT", cardsChannel: true } as any)).toContain("That is\n  the answer, not a handoff. A product that is not in the data at all: search once more with other words, then say it\n  is not there and name the closest products that are.");
   });
 });
 
@@ -1833,5 +1840,73 @@ describe("★ a turn with no words after a real question searches the real quest
     const r = await runV3Turn({ ...IN, incomingMessage: "[Unknown message]" }, d);
     expect(queries.some((q) => q.includes("אגוזים"))).toBe(true);
     expect((r.trace as any).queryFrom).toBe("last_worded_message");
+  });
+});
+
+describe("★ resolve before handing over (Omer 2026-11-27: hand over only when there is truly no option)", () => {
+  const lupine = () => vi.fn(async () => ({ ok: true, result: [{ id: 31, name: "קמח תורמוס מתוק", price: "29", stock_status: "instock", description: "נמכר במשקל, מחיר לק\"ג" }] }));
+  it("★ prod Teva 20:57: \"קמח תורמוס\" names the obvious closest product and answers, no hand-over", async () => {
+    const d = deps([
+      respond({ reply: "היי, יש קמח תורמוס במשקל.", handoff: "the exact product is not in the data" }),
+      respond({ reply: "היי, יש קמח תורמוס מתוק, נמכר במשקל ב-29 ₪ לק\"ג.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, "r2"),
+    ], { adapter: lupine() });
+    const r = await runV3Turn(say("יש לכם קמח תורמוס?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/closest product is obviously what/);
+    expect(r.reply).toMatch(/קמח תורמוס מתוק/);
+    expect(r.reply).not.toContain(HAND);
+    expect(r.handoff).toBeNull();
+  });
+  it("★ prod Smoovee: Tami 4 answered, the Dabo half searched and answered instead of a hand-over in the same reply", async () => {
+    const adapter = vi.fn(async () => ({ ok: true, result: [{ id: 1, name: "משטח הזזה לתמי 4", price: "99", stock_status: "instock" }, { id: 2, name: "משטח הזזה למיקסר דאבו גדול", price: "149", stock_status: "instock" }] }));
+    const d = deps([
+      respond({ reply: "לתמי 4 מתאים משטח הזזה לתמי 4.", handoff: "no surface found for the Dabo mixer" }),
+      respond({ reply: "לתמי 4 מתאים משטח הזזה לתמי 4, ולמיקסר הגדול של דאבו משטח הזזה למיקסר דאבו גדול.", claims: [] }, "r2"),
+    ], { adapter });
+    const r = await runV3Turn(say("איזה משטח מתאים לתמי 4 כשר ואיזה משטח מתאים למיקסר גדול של דאבו"), d);
+    expect(r.reply).toMatch(/דאבו/);
+    expect(r.reply).not.toContain(HAND);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/answers only part/);
+  });
+  it("a reply that defers to the team is asked to resolve, and the answer goes out", async () => {
+    const d = deps([
+      respond({ reply: "החנות בוחרת את המשטח המתאים, ולכן צריך להעביר את הבחירה לבדיקה." }),
+      respond({ reply: "לבסיס של 50 על 35 מתאים משטח הזזה גדול.", claims: [] }, "r2"),
+    ], { adapter: vi.fn(async () => ({ ok: true, result: [{ id: 3, name: "משטח הזזה גדול", price: "179", stock_status: "instock", description: "50 על 35" }] })) });
+    const r = await runV3Turn(say("יש משטח לבר מים?"), d);
+    expect(r.reply).toBe("לבסיס של 50 על 35 מתאים משטח הזזה גדול.");
+    expect(r.handoff).toBeNull();
+  });
+  it("a reply in the wrong language is asked again, not handed over", async () => {
+    const d = deps([respond({ reply: "Yes, we have it in stock." }), respond({ reply: "כן, יש לנו את זה.", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש לכם את זה?"), d);
+    expect(r.reply).toBe("כן, יש לנו את זה.");
+    expect(r.handoff).toBeNull();
+  });
+  it("the resolve draft that still fails its check: the hand-over stands as it was", async () => {
+    const d = deps([respond({ reply: "היי, יש קמח תורמוס במשקל.", handoff: "the exact product is not in the data" }), respond({ reply: "יש קמח תורמוס ב-12 ₪.", claims: [] }, "r2")], { adapter: lupine() });
+    const r = await runV3Turn(say("יש לכם קמח תורמוס?"), d);
+    expect((r.trace as any).resolveRound).toMatchObject({ ok: false });
+    expect(r.reply).not.toMatch(/12/);
+    expect(r.reply).toContain(HAND);
+  });
+  it("allowed reasons get no resolve round: a person asked for, an action only a person does, a binding fact", async () => {
+    for (const why of ["person_requested: wants a call", "needs_human_action: refund for order 1234", "missing_fact: the black friday dates", "owner rule 1: measurements given"]) {
+      const d = deps([respond({ reply: "", handoff: why })], { knowledge: vi.fn(async () => "") });
+      const r = await runV3Turn(say("מה לגבי ההזמנה שלי מאתמול?"), d);
+      expect(d.generate, why).toHaveBeenCalledTimes(1);
+      expect(r.reply, why).toContain(HAND);
+    }
+  });
+  it("resolvableHandoff: the codes and the fixed cases are allowed, everything else is resolved first", () => {
+    expect(resolvableHandoff("the claims did not check out: x")).toBe(true);
+    expect(resolvableHandoff("the reply was not in the customer's language")).toBe(true);
+    expect(resolvableHandoff("what the customer asked is not stated")).toBe(true);
+    expect(resolvableHandoff("person_requested: angry")).toBe(false);
+    expect(resolvableHandoff("x", { damaged: true })).toBe(false);
+    expect(resolvableHandoff("x", { storeDecidesHandoff: true })).toBe(false);
+    expect(resolvableHandoff("x", { resolveRound: {} })).toBe(false);
+    expect(resolvableHandoff(null)).toBe(false);
+    expect(resolveInstruction("x")).toMatch(/resolve/);
   });
 });
