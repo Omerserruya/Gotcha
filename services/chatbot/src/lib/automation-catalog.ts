@@ -241,6 +241,9 @@ const NODES: NodeDef[] = [
   { type: "update_customer", group: "do", label: "Update customer field", description: "Any field on the card", channels: [], outputs: ["next"], synonyms: ["field", "update", "customer", "card"] },
   { type: "create_task", group: "do", label: "Create task", description: "With owner and due time", channels: [], outputs: ["next"], synonyms: ["task", "todo", "call back", "follow up"] },
   { type: "notify_team", group: "do", label: "Notify team", description: "In-app", channels: [], outputs: ["next"], synonyms: ["notify", "alert", "team", "notification"] },
+  // Item E (2026-11-27): a website chat continues on WhatsApp (phone: the business's template to the collected
+  // number; code: the wa.me link in {{whatsapp_link}}). After "next" in phone mode only templates can reach her.
+  { type: "continue_on_whatsapp", group: "do", label: "Continue on WhatsApp", description: "From the website chat", channels: ["WEBCHAT"], outputs: ["next", "no_number", "failed"], synonyms: ["whatsapp", "continue", "move", "phone"] },
   { type: "close_conversation", group: "do", label: "Close conversation", description: "With or without a message", channels: [], outputs: [], synonyms: ["close", "end", "resolve"], terminal: true },
   { type: "add_sheet_row", group: "do", label: "Add row to Sheets", description: "Google Sheets", channels: [], outputs: ["next"], synonyms: ["sheets", "google", "spreadsheet", "row"], coming: true },
   { type: "http_request", group: "do", label: "HTTP request", description: "Call any API", channels: [], outputs: ["next"], synonyms: ["http", "api", "webhook", "request"] },
@@ -251,7 +254,7 @@ export const TRIGGER_NODE_TYPE = "automation_trigger";
 /** Node types that end the automation (no outgoing edge). */
 export const AUTOMATION_TERMINAL_TYPES = new Set(NODES.filter((n) => n.terminal).map((n) => n.type));
 /** Node types whose outgoing edges carry a branch key. */
-export const AUTOMATION_BRANCH_TYPES = new Set(["condition_group", "opening_hours", "wait_for_reply", "split_channel", "language", "segment", "ab_split"]);
+export const AUTOMATION_BRANCH_TYPES = new Set(["condition_group", "opening_hours", "wait_for_reply", "split_channel", "language", "segment", "ab_split", "continue_on_whatsapp"]);
 export const RUNNABLE_NODE_TYPES = new Set([TRIGGER_NODE_TYPE, ...NODES.filter((n) => !n.coming).map((n) => n.type)]);
 
 export function labelOfNode(type: string, triggerType?: string | null): string {
@@ -561,6 +564,9 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
       break;
     case "create_task": if (empty(d.title)) out.push(err("missing_config", "The task needs a title.")); break;
     case "notify_team": if (empty(d.message)) out.push(err("missing_config", "Write the notification.")); break;
+    case "continue_on_whatsapp":
+      if (d.mode !== undefined && d.mode !== "phone" && d.mode !== "code") out.push(err("missing_config", "Pick phone or link."));
+      break;
   }
   return out;
 }
@@ -647,8 +653,20 @@ export function validateAutomation(
   const byId = new Map((nodes ?? []).map((n) => [n.id, n]));
   const cart = trigger?.type === "cart_abandoned" ? cartPlanOf(nodes ?? [], edges ?? []) : null;
   // A cart automation's unreachable branch runs on the other channel.
-  const channelOfNode = (id: string) => (cart && cart.fallbackPath.has(id) && !cart.mainPath.has(id) ? viaChannel(cart.fallbackVia) : channel);
+  // After "continue on WhatsApp" by phone, the run sends on WhatsApp to a number that has not written there yet: only
+  // a template reaches it (2026-11-27, item E). By link, the run stays in the website chat.
+  const onWhatsappAfter = new Set<string>();
+  for (const c of (nodes ?? []).filter((n) => n.type === "continue_on_whatsapp" && n.data?.mode !== "code")) {
+    for (const e of (edges ?? []).filter((x) => x.source === c.id && (x.sourceHandle === "next" || !x.sourceHandle))) for (const id of reachableFrom(e.target, edges ?? [], true)) onWhatsappAfter.add(id);
+  }
+  const channelOfNode = (id: string) => (onWhatsappAfter.has(id) ? "WHATSAPP" as Channel : cart && cart.fallbackPath.has(id) && !cart.mainPath.has(id) ? viaChannel(cart.fallbackVia) : channel);
   for (const n of nodes ?? []) errors.push(...nodeIssues(n, trigger, channelOfNode(n.id)));
+  for (const n of nodes ?? []) {
+    const def = NODE_BY_TYPE.get(n.type);
+    if (onWhatsappAfter.has(n.id) && def?.sends && n.type !== "send_message_template") {
+      errors.push({ severity: "error", code: "template_only_after_whatsapp_continue", nodeId: n.id, message: "After continuing on WhatsApp, only a template reaches the customer." });
+    }
+  }
   if (cart) errors.push(...cartIssues(cart, nodes ?? [], edges ?? [], ctx.reach));
   else for (const e of edges ?? []) {
     if (e.sourceHandle === UNREACHABLE_HANDLE) errors.push({ severity: "error", code: "unreachable_only_on_first_send", nodeId: e.source, message: "\"If they can't be reached\" exists only on the first message of a cart automation." });
