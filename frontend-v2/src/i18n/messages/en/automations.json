@@ -152,7 +152,8 @@
     "add_sheet_row": "Add row to Sheets",
     "http_request": "HTTP request",
     "ai_generate": "AI writes a message",
-    "send_comment_reply": "Reply to the comment"
+    "send_comment_reply": "Reply to the comment",
+    "continue_on_whatsapp": "Continue on WhatsApp"
   },
   "sheet": {
     "title": "Add a step",
@@ -218,7 +219,8 @@
     "add_sheet_row": "Google Sheets",
     "http_request": "Call any API",
     "ai_generate": "One message in your employee's voice",
-    "send_comment_reply": "A public reply under the post"
+    "send_comment_reply": "A public reply under the post",
+    "continue_on_whatsapp": "The conversation moves to WhatsApp, in the same thread"
   },
   "reasons": {
     "first_step_only": "Only as the first step",
@@ -373,7 +375,9 @@
     "yes": "Yes",
     "no": "No",
     "button": "A button",
-    "unreachable": "If they can't be reached"
+    "unreachable": "If they can't be reached",
+    "no_number": "No WhatsApp number",
+    "failed": "Didn’t work"
   },
   "variables": {
     "first_name": "First name",
@@ -541,7 +545,13 @@
     "preview": "What the customer sees",
     "sampleAgent": "Dana",
     "sampleBusiness": "Your business",
-    "notifyAssignee": "Also the person who got the conversation"
+    "notifyAssignee": "Also the person who got the conversation",
+    "waMode": "How it continues",
+    "waModeOption": {
+      "phone": "The visitor leaves a number, and the business writes to them",
+      "code": "The visitor opens WhatsApp with a code"
+    },
+    "waNext": "After this step, the message to the customer on WhatsApp is an approved template: add a \"Template\" step."
   },
   "runLog": {
     "reading": "Reading…",

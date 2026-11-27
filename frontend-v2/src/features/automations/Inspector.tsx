@@ -830,6 +830,37 @@ function StepFields({
           )}
         </>
       );
+    case 'continue_on_whatsapp': {
+      // How the visitor is reached on WhatsApp, as the widget's hand-off does it.
+      const mode = d.mode === 'code' ? 'code' : 'phone';
+      return (
+        <>
+          <div
+            className={styles.checks}
+            role="radiogroup"
+            aria-label={t('inspector.waMode')}
+            data-testid="inspector-wa-mode"
+          >
+            <span className={styles.fieldLabel}>{t('inspector.waMode')}</span>
+            {(['phone', 'code'] as const).map((m) => (
+              <label key={m} className={styles.check}>
+                <input
+                  type="radio"
+                  name="wa-mode"
+                  checked={mode === m}
+                  onChange={() => set({ mode: m })}
+                  data-testid={`inspector-wa-mode-${m}`}
+                />
+                {t(`inspector.waModeOption.${m}`)}
+              </label>
+            ))}
+          </div>
+          <p className={styles.quiet} data-testid="inspector-wa-next">
+            {t('inspector.waNext')}
+          </p>
+        </>
+      );
+    }
     case 'hand_to_ai':
       return (
         <Pick

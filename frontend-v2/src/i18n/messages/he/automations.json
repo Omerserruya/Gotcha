@@ -152,7 +152,8 @@
     "add_sheet_row": "הוספת שורה ל־Sheets",
     "http_request": "בקשת HTTP",
     "ai_generate": "AI כותב הודעה",
-    "send_comment_reply": "תשובה לתגובה"
+    "send_comment_reply": "תשובה לתגובה",
+    "continue_on_whatsapp": "המשך בוואטסאפ"
   },
   "sheet": {
     "title": "הוספת צעד",
@@ -218,7 +219,8 @@
     "add_sheet_row": "Google Sheets",
     "http_request": "קריאה לכל API",
     "ai_generate": "הודעה אחת בקול של העובד שלך",
-    "send_comment_reply": "תשובה פומבית מתחת לפוסט"
+    "send_comment_reply": "תשובה פומבית מתחת לפוסט",
+    "continue_on_whatsapp": "השיחה עוברת לוואטסאפ, באותו שרשור"
   },
   "reasons": {
     "first_step_only": "רק כצעד ראשון",
@@ -373,7 +375,9 @@
     "yes": "כן",
     "no": "לא",
     "button": "כפתור",
-    "unreachable": "אם אי אפשר להשיג אותו"
+    "unreachable": "אם אי אפשר להשיג אותו",
+    "no_number": "אין מספר וואטסאפ",
+    "failed": "לא הצליח"
   },
   "variables": {
     "first_name": "שם פרטי",
@@ -541,7 +545,13 @@
     "preview": "כך הלקוח יראה",
     "sampleAgent": "דנה",
     "sampleBusiness": "העסק שלכם",
-    "notifyAssignee": "גם לנציג שקיבל את השיחה"
+    "notifyAssignee": "גם לנציג שקיבל את השיחה",
+    "waMode": "איך ממשיכים",
+    "waModeOption": {
+      "phone": "המבקר משאיר מספר, והעסק כותב לו",
+      "code": "המבקר פותח וואטסאפ עם קוד"
+    },
+    "waNext": "אחרי הצעד הזה, ההודעה ללקוח בוואטסאפ היא תבנית מאושרת: הוסיפו את הצעד \"תבנית\"."
   },
   "runLog": {
     "reading": "קוראים…",
