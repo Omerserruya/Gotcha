@@ -451,3 +451,46 @@ describe('★★ Baldar and Konimbo answers (Backend, 2026-11-27)', () => {
     });
   });
 });
+
+describe('★ an adapter’s code is never the sentence (e6e18f94: 422 validation_failed, no code)', () => {
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+    get.mockResolvedValue(catalogue);
+  });
+  const values = { clientId: 'a', clientSecret: 'b', environment: 'live' };
+
+  it.each([
+    'invalid_token',
+    'baldar_400: the server URL must start with http:// or https://',
+    'baldar_fault: x',
+  ])('%s: the form’s own words', async (message) => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 422,
+        developerMessage: 'validation_failed',
+        userMessage: message,
+      }),
+    );
+    expect(await connectIntegration('paypal', values)).toEqual({
+      ok: false,
+      reason: 'validation',
+      code: null,
+      message: null,
+    });
+  });
+
+  it('a sentence is still the backend’s', async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 422,
+        userMessage: 'The credentials were rejected.',
+      }),
+    );
+    expect(await connectIntegration('paypal', values)).toMatchObject({
+      message: 'The credentials were rejected.',
+    });
+  });
+});
