@@ -1,4 +1,5 @@
 import { reportOperationalFailure, ERROR_CODES, shopifyCapabilityForTool } from "@chatcenter/shared";
+import { connectPreflight, afterConnect } from "../services/connect-lifecycle.service";
 import { Router, Request, Response } from "express";
 import { enableReadToolsForIntegration } from "../services/integration-provisioning.service";
 import { prisma, authenticate, resolveTenant, requireOnboardingOrActiveTenant, requirePermission, requirePermissionOrRole, encryptCredentials, decryptCredentials, searchLeads as crmSearchLeads, searchContacts as crmSearchContacts, readDurableSetting, writeDurableSetting } from "@chatcenter/shared";
@@ -836,6 +837,8 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
       return;
     }
 
+    const refusal = await connectPreflight(slug);
+    if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const encrypted = encryptCredentials(credentials);
     const cfg = (config && typeof config === "object") ? config : {};
 
@@ -927,6 +930,7 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
       });
     }
 
+    afterConnect(slug, req.tenantId!);
     res.status(201).json({ data: tenantIntegration });
   } catch (err) {
     console.error("Connect integration error:", err);

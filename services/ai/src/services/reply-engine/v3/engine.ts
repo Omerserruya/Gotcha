@@ -424,18 +424,43 @@ export function maskPhones(t: string | null | undefined): string {
     return digits.length >= 7 ? `***${digits.slice(-2)}` : m;
   });
 }
-function maskTracePhones(trace: any): any {
+/** A hand-over reason without the customer's phone or name ("the customer" instead; 2026-11-27). */
+export function maskPersonal(t: string | null | undefined, names: string[] = []): string {
+  let out = maskPhones(t);
+  for (const n of names) {
+    const w = String(n ?? "").trim();
+    if (w.length < 2) continue;
+    out = out.replace(new RegExp(`(?<![\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}])`, "gu"), "the customer");
+  }
+  return out;
+}
+function maskTracePhones(trace: any, names: string[] = []): any {
+  const m = (x: string) => maskPersonal(x, names);
   const t = { ...trace };
-  if (typeof t.handoffWhy === "string") t.handoffWhy = maskPhones(t.handoffWhy);
-  if (t.resolveRound) t.resolveRound = { ...t.resolveRound, why: maskPhones(t.resolveRound.why), modelHandoff: t.resolveRound.modelHandoff ? maskPhones(t.resolveRound.modelHandoff) : null, ...(t.resolveRound.stillHandoff ? { stillHandoff: maskPhones(t.resolveRound.stillHandoff) } : {}) };
-  if (typeof t.ownerRuleNotMet === "string") t.ownerRuleNotMet = maskPhones(t.ownerRuleNotMet);
-  if (typeof t.handoffDroppedForAnswer === "string") t.handoffDroppedForAnswer = maskPhones(t.handoffDroppedForAnswer);
-  if (typeof t.handoffDroppedForQuestion === "string") t.handoffDroppedForQuestion = maskPhones(t.handoffDroppedForQuestion);
+  if (typeof t.handoffWhy === "string") t.handoffWhy = m(t.handoffWhy);
+  if (t.resolveRound) t.resolveRound = { ...t.resolveRound, why: m(t.resolveRound.why), modelHandoff: t.resolveRound.modelHandoff ? m(t.resolveRound.modelHandoff) : null, ...(t.resolveRound.stillHandoff ? { stillHandoff: m(t.resolveRound.stillHandoff) } : {}), ...(t.resolveRound.handoffDropped ? { handoffDropped: m(t.resolveRound.handoffDropped) } : {}) };
+  if (typeof t.ownerRuleNotMet === "string") t.ownerRuleNotMet = m(t.ownerRuleNotMet);
+  if (typeof t.handoffDroppedForAnswer === "string") t.handoffDroppedForAnswer = m(t.handoffDroppedForAnswer);
+  if (typeof t.handoffDroppedForQuestion === "string") t.handoffDroppedForQuestion = m(t.handoffDroppedForQuestion);
   return t;
 }
 
 /** How long a turn may run before a resolve round is no longer tried. */
-export const V3_RESOLVE_MAX_MS = 25_000;
+export const V3_RESOLVE_MAX_MS = 30_000;
+/** The sentences of a reply without the ones a style reason quotes ('style: x ("...")'). */
+export function withoutStyleSentences(reply: string, failed: any[]): string {
+  const quoted = (failed ?? []).map((f: any) => /\("(.+)"\)$/.exec(String(f?.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
+  const pieces = (String(reply ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+  return pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))).join(" ").trim();
+}
+/** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
+export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
+  // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff) return true;
+  const r = String(h ?? "").trim();
+  if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
+  return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
+}
 /** Every failure is about how the reply reads (style lines and the soft voice checks), none about a fact. */
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
   return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies/.test(String(f.reason ?? "")));
@@ -1188,6 +1213,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const resolvable = resolvableHandoff(handoff, trace as any) || leftOpen;
   // Bounded by the turn's own age, not its budget deadline (2026-11-27, prod replay of ed1ccafe: the round never ran,
   // since a turn about to hand over had always spent its 3-10 s budget on the re-ask already).
+  // Why a hand-over got no round, for the replay (2026-11-27, replay of c8c00fd3: "not run" hid allowed vs time).
+  if (handoff && !resolvable) (trace as any).resolveSkipped = "allowed";
+  else if (resolvable && d.now() - t0 >= V3_RESOLVE_MAX_MS) (trace as any).resolveSkipped = `time ${d.now() - t0}ms`;
+  else if (resolvable && input.signal?.aborted) (trace as any).resolveSkipped = "aborted";
   if (resolvable && out && !skipModel && checkDraft && !input.signal?.aborted && d.now() - t0 < V3_RESOLVE_MAX_MS) {
     const was = { handoff, reply, out, handoffWhy };
     messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
@@ -1195,18 +1224,43 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card } : null;
-    const cv = draft ? checkDraft(draft) : null;
-    (trace as any).resolveRound = { why: String(handoff).slice(0, 200), ok: !!cv?.ok, modelHandoff: draft?.handoff ? String(draft.handoff).slice(0, 120) : null };
-    if (draft && cv?.ok) {
-      out = draft;
+    let cv = draft ? checkDraft(draft) : null;
+    // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
+    // the sentences that hold it go, and what is left is checked again.
+    let finalDraft = draft;
+    if (draft && cv && !cv.ok && styleOnlyFailure(cv)) {
+      const cut = withoutStyleSentences(draft.reply, cv.failed);
+      if (cut && cut !== draft.reply && cut.split(/\s+/).filter(Boolean).length >= 2) {
+        const cd = { ...draft, reply: cut, claims: draft.claims.filter((c: any) => cut.includes(String(c.value ?? "").slice(0, 25))) };
+        const cv2 = checkDraft(cd);
+        if (cv2.ok) { finalDraft = cd; cv = cv2; (trace as any).resolveStyleCut = true; }
+      }
+    }
+    (trace as any).resolveRound = { why: String(handoff).slice(0, 200), ok: !!cv?.ok, modelHandoff: finalDraft?.handoff ? String(finalDraft.handoff).slice(0, 120) : null };
+    const draft2 = finalDraft;
+    if (draft2 && cv?.ok) {
+      out = draft2;
       handoffWhy = null;
       respondId = r3?.toolCalls?.[0]?.id ?? respondId;
-      trace.claims = { declared: draft.claims.length, verified: cv.verified, failed: 0, reasons: [] };
+      trace.claims = { declared: draft2.claims.length, verified: cv.verified, failed: 0, reasons: [] };
       sideEffect = sideBefore;
       resolvedRound = true;
       decide();
-      // Still a hand-over for a reason that is not allowed: the earlier decision, unchanged.
-      if (resolvableHandoff(handoff, trace as any) && handoff !== null) (trace as any).resolveRound.stillHandoff = String(handoff).slice(0, 200);
+      if (handoff !== null) {
+        (trace as any).resolveRound.stillHandoff = String(handoff).slice(0, 200);
+        // The draft checked out and still answers: a hand-over for a reason that is not allowed goes (replay of
+        // c8c00fd3: "asked again for the measurements", draft ok, still handed over). An allowed reason stands.
+        // The draft's own words when a gate emptied the reply; a question asking again for what she gave is left out.
+        let answer = String(reply ?? "").trim() || String(draft2.reply ?? "").trim();
+        if ((trace as any).reaskedGiven) answer = (answer.match(/(?:https?:\/\/\S+|[^.!?？\n]|(?<=\d)\.(?=\d))+[.!?？]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !/[?？]/.test(x)).join(" ").trim();
+        if (!allowedHandoffReason(String(handoff), trace as any) && answer.split(/\s+/).filter(Boolean).length >= 3) {
+          (trace as any).resolveRound.handoffDropped = String(handoff).slice(0, 200);
+          handoff = null;
+          reply = answer;
+          out = { ...(out as any), reply: answer, handoff: null };
+          sideEffect = sideBefore;
+        }
+      }
     } else {
       ({ handoff, reply, out, handoffWhy } = was);
     }
@@ -1309,10 +1363,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     totalTokens: trace.tokens.input + trace.tokens.output,
     ...(structuredMessages.length ? { structuredMessages } : {}),
   };
+  // The customer's own names (the conversation's, each word of it), never kept in a hand-over reason.
+  const personNames = [conversation?.customerName, ...String(conversation?.customerName ?? "").split(/\s+/)].map((x) => String(x ?? "").trim()).filter((x) => x.length >= 2);
   const row = lane !== "live" ? null : await d.audit({
     tenantId: input.tenantId, actorType: "ai", action: "ai.reply_engine_v3", targetType: "conversation", targetId: input.conversationId,
     // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
-    metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPhones(result.escalation.reason) } : null, trace: maskTracePhones(trace) },
+    metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
   return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, auditId: row?.id ?? null };
 }

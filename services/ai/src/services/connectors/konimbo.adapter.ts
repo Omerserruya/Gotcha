@@ -151,6 +151,14 @@ const idOk = (v: unknown) => /^[\w-]{1,40}$/.test(String(v ?? "").trim());
 export const KonimboAdapter: ProviderAdapter & { __fetch?: FetchLike; __redis?: any } = {
   slug: "konimbo",
   tools: () => TOOLS,
+  /** The connect check (both connect routes): one item read with the token. */
+  async validate({ credentials }) {
+    const r = await testKonimboConnection(credentials, KonimboAdapter.__fetch, KonimboAdapter.__redis);
+    if (r.ok) return { ok: true };
+    return r.error === "invalid_token"
+      ? { ok: false, code: "CREDENTIALS_INVALID", error: "The API token is not right." }
+      : { ok: false, code: "CONNECTION_FAILED", error: "The store did not answer as expected." };
+  },
   async execute({ ctx, toolName, args, credentials, config }) {
     const token = tokenOf(credentials);
     const o = { fetch: KonimboAdapter.__fetch, redis: KonimboAdapter.__redis };

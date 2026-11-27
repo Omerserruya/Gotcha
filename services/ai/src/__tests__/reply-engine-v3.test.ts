@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -2052,5 +2052,52 @@ describe("★ the ed1ccafe replay, the short opener and the audit", () => {
     const meta = JSON.stringify((d.audit.mock.calls.at(-1) as any)?.[0]?.metadata ?? {});
     expect(meta).toMatch(/\*\*\*67/);
     expect(meta).not.toMatch(/123-4567|1234567/);
+  });
+});
+
+describe("★ the c8c00fd3 replay (2026-11-27)", () => {
+  it("★ #4 a checked draft that asks again for the measurements: the answer goes, the question and the hand-over do not", async () => {
+    const at = new Date();
+    H.history = [{ direction: "INBOUND", body: "יש משטח למיקסר?", createdAt: at }, { direction: "OUTBOUND", body: "מה רוחב ועומק בסיס המכשיר?", senderName: "Noa", createdAt: at }, { direction: "INBOUND", body: "38*38", createdAt: at }];
+    const d = deps([respond({ reply: "הבסיס הוא 38×38 ס״מ?" }), respond({ reply: "לבסיס של 38 על 38 מתאים משטח הזזה גדול. מה רוחב הבסיס?", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "38*38" }, d);
+    expect(r.reply).toBe("לבסיס של 38 על 38 מתאים משטח הזזה גדול.");
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).resolveRound).toMatchObject({ ok: true });
+  });
+  it("★ #3 the round's draft with only a style failure (gendered) is sent without that sentence", async () => {
+    const lupine = vi.fn(async () => ({ ok: true, result: [{ id: 31, name: "קמח תורמוס מתוק", price: "29", stock_status: "instock" }] }));
+    const d = deps([
+      respond({ reply: "יש קמח תורמוס במשקל.", handoff: "the exact product is not in the data" }),
+      respond({ reply: "יש קמח תורמוס מתוק ב-29 ₪. תרצה להזמין?", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, "r2"),
+    ], { adapter: lupine });
+    const r = await runV3Turn(say("יש לכם קמח תורמוס?"), d);
+    expect(r.reply).toBe("יש קמח תורמוס מתוק ב-29 ₪.");
+    expect((r.trace as any).resolveStyleCut).toBe(true);
+  });
+  it("why a hand-over had no round: an allowed reason says so", async () => {
+    const d = deps([respond({ reply: "", handoff: "person_requested: wants a call" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("מה עם ההזמנה שלי מאתמול?"), d);
+    expect((r.trace as any).resolveSkipped).toBe("allowed");
+  });
+  it("allowedHandoffReason: codes, binding facts and the fixed cases stand; the rest goes after a checked draft", () => {
+    expect(allowedHandoffReason("person_requested: x")).toBe(true);
+    expect(allowedHandoffReason("missing_fact: the price of the kit")).toBe(true);
+    expect(allowedHandoffReason("missing_fact: country of origin")).toBe(false);
+    expect(allowedHandoffReason("the reply asked again for the measurements the customer just gave", { reaskedGiven: true })).toBe(false);
+    expect(allowedHandoffReason("x", { transferHandoff: true })).toBe(true);
+    expect(allowedHandoffReason("x", { storeDecidesHandoff: true })).toBe(true);
+  });
+  it("names: the customer's name never stays in a hand-over reason; other words do", () => {
+    expect(maskPersonal("person_requested: דנה כהן wants a call at 050-123-4567", ["דנה כהן", "דנה", "כהן"])).toBe("person_requested: the customer wants a call at ***67");
+    expect(maskPersonal("person_requested: Dana wants Danish butter", ["Dana"])).toBe("person_requested: the customer wants Danish butter");
+  });
+  it("the audit: the conversation's customer name is masked in the reason", async () => {
+    H.conv = { customerName: "דנה כהן" };
+    const d = deps([respond({ reply: "", handoff: "person_requested: דנה wants a call" })], { knowledge: vi.fn(async () => "") });
+    await runV3Turn(say("מה עם ההזמנה שלי מאתמול?"), d);
+    const meta = JSON.stringify((d.audit.mock.calls.at(-1) as any)?.[0]?.metadata ?? {});
+    expect(meta).not.toMatch(/דנה/);
+    expect(meta).toMatch(/the customer wants a call/);
   });
 });

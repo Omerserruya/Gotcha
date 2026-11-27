@@ -44,7 +44,7 @@ respond fields:
   NOT a reason: a product not found (search again with other words, name what does exist and the closest), a partial
   answer (give it), the customer gave details (use them), or a fact the business is not bound by (say it is not stated
   and give what is). The code adds the hand-over line itself: do NOT write any line about a person, the team, passing
-  it on, or getting back to them.
+  it on, or getting back to them. In the reason write "the customer", never their name or phone.
 - Never both: a reply that sets handoff asks the customer nothing, and a reply that asks a question does not set
   handoff.
 - card: what the customer is trying to do (intent), the stage, the details the customer gave (collected), and the one

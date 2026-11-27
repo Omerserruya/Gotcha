@@ -248,6 +248,13 @@ export function readArgs(names: string[], v: { code: string; from?: string; to?:
 export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
   slug: "baldar",
   tools: () => TOOLS,
+  /** The connect check (both connect routes): the courier's service answers with its three operations. */
+  async validate({ credentials }) {
+    const r = await testBaldarConnection(credentials, (BaldarAdapter.__fetch ?? fetch) as FetchLike);
+    if (r.ok) return { ok: true };
+    const bad = /customer code|server URL must/i.test(r.error ?? "");
+    return { ok: false, code: bad ? "CREDENTIALS_INVALID" : "CONNECTION_FAILED", error: bad ? "The server URL or customer code is not right." : "The courier's server did not answer as expected." };
+  },
   async execute({ ctx, toolName, args, credentials }) {
     const f = (BaldarAdapter.__fetch ?? fetch) as FetchLike;
     const { url, code } = creds(credentials);

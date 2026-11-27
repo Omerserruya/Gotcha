@@ -110,3 +110,13 @@ describe("★ Baldar tools", () => {
     expect((await testBaldarConnection({ serverUrl: "http://x", customerCode: "" }, server({}))).error).toMatch(/customer code/);
   });
 });
+
+describe("★ Baldar validate()", () => {
+  it("an unreachable server is CONNECTION_FAILED, a missing code CREDENTIALS_INVALID, a good one ok", async () => {
+    (BaldarAdapter as any).__fetch = vi.fn(async () => ({ ok: false, status: 404, text: async () => "" }));
+    expect(await BaldarAdapter.validate!({ ctx: { tenantId: "t", tenantIntegrationId: "" }, credentials: CREDS, config: {} })).toMatchObject({ ok: false, code: "CONNECTION_FAILED" });
+    expect(await BaldarAdapter.validate!({ ctx: { tenantId: "t", tenantIntegrationId: "" }, credentials: { serverUrl: "http://x", customerCode: "" }, config: {} })).toMatchObject({ ok: false, code: "CREDENTIALS_INVALID" });
+    (BaldarAdapter as any).__fetch = server({});
+    expect(await BaldarAdapter.validate!({ ctx: { tenantId: "t", tenantIntegrationId: "" }, credentials: CREDS, config: {} })).toEqual({ ok: true });
+  });
+});

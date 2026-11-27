@@ -28,6 +28,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
+import { connectPreflight, afterConnect } from "../services/connect-lifecycle.service";
 import * as crypto from "crypto";
 import { findCatalog, upsertConnection } from "../services/connector-connection.service";
 import {
@@ -402,16 +403,11 @@ async function validateApiKeyCredentials(
         ? { ok: true }
         : { ok: false, error: resp.status === 401 || resp.status === 403 ? "invalid_token" : `airtable_http_${resp.status}` };
     }
-    if (slug === "konimbo") {
-      const { testKonimboConnection } = await import("../services/connectors/konimbo.adapter");
-      const r = await testKonimboConnection(credentials);
-      return r.ok ? { ok: true } : { ok: false, error: r.error ?? "konimbo_unreachable" };
-    }
-    if (slug === "baldar") {
-      // The courier's own service: its WSDL answers and has the three operations (2026-11-27, item B).
-      const { testBaldarConnection } = await import("../services/connectors/baldar.adapter");
-      const r = await testBaldarConnection(credentials);
-      return r.ok ? { ok: true } : { ok: false, error: r.error ?? "baldar_unreachable" };
+    if (slug === "konimbo" || slug === "baldar") {
+      // The adapter's own validate(), the same check /api/integrations/:slug/connect runs (2026-11-27).
+      const { getAdapter } = await import("../services/connectors/integration-framework");
+      const v = await getAdapter(slug)!.validate!({ ctx: { tenantId: "", tenantIntegrationId: "" }, credentials, config: {} });
+      return v.ok ? { ok: true } : { ok: false, error: v.code ?? "CONNECTION_FAILED" };
     }
     return { ok: true }; // no validator for this provider - keep prior behavior
   } catch (e: any) {
@@ -437,15 +433,9 @@ router.post(
       res.status(400).json({ error: "credentials_required" });
       return;
     }
-    // Konimbo's webhooks call a public URL of ours: with none configured, the connect is refused, never half done.
-    if (req.params.slug === "konimbo") {
-      const { konimboWebhookBase } = await import("../services/konimbo-events.service");
-      if (!konimboWebhookBase()) {
-        console.error("[konimbo] connect refused: no APP_PUBLIC_URL, WEBHOOK_PUBLIC_URL or FRONTEND_URL in the ai service");
-        res.status(503).json({ error: "webhook_base_missing", code: "KONIMBO_WEBHOOK_BASE_MISSING" });
-        return;
-      }
-    }
+    // The same preflight and after-connect as /api/integrations/:slug/connect (connect-lifecycle.service).
+    const refusal = await connectPreflight(String(req.params.slug));
+    if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const check = await validateApiKeyCredentials(String(req.params.slug), credentials);
     if (!check.ok) {
       res.status(400).json({ error: "invalid_credentials", detail: check.error });
@@ -459,10 +449,7 @@ router.post(
       config,
       connectedBy: (req as any).userId,
     });
-    // Konimbo: the store's webhooks and the catalogue's first sync (2026-11-27, item C), after the answer is due.
-    if (req.params.slug === "konimbo") {
-      void import("../services/konimbo-events.service").then((m) => m.onKonimboConnected(req.tenantId!)).catch(() => undefined);
-    }
+    afterConnect(String(req.params.slug), req.tenantId!);
     res.json({ ok: true });
   },
 );

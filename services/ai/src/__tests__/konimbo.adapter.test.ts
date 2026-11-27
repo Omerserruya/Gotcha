@@ -138,3 +138,24 @@ describe("★ Konimbo events", () => {
     expect(konimboKeyHash("abc")).not.toContain("abc");
   });
 });
+
+describe("★ one connect check for both routes (2026-11-27)", () => {
+  it("validate(): a bad token is CREDENTIALS_INVALID, an unreachable store CONNECTION_FAILED, never raw text", async () => {
+    (KonimboAdapter as any).__redis = mem.redis;
+    (KonimboAdapter as any).__fetch = vi.fn(async () => res(401, null));
+    expect(await KonimboAdapter.validate!({ ctx: { tenantId: "t1", tenantIntegrationId: "" }, credentials: { apiToken: "T" }, config: {} })).toEqual({ ok: false, code: "CREDENTIALS_INVALID", error: "The API token is not right." });
+    (KonimboAdapter as any).__fetch = vi.fn(async () => { throw new Error("ECONNRESET"); });
+    expect(await KonimboAdapter.validate!({ ctx: { tenantId: "t1", tenantIntegrationId: "" }, credentials: { apiToken: "T" }, config: {} })).toMatchObject({ ok: false, code: "CONNECTION_FAILED" });
+  });
+  it("connectPreflight: Konimbo with no public base is refused (503, a code), with one it goes on; other systems untouched", async () => {
+    const { connectPreflight } = await import("../services/connect-lifecycle.service");
+    const keep = { a: process.env.APP_PUBLIC_URL, w: process.env.WEBHOOK_PUBLIC_URL, f: process.env.FRONTEND_URL };
+    delete process.env.APP_PUBLIC_URL; delete process.env.WEBHOOK_PUBLIC_URL; delete process.env.FRONTEND_URL;
+    expect(await connectPreflight("konimbo")).toMatchObject({ status: 503, body: { code: "KONIMBO_WEBHOOK_BASE_MISSING" } });
+    expect(await connectPreflight("baldar")).toBeNull();
+    process.env.FRONTEND_URL = "https://app.example";
+    expect(await connectPreflight("konimbo")).toBeNull();
+    Object.assign(process.env, { ...(keep.a ? { APP_PUBLIC_URL: keep.a } : {}), ...(keep.w ? { WEBHOOK_PUBLIC_URL: keep.w } : {}), ...(keep.f ? { FRONTEND_URL: keep.f } : {}) });
+    if (!keep.f) delete process.env.FRONTEND_URL;
+  });
+});
