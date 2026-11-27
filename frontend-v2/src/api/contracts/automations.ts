@@ -378,6 +378,7 @@ export const CATALOG_NAMES: Readonly<Record<string, string>> = {
   send_sms: 'SMS',
   assign: 'Assign to team or person',
   hand_to_ai: 'Hand to AI employee',
+  continue_on_whatsapp: 'Continue on WhatsApp',
   run_skill: 'Run a skill',
   add_tag: 'Add tag',
   update_customer: 'Update customer field',

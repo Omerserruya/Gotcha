@@ -31,6 +31,12 @@ const FIXED: Readonly<Record<string, readonly string[]>> = {
   opening_hours: ['open', 'closed'],
   segment: ['new', 'returning', 'vip'],
   ab_split: ['a', 'b'],
+  /**
+   * Continue on WhatsApp (Backend, 2026-11-27): `next` when the WhatsApp
+   * conversation exists and is linked (one thread in the inbox),
+   * `no_number` when there is no number to continue on, `failed` otherwise.
+   */
+  continue_on_whatsapp: ['next', 'no_number', 'failed'],
 };
 
 export interface Graph {
@@ -181,6 +187,9 @@ export function defaultData(type: string, newId: () => string): Record<string, u
       return { languages: ['he', 'en'] };
     case 'assign':
       return { to: 'team' };
+    case 'continue_on_whatsapp':
+      // As the widget's own hand-off: the visitor's number, unless "a code" is chosen.
+      return { mode: 'phone' };
     case 'ai_generate':
       // Sends by default; the employee who writes it is the author's to choose.
       return { prompt: '', aiAgentId: '', send: true };

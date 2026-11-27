@@ -65,6 +65,7 @@ describe('★ the draft starts as stored; nothing is a change until it differs',
         rules: [],
         access: null,
         limits: null,
+        whatsapp: null,
       }),
     ).toEqual(['responsibility', 'tone', 'disclosesAi', 'handover']);
     expect(d.disclosesAi).toBe(true);
@@ -166,6 +167,7 @@ describe('★ nothing writes what the page does not edit', () => {
       'responsibility',
       'rules',
       'tone',
+      'whatsapp',
     ]);
     const all = editPatch(
       e,
@@ -177,6 +179,7 @@ describe('★ nothing writes what the page does not edit', () => {
         rules: [],
         access: ['a'],
         limits: ['Never promise a date'],
+        whatsapp: null,
       },
       [],
     );
@@ -255,5 +258,31 @@ describe('★★ its name (Omer, 2026-11-23): the hire’s rules, since the rout
     expect(nameProblem('x'.repeat(MAX_NAME))).toBeNull();
     expect(nameProblem('x'.repeat(MAX_NAME + 1))).toBe('tooLong');
     expect(nameProblem(' רוני ')).toBeNull();
+  });
+});
+
+describe('★ continue on WhatsApp in the draft (Omer, 2026-11-27)', () => {
+  it('not sent by the service: null, never patched', () => {
+    const e = employee();
+    expect(draftOf(e).whatsapp).toBeNull();
+    expect(editPatch(e, draftOf(e))).toEqual({});
+  });
+
+  it('a stored rule survives only with "custom"; an unchanged one is not a change', () => {
+    const e = employee({ whatsappContinue: { enabled: true, when: 'custom', rule: 'x' } });
+    const d = draftOf(e);
+    expect(changesIn(e, { ...d, whatsapp: { ...d.whatsapp!, rule: ' x ' } })).toEqual([]);
+    expect(editPatch(e, { ...d, whatsapp: { ...d.whatsapp!, when: 'on_handover' } })).toEqual({
+      whatsappContinue: { enabled: true, when: 'on_handover' },
+    });
+  });
+
+  it('an unknown "when" from the service reads as on a hand-over', () => {
+    expect(
+      employee({ whatsappContinue: { enabled: true, when: 'later' } }).whatsappContinue,
+    ).toEqual({
+      enabled: true,
+      when: 'on_handover',
+    });
   });
 });

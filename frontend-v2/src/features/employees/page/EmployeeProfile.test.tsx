@@ -478,3 +478,61 @@ describe('★★ the name is edited here, saved with the rest (Omer, 2026-11-23)
     expect(field).toHaveAccessibleName('שם');
   });
 });
+
+describe('★★ "המשך בוואטסאפ": offered, when, saved with the rest (Omer, 2026-11-27)', () => {
+  const on = {
+    whatsappContinue: { enabled: false, when: 'on_handover' },
+    whatsappContinueAvailable: { ok: true },
+  };
+
+  it('a service that does not send it: no section', () => {
+    profile();
+    expect(screen.queryByTestId('profile-whatsapp-section')).toBeNull();
+  });
+
+  it('turned on, "when the visitor asks": one PATCH with the route’s shape, named in the confirmation', async () => {
+    profile(on);
+    expect(screen.queryByTestId('profile-whatsapp-when')).toBeNull();
+    await userEvent.click(screen.getByTestId('profile-whatsapp'));
+    await userEvent.click(screen.getByTestId('profile-whatsapp-when-visitor_asks'));
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(screen.getByTestId('profile-confirm-changes')).toHaveTextContent(
+      'Whether it offers to continue on WhatsApp',
+    );
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls.at(-1)![1]).toEqual({
+      whatsappContinue: { enabled: true, when: 'visitor_asks' },
+    });
+  });
+
+  it('★ a custom "when" needs its words: Save waits, then sends the rule trimmed', async () => {
+    profile(on);
+    await userEvent.click(screen.getByTestId('profile-whatsapp'));
+    await userEvent.click(screen.getByTestId('profile-whatsapp-when-custom'));
+    expect(screen.getByTestId('profile-whatsapp-rule-needed')).toBeInTheDocument();
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('profile-whatsapp-rule'), ' asks about delivery ');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls.at(-1)![1]).toEqual({
+      whatsappContinue: { enabled: true, when: 'custom', rule: 'asks about delivery' },
+    });
+  });
+
+  it('★★ cannot be offered: off, disabled, and Backend’s reason said, in Hebrew too', () => {
+    profile(
+      {
+        whatsappContinue: { enabled: true, when: 'on_handover' },
+        whatsappContinueAvailable: { ok: false, why: 'template_not_approved' },
+      },
+      {},
+      'he',
+    );
+    expect(screen.getByTestId('profile-whatsapp')).toBeDisabled();
+    expect(screen.getByTestId('profile-whatsapp')).not.toBeChecked();
+    expect(screen.getByTestId('profile-whatsapp-why')).toHaveTextContent(
+      'תבנית ההמשך בוואטסאפ עוד לא אושרה ב‑Meta',
+    );
+    expect(screen.queryByTestId('profile-whatsapp-when')).toBeNull();
+  });
+});

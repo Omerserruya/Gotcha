@@ -38,6 +38,10 @@ import { z } from 'zod';
  */
 
 export const EMPLOYEE_STATUSES = ['ACTIVE', 'DRAFT', 'PAUSED'] as const;
+
+/** When the employee offers to continue on WhatsApp (Backend). */
+export const WHATSAPP_CONTINUE_WHEN = ['on_handover', 'visitor_asks', 'custom'] as const;
+export type WhatsappContinueWhen = (typeof WHATSAPP_CONTINUE_WHEN)[number];
 export type EmployeeStatus = (typeof EMPLOYEE_STATUSES)[number];
 
 /** One question of a readiness test, and how well the employee can answer it. */
@@ -120,6 +124,30 @@ export const employeeSchema = z.object({
    * sends the whole list, and an empty one would erase rules nobody saw.
    */
   customGuardrails: z.array(z.string()).nullable().catch(null).default(null),
+  /**
+   * Offer the visitor to continue on WhatsApp (Omer, 2026-11-27; Backend).
+   * `null`: a service that does not send it - the section is not drawn and
+   * nothing is saved. `when`: on a hand-over, when the visitor asks, or the
+   * owner's own rule.
+   */
+  whatsappContinue: z
+    .object({
+      enabled: z.boolean().catch(false),
+      when: z.enum(WHATSAPP_CONTINUE_WHEN).catch('on_handover'),
+      rule: z.string().nullable().optional().catch(null),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /** Whether it can be offered, and why not: Backend's own answer. `null`: not said. */
+  whatsappContinueAvailable: z
+    .object({
+      ok: z.boolean().catch(false),
+      why: z.enum(['no_whatsapp_number', 'template_not_approved']).optional().catch(undefined),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
   /** `{ role, responsibility, … }` - the responsibility is 07's subline. */
   identity: z
     .object({ responsibility: z.string().nullable().catch(null).default(null) })

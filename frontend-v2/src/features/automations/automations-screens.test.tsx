@@ -1866,3 +1866,43 @@ describe('★★ when the AI employee hands over to a person (Omer, 2026-11-26)'
     expect(screen.getByTestId('inspector-notify-assignee')).toBeChecked();
   });
 });
+
+describe('★★ "המשך בוואטסאפ" in the inspector (Omer, 2026-11-27)', () => {
+  const draft = (data: Record<string, unknown>) =>
+    automation({
+      status: 'draft',
+      trigger: { type: 'conversation_started', config: { channels: ['WEBCHAT'] } },
+      nodes: [
+        { id: 't', type: 'automation_trigger', data: {} },
+        { id: 'w', type: 'continue_on_whatsapp', data },
+      ],
+      edges: [{ id: 'e', source: 't', target: 'w', sourceHandle: null }],
+      stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+    });
+  const show = (data: Record<string, unknown>) =>
+    wrap(
+      <Builder
+        automation={draft(data)}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{ employees: [], teams: [], members: [], skills: [], templates: [] }}
+      />,
+    );
+
+  it('how it continues: the number by default, a code when chosen, and what to add after it', () => {
+    show({ mode: 'phone' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    expect(screen.getByTestId('inspector-wa-mode-phone')).toBeChecked();
+    fireEvent.click(screen.getByTestId('inspector-wa-mode-code'));
+    expect(screen.getByTestId('inspector-wa-mode-code')).toBeChecked();
+    expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('add a "Template" step');
+  });
+
+  it('its two named exits are on the canvas', () => {
+    show({ mode: 'phone' });
+    expect(screen.getByTestId('add-w-no_number')).toBeInTheDocument();
+    expect(screen.getByTestId('add-w-failed')).toBeInTheDocument();
+  });
+});
