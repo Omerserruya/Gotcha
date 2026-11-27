@@ -34,7 +34,9 @@ describe("★ continue on WhatsApp (flow step)", () => {
   it("no number in the flow, the business has no WhatsApp number, not a website chat, ai down", async () => {
     expect((await continueOnWhatsapp({ mode: "phone" }, ctx({ vars: {} }), { fetch: vi.fn() as any })).branch).toBe("no_number");
     expect((await continueOnWhatsapp({ mode: "phone" }, ctx(), { fetch: ai(404, { outcome: "no_number" }) })).branch).toBe("no_number");
-    expect((await continueOnWhatsapp({ mode: "phone" }, ctx({ channel: "whatsapp" }), { fetch: vi.fn() as any })).branch).toBe("failed");
+    const working = ai(200, { outcome: "sent", digits: "972501234567", channelAccountId: "wa1" });
+    expect((await continueOnWhatsapp({ mode: "phone" }, ctx({ channel: "whatsapp" }), { fetch: working })).branch).toBe("failed");
+    expect(working).not.toHaveBeenCalled();
     expect((await continueOnWhatsapp({ mode: "phone" }, ctx(), { fetch: vi.fn(async () => { throw new Error("down"); }) as any })).branch).toBe("failed");
   });
   it("another tenant's number is never used to send", async () => {
