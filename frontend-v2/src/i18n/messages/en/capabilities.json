@@ -369,7 +369,13 @@
     "store_url": "Store URL",
     "username": "Username",
     "password": "Password",
-    "account_id": "Account ID"
+    "account_id": "Account ID",
+    "server_url": "Server URL",
+    "customer_code": "Customer code",
+    "api_token": "API token"
+  },
+  "connectHelp": {
+    "konimbo": "Create the token in Konimbo’s store admin, under API users. Give that user permission only to the endpoints the employee needs, for example products and orders."
   },
   "wooFirewall": {
     "title": "Your store's firewall stopped GOTCHA",
