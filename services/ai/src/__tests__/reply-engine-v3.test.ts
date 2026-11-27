@@ -13,12 +13,13 @@ const H = vi.hoisted(() => ({
   style: {} as any,
   conv: {} as any,
   rules: null as any,
+  agent: {} as any,
 }));
 vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WHATSAPP", customerExternalId: "972500000000", aiAgentId: "a1", ...H.conv })) },
-    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style, customGuardrails: H.rules })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: H.style, customGuardrails: H.rules, ...H.agent })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
     approvalRequest: { findMany: vi.fn(async () => []) },
@@ -71,6 +72,7 @@ beforeEach(() => {
   H.style = {};
   H.conv = {};
   H.rules = null;
+  H.agent = {};
   H.history = []; H.saved = []; H.stores = [{ integration: { slug: "woocommerce" } }];
   H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
 });
@@ -1942,5 +1944,30 @@ describe("★ never commits the business on a claim (item D)", () => {
     const r = await runV3Turn(say("הגיע לי שבור"), d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/never decide that/);
     expect(r.reply).not.toMatch(/נחליף/);
+  });
+});
+
+describe("★ continue on WhatsApp, the employee's tool (2026-11-27, item E)", () => {
+  const agentOn = { interactiveMessages: { whatsappContinue: { enabled: true, when: "visitor_asks" } } };
+  const toolNames = (d: any) => ((d.generate.mock.calls[0] as any)[0].tools ?? []).map((t: any) => t.function?.name);
+  it("offered on a website chat with the setting on and the workspace able; the call sends with her message as consent", async () => {
+    H.conv = { channel: "WEBCHAT", channelAccountId: "web1" };
+    H.agent = agentOn;
+    const send = vi.fn(async () => ({ outcome: "sent" as const, digits: "972501234567", channelAccountId: "wa1" }));
+    const d = deps([toolCall("continue_on_whatsapp", { phone: "050-1234567" }), respond({ reply: "שלחתי לך הודעה בוואטסאפ, נמשיך שם.", claims: [{ kind: "action", value: "sent", sourceId: "T1" }] }, "r2")], { whatsappAvailable: vi.fn(async () => ({ ok: true })), continueOnWhatsapp: send });
+    const r = await runV3Turn(say("כן, המספר שלי 050-1234567"), d);
+    expect(toolNames(d)).toContain("continue_on_whatsapp");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((send.mock.calls[0] as any)[0]).toMatchObject({ tenantId: "t1", phone: "050-1234567", consentText: "כן, המספר שלי 050-1234567" });
+    expect((r.trace as any).whatsappContinue).toBe("sent");
+    expect(d.runTools).not.toHaveBeenCalled();
+  });
+  it("not offered: the setting off, another channel, or the workspace unable", async () => {
+    for (const [conv, agent, ok] of [[{ channel: "WEBCHAT" }, { interactiveMessages: {} }, true], [{ channel: "WHATSAPP" }, agentOn, true], [{ channel: "WEBCHAT" }, agentOn, false]] as any[]) {
+      H.conv = conv; H.agent = agent;
+      const d = deps([respond({ reply: "היי, במה אפשר לעזור?" })], { whatsappAvailable: vi.fn(async () => ({ ok })) });
+      await runV3Turn(say("היי"), d);
+      expect(toolNames(d)).not.toContain("continue_on_whatsapp");
+    }
   });
 });

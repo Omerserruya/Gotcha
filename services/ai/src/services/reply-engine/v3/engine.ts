@@ -39,6 +39,7 @@ import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cu
 import { prefetch, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImageParts, type TurnMediaRow } from "./images";
+import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE } from "../../reply-style-check.service";
@@ -102,6 +103,9 @@ export interface V3TurnResult {
 
 export interface V3Deps {
   generate: typeof generateResponse;
+  /** Item E seams for tests. */
+  whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
+  continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[]>;
   embed: (inputs: string[]) => Promise<number[][]>;
@@ -384,6 +388,31 @@ const WRITE_TOOL = (t: string) => !/(?:^|[._])(?:get|list|search|find|lookup|rea
 
 function parseArgs(raw: string | undefined): any { try { return JSON.parse(raw || "{}"); } catch { return null; } }
 
+/** The employee's tool to continue a website chat on WhatsApp (item E). */
+export const CONTINUE_ON_WHATSAPP = "continue_on_whatsapp";
+export const CONTINUE_ON_WHATSAPP_TOOL = {
+  type: "function",
+  function: {
+    name: CONTINUE_ON_WHATSAPP,
+    description: "Continue this website chat on WhatsApp: the business's WhatsApp number sends the customer a message, and the conversation goes on there with everything said here. Call it only after the customer agreed and wrote their phone number.",
+    parameters: { type: "object", properties: { phone: { type: "string", description: "The customer's phone number, as they wrote it." } }, required: ["phone"], additionalProperties: false },
+  },
+};
+/** When to offer it, from the employee's setting; the turn context gets it. */
+export function continueOnWhatsappNote(s: { when: string; rule?: string }): string {
+  const when = s.when === "on_handover" ? "before you hand the conversation to a person, and when the customer wants to go on later"
+    : s.when === "custom" && s.rule ? `when this is true: ${s.rule}` : "when the customer asks to talk on WhatsApp or to go on later";
+  return `## Continue on WhatsApp\nYou may offer the customer to continue this chat on WhatsApp ${when}. Offer it once; when they agree, ask for their phone number, then call continue_on_whatsapp with it. Say it was sent only after the tool says so.`;
+}
+async function defaultContinue(a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }): Promise<ContinueResult> {
+  // A replay never sends.
+  if (a.lane !== "live") return { outcome: "unavailable" };
+  const conv = { id: String(a.conversation.id), tenantId: a.tenantId, channelAccountId: a.conversation.channelAccountId ?? null };
+  const config = await websiteChatConfig(conv);
+  if (!config) return { outcome: "no_number" };
+  return continueOnWhatsapp({ conv, config, mode: "phone", phone: a.phone, consent: { text: String(a.consentText ?? "").slice(0, 300) || "the customer agreed in the chat", source: "ai_employee" }, locale: a.locale });
+}
+
 /** Committing the business on a claim: a defect confirmed, a refund / replacement / repair promised. */
 const COMMIT_ON_CLAIM = /(?:זה|זהו|מדובר ב|אכן|יש)\s*(?:פגם|מוצר פגום)|(?<![\u0590-\u05FF])(?:נחליף|נזכה|נחזיר לך|נחזיר לכם|נתקן)(?![\u0590-\u05FF])|(?:תקבל|תקבלי|תקבלו)\s+(?:החזר|זיכוי|מוצר חדש|החלפה)|\b(?:we(?:'| wi)ll (?:refund|replace|repair)|it is (?:a )?defect(?:ive)?|you(?:'| wi)ll (?:get|receive) a (?:refund|replacement))\b/i;
 export const commitsOnClaim = (reply: string): boolean => COMMIT_ON_CLAIM.test(String(reply ?? ""));
@@ -602,11 +631,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
   const lookups = discovery.hold ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
-  const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name)))];
+  // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
+  // workspace able to (a connected number; the template for the phone send, else the link).
+  const waSetting = readWhatsappContinue(config?.interactiveMessages);
+  const waOffer = String(conversation.channel).toUpperCase() === "WEBCHAT" && waSetting.enabled && !skipModel
+    ? await (d.whatsappAvailable ?? continueAvailability)(input.tenantId).then((a) => a.ok).catch(() => false)
+    : false;
+  const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name))), ...(waOffer ? [CONTINUE_ON_WHATSAPP_TOOL] : [])];
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
@@ -730,7 +765,23 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const s0 = d.now();
     // A store call is never started with too little time to finish (2026-11-23, prod: searches timed out at 1.8 and
     // 3.3 s): at least 3 s; an order read of her own gets the runner's 10 s rule on top (SINGLE_ORDER_READ).
-    const recs = await d.runTools({ ...env, toolTimeoutMs: Math.max(V3_TOOL_FLOOR_MS, Math.min(4000, deadline - d.now() - 1500)), stageMs } as any, calls);
+    // continue_on_whatsapp is the engine's own (the widget's send), never the shared runner's.
+    const waCalls = waOffer ? calls.filter((c: any) => c.function?.name === CONTINUE_ON_WHATSAPP) : [];
+    const otherCalls = calls.filter((c: any) => !waCalls.includes(c));
+    const recs = [
+      ...(otherCalls.length ? await d.runTools({ ...env, toolTimeoutMs: Math.max(V3_TOOL_FLOOR_MS, Math.min(4000, deadline - d.now() - 1500)), stageMs } as any, otherCalls) : []),
+      ...(await Promise.all(waCalls.map(async (c: any) => {
+        const t = d.now();
+        const args = parseArgs(c.function?.arguments) ?? {};
+        const r: ContinueResult = await (d.continueOnWhatsapp ?? defaultContinue)({ tenantId: input.tenantId, conversation, phone: String(args.phone ?? ""), consentText: incoming, locale, lane })
+          .catch(() => ({ outcome: "unavailable" as const }));
+        (trace as any).whatsappContinue = r.outcome;
+        const content = r.outcome === "sent" ? "{\"ok\":true,\"status\":\"sent\",\"note\":\"a WhatsApp message from the business's number was sent to the customer's phone\"}"
+          : r.outcome === "link" ? JSON.stringify({ ok: true, status: "link", url: r.url, note: "no phone send possible: give the customer this link to continue on WhatsApp" })
+          : JSON.stringify({ ok: false, status: r.outcome });
+        return { callId: c.id, tool: CONTINUE_ON_WHATSAPP, args, decision: "allow", content, ms: d.now() - t, outcome: r.outcome === "sent" || r.outcome === "link" ? "ok" : "error" } as any;
+      }))),
+    ];
     stageMs[`tools_${round + 1}`] = d.now() - s0;
     messages.push({ role: "assistant", content: r.content ?? "", tool_calls: calls });
     for (const rec of recs) {

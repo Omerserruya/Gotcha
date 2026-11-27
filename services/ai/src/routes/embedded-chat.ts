@@ -21,6 +21,7 @@ import crypto from "crypto";
 import { sanitizeVisitorName, sanitizeUntrusted } from "../services/prompt-sanitizer.service";
 import { recordWebchatSeen, hostOf, handoffTarget, mintHandoffRef, connectedWooStore, brandOf, waHandoffModeFor, phoneHandoffTemplate } from "../services/website-widget.service";
 import { answeringEmployee } from "../services/widget-assignment.service";
+import { continueOnWhatsapp, conversationRef, overLimit } from "../services/whatsapp-continue.service";
 import { translateWidgetTexts } from "../services/widget-text-translation.service";
 import { executeAdapterTool } from "../services/connectors/integration-framework";
 import { listActivePromotions } from "../services/widget-promotions.service";
@@ -413,25 +414,6 @@ router.post("/handoff", messageLimiter, async (req: Request, res: Response) => {
   }
 });
 
-/**
- * The website conversation's one handoff code (the link and the phone send share it, W2): the stored
- * one, else a new one tied to this conversation and number, kept a week. Null when five random codes in
- * a row were taken (the caller answers "try again").
- */
-async function conversationRef(conv: { id: string; tenantId: string }, whatsappChannelAccountId: string): Promise<string | null> {
-  const redis = getRedis();
-  let ref: string | null = await redis.get(handoffConversationKey(conv.id));
-  if (ref) return ref;
-  const record: HandoffRecord = { tenantId: conv.tenantId, conversationId: conv.id, whatsappChannelAccountId, createdAt: new Date().toISOString() };
-  for (let i = 0; i < 5 && !ref; i++) {
-    const candidate = newHandoffRef((n) => crypto.randomBytes(n));
-    if (await redis.set(handoffRefKey(candidate), JSON.stringify(record), "EX", HANDOFF_TTL_SECONDS, "NX")) ref = candidate;
-  }
-  if (!ref) return null;
-  await redis.set(handoffConversationKey(conv.id), ref, "EX", HANDOFF_TTL_SECONDS);
-  return ref;
-}
-
 /** Keep the visitor's own words in the website chat, with no website reply (the answer comes on WhatsApp). */
 async function recordVisitorText(conv: any, raw: unknown, source: string): Promise<string> {
   const text = typeof raw === "string" ? sanitizeUntrusted(raw, { wrap: false, maxLength: 500 }).trim() : "";
@@ -446,18 +428,6 @@ async function recordVisitorText(conv: any, raw: unknown, source: string): Promi
   // Never through the incoming worker, so it announces itself (the rule lives in shared).
   emitInboundMessage({ tenantId: conv.tenantId, conversation: conv, messageId: written.id, body: text, messageType: "text", channel: "WEBCHAT" });
   return text;
-}
-
-/** One counter per limit; the first one over its maximum refuses. Counts the attempt either way. */
-async function overLimit(keys: Array<{ key: string; max: number; ttl: number }>): Promise<boolean> {
-  const redis = getRedis();
-  let over = false;
-  for (const k of keys) {
-    const n = Number(await redis.incr(k.key));
-    if (n === 1) await redis.expire(k.key, k.ttl);
-    if (n > k.max) over = true;
-  }
-  return over;
 }
 
 /** The consent line as the widget showed it: kept with the send, cut at 300 characters. */
@@ -497,51 +467,17 @@ router.post("/whatsapp-phone-handoff", messageLimiter, async (req: Request, res:
     const digits = waMeDigits(normalizeWhatsappPhone(req.body?.phone));
     if (!digits) { res.status(400).json({ error: "invalid_phone" }); return; }
 
-    const ref = await conversationRef(conv, target.channelAccountId);
-    if (!ref) { res.status(503).json({ error: "try_again" }); return; }
     const asked = req.body?.locale;
     const locale = asked === "he" || asked === "en" ? asked : await openingLanguage(conv.tenantId, config);
-    const fallback = () => res.status(409).json({ error: "not_available", data: { url: waMeUrl(target.digits, handoffMessage(ref, locale)), ref } });
-    if (mode !== "phone") { fallback(); return; }
-
-    // A number that opted out of this business's WhatsApp messages gets none, not even this one.
-    const contact = await withCrossTenantAccess(() => prisma.contact.findFirst({
-      where: { tenantId: conv.tenantId, channel: "WHATSAPP" as any, externalId: { in: [digits, `+${digits}`] } },
-      select: { optOutChannels: true },
-    }));
-    if (contact && isOptedOutOn(contact.optOutChannels, "WHATSAPP")) { fallback(); return; }
-
-    const now = new Date();
-    const limited = await overLimit(phoneHandoffLimitKeys({
-      channelAccountId: target.channelAccountId, digits, websiteConversationId: conv.id, ip: String(req.ip ?? "-"),
-      tenantId: conv.tenantId, day: now.toISOString().slice(0, 10), hour: now.toISOString().slice(0, 13),
-    }));
-    if (limited) { res.status(429).json({ error: "rate_limited" }); return; }
-
-    const { row: template, language } = await withCrossTenantAccess(() => phoneHandoffTemplate(conv.tenantId, target.channelAccountId!));
-    if (!template || template.status !== "APPROVED") { fallback(); return; }
-
+    // The one send (whatsapp-continue.service), shared with automations and the AI employee (2026-11-27).
+    const r = await continueOnWhatsapp({ conv, config, mode: "phone", phone: req.body?.phone, consent: { text: consentText, source: "widget" }, locale, ip: String(req.ip ?? "-") });
+    if (r.outcome === "try_again") { res.status(503).json({ error: "try_again" }); return; }
+    if (r.outcome === "no_number") { res.status(404).json({ error: "unavailable" }); return; }
+    if (r.outcome === "rate_limited") { res.status(429).json({ error: "rate_limited" }); return; }
+    if (r.outcome === "invalid_phone") { res.status(400).json({ error: "invalid_phone" }); return; }
+    if (r.outcome === "link") { res.status(409).json({ error: "not_available", data: { url: r.url, ref: r.ref } }); return; }
+    if (r.outcome !== "sent") { res.status(500).json({ error: "unavailable" }); return; }
     await recordVisitorText(conv, req.body?.text, PHONE_HANDOFF_SOURCE);
-    const message = await withCrossTenantAccess(() => prisma.message.create({
-      data: {
-        tenantId: conv.tenantId, conversationId: null, channel: "WHATSAPP" as any, direction: "OUTBOUND",
-        body: template.body, messageType: "template", status: "PENDING", senderName: "System",
-        metadata: {
-          source: PHONE_HANDOFF_SOURCE,
-          template: { name: template.name, language },
-          handoff: { websiteConversationId: conv.id, ref, channelAccountId: target.channelAccountId, consent: { text: consentText, at: now.toISOString() } },
-        },
-      },
-    }));
-    const pending: HandoffPending = { ref, messageId: message.id, websiteConversationId: conv.id };
-    await getRedis().set(handoffPendingKey(target.channelAccountId, digits), JSON.stringify(pending), "EX", HANDOFF_TTL_SECONDS);
-    await outgoingMessageQueue.add("send", {
-      tenantId: conv.tenantId, conversationId: null, channel: "WHATSAPP", channelAccountId: target.channelAccountId,
-      recipientExternalId: digits, body: template.body, messageType: "template", senderName: "System", messageId: message.id,
-      templateName: template.name, templateLanguage: language,
-      templateComponents: [{ type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload: handoffButtonPayload(ref) }] }],
-    } as any, { attempts: 3, backoff: { type: "exponential", delay: 1000 } });
-    console.log(`[wa-phone-handoff] sent conv=${conv.id} number=${target.channelAccountId} message=${message.id}`);
     res.json({ data: { sent: true } });
   } catch (err) {
     console.error("Embedded chat whatsapp-phone-handoff error:", (err as Error)?.message);

@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { continueAvailability, readWhatsappContinue, parseWhatsappContinue } from "../services/whatsapp-continue.service";
 import { Prisma } from "@prisma/client";
 import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboardingOrActiveTenant, requirePermissionOrRole, requireEntitlement, requireCapacity, defaultIntegrationAccess, validateIntegrationAccess, integrationAccessChoices, readAgentToolLevels, writeAgentToolLevel, stricterLevel, allowedEmployeeLevels, writeAudit, AuditAction, normalizeGuardrails, readGuardrails, GuardrailsError, type ToolLevel } from "@chatcenter/shared";
 import { listWorkspaceTools } from "./tool-permissions";
@@ -436,6 +437,8 @@ router.get("/:id", authenticate, resolveTenant, requireActiveTenant(), requirePe
     const calendarCapability = await computeCalendarCapability(req.tenantId! as string, agent.id);
     // Is the readiness report being made now? Read, never guessed (H7).
     const readiness = await readReadinessStatus(req.tenantId! as string, agent.id).catch(() => null);
+    // "Offer to continue on WhatsApp" (2026-11-27, item E): the setting and whether the workspace can do it.
+    const whatsappContinueAvailable = await continueAvailability(req.tenantId! as string).then(({ ok, why }) => (ok ? { ok } : { ok, why })).catch(() => ({ ok: false, why: "unavailable" }));
 
     res.json({
       data: {
@@ -449,6 +452,8 @@ router.get("/:id", authenticate, resolveTenant, requireActiveTenant(), requirePe
         readinessStartedAt: readiness?.startedAt ?? null,
         readinessFinishedAt: readiness?.finishedAt ?? null,
         readinessError: readiness?.error ?? null,
+        whatsappContinue: readWhatsappContinue((agent as any).interactiveMessages),
+        whatsappContinueAvailable,
       },
     });
   } catch (err) {
@@ -805,6 +810,21 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     } else if (updateData.persona && typeof updateData.persona === "object" && !Array.isArray(updateData.persona) && !("disclosesAi" in updateData.persona)) {
       const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { persona: true } }))?.persona as any;
       if (prev && typeof prev.disclosesAi === "boolean") updateData.persona = { ...updateData.persona, disclosesAi: prev.disclosesAi };
+    }
+
+    // "Offer to continue on WhatsApp" (2026-11-27, item E): kept inside interactiveMessages, merged so an
+    // interactiveMessages edit that does not mention it keeps it, and a partial body of only this works.
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "whatsappContinue")) {
+      const parsed = parseWhatsappContinue(bodySrc.whatsappContinue);
+      if (!parsed.ok) { res.status(400).json({ error: parsed.error, field: "whatsappContinue", code: "INVALID_WHATSAPP_CONTINUE" }); return; }
+      const current = updateData.interactiveMessages === undefined
+        ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages
+        : updateData.interactiveMessages;
+      const base = current && typeof current === "object" && !Array.isArray(current) ? (current as Record<string, unknown>) : {};
+      updateData.interactiveMessages = { ...base, whatsappContinue: parsed.value };
+    } else if (updateData.interactiveMessages && typeof updateData.interactiveMessages === "object" && !Array.isArray(updateData.interactiveMessages) && !("whatsappContinue" in updateData.interactiveMessages)) {
+      const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages as any;
+      if (prev?.whatsappContinue) updateData.interactiveMessages = { ...updateData.interactiveMessages, whatsappContinue: prev.whatsappContinue };
     }
 
     // The employee's own rules (B4): a list of text within the limits; a string
