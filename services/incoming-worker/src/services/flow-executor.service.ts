@@ -1095,6 +1095,21 @@ async function walk(
         break;
       }
 
+      // ─── Continue on WhatsApp (2026-11-27, Omer's batch item E) ───
+      // A website chat only. "phone": the business's own WhatsApp number sends the visitor its approved
+      // website_chat_handoff template (the widget's own send, in the ai service), to the number the flow
+      // collected (data.phoneVariable, default "phone"); the steps after it then send on WhatsApp to that
+      // number. "code": the wa.me link with the conversation's code, in {{whatsapp_link}} for the next step.
+      // Handles: next | no_number | failed.
+      case "continue_on_whatsapp": {
+        const r = await continueOnWhatsapp(node.data || {}, ctx);
+        ctx.trace.push({ nodeId: node.id, type: node.type, action: r.branch, detail: { outcome: r.outcome } });
+        if (r.link) ctx.vars.whatsapp_link = r.link;
+        if (r.sendCtx) ctx.sendCtx = r.sendCtx;
+        currentId = outgoing.find((e) => e.sourceHandle === r.branch)?.target ?? (r.branch === "next" ? outgoing.find((e) => !e.sourceHandle)?.target ?? null : null);
+        break;
+      }
+
       case "send_message_template": {
         // Looks the template up by id, builds Meta `components` from the
         // author-supplied variable map (with {{var}} interpolation against
@@ -2522,6 +2537,42 @@ async function aiOneShot(ctx: FlowExecCtx, aiAgentId: string, prompt: string): P
 }
 
 /** A task in the tenant's connected CRM, through the ai service (it owns the CRM connectors). */
+/** The flow's "continue on WhatsApp" step: the ai service sends or makes the link; never throws. */
+export async function continueOnWhatsapp(
+  data: Record<string, any>,
+  ctx: FlowExecCtx,
+  deps: { fetch?: typeof fetch } = {},
+): Promise<{ branch: "next" | "no_number" | "failed"; outcome: string; link?: string; sendCtx?: ChannelSendContext }> {
+  if (!ctx.conversationId || String(ctx.channel ?? "").toLowerCase() !== "webchat") return { branch: "failed", outcome: "not_website_chat" };
+  const mode = data.mode === "code" ? "code" : "phone";
+  const varName = String(data.phoneVariable || "phone").trim() || "phone";
+  const phone = mode === "phone" ? String(ctx.vars?.[varName] ?? "").trim() : "";
+  if (mode === "phone" && !phone) return { branch: "no_number", outcome: "no_phone_in_flow" };
+  try {
+    const r = await (deps.fetch ?? fetch)(`${AI_SERVICE_URL}/api/internal/whatsapp-continue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Key": internalKey(), "x-tenant-id": ctx.tenantId },
+      body: JSON.stringify({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, mode, phone: phone || undefined, flowId: ctx.flowId ?? ctx.run?.flowId ?? null }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    const d = j?.data ?? {};
+    const outcome = String(d.outcome ?? j?.error ?? `http_${r.status}`);
+    if (!r.ok) return { branch: outcome === "no_number" ? "no_number" : "failed", outcome };
+    if (outcome === "link" && typeof d.url === "string") return { branch: "next", outcome, link: d.url };
+    if (outcome === "sent" && d.digits && d.channelAccountId) {
+      const account = await prisma.channelAccount.findFirst({ where: { id: String(d.channelAccountId), tenantId: ctx.tenantId, channel: "WHATSAPP" as any, isActive: true } });
+      if (!account) return { branch: "next", outcome };
+      const raw = (account as any).credentials;
+      const credentials = (typeof raw === "string" ? decryptCredentials(raw) : (raw || {})) as ChannelCredentials;
+      return { branch: "next", outcome, sendCtx: { channel: "WHATSAPP", channelAccountExternalId: account.externalId, credentials, recipientId: String(d.digits) } as ChannelSendContext };
+    }
+    return { branch: outcome === "no_number" ? "no_number" : "failed", outcome };
+  } catch (err: any) {
+    return { branch: "failed", outcome: `unreachable: ${err?.message ?? err}` };
+  }
+}
+
 async function createCrmTask(
   ctx: FlowExecCtx,
   task: { title: string; body: string; dueInMinutes: number | null },
