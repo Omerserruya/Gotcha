@@ -2118,21 +2118,22 @@ describe("★ the product in play across turns (2026-11-28, prod, Teva ..825d33:
     return { staged, sendShopifyProducts };
   }
   /** One turn on the web chat; the state the last turn saved is the next turn's. */
-  async function turn(ask: string, reply: any, listed: any[]) {
+  async function turn(ask: string, reply: any, listed: any[], again?: any) {
     if (H.saved.length) H.state = H.saved.at(-1);
     H.conv = { channel: "WEBCHAT" };
     const t = cardTurn();
     const adapter = vi.fn(async (o: any) => o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: String(o.args?.product_id) === "1141" ? LUPIN : null }
       : /list_products/.test(o.toolFunctionName) ? { ok: true, result: listed } : { ok: true, result: [] });
-    const d = deps([respond(reply)], { adapter, productTurn: vi.fn(async () => t), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => null), readCatalogue: vi.fn(async () => null), storeNames: vi.fn(async () => ["קמחים", "קטניות", "קמח תורמוס במשקל", "תורמוס מבושל"]), knowledge: vi.fn(async () => "") });
+    const d = deps([respond(reply), ...(again ? [respond(again, "r2")] : [])], { adapter, productTurn: vi.fn(async () => t), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => null), readCatalogue: vi.fn(async () => null), storeNames: vi.fn(async () => ["קמחים", "קטניות", "קמח תורמוס במשקל", "תורמוס מבושל"]), knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(say(ask), d);
     return { r, t, adapter };
   }
   const cardIds = (t: any) => (t.sendShopifyProducts.mock.calls.at(-1)?.[0]?.products ?? []).map((p: any) => p.productId);
 
   it("★ ask -> price -> where: a card each turn, the price beside it, the link answered, no hand-over", async () => {
-    // 1. The model's own words for the product ("לבן מתוק" is not in its title), the title's words across a comma.
-    const t1 = await turn("יש קמח תורמוס ?", { reply: "כן - קמח תורמוס לבן מתוק, במשקל.", claims: [] }, [LUPIN, ...OTHERS]);
+    // 1. The model's own words for the product ("לבן מתוק" is not in its data), the title's words across a comma: one
+    //    re-ask with its own name; the answer names it, and its card goes.
+    const t1 = await turn("יש קמח תורמוס ?", { reply: "כן - קמח תורמוס לבן מתוק, במשקל.", claims: [] }, [LUPIN, ...OTHERS], { reply: "כן - קמח תורמוס במשקל.", claims: [] });
     expect(t1.r.trace.handoffWhy).toBeNull();
     expect(cardIds(t1.t)).toEqual(["1141"]);
     expect((H.saved.at(-1) as any).offeredItems.map((o: any) => o.ref)).toContain("1141");
@@ -2156,6 +2157,21 @@ describe("★ the product in play across turns (2026-11-28, prod, Teva ..825d33:
     expect((t3.r.trace as any).productCards).toMatchObject({ staged: 1, focusKept: true });
   });
 
+  it("★ one product seen, the reply names nothing and answers: it is in play for the next turn", async () => {
+    await turn("יש קמח תורמוס ?", { reply: "כן, יש לנו.", claims: [] }, [LUPIN]);
+    expect((H.saved.at(-1) as any).offeredItems.map((o: any) => o.ref)).toEqual(["1141"]);
+    const t2 = await turn("מה המחיר ?", { reply: "29 ש״ח לקילו.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, []);
+    expect((t2.r.trace as any).focusAsk).toBe(true);
+    expect(cardIds(t2.t)).toEqual(["1141"]);
+  });
+  it("two seen and none named, or one seen and not known: nothing is put in play", async () => {
+    await turn("יש קמח ?", { reply: "כן, יש לנו כמה.", claims: [] }, [LUPIN, OTHERS[0]]);
+    expect((H.saved.at(-1) as any).offeredItems).toEqual([]);
+    H.saved = [];
+    H.state = { stage: null, intent: null, facts: {}, offeredItems: [], pending: [], activeSkill: null, summary: null, summaryUpTo: null, turnCount: 0 };
+    await turn("יש קמח תורמוס אורגני ?", { reply: "זה לא מצוין אצלי.", claims: [] }, [LUPIN]);
+    expect((H.saved.at(-1) as any).offeredItems ?? []).toEqual([]);
+  });
   it("a focus title no longer among the shown products falls back to the last shown, not to none", async () => {
     H.saved = [{ ...H.state, facts: { "_v3.focus": "קמח תורמוס לבן מתוק" }, offeredItems: [{ ref: "1141", title: "קמח תורמוס במשקל" }] }];
     const t = await turn("מה המחיר ?", { reply: "29 ש״ח לקילו.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, []);
@@ -2199,5 +2215,44 @@ describe("★ namedByHead / namedInReply (2026-11-28, Teva)", () => {
     const L = [P("a", "קמח תורמוס לבן מתוק אורגני"), P("b", "קמח תורמוס לבן מר אורגני")];
     expect(namedByHead("קמח תורמוס לבן מתוק", L).map((x) => x.p.ref)).toEqual(["a"]);
     expect(namedByHead("קמח תורמוס לבן אורגני", L)).toEqual([]);
+  });
+});
+
+describe("★ a product named with words its data does not have (2026-11-28, prod, Teva: \"קמח תורמוס לבן מתוק\" for \"קמח תורמוס במשקל\")", () => {
+  const LUPIN = { id: "P1", kind: "product" as const, text: JSON.stringify({ id: 1141, name: "קמח תורמוס במשקל", price: "29", description: "קמח תורמוס טחון, נמכר במשקל" }) };
+  const run = (reply: string, extra: any[] = []) => verifyTurn({ reply, claims: [], sources: new Map([["P1", LUPIN], ...extra.map((x) => [x.id, x] as [string, any])]), handoff: false });
+  const added = (v: any) => v.failed.map((f: any) => f.reason).filter((r: string) => r.startsWith("names a product with words"));
+  it("★ the prod reply fails once, giving the product's own name", () => {
+    const r = added(run("כן - קמח תורמוס לבן מתוק, במשקל."));
+    expect(r).toHaveLength(1);
+    expect(r[0]).toContain("לבן מתוק");
+    expect(r[0]).toContain("\"קמח תורמוס במשקל\"");
+  });
+  it("its own name, or a word its data has, passes", () => {
+    expect(added(run("כן - קמח תורמוס במשקל."))).toEqual([]);
+    expect(added(run("כן, קמח תורמוס טחון במשקל."))).toEqual([]);
+  });
+  it("a word the knowledge has passes; another product's data never counts", () => {
+    const K = { id: "K1", kind: "knowledge", text: "קמח תורמוס לבן מתוק, טחון אצלנו" };
+    expect(added(run("כן - קמח תורמוס לבן מתוק, במשקל.", [K]))).toEqual([]);
+    const OTHER = { id: "P2", kind: "product", text: JSON.stringify({ name: "תורמוס לבן מתוק מבושל" }) };
+    expect(added(run("כן - קמח תורמוס לבן מתוק, במשקל.", [OTHER]))).toHaveLength(1);
+  });
+  it("two products side by side: neither borrows the other's words", () => {
+    const A = { id: "P1", kind: "product" as const, text: JSON.stringify({ name: "סמובי אלכסה" }) };
+    const B = { id: "P2", kind: "product" as const, text: JSON.stringify({ name: "סמובי אדם" }) };
+    const v = verifyTurn({ reply: "יש סמובי אלכסה וסמובי אדם.", claims: [], sources: new Map([["P1", A], ["P2", B]]), handoff: false });
+    expect(added(v)).toEqual([]);
+  });
+  it("a word that says something of it is not added to its name (\"הבובון עשוי קטיפה\")", () => {
+    const BUBON = { id: "P1", kind: "product" as const, text: JSON.stringify({ name: "בובון קטיפה", description: "בובון קטיפה עם רצועות גמישות" }) };
+    expect(added(verifyTurn({ reply: "הבובון עשוי קטיפה עם רצועות גמישות.", claims: [], sources: new Map([["P1", BUBON]]), handoff: false }))).toEqual([]);
+  });
+  it("the card still goes when the re-ask did not mend it: the model's words, the real product's card", async () => {
+    const { pickCards } = await import("../services/reply-engine/v3/cards");
+    expect(pickCards({ reply: "כן - קמח תורמוס לבן מתוק, במשקל.", shown: [{ ref: "1141", title: "קמח תורמוס במשקל" }], claims: [], sources: new Map(), hosts: new Set() }).refs).toEqual([{ productId: "1141" }]);
+  });
+  it("it is a style-class failure: a re-ask, never a hand-over on its own", () => {
+    expect(styleOnlyFailure(run("כן - קמח תורמוס לבן מתוק, במשקל."))).toBe(true);
   });
 });

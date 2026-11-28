@@ -204,6 +204,45 @@ export function namedByHead(reply: string, pool: ShownProduct[]): Array<{ p: Sho
   return chosen.map((x) => ({ p: x.p, pos: x.pos }));
 }
 
+/** Words that join or point, never describe ("קמח תורמוס של טבע", "the X and Y"). */
+const JOINING = new Set(["של", "עם", "בלי", "או", "גם", "את", "זה", "זו", "הוא", "היא", "יש", "כן", "לא", "the", "and", "of", "with", "for", "or", "in", "a", "an"]);
+/** Words that say something of the product, never name it ("הבובון עשוי קטיפה", "המשטח מגיע במידה", "עולה 29"). */
+const PREDICATE = /^[וש]?(?:עשוי|עשויה|עשויים|עשויות|מיוצר|מיוצרת|מיוצרים|מגיע|מגיעה|מגיעים|מגיעות|זמין|זמינה|זמינים|קיים|קיימת|קיימים|אין|מתאים|מתאימה|מתאימים|מתאימות|נמכר|נמכרת|נמכרים|עולה|עולים|עולות|כולל|כוללת|כוללים|במלאי|נשאר|נשארה|is|are|comes|costs|made|fits|includes)$/u;
+/**
+ * Words the reply puts INSIDE a product's name that its own data does not have (2026-11-28, prod, Teva: the model saw
+ * one product, "קמח תורמוס במשקל", and wrote "קמח תורמוס לבן מתוק, במשקל"; nothing in its data says white or
+ * sweet). Per product whose whole head the reply says: the shortest stretch of the reply's words (outside a clause
+ * that sets a product aside) holding every head word, at most three words longer than the head; its other words of
+ * three letters or more, not joining words and not words that say something of it (PREDICATE), are added. One counts only when neither that product's own data nor the
+ * knowledge has it (with at most one Hebrew prefix letter either way). Another product's data never counts.
+ */
+export function wordsAddedToName(reply: string, products: Array<{ title: string; text: string }>, knowledge = ""): Array<{ title: string; words: string[] }> {
+  const ts = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].filter((m) => !SETS_ASIDE.test(m[0]))
+    .flatMap((m) => tok(m[0]).map((t) => ({ w: t.w, at: (m.index ?? 0) + t.at })));
+  const out: Array<{ title: string; words: string[] }> = [];
+  for (const p of products) {
+    const head = [...new Set(headOf(p.title))];
+    if (head.length < 2) continue;
+    let best: [number, number] | null = null;
+    for (let a = 0; a < ts.length; a++) {
+      if (!head.some((w) => same(ts[a].w, w))) continue;
+      const need = new Set(head);
+      for (let b = a; b < ts.length && b - a <= head.length + 3; b++) {
+        for (const w of head) if (same(ts[b].w, w)) need.delete(w);
+        if (!need.size) { if (!best || b - a < best[1] - best[0]) best = [a, b]; break; }
+      }
+    }
+    if (!best) continue;
+    const evidence = tok(`${p.title} ${p.text} ${knowledge}`).map((x) => x.w);
+    const known = new Set(evidence);
+    const has = (w: string) => known.has(w) || (PREFIX.includes(w[0]) && known.has(w.slice(1))) || evidence.some((e) => e.length === w.length + 1 && PREFIX.includes(e[0]) && e.slice(1) === w);
+    const added = ts.slice(best[0], best[1] + 1).map((t) => t.w)
+      .filter((w) => letters(w) && w.length >= 3 && !JOINING.has(w) && !PREDICATE.test(w) && !head.some((h) => same(w, h)) && !has(w));
+    if (added.length) out.push({ title: p.title, words: [...new Set(added)] });
+  }
+  return out;
+}
+
 /** A product whose head is inside a longer head the reply says whole: the longer name is the one named. */
 function outnamedBy(reply: string, pool: ShownProduct[]): (p: ShownProduct) => boolean {
   const whole = namedByHead(reply, pool).map((x) => new Set(headOf(x.p.title)));

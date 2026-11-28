@@ -463,7 +463,7 @@ export function allowedHandoffReason(h: string, trace: Record<string, any> = {})
 }
 /** Every failure is about how the reply reads (style lines and the soft voice checks), none about a fact. */
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
-  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies/.test(String(f.reason ?? "")));
+  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have/.test(String(f.reason ?? "")));
 }
 /** A missing fact the business would be bound by: a price, a policy, a date or time, stock, an order, a commitment. */
 const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
@@ -1324,7 +1324,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // whole head in the model's own words). None named and the product in focus was read for an answer: it stays in focus
   // (2026-11-28, prod, Teva: "29 ש״ח לקילו" named nothing and the next turn had no product to read).
   const namedNow = reply ? namedInReply(reply, pf.shown) : [];
-  const shown = namedNow.length ? namedNow : !handoff && reply && pf.focus ? [pf.focus] : [];
+  // None named and exactly ONE product in what the model saw, answered (not handed over, not "not stated" or "not
+  // there"): the answer is about it, so it is in play (the Supervisor, 2026-11-28, Teva: the model saw only the lupin
+  // flour). Two or more seen and none named: nothing is put in play.
+  const answered = !handoff && !!reply && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !saysNotThere(reply);
+  const shown = namedNow.length ? namedNow : answered && pf.focus ? [pf.focus] : answered && pf.shown.length === 1 ? [pf.shown[0]] : [];
   const card = nextCard(state, out?.card ?? null, {
     inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
     actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),

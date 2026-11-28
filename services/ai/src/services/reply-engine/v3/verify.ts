@@ -3,6 +3,8 @@
  * each against that source. Nothing is deleted from the reply: a failure is a reason for ONE re-ask, and a second
  * failure is a hand-over. The customer's own words are never a source (they are not in the source map at all).
  */
+import { wordsAddedToName } from "./cards";
+
 export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action" | "fact";
 export interface V3Claim { kind: V3ClaimKind; value: string; sourceId: string }
 export interface V3Source { id: string; kind: "knowledge" | "product" | "order" | "tool"; text: string; ok?: boolean; action?: boolean }
@@ -137,6 +139,18 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   // עשוי מעץ" went out though the product says "בסיס : פרספקס").
   const evidence = [...i.sources.values()].filter((x) => x.kind === "product" || x.kind === "knowledge").map((x) => x.text).join("\n");
   if (evidence && materialClaimContradicted(reply, evidence)) failed.push({ reason: "the material the reply states is not the one the product's data gives: say what the data says it is made of" });
+  // A product called by words its own data does not have (2026-11-28, prod, Teva: "קמח תורמוס לבן מתוק" for "קמח תורמוס
+  // במשקל"): one re-ask with its own name. Classed with the style reasons (engine.ts styleOnlyFailure): never a
+  // hand-over on its own, and no sentence is cut for it.
+  const products = [...i.sources.values()].filter((x) => x.kind === "product").map((x) => {
+    let title = "";
+    try { const j = JSON.parse(x.text); title = String(j?.name ?? j?.title ?? ""); } catch { title = ""; }
+    return { title, text: x.text };
+  }).filter((x) => x.title);
+  const knowledgeText = [...i.sources.values()].filter((x) => x.kind === "knowledge").map((x) => x.text).join("\n");
+  for (const a of wordsAddedToName(reply, products, knowledgeText)) {
+    failed.push({ reason: `names a product with words its data does not have ("${a.words.join(" ").slice(0, 40)}"): call it by its own name, "${a.title.slice(0, 80)}", and describe it only as its data does` });
+  }
   // An undeclared price whose number a source holds is declared for the model (2026-11-23: re-asking it cost turns).
   if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) {
     const said = (reply.match(/\d[\d,.]*/g) ?? []).map((n) => String(Number(n.replace(/,/g, "")))).filter((n) => n !== "NaN");
