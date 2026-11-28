@@ -178,3 +178,24 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 12 words/);
   });
 });
+
+describe("★ length beside a failed fact never hands over by itself (2026-11-28, replay of 1f69cbef: \"size not declared\" + \"far longer\")", () => {
+  it("statesUndeclared finds the sentence by the check's own pattern", async () => {
+    const { statesUndeclared } = await import("../services/reply-engine/v3/verify");
+    const r = "the reply states a size it did not declare as a claim with its source";
+    expect(statesUndeclared(r, "המשטח במידות 50 ס״מ.")).toBe(true);
+    expect(statesUndeclared(r, "אפשר להזמין באתר.")).toBe(false);
+    expect(statesUndeclared("the reply states a price it did not declare as a claim with its source", "זה 99 ש״ח.")).toBe(true);
+  });
+  it("★ twice a size undeclared and too long: the size sentence goes, the rest is sent long, no hand-over", async () => {
+    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
+    H.history = [];
+    const D = "המשטח מגיע במידות 50 ס״מ. אפשר להזמין אותו באתר שלנו בקלות, לבחור את הצבע שמתאים לכם, ולקבל אותו עד הבית תוך כמה ימי עסקים בלבד, עם אפשרות להחזרה אם משהו לא מתאים.";
+    const d = deps([respond({ reply: D, claims: [] }), respond({ reply: D, claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "איך מזמינים משטח?" } as any, d);
+    expect(r.trace.outcome).not.toBe("handoff");
+    expect(r.reply).not.toMatch(/50 ס״מ/);
+    expect(r.reply).toMatch(/אפשר להזמין אותו באתר/);
+    expect((r.trace as any).lengthAccepted).toBe(true);
+  });
+});

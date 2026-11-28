@@ -42,7 +42,7 @@ import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RE
 import { turnImageParts, type TurnMediaRow } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
-import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
+import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
@@ -1030,14 +1030,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
       // A dot between digits ("2.2") or inside a link ends no sentence.
       const pieces = (o.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
-      const keep = pieces.filter((x) => !bad.some((b) => x.includes(b)) && !DONE_ACTION.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x) && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !NO_MATCH.test(x) && !/\d[\d,.]*\s*(?:₪|ש"ח|ש״ח)/.test(x));
+      // An undeclared fact has no claim value to find it by: its sentence goes by the check's own pattern.
+      const undeclared = (vv.failed as any[]).filter((f) => !f.claim).map((f) => String(f.reason ?? ""));
+      const keep = pieces.filter((x) => !bad.some((b) => x.includes(b)) && !undeclared.some((r) => statesUndeclared(r, x)) && !DONE_ACTION.test(x) && !claimsTeam(x) && !PUSH_BACK.test(x) && !saysNotKnown(x) && !V3_NOT_KNOWN.test(x) && !NO_MATCH.test(x) && !/\d[\d,.]*\s*(?:₪|ש"ח|ש״ח)/.test(x));
       if (keep.length === pieces.length) return null;
       const text = keep.join(" ").trim();
       if (text.split(/\s+/).filter(Boolean).length < 4) return null;
       const claims = o.claims.filter((c) => keep.some((x) => x.includes(String(c.value ?? "").slice(0, 25))));
       const cand = { ...o, reply: text, claims };
       const cv = check(cand);
-      if (!cv.ok) return null;
+      // Length alone left is style, never a reason to hand over (2026-11-28, replay of 1f69cbef: "size not declared" +
+      // "far longer" was handed over, since what was left after the size sentence went was still long).
+      if (!cv.ok && !onlyLength(cv)) return null;
+      if (!cv.ok) (trace as any).lengthAccepted = true;
       (trace as any).salvaged = pieces.length - keep.length;
       // The trace's claims are the SENT text's (2026-11-23, replay 6: salvaged clean replies counted as invented sent);
       // the drafts' failures stay in claimsDrafts for the invented-in-draft count.

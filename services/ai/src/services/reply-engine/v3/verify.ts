@@ -127,6 +127,19 @@ const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
   ["size", SIZE_IN_TEXT],
 ];
 
+/**
+ * The sentences of a reply that state the fact an "undeclared" reason names ("the reply states a size it did not
+ * declare..."): by the same patterns the check found it with (price, stock, material, status, size). For the engine's
+ * salvage, which drops failing sentences: an undeclared fact has no claim value to find its sentence by.
+ */
+export function statesUndeclared(reason: string, sentence: string): boolean {
+  const m = /^the reply states an? (\w+) it did not declare/.exec(String(reason ?? ""));
+  if (!m) return false;
+  if (m[1] === "price") return PRICE_IN_TEXT.test(sentence);
+  const re = UNDECLARED.find(([k]) => k === m[1])?.[1];
+  return !!re && re.test(sentence);
+}
+
 /** A sentence that says the store has, makes or sells something (in a size): an availability claim, never her need. */
 const ASSERTS_AVAILABLE = /(?<![\u0590-\u05FF])(?:יש(?:\s+לנו)?|קיים|קיימת|קיימים|קיימות|מגיע(?:ה|ים|ות)?\s+ב|זמינ(?:ה|ים|ות)?|זמין|מייצרים|מייצרת|מייצר|מוכרים|אפשר\s+להזמין|ניתן\s+להזמין|אפשר\s+לקבל|ניתן\s+לקבל)(?![\u0590-\u05FF])|\b(?:we\s+have|in\s+stock|available\s+in|comes?\s+in|we\s+make|we\s+sell|can\s+(?:be\s+)?order(?:ed)?)\b/iu;
 /** A source that says the business makes to measure: then her own size is one it can make. */
