@@ -26,6 +26,7 @@
  * The markdown holds customer messages: it is written to --out for the person
  * the replay is for. The console prints the numeric summary only.
  */
+import { reasonBucket, firstDraftReasons, tallyBuckets, bucketTable, type BucketTally } from "./replay-reask-kinds";
 import fs from "fs";
 import { AsyncLocalStorage } from "async_hooks";
 import { prisma, withCrossTenantAccess, withHistoricalRecords } from "@chatcenter/shared";
@@ -99,6 +100,8 @@ export const newTally = (): EngineTally => ({ turns: 0, errors: 0, ms: [], calls
  */
 const STYLE_REASON = /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|asks again for/i;
 export const factReasons = (reasons: unknown): string[] => (Array.isArray(reasons) ? reasons.map(String) : []).filter((x) => !STYLE_REASON.test(x));
+const bucketTally: BucketTally = {};
+
 /** A first draft with a fact no source holds: v2's gate3 factual problems, v3's failed claims (caught, re-asked). */
 const V2_INVENTED = /^(?:ungrounded_|unread_|price_of_other_product|order_state_unread|material)/;
 export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: number, sentAfter: string[]): void {
@@ -790,6 +793,7 @@ async function main() {
           const took = Date.now() - v0;
           tallyTurn(tally.v3, "v3", r, took, t.sentAfter);
           const tr = r.trace ?? {};
+          tallyBuckets(bucketTally, tr);
           const v3Judge = await judgeReply("v3", t, r.reply);
           md.push(
             ...(args.engine === "v3" ? [`**Customer:** ${oneLine(t.body)}`, "", `**Actually sent:** ${t.sentAfter.length ? t.sentAfter.map((x) => oneLine(x, 400)).join(" / ") : "(nothing)"}`, ""] : []),
@@ -800,6 +804,8 @@ async function main() {
             // The resolve round (2026-11-27): per turn, whether it ran, why, and what it gave.
             ...(tr.resolveRound ? [`- v3 resolve: ${tr.resolveRound.ok ? "draft ok" : "draft failed"}; why: ${oneLine(tr.resolveRound.why, 200)}${tr.resolveRound.modelHandoff ? `; model handoff: ${oneLine(tr.resolveRound.modelHandoff, 120)}` : ""}${tr.resolveRound.stillHandoff ? `; still handed over: ${oneLine(tr.resolveRound.stillHandoff, 160)}` : ""}`] : tr.outcome === "handoff" ? [`- v3 resolve: not run (allowed reason or no time)`] : []),
             ...(tr.styleOnlySent ? [`- v3 style only: sent (${tr.styleOnlySent})`] : []),
+            // The first draft's reasons, by kind (the line below holds the final draft's).
+            ...(firstDraftReasons(tr).length ? [`- v3 first draft: ${firstDraftReasons(tr).map((x) => `[${reasonBucket(x)}] ${oneLine(x, 120)}`).join("; ")}${tr.styleOnlyReask ? " (style only)" : ""}`] : []),
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${tr.salvaged ? `; salvaged ${tr.salvaged} (drafts failed: ${(tr.claimsDrafts ?? []).map((x: any) => x?.failed ?? 0).join(",")})` : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
@@ -850,6 +856,8 @@ async function main() {
   }
   if (args.engine !== "v2") {
     md.push("", ...compareTable(tally.v2, tally.v3));
+    md.push("", ...bucketTable(bucketTally));
+    console.log(`[replay] re-ask kinds ${JSON.stringify(bucketTally)}`);
     console.log(`[replay] engines ${JSON.stringify({ v2: { ...tally.v2, ms: undefined, p50: pct(tally.v2.ms, 50), p95: pct(tally.v2.ms, 95) }, v3: { ...tally.v3, ms: undefined, p50: pct(tally.v3.ms, 50), p95: pct(tally.v3.ms, 95) } })}`);
   }
   if (args.judge) {

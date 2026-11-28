@@ -157,3 +157,24 @@ describe("★ length is style, never a hand-over (2026-11-26, replay of 3470dd85
     expect((r.trace as any).lengthAccepted).toBeUndefined();
   });
 });
+
+describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e: 5 second drafts still too long)", () => {
+  it("the word limit, and one short reply of theirs as its measure; the reason keeps its start", async () => {
+    const { lengthReason, styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
+    const r = lengthReason(5, ["היי! כן, יש במלאי 🙂", "בוקר טוב, ההזמנה יוצאת היום ותגיע תוך יומיים לכתובת שמסרת לנו בהזמנה באתר", "כן"]);
+    expect(r).toMatch(/^the reply is far longer than this business writes/);
+    expect(r).toContain("at most 12 words");
+    expect(r).toContain("\"היי! כן, יש במלאי 🙂\"");
+    expect(r).not.toContain("ההזמנה יוצאת");
+    expect(styleOnlyFailure({ failed: [{ reason: r }] })).toBe(true);
+    expect(lengthReason(5, [])).toContain("at most 12 words");
+  });
+  it("★ on the turn: the re-ask the model gets says the number", async () => {
+    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
+    H.history = [];
+    const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים.";
+    const d = deps([respond({ reply: LONG }), respond({ reply: "אפשר להצטרף באתר ולקבל הטבות." }, "r2")], { knowledge: vi.fn(async () => "") });
+    await runV3Turn({ ...IN, incomingMessage: "יש הטבות למועדון?" } as any, d);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 12 words/);
+  });
+});

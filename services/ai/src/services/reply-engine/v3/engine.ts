@@ -12,7 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice, tooLongLimit, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
@@ -495,6 +495,18 @@ export function encodedLinks(text: string): string {
     try { return encodeURI(d) + tail; } catch { return u; }
   });
 }
+/**
+ * The length re-ask with its target (2026-11-28, replay of 0af15c3e: on a ~5-word business the second draft was still
+ * "far longer" in 5 turns; "in a few words" gave the model no number). The most words a reply of theirs runs to, and
+ * one of their own short replies as the measure of it (for its length, never its words: a copied example is its own
+ * re-ask). The reason keeps its start, which the length-only and style-only rules read.
+ */
+export function lengthReason(medianWords: number, examples: string[] = []): string {
+  const limit = tooLongLimit(medianWords);
+  const n = (x: string) => x.split(/\s+/).filter(Boolean).length;
+  const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
+  return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
+}
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
   return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search/.test(String(f.reason ?? "")));
 }
@@ -970,7 +982,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const copied = copiedExample(o.reply, voiceExamples);
       // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
       if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming })) {
-        st.push(`the reply is far longer than this business writes (its people usually write about ${voiceMedian} words): say the same answer in a few words, the way they would`);
+        st.push(lengthReason(Number(voiceMedian), voiceExamples));
         (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
       }
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
