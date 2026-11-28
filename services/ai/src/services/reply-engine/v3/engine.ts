@@ -46,7 +46,7 @@ import { BANNED_HE } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
-import { pickCards, stageV3Cards, namedByWord, type CardTurn, type ShownProduct } from "./cards";
+import { pickCards, stageV3Cards, namedByWord, namedInReply, FOLLOW_UP_ASK, type CardTurn, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
 import { businessLanguage } from "../../business-language";
@@ -573,10 +573,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // search ran, and it was handed over; "בנדנה" is her category): when no fixed product word is in the message, the
   // store's category names and held titles are, so its products are read. Bounded; late or failed, no cue.
   let kw2 = kw1;
-  if (!kw1.products && !skipModel && !discovery.noCards && storePlatform && d.storeNames && !smallTalk(incoming)) {
+  // A short ask about the product in play that names none of the store's words ("מה המחיר ?", "איפה המוצר ?"; 2026-11-28,
+  // prod, Teva: the store was searched for "המחיר" and "איפה המוצר", the lupin flour was lost, and "where" was handed
+  // over): the search is for the product in focus, not the literal words.
+  const inPlay = ((state.offeredItems ?? []) as any[]).length > 0;
+  const askCandidate = inPlay && FOLLOW_UP_ASK.test(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 5;
+  let aboutFocus = false;
+  if ((!kw1.products || askCandidate) && !skipModel && !discovery.noCards && storePlatform && d.storeNames && !smallTalk(incoming)) {
     const pt = await productTurnP;
     const names = pt ? await Promise.race([d.storeNames(input.tenantId, pt, locale).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), V3_STORE_NAMES_MS))]) : null;
-    if (names && namesStoreWord(incoming, names)) kw2 = { ...kw1, products: true, why: [...kw1.why, "products:store_word"] };
+    const storeWord = !!names && namesStoreWord(incoming, names);
+    if (storeWord && !kw1.products) kw2 = { ...kw1, products: true, why: [...kw1.why, "products:store_word"] };
+    // Unread names (late, failed): not known to be about the focus; the literal search stands.
+    if (askCandidate && names && !storeWord) { aboutFocus = true; kw2 = { ...kw2, products: true, why: [...kw2.why, "products:focus_ask"] }; }
   }
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
@@ -594,14 +603,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
   const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
-  const focusRef = focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : String(lastShown?.ref ?? "");
+  // A focus title no longer among the shown products falls back to the last shown, never to none.
+  const focusRef = (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
+  const focusTitle = focus || String(lastShown?.title ?? "");
   // A turn with no words (a sticker, "[Unknown message]") after a real question (2026-11-26, replay: Teva's nuts turn
   // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
   // customer's latest worded message instead.
   const hasWords = (t: string) => /[\p{L}]{2,}/u.test(String(t ?? "").replace(/\[[^\]]*\]/g, " "));
   const searchText = hasWords(incoming) ? incoming : ([...inboundAll].reverse().find(hasWords) ?? incoming);
   const queryFrom = searchText !== incoming ? "last_worded_message" : null;
-  const query = [searchText, focus].filter(Boolean).join(" ").slice(0, 400);
+  const query = (aboutFocus && focusTitle ? focusTitle : [searchText, focus].filter(Boolean).join(" ")).slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
@@ -722,6 +733,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
+  if (aboutFocus) (trace as any).focusAsk = true;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (imageParts.length) (trace as any).images = imageParts.length;
@@ -1308,9 +1320,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.handoffWhy = handoff;
   const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
   const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));
-  // Named by its title or its first words (the model shortens titles).
-  const named = (t: string) => !!t && !!reply && (reply.includes(t) || (t.split(/\s+/).slice(0, 3).join(" ").length >= 6 && reply.includes(t.split(/\s+/).slice(0, 3).join(" "))));
-  const shown = pf.shown.filter((s) => named(s.title));
+  // The products the reply names, by the cards' own reading (cards.ts namedInReply: its title, its model word, or its
+  // whole head in the model's own words). None named and the product in focus was read for an answer: it stays in focus
+  // (2026-11-28, prod, Teva: "29 ש״ח לקילו" named nothing and the next turn had no product to read).
+  const namedNow = reply ? namedInReply(reply, pf.shown) : [];
+  const shown = namedNow.length ? namedNow : !handoff && reply && pf.focus ? [pf.focus] : [];
   const card = nextCard(state, out?.card ?? null, {
     inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
     actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
@@ -1318,7 +1332,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
   // gate, beside the state write. The reply text is not changed by them.
-  let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[] } | null = null;
+  let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[]; focusKept?: boolean } | null = null;
   const cardsP = (async () => {
     if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { cards: [], why: "not_an_answer" };
     const pt = await productTurnP;
@@ -1336,9 +1350,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         new Promise<null>((r) => setTimeout(() => r(null), V3_CATALOGUE_READ_MS)),
       ]);
     }
-    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue });
+    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming });
     // What it chose from: the search hits and the held catalogue, and the products it named.
-    cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`) };
+    cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`), ...(pick.focusKept ? { focusKept: true } : {}) };
     return stageV3Cards(pt, pick.refs);
   })().catch(() => ({ cards: [] as any[], why: "error" }));
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);

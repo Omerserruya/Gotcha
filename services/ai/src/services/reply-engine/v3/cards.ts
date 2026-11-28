@@ -167,14 +167,94 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
   return out;
 }
 
-export interface CardPick { refs: CardRef[]; pool: number; named: string[] }
+/**
+ * The products whose whole name head the reply says (2026-11-28, prod, Teva: "כן - קמח תורמוס לבן מתוק, במשקל" with the
+ * product in the pool and no card). namedByWord reads a pool of one kind of product (six lupin flours) as brand words
+ * and qualifiers and so finds no model word left; the head said in full names the product whatever the pool.
+ * In the reply's words, never those of a clause that sets a product aside:
+ *   - every letter word of the head (two or more) is said, in any order, each with at most one Hebrew prefix letter,
+ *     words of the model's own between them or not ("קמח תורמוס לבן מתוק, במשקל" names "קמח תורמוס במשקל")
+ *   - a head of four words or more with one not said is named when no product's whole head is said and it is the only
+ *     such product ("קמח תורמוס לבן מתוק" for "קמח תורמוס לבן מתוק אורגני")
+ *   - a head whose words are all inside another named head's is not named beside it (the longer name is the product)
+ *   - two listings with the same head: a true tie names none (as namedByWord)
+ * Only when nothing else named a product (title, model word, a cited source, a link): the finer readings come first.
+ */
+export function namedByHead(reply: string, pool: ShownProduct[]): Array<{ p: ShownProduct; pos: number }> {
+  // The reply's words outside the clauses that set a product aside, each at its place in the reply. The whole reply,
+  // not one clause: "קמח תורמוס לבן מתוק, במשקל" says the head of "קמח תורמוס במשקל" across a comma.
+  const ts = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].filter((m) => !SETS_ASIDE.test(m[0]))
+    .flatMap((m) => tok(m[0]).map((t) => ({ w: t.w, at: (m.index ?? 0) + t.at })));
+  const at = (w: string) => ts.findIndex((t) => same(t.w, w));
+  const full: Array<{ p: ShownProduct; words: string[]; pos: number }> = [];
+  const near: Array<{ p: ShownProduct; words: string[]; pos: number }> = [];
+  for (const p of pool) {
+    const words = [...new Set(headOf(p.title))];
+    if (words.length < 2) continue;
+    const said = words.map(at).filter((i) => i >= 0);
+    // Its place: its last word said ("סמובי אדם או סמובי אריאל": the shared brand word is not where either is named).
+    const pos = said.length ? ts[Math.max(...said)].at : 0;
+    if (said.length === words.length) full.push({ p, words, pos });
+    else if (words.length >= 4 && said.length === words.length - 1) near.push({ p, words, pos });
+  }
+  const keep = (xs: typeof full) => xs.filter((x) => !xs.some((y) => y.words.length > x.words.length && x.words.every((w) => y.words.includes(w))));
+  // Two listings with the same head: a true tie names none (as namedByWord).
+  const unique = (xs: typeof full) => xs.filter((x) => xs.filter((y) => [...y.words].sort().join(" ") === [...x.words].sort().join(" ")).length === 1);
+  const chosen = full.length ? unique(keep(full)) : near.length === 1 ? near : [];
+  return chosen.map((x) => ({ p: x.p, pos: x.pos }));
+}
+
+/** A product whose head is inside a longer head the reply says whole: the longer name is the one named. */
+function outnamedBy(reply: string, pool: ShownProduct[]): (p: ShownProduct) => boolean {
+  const whole = namedByHead(reply, pool).map((x) => new Set(headOf(x.p.title)));
+  return (p) => {
+    const h = [...new Set(headOf(p.title))];
+    return whole.some((w) => w.size > h.length && h.every((x) => w.has(x)));
+  };
+}
+
+/**
+ * The pool's products the reply names, in its order, each once: by its title or first words, by its model word, or by
+ * its whole head (namedByHead). One reading for the cards and for the conversation's product in focus (engine.ts), so a
+ * product carded is the product the next turn's "מה המחיר?" or "איפה המוצר?" is about.
+ */
+export function namedInReply(reply: string, pool: ShownProduct[]): ShownProduct[] {
+  const r = String(reply ?? "");
+  if (!r.trim()) return [];
+  const keptText = [...r.matchAll(/[^,.;:!?\n]+/g)].map((m) => m[0]).filter((c) => !SETS_ASIDE.test(c)).join(" | ");
+  const hits: Array<{ p: ShownProduct; pos: number }> = [];
+  const outnamed = outnamedBy(r, pool);
+  for (const p of pool) {
+    if (!named(keptText, p.title) || outnamed(p)) continue;
+    const t = String(p.title).replace(/[‐-―−]/g, "-");
+    hits.push({ p, pos: r.indexOf(t) >= 0 ? r.indexOf(t) : r.indexOf(t.split(/\s+/).slice(0, 3).join(" ")) });
+  }
+  for (const x of namedByWord(r, pool)) hits.push({ p: x.p, pos: x.pos });
+  if (!hits.length) for (const x of namedByHead(r, pool)) hits.push(x);
+  hits.sort((a, b) => a.pos - b.pos);
+  const seen = new Set<string>();
+  return hits.filter((h) => !seen.has(h.p.ref) && !!seen.add(h.p.ref)).map((h) => h.p);
+}
+
+/**
+ * The customer asks about the product in play without naming it (2026-11-28, prod, Teva: "מה המחיר ?" and then
+ * "איפה המוצר ?" after the lupin flour): its price, its page, where to buy it, its stock.
+ */
+export const FOLLOW_UP_ASK = /(?<![\u0590-\u05FF])(?:[וה]?מחיר|כמה\s+(?:זה\s+)?עולה|עולה|איפה|היכן|קישור|לינק|להזמין|לקנות|אפשר\s+לקנות|במלאי|מלאי|יש\s+במלאי|price|cost|how\s+much|where|link|buy|order\s+it|in\s+stock)(?![\u0590-\u05FF\p{L}])/iu;
+
+export interface CardPick { refs: CardRef[]; pool: number; named: string[]; focusKept?: boolean }
 
 /** The products the reply is about, in its order, each once, capped. */
-export function cardRefs(i: { reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null }): CardRef[] {
+type PickInput = {
+  reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null;
+  /** The product in focus, read this turn (prefetch's focus product), and the customer's message. */
+  focus?: ShownProduct | null; incoming?: string;
+};
+export function cardRefs(i: PickInput): CardRef[] {
   return pickCards(i).refs;
 }
 /** cardRefs, with what it chose from (for the trace: the next "no_product" is explained). */
-export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null }): CardPick {
+export function pickCards(i: PickInput): CardPick {
   const reply = String(i.reply ?? "");
   const poolMap = new Map<string, ShownProduct>();
   for (const p of [...i.shown, ...(i.catalogue ?? [])]) if (p?.ref && p.title && !poolMap.has(p.ref)) poolMap.set(p.ref, p);
@@ -187,8 +267,9 @@ export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3C
     if (s && !bySlug.has(s)) bySlug.set(s, p);
   }
   const keptText = [...reply.matchAll(/[^,.;:!?\n]+/g)].map((m) => m[0]).filter((c) => !SETS_ASIDE.test(c)).join(" | ");
+  const outnamed = outnamedBy(reply, pool);
   for (const p of i.shown) {
-    if (!named(keptText, p.title)) continue;
+    if (!named(keptText, p.title) || outnamed(p)) continue;
     const t = String(p.title).replace(/[‐-―−]/g, "-");
     const pos = reply.indexOf(t) >= 0 ? reply.indexOf(t) : reply.indexOf(t.split(/\s+/).slice(0, 3).join(" "));
     at.push({ pos, ref: { productId: p.ref }, key: `id:${p.ref}` });
@@ -206,6 +287,16 @@ export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3C
     const p = bySlug.get(slug);
     at.push(p ? { pos: m.index ?? 0, ref: { productId: p.ref }, key: `id:${p.ref}` } : { pos: m.index ?? 0, ref: { handle: slug }, key: `slug:${slug}` });
   }
+  // Nothing named by its title, model word, a cited source or a link: its whole head in the model's own words.
+  if (!at.length) for (const x of namedByHead(reply, pool)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
+  // cites it: its card again, so the price and the way to it stay beside the answer (2026-11-28, prod, Teva).
+  let focusKept = false;
+  const f = i.focus;
+  if (!at.length && f?.ref) {
+    const cites = (i.claims ?? []).some((c) => c?.kind !== "action" && sourceProductId(i.sources.get(String(c?.sourceId ?? ""))) === f.ref);
+    if (cites || FOLLOW_UP_ASK.test(String(i.incoming ?? ""))) { at.push({ pos: 0, ref: { productId: f.ref }, key: `id:${f.ref}` }); focusKept = true; if (!poolMap.has(f.ref)) poolMap.set(f.ref, f); }
+  }
   at.sort((a, b) => a.pos - b.pos);
   const seen = new Set<string>();
   const out: CardRef[] = [];
@@ -216,7 +307,7 @@ export function pickCards(i: { reply: string; shown: ShownProduct[]; claims: V3C
     if (out.length >= V3_CARD_CAP) break;
   }
   const titleOf = (r: CardRef) => (r.productId ? poolMap.get(r.productId)?.title : null) ?? r.handle ?? "";
-  return { refs: out, pool: pool.length, named: out.map((r) => String(titleOf(r)).slice(0, 80)) };
+  return { refs: out, pool: pool.length, named: out.map((r) => String(titleOf(r)).slice(0, 80)), ...(focusKept ? { focusKept } : {}) };
 }
 
 /** The cards for these products through the conversation's own stager; [] on any failure or past the timeout. */

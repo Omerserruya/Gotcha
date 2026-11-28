@@ -13,7 +13,9 @@ export interface PrefetchDeps {
   focusProduct?: (() => Promise<any>) | null;
   orders: (() => Promise<any>) | null;
 }
-export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }> }
+export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }>;
+  /** The product in focus as read this turn (shown's first), or null. */
+  focus?: { ref: string; title: string; url?: string | null; handle?: string | null } | null }
 
 /** Each knowledge chunk alone. The context's sources are "### Source N: <title>[ (weak match ...)]\n<text>". */
 export const KNOWLEDGE_EACH = 2500;
@@ -78,7 +80,9 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     i.cues.knowledge || i.cues.products ? timed("knowledge", () => i.deps.knowledge(i.query)) : Promise.resolve(null),
     i.cues.products && i.deps.products ? timed("products", () => i.deps.products!(i.query)) : Promise.resolve(null),
     i.cues.orders && i.deps.orders ? timed("orders", () => i.deps.orders!()) : Promise.resolve(null),
-    i.cues.products && i.deps.focusProduct ? timed("focus", () => i.deps.focusProduct!()) : Promise.resolve(null),
+    // Any question reads the product in play, not only one the product cue saw (2026-11-28, prod, Teva: "מה המחיר ?"
+    // and "איפה המוצר ?" are about the lupin flour; the literal words searched the store and found nothing).
+    (i.cues.products || i.cues.knowledge) && i.deps.focusProduct ? timed("focus", () => i.deps.focusProduct!()) : Promise.resolve(null),
   ]);
   // One block per knowledge source, each its own id, in the search's own order (2026-11-23, dev: the hours were the
   // eighth source of a 10,074-character context cut at 6,000 into one block, so the model never saw them).
@@ -111,5 +115,5 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     blocks.push({ id, title: `The customer's order ${o?.number ?? o?.order_number ?? o?.id ?? ""}`.trim(), text: text.slice(0, 1800) });
     sources.set(id, { id, kind: "order", text });
   });
-  return { blocks, sources, ms, late, shown, knowledge: kHeads };
+  return { blocks, sources, ms, late, shown, knowledge: kHeads, focus: focusItems.length ? shown[0] ?? null : null };
 }

@@ -2101,3 +2101,103 @@ describe("★ the c8c00fd3 replay (2026-11-27)", () => {
     expect(meta).toMatch(/the customer wants a call/);
   });
 });
+
+describe("★ the product in play across turns (2026-11-28, prod, Teva ..825d33: lupin flour named, no card; price, then \"where\" handed over)", () => {
+  const LUPIN = { id: 1141, name: "קמח תורמוס במשקל", price: "29", stock_status: "instock", permalink: "https://teva.example.co.il/product/lupin-flour/", slug: "lupin-flour", description: "קמח תורמוס טחון" };
+  const OTHERS = [
+    { id: 1201, name: "קמח כוסמין במשקל", price: "18", permalink: "https://teva.example.co.il/product/spelt/", slug: "spelt" },
+    { id: 1202, name: "קמח חומוס במשקל", price: "16", permalink: "https://teva.example.co.il/product/chickpea/", slug: "chickpea" },
+    { id: 1203, name: "תורמוס מבושל", price: "12", permalink: "https://teva.example.co.il/product/lupin/", slug: "lupin" },
+    { id: 1204, name: "פתיתי תורמוס", price: "22", permalink: "https://teva.example.co.il/product/flakes/", slug: "flakes" },
+    { id: 1205, name: "קמח תורמוס אורגני 500 גרם", price: "34", permalink: "https://teva.example.co.il/product/organic/", slug: "organic" },
+  ];
+  const HOSTS = new Set(["teva.example.co.il"]);
+  function cardTurn() {
+    const staged: any[] = [];
+    const sendShopifyProducts = vi.fn(async ({ products }: any) => { staged.length = 0; staged.push({ messageType: "woo_product", body: String(products[0]?.productId ?? ""), metadata: { source: "ai_bot", commerce: { kind: "woo_commerce", products } } }); return { ok: true }; });
+    return { staged, sendShopifyProducts };
+  }
+  /** One turn on the web chat; the state the last turn saved is the next turn's. */
+  async function turn(ask: string, reply: any, listed: any[]) {
+    if (H.saved.length) H.state = H.saved.at(-1);
+    H.conv = { channel: "WEBCHAT" };
+    const t = cardTurn();
+    const adapter = vi.fn(async (o: any) => o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: String(o.args?.product_id) === "1141" ? LUPIN : null }
+      : /list_products/.test(o.toolFunctionName) ? { ok: true, result: listed } : { ok: true, result: [] });
+    const d = deps([respond(reply)], { adapter, productTurn: vi.fn(async () => t), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => null), readCatalogue: vi.fn(async () => null), storeNames: vi.fn(async () => ["קמחים", "קטניות", "קמח תורמוס במשקל", "תורמוס מבושל"]), knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say(ask), d);
+    return { r, t, adapter };
+  }
+  const cardIds = (t: any) => (t.sendShopifyProducts.mock.calls.at(-1)?.[0]?.products ?? []).map((p: any) => p.productId);
+
+  it("★ ask -> price -> where: a card each turn, the price beside it, the link answered, no hand-over", async () => {
+    // 1. The model's own words for the product ("לבן מתוק" is not in its title), the title's words across a comma.
+    const t1 = await turn("יש קמח תורמוס ?", { reply: "כן - קמח תורמוס לבן מתוק, במשקל.", claims: [] }, [LUPIN, ...OTHERS]);
+    expect(t1.r.trace.handoffWhy).toBeNull();
+    expect(cardIds(t1.t)).toEqual(["1141"]);
+    expect((H.saved.at(-1) as any).offeredItems.map((o: any) => o.ref)).toContain("1141");
+
+    // 2. "מה המחיר ?": the product in focus is read by its id and searched by its name, not by "המחיר".
+    const t2 = await turn("מה המחיר ?", { reply: "29 ש״ח לקילו.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, []);
+    expect(t2.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1141" });
+    const q2 = String(t2.adapter.mock.calls.find((c: any) => /list_products/.test(c[0].toolFunctionName))?.[0].args?.query ?? "");
+    expect(q2).toMatch(/תורמוס/);
+    expect(q2).not.toMatch(/המחיר/);
+    expect((t2.r.trace as any).focusAsk).toBe(true);
+    expect(t2.r.trace.handoffWhy).toBeNull();
+    expect(cardIds(t2.t)).toEqual(["1141"]);
+
+    // 3. "איפה המוצר ?": still the lupin flour, its page in the context, and its card.
+    const t3 = await turn("איפה המוצר ?", { reply: "אפשר להזמין אותו באתר, בכרטיס כאן למטה.", claims: [] }, []);
+    expect(t3.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1141" });
+    expect(JSON.stringify(t3.adapter.mock.calls)).not.toMatch(/איפה המוצר/);
+    expect(t3.r.trace.handoffWhy).toBeNull();
+    expect(cardIds(t3.t)).toEqual(["1141"]);
+    expect((t3.r.trace as any).productCards).toMatchObject({ staged: 1, focusKept: true });
+  });
+
+  it("a focus title no longer among the shown products falls back to the last shown, not to none", async () => {
+    H.saved = [{ ...H.state, facts: { "_v3.focus": "קמח תורמוס לבן מתוק" }, offeredItems: [{ ref: "1141", title: "קמח תורמוס במשקל" }] }];
+    const t = await turn("מה המחיר ?", { reply: "29 ש״ח לקילו.", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, []);
+    expect(t.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1141" });
+    expect(cardIds(t.t)).toEqual(["1141"]);
+  });
+  it("a follow-up that names another of the store's products is searched by its words, and no focus card", async () => {
+    await turn("יש קמח תורמוס ?", { reply: "כן - קמח תורמוס לבן מתוק, במשקל.", claims: [] }, [LUPIN, ...OTHERS]);
+    const t = await turn("מה המחיר של קמחים אחרים?", { reply: "יש קמח כוסמין במשקל ב-18 ש״ח.", claims: [{ kind: "price", value: "18", sourceId: "P2" }] }, [OTHERS[0]]);
+    expect((t.r.trace as any).focusAsk).toBeUndefined();
+    expect(cardIds(t.t)).toEqual(["1201"]);
+  });
+});
+
+describe("★ namedByHead / namedInReply (2026-11-28, Teva)", () => {
+  const P = (ref: string, title: string) => ({ ref, title });
+  const POOL = [P("1", "קמח תורמוס במשקל"), P("2", "קמח כוסמין במשקל"), P("3", "תורמוס מבושל"), P("4", "קמח תורמוס"), P("5", "פתיתי תורמוס")];
+  it("the head's words said in the model's own order and words, across a comma", async () => {
+    const { namedByHead, namedInReply } = await import("../services/reply-engine/v3/cards");
+    expect(namedByHead("כן - קמח תורמוס לבן מתוק, במשקל.", POOL).map((x) => x.p.ref)).toEqual(["1"]);
+    // Beside a two-word "קמח תורמוס" listing too: the longer head said whole is the one named.
+    expect(namedInReply("כן - קמח תורמוס לבן מתוק, במשקל.", POOL).map((p) => p.ref)).toEqual(["1"]);
+    const { pickCards } = await import("../services/reply-engine/v3/cards");
+    expect(pickCards({ reply: "כן - קמח תורמוס לבן מתוק, במשקל.", shown: POOL, claims: [], sources: new Map(), hosts: new Set() }).refs).toEqual([{ productId: "1" }]);
+  });
+  it("two listings with the same head: none", async () => {
+    const { namedByHead } = await import("../services/reply-engine/v3/cards");
+    expect(namedByHead("קמח תורמוס במשקל", [...POOL, P("9", "קמח תורמוס במשקל - 1 ק\"ג")]).map((x) => x.p.ref)).toEqual([]);
+  });
+  it("the shorter head inside a longer named one is not named beside it; alone it is", async () => {
+    const { namedByHead } = await import("../services/reply-engine/v3/cards");
+    expect(namedByHead("יש קמח תורמוס", POOL).map((x) => x.p.ref)).toEqual(["4"]);
+  });
+  it("a clause that sets it aside names nothing; one word of a two-word head names nothing", async () => {
+    const { namedByHead } = await import("../services/reply-engine/v3/cards");
+    expect(namedByHead("זה לא קמח תורמוס במשקל", POOL)).toEqual([]);
+    expect(namedByHead("יש לנו תורמוס", POOL)).toEqual([]);
+  });
+  it("a long head one word short: named only when nothing is said whole and the near ones share their head", async () => {
+    const { namedByHead } = await import("../services/reply-engine/v3/cards");
+    const L = [P("a", "קמח תורמוס לבן מתוק אורגני"), P("b", "קמח תורמוס לבן מר אורגני")];
+    expect(namedByHead("קמח תורמוס לבן מתוק", L).map((x) => x.p.ref)).toEqual(["a"]);
+    expect(namedByHead("קמח תורמוס לבן אורגני", L)).toEqual([]);
+  });
+});
