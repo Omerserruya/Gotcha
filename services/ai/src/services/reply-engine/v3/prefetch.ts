@@ -2,6 +2,7 @@
  * The prefetch (the doc's component 5): in parallel, each part under its own timeout; a part that is late or fails is
  * left out. Knowledge, products and orders run only on their cue. Each block carries an id the claims cite.
  */
+import { readableLinks, cutOutsideLinks } from "./links";
 import type { Cues } from "./cues";
 import type { ContextBlock } from "./prompt";
 import type { V3Source } from "./verify";
@@ -105,10 +106,11 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     knowledgeSources(kn).forEach((k, n) => {
       if (total >= KNOWLEDGE_TOTAL) return;
       const id = `K${n + 1}`;
-      const text = k.text.slice(0, Math.min(KNOWLEDGE_EACH, KNOWLEDGE_TOTAL - total));
+      // Its links decoded and whole: never a link cut mid-escape for the model to copy (2026-11-28, chanivainberger).
+      const text = cutOutsideLinks(readableLinks(k.text), Math.min(KNOWLEDGE_EACH, KNOWLEDGE_TOTAL - total));
       total += text.length;
       blocks.push({ id, title: `Knowledge: ${k.title}`.slice(0, 120), text });
-      sources.set(id, { id, kind: "knowledge", text: k.text });
+      sources.set(id, { id, kind: "knowledge", text: readableLinks(k.text) });
       kHeads.push({ id, title: k.title.slice(0, 40), head: k.text.replace(/\s+/g, " ").slice(0, 60) });
     });
   }

@@ -11,6 +11,7 @@
  * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
  * finishes so what was done is reported truthfully.
  */
+import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
@@ -742,7 +743,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
-  const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12);
+  // Earlier lines' links decoded, a cut one taken out: the model copies from history too (2026-11-28, chanivainberger).
+  const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12)
+    .map((m: any) => (typeof m?.content === "string" ? { ...m, content: readableLinks(m.content) } : m));
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
   // The customer's images of this turn, as image input (2026-11-27, item D). The turn's own messages when known, else
   // the latest inbound.

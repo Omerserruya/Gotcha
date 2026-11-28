@@ -2353,3 +2353,19 @@ describe("★ a size the customer gave (2026-11-28, prod replay: \"120 ס״מ ר
     expect(verifyTurn({ reply: "יש לנו מפה ברוחב 120 ס״מ.", claims: [{ kind: "size", value: "120 ס״מ", sourceId: "customer" }], sources: none, handoff: false, customerSaid: "120 ס\"מ" }).failed).toHaveLength(1);
   });
 });
+
+describe("★ a link in the history reaches the model decoded (2026-11-28, chanivainberger)", () => {
+  it("our earlier line's encoded link is read decoded; a cut one is gone", async () => {
+    const ENC = "https://chanivainberger.co.il/product/%d7%a2%d7%99%d7%a4%d7%a8%d7%95%d7%9f/";
+    H.history = [
+      { direction: "INBOUND", body: "יש עיפרון?", createdAt: new Date(Date.now() - 60_000) },
+      { direction: "OUTBOUND", body: `כן: ${ENC} וגם https://chanivainberger.co.il/product/%d7%a2%d7%9`, createdAt: new Date(Date.now() - 50_000) },
+      { direction: "INBOUND", body: "תודה, ומה המחיר?", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "בשמחה." })]);
+    await runV3Turn({ ...IN, incomingMessage: "תודה, ומה המחיר?" }, d);
+    const all = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+    expect(all).toContain("https://chanivainberger.co.il/product/עיפרון/");
+    expect(all).not.toMatch(/%d7/i);
+  });
+});

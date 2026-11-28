@@ -9,6 +9,7 @@
  * Store searches are grounded into one turn-wide envelope; the model sees keyed
  * summaries (PRODUCT_n), never raw ids or URLs.
  */
+import { readableLinks } from "./v3/links";
 import { randomUUID } from "crypto";
 import {
   prisma,
@@ -277,7 +278,8 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
   if (tool === "search_knowledge") {
     const q = String(args.query ?? "").slice(0, 300);
     const out = q ? await withTimeout(deps.knowledge(env.tenantId, q, env.aiAgentId).catch(() => ""), env.toolTimeoutMs) : "";
-    const text = out === TIMEOUT ? "" : out;
+    // Its links decoded, a cut one taken out (2026-11-28, chanivainberger: a knowledge chunk ended inside a link).
+    const text = out === TIMEOUT ? "" : readableLinks(String(out ?? ""));
     if (text) env.turn.knowledgeText.push(text);
     // Its outcome and hits on the turn audit (2026-11-23: every search read "executed" with no count, so a miss and
     // a found-but-passed answer could not be told apart).
