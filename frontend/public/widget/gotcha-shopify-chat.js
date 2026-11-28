@@ -1831,7 +1831,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         });
         socket.on("visitor:conversation", function (payload) {
           if (!payload || payload.conversationId !== S.conversationId) return;
-          if (payload.isHandedOver) S.handedOver = true;
+          if (payload.isHandedOver) markHandedOver();
           if (payload.status === "CLOSED") S.ended = true;
           render();
         });
@@ -1872,6 +1872,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     pollTimer = null;
   }
 
+  // Handed to a person (the server said so, or the visitor's own "talk to a
+  // person"): the bot is no longer writing, so nothing says it is. There is no
+  // signal yet for a person typing, so nothing is drawn for one either.
+  function markHandedOver() {
+    S.handedOver = true;
+    S.awaitingReply = false;
+  }
+
   function catchUp() {
     if (!token()) return Promise.resolve();
     var q = S.lastCursor ? "?after=" + encodeURIComponent(S.lastCursor) : "";
@@ -1882,7 +1890,9 @@ window.__gotchaShopifyChatApp = function (boot) {
           S.conversationId = data.conversationId;
           store.set("conversation", data.conversationId);
         }
-        if (data.isHandedOver) S.handedOver = true;
+        // A poll that finds the conversation with a person stops the dots even
+        // when it brings no new message (ingest renders only for new ones).
+        if (data.isHandedOver && (!S.handedOver || S.awaitingReply)) { markHandedOver(); render(); }
         if (data.status === "CLOSED") S.ended = true;
         ingest(data.messages || []);
       })
@@ -3266,7 +3276,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     var entry = { clientId: clientId(), body: body, failed: false };
     S.pending.push(entry);
     S.phase = "active";
-    S.awaitingReply = true;
+    // The dots and "typing" stand for the bot composing a reply. Once the
+    // conversation is with a person the bot does not answer, so they would
+    // promise a reply nobody is writing (Omer, 28.11).
+    S.awaitingReply = !S.handedOver;
     S.rateLimited = false;
     textarea.value = "";
     autoGrow();
@@ -3348,7 +3361,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ensureConversation()
       .then(function () { return api("/handoff", {}); })
       .then(function () {
-        S.handedOver = true;
+        markHandedOver();
         render();
       })
       // Refused (the button is off, a session that is not theirs) or failed:

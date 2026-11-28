@@ -456,7 +456,12 @@ window.__gotchaSiteMount = function (opts) {
     })
       .then(function (res) {
         var d = res.data || res;
-        return normalizeMessages(d.messages || d);
+        var messages = normalizeMessages(d.messages || d);
+        // The conversation's state beside the list, when the server sends it
+        // ({ data: [...], conversation: { isHandedOver } }). Only an explicit
+        // true is "with a person"; an older answer reads as today.
+        messages.handedOver = !!(res && res.conversation && res.conversation.isHandedOver === true);
+        return messages;
       })
       .catch(function () { return []; });
   }
@@ -486,7 +491,7 @@ window.__gotchaSiteMount = function (opts) {
             data: {
               conversationId: d.sessionId,
               status: "OPEN",
-              isHandedOver: false,
+              isHandedOver: d.isHandedOver === true || messages.handedOver === true,
               messages: messages,
             },
           };
@@ -551,7 +556,7 @@ window.__gotchaSiteMount = function (opts) {
       return Promise.resolve({ data: { messages: [] } });
     }
     return loadMessages(conversationId).then(function (messages) {
-      return { data: { conversationId: conversationId, isHandedOver: false, messages: messages } };
+      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, messages: messages } };
     });
   }
 
