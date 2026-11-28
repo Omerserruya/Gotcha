@@ -173,6 +173,24 @@ export function sizeIsTheCustomers(c: V3Claim, reply: string, customerSaid: stri
   return sentences.every((x) => !ASSERTS_AVAILABLE.test(x) || custom);
 }
 
+/** Words that say the figure is from HER document ("בחשבונית ששלחת", "בצילום", "in the receipt you sent"). */
+const HER_IMAGE = /(?<![\u0590-\u05FF])(?:ששלחת|ששלחתם|ששלחת\s+לנו|שצילמת|שצירפת|בצילום|בתמונה|בחשבונית|בקבלה|באישור|במסמך|שלך)(?![\u0590-\u05FF])|\b(?:you sent|your (?:invoice|receipt|photo|screenshot|order confirmation)|in the (?:photo|picture|screenshot|invoice|receipt))\b/iu;
+const HER_IMAGE_SOURCE = /customer|client|photo|image|picture|screenshot|upload|צילום|תמונה|לקוח|לקוחה|חשבונית|קבלה/iu;
+/**
+ * A figure read from the customer's own image (2026-11-28, prod replay: "the price '₪905.00' names no source this turn
+ * has (sourceId [customer photo])", and ₪678.75 from "צילום שהלקוחה שלחה", both handed over). Her image is no source
+ * for the store's prices: this passes only a price or fact said back as HERS, in every sentence that has its number
+ * ("בחשבונית ששלחת הסכום הוא ₪905"), on a turn whose customer sent an image, cited as from her (customer, photo...).
+ */
+export function figureIsFromHerImage(c: V3Claim, reply: string, customerImage: boolean | undefined): boolean {
+  if (!customerImage || (c?.kind !== "price" && c?.kind !== "fact")) return false;
+  if (!HER_IMAGE_SOURCE.test(String(c.sourceId ?? ""))) return false;
+  const ns = numbers(String(c.value ?? ""));
+  if (!ns.length) return false;
+  const sentences = (String(reply ?? "").match(/(?:[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).filter((x) => ns.some((n) => numbers(x).includes(n)));
+  return sentences.length > 0 && sentences.every((x) => HER_IMAGE.test(x));
+}
+
 export function sizesAreTheCustomers(reply: string, customerSaid: string | undefined, sources?: Map<string, V3Source>): boolean {
   if (!customerSaid) return false;
   const hers = customerNumbers(customerSaid);
@@ -217,12 +235,13 @@ export function countsFromPartialList(reply: string, sources: Map<string, V3Sour
   return null;
 }
 
-export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string }): VerifyResult {
+export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string; customerImage?: boolean }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
   for (const c of i.claims ?? []) {
     const why = checkClaim(c, i.sources);
     if (why && sizeIsTheCustomers(c, String(i.reply ?? ""), i.customerSaid, i.sources)) { verified++; continue; }
+    if (why && figureIsFromHerImage(c, String(i.reply ?? ""), i.customerImage)) { verified++; continue; }
     if (why) failed.push({ claim: c, reason: why }); else verified++;
   }
   const reply = String(i.reply ?? "");
@@ -248,8 +267,11 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   if (counted) failed.push({ reason: `counts the store's products from one search ("${counted}"): the search shows some of them, not all; give them as examples ("למשל") or say "at least"` });
   // An undeclared price whose number a source holds is declared for the model (2026-11-23: re-asking it cost turns).
   if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) {
-    const said = (reply.match(/\d[\d,.]*/g) ?? []).map((n) => String(Number(n.replace(/,/g, "")))).filter((n) => n !== "NaN");
+    // A sentence's own full stop is not part of its number ("₪678.75." is 678.75).
+    const said = (reply.match(/\d[\d,.]*/g) ?? []).map((n) => String(Number(n.replace(/[.,]+$/, "").replace(/,/g, "")))).filter((n) => n !== "NaN");
     const have = new Set([...i.sources.values()].filter((x) => x.kind !== "tool" || !x.action).flatMap((x) => numbers(x.text)));
+    // Her image's figures, said back as hers.
+    for (const c of i.claims ?? []) if (figureIsFromHerImage(c, reply, i.customerImage)) for (const n of numbers(String(c.value ?? ""))) have.add(n);
     if (!said.length || !said.every((n) => have.has(n))) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
   }
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no

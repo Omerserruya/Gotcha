@@ -765,6 +765,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     .map((m: any) => ({ id: String(m.id ?? ""), messageType: m.messageType ?? null, mediaUrl: m.mediaUrl ?? null, mimeType: m.metadata?.media?.mimeType ?? null }))
     .filter((m) => m.id);
   const imageParts = skipModel ? [] : await (d.images ?? turnImageParts)(input.tenantId, mediaRows).catch(() => []);
+  // She sent an image this turn or in her last messages: a figure read from it may be said back as hers (verify.ts).
+  const customerImage = imageParts.length > 0 || (history as any[]).slice(-8).some((m) => m?.direction === "INBOUND" && (!!m?.mediaUrl || /image|photo/i.test(String(m?.messageType ?? ""))));
   const userText = typeof lastUser?.content === "string" ? lastUser.content : incoming;
   const userMessage = imageParts.length
     ? { role: "user", content: [{ type: "text", text: `${userText}\n(The customer sent ${imageParts.length === 1 ? "a photo" : `${imageParts.length} photos`}: it is attached.)` }, ...imageParts] }
@@ -976,7 +978,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
-      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n") });
+      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
@@ -1062,6 +1064,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     } else if (!v.ok) {
       trace.reasked = true;
+      // The first draft's result, kept: a second draft that checks out overwrote it, and the replay could not tell what
+      // a re-ask was for (2026-11-28: 26 of 35 re-asks with no reason left).
+      (trace as any).firstDraft = { ...trace.claims, reasons: [...trace.claims.reasons] };
       messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
       messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent. The check failed: ${v.failed.map((f) => f.reason).join("; ")}. Write the reply again: state only what a source in the context or a tool result says, declare each sensitive claim with its source id, or set handoff.` });
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);

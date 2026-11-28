@@ -2369,3 +2369,27 @@ describe("★ a link in the history reaches the model decoded (2026-11-28, chani
     expect(all).not.toMatch(/%d7/i);
   });
 });
+
+describe("★ a figure from the customer's own image (2026-11-28, prod replay: '₪905.00' from [customer photo] handed over)", () => {
+  const none = new Map<string, any>();
+  const v = (reply: string, claims: any[], customerImage = true) => verifyTurn({ reply, claims, sources: none, handoff: false, customerImage });
+  it("★ said back as hers, cited as her photo, on a turn with her image: verified", () => {
+    expect(v("בחשבונית ששלחת הסכום הוא ₪905.00, ונבדוק אותו מול ההזמנה.", [{ kind: "price", value: "₪905.00", sourceId: "[customer photo]" }]).failed).toEqual([]);
+    expect(v("בצילום שצירפת מופיע ₪678.75.", [{ kind: "fact", value: "678.75", sourceId: "צילום שהלקוחה שלחה" }]).failed).toEqual([]);
+  });
+  it("as the store's price, with no image, or cited to a store source: still fails", () => {
+    expect(v("המחיר של המוצר הוא ₪905.", [{ kind: "price", value: "₪905", sourceId: "[customer photo]" }]).failed.length).toBeGreaterThan(0);
+    expect(v("בחשבונית ששלחת הסכום הוא ₪905.", [{ kind: "price", value: "₪905", sourceId: "[customer photo]" }], false).failed.length).toBeGreaterThan(0);
+    expect(v("בחשבונית ששלחת הסכום הוא ₪905.", [{ kind: "price", value: "₪905", sourceId: "P1" }]).failed.length).toBeGreaterThan(0);
+  });
+});
+
+describe("★ the trace keeps the first draft on a re-ask", () => {
+  it("a second draft that checks out leaves the first draft's reasons in trace.firstDraft", async () => {
+    const d = deps([respond({ reply: "המשטח עולה 199 ש״ח.", claims: [] }), respond({ reply: "המשטח עולה 149 ש״ח.", claims: [{ kind: "price", value: "149", sourceId: "P1" }] }, "r2")]);
+    const r = await runV3Turn(say("כמה עולה המשטח?"), d);
+    expect(r.trace.reasked).toBe(true);
+    expect((r.trace as any).firstDraft?.reasons?.length).toBeGreaterThan(0);
+    expect(r.trace.claims.failed).toBe(0);
+  });
+});
