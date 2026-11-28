@@ -462,6 +462,21 @@ export function allowedHandoffReason(h: string, trace: Record<string, any> = {})
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
 }
 /** Every failure is about how the reply reads (style lines and the soft voice checks), none about a fact. */
+/**
+ * The reply's links as every channel opens them: a link with letters outside ASCII (the context gives product links
+ * decoded so the model copies them whole; prefetch.ts readableLink) goes out percent-encoded, an already encoded
+ * part kept as it is. Nothing else of the text changes.
+ */
+export function encodedLinks(text: string): string {
+  return String(text ?? "").replace(/https?:\/\/[^\s<>"'`]+/giu, (u) => {
+    if (!/[^\x00-\x7F]/.test(u)) return u;
+    const tail = /[.,!?;:…»"'*_~)\]]+$/u.exec(u)?.[0] ?? "";
+    const core = tail ? u.slice(0, -tail.length) : u;
+    let d = core;
+    try { d = decodeURI(core); } catch { d = core; }
+    try { return encodeURI(d) + tail; } catch { return u; }
+  });
+}
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
   return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have/.test(String(f.reason ?? "")));
 }
@@ -1370,7 +1385,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
   (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)), ...(cardPick ?? {}) };
 
-  if (reply) reply = normaliseOutbound(reply);
+  if (reply) reply = encodedLinks(normaliseOutbound(reply));
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
     reply,

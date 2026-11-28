@@ -2256,3 +2256,35 @@ describe("★ a product named with words its data does not have (2026-11-28, pro
     expect(styleOnlyFailure(run("כן - קמח תורמוס לבן מתוק, במשקל."))).toBe(true);
   });
 });
+
+describe("★ product links (2026-11-28, prod replay, chanivainberger: a claim with a link cut mid-escape, \"%d7a7\", handed over)", () => {
+  const ENC = "https://chanivainberger.co.il/product/%d7%a7%d7%a8%d7%95%d7%9f-%d7%a2%d7%99%d7%a0%d7%99%d7%99%d7%9d/";
+  const DEC = "https://chanivainberger.co.il/product/קרון-עיניים/";
+  it("the context gives a product's link whole and decoded, past the 400-character cut", async () => {
+    const { readableLink } = await import("../services/reply-engine/v3/prefetch");
+    const long = `${ENC}${"%d7%90".repeat(80)}/`;
+    expect(long.length).toBeGreaterThan(400);
+    const r = readableLink(long);
+    expect(r.startsWith(DEC.slice(0, -1))).toBe(true);
+    expect(r.endsWith("/")).toBe(true);
+    expect(readableLink("https://x.co/%E0%A4%A")).toBe("https://x.co/%E0%A4%A");
+  });
+  it("★ a claim's link matches its source decoded or escaped, either side; a label word beside it is fine", () => {
+    const src = (url: string) => new Map([["T1", { id: "T1", kind: "tool" as const, text: `woocommerce.get_product ok {"permalink":"${url}","name":"קרון עיניים"}` }]]);
+    for (const [said, has] of [[DEC, ENC], [ENC, DEC], [ENC, ENC], [DEC.replace("https://", "https://www."), ENC]]) {
+      const v = verifyTurn({ reply: `הנה: ${said}`, claims: [{ kind: "fact", value: `קישור: ${said}`, sourceId: "T1" }], sources: src(has), handoff: false });
+      expect(v.failed, `${said} vs ${has}`).toEqual([]);
+    }
+  });
+  it("a link the source does not have, or one cut mid-escape, still fails", () => {
+    const sources = new Map([["T1", { id: "T1", kind: "tool" as const, text: `{"permalink":"${ENC}"}` }]]);
+    const cut = "https://chanivainberger.co.il/product/%d7a7%d7%a8";
+    expect(verifyTurn({ reply: `הנה: ${cut}`, claims: [{ kind: "fact", value: `קישור: ${cut}`, sourceId: "T1" }], sources, handoff: false }).failed).toHaveLength(1);
+  });
+  it("the reply's non-ASCII link goes out encoded; an ASCII one and the text are as written", async () => {
+    const { encodedLinks } = await import("../services/reply-engine/v3/engine");
+    expect(encodedLinks(`הנה הקישור: ${DEC}.`)).toBe(`הנה הקישור: ${ENC.replace(/%[0-9a-f]{2}/g, (m) => m.toUpperCase())}.`);
+    expect(encodedLinks(`ראו ${ENC}`)).toBe(`ראו ${ENC}`);
+    expect(encodedLinks("אין קישור כאן")).toBe("אין קישור כאן");
+  });
+});

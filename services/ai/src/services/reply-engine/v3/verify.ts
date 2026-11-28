@@ -16,7 +16,34 @@ const numbers = (s: string) => (String(s ?? "").replace(/(\d),(\d{3})/g, "$1$2")
 const stems = (w: string) => { const out = [w]; let x = w; while (/^[בהולמשכ]/.test(x) && x.length > 3) { x = x.slice(1); out.push(x); } return out; };
 const words = (s: string) => norm(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
 
+/** A link compared as a reader sees it: decoded, lower case, without its scheme, "www." or a final "/". */
+const LINK = /https?:\/\/[^\s<>"'`]+/giu;
+export function linkKey(raw: string): string {
+  let d = String(raw ?? "").replace(/[.,!?;:…»"'*_~)\]]+$/, "");
+  try { d = decodeURI(d); } catch { /* as written */ }
+  return d.toLowerCase().replace(/^https?:\/\/(?:www\.)?/, "").replace(/\/+$/, "");
+}
+/**
+ * The links in a claim's value are in the source when the source has the same link, decoded and normalised either
+ * side (2026-11-28, prod replay: a decoded vs escaped permalink). A link the source does not have fails: a broken
+ * link is never sent. The rest of the value is checked as words.
+ */
+function linksIn(value: string, source: string): { ok: boolean; rest: string } {
+  const links = String(value ?? "").match(LINK) ?? [];
+  if (!links.length) return { ok: true, rest: value };
+  const have = new Set((String(source ?? "").match(LINK) ?? []).map(linkKey));
+  return { ok: links.every((l) => have.has(linkKey(l))), rest: String(value).replace(LINK, " ") };
+}
+
 function valueIn(value: string, source: string): boolean {
+  const l = linksIn(value, source);
+  if (!l.ok) return false;
+  if (l.rest !== value) {
+    // Only a link (and words a label carries, "קישור:"): the link decides.
+    const left = words(l.rest).filter((w) => !/^(?:קישור|לינק|link|url|here|כאן)$/.test(w));
+    if (!left.length) return true;
+    value = l.rest;
+  }
   // Numbers as numbers ("2.2" splits into single digits as words): every number of the value is in the source.
   const ns = numbers(value);
   if (ns.length) {

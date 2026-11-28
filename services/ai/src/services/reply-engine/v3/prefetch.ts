@@ -43,8 +43,22 @@ const strip = (s: string) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&
 // A product's own text is where shades, undertones and materials are written (2026-11-23, replay: NE'A's shade
 // descriptions sat past the old 400-character cut): descriptions keep 1,500 characters, other strings 400.
 const LONG_TEXT = new Set(["description", "short_description", "body_html", "descriptionHtml"]);
+/** A link's keys: kept whole, and decoded, so the model copies the letters, never a run of %-escapes. */
+const LINK_KEYS = new Set(["permalink", "url"]);
+/**
+ * A link as a reader writes it (2026-11-28, prod replay, chanivainberger: a Hebrew permalink is six characters an
+ * escape per letter, past the 400-character cut; the model copied a link cut mid-escape, "%d7a7", and the claim
+ * failed). Decoded where it decodes; never cut below 2,000 characters.
+ */
+export function readableLink(raw: string): string {
+  const t = String(raw ?? "").trim();
+  let d = t;
+  try { d = decodeURI(t); } catch { d = t; }
+  return d.slice(0, 2000);
+}
 function compact(v: any, depth = 0, key = ""): any {
   if (v == null || depth > 3) return undefined;
+  if (typeof v === "string" && LINK_KEYS.has(key)) return readableLink(v);
   if (typeof v === "string") return strip(v).slice(0, LONG_TEXT.has(key) ? 1500 : 400);
   if (typeof v !== "object") return v;
   if (Array.isArray(v)) return v.slice(0, 8).map((x) => compact(x, depth + 1)).filter((x) => x !== undefined);
