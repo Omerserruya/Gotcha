@@ -2325,7 +2325,9 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
   // 2026-11-02: 12-24s per call, no cap). Sized above a slow-but-working store.
   // At most WOO_STORE_CONCURRENCY requests at once per store (prod replay 11: more
   // parallel GETs made a small shared-hosting store slower for every one of them).
-  const res = await withStoreSlot(url, () => fetch(url, { ...init, signal: AbortSignal.timeout(wooRequestTimeoutMs()) })).catch((err: any) => {
+  // When the store slot let this request go: before it, the request only queued behind this process's own reads.
+  let sentAt = startedAt;
+  const res = await withStoreSlot(url, () => { sentAt = Date.now(); return fetch(url, { ...init, signal: AbortSignal.timeout(wooRequestTimeoutMs()) }); }).catch((err: any) => {
     if (err?.name === "TimeoutError" || err?.name === "AbortError") throw new Error("woocommerce_timeout: the store did not answer in time");
     throw err;
   });
@@ -2340,13 +2342,17 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
   }
   if (res.status === 204) return null;
   const out = await res.json();
-  const ms = Date.now() - startedAt;
+  // The store's own time (sent to body read), apart from the wait for a slot (2026-11-28, prod on d1ea42f2: warm
+  // catalogue pages "took" 8-21 s; every language's pages queue on the one background slot, so the line summed them).
+  const ms = Date.now() - sentAt;
+  const waitedMs = sentAt - startedAt;
   // One line per store request: which kind, how long (her host is slow only at moments).
   // The query's shape too (2026-11-26: 9-15 s /products reads on four stores; which reads are they?): the page size,
   // a search or a category, the fields asked for, the item count. No values that could be a customer's words.
   const who = wooCaller.getStore();
   const lane: WooLane = backgroundLane.getStore() === true ? (who?.caller === "warm" ? "warm" : "bg") : "turn";
-  if (ms > slowReadMs(lane)) {
+  // A turn's customer waited for the slot too: its whole time counts. A background read is judged by the store's own.
+  if ((lane === "turn" ? ms + waitedMs : ms) > slowReadMs(lane)) {
     const u = new URL(url);
     const q = u.searchParams;
     const shape = [
@@ -2354,7 +2360,7 @@ async function wooRequestLive(authHeader: string, method: string, url: string, b
       q.has("search") ? "search" : null, q.has("category") ? "category" : null, q.has("include") ? "include" : null,
       q.get("_fields") ? `_fields=${q.get("_fields")!.split(",").length}` : "all_fields", q.has("lang") ? `lang=${q.get("lang")}` : null,
     ].filter(Boolean).join(" ");
-    console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"} store=${u.host} tenant=${who?.tenantId ?? "-"} lane=${lane}`);
+    console.warn(`[woo-request] slow ${method} ${u.pathname.replace(/^.*\/wc\/v3/, "")} ${ms}ms ${shape} items=${Array.isArray(out) ? out.length : "-"} wait=${waitedMs}ms store=${u.host} tenant=${who?.tenantId ?? "-"} lane=${lane}`);
   }
   // Step-by-step timing for the timing script (WOO_REQUEST_TRACE=1): the path and the
   // parameter NAMES only, never their values (a search value is the customer's words).

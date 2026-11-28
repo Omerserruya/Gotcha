@@ -65,3 +65,64 @@ describe("★ the slow-read line by lane", () => {
     expect(lines.every((l: string) => l.includes("lane=turn"))).toBe(true);
   });
 });
+
+/**
+ * The line timed the wait for a store slot as the store's time (2026-11-28, prod on d1ea42f2: warm catalogue pages
+ * at 8-21 s; every language's pages queue on the one background slot per store, so the later ones summed the earlier).
+ */
+describe("★ the store's time apart from the wait for a slot", () => {
+  /** Every whole-catalogue page takes `pageMs` on the store (a real timer, faked); every other read 10 ms. */
+  function timedStore(pageMs: number) {
+    return vi.fn(async (url: string) => {
+      const u = new URL(url);
+      const body = (x: any) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => x, text: async () => JSON.stringify(x) }) as any;
+      const isPage = u.pathname.endsWith("/products") && !u.searchParams.get("category");
+      await new Promise((r) => setTimeout(r, isPage ? pageMs : 10));
+      return body(isPage && u.searchParams.get("page") === "1" ? [{ id: 1, name: "p", status: "publish" }] : []);
+    });
+  }
+  async function run<T>(p: Promise<T>): Promise<T> {
+    let done = false;
+    const out = p.finally(() => { done = true; });
+    while (!done) await vi.advanceTimersByTimeAsync(250);
+    return out;
+  }
+  beforeEach(() => { vi.restoreAllMocks(); warn = vi.spyOn(console, "warn").mockImplementation(() => undefined); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+  it("★ a warm pass of 5 s pages, queued one behind another, is not called slow", async () => {
+    vi.stubGlobal("fetch", timedStore(5_000));
+    await run(asWooCaller({ tenantId: "t1", caller: "warm" }, () => inBackgroundLane(() => warmWooCatalog(creds, { storeUrl: STORE() }))));
+    expect(slowLines(warn)).toEqual([]);
+  });
+  it("★ a slow warm line gives the store's own time and, apart, the wait for the slot", async () => {
+    vi.stubGlobal("fetch", timedStore(9_000));
+    await run(asWooCaller({ tenantId: "t1", caller: "warm" }, () => inBackgroundLane(() => warmWooCatalog(creds, { storeUrl: STORE() }))));
+    const lines = slowLines(warn);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.every((l: string) => / 9\d{3}ms .* wait=\d+ms/.test(l))).toBe(true);
+    expect(lines.some((l: string) => /wait=([89]|\d{2})\d{3}ms/.test(l))).toBe(true);
+  });
+  it("★ a turn's read counts its wait: 2 s in the queue and 2 s on the store is slow", async () => {
+    vi.stubEnv("WOO_STORE_CONCURRENCY", "1");
+    vi.stubGlobal("fetch", timedStore(2_000));
+    await run(asWooCaller({ tenantId: "t1", caller: "turn" } as any, () => loadWooCatalogue(creds, { storeUrl: STORE() }, null)));
+    const lines = slowLines(warn);
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toMatch(/ 2\d{3}ms .*wait=2\d{3}ms .*lane=turn/);
+    vi.unstubAllEnvs();
+  });
+});
+
+describe("★ the warm timer does not double a pass", () => {
+  it("★ a tick while the previous pass runs is skipped", async () => {
+    const { warmTick } = await import("../services/woo-cache-warmer.service");
+    let release!: () => void;
+    const once = vi.fn(() => new Promise<Array<{ tenantId: string; ok: boolean; ms: number }>>((r) => { release = () => r([]); }));
+    const first = warmTick(once);
+    expect(await warmTick(once)).toBe("skipped");
+    expect(once).toHaveBeenCalledTimes(1);
+    release();
+    expect(await first).toBe("ran");
+    expect(await warmTick(async () => [])).toBe("ran");
+  });
+});

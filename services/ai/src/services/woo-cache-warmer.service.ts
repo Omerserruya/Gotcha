@@ -61,13 +61,28 @@ export async function warmWooCachesOnce(deps: WarmDeps = {}): Promise<Array<{ te
 }
 
 let timer: NodeJS.Timeout | null = null;
+let passRunning = false;
+/**
+ * One timer tick. A pass still running when the next tick comes is not doubled (2026-11-28: stores read one at a
+ * time, each up to its eight category reads plus its catalogue pages; a slow night could pass the 8 minutes). The
+ * skipped tick says so; the running pass already does what it would.
+ */
+export async function warmTick(once: () => Promise<Array<{ tenantId: string; ok: boolean; ms: number }>> = warmWooCachesOnce): Promise<"ran" | "skipped"> {
+  if (passRunning) { console.warn("[woo-warm] previous pass still running: this tick skipped"); return "skipped"; }
+  passRunning = true;
+  try {
+    const r = await once();
+    if (r.length) console.log(`[woo-warm] ${r.map((x) => `${x.tenantId}:${x.ok ? `${x.ms}ms` : "failed"}`).join(" ")}`);
+  } catch (err: any) {
+    console.warn("[woo-warm] pass failed:", err?.message ?? err);
+  } finally {
+    passRunning = false;
+  }
+  return "ran";
+}
 export function startWooCacheWarmer(): void {
   if (timer || process.env.WOO_CACHE_WARMER === "off") return;
-  const tick = () => {
-    void warmWooCachesOnce()
-      .then((r) => { if (r.length) console.log(`[woo-warm] ${r.map((x) => `${x.tenantId}:${x.ok ? `${x.ms}ms` : "failed"}`).join(" ")}`); })
-      .catch((err) => console.warn("[woo-warm] pass failed:", err?.message ?? err));
-  };
+  const tick = () => { void warmTick(); };
   setTimeout(tick, BOOT_DELAY_MS).unref?.();
   timer = setInterval(tick, WARM_EVERY_MS);
   timer.unref?.();
