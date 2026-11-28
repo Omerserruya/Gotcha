@@ -139,9 +139,43 @@ const MADE_TO_MEASURE = /(?<![\u0590-\u05FF])(?:לפי\s+מידה|לפי\s+(?:ה
  * says the store has, makes or sells it in that size ("יש מפה בקוטר 50 ס״מ") is an availability claim and needs a source,
  * unless a source of this turn says the business makes to measure (the Supervisor, 2026-11-25).
  */
+/**
+ * The numbers the customer gave, with her measure in centimetres too (2026-11-28: "1.20 מטר" answered as "120 ס״מ",
+ * "800 מ״מ" as "80 ס״מ"): a metre size counts as itself and ×100, a millimetre one as itself and ÷10.
+ */
+export function customerNumbers(customerSaid: string): Set<string> {
+  const out = new Set(numbers(customerSaid));
+  const t = String(customerSaid ?? "").replace(/(\d),(\d{3})/g, "$1$2");
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*(מטרים|מטר|מ['׳](?![\u0590-\u05FF])|m(?![a-z])|מ["״]מ|mm)/giu)) {
+    const n = Number(m[1].replace(",", "."));
+    if (!Number.isFinite(n)) continue;
+    const unit = m[2].toLowerCase();
+    const cm = /^(?:mm|מ["״]מ)$/u.test(unit) ? n / 10 : n * 100;
+    out.add(String(Math.round(cm * 100) / 100));
+  }
+  return out;
+}
+
+/**
+ * A size claim whose numbers are the customer's own (2026-11-28, prod replay: "120 ס״מ רוחב" declared with sourceId
+ * "customer" failed as naming no source, and the turn was handed over). Her words are never a source for the store's
+ * facts: this passes only a size she gave, said back as hers, never as something the store has or makes in it (unless
+ * a source of the turn says it makes to measure), the same rule as an undeclared size (sizesAreTheCustomers).
+ */
+export function sizeIsTheCustomers(c: V3Claim, reply: string, customerSaid: string | undefined, sources?: Map<string, V3Source>): boolean {
+  if (c?.kind !== "size" || !customerSaid) return false;
+  const ns = numbers(String(c.value ?? ""));
+  if (!ns.length) return false;
+  const hers = customerNumbers(customerSaid);
+  if (!ns.every((n) => hers.has(n))) return false;
+  const custom = [...(sources?.values() ?? [])].some((x) => (x.kind === "knowledge" || x.kind === "product") && MADE_TO_MEASURE.test(x.text));
+  const sentences = (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).filter((x) => ns.some((n) => numbers(x).includes(n)));
+  return sentences.every((x) => !ASSERTS_AVAILABLE.test(x) || custom);
+}
+
 export function sizesAreTheCustomers(reply: string, customerSaid: string | undefined, sources?: Map<string, V3Source>): boolean {
   if (!customerSaid) return false;
-  const hers = new Set(numbers(customerSaid));
+  const hers = customerNumbers(customerSaid);
   const sentences = (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).filter((x) => SIZE_IN_TEXT.test(x));
   if (!sentences.length) return false;
   const custom = [...(sources?.values() ?? [])].some((x) => (x.kind === "knowledge" || x.kind === "product") && MADE_TO_MEASURE.test(x.text));
@@ -188,6 +222,7 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   let verified = 0;
   for (const c of i.claims ?? []) {
     const why = checkClaim(c, i.sources);
+    if (why && sizeIsTheCustomers(c, String(i.reply ?? ""), i.customerSaid, i.sources)) { verified++; continue; }
     if (why) failed.push({ claim: c, reason: why }); else verified++;
   }
   const reply = String(i.reply ?? "");

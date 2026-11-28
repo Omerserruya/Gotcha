@@ -2335,3 +2335,21 @@ describe("★ a count from one search (2026-11-28, prod, Amazonas: \"שני חר
     expect(why("יש שני חרדונים.", new Map())).toEqual([]);
   });
 });
+
+describe("★ a size the customer gave (2026-11-28, prod replay: \"120 ס״מ רוחב\" with sourceId customer handed over)", () => {
+  const none = new Map<string, any>();
+  it("★ declared from her words, said back as hers: verified", () => {
+    const v = verifyTurn({ reply: "לשולחן ברוחב 120 ס״מ מתאימה מפה של 140 ס״מ.", claims: [{ kind: "size", value: "120 ס״מ רוחב", sourceId: "customer" }, { kind: "size", value: "140", sourceId: "P1" }], sources: new Map([["P1", { id: "P1", kind: "product", text: JSON.stringify({ name: "מפה 140 ס\"מ" }) }]]), handoff: false, customerSaid: "השולחן שלי ברוחב 120 ס\"מ" });
+    expect(v.failed).toEqual([]);
+  });
+  it("her measure in metres or millimetres, said back in centimetres", async () => {
+    const { customerNumbers } = await import("../services/reply-engine/v3/verify");
+    expect([...customerNumbers("השולחן 1.20 מטר")]).toEqual(expect.arrayContaining(["1.2", "120"]));
+    expect([...customerNumbers("רוחב 800 מ\"מ")]).toEqual(expect.arrayContaining(["800", "80"]));
+    expect(verifyTurn({ reply: "לשולחן של 120 ס״מ, כדאי לבחור מפה גדולה יותר.", claims: [{ kind: "size", value: "120 ס״מ", sourceId: "customer" }], sources: none, handoff: false, customerSaid: "השולחן 1.20 מטר" }).failed).toEqual([]);
+  });
+  it("a number she did not give, or the store's offer in her size, still fails", () => {
+    expect(verifyTurn({ reply: "לשולחן של 130 ס״מ.", claims: [{ kind: "size", value: "130 ס״מ", sourceId: "customer" }], sources: none, handoff: false, customerSaid: "120 ס\"מ" }).failed).toHaveLength(1);
+    expect(verifyTurn({ reply: "יש לנו מפה ברוחב 120 ס״מ.", claims: [{ kind: "size", value: "120 ס״מ", sourceId: "customer" }], sources: none, handoff: false, customerSaid: "120 ס\"מ" }).failed).toHaveLength(1);
+  });
+});
