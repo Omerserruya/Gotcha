@@ -150,3 +150,22 @@ describe("/bootstrap records where the snippet runs (Install's last seen + host)
     expect(H.raw).toEqual([]);
   });
 });
+
+describe("★ the hand-over state, for the widget's typing dots (2026-11-28, Teva)", () => {
+  it("the poll answers it beside the list; data stays the array", async () => {
+    H.conversations[0].isHandedOver = true;
+    const r = await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.data)).toBe(true);
+    expect(r.body.conversation).toEqual({ isHandedOver: true });
+    H.conversations[0].isHandedOver = false;
+    expect((await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation).toEqual({ isHandedOver: false });
+  });
+  it("/init answers it on a resume, and false on a new chat", async () => {
+    H.conversations[0].isHandedOver = true;
+    const resumed = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1", sessionToken: "sess_secret_abc" });
+    expect(resumed.body.data).toMatchObject({ sessionId: "conv_web", isHandedOver: true });
+    const fresh = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1" });
+    expect(fresh.body.data.isHandedOver).toBe(false);
+  });
+});

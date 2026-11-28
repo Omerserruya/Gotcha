@@ -756,7 +756,7 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
     // by the visitor's first message under this same id (webchat-draft).
     const draft = conversation ? null : mintWebchatDraft(channelAccount.id);
     if (draft) {
-      res.json({ data: { sessionId: draft.id, visitorId: finalVisitorId, sessionToken: draft.token } });
+      res.json({ data: { sessionId: draft.id, visitorId: finalVisitorId, sessionToken: draft.token, isHandedOver: false } });
       return;
     }
 
@@ -794,6 +794,8 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
         visitorId: finalVisitorId,
         // The token for THIS conversation (what it was created or found with).
         sessionToken: conversation.customerExternalId,
+        // Handed to a person (2026-11-28, Teva): a widget that resumes after the bot's hand-over shows no typing dots.
+        isHandedOver: conversation.isHandedOver === true,
         // tenantId used to be returned here. A visitor's browser has no
         // use for it and every reason not to hold it.
       },
@@ -936,6 +938,9 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
         ...visitorAuthor({ direction: m.direction, senderName }, staffName.get(senderName ?? "")),
         commerce: projectWooCommerce(metadata, { storeUrl: store?.storeUrl ?? null, channelAccountId: conversation.channelAccountId ?? "" }),
       })),
+      // The conversation's state beside the list (data stays the array older widgets read): handed to a person, the
+      // widget stops its typing dots (2026-11-28, Teva: a bot hand-over left them on).
+      conversation: { isHandedOver: (conversation as any).isHandedOver === true },
     });
   } catch (err) {
     console.error("Embedded chat messages error:", (err as Error)?.message);
