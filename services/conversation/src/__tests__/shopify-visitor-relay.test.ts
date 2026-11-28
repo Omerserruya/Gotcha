@@ -192,6 +192,11 @@ describe("relayConversationState", () => {
     expect(JSON.stringify(H.emit.mock.calls[0][1])).not.toContain("should not travel");
   });
 
+  it("★ tells the web chat too (2026-11-28, Teva: the bot's hand-over never reached it)", () => {
+    relayConversationState({ event: "conversation:updated", tenantId: "t1", data: { id: "conv9", channel: "WEBCHAT", status: "WAITING", isHandedOver: true } } as any);
+    expect(H.emit).toHaveBeenCalledWith("visitor:conversation", { conversationId: "conv9", status: "WAITING", isHandedOver: true });
+  });
+
   it("ignores other channels", () => {
     relayConversationState({
       event: "conversation:updated",

@@ -169,7 +169,9 @@ async function loadChannelMeta(
  */
 export function relayConversationState(event: ServiceEvent): void {
   if (event.event !== "conversation:updated" && event.event !== "conversation:closed") return;
-  if (event.data?.channel !== "SHOPIFY_LIVE_CHAT") return;
+  // The web chat's visitor room too (2026-11-28, Teva: after the bot's hand-over the web chat never heard it and kept
+  // its typing dots); the same state, no content.
+  if (event.data?.channel !== "SHOPIFY_LIVE_CHAT" && event.data?.channel !== "WEBCHAT") return;
   // The bot's own close (silence, or the visitor ended it) is not the end for the visitor: their next
   // message reopens it, and its close message says so. Only a person's close ends the chat in the widget.
   if (event.event === "conversation:closed" && BOT_CLOSE_REASONS.includes(String(event.data?.closeReason ?? ""))) return;
