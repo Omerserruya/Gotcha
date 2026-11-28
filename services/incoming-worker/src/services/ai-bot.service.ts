@@ -1302,7 +1302,9 @@ export async function escalateToHuman(
   await publishEvent({
     event: "conversation:updated",
     tenantId,
-    data: { id: conversationId, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(assignment.departmentId ? { departmentId: assignment.departmentId } : {}), ...(reason ? { escalationCase: reason.case } : {}) },
+    // The channel too: the visitor relay tells the widget only for its own channels (2026-11-28, Teva: without it the
+    // bot's own hand-over never reached the web chat or Shopify chat, and the typing dots stayed).
+    data: { id: conversationId, channel: sendContext.channel, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(assignment.departmentId ? { departmentId: assignment.departmentId } : {}), ...(reason ? { escalationCase: reason.case } : {}) },
   });
 
   // The assigned person's first message, after the hand-over line (once, never over a person's own reply).
