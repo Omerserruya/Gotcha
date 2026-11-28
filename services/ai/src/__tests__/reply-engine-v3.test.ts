@@ -2288,3 +2288,50 @@ describe("★ product links (2026-11-28, prod replay, chanivainberger: a claim w
     expect(encodedLinks("אין קישור כאן")).toBe("אין קישור כאן");
   });
 });
+
+describe("★ no greeting again mid-conversation (2026-11-28, prod, Alea: \"שלום :)\" twice in two minutes)", () => {
+  it("the opener goes when we wrote within 12 hours; nothing is added; a greeting alone stays", async () => {
+    const { withoutRepeatedGreeting } = await import("../services/reply-engine/v3/engine");
+    const now = Date.parse("2026-11-28T15:23:00Z");
+    const ours = [{ direction: "INBOUND", createdAt: "2026-11-28T15:21:00Z" }, { direction: "OUTBOUND", createdAt: "2026-11-28T15:21:10Z" }];
+    expect(withoutRepeatedGreeting("שלום :) מה תרצו לדעת לגבי ההזמנה?", ours, now)).toBe("מה תרצו לדעת לגבי ההזמנה?");
+    expect(withoutRepeatedGreeting("שלום :) מה תרצו לדעת על האתר? 👋", ours, now)).toBe("מה תרצו לדעת על האתר? 👋");
+    expect(withoutRepeatedGreeting("היי! המשלוח יוצא מחר.", ours, now)).toBe("המשלוח יוצא מחר.");
+    expect(withoutRepeatedGreeting("היי!", ours, now)).toBe("היי!");
+    expect(withoutRepeatedGreeting("המשלוח יוצא מחר.", ours, now)).toBe("המשלוח יוצא מחר.");
+  });
+  it("our first reply, or the first in over 12 hours, keeps its greeting", async () => {
+    const { withoutRepeatedGreeting } = await import("../services/reply-engine/v3/engine");
+    const now = Date.parse("2026-11-28T15:23:00Z");
+    expect(withoutRepeatedGreeting("היי, איך אפשר לעזור?", [{ direction: "INBOUND", createdAt: "2026-11-28T15:21:00Z" }], now)).toBe("היי, איך אפשר לעזור?");
+    expect(withoutRepeatedGreeting("היי, איך אפשר לעזור?", [{ direction: "OUTBOUND", createdAt: "2026-11-27T01:00:00Z" }], now)).toBe("היי, איך אפשר לעזור?");
+  });
+  it("★ on the turn: the second greeting does not go out", async () => {
+    H.history = [
+      { direction: "INBOUND", body: "היי", createdAt: new Date(Date.now() - 120_000) },
+      { direction: "OUTBOUND", body: "היי, איך אפשר לעזור?", createdAt: new Date(Date.now() - 110_000) },
+      { direction: "INBOUND", body: "מה עם ההזמנה שלי", createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה עם ההזמנה שלי" }, deps([respond({ reply: "שלום :) מה מספר ההזמנה?" })]));
+    expect(r.reply).toBe("מה מספר ההזמנה?");
+  });
+});
+
+describe("★ a count from one search (2026-11-28, prod, Amazonas: \"שני חרדונים\", then \"לפחות שישה... קודם הוזכרו רק שני\")", () => {
+  const P = new Map<string, any>([["P1", { id: "P1", kind: "product", text: JSON.stringify({ name: "חרדון מזוקן" }) }], ["P2", { id: "P2", kind: "product", text: JSON.stringify({ name: "חרדון מזוקן צעיר" }) }]]);
+  const why = (reply: string, sources = P) => verifyTurn({ reply, claims: [], sources, handoff: false }).failed.map((f: any) => f.reason).filter((r: string) => r.startsWith("counts the store's products"));
+  it("★ a bare count of the store's products is re-asked, style-class", () => {
+    expect(why("יש שני חרדונים מזוקנים במלאי האתר.").length + 0).toBe(1);
+    expect(why("יש לנו רק 3 דגמים.")).toHaveLength(1);
+    expect(why("We have two models.")).toHaveLength(1);
+    expect(styleOnlyFailure({ failed: [{ reason: why("יש לנו רק 3 דגמים.")[0] }] })).toBe(true);
+  });
+  it("hedged, not about products, from the knowledge, or with no products read: passes", () => {
+    expect(why("יש לפחות שני חרדונים.")).toEqual([]);
+    expect(why("יש למשל שני חרדונים: חרדון מזוקן וחרדון מזוקן צעיר.")).toEqual([]);
+    expect(why("יש שני חרדונים, למשל חרדון מזוקן צעיר.")).toEqual([]);
+    expect(why("יש שתי אפשרויות: משלוח או איסוף.")).toEqual([]);
+    expect(why("יש שלושה סניפים.", new Map([...P, ["K1", { id: "K1", kind: "knowledge", text: "יש לנו שלושה סניפים בצפון" }]]))).toEqual([]);
+    expect(why("יש שני חרדונים.", new Map())).toEqual([]);
+  });
+});

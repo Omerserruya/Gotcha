@@ -42,7 +42,7 @@ import { turnImageParts, type TurnMediaRow } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, type V3Claim, type V3Source } from "./verify";
-import { BANNED_HE } from "../../reply-style-check.service";
+import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
@@ -467,6 +467,23 @@ export function allowedHandoffReason(h: string, trace: Record<string, any> = {})
  * decoded so the model copies them whole; prefetch.ts readableLink) goes out percent-encoded, an already encoded
  * part kept as it is. Nothing else of the text changes.
  */
+/** How recent a reply of ours makes a new greeting a repeat: a conversation picked up again a day later may open anew. */
+export const V3_REGREET_AFTER_MS = 12 * 60 * 60_000;
+/**
+ * No greeting opener once we have written in this conversation (2026-11-28, prod, Alea: "היי, איך אפשר לעזור?", then
+ * "שלום :) מה תרצו לדעת על האתר? 👋" and "שלום :) מה תרצו לדעת לגבי ההזמנה?" two minutes apart). The opener goes
+ * (the style check's own greeting_after_first fix, with the smiley or wave after it); nothing is added. A reply that
+ * is only a greeting stays as it is.
+ */
+export function withoutRepeatedGreeting(reply: string, history: Array<{ direction?: string; createdAt?: unknown }>, now: number): string {
+  const t = String(reply ?? "");
+  const ours = (history ?? []).filter((m) => m?.direction === "OUTBOUND").map((m) => new Date(m.createdAt as any).getTime()).filter((x) => Number.isFinite(x));
+  if (!ours.length || now - Math.max(...ours) > V3_REGREET_AFTER_MS) return t;
+  const cut = fixInCode(t, [{ kind: "greeting_after_first" } as any]);
+  if (cut === t.trim()) return t;
+  const left = cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim();
+  return left && /[\p{L}\p{N}]/u.test(left) ? left : t;
+}
 export function encodedLinks(text: string): string {
   return String(text ?? "").replace(/https?:\/\/[^\s<>"'`]+/giu, (u) => {
     if (!/[^\x00-\x7F]/.test(u)) return u;
@@ -478,7 +495,7 @@ export function encodedLinks(text: string): string {
   });
 }
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
-  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have/.test(String(f.reason ?? "")));
+  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search/.test(String(f.reason ?? "")));
 }
 /** A missing fact the business would be bound by: a price, a policy, a date or time, stock, an order, a commitment. */
 const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
@@ -1327,6 +1344,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     }
   }
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
+  // No greeting again mid-conversation; before the trace counts what goes out.
+  if (reply && !handoff) reply = withoutRepeatedGreeting(reply, history as any[], d.now());
   if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.
   if (lane === "live" && handoff && !skipModel && !(trace as any).damaged && incoming.trim()) {

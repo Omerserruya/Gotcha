@@ -152,6 +152,37 @@ export function sizesAreTheCustomers(reply: string, customerSaid: string | undef
   });
 }
 
+const NUM_HE = "שני|שתי|שניים|שתיים|שלושה|שלוש|ארבעה|ארבע|חמישה|חמש|שישה|שש|שבעה|שבע|שמונה|תשעה|תשע|עשרה|עשר";
+/**
+ * A count of what the store has ("יש שני חרדונים", "יש לנו רק 3 דגמים", "we have two models"), not hedged ("לפחות",
+ * "כמה", "למשל", "at least", "for example").
+ */
+const STORE_COUNT = new RegExp(
+  `(?<![\u0590-\u05FF])(?:יש(?:\\s+לנו)?|קיימים|קיימות|מוכרים|מחזיקים)\\s+(?:כרגע\\s+|כעת\\s+)?(?:רק\\s+)?(${NUM_HE}|\\d+)\\s+[\u0590-\u05FF]{2,}|\\b(?:we\\s+(?:have|carry|sell)|there\\s+are)\\s+(?:only\\s+)?(two|three|four|five|six|seven|eight|nine|ten|\\d+)\\s+[a-z]{3,}`, "iu");
+const NOT_PRODUCTS = /^(?:ה?(?:דברים|דרכים|אפשרויות|שאלות|שלבים|סניפים|ימים|שעות|דקות|שבועות|חודשים|שנים|פעמים|תשלומים|ש"ח|ש״ח)|ways|options|things|steps|days|hours|branches|payments)$/iu;
+const HEDGED = /(?<![\u0590-\u05FF])(?:לפחות|כמה|למשל|בין\s+היתר|כגון|for\s+example|at\s+least|such\s+as|including)(?![\u0590-\u05FF])/iu;
+/**
+ * The reply counts the store's products from what one turn read (2026-11-28, prod, Amazonas: "שני חרדונים" from a
+ * search of six, then "יש כרגע לפחות שישה דגמי חרדון... קודם הוזכרו רק שני הדגמים"). The turn's products are a search's
+ * page, never the whole range: a count is a re-ask to give them as examples or "at least". A count the knowledge
+ * states is the business's own fact and passes. Only on a turn that read products.
+ */
+export function countsFromPartialList(reply: string, sources: Map<string, V3Source>): string | null {
+  const all = [...sources.values()];
+  if (!all.some((x) => x.kind === "product")) return null;
+  for (const sentence of String(reply ?? "").split(/[.!?\n]+/)) {
+    const m = STORE_COUNT.exec(sentence);
+    if (!m || HEDGED.test(sentence)) continue;
+    // Not a count of products: ways, options, things, steps, days, branches.
+    if (NOT_PRODUCTS.test(String(m[0].split(/\s+/).at(-1) ?? ""))) continue;
+    const n = String(m[1] ?? m[2] ?? "").toLowerCase();
+    const knowledge = all.filter((x) => x.kind === "knowledge").map((x) => x.text.toLowerCase()).join("\n");
+    if (n && new RegExp(`(?<![\\p{L}\\p{N}])${n}(?![\\p{L}\\p{N}])`, "u").test(knowledge)) continue;
+    return m[0].slice(0, 60);
+  }
+  return null;
+}
+
 export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
@@ -178,6 +209,8 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   for (const a of wordsAddedToName(reply, products, knowledgeText)) {
     failed.push({ reason: `names a product with words its data does not have ("${a.words.join(" ").slice(0, 40)}"): call it by its own name, "${a.title.slice(0, 80)}", and describe it only as its data does` });
   }
+  const counted = countsFromPartialList(reply, i.sources);
+  if (counted) failed.push({ reason: `counts the store's products from one search ("${counted}"): the search shows some of them, not all; give them as examples ("למשל") or say "at least"` });
   // An undeclared price whose number a source holds is declared for the model (2026-11-23: re-asking it cost turns).
   if (PRICE_IN_TEXT.test(reply) && !(i.claims ?? []).some((c) => c.kind === "price")) {
     const said = (reply.match(/\d[\d,.]*/g) ?? []).map((n) => String(Number(n.replace(/,/g, "")))).filter((n) => n !== "NaN");

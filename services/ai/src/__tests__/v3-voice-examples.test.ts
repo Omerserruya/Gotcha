@@ -139,20 +139,21 @@ describe("★ length is style, never a hand-over (2026-11-26, replay of 3470dd85
     const LONG2 = LONG.replace("כבר עכשיו", "היום באתר שלנו");
     const d = deps([respond({ reply: LONG }), respond({ reply: LONG2 })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.reply).toBe(LONG2);
+    // Our "היי!" a minute ago: the repeated opener goes (2026-11-28, no greeting mid-conversation).
+    expect(r.reply).toBe(LONG2.replace(/^היי! /, ""));
     expect((r.trace as any).lengthAccepted).toBe(true);
     expect(r.trace.outcome).not.toBe("handoff");
   });
   it("too long, then a shorter draft that fails on something else (gendered address): the first draft, never a hand-over", async () => {
     const d = deps([respond({ reply: LONG }), respond({ reply: "היי! מה צריך?" })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.reply).toBe(LONG);
+    expect(r.reply).toBe(LONG.replace(/^היי! /, ""));
     expect((r.trace as any).lengthAccepted).toBe(true);
   });
   it("too long, then short: the short one, as before", async () => {
     const d = deps([respond({ reply: LONG }), respond({ reply: "היי! אפשר להצטרף למועדון באתר ולקבל הטבות." })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.reply).toBe("היי! אפשר להצטרף למועדון באתר ולקבל הטבות.");
+    expect(r.reply).toBe("אפשר להצטרף למועדון באתר ולקבל הטבות.");
     expect((r.trace as any).lengthAccepted).toBeUndefined();
   });
 });
