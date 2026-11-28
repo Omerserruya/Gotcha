@@ -799,6 +799,13 @@ export function wooPerfLine(tenant: string, b: PerfBucket): string {
   const kinds = Object.entries(b.kinds).map(([k, n]) => `${k}=${n}`).join(",") || "-";
   return `[woo-perf] tenant=${tenant} hour=${b.hour} calls=${b.ms.length} p50=${pct(b.ms, 50)} p95=${pct(b.ms, 95)} timeouts=${b.timeouts} local=${b.local} live=${b.live} capped=${b.capped} live_by_kind=${kinds} wait_p95=${pct(b.waits ?? [], 95)} store_p95=${pct(b.store ?? [], 95)}`;
 }
+/** One slow list_products call: how long, how many reads, the store's own time and our queue's, no customer words. */
+export function wooCallLine(ms: number, scope: SearchScope, args: Record<string, any>, tenantId: string | null): string {
+  const store = scope.storeMs ?? [];
+  const sum = store.reduce((a, b) => a + b, 0);
+  const shape = [args?.per_page != null ? `per_page=${Number(args.per_page)}` : null, args?.query ? "query" : null, args?.category ? "category" : null, args?.in_stock ? "in_stock" : null].filter(Boolean).join(" ");
+  return `[woo-request] slow call list_products ${ms}ms ${shape} live=${scope.live} local=${scope.local} capped=${scope.capped} timeouts=${scope.timeouts} store=${sum}ms store_max=${store.length ? Math.max(...store) : 0}ms wait=${scope.slotWaitMs ?? 0}ms tenant=${tenantId ?? "-"}`;
+}
 export function recordWooPerf(tenant: string, ms: number, scope: SearchScope, now = Date.now()): void {
   const hour = hourOf(now);
   let b = perf.get(tenant);
@@ -1662,7 +1669,12 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
             console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}`);
             return out;
           } finally {
-            if (ctx?.tenantId) recordWooPerf(String(ctx.tenantId), Date.now() - t0, scope);
+            const ms = Date.now() - t0;
+            if (ctx?.tenantId) recordWooPerf(String(ctx.tenantId), ms, scope);
+            // The whole call, when it passed a turn's slow mark (2026-11-28, prod, Amazonas: two list_products cut by the
+            // engine's 3 s bound left no slow line; each of its reads was under the mark, their sum was not). Logged when
+            // the call ends, also after the turn gave up on it. Its reads' store time and its wait for a slot apart.
+            if (ms > slowReadMs("turn")) console.warn(wooCallLine(ms, scope, args, ctx?.tenantId ?? null));
           }
         }
         // By meaning, when the store's own search found nothing (2026-11-16,

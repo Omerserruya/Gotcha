@@ -126,3 +126,29 @@ describe("★ the warm timer does not double a pass", () => {
     expect(await warmTick(async () => [])).toBe("ran");
   });
 });
+
+describe("★ a slow list_products call is logged whole (2026-11-28, prod, Amazonas: cut at 3 s, no slow line)", () => {
+  it("the line: its time, its reads, the store's own time and our queue's apart, no customer words", async () => {
+    const { wooCallLine } = await import("../services/connectors/woocommerce.adapter");
+    const l = wooCallLine(3400, { local: 0, live: 2, capped: 0, kinds: {}, timeouts: 0, slotWaitMs: 900, storeMs: [1200, 1300] }, { query: "זוחלים", in_stock: true, per_page: 20 }, "t1");
+    expect(l).toBe("[woo-request] slow call list_products 3400ms per_page=20 query in_stock live=2 local=0 capped=0 timeouts=0 store=2500ms store_max=1300ms wait=900ms tenant=t1");
+    expect(l).not.toContain("זוחלים");
+  });
+  it("★ two reads under the mark each, over it together: the call is logged", async () => {
+    vi.restoreAllMocks(); warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        await new Promise((r) => setTimeout(r, 2000));
+        const body = (x: any) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => x, text: async () => JSON.stringify(x) }) as any;
+        return body(new URL(url).pathname.endsWith("/categories") ? [] : [{ id: 1, name: "p" }]);
+      }));
+      const Woo = (await import("../services/connectors/woocommerce.adapter")).default as any;
+      let done = false;
+      const p = Woo.execute({ toolName: "list_products", args: { query: "חרדון", per_page: 20 }, credentials: creds, config: { storeUrl: STORE() }, ctx: { tenantId: "t1" } }).catch(() => null).finally(() => { done = true; });
+      while (!done) await vi.advanceTimersByTimeAsync(250);
+      await p;
+      expect(warn.mock.calls.map((c: any[]) => String(c[0])).some((l: string) => l.startsWith("[woo-request] slow call list_products"))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+});

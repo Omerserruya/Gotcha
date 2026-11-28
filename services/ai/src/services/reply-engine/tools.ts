@@ -226,10 +226,24 @@ export async function defaultKnowledge(tenantId: string, query: string, aiAgentI
   return buildKnowledgeContext(chunks, { dropWhenAllWeak: true, conflicts: "team" }) || "";
 }
 
+/** At most this many products in one of the model's list calls, the prefetch's own scale (it reads six). */
+export const MODEL_LIST_MAX = 20;
+const tool0 = (call: ModelToolCall) => String(call?.function?.name ?? "");
+/**
+ * A list the model asks for is capped at MODEL_LIST_MAX (2026-11-28, prod, Amazonas: list_products {query:"זוחלים",
+ * in_stock, per_page:100} twice past the 3 s bound). A hundred products is a load on the store and a long context for
+ * the model, never an answer a customer reads. The engine's own reads (prefetch, cards, catalogue) are not capped here.
+ */
+export function capModelListArgs(tool: string, args: Record<string, any>): Record<string, any> {
+  if (!/^(?:woocommerce\.list_products|shopify\.search_products)$/.test(tool) || !args || typeof args !== "object") return args;
+  const out = { ...args };
+  for (const k of ["per_page", "first", "limit"]) if (out[k] != null && Number(out[k]) > MODEL_LIST_MAX) out[k] = MODEL_LIST_MAX;
+  return out;
+}
 async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecord & { side?: AgentToolDispatchResult["sideEffect"] }> {
   const t0 = Date.now();
   const tool = call.function?.name ?? "";
-  let args = redactCardDetailsInArgs(parseArgs(call.function?.arguments));
+  let args = capModelListArgs(tool0(call), redactCardDetailsInArgs(parseArgs(call.function?.arguments)));
   // A query of filter words only ("מבצע", "sale", "חדש") is that filter with no query (dev round k5 on 0b5f2b46: "מה יש
   // במבצע?" was refused as no product word and answered with one scarf).
   if (/^woocommerce\.list_products$/.test(String(call.function?.name ?? ""))) args = filterWordsQuery(args);
