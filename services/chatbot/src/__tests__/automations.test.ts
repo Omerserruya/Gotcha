@@ -867,3 +867,66 @@ describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-
     expect(validateAutomation(g.trigger, g.nodes, g.edges).errors).toEqual([expect.objectContaining({ code: "handover_invalid", nodeId: "ai" })]);
   });
 });
+
+describe("★ a trigger on chosen connected accounts (2026-11-29, Omer: a number's label as a chip)", () => {
+  beforeEach(() => {
+    H.db.channelAccount = [
+      { id: "wa_matan", tenantId: "T", channel: "WHATSAPP" }, { id: "wa_omer", tenantId: "T", channel: "WHATSAPP" },
+      { id: "gm1", tenantId: "T", channel: "GMAIL" }, { id: "fb1", tenantId: "T", channel: "MESSENGER" }, { id: "ig1", tenantId: "T", channel: "INSTAGRAM" },
+      { id: "wa_other", tenantId: "X", channel: "WHATSAPP" },
+    ];
+  });
+  const route = (config: any, type = "conversation_started") => ({ trigger: { type, config } });
+
+  it("★ old type-only automations save and read exactly as before", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    expect(a.trigger).toEqual({ type: "conversation_started", config: { channels: ["WEBCHAT"] } });
+    expect(normalizeTrigger({ type: "message_received", config: { channels: ["WHATSAPP"], keywords: ["x"] } }).config).toEqual({ channels: ["WHATSAPP"], keywords: ["x"], match: "contains" });
+  });
+  it("★ chosen accounts are kept and decide alone: the channel types go", async () => {
+    const a = await create(route({ channelAccountIds: ["wa_matan"], channels: ["WHATSAPP"] }));
+    expect(a.trigger.config).toEqual({ channelAccountIds: ["wa_matan"] });
+    expect(normalizeTrigger({ type: "message_received", config: { channelAccountIds: [], channels: ["EMAIL"] } }).config).toMatchObject({ channels: ["EMAIL"] });
+  });
+  it("ai_handover's single account becomes a list of one; the list wins over it; a comment's page stays as it was", () => {
+    expect(normalizeTrigger({ type: "ai_handover", config: { channelAccountId: "wa_omer" } }).config).toEqual({ channelAccountIds: ["wa_omer"] });
+    expect(normalizeTrigger({ type: "ai_handover", config: { channelAccountId: "wa_omer", channelAccountIds: ["wa_matan"] } }).config).toEqual({ channelAccountIds: ["wa_matan"] });
+    const comment = normalizeTrigger({ type: "comment_received", config: { channelAccountId: "ig1" } }).config;
+    expect(comment).toMatchObject({ channelAccountId: "ig1" });
+    expect(comment).not.toHaveProperty("channelAccountIds");
+    expect(normalizeTrigger({ type: "comment_received", config: { channelAccountId: "ig1", channelAccountIds: ["ig1"] } }).config).toMatchObject({ channelAccountIds: ["ig1"] });
+  });
+  it("★ only this workspace's accounts, of a channel the trigger takes: 422 with the reason, nothing stored", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    const put = (config: any, type = "conversation_started") => request(app).put(`/api/automations/${a.id}`).send(route(config, type));
+    for (const [config, type, reason] of [
+      [{ channelAccountIds: ["wa_other"] }, "conversation_started", "unknown_account"],
+      [{ channelAccountIds: ["nope"] }, "conversation_started", "unknown_account"],
+      [{ channelAccountIds: ["fb1"] }, "message_received", "unsupported_channel"],
+      [{ channelAccountIds: ["wa_matan"] }, "comment_received", "unsupported_channel"],
+    ] as const) {
+      const r = await put(config, type);
+      expect(r.status, `${type} ${JSON.stringify(config)}`).toBe(422);
+      expect(r.body).toMatchObject({ field: "trigger.config.channelAccountIds", code: "trigger_invalid", reason });
+    }
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).triggerConfig).toEqual({ channels: ["WEBCHAT"] });
+    // A mailbox is an email channel; WhatsApp numbers on a WhatsApp-taking trigger.
+    expect((await put({ channelAccountIds: ["gm1"] }, "message_received")).status).toBe(200);
+    expect((await put({ channelAccountIds: ["wa_matan", "wa_omer"] })).status).toBe(200);
+  });
+  it("an account saved before and gone since stays accepted; a new unknown one does not", async () => {
+    const a = await create(route({ channelAccountIds: ["wa_matan"] }));
+    H.db.channelAccount = H.db.channelAccount.filter((x) => x.id !== "wa_matan");
+    expect((await request(app).put(`/api/automations/${a.id}`).send(route({ channelAccountIds: ["wa_matan", "wa_omer"] }))).status).toBe(200);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(route({ channelAccountIds: ["wa_gone"] }))).status).toBe(422);
+  });
+  it("/validate reports the same on the trigger step", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    const r = await request(app).post(`/api/automations/${a.id}/validate`).send({ trigger: { type: "message_received", config: { channelAccountIds: ["fb1"] } } });
+    expect(r.body.errors).toContainEqual(expect.objectContaining({ code: "trigger_invalid", reason: "unsupported_channel" }));
+  });
+  it("the catalogue says the builder may show account chips", async () => {
+    const r = await request(app).get("/api/automations/catalog");
+    expect(r.body.data.context.channelAccounts).toBe(true);
+  });
+});

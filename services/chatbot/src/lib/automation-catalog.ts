@@ -191,7 +191,33 @@ export function normalizeTrigger(input: any): { type: TriggerType; config: Recor
     case "call_answered": { const lines = strings(c.lines, "trigger.config.lines"); if (lines?.length) config.lines = lines; break; }
     default: break; // webhook: url is added by the server; unavailable types keep no config
   }
+  // Connected accounts by their own names (2026-11-29, Omer: a number's label as a chip): channelAccountIds decides
+  // alone, so the channel types go when it is set. ai_handover's single channelAccountId is saved as a list of one. Which accounts are this workspace's, and of a type the trigger takes, is checked
+  // where the trigger is saved (it needs the database).
+  if (ACCOUNT_TRIGGERS.has(type)) {
+    const ids = strings(c.channelAccountIds, "trigger.config.channelAccountIds") ?? [];
+    if (ids.some((x) => !/^[A-Za-z0-9_-]{1,64}$/.test(x))) {
+      throw new AutomationInputError("trigger.config.channelAccountIds", "channelAccountIds must be connected account ids", { code: "trigger_invalid", reason: "unknown_account" });
+    }
+    // ai_handover's single number becomes the list (the builder always sends the list for it); a comment trigger keeps
+    // its page as it was until a list is sent (the page picker reads that key).
+    const single = type === "ai_handover" && typeof config.channelAccountId === "string" ? [config.channelAccountId as string] : [];
+    if (type === "ai_handover" || ids.length) delete config.channelAccountId;
+    const all = [...new Set(ids.length ? ids : single)];
+    if (all.length) { config.channelAccountIds = all; delete config.channels; }
+  }
   return { type, config };
+}
+
+/** The triggers that can be limited to chosen connected accounts (trigger_config.channelAccountIds). */
+export const ACCOUNT_TRIGGERS: ReadonlySet<TriggerType> = new Set<TriggerType>(["conversation_started", "message_received", "new_customer", "ai_handover", "message_from_ad", "button_tapped", "comment_received"]);
+/** The channel types a trigger takes an account of; an email trigger takes any mailbox. */
+export function triggerTakesAccount(type: TriggerType, accountChannel: string): boolean {
+  const def = TRIGGERS.find((t) => t.type === type);
+  const ch = String(accountChannel ?? "").toUpperCase();
+  const takes = new Set<string>(type === "comment_received" ? ["INSTAGRAM", "MESSENGER"] : (def?.channels ?? []));
+  if (takes.has("EMAIL") || takes.has("GMAIL") || takes.has("OUTLOOK")) ["EMAIL", "GMAIL", "OUTLOOK"].forEach((x) => takes.add(x));
+  return takes.has(ch);
 }
 
 // ── Nodes ──────────────────────────────────────────────────────────────────
@@ -340,6 +366,8 @@ export function catalogFor(ctx: CatalogContext) {
   return {
     context: {
       channel: ctx.channel, firstStep: ctx.firstStep, hasCustomer, afterNodeType: ctx.afterNodeType,
+      // The trigger takes chosen connected accounts (channelAccountIds): the builder shows them as chips.
+      channelAccounts: true,
       ...(ctx.reach ? { reach: ctx.reach } : {}),
       ...(ctx.cart ? { cart: ctx.cart } : {}),
     },

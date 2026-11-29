@@ -8,8 +8,11 @@ describe("★ ai_handover in the catalogue", () => {
     expect(triggerAvailability("ai_handover", { voiceConnected: false })).toEqual({ available: true, reason: null });
   });
   it("its config: channels, one number, the employees; nothing else kept; absent is any", () => {
+    // Since 2026-11-29 the one number is saved as the list of chosen accounts, which decides alone (the types go).
     expect(normalizeTrigger({ type: "ai_handover", config: { channels: ["WHATSAPP"], channelAccountId: "wa1", aiAgentIds: ["noa"], keywords: ["x"] } }))
-      .toEqual({ type: "ai_handover", config: { channels: ["WHATSAPP"], channelAccountId: "wa1", aiAgentIds: ["noa"] } });
+      .toEqual({ type: "ai_handover", config: { channelAccountIds: ["wa1"], aiAgentIds: ["noa"] } });
+    expect(normalizeTrigger({ type: "ai_handover", config: { channels: ["WHATSAPP"], aiAgentIds: ["noa"] } }))
+      .toEqual({ type: "ai_handover", config: { channels: ["WHATSAPP"], aiAgentIds: ["noa"] } });
     expect(normalizeTrigger({ type: "ai_handover", config: {} })).toEqual({ type: "ai_handover", config: {} });
     expect(() => normalizeTrigger({ type: "ai_handover", config: { channelAccountId: 5 } })).toThrow();
   });
