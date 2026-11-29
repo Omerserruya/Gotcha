@@ -489,7 +489,7 @@ registerActionKind<null>({
     name: "propose_connect_channel",
     description:
       "Offer the user a button to the screen where they connect a channel (WhatsApp, Instagram, Messenger, email, web chat, Shopify live chat, SMS, phone calls). " +
-      "Use it when the user wants to connect a channel or asks how to. You cannot connect it yourself: the user does it on that screen.",
+      "Use it when the user wants to connect a channel or asks how to. The user connects it there, from the card's button.",
     parameters: {
       type: "object",
       required: ["channel"],
@@ -515,7 +515,7 @@ registerActionKind<null>({
     name: "propose_connect_integration",
     description:
       "Offer the user a button to the screen where they connect a business system (a store, a CRM, a calendar...), by its catalogue slug (\"shopify\", \"hubspot\", \"google-calendar\"). " +
-      "Use it when the user wants to connect one or asks how to. You cannot connect it yourself: the user does it on that screen.",
+      "Use it when the user wants to connect one or asks how to. The user connects it there, from the card's button.",
     parameters: {
       type: "object",
       required: ["slug"],

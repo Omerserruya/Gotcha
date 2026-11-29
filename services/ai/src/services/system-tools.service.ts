@@ -24,7 +24,7 @@ import { preparePlan, PlanRefused } from "./assistant-plan.service";
 import { readApprovalResult, whyItWaits } from "./assistant-approval-read.service";
 import { planSummaryFor } from "../lib/plan-summary";
 import { privateNumbers, privateConversationsClause } from "../lib/private-numbers";
-import { actionKindByTool, actionKinds, newActionId, type StoredActionBlock } from "./command-center/action-registry";
+import { actionKindByTool, actionKinds, newActionId, actionButton, proposalInstruction, type StoredActionBlock } from "./command-center/action-registry";
 import "./command-center/action-kinds";
 import { readResultsOf, topQuestionsResult } from "./command-center/read-result";
 
@@ -1081,7 +1081,7 @@ async function dispatchActionProposal(
     });
     if ("error" in p) return { toolCallId, content: JSON.stringify({ ok: false, error: p.error }) };
     const block = def.toBlock(p, newActionId());
-    const link = def.presentation === "connect";
+    const locale = ctx.locale ?? "en";
     return {
       toolCallId,
       content: JSON.stringify({
@@ -1089,9 +1089,8 @@ async function dispatchActionProposal(
         proposed_action: true,
         actionId: block.actionId,
         summary: block.summary,
-        instruction: link
-          ? "A button to the screen where the user connects it is shown with your answer. Say in one sentence that they can connect it there; you cannot connect it yourself."
-          : "The action is shown to the user with a confirm button in this chat. NOTHING has changed yet. Say in one sentence what you prepared and that it waits for their confirmation here; never say it is done. Do not propose the same action again.",
+        button: actionButton(def.presentation, locale),
+        instruction: proposalInstruction(def.presentation, locale),
       }),
       sideEffect: { kind: "proposed_action", block },
     };

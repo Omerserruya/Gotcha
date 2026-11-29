@@ -122,6 +122,35 @@ export function actionKindByTool(toolName: string): ActionKindDef | null {
   return null;
 }
 
+/**
+ * The action card's own button, as the user sees it (frontend-v2 home.json, home.conversation.action: connect.go,
+ * confirm). The answer points at it by name, so it must read exactly as on the card.
+ */
+export const ACTION_BUTTON: Record<"he" | "en", { connect: string; confirm: string }> = {
+  he: { connect: "לחבר עכשיו", confirm: "לאשר" },
+  en: { connect: "Connect now", confirm: "Confirm" },
+};
+
+export function actionButton(presentation: ActionPresentation, locale: "he" | "en"): string {
+  const b = ACTION_BUTTON[locale] ?? ACTION_BUTTON.en;
+  return presentation === "connect" ? b.connect : b.confirm;
+}
+
+/**
+ * What the model is told after it proposed an action (2026-11-29, Omer via the Supervisor): the answer is one short
+ * line pointing at the card's button. The card IS how it happens, so the answer never refuses ("I can't...") and never
+ * says anything has opened or changed yet. Generic for every kind.
+ */
+export function proposalInstruction(presentation: ActionPresentation, locale: "he" | "en"): string {
+  const button = actionButton(presentation, locale);
+  const common =
+    `Never say you cannot do it or are unable to, and never say that anything has opened, changed or been done: nothing has happened yet. ` +
+    `Do not propose the same action again.`;
+  return presentation === "connect"
+    ? `A card with the button "${button}" is shown with your answer; no screen has opened. Write ONE short sentence saying that pressing "${button}" opens the screen where they connect it. ${common}`
+    : `A card with the button "${button}" is shown with your answer. Write ONE short sentence saying what you prepared and that pressing "${button}" carries it out. ${common}`;
+}
+
 export const newActionId = () => `act_${crypto.randomBytes(9).toString("hex")}`;
 
 /** The block every kind builds: proposed, with its words and what it will run on. */

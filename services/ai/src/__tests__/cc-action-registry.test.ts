@@ -38,7 +38,8 @@ import { actionKind, actionKinds, actionKindByTool, allowedActionKinds, publicBl
 import "../services/command-center/action-kinds";
 import { parseDay } from "../services/command-center/action-kinds";
 import { setLearningRunner } from "../services/learning/learning-port";
-import { buildSystemAgentTools } from "../services/system-tools.service";
+import { buildSystemAgentTools, dispatchSystemToolCall } from "../services/system-tools.service";
+import { proposalInstruction, ACTION_BUTTON } from "../services/command-center/action-registry";
 
 const ctx = { tenantId: "T", userId: "u1", locale: "en" as const, viewer: { userId: "u1", role: "ADMIN" } as any, authToken: "tok" };
 const exec = (kind: string, input: any, block: any = {}, edit: any = {}): ExecCtx => ({ ...ctx, input, block: { type: "action", actionId: "a1", kind, presentation: "write", summary: "", details: block.details ?? {}, state: "running", ...block }, edit, threadId: "th", messageId: "m" });
@@ -290,5 +291,29 @@ describe("connect_channel / connect_integration", () => {
     expect(await refuses("connect_integration", { slug: "nope" })).toMatch(/no such integration/);
     H.connected = [{ integrationId: "ic1" }];
     expect(await refuses("connect_integration", { slug: "hubspot" })).toMatch(/already connected/);
+  });
+});
+
+describe("★ the answer after a card is offered points at its button, never refuses (2026-11-29)", () => {
+  const call = (name: string, args: any, locale: "he" | "en") =>
+    dispatchSystemToolCall({ id: "tc1", function: { name, arguments: JSON.stringify(args) } }, { tenantId: "T", userId: "u", locale, actionKinds: ["connect_channel", "connect_integration"] });
+  it("a connect card: the result names the card's own button and says nothing has opened", async () => {
+    const r = JSON.parse((await call("propose_connect_channel", { channel: "whatsapp" }, "he")).content);
+    expect(r.button).toBe("לחבר עכשיו");
+    expect(r.instruction).toContain('pressing "לחבר עכשיו" opens the screen');
+    expect(r.instruction).toMatch(/no screen has opened/);
+    expect(r.instruction).toMatch(/Never say you cannot do it/);
+    expect(r.instruction).not.toMatch(/you cannot connect it yourself/i);
+    const en = JSON.parse((await call("propose_connect_integration", { slug: "hubspot" }, "en")).content);
+    expect(en.button).toBe("Connect now");
+  });
+  it("every other card: its confirm button, the same no-refusal rule", () => {
+    for (const p of ["write", "reply", "destructive"] as const) {
+      expect(proposalInstruction(p, "he")).toContain(`pressing "${ACTION_BUTTON.he.confirm}" carries it out`);
+      expect(proposalInstruction(p, "en")).toMatch(/Never say you cannot do it/);
+    }
+  });
+  it("no propose tool tells the model it cannot do the thing", () => {
+    for (const d of actionKinds()) expect(d.tool!.description).not.toMatch(/you cannot|you can't/i);
   });
 });
