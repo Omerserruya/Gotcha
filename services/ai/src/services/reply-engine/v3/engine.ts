@@ -292,6 +292,59 @@ export function repeatsRecent(reply: string, recent: string[]): boolean {
     return shared / a.size >= 0.7;
   });
 }
+/**
+ * The customer asks again what she asked before (2026-11-29, prod replay of 3d518c4c: "which shades does the powder
+ * makeup come in" right after the bot had answered the shades): then saying the earlier answer again is the honest
+ * reply, and the repeat guard does not hold it back. Most of her message's content words (two at least) are in one of
+ * her own last few messages.
+ */
+export function asksAgain(incoming: string, earlier: string[]): boolean {
+  const words = (t: string) => new Set((String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map((w) => (/^[֐-׿]/.test(w) && w.length > 4 ? w.replace(/^[והבלמשכ]/, "") : w)).filter((w) => w.length >= 3));
+  const a = words(incoming);
+  if (a.size < 2) return false;
+  return earlier.some((e) => {
+    const b = words(e);
+    let shared = 0;
+    for (const w of a) if (b.has(w)) shared++;
+    return shared >= 2 && shared / a.size >= 0.6;
+  });
+}
+/** A word's consonants, Hebrew or Latin, in one alphabet, so "המאסט" and "must" can meet. Vowel letters go. */
+const HE_CONSONANT: Record<string, string> = { ב: "b", ג: "g", ד: "d", ז: "z", ח: "k", ט: "t", כ: "k", ך: "k", ל: "l", מ: "m", ם: "m", נ: "n", ן: "n", ס: "s", פ: "p", ף: "p", צ: "s", ץ: "s", ק: "k", ר: "r", ש: "s", ת: "t" };
+function consonants(word: string): string {
+  const w = word.toLowerCase();
+  const c = /[֐-׿]/.test(w)
+    ? w.replace(/[֐-׿]/g, (ch) => HE_CONSONANT[ch] ?? "")
+    : w.replace(/ph/g, "p").replace(/[ck]h/g, "k").replace(/sh|ts|tz/g, "s").replace(/ck|c|q/g, "k").replace(/[vw]/g, "b").replace(/f/g, "p").replace(/x/g, "ks").replace(/[^bdgklmnprstz]/g, "");
+  return c.replace(/(.)\1+/g, "$1");
+}
+const LATIN_TITLE_STOP = new Set(["with", "have", "from", "your", "this", "that", "kit", "set", "pack", "mini", "size", "new", "the", "and", "for"]);
+/**
+ * Store products the customer names in Hebrew letters by a Latin word of their title (2026-11-29, prod replay of
+ * 3d518c4c, chanivainberger: "מה המאסט הבסיסי?" is the "קיט must have"; the store search for her words found nothing, so
+ * the price she asked was handed over as missing). A Latin title word of four letters or more whose consonants are
+ * those of one of her Hebrew words (a one-letter prefix off or on). The products in play are not given again.
+ */
+export function namedAcrossScripts(text: string, catalogue: ShownProduct[], skipRefs: string[] = [], max = 2): ShownProduct[] {
+  const hebrew = new Set<string>();
+  for (const w of String(text ?? "").match(/[א-ת]{4,}/g) ?? []) {
+    for (const v of [w, /^[והבלמשכ]/.test(w) ? w.slice(1) : ""]) {
+      const c = consonants(v);
+      if (v.length >= 4 && c.length >= 3) hebrew.add(c);
+    }
+  }
+  if (!hebrew.size) return [];
+  const skip = new Set(skipRefs.map(String));
+  const hits: ShownProduct[] = [];
+  for (const p of catalogue) {
+    if (hits.length >= max) break;
+    if (skip.has(String(p.ref))) continue;
+    const latin = (String(p.title ?? "").toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !LATIN_TITLE_STOP.has(w));
+    if (latin.some((w) => { const c = consonants(w); return c.length >= 3 && hebrew.has(c); })) hits.push(p);
+  }
+  return hits;
+}
 /** A question that asks her to choose an option ("איזו אפשרות מתאימה לך?", "איזה מהם?", "which one?"). */
 const DEAD_CHOICE = /(?<![\u0590-\u05FF])(?:איזו|איזה|אילו)\s+(?:מ?ה?)?(?:אפשרות|אפשרויות|מהם|מהן|מהאפשרויות|מהדגמים|מהמוצרים|דגם|מוצר)[^?？\n]{0,30}[?？]|\b(?:which (?:one|option|of (?:them|these))|what option)\b[^?\n]{0,30}\?/iu;
 /** A request to the customer for a detail, without a question mark ("אם תשלח את המידות", "שלחו לי", "אפשר לשלוח"). */
@@ -299,7 +352,13 @@ const ASKS_FOR = /(?<![\u0590-\u05FF])(?:(?:אם\s+)?(?:תשלח|תשלחי|תש
 /** A check we would do, promised ("נוכל לבדוק התאמה", "נבדוק", "אבדוק"): never beside the hand-over line. */
 const PROMISES_CHECK = /(?<![\u0590-\u05FF])(?:נוכל|אוכל|נשמח)\s+(?:לבדוק|לברר|להתאים|למצוא|לוודא)|[וש]?(?:נבדוק|אבדוק|נברר|אברר)(?![\u0590-\u05FF])|\b(?:we can check|we(?:'ll| will) (?:check|find))\b/iu;
 /** What may stay beside the approved line: a statement, not a question, a request or a promised check. */
-const besideLine = (kept: string) => !/[?？]/.test(kept) && !ASKS_FOR.test(kept) && !PROMISES_CHECK.test(kept) && !defersCheck(kept);
+/**
+ * A detail asked for as advice or an instruction (2026-11-29, prod replay of 3d518c4c, lck9hr: "כדאי לציין את מספר
+ * ההזמנה כדי שאפשר יהיה לבדוק את הזכאות." and then the hand-over line): never beside the line, the person asks what
+ * they need. Only here, not where a question drops a hand-over: an instruction is not a question.
+ */
+const ADVISES_ASK = /(?<![\u0590-\u05FF])(?:(?:כדאי|יש|צריך|נא|חשוב)\s+(?:גם\s+)?(?:לציין|לשלוח|לכתוב|לצרף|למסור|לעדכן)|(?:ציינ|צרפ|שלח|כתב)(?:י|ו))(?![\u0590-\u05FF])|\b(?:please (?:include|mention|provide|share)|(?:you should|it(?:'s| is) best to) (?:include|mention|send|provide))\b/iu;
+const besideLine = (kept: string) => !/[?？]/.test(kept) && !ASKS_FOR.test(kept) && !ADVISES_ASK.test(kept) && !PROMISES_CHECK.test(kept) && !defersCheck(kept);
 /** A clause about cards, pictures or something "below" (never said: the cards are the code's). */
 // Our cards, or something "below": never a photo the customer may send ("אפשר לשלוח תמונה של המכשיר"; 2026-11-25, prod:
 // the bare "תמונה" cut that clause and sent "או לכתוב את רוחב ועומק הבסיס בס״מ.").
@@ -700,6 +759,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const lastBotLine = botLines.at(-1) ?? "";
   // The bot's last few lines, for the same point said again (repeatsRecent).
   const recentBotLines = botLines.slice(-3);
+  // Her own earlier messages, this one left out (the history may hold it last), for a question asked again (asksAgain).
+  const earlierAsks = (() => { const a = inboundAll.slice(-5); return a.length && a.at(-1) === incoming ? a.slice(0, -1) : a; })();
+  const askedAgain = asksAgain(incoming, earlierAsks);
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
@@ -1128,15 +1190,33 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const wider = factHo && (productLooked || knowledgeLooked);
   if (out?.handoff && !skipModel && (!(productLooked && knowledgeLooked) || factHo) && !discovery.hold && !discovery.noCards) {
     const recent = [...inboundAll.slice(-3), incoming, wider ? focusTitle : ""].filter((m, i, a) => m && a.indexOf(m) === i).join(" ").slice(0, 400);
-    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming) || (wider && !!focusTitle)) && (!productLooked || wider);
+    // A product she named in Hebrew letters by its Latin title (namedAcrossScripts): read by its id beside the search,
+    // which her words never find (2026-11-29, prod replay of 3d518c4c: "המאסט" for "קיט must have").
+    const named: ShownProduct[] = wider && !!pdeps.products && storePlatform === "woocommerce"
+      ? await (async () => {
+        const pt = await productTurnP;
+        const cat = pt ? d.catalogue(pt, locale) : null;
+        return cat ? namedAcrossScripts([...inboundAll.slice(-3), incoming].join(" "), cat, [focusRef, ...pf.shown.map((x) => x.ref)]) : [];
+      })().catch(() => [])
+      : [];
+    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming) || (wider && !!focusTitle) || named.length > 0) && (!productLooked || wider);
     const wantKnowledge = !knowledgeLooked || wider;
     if (wantProducts || wantKnowledge) {
-      const more = await prefetch({ cues: { knowledge: wantKnowledge, products: wantProducts, orders: false, why: ["before_handoff"] }, query: recent, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
+      const lookDeps: PrefetchDeps = named.length && pdeps.products
+        ? { ...pdeps, products: async (q) => {
+          const [found, ...reads] = await Promise.all([
+            pdeps.products!(q).catch(() => null),
+            ...named.map((n) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { product_id: n.ref, lang: locale } }).catch(() => null)),
+          ]);
+          return { ok: true, result: [...reads.flatMap((r) => itemsOf(r)), ...itemsOf(found)] };
+        } }
+        : pdeps;
+      const more = await prefetch({ cues: { knowledge: wantKnowledge, products: wantProducts, orders: false, why: ["before_handoff"] }, query: recent, timeoutMs: prefetchTimeoutMs(), deps: lookDeps });
       // Ids after the ones the turn already has; what the turn already read is not given again.
       const had = new Set([...sources.values()].map((x) => String(x?.text ?? "")));
       const renum = more.blocks.filter((b) => !had.has(String(more.sources.get(b.id)?.text ?? "\u0000"))).map((b) => ({ ...b, id: `L${b.id}` }));
       for (const b of renum) sources.set(b.id, { ...(more.sources.get(b.id.slice(1)) as V3Source), id: b.id });
-      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length, read: more.blocks.length, query: recent.slice(0, 160), titles: renum.slice(0, 4).map((b) => String(b.title ?? "").slice(0, 60)), ...(wider ? { wider: true } : {}) };
+      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length, read: more.blocks.length, query: recent.slice(0, 160), titles: renum.slice(0, 4).map((b) => String(b.title ?? "").slice(0, 60)), ...(wider ? { wider: true } : {}), ...(named.length ? { named: named.map((n) => String(n.title).slice(0, 60)) } : {}) };
       if (renum.length) {
         messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
@@ -1200,7 +1280,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (!o.handoff && repeatsPrevious(o.reply, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
       // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
-      if (!o.handoff && repeatsRecent(o.reply, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      // Not when she asked the same again: the earlier answer is the answer (asksAgain).
+      if (!o.handoff && !askedAgain && repeatsRecent(o.reply, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
       if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");

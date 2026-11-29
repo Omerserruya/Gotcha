@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -3002,5 +3002,64 @@ describe("★ the NE'A two-turn sequence, as the prod replay ran it (2026-11-29:
     expect(resolvableHandoff("missing_fact: מחיר המשלוח מתחת ל־399 לא מופיע", {})).toBe(false);
     expect(r.handoff).toBeFalsy();
     expect(r.reply).toContain("מוצגת בקופה");
+  });
+});
+
+describe("★ the replay of 3d518c4c: four new hand-overs (2026-11-29)", () => {
+  const at = new Date();
+  it("asked again: most of her words in one of her own earlier messages, two at least", () => {
+    expect(asksAgain("איזה גוונים יש למייקאפ פודרה?", ["אילו גוונים יש במייקאפ הפודרה?"])).toBe(true);
+    expect(asksAgain("משטח ההזזה מתאים לבלנדר שלי?", ["האם משטח ההזזה מתאים לבלנדר שלי?"])).toBe(true);
+    expect(asksAgain("אז מתאים או לא?", ["זה מתאים לבלנדר שלי?"])).toBe(false);
+    expect(asksAgain("ומה המחיר של הסומק?", ["אילו גוונים יש במייקאפ הפודרה?"])).toBe(false);
+    expect(asksAgain("גוונים?", ["אילו גוונים יש?"])).toBe(false);
+  });
+  it("★ 61fe67: she asks the same again: the earlier answer said again goes out, no hand-over", async () => {
+    const SAID = "כדי לוודא התאמה צריך בדיקה לפי המידות של בסיס המכשיר, רוחב ועומק בסנטימטרים.";
+    H.history = [
+      { direction: "INBOUND", body: "האם משטח ההזזה מתאים לבלנדר שלי?", createdAt: at },
+      { direction: "OUTBOUND", body: SAID, senderName: "AI Bot", createdAt: at },
+      { direction: "INBOUND", body: "משטח ההזזה מתאים לבלנדר שלי?", createdAt: at },
+    ];
+    const again = "צריך בדיקה לפי המידות של בסיס המכשיר כדי לוודא התאמה, רוחב ועומק בסנטימטרים.";
+    const d = deps([respond({ reply: again }), respond({ reply: again })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "משטח ההזזה מתאים לבלנדר שלי?" }, d);
+    expect(JSON.stringify(d.generate.mock.calls.map((c: any) => c[0].messages))).not.toContain("says again what you already told the customer");
+    expect(r.handoff).toBeFalsy();
+    expect(r.reply).toBe(again);
+  });
+  it("named across scripts: a Hebrew word with a Latin title word's consonants; the product in play, short or common words are not", () => {
+    const CAT = [{ ref: "970", title: "קיט שיזוף" }, { ref: "1100", title: "קיט must have" }, { ref: "1079", title: "סומק קרמי" }, { ref: "968", title: "טוש נמשים - Chanis' mine freckles" }];
+    expect(namedAcrossScripts("מה המאסט הבסיסי של חני? פודרה כבר יש לי כמה זה עולה?", CAT).map((p) => p.ref)).toEqual(["1100"]);
+    expect(namedAcrossScripts("כמה עולה הפרקלס?", CAT).map((p) => p.ref)).toEqual(["968"]);
+    expect(namedAcrossScripts("מה המאסט הבסיסי?", CAT, ["1100"])).toEqual([]);
+    expect(namedAcrossScripts("כמה עולה הסומק הקרמי?", CAT)).toEqual([]);
+    expect(namedAcrossScripts("יש לכם מסטיק?", CAT)).toEqual([]);
+    expect(namedAcrossScripts("what is the must have kit?", CAT)).toEqual([]);
+  });
+  it("★ e8602b: a price handed over as missing for a product she named in Hebrew letters: the wider look reads it by id, and the answer is from it", async () => {
+    const CAT = [{ ref: "970", title: "קיט שיזוף" }, { ref: "1100", title: "קיט must have" }];
+    const ask = "מה המאסט הבסיסי של חני? כמה זה עולה?";
+    H.history = [{ direction: "INBOUND", body: ask, createdAt: at }];
+    const adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" && String(o.args?.product_id) === "1100"
+      ? { ok: true, result: { id: 1100, name: "קיט must have", price: "694", stock_status: "instock" } } : { ok: true, result: [] }));
+    const d = deps([
+      respond({ reply: "", handoff: "missing_fact: מחיר המאסט הבסיסי אינו מצוין" }),
+      respond({ reply: "קיט must have עולה 694 ₪.", claims: [{ kind: "price", value: "694", sourceId: "LP1" }] }, "r2"),
+    ], { adapter, knowledge: vi.fn(async () => "### Source 1: המוצרים שלנו\nאיפור טבעי ליום יום."), productTurn: vi.fn(async () => ({ provider: "woocommerce", storeUrl: "https://store.example" })), catalogue: vi.fn(() => CAT) });
+    const r = await runV3Turn({ ...IN, incomingMessage: ask }, d);
+    expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && String(c[0].args?.product_id) === "1100")).toBe(true);
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ wider: true, products: true, named: ["קיט must have"] });
+    expect(String((d.generate.mock.calls[1] as any)[0].messages.at(-1).content)).toContain("694");
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toContain("694");
+  });
+  it("★ lck9hr: an ask worded as advice is never beside the hand-over line", async () => {
+    const ask = "ביום חמישי הזמנתי 3 יחידות ומגיעה לי הרביעית מתנה, איך מקבלים אותה?";
+    H.history = [{ direction: "INBOUND", body: ask, createdAt: at }];
+    const d = deps([respond({ reply: "תנאי המבצע לא מופיעים במידע. כדאי לציין את מספר ההזמנה כדי שאפשר יהיה לבדוק את הזכאות.", handoff: "missing_fact: תנאי המבצע לא מופיעים" })], { knowledge: vi.fn(async () => "### Source 1: משלוחים\nמשלוח חינם מעל 399.") });
+    const r = await runV3Turn({ ...IN, incomingMessage: ask }, d);
+    expect(r.handoff).toBeTruthy();
+    expect(r.reply).not.toContain("כדאי לציין");
   });
 });

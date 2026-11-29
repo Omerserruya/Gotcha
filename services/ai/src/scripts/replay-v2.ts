@@ -504,7 +504,8 @@ export function shippingLine(s: any): string {
 export function lookLine(l: any): string {
   const what = [l.knowledge ? "knowledge" : "", l.products ? "store" : ""].filter(Boolean).join(" + ") || "nothing";
   const found = l.found ? `found ${l.found} new [${(l.titles ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]` : `nothing new${l.read ? ` (${l.read} read, all already given)` : ""}: the hand-over stands`;
-  return `- v3 look before hand-over: ${l.wider ? "wider" : "first"}; ${what}; ${found}; query: ${oneLine(String(l.query ?? ""), 160)}`;
+  const named = (l.named ?? []).length ? `; named across scripts [${l.named.map((x: string) => oneLine(x, 60)).join(" | ")}]` : "";
+  return `- v3 look before hand-over: ${l.wider ? "wider" : "first"}; ${what}; ${found}${named}; query: ${oneLine(String(l.query ?? ""), 160)}`;
 }
 
 /** How far back a pin on a system row looks for the customer's own text (the system row follows it by seconds). */
