@@ -8,7 +8,7 @@
  * (packages/shared relevance-hidden.ts).
  *
  * No call when the conversation already has a label or a person's mark (the stored one decides), when the
- * tenant is not in RELEVANCE_CLASSIFY_TENANTS, on a site, store or voice chat, on an account whose filter
+ * tenant RELEVANCE_CLASSIFY_EXCLUDE names, on a site, store or voice chat, on an account whose filter
  * is off, or in a sandbox rehearsal. A timeout or an error: not hidden, the path runs as before, and the
  * 2-minute job labels it.
  *

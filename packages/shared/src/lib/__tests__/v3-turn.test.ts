@@ -35,25 +35,27 @@ import {
   type V3Redis,
 } from "../v3-turn";
 
-describe("v3Enabled: explicit ids only", () => {
-  it("is off when unset, empty or '*', and on only for a listed id", () => {
-    expect(v3Enabled("t1", {})).toBe(false);
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "" })).toBe(false);
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "*" })).toBe(false);
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: " t0 , t1 " })).toBe(true);
-    expect(v3Enabled("t2", { ENGINE_V3_TENANTS: "t0,t1" })).toBe(false);
-    expect(v3Enabled("", { ENGINE_V3_TENANTS: "t1" })).toBe(false);
+describe("v3Enabled: every tenant, unless excluded (2026-11-29, Omer)", () => {
+  it("★ a fresh tenant id in no list runs v3; ENGINE_V3_EXCLUDE keeps a tenant off, '*' everyone", () => {
+    expect(v3Enabled("cm_fresh_tenant", {})).toBe(true);
+    expect(v3Enabled("t1", { ENGINE_V3_EXCLUDE: "" })).toBe(true);
+    expect(v3Enabled("t1", { ENGINE_V3_EXCLUDE: " t0 , t1 " })).toBe(false);
+    expect(v3Enabled("t2", { ENGINE_V3_EXCLUDE: "t0,t1" })).toBe(true);
+    expect(v3Enabled("t1", { ENGINE_V3_EXCLUDE: "*" })).toBe(false);
+    expect(v3Enabled("", {})).toBe(false);
+    // The old allow-list is not read: a tenant outside it still runs v3.
+    expect(v3Enabled("t9", { ENGINE_V3_TENANTS: "t1" })).toBe(true);
   });
 });
 
-describe("v3QueueEnabled: the queue path, only inside v3", () => {
-  it("needs the tenant in ENGINE_V3_TENANTS and in ENGINE_V3_QUEUE_TENANTS (or '*')", () => {
-    expect(v3QueueEnabled("t1", { ENGINE_V3_TENANTS: "t1" })).toBe(false);
-    expect(v3QueueEnabled("t1", { ENGINE_V3_TENANTS: "t1", ENGINE_V3_QUEUE_TENANTS: "t1" })).toBe(true);
-    expect(v3QueueEnabled("t1", { ENGINE_V3_TENANTS: "t1", ENGINE_V3_QUEUE_TENANTS: "*" })).toBe(true);
-    expect(v3QueueEnabled("t1", { ENGINE_V3_TENANTS: "t2", ENGINE_V3_QUEUE_TENANTS: "*" })).toBe(false);
-    expect(v3QueueEnabled("t1", { ENGINE_V3_QUEUE_TENANTS: "t1" })).toBe(false);
-    expect(v3QueueEnabled("t1", { ENGINE_V3_TENANTS: "t1,t2", ENGINE_V3_QUEUE_TENANTS: "t2" })).toBe(false);
+describe("v3QueueEnabled: the queue path, every v3 tenant unless excluded", () => {
+  it("★ a fresh tenant goes to the queue; ENGINE_V3_QUEUE_EXCLUDE keeps it inline; never outside v3", () => {
+    expect(v3QueueEnabled("cm_fresh_tenant", {})).toBe(true);
+    expect(v3QueueEnabled("t1", { ENGINE_V3_QUEUE_EXCLUDE: "t1" })).toBe(false);
+    expect(v3QueueEnabled("t1", { ENGINE_V3_QUEUE_EXCLUDE: "*" })).toBe(false);
+    expect(v3QueueEnabled("t1", { ENGINE_V3_QUEUE_EXCLUDE: "t2" })).toBe(true);
+    expect(v3QueueEnabled("t1", { ENGINE_V3_EXCLUDE: "t1" })).toBe(false);
+    expect(v3QueueEnabled("t9", { ENGINE_V3_QUEUE_TENANTS: "t1" })).toBe(true);
   });
 });
 

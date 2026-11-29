@@ -1,5 +1,5 @@
 /**
- * Reply engine v3's queue path (2026-11-23): a tenant in ENGINE_V3_TENANTS and ENGINE_V3_QUEUE_TENANTS has its
+ * Reply engine v3's queue path (2026-11-23; every tenant unless excluded since 2026-11-29): a v3 queue tenant has its
  * turn ENQUEUED after the same gates, never answered inline; every other tenant takes today's path exactly.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -101,8 +101,8 @@ import { processAIBot } from "../services/ai-bot.service";
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.TURN_SETTLE_MS = "0";
-  delete process.env.ENGINE_V3_TENANTS;
-  delete process.env.ENGINE_V3_QUEUE_TENANTS;
+  delete process.env.ENGINE_V3_EXCLUDE;
+  delete process.env.ENGINE_V3_QUEUE_EXCLUDE;
   H.newest = ["in1"];
   H.createMessage.mockImplementation(async ({ data }: any) => ({ id: "out1", createdAt: MSG_AT, ...data }));
   H.axiosPost.mockImplementation(async () => ({ data: H.reply.current }));
@@ -111,9 +111,7 @@ beforeEach(() => {
 });
 
 describe("the v3 queue path", () => {
-  it("★ a queue tenant: the turn is enqueued with the resolved employee and the inbound, nothing inline", async () => {
-    process.env.ENGINE_V3_TENANTS = "t1";
-    process.env.ENGINE_V3_QUEUE_TENANTS = "t1";
+  it("★ any tenant, a fresh one in no list (v3 is the default, 2026-11-29): the turn is enqueued with the resolved employee and the inbound, nothing inline", async () => {
     process.env.TURN_SETTLE_MS = "5000";
     const started = Date.now();
     const took = await processAIBot("t1", "conv1", "שאלה", null, "SK", "in1");
@@ -124,16 +122,15 @@ describe("the v3 queue path", () => {
     expect(H.sendText).not.toHaveBeenCalled();
   });
 
-  it("v3 inline only (not on the queue list): today's call, never the queue", async () => {
-    process.env.ENGINE_V3_TENANTS = "t1";
+  it("a tenant ENGINE_V3_QUEUE_EXCLUDE names: the inline call, never the queue", async () => {
+    process.env.ENGINE_V3_QUEUE_EXCLUDE = "t1";
     await processAIBot("t1", "conv1", "שאלה", null, null, "in1");
     expect(V.enqueue).not.toHaveBeenCalled();
     expect(H.axiosPost).toHaveBeenCalled();
   });
 
-  it("★ an unlisted tenant: byte for byte today's path", async () => {
-    process.env.ENGINE_V3_TENANTS = "other";
-    process.env.ENGINE_V3_QUEUE_TENANTS = "*";
+  it("★ a tenant ENGINE_V3_EXCLUDE names (or '*'): byte for byte the old path", async () => {
+    process.env.ENGINE_V3_EXCLUDE = "other,t1";
     await processAIBot("t1", "conv1", "שאלה", null, null, "in1");
     expect(V.enqueue).not.toHaveBeenCalled();
     expect(H.axiosPost).toHaveBeenCalled();
@@ -141,8 +138,6 @@ describe("the v3 queue path", () => {
   });
 
   it("the gates still run first: a request for a person escalates, nothing is enqueued", async () => {
-    process.env.ENGINE_V3_TENANTS = "t1";
-    process.env.ENGINE_V3_QUEUE_TENANTS = "t1";
     await processAIBot("t1", "conv1", "אני רוצה לדבר עם נציג", null, null, "in1");
     expect(V.enqueue).not.toHaveBeenCalled();
     expect(H.sendText).toHaveBeenCalled(); // the handoff line, as today

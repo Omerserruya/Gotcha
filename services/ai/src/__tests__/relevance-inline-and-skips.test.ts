@@ -44,7 +44,7 @@ describe("refining the inline label once", () => {
   });
 
   it("the job enqueued with refine classifies again; without refine the same stored label is kept", async () => {
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "t1";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     const classify = vi.fn(async () => label("business", 0.93));
     const write = vi.fn(async () => undefined);
     const deps = { classify: classify as any, write, company: async () => null as any, now: () => now };
@@ -58,7 +58,7 @@ describe("refining the inline label once", () => {
   });
 
   it("refine never touches a person's mark, nor a confident rule label", async () => {
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "t1";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     const classify = vi.fn(async () => label("business", 0.93));
     const deps = { classify: classify as any, write: vi.fn(async () => undefined), company: async () => null as any, now: () => now };
     expect(await processRelevanceJob({ tenantId: "t1", conversationId: "c1", refine: true }, { ...deps, db: db(conv({ relevanceOverriddenBy: "u1" })) })).toMatchObject({ source: "override" });

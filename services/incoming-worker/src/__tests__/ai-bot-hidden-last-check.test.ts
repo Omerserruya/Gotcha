@@ -4,6 +4,10 @@
  * the bot reads it again at the moment it acts: no reply, no "one moment", no escalation on a hidden
  * conversation. The reply engine's replies are sent from the same place (behind /api/ai-bot/reply).
  */
+// The old inline path and no relevance call, as these tests were written for (v3 and labelling became every
+// tenant's default on 2026-11-29; the switch itself is tested in v3-turn.test.ts and relevance-inline.test.ts).
+process.env.ENGINE_V3_EXCLUDE ??= "*";
+process.env.RELEVANCE_CLASSIFY_EXCLUDE ??= "*";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const MSG_AT = new Date("2026-03-04T05:06:07.000Z");

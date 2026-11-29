@@ -137,7 +137,7 @@ export async function processAIBot(
 
   if (!conversation || conversation.isHandedOver || conversation.assignedAgentId || conversation.handledBy === "human") return false;
 
-  // Reply engine v3 queue path (ENGINE_V3_TENANTS and ENGINE_V3_QUEUE_TENANTS): the gates below run as today, then the turn goes to the v3 queue,
+  // Reply engine v3 queue path (every tenant unless ENGINE_V3_EXCLUDE / ENGINE_V3_QUEUE_EXCLUDE names it): the gates below run as today, then the turn goes to the v3 queue,
   // which coalesces close messages itself (services/v3-dispatch.ts). Unlisted tenants: this path, unchanged.
   const v3 = v3QueueEnabled(tenantId);
   // A message a second behind this one: let it land, and leave the turn to the newest.

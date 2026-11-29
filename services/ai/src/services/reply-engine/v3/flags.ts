@@ -1,10 +1,11 @@
+import { v3Enabled as sharedV3Enabled } from "@chatcenter/shared/src/lib/v3-turn";
+
 /**
- * Reply engine v3 switch (2026-11-23, Omer): per tenant, ENGINE_V3_TENANTS (comma-separated tenant ids). Explicit ids
- * only: empty, unset or "*" is off for everyone, so a missing variable can never turn v3 on. Off means today's path.
+ * Reply engine v3 switch: the shared rule (packages/shared lib/v3-turn.ts), one for ai and incoming-worker. Since
+ * 2026-11-29 (Omer) v3 is every tenant's engine unless ENGINE_V3_EXCLUDE lists it ("*" = off for everyone).
  */
 export function v3Enabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const ids = String(env.ENGINE_V3_TENANTS ?? "").split(",").map((s) => s.trim()).filter((s) => s && s !== "*");
-  return !!tenantId && ids.includes(tenantId);
+  return sharedV3Enabled(tenantId, env);
 }
 
 export type TaskType = "simple" | "fit" | "action";

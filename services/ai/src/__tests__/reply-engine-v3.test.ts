@@ -78,12 +78,12 @@ beforeEach(() => {
 });
 
 describe("the switch", () => {
-  it("explicit ids only: empty, unset and * are off", () => {
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "t1,t2" } as any)).toBe(true);
-    expect(v3Enabled("t3", { ENGINE_V3_TENANTS: "t1,t2" } as any)).toBe(false);
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "*" } as any)).toBe(false);
-    expect(v3Enabled("t1", { ENGINE_V3_TENANTS: "" } as any)).toBe(false);
-    expect(v3Enabled("t1", {} as any)).toBe(false);
+  it("★ every tenant runs v3, a fresh one too, unless ENGINE_V3_EXCLUDE names it ('*' = everyone off)", () => {
+    expect(v3Enabled("cm_fresh_tenant", {} as any)).toBe(true);
+    expect(v3Enabled("t1", { ENGINE_V3_EXCLUDE: "t1,t2" } as any)).toBe(false);
+    expect(v3Enabled("t3", { ENGINE_V3_EXCLUDE: "t1,t2" } as any)).toBe(true);
+    expect(v3Enabled("t1", { ENGINE_V3_EXCLUDE: "*" } as any)).toBe(false);
+    expect(v3Enabled("t3", { ENGINE_V3_TENANTS: "t1" } as any)).toBe(true);
   });
 });
 

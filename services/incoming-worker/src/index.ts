@@ -26,7 +26,7 @@ console.log("[incoming-worker] Starting standalone incoming message worker...");
 
 const incomingWorker = startIncomingWorker();
 // Reply engine v3's turn queue (workers/v3-turn.worker.ts). Started always: with no tenant on the queue
-// path (ENGINE_V3_QUEUE_TENANTS) nothing is ever enqueued, and it idles.
+// path (every v3 tenant unless ENGINE_V3_QUEUE_EXCLUDE names it) nothing is ever enqueued, and it idles.
 const v3Worker = startV3TurnWorker();
 startChannelHealthWorker().catch((err) => {
   console.error("[incoming-worker] Failed to start channel health worker:", err);

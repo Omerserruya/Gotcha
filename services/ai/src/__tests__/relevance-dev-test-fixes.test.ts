@@ -19,14 +19,14 @@ describe("R1: the worker's own timeout, retries, and the failure logged on the l
     expect(workerTimeoutMs({ RELEVANCE_WORKER_TIMEOUT_MS: "5" })).toBe(20_000);
   });
   it("★ the job is queued with 3 attempts and a backoff", async () => {
-    const prev = process.env.RELEVANCE_CLASSIFY_TENANTS;
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "*";
+    const prev = process.env.RELEVANCE_CLASSIFY_EXCLUDE;
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     try {
       const added: any[] = [];
       await enqueueRelevanceClassification("t1", "c1", { add: async (...a: any[]) => { added.push(a); } });
       expect(RELEVANCE_ATTEMPTS).toBe(3);
       expect(added[0][2]).toMatchObject({ attempts: 3, backoff: { type: "exponential" } });
-    } finally { if (prev === undefined) delete process.env.RELEVANCE_CLASSIFY_TENANTS; else process.env.RELEVANCE_CLASSIFY_TENANTS = prev; }
+    } finally { if (prev === undefined) delete process.env.RELEVANCE_CLASSIFY_EXCLUDE; else process.env.RELEVANCE_CLASSIFY_EXCLUDE = prev; }
   });
   it("★ a failed label throws for a retry, and is logged as failed only on the last try", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -40,8 +40,8 @@ describe("R1: the worker's own timeout, retries, and the failure logged on the l
     warn.mockRestore();
   });
   it("★ the worker passes its own timeout to the classify call", async () => {
-    const prev = process.env.RELEVANCE_CLASSIFY_TENANTS;
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "*";
+    const prev = process.env.RELEVANCE_CLASSIFY_EXCLUDE;
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     try {
       let seen = 0;
       const db = {
@@ -55,7 +55,7 @@ describe("R1: the worker's own timeout, retries, and the failure logged on the l
       const r = await processRelevanceJob({ tenantId: "t1", conversationId: "c1" }, { db, classify, write: async () => {}, company: async () => null } as any);
       expect(seen).toBe(1);
       expect(r?.source).toBe("model");
-    } finally { if (prev === undefined) delete process.env.RELEVANCE_CLASSIFY_TENANTS; else process.env.RELEVANCE_CLASSIFY_TENANTS = prev; }
+    } finally { if (prev === undefined) delete process.env.RELEVANCE_CLASSIFY_EXCLUDE; else process.env.RELEVANCE_CLASSIFY_EXCLUDE = prev; }
   }, 10_000);
 });
 
