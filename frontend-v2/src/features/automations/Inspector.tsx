@@ -1521,7 +1521,7 @@ function HandoverSection({
           </label>
         ))}
       </div>
-      {choice === 'inherit' || choice === 'none' || choice === 'department' ? (
+      {choice === 'none' || choice === 'department' ? (
         <p className={styles.quiet} data-testid="inspector-handover-hint">
           {t(`inspector.handover.hint.${choice}`)}
         </p>

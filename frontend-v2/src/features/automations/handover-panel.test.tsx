@@ -122,27 +122,36 @@ beforeEach(() => {
 });
 
 describe('★★ who gets the conversation', () => {
-  it('★★ a step nobody touched: "as in the general settings", and nothing written', async () => {
+  it('★★ one place only: three choices, no "as in the general settings" (Omer, 29.11)', () => {
     show();
-    expect(screen.getByTestId('inspector-handover-who-inherit')).toBeChecked();
-    expect(screen.getByTestId('inspector-handover-hint')).toHaveTextContent(
-      'By the number, the employee or the workspace.',
+    expect(screen.queryByTestId('inspector-handover-who-inherit')).toBeNull();
+    expect(screen.getByTestId('inspector-handover-who')).not.toHaveTextContent(
+      'As in the general settings',
     );
-    // There and back: the step is exactly as saved, so there is nothing to publish.
-    fireEvent.click(screen.getByTestId('inspector-handover-who-none'));
-    expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('inspector-handover-who-inherit'));
-    expect(screen.queryByTestId('builder-unsaved')).toBeNull();
+    expect(screen.getAllByRole('radio', { name: /team|person|department/i })).toHaveLength(3);
   });
 
-  it('★★ "as in the general settings" beside a first message: the message only', async () => {
-    show({ handover: { assign: { kind: 'none' }, firstMessage: { enabled: true, text: 'Hi' } } });
-    fireEvent.click(screen.getByTestId('inspector-handover-who-inherit'));
-    expect((await published()).handover).toEqual({ firstMessage: { enabled: true, text: 'Hi' } });
+  it('★★ a step saved before, with no section, shows the whole team', () => {
+    show();
+    expect(screen.getByTestId('inspector-handover-who-none')).toBeChecked();
+  });
+
+  it('★ a person and back to the team: the first message stays', async () => {
+    show({
+      handover: {
+        assign: { kind: 'user', userId: 'u1' },
+        firstMessage: { enabled: true, text: 'Hi' },
+      },
+    });
+    fireEvent.click(screen.getByTestId('inspector-handover-who-none'));
+    expect((await published()).handover).toEqual({
+      assign: { kind: 'none' },
+      firstMessage: { enabled: true, text: 'Hi' },
+    });
   });
 
   it('★★ the whole team: the queue, said', async () => {
-    show();
+    show({ handover: { assign: { kind: 'user', userId: 'u1' } } });
     fireEvent.click(screen.getByTestId('inspector-handover-who-none'));
     expect(screen.getByTestId('inspector-handover-hint')).toHaveTextContent(
       'It goes into the queue, and everyone is notified.',
@@ -184,7 +193,7 @@ describe('★★ who gets the conversation', () => {
 
 describe('★★ the first message', () => {
   it('★★ ticked: the box, the name buttons and the preview, and it is published', async () => {
-    show();
+    show({ handover: { assign: { kind: 'user', userId: 'u1' } } });
     expect(screen.queryByTestId('inspector-handover-text')).toBeNull();
     fireEvent.click(screen.getByTestId('inspector-handover-message-on'));
     fireEvent.change(screen.getByTestId('inspector-handover-text'), {
@@ -200,6 +209,7 @@ describe('★★ the first message', () => {
     expect(screen.queryByTestId('inspector-sent-as-hint')).toBeNull();
     expect(screen.getByTestId('inspector-handover-count')).toHaveTextContent('20/1,000');
     expect((await published()).handover).toEqual({
+      assign: { kind: 'user', userId: 'u1' },
       firstMessage: { enabled: true, text: 'Hi, I’m {agent_name}' },
     });
   });
@@ -250,7 +260,7 @@ describe('★★ a save refused for the hand-over says why, at the step', () => 
       ],
     });
     show();
-    fireEvent.click(screen.getByTestId('inspector-handover-who-none'));
+    fireEvent.click(screen.getByTestId('inspector-handover-who-user'));
     await published();
     expect(screen.getByTestId('builder-outcome')).toHaveTextContent(sentence);
     expect(screen.getByTestId('builder-outcome')).not.toHaveTextContent('English');
@@ -263,7 +273,7 @@ describe('★★ a save refused for the hand-over says why, at the step', () => 
       errors: [{ severity: 'error', code: 'text_too_long', nodeId: 'ai', message: 'English' }],
     });
     show();
-    fireEvent.click(screen.getByTestId('inspector-handover-who-none'));
+    fireEvent.click(screen.getByTestId('inspector-handover-who-user'));
     await published();
     expect(screen.getByTestId('builder-outcome')).toHaveTextContent(
       'The message is too long: up to 1,000 characters.',

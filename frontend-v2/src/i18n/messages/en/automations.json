@@ -563,13 +563,11 @@
       "title": "When the employee hands over to a person",
       "who": "Who gets the conversation",
       "option": {
-        "inherit": "As in the general settings",
         "none": "The whole team",
         "user": "A specific person",
         "department": "A department"
       },
       "hint": {
-        "inherit": "By the number, the employee or the workspace.",
         "none": "It goes into the queue, and everyone is notified.",
         "department": "By the department’s own distribution."
       },

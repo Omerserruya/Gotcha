@@ -4,7 +4,9 @@ import { issueSchema } from '@/api/contracts/automations';
 import en from '@/i18n/messages/en/automations.json';
 import he from '@/i18n/messages/he/automations.json';
 
+import { defaultData } from './graph';
 import {
+  ASSIGN_CHOICES,
   MAX_HANDOVER_TEXT,
   assignChoiceOf,
   firstMessageProblem,
@@ -18,18 +20,25 @@ import { issueWords } from './issue-words';
 
 /**
  * The hand_to_ai step's hand-over section (Omer, 29.11), in Backend's shape
- * (chatbot 39ebfd7f). What is WRITTEN matters most: a part left out inherits,
- * so "as in the general settings" must write nothing.
+ * (chatbot 39ebfd7f). One place only (Omer, 29.11): there is no "as in the
+ * general settings"; the step always says who gets the conversation.
  */
 describe('★★ what the section writes', () => {
-  it('★★ "as in the general settings" writes no assign, and an empty section no handover', () => {
-    expect(withAssignChoice({ assign: { kind: 'none' } }, 'inherit')).toBeUndefined();
+  it('★★ three choices, no inherit; a change of kind keeps the first message', () => {
+    expect(ASSIGN_CHOICES).toEqual(['none', 'user', 'department']);
     expect(
       withAssignChoice(
-        { assign: { kind: 'none' }, firstMessage: { enabled: true, text: 'hi' } },
-        'inherit',
+        { assign: { kind: 'user', userId: 'u1' }, firstMessage: { enabled: true, text: 'hi' } },
+        'none',
       ),
-    ).toEqual({ firstMessage: { enabled: true, text: 'hi' } });
+    ).toEqual({ assign: { kind: 'none' }, firstMessage: { enabled: true, text: 'hi' } });
+  });
+
+  it('★★ a new step starts on the whole team, written', () => {
+    expect(defaultData('hand_to_ai', () => 'x')).toEqual({
+      aiAgentId: '',
+      handover: { assign: { kind: 'none' } },
+    });
   });
 
   it('★★ the three kinds, in Backend’s words', () => {
@@ -59,18 +68,18 @@ describe('★★ what the section writes', () => {
 });
 
 describe('★★ what it reads', () => {
-  it('★ a step with no section reads as "inherit" and no message', () => {
+  it('★ a step saved before this, with no section, reads as the whole team', () => {
     expect(readHandover(undefined)).toEqual({});
-    expect(assignChoiceOf(readHandover(undefined))).toBe('inherit');
+    expect(assignChoiceOf(readHandover(undefined))).toBe('none');
   });
 
-  it('★ each kind reads back; anything unreadable reads as inherit', () => {
+  it('★ each kind reads back; anything unreadable reads as the whole team', () => {
     expect(assignChoiceOf(readHandover({ assign: { kind: 'user', userId: 'u1' } }))).toBe('user');
     expect(
       assignChoiceOf(readHandover({ assign: { kind: 'department', departmentId: 'd' } })),
     ).toBe('department');
     expect(assignChoiceOf(readHandover({ assign: { kind: 'none' } }))).toBe('none');
-    expect(assignChoiceOf(readHandover({ assign: { kind: 'robot' } }))).toBe('inherit');
+    expect(assignChoiceOf(readHandover({ assign: { kind: 'robot' } }))).toBe('none');
     expect(readHandover('nonsense')).toEqual({});
     expect(readHandover({ firstMessage: { enabled: 'yes', text: 3 } })).toEqual({
       firstMessage: { enabled: false, text: '' },

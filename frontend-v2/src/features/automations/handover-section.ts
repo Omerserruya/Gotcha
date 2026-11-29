@@ -10,10 +10,12 @@
  *     firstMessage?: { enabled, text },
  *   }
  *
- * ★ A part left out inherits (the number, then the employee, then the
- *   workspace). "As in the general settings" writes NO `assign`, and a step
- *   nobody touched writes no `handover` at all, so every saved automation
- *   reads exactly as before.
+ * ★ ONE PLACE ONLY (Omer, 29.11): who gets a hand-over is said here, on the
+ *   step, and nowhere else. There is no "as in the general settings": a
+ *   merchant could not find them. A new step starts on the whole team
+ *   (graph.ts defaultData), and a step saved before this, with no `assign`,
+ *   reads as the whole team too (Backend migrates the old hidden settings
+ *   into the steps, so that is what it is).
  * ★ Unticking the first message after it was on is an explicit "send nothing
  *   here" (`enabled: false`), and the text is kept for ticking it again
  *   (Omer, 29.11).
@@ -31,8 +33,8 @@ export interface Handover {
   readonly firstMessage?: { readonly enabled: boolean; readonly text: string };
 }
 
-/** The four answers to "who gets the conversation". */
-export const ASSIGN_CHOICES = ['inherit', 'none', 'user', 'department'] as const;
+/** The three answers to "who gets the conversation". */
+export const ASSIGN_CHOICES = ['none', 'user', 'department'] as const;
 export type AssignChoice = (typeof ASSIGN_CHOICES)[number];
 
 const record = (raw: unknown): Record<string, unknown> | null =>
@@ -41,7 +43,7 @@ const record = (raw: unknown): Record<string, unknown> | null =>
     : null;
 const text = (raw: unknown): string => (typeof raw === 'string' ? raw : '');
 
-/** The step's section as stored; anything unreadable reads as "inherit". */
+/** The step's section as stored; anything unreadable has no `assign` (the whole team). */
 export function readHandover(raw: unknown): Handover {
   const h = record(raw);
   if (!h) return {};
@@ -57,18 +59,12 @@ export function readHandover(raw: unknown): Handover {
 }
 
 export function assignChoiceOf(h: Handover): AssignChoice {
-  return h.assign?.kind ?? 'inherit';
-}
-
-/** `undefined` when nothing is set: the step writes no `handover`. */
-function tidy(h: Handover): Handover | undefined {
-  return h.assign === undefined && h.firstMessage === undefined ? undefined : h;
+  return h.assign?.kind ?? 'none';
 }
 
 /** A new answer to "who gets it". Switching kind starts its picker empty. */
-export function withAssignChoice(h: Handover, choice: AssignChoice): Handover | undefined {
+export function withAssignChoice(h: Handover, choice: AssignChoice): Handover {
   const rest: Handover = h.firstMessage ? { firstMessage: h.firstMessage } : {};
-  if (choice === 'inherit') return tidy(rest);
   if (choice === 'none') return { ...rest, assign: { kind: 'none' } };
   if (choice === 'user')
     return {
