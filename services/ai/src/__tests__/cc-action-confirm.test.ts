@@ -199,7 +199,7 @@ describe("★ the confirm route", () => {
     const { th, m } = seed([proposed("add_rule", "write", { aiAgentId: "ag1", rule: "Never promise dates" })]);
     const r = await decide(th, m, "act_add_rule", { decision: "confirm" });
     expect(r.status).toBe(200);
-    expect(r.body.block).toMatchObject({ state: "done", result: { targetType: "rule", targetId: "ag1", label: "Dana", linkPath: "/ai-studio/agents/ag1" }, decidedBy: "u1" });
+    expect(r.body.block).toMatchObject({ state: "done", result: { targetType: "rule", targetId: "ag1", label: "Dana", linkPath: "/studio/employees/ag1" }, decidedBy: "u1" });
     expect(typeof r.body.block.decidedAt).toBe("string");
     expect(r.body.block.input).toBeUndefined();
     expect(H.agents[0].customGuardrails).toEqual(["Be kind", "Never promise dates"]);
@@ -444,8 +444,8 @@ describe("★ learn_from_replies (async)", () => {
 });
 
 describe("★ connect blocks settle when the target is connected (read of the thread)", () => {
-  const channelBlock = () => proposed("connect_channel", "connect", null, { actionId: "act_ch", details: { target: { type: "channel", slug: "whatsapp", label: "WhatsApp" }, connectPath: "/settings/channels/whatsapp" } });
-  const intBlock = () => proposed("connect_integration", "connect", null, { actionId: "act_int", details: { target: { type: "integration", slug: "hubspot", label: "HubSpot" }, connectPath: "/integrations/hubspot" } });
+  const channelBlock = () => proposed("connect_channel", "connect", null, { actionId: "act_ch", details: { target: { type: "channel", slug: "whatsapp", label: "WhatsApp" }, connectPath: "/settings/channels?panel=whatsapp&view=connect" } });
+  const intBlock = () => proposed("connect_integration", "connect", null, { actionId: "act_int", details: { target: { type: "integration", slug: "hubspot", label: "HubSpot" }, connectPath: "/settings/systems" } });
   const view = async (th: any) => (await request(app()).get(`/api/assistant/threads/${th.id}`)).body.data.messages[0].blocks;
 
   it("not connected: both stay proposed, nothing written", async () => {
@@ -464,8 +464,8 @@ describe("★ connect blocks settle when the target is connected (read of the th
     const { th, m } = seed([channelBlock(), intBlock(), proposed("test_count", "write", {})]);
     const before = Date.now();
     const blocks = await view(th);
-    expect(blocks[0]).toMatchObject({ state: "done", decidedBy: null, result: { targetType: "channel", targetId: "ca_1", label: "WhatsApp", linkPath: "/settings/channels/whatsapp" } });
-    expect(blocks[1]).toMatchObject({ state: "done", decidedBy: null, result: { targetType: "integration", targetId: "ti_1", label: "HubSpot", linkPath: "/integrations/hubspot" } });
+    expect(blocks[0]).toMatchObject({ state: "done", decidedBy: null, result: { targetType: "channel", targetId: "ca_1", label: "WhatsApp", linkPath: "/settings/channels?panel=whatsapp&view=connect" } });
+    expect(blocks[1]).toMatchObject({ state: "done", decidedBy: null, result: { targetType: "integration", targetId: "ti_1", label: "HubSpot", linkPath: "/settings/systems" } });
     expect(Date.parse(blocks[0].decidedAt)).toBeGreaterThanOrEqual(before - 5);
     expect(blocks[0].input).toBeUndefined();
     expect(blocks[2].state).toBe("proposed");
@@ -507,7 +507,7 @@ describe("★ set_business_hours: the user's own permission, checked here and by
     const { th, m } = seed([hoursBlock()]);
     const r = await decide(th, m, "act_set_business_hours", { decision: "confirm" });
     expect(r.status).toBe(200);
-    expect(r.body.block).toMatchObject({ state: "done", result: { targetType: "business_hours", targetId: "T", linkPath: "/settings" } });
+    expect(r.body.block).toMatchObject({ state: "done", result: { targetType: "business_hours", targetId: "T", linkPath: "/settings/workspace?panel=hours" } });
     expect(H.fetches.map((f) => f.init?.method ?? "GET")).toEqual(["GET", "PUT"]);
     for (const f of H.fetches) {
       expect(f.url).toMatch(/\/api\/agents\/settings\/business-hours$/);

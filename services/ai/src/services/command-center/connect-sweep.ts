@@ -56,7 +56,7 @@ export async function settleConnectBlocks<R extends Row>(tenantId: string, rows:
     const t = block.details.target;
     const targetId = t.type === "channel" ? channels.get(channelTypeOf(t.slug) ?? "") : integrations.get(t.slug);
     if (!targetId) continue;
-    const result = { targetType: t.type, targetId, label: t.label, linkPath: t.type === "channel" ? block.details.connectPath : `/integrations/${t.slug}` };
+    const result = { targetType: t.type, targetId, label: t.label, linkPath: block.details.connectPath };
     const r = await casBlock(row.id, block.actionId, (b) => (b.state === "proposed" ? { ...b, state: "done", result, decidedBy: null, decidedAt: now.toISOString() } : null)).catch(() => null);
     if (r?.block) settled.set(block.actionId, r.block);
   }

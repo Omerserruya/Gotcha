@@ -42,7 +42,7 @@ type Locale = "he" | "en";
  * is on the settings page; no learning page exists yet, so its link is the
  * path Frontend named for it.
  */
-export const LINKS = { businessHours: "/settings", learning: "/studio/learning" } as const;
+export const LINKS = { businessHours: "/settings/workspace?panel=hours", learning: "/studio/learning" } as const;
 const he = (l: Locale) => l === "he";
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
@@ -109,7 +109,7 @@ registerActionKind<RuleInput>({
       throw e;
     }
     await prisma.aIAgent.updateMany({ where: { id: agent.id, tenantId: ctx.tenantId }, data: { customGuardrails: rules } });
-    return { state: "done", result: { targetType: "rule", targetId: agent.id, label: agent.name, linkPath: `/ai-studio/agents/${agent.id}` } };
+    return { state: "done", result: { targetType: "rule", targetId: agent.id, label: agent.name, linkPath: `/studio/employees/${agent.id}` } };
   },
 });
 
@@ -174,7 +174,7 @@ registerActionKind<KnowledgeInput>({
     });
     // As the knowledge route: processed in the background, a failure is logged on the document.
     processDocument(doc.id).catch((err) => console.error(`[cc-actions] processing failed for ${doc.id}:`, err?.message));
-    const result = { targetType: "knowledge_document", targetId: doc.id, label: ctx.input.title, linkPath: `/ai-studio/knowledge?kb=${kb.id}` };
+    const result = { targetType: "knowledge_document", targetId: doc.id, label: ctx.input.title, linkPath: `/studio/knowledge?doc=${doc.id}` };
     const details = ctx.block.details as WriteDetails;
     return { state: "done", result, details: { ...details, target: { ...details.target, id: doc.id } } };
   },
@@ -456,17 +456,22 @@ registerActionKind<ReplyInput>({
 // ─── connect_channel / connect_integration (links only) ─────
 
 /** The channels a workspace connects, and the screen that connects each (frontend/src/app). */
+/** The v2 settings screen for a business system: a store opens its own part, anything else the systems page. */
+export function integrationPath(category: string | null | undefined): string {
+  return category === "ECOMMERCE" ? "/settings/systems?part=ecommerce" : "/settings/systems";
+}
+
 const CHANNEL_CONNECT: Record<string, { key: string; path: string }> = {
-  whatsapp: { key: "WHATSAPP", path: "/settings/channels/whatsapp" },
-  instagram: { key: "INSTAGRAM", path: "/channels" },
-  messenger: { key: "MESSENGER", path: "/channels" },
-  email: { key: "EMAIL", path: "/channels" },
-  gmail: { key: "GMAIL", path: "/channels" },
-  outlook: { key: "OUTLOOK", path: "/channels" },
-  webchat: { key: "WEBCHAT", path: "/channels" },
-  shopify_live_chat: { key: "SHOPIFY_LIVE_CHAT", path: "/settings/channels/shopify-live-chat" },
-  sms: { key: "SMS", path: "/settings/channels/twilio" },
-  voice: { key: "VOICE", path: "/settings/voice-channels" },
+  whatsapp: { key: "WHATSAPP", path: "/settings/channels?panel=whatsapp&view=connect" },
+  instagram: { key: "INSTAGRAM", path: "/settings/channels" },
+  messenger: { key: "MESSENGER", path: "/settings/channels" },
+  email: { key: "EMAIL", path: "/settings/channels" },
+  gmail: { key: "GMAIL", path: "/settings/channels" },
+  outlook: { key: "OUTLOOK", path: "/settings/channels" },
+  webchat: { key: "WEBCHAT", path: "/settings/channels/website" },
+  shopify_live_chat: { key: "SHOPIFY_LIVE_CHAT", path: "/settings/channels" },
+  sms: { key: "SMS", path: "/settings/channels" },
+  voice: { key: "VOICE", path: "/settings/channels" },
 };
 
 /** The ChannelType a connect_channel slug stands for, when it has one (SMS has no channel account type). */
@@ -520,11 +525,11 @@ registerActionKind<null>({
   async validate(args: any, ctx) {
     const slug = str(args?.slug).toLowerCase();
     if (!/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(slug)) return { error: "slug is required" };
-    const row = await prisma.integrationCatalog.findFirst({ where: { slug, isPublished: true }, select: { id: true, slug: true, name: true } });
+    const row = await prisma.integrationCatalog.findFirst({ where: { slug, isPublished: true }, select: { id: true, slug: true, name: true, category: true } });
     if (!row) return { error: "no such integration in the catalogue" };
     const connected = await prisma.tenantIntegration.findFirst({ where: { tenantId: ctx.tenantId, integrationId: row.id, status: "CONNECTED" }, select: { id: true } });
     if (connected) return { error: `${row.name} is already connected` };
-    const details: ConnectDetails = { target: { type: "integration", slug: row.slug, label: row.name }, connectPath: `/integrations/${row.slug}` };
+    const details: ConnectDetails = { target: { type: "integration", slug: row.slug, label: row.name }, connectPath: integrationPath(row.category) };
     return { input: null, details, summary: he(ctx.locale) ? `לחבר את ${row.name}` : `Connect ${row.name}` };
   },
   toBlock: standardBlock("connect_integration", "connect"),

@@ -50,7 +50,7 @@ beforeEach(() => {
   H.kbs = [{ id: "kb1", name: "Main" }];
   H.docs = []; H.processed = []; H.updates = []; H.fetches = []; H.putStatus = 200; H.getStatus = 200;
   H.convs = [{ id: "c1", tenantId: "T", channel: "WHATSAPP", status: "OPEN", customerName: "Noa", customerExternalId: "972", assignedAgentId: null }];
-  H.catalog = [{ id: "ic1", slug: "hubspot", name: "HubSpot" }]; H.connected = []; H.perms = new Set();
+  H.catalog = [{ id: "ic1", slug: "hubspot", name: "HubSpot", category: "CRM" }, { id: "ic2", slug: "shopify", name: "Shopify", category: "ECOMMERCE" }]; H.connected = []; H.perms = new Set();
   setLearningRunner(null);
   vi.stubGlobal("fetch", async (url: string, init: any) => {
     H.fetches.push({ url, init });
@@ -124,7 +124,7 @@ describe("add_rule", () => {
   });
   it("execute: appends through the guardrails rules, tenant scoped", async () => {
     const r = await actionKind("add_rule")!.execute!(exec("add_rule", { aiAgentId: "ag1", rule: "Never promise dates" }));
-    expect(r).toEqual({ state: "done", result: { targetType: "rule", targetId: "ag1", label: "Dana", linkPath: "/ai-studio/agents/ag1" } });
+    expect(r).toEqual({ state: "done", result: { targetType: "rule", targetId: "ag1", label: "Dana", linkPath: "/studio/employees/ag1" } });
     expect(H.updates[0]).toEqual({ where: { id: "ag1", tenantId: "T" }, data: { customGuardrails: ["Be kind", "Never promise dates"] } });
   });
   it("execute: the employee gone is target_missing; over the cap is too_many, nothing written", async () => {
@@ -143,7 +143,7 @@ describe("add_knowledge", () => {
     expect(b.summary).toBe("Add knowledge to Main: Returns");
     const r: any = await actionKind("add_knowledge")!.execute!(exec("add_knowledge", b.input, b));
     expect(H.docs[0]).toEqual({ knowledgeBaseId: "kb1", tenantId: "T", title: "Returns", content: "30 days", sourceType: "text", sourceUrl: null, status: "pending" });
-    expect(r).toMatchObject({ state: "done", result: { targetType: "knowledge_document", targetId: "doc1", label: "Returns", linkPath: "/ai-studio/knowledge?kb=kb1" } });
+    expect(r).toMatchObject({ state: "done", result: { targetType: "knowledge_document", targetId: "doc1", label: "Returns", linkPath: "/studio/knowledge?doc=doc1" } });
     expect(r.details.target.id).toBe("doc1");
     await new Promise((x) => setTimeout(x, 1));
     expect(H.processed).toEqual(["doc1"]);
@@ -186,7 +186,7 @@ describe("set_business_hours", () => {
   });
   it("execute: PUT through the auth service, applied to what is stored now", async () => {
     const r = await actionKind("set_business_hours")!.execute!(exec("set_business_hours", { days: { friday: { enabled: true, open: "09:00", close: "13:00" } }, timezone: null }));
-    expect(r).toEqual({ state: "done", result: { targetType: "business_hours", targetId: "T", label: "Business hours", linkPath: "/settings" } });
+    expect(r).toEqual({ state: "done", result: { targetType: "business_hours", targetId: "T", label: "Business hours", linkPath: "/settings/workspace?panel=hours" } });
     const put = H.fetches.find((f) => f.init?.method === "PUT")!;
     expect(put.init.headers).toEqual({ Authorization: "Bearer tok", "Content-Type": "application/json" });
     const body = JSON.parse(put.init.body);
@@ -280,11 +280,13 @@ describe("reply_to_customer", () => {
 describe("connect_channel / connect_integration", () => {
   it("a link to the existing connect screen, nothing to run", async () => {
     const w = actionKind("connect_channel")!.toBlock(await must("connect_channel", { channel: "whatsapp" }), "a");
-    expect(w).toMatchObject({ presentation: "connect", state: "proposed", details: { target: { type: "channel", slug: "whatsapp", label: "WhatsApp" }, connectPath: "/settings/channels/whatsapp" } });
-    expect((await must("connect_channel", { channel: "shopify-live-chat" })).details).toMatchObject({ connectPath: "/settings/channels/shopify-live-chat" });
+    expect(w).toMatchObject({ presentation: "connect", state: "proposed", details: { target: { type: "channel", slug: "whatsapp", label: "WhatsApp" }, connectPath: "/settings/channels?panel=whatsapp&view=connect" } });
+    expect((await must("connect_channel", { channel: "shopify-live-chat" })).details).toMatchObject({ connectPath: "/settings/channels" });
+    expect((await must("connect_channel", { channel: "webchat" })).details).toMatchObject({ connectPath: "/settings/channels/website" });
     expect(await refuses("connect_channel", { channel: "fax" })).toMatch(/unknown channel/);
     const i = await must("connect_integration", { slug: "hubspot" });
-    expect(i.details).toEqual({ target: { type: "integration", slug: "hubspot", label: "HubSpot" }, connectPath: "/integrations/hubspot" });
+    expect(i.details).toEqual({ target: { type: "integration", slug: "hubspot", label: "HubSpot" }, connectPath: "/settings/systems" });
+    expect((await must("connect_integration", { slug: "shopify" })).details).toMatchObject({ connectPath: "/settings/systems?part=ecommerce" });
     expect(await refuses("connect_integration", { slug: "nope" })).toMatch(/no such integration/);
     H.connected = [{ integrationId: "ic1" }];
     expect(await refuses("connect_integration", { slug: "hubspot" })).toMatch(/already connected/);
