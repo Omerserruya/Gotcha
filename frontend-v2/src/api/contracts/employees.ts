@@ -40,6 +40,10 @@ import { z } from 'zod';
 export const EMPLOYEE_STATUSES = ['ACTIVE', 'DRAFT', 'PAUSED'] as const;
 
 /** When the employee offers to continue on WhatsApp (Backend). */
+/** "פנייה ללקוח": how an employee addresses the customer; absent is neutral (Backend 5faaf3e9). */
+export const CUSTOMER_ADDRESSES = ['neutral', 'feminine'] as const;
+export type CustomerAddress = (typeof CUSTOMER_ADDRESSES)[number];
+
 export const WHATSAPP_CONTINUE_WHEN = ['on_handover', 'visitor_asks', 'custom'] as const;
 export type WhatsappContinueWhen = (typeof WHATSAPP_CONTINUE_WHEN)[number];
 export type EmployeeStatus = (typeof EMPLOYEE_STATUSES)[number];
@@ -124,6 +128,35 @@ export const employeeSchema = z.object({
    * sends the whole list, and an empty one would erase rules nobody saw.
    */
   customGuardrails: z.array(z.string()).nullable().catch(null).default(null),
+  /**
+   * How it writes (`style`, a JSON column the route stores whole): read so a
+   * save can send it back with only `customerAddress` changed (Omer, "פנייה
+   * ללקוח"; Backend 5faaf3e9). An object, or the same as a JSON string.
+   * `null`: absent or unreadable - then the control is not drawn and `style`
+   * is never sent, since sending it replaces every key in it.
+   */
+  /**
+   * The same setting, top-level and merged into `style` by the route (Backend,
+   * after 5faaf3e9). Read and written in preference to `style` when the
+   * service sends it; absent on an older service.
+   */
+  customerAddress: z.enum(CUSTOMER_ADDRESSES).optional().catch(undefined),
+  style: z
+    .unknown()
+    .optional()
+    .transform((raw): Readonly<Record<string, unknown>> | null => {
+      let value: unknown = raw;
+      if (typeof raw === 'string') {
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+    }),
   /**
    * Offer the visitor to continue on WhatsApp (Omer, 2026-11-27; Backend).
    * `null`: a service that does not send it - the section is not drawn and

@@ -36,6 +36,7 @@ const employee = (over: Partial<Employee> = {}): Employee => ({
   customGuardrails: [],
   whatsappContinue: null,
   whatsappContinueAvailable: null,
+  style: null,
   identity: null,
   goal: null,
   persona: null,

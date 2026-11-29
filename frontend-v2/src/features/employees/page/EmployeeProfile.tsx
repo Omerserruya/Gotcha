@@ -5,6 +5,7 @@ import { useState, useTransition, type ReactNode } from 'react';
 
 import { humaniseCode } from '@/api/contracts/capabilities';
 import {
+  CUSTOMER_ADDRESSES,
   accessState,
   EMPLOYEE_TONES,
   type Employee,
@@ -213,6 +214,38 @@ export function EmployeeProfile({
                   </span>
                 </dd>
               </div>
+              {/*
+                "פנייה ללקוח" (Omer; Backend 5faaf3e9 sets it for beauty and
+                women's fashion at onboarding, so it is shown and changeable).
+                Not drawn when the employee's style could not be read.
+              */}
+              {draft.address !== null ? (
+                <div className={styles.pair}>
+                  <dt>{t('address.title')}</dt>
+                  <dd>
+                    <span
+                      className={hire.segmented}
+                      role="radiogroup"
+                      aria-label={t('address.title')}
+                      data-testid="profile-address"
+                    >
+                      {CUSTOMER_ADDRESSES.map((address) => (
+                        <button
+                          key={address}
+                          type="button"
+                          role="radio"
+                          aria-checked={draft.address === address}
+                          className={hire.segment}
+                          data-testid={`profile-address-${address}`}
+                          onClick={() => set({ address })}
+                        >
+                          {t(`address.option.${address}`)}
+                        </button>
+                      ))}
+                    </span>
+                  </dd>
+                </div>
+              ) : null}
               {/* A rule, not a choice (Omer, 2026-10-13, E6): nothing to pick. */}
               <div className={styles.pair}>
                 <dt>{t('language')}</dt>

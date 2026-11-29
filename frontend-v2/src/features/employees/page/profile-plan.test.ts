@@ -66,6 +66,7 @@ describe('★ the draft starts as stored; nothing is a change until it differs',
         access: null,
         limits: null,
         whatsapp: null,
+        address: null,
       }),
     ).toEqual(['responsibility', 'tone', 'disclosesAi', 'handover']);
     expect(d.disclosesAi).toBe(true);
@@ -161,6 +162,7 @@ describe('★ nothing writes what the page does not edit', () => {
     const d = draftOf(e);
     expect(Object.keys(d).sort()).toEqual([
       'access',
+      'address',
       'disclosesAi',
       'limits',
       'name',
@@ -180,6 +182,7 @@ describe('★ nothing writes what the page does not edit', () => {
         access: ['a'],
         limits: ['Never promise a date'],
         whatsapp: null,
+        address: null,
       },
       [],
     );

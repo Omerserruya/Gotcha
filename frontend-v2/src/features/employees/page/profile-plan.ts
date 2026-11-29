@@ -1,4 +1,9 @@
-import { disclosesAi, type Employee, type WhatsappContinueWhen } from '@/api/contracts/employees';
+import {
+  disclosesAi,
+  type CustomerAddress,
+  type Employee,
+  type WhatsappContinueWhen,
+} from '@/api/contracts/employees';
 
 /**
  * The employee page's Profile tab - what it can change, and the body Save
@@ -64,7 +69,31 @@ export type ProfileDraft = {
   readonly limits: readonly string[] | null;
   /** Continue on WhatsApp; `null` when the service does not send it (then never sent). */
   readonly whatsapp: WhatsappDraft | null;
+  /**
+   * "פנייה ללקוח" (style.customerAddress): `null` when `style` could not be
+   * read - then not drawn and never sent.
+   */
+  readonly address: CustomerAddress | null;
 };
+
+/** The service's top-level field when it sends one, else read from `style`; `null`: neither. */
+function addressOf(employee: Employee): CustomerAddress | null {
+  if (employee.customerAddress !== undefined) return employee.customerAddress;
+  if (employee.style === null) return null;
+  return employee.style.customerAddress === 'feminine' ? 'feminine' : 'neutral';
+}
+
+/**
+ * `style` as the route takes it - whole, since it is stored whole: every key
+ * as read, `customerAddress` set to "feminine" or removed for neutral.
+ */
+export function styleBody(
+  style: Readonly<Record<string, unknown>>,
+  address: CustomerAddress,
+): Record<string, unknown> {
+  const { customerAddress: _previous, ...rest } = style;
+  return address === 'feminine' ? { ...rest, customerAddress: 'feminine' } : rest;
+}
 
 export type WhatsappDraft = {
   readonly enabled: boolean;
@@ -80,7 +109,8 @@ export type ProfileField =
   | 'handover'
   | 'access'
   | 'limits'
-  | 'whatsapp';
+  | 'whatsapp'
+  | 'address';
 
 /** `access`: the employee's allowlist as read (`GET /:id/integration-access`), or `null`. */
 export function draftOf(employee: Employee, access: readonly string[] | null = null): ProfileDraft {
@@ -100,6 +130,7 @@ export function draftOf(employee: Employee, access: readonly string[] | null = n
             when: employee.whatsappContinue.when,
             rule: employee.whatsappContinue.rule ?? '',
           },
+    address: addressOf(employee),
   };
 }
 
@@ -197,6 +228,10 @@ export function changesIn(
   ) {
     changed.push('whatsapp');
   }
+  // Both null when style was not read: then equal, never sent.
+  if (draft.address !== stored.address) {
+    changed.push('address');
+  }
   return changed;
 }
 
@@ -220,6 +255,13 @@ export function editPatch(
       patch.integrationAccess = [...(draft.access ?? [])].sort();
     } else if (field === 'whatsapp') {
       if (draft.whatsapp) patch.whatsappContinue = whatsappBody(draft.whatsapp);
+    } else if (field === 'address') {
+      // The merged field when the service has it; else `style` whole, as read.
+      if (draft.address && employee.customerAddress !== undefined) {
+        patch.customerAddress = draft.address;
+      } else if (draft.address && employee.style) {
+        patch.style = styleBody(employee.style, draft.address);
+      }
     } else if (field === 'limits') {
       // The whole list: a rule left out is removed; `[]` clears them.
       patch.customGuardrails = (draft.limits ?? []).map((rule) => rule.trim());

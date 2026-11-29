@@ -438,7 +438,8 @@
       "handover": "When it hands over",
       "access": "The business systems it may use",
       "limits": "Its rules",
-      "whatsapp": "Whether it offers to continue on WhatsApp"
+      "whatsapp": "Whether it offers to continue on WhatsApp",
+      "address": "Addressing customers"
     },
     "saveProblem": {
       "limits": {
@@ -474,6 +475,13 @@
         "other": "This can’t be turned on right now."
       },
       "ruleTooLong": "Up to {max} characters."
+    },
+    "address": {
+      "title": "Addressing customers",
+      "option": {
+        "neutral": "Neutral",
+        "feminine": "Feminine"
+      }
     }
   },
   "knowsTab": {

@@ -570,3 +570,55 @@ describe('★ continue on WhatsApp: Backend e3cdda6f’s limits and refusal', ()
     );
   });
 });
+
+describe('★★ "פנייה ללקוח": how the employee addresses the customer (Omer; Backend 5faaf3e9)', () => {
+  it('★★ neutral by default, feminine as set at onboarding, in Hebrew', () => {
+    profile({ style: { useEmojis: true, customerAddress: 'feminine' } }, {}, 'he');
+    expect(screen.getByTestId('profile-address')).toHaveAccessibleName('פנייה ללקוח');
+    expect(screen.getByTestId('profile-address-feminine')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('profile-address-feminine')).toHaveTextContent('לשון נקבה');
+    expect(screen.getByTestId('profile-address-neutral')).toHaveTextContent('ניטרלי');
+  });
+
+  it('★★ an older service: style sent back whole, every key kept, only the address changed', async () => {
+    profile({ style: { useEmojis: true, length: 'short' } });
+    expect(screen.getByTestId('profile-address-neutral')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByTestId('profile-address-feminine'));
+    expect(screen.getByTestId('profile-changes')).toHaveTextContent('1');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(await screen.findByTestId('profile-confirm-changes')).toHaveTextContent(
+      'Addressing customers',
+    );
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toEqual({
+      style: { useEmojis: true, length: 'short', customerAddress: 'feminine' },
+    });
+  });
+
+  it('★★ back to neutral removes the key, never writes a value Backend reads as unknown', async () => {
+    profile({ style: JSON.stringify({ useEmojis: false, customerAddress: 'feminine' }) });
+    await userEvent.click(screen.getByTestId('profile-address-neutral'));
+    expect(await saved()).toEqual({ style: { useEmojis: false } });
+  });
+
+  it('★★ a service with the merged field: only customerAddress is sent, style untouched', async () => {
+    profile({
+      customerAddress: 'feminine',
+      style: { useEmojis: true, customerAddress: 'feminine' },
+    });
+    await userEvent.click(screen.getByTestId('profile-address-neutral'));
+    expect(await saved()).toEqual({ customerAddress: 'neutral' });
+  });
+
+  it('★ the merged field is the truth when the service sends it, whatever style says', () => {
+    profile({ customerAddress: 'feminine', style: {} });
+    expect(screen.getByTestId('profile-address-feminine')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('★ style not read (absent or unreadable): not drawn, and never sent', async () => {
+    profile({ style: 'not json' });
+    expect(screen.queryByTestId('profile-address')).toBeNull();
+    profile({});
+    expect(screen.queryAllByTestId('profile-address')).toHaveLength(0);
+  });
+});
