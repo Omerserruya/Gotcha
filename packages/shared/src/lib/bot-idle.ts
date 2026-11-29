@@ -205,11 +205,19 @@ export function botIdleText(rule: BotIdleRule, step: "reminder" | "close", lang:
 }
 
 const HEBREW = /[֐-׿]/;
-/** The conversation's language for a default text: the detected one, else the letters of its last message. */
-export function botIdleLang(detectedLocale: string | null | undefined, lastBody: string | null | undefined): BotIdleLang {
+const LATIN = /[A-Za-z]{2,}/;
+/**
+ * The conversation's language for a default text: the letters of its last message first (what the customer was just
+ * reading or writing), then the detected one, then the workspace's (2026-11-29, prod One Of A Kind, Instagram: a
+ * Hebrew conversation detected as English got "Still here? You can pick this up any time.").
+ */
+export function botIdleLang(detectedLocale: string | null | undefined, lastBody: string | null | undefined, workspace?: BotIdleLang | null): BotIdleLang {
+  const body = String(lastBody ?? "");
+  if (HEBREW.test(body)) return "he";
+  if (LATIN.test(body.replace(/https?:\/\/\S+/g, " "))) return "en";
   const d = String(detectedLocale ?? "").trim().toLowerCase();
   if (d) return d.startsWith("he") || d.startsWith("iw") ? "he" : "en";
-  return HEBREW.test(String(lastBody ?? "")) ? "he" : "en";
+  return workspace ?? "en";
 }
 
 /**
