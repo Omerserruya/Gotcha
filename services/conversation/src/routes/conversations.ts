@@ -105,6 +105,7 @@ router.get("/", async (req: Request, res: Response) => {
       userRole: req.user!.role,
       userId: req.user!.userId,
       userDepartmentId: req.user!.departmentId,
+      userSupport: !!req.user!.support,
     });
     res.json(result);
   } catch (err: any) {
