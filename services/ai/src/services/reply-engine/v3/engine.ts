@@ -48,7 +48,7 @@ import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
-import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
+import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
 import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
@@ -129,6 +129,8 @@ export interface V3Deps {
   businessLanguage?: (tenantId: string) => Promise<"he" | "en">;
   /** The coupons the business chose to show on its website widget (v2's webchatPromotionsFor). Optional. */
   promotions?: (tenantId: string, conversationId: string) => Promise<Array<{ code: string; amount: string; discountType: string; expiresAt: string | null; minimumAmount: string | null }>>;
+  /** The store's shipping rates as a source text (its zones and enabled methods), or null when they cannot be read. */
+  shippingRates?: (tenantId: string, platform: "woocommerce" | "shopify") => Promise<string | null>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
   readCatalogue: (tenantId: string, turn: CardTurn, locale: string) => Promise<ShownProduct[] | null>;
 }
@@ -160,6 +162,15 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     const cats = (await wooCategoryNames(conn.credentials, conn.config ?? {}, locale).catch(() => null)) ?? [];
     const titles = typeof t.storeUrl === "string" ? (heldCatalogue(t.storeUrl, locale) ?? []).map((p) => p.name) : [];
     return cats.length || titles.length ? [...cats, ...titles] : null;
+  },
+  // Shopify's delivery profiles need read_shipping, which the app does not request: none there (the turn says what is
+  // known and that the cost shows at checkout).
+  shippingRates: async (tenantId, platform) => {
+    if (platform !== "woocommerce") return null;
+    const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
+    if (!conn?.credentials) return null;
+    const zones = await wooShippingRates(conn.credentials, conn.config ?? {}).catch(() => null);
+    return zones ? shippingRatesText(zones) : null;
   },
   readCatalogue: async (tenantId, turn, locale) => {
     if ((turn as any)?.provider !== "woocommerce") return null;
@@ -312,6 +323,12 @@ export function withoutCardTalk(text: string): string | null {
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
 export const V3_STORE_NAMES_MS = 700;
+
+/** A shipping ask, in her words or in the follow-up's folded query ("וכמה עולה משלוח" then "ואם מזמינה בפחות"). */
+export const SHIPPING_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:משלוח|משלוחים|שילוח|דמי משלוח|שליח|הובלה)(?![\u0590-\u05FF])|\b(?:shipping|delivery|postage)\b/iu;
+/** The platform's own fact, true on every Woo and Shopify store: the cost is calculated at checkout. A source too. */
+export const STORE_SHIPPING_FACT = "the shipping cost of an order is calculated by the store and shown at checkout, before paying.";
+export const SHIPPING_NOTE = "## A shipping ask\nAnswer it from the sources: the store's shipping rates (each method's cost, and the order amount from which it applies or is free) and what the knowledge says. Give the cost for her case when a source gives it. When no source gives the cost for her case, say what the sources do say (a free-shipping threshold, the methods) and that the exact shipping cost is shown at checkout (Store shipping fact). Never give a threshold or a method alone as if it were the price she asked for, and never hand over only because a shipping cost was asked.";
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
 /** Measurements given ("38*38", "40 על 30", "35x28"). */
@@ -828,6 +845,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, the products on sale and their sale prices, and any discount the knowledge states (a club, a sale, a first-order discount). Say only what a source says about how or where a code is used. Until when a sale or a code lasts: only a date a source states (a sale's date_on_sale_to, a code's \"until\"); with none stated, say nothing of when it ends. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
     couponTrace = { promotions: pf.sources.has("D1") };
   }
+  // A shipping ask on a store (2026-11-29, prod NE'A: "how much is shipping" got "free above ₪399", and "and under it?"
+  // was handed over; the price below it is in the store's shipping settings, never in the knowledge): the store's
+  // rates are read as a source, the platform's checkout fact beside them, and the turn is told to answer, never to
+  // give the threshold as the price. Bounded; late or unreadable, the note and the checkout fact still stand.
+  let shippingNote: string | undefined;
+  let shippingTrace: { rates: boolean } | null = null;
+  if (!skipModel && router === "main" && (storePlatform === "woocommerce" || storePlatform === "shopify") && (SHIPPING_ASK.test(incoming) || SHIPPING_ASK.test(knowledgeQuery))) {
+    const rates = d.shippingRates
+      ? await Promise.race([d.shippingRates(input.tenantId, storePlatform).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), prefetchTimeoutMs()))])
+      : null;
+    if (rates) {
+      pf.blocks.push({ id: "SH1", title: "The store's shipping rates (its own shipping settings; amounts in the store's currency)", text: rates.slice(0, 3000) });
+      pf.sources.set("SH1", { id: "SH1", kind: "knowledge", text: rates });
+    }
+    pf.blocks.push({ id: "SH2", title: "Store shipping fact (the platform's, always true)", text: STORE_SHIPPING_FACT });
+    pf.sources.set("SH2", { id: "SH2", kind: "knowledge", text: STORE_SHIPPING_FACT });
+    shippingNote = SHIPPING_NOTE;
+    shippingTrace = { rates: !!rates };
+  }
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   const styleAddress = styleCustomerAddress(config.style);
@@ -855,7 +891,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // Earlier lines' links decoded, a cut one taken out: the model copies from history too (2026-11-28, chanivainberger).
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12)
@@ -888,6 +924,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // What this turn took to be in play, and from where (the replay report prints it beside the prefetch's reads).
   (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
+  if (shippingTrace) (trace as any).shippingAsk = shippingTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;

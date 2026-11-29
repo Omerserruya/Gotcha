@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("../services/connectors", () => ({}));
 vi.mock("../services/reply-engine/engine", () => ({ runReplyEngineTurn: vi.fn(), HANDOFF_LINE: { he: "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.", en: "A person from the team will continue with you here." } }));
-import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath, pinnedDropReasons, lookLine } from "../scripts/replay-v2";
+import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath, pinnedDropReasons, lookLine, shippingLine } from "../scripts/replay-v2";
 
 const at = (m: number) => new Date(Date.UTC(2026, 10, 10, 10, m));
 function db(convs: any[], msgs: Record<string, any[]>, agent: any = { id: "noa" }, opts: { ownerRecent?: boolean; handovers?: Record<string, any[]> } = {}) {
@@ -304,5 +304,12 @@ describe("★ the report shows fix A's look before a hand-over", () => {
     expect(lookLine({ wider: true, knowledge: true, products: true, found: 0, read: 3, titles: [], query: "q" }))
       .toBe("- v3 look before hand-over: wider; knowledge + store; nothing new (3 read, all already given): the hand-over stands; query: q");
     expect(lookLine({ knowledge: true, found: 0, read: 0, query: "q" })).toContain("first; knowledge; nothing new: the hand-over stands");
+  });
+});
+
+describe("the report shows whether a shipping ask read the store's rates", () => {
+  it("read, or not readable", () => {
+    expect(shippingLine({ rates: true })).toBe("- v3 shipping ask: store rates read");
+    expect(shippingLine({ rates: false })).toBe("- v3 shipping ask: store rates not readable: free threshold and checkout fact only");
   });
 });

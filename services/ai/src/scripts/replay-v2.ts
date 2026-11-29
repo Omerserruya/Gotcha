@@ -496,6 +496,11 @@ export async function pinnedDropReasons(db: any, ids: string[]): Promise<Map<str
 }
 
 /** The look before a hand-over, for the report: which look, what it read, what was new, and the words it used. */
+/** A shipping ask's line: whether the store's own rates were read for it (else the checkout fact alone). */
+export function shippingLine(s: any): string {
+  return `- v3 shipping ask: ${s?.rates ? "store rates read" : "store rates not readable: free threshold and checkout fact only"}`;
+}
+
 export function lookLine(l: any): string {
   const what = [l.knowledge ? "knowledge" : "", l.products ? "store" : ""].filter(Boolean).join(" + ") || "nothing";
   const found = l.found ? `found ${l.found} new [${(l.titles ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]` : `nothing new${l.read ? ` (${l.read} read, all already given)` : ""}: the hand-over stands`;
@@ -853,6 +858,7 @@ async function main() {
             `- v3 claims: declared ${tr.claims?.declared ?? 0}, verified ${tr.claims?.verified ?? 0}, failed ${tr.claims?.failed ?? 0}${tr.reasked ? " (re-asked)" : ""}${tr.salvaged ? `; salvaged ${tr.salvaged} (drafts failed: ${(tr.claimsDrafts ?? []).map((x: any) => x?.failed ?? 0).join(",")})` : ""}${(tr.claims?.reasons ?? []).length ? `: ${tr.claims.reasons.map((x: string) => oneLine(x, 160)).join("; ")}` : ""}`,
             // The look before a hand-over and the follow-up's search words (2026-11-29, fix A's replay had no line for them).
             ...(tr.followUpQuery ? [`- v3 follow-up query: ${oneLine(String(tr.followUpQuery), 160)}`] : []),
+            ...(tr.shippingAsk ? [shippingLine(tr.shippingAsk)] : []),
             ...(tr.lookedBeforeHandoff ? [lookLine(tr.lookedBeforeHandoff)] : []),
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,

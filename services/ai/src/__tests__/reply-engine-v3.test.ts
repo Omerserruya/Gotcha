@@ -38,12 +38,12 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
 import { nextCard, saidByCustomer } from "../services/reply-engine/v3/card";
-import { buildV3Prefix, V3_OWNER_HANDOVER_HOW } from "../services/reply-engine/v3/prompt";
+import { buildV3Prefix, V3_OWNER_HANDOVER_HOW, V3_RULES } from "../services/reply-engine/v3/prompt";
 import { cardRefs, productSlug, stageV3Cards, V3_CARD_CAP, pickCards, namedByWord } from "../services/reply-engine/v3/cards";
 import { heldCatalogue, primeCatalogCache, namesStoreWord } from "../services/connectors/woocommerce.adapter";
 import { defersCheck, materialClaimContradicted } from "../services/reply-engine/gates";
@@ -2826,5 +2826,64 @@ describe("★ A: a wider search before handing over for something not found (202
     const r = await runV3Turn(hoursTurn(), d);
     expect(knowledge).toHaveBeenCalledTimes(1);
     expect((r.trace as any).lookedBeforeHandoff).toBeUndefined();
+  });
+});
+
+describe("★ a shipping ask reads the store's rates (2026-11-29, prod NE'A: \"free above ₪399\" given as the price, then \"and under it?\" handed over)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const RATES = "Zone: ישראל (IL)\n- משלוח עד הבית: cost 30\n- משלוח חינם: free, for orders from 399";
+  const followUp = () => {
+    const t = Date.now();
+    H.history = [
+      { direction: "INBOUND", body: "כמה עולה המשלוח?", createdAt: new Date(t - 120_000) },
+      { direction: "OUTBOUND", body: "יש משלוח חינם בקנייה מעל ₪399.", createdAt: new Date(t - 100_000) },
+      { direction: "INBOUND", body: "ואם אזמין בפחות?", createdAt: new Date(t) },
+    ];
+    return { ...IN, incomingMessage: "ואם אזמין בפחות?" };
+  };
+  it("the cue: shipping words, and a follow-up's folded query carries them", () => {
+    expect(SHIPPING_ASK.test("כמה עולה המשלוח?")).toBe(true);
+    expect(SHIPPING_ASK.test("what does delivery cost")).toBe(true);
+    expect(SHIPPING_ASK.test("ואם אזמין בפחות?")).toBe(false);
+    expect(SHIPPING_ASK.test("מה שעות הפעילות?")).toBe(false);
+  });
+  it("★ the follow-up with no shipping word: the rates are read, sent as a source, and the price below the threshold is answered", async () => {
+    const shippingRates = vi.fn(async () => RATES);
+    const d = deps([respond({ reply: "בהזמנה מתחת ל-399 ₪ המשלוח עד הבית עולה 30 ₪.", claims: [{ kind: "price", value: "30", sourceId: "SH1" }] })], {
+      knowledge: vi.fn(async () => "### Source 1: משלוחים\nהמחירים אינם כוללים דמי משלוח. משלוח חינם בקנייה מעל ₪399."), shippingRates,
+    });
+    const r = await runV3Turn(followUp(), d);
+    expect(shippingRates).toHaveBeenCalledWith("t1", "woocommerce");
+    expect(ctxOf(d)).toContain("cost 30");
+    expect(ctxOf(d)).toContain("Never give a threshold or a method alone as if it were the price");
+    expect((r.trace as any).shippingAsk).toEqual({ rates: true });
+    expect(r.handoff).toBeFalsy();
+    expect(r.reply).toBe("בהזמנה מתחת ל-399 ₪ המשלוח עד הבית עולה 30 ₪.");
+  });
+  it("★ rates unreadable: what is known and that the cost shows at checkout, a cited platform fact, no hand-over", async () => {
+    const d = deps([respond({ reply: "יש משלוח חינם בקנייה מעל 399 ₪; בהזמנה קטנה יותר עלות המשלוח המדויקת מוצגת בקופה, לפני התשלום.", claims: [{ kind: "fact", value: "shown at checkout", sourceId: "SH2" }] })], {
+      knowledge: vi.fn(async () => "### Source 1: משלוחים\nמשלוח חינם בקנייה מעל ₪399."), shippingRates: vi.fn(async () => null),
+    });
+    const r = await runV3Turn(followUp(), d);
+    expect(ctxOf(d)).toContain("shown at checkout, before paying");
+    expect(ctxOf(d)).toContain(SHIPPING_NOTE.split("\n")[0]);
+    expect((r.trace as any).shippingAsk).toEqual({ rates: false });
+    expect(r.handoff).toBeFalsy();
+  });
+  it("a slow store read does not hold the turn past its window; no store or no shipping word, nothing read", async () => {
+    const slow = deps([respond({ reply: "יש משלוח חינם מעל 399 ₪; העלות המדויקת מוצגת בקופה." })], { shippingRates: vi.fn(() => new Promise(() => {})) });
+    const r = await runV3Turn(say("כמה עולה משלוח?"), slow);
+    expect((r.trace as any).shippingAsk).toEqual({ rates: false });
+    const none = vi.fn(async () => RATES);
+    await runV3Turn(say("מה שעות הפעילות?"), deps([respond({ reply: "בשמחה." })], { shippingRates: none }));
+    expect(none).not.toHaveBeenCalled();
+    H.stores = [];
+    const noStore = vi.fn(async () => RATES);
+    const r3 = await runV3Turn(say("כמה עולה משלוח?"), deps([respond({ reply: "בשמחה." })], { shippingRates: noStore }));
+    expect(noStore).not.toHaveBeenCalled();
+    expect((r3.trace as any).shippingAsk).toBeUndefined();
+  });
+  it("★ the rule for every fact: a related fact never stands in for the asked one", () => {
+    expect(V3_RULES).toContain("Never give a related fact alone as if");
   });
 });

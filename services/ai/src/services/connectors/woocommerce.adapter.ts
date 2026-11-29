@@ -1073,6 +1073,78 @@ export async function wooCategoryNames(credentials: Record<string, any>, config:
     .filter((n: string) => n && !/^uncategori[sz]ed$/i.test(n));
 }
 
+/** One shipping method of a zone, as the store's settings hold it (the numbers exactly as set, in the store's currency). */
+export interface WooShippingMethod { title: string; type: string; cost: string | null; minAmount: string | null; requires: string | null }
+export interface WooShippingZone { name: string; regions: string[]; methods: WooShippingMethod[] }
+
+const shippingCache = new Map<string, { at: number; value: WooShippingZone[] | null }>();
+/** Shipping settings change rarely: fresh 1h, served stale up to 6h. */
+const SHIPPING_FRESH_MS = 60 * 60_000;
+const SHIPPING_STALE_MS = 6 * 60 * 60_000;
+const settingValue = (m: any, k: string): string | null => {
+  const v = m?.settings?.[k]?.value;
+  return v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim();
+};
+
+/**
+ * The store's shipping rates (2026-11-29, prod NE'A: "how much is shipping on an order under ₪399" was handed over; the
+ * knowledge said only "free above ₪399", the price below it lives in the store's shipping settings). Its zones, their
+ * regions and their ENABLED methods, each with its cost, its minimum order and what it requires, as the store holds
+ * them. A read of the store's settings only, never an order. Null when the store cannot be read (keys without
+ * settings access, a timeout): the caller says what is known instead.
+ */
+export async function wooShippingRates(credentials: Record<string, any>, config: Record<string, any>): Promise<WooShippingZone[] | null> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  const base = `${storeUrl}/wp-json/wc/v3`;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  return swrCached(shippingCache, `shipping|${base}`, SHIPPING_FRESH_MS, SHIPPING_STALE_MS, async () => {
+    const zones: any = await wooRequest(auth, "GET", `${base}/shipping/zones`).catch(() => null);
+    if (!Array.isArray(zones)) return null;
+    const out = await Promise.all(zones.slice(0, 12).map(async (z: any): Promise<WooShippingZone | null> => {
+      const id = Number(z?.id);
+      if (!Number.isFinite(id)) return null;
+      const [methods, locations]: any[] = await Promise.all([
+        wooRequest(auth, "GET", `${base}/shipping/zones/${id}/methods`).catch(() => null),
+        id === 0 ? Promise.resolve([]) : wooRequest(auth, "GET", `${base}/shipping/zones/${id}/locations`).catch(() => []),
+      ]);
+      const enabled = (Array.isArray(methods) ? methods : []).filter((m: any) => m?.enabled !== false);
+      if (!enabled.length) return null;
+      return {
+        name: String(z?.name ?? "").trim() || (id === 0 ? "Everywhere else" : `Zone ${id}`),
+        regions: (Array.isArray(locations) ? locations : []).map((l: any) => String(l?.code ?? "")).filter(Boolean).slice(0, 12),
+        methods: enabled.slice(0, 8).map((m: any) => ({
+          title: String(m?.title ?? m?.method_title ?? m?.method_id ?? "").replace(/&amp;/g, "&").trim(),
+          type: String(m?.method_id ?? ""),
+          cost: settingValue(m, "cost"),
+          minAmount: settingValue(m, "min_amount"),
+          requires: settingValue(m, "requires"),
+        })),
+      };
+    }));
+    const list = out.filter((z): z is WooShippingZone => !!z);
+    return list.length ? list : null;
+  }, (v) => Array.isArray(v));
+}
+
+/** The rates as a source the reply cites: one line per method, its numbers exactly as the store holds them. */
+export function shippingRatesText(zones: WooShippingZone[]): string {
+  return zones.map((z) => {
+    const head = `Zone: ${z.name}${z.regions.length ? ` (${z.regions.join(", ")})` : ""}`;
+    const lines = z.methods.map((m) => {
+      const parts = [
+        m.type === "free_shipping" ? "free" : m.cost !== null ? `cost ${m.cost}` : m.type === "local_pickup" ? "pickup" : "cost not set",
+        m.minAmount !== null ? `for orders from ${m.minAmount}` : null,
+        m.requires && m.requires !== "min_amount" ? `requires ${m.requires}` : null,
+      ].filter(Boolean);
+      return `- ${m.title || m.type}: ${parts.join(", ")}`;
+    });
+    return [head, ...lines].join("\n");
+  }).join("\n\n");
+}
+
 /**
  * Does the text name something by one of these store names (categories, titles)? By the category search's own stems,
  * Hebrew or Latin, three letters or more, without synonyms: a word of the customer's that is a word of the store's.
