@@ -199,6 +199,25 @@ describe('★★ the entitlement gate’s own fields survive the envelope', () =
     ]);
   });
 
+  it('★★ keeps the step an automation’s refusal is about (Backend 39ebfd7f)', async () => {
+    respond(422, {
+      error: 'handover user is not an active member',
+      field: 'nodes',
+      code: 'handover_invalid',
+      nodeId: 'ai',
+      reason: 'inactive_user',
+    });
+    const api = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect([api.code, api.nodeId, api.reason, api.field]).toEqual([
+      'handover_invalid',
+      'ai',
+      'inactive_user',
+      'nodes',
+    ]);
+    respond(422, { code: 'handover_invalid', nodeId: 7 });
+    expect(((await buy().catch((e: unknown) => e)) as ApiError).nodeId).toBeUndefined();
+  });
+
   it('★ W3: keeps an image refusal’s bounds and its own size', async () => {
     respond(422, {
       code: 'IMAGE_DIMENSIONS_TOO_LARGE',

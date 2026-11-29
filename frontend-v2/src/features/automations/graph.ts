@@ -187,6 +187,9 @@ export function defaultData(type: string, newId: () => string): Record<string, u
       return { languages: ['he', 'en'] };
     case 'assign':
       return { to: 'team' };
+    case 'hand_to_ai':
+      // Who gets a hand-over is said on the step, always (Omer, 29.11): the team by default.
+      return { aiAgentId: '', handover: { assign: { kind: 'none' } } };
     case 'continue_on_whatsapp':
       // As the widget's own hand-off: the number a collect step saved into {{phone}}.
       return { mode: 'phone', phoneVariable: 'phone' };

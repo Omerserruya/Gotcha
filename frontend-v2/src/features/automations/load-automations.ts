@@ -72,6 +72,9 @@ export interface BuilderRead {
   readonly employees: readonly { readonly id: string; readonly name: string }[] | null;
   readonly teams: readonly { readonly id: string; readonly name: string }[] | null;
   readonly members: readonly { readonly id: string; readonly name: string }[] | null;
+  /** Who a hand-over may land on: active members and departments (Backend 39ebfd7f). */
+  readonly activeMembers: readonly { readonly id: string; readonly name: string }[] | null;
+  readonly activeTeams: readonly { readonly id: string; readonly name: string }[] | null;
   readonly skills: readonly { readonly id: string; readonly name: string }[] | null;
   /** The workspace's numbers and accounts, for the hand-over trigger's "which number". */
   readonly numbers: readonly { readonly id: string; readonly name: string }[] | null;
@@ -152,6 +155,11 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
     employees: named(people.aiEmployees, (e) => e.name),
     teams: named(people.teams, (t) => t.name),
     members: named(people.members, (m) => m.name || m.email || ''),
+    activeMembers: named(
+      people.members?.filter((m) => m.isActive) ?? null,
+      (m) => m.name || m.email || '',
+    ),
+    activeTeams: named(people.teams?.filter((d) => d.isActive) ?? null, (d) => d.name),
     templates,
     numbers,
     skills: library.skills

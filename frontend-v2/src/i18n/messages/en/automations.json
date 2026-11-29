@@ -104,7 +104,11 @@
     "unreachable_same_channel": "“If they can't be reached” tries the same channel again",
     "unreachable_only_on_first_send": "“If they can't be reached” is only on the first message",
     "branch_unconnected": "a step has a branch with no next step: a customer who takes it gets no answer",
-    "template_only_after_whatsapp_continue": "after \"Continue on WhatsApp\", only a template can send"
+    "template_only_after_whatsapp_continue": "after \"Continue on WhatsApp\", only a template can send",
+    "handover_invalid": "We couldn’t read this setting. Choose again who gets the conversation.",
+    "handover_inactive_user": "The person chosen is no longer active on the team. Choose someone else.",
+    "handover_inactive_department": "The department chosen is inactive or was deleted. Choose another one.",
+    "text_too_long": "The message is too long: up to {max, number} characters."
   },
   "nodes": {
     "trigger": {
@@ -456,11 +460,11 @@
     },
     "assignTo": "Assign to",
     "to": {
-      "team": "A team",
+      "team": "A department",
       "person": "A person"
     },
     "person": "Person",
-    "team": "Team",
+    "team": "Department",
     "employee": "AI employee",
     "skill": "Skill",
     "tag": "Tag",
@@ -554,7 +558,28 @@
     },
     "waNext": "A step before it must collect the number into this variable. After this step, the message to the customer on WhatsApp can only be an approved template: add a \"Template\" step.",
     "waPhoneVariable": "The variable the phone number is saved in",
-    "waNextCode": "The conversation stays in the website chat. In the next message, send the WhatsApp link with {token}."
+    "waNextCode": "The conversation stays in the website chat. In the next message, send the WhatsApp link with {token}.",
+    "handover": {
+      "title": "When the employee hands over to a person",
+      "who": "Who gets the conversation",
+      "option": {
+        "none": "The whole team",
+        "user": "A specific person",
+        "department": "A department"
+      },
+      "hint": {
+        "none": "It goes into the queue, and everyone is notified.",
+        "department": "By the department’s own distribution."
+      },
+      "person": "Choose someone from the team",
+      "department": "Choose a department",
+      "firstMessage": "Send the customer a first message after the hand-over",
+      "count": "{count, number}/{max, number}",
+      "onlyPerson": "Sent only when the conversation lands on a specific person.",
+      "noSender": "With “The whole team” there is no one to send it as, so it isn’t sent.",
+      "empty": "Write the message, or turn the first message off.",
+      "tooLong": "The message is too long: up to {max, number} characters."
+    }
   },
   "runLog": {
     "reading": "Reading…",
