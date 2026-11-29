@@ -283,6 +283,37 @@ export const FOLLOW_UP_ASK = /(?<![\u0590-\u05FF])(?:[וה]?מחיר|כמה\s+(?
 
 export interface CardPick { refs: CardRef[]; pool: number; named: string[]; focusKept?: boolean }
 
+/**
+ * The product the bot's own reply showed last (2026-11-29, prod replay of 08953455, NE'A: the reply LINKED the
+ * highlighter, the state still held the blush, and "קריסטל או פטאל" read the blush): only by what names it surely, a
+ * link to its page or its whole title, never a word. By the link: the catalogue's product with that page, else the
+ * slug (the caller reads the store for it). The one shown last in the text wins.
+ */
+export function shownLastIn(reply: string, catalogue: ShownProduct[] | null, hosts: ReadonlySet<string>): { product: ShownProduct } | { slug: string } | null {
+  const text = String(reply ?? "");
+  const hits: Array<{ pos: number; hit: { product: ShownProduct } | { slug: string } }> = [];
+  const bySlug = new Map<string, ShownProduct>();
+  for (const p of catalogue ?? []) {
+    const sl = (p.url && productSlug(p.url, hosts)) || (p.handle ? String(p.handle).toLowerCase() : null);
+    if (sl && !bySlug.has(sl)) bySlug.set(sl, p);
+  }
+  for (const m of text.matchAll(URL_IN_TEXT)) {
+    const sl = productSlug(m[0], hosts);
+    if (!sl) continue;
+    const p = bySlug.get(sl);
+    hits.push({ pos: m.index ?? 0, hit: p ? { product: p } : { slug: sl } });
+  }
+  const plain = text.replace(URL_IN_TEXT, " ");
+  for (const p of catalogue ?? []) {
+    const t = String(p.title ?? "").replace(/[‐-―−]/g, "-").trim();
+    if (t.split(/\s+/).filter((w) => /[\p{L}\p{N}]{2,}/u.test(w)).length < 3) continue;
+    const at = plain.replace(/[‐-―−]/g, "-").indexOf(t);
+    if (at >= 0) hits.push({ pos: at, hit: { product: p } });
+  }
+  hits.sort((a, b) => a.pos - b.pos);
+  return hits.at(-1)?.hit ?? null;
+}
+
 /** The products the reply is about, in its order, each once, capped. */
 type PickInput = {
   reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null;

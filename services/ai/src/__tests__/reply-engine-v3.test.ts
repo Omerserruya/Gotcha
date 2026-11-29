@@ -2567,6 +2567,55 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const r = await runV3Turn({ ...IN, incomingMessage: "ואיזה יותר עמיד בעיניכם" }, d);
     expect((r.trace as any).inPlay).toMatchObject({ ref: "1013" });
   });
+  it("★ the newest shown wins: the state holds the blush, the bot's last reply linked the highlighter: crystal/petal reads 1013", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, facts: { "_v3.focus": NEA_CAT[2].title }, offeredItems: [{ ref: "1103", title: NEA_CAT[2].title }] };
+    H.history = [
+      { direction: "OUTBOUND", body: `כן - להיילייטר הנוזלי הקרמי Kiss me highlight: ${encodeURI(HL_URL)}?utm_source=gotcha`, createdAt: new Date(Date.now() - 50_000), metadata: { source: "ai_bot" } },
+      { direction: "INBOUND", body: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "קריסטל הוא שימר כסוף קריר, ופטאל ורוד פנינה חמים." })], { productTurn: vi.fn(async () => ({ staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) })), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, id: Number(o.args.product_id), name: HL_NAME } }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: VARIATIONS } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל" }, d);
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+    expect(d.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1013" });
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/ורוד פנינה חמים/);
+  });
+  it("★ a cold process with no catalogue: the link's slug is read from the store", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, offeredItems: [{ ref: "1103", title: NEA_CAT[2].title }] };
+    H.history = [
+      { direction: "OUTBOUND", body: `הנה: ${encodeURI(HL_URL)}`, createdAt: new Date(Date.now() - 50_000), metadata: { source: "ai_bot" } },
+      { direction: "INBOUND", body: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "קריסטל קריר, פטאל חמים." })], { productTurn: vi.fn(async () => ({ staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) })), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => null), readCatalogue: vi.fn(async () => null) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" && o.args.slug ? { ok: true, result: { id: 1013, name: HL_NAME, slug: o.args.slug } }
+      : o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, id: 1013, name: HL_NAME } }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: VARIATIONS } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל" }, d);
+    expect(d.adapter.mock.calls.find((c: any) => c[0].args?.slug)?.[0].args.slug).toBe("צללית-הייליטר-נוזלי-קרמי-kiss-me-highlight");
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+  });
+  it("a word alone in the last reply never moves what is in play", async () => {
+    const { shownLastIn } = await import("../services/reply-engine/v3/cards");
+    expect(shownLastIn("ההיילייטר מעולה לערב", NEA_CAT, HOSTS)).toBeNull();
+    expect(shownLastIn(`${HL_NAME} ו-${SHIMMER.title}`, NEA_CAT, HOSTS)).toEqual({ product: SHIMMER });
+  });
+  it("the focus product and its variations are read side by side", async () => {
+    H.state = { ...H.state, offeredItems: [{ ref: "6202", title: "x" }] };
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const d = deps([respond({ reply: "שני גוונים." })]);
+    d.adapter = vi.fn(async (o: any) => {
+      if (o.toolFunctionName === "woocommerce.get_product") { order.push("product:start"); await gate; order.push("product:end"); return { ok: true, result: HIGHLIGHT }; }
+      if (o.toolFunctionName === "woocommerce.list_product_variations") { order.push("variations:start"); release(); return { ok: true, result: VARIATIONS }; }
+      return { ok: true, result: [] };
+    });
+    await runV3Turn(say("מה ההבדל בין הגוונים?"), d);
+    expect(order.slice(0, 3)).toEqual(["product:start", "variations:start", "product:end"]);
+  });
   it("★ the replay case: another product in play; her question searches the store for her own words, never the in-play title", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.state = { ...H.state, facts: { "_v3.focus": SHIMMER.title }, offeredItems: [{ ref: "1072", title: SHIMMER.title }] };

@@ -47,7 +47,7 @@ import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
-import { pickCards, stageV3Cards, namedByWord, namedInReply, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
+import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
 import { businessLanguage } from "../../business-language";
@@ -633,17 +633,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Nothing in play: the product the bot's own last reply named or linked, found through the store's catalogue
   // (2026-11-29, prod replay of dad6ed1f, NE'A: the state held nothing for "מה ההבדל בין שתי האפשרויות קריסטל או
   // פטאל" right after a reply that linked the highlighter). By its link's slug or its whole title, as the cards are.
-  const replyFocus: ShownProduct | null = ((state.offeredItems ?? []) as any[]).length || !lastBotLine.trim() || skipModel ? null
+  // The product the bot's own last reply showed (a link to it, or its whole title) is the one in play, over what the
+  // state held: the newest shown wins (2026-11-29, Supervisor, replay of 08953455: the reply linked the highlighter and
+  // the blush stayed). A link the catalogue does not hold (a cold process) is read from the store by its slug, bounded.
+  const replyFocus: ShownProduct | null = !lastBotLine.trim() || skipModel || storePlatform !== "woocommerce" ? null
     : await (async () => {
       const pt = await productTurnP;
       if (!pt) return null;
       const catalogue = d.catalogue(pt, locale);
-      if (!catalogue?.length) return null;
       const hosts = /https?:\/\//i.test(lastBotLine) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
-      const pick = pickCards({ reply: lastBotLine, shown: [], claims: [], sources: new Map(), hosts, catalogue, focus: null, incoming: "" });
-      const byId = new Map(catalogue.map((p) => [p.ref, p]));
-      const ids = pick.refs.map((r) => r.productId).filter((x): x is string => !!x && byId.has(x));
-      return ids.length ? byId.get(ids[ids.length - 1]) ?? null : null;
+      const hit = shownLastIn(lastBotLine, catalogue, hosts);
+      if (!hit) return null;
+      if ("product" in hit) return hit.product;
+      const got: any = await Promise.race([
+        d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { slug: hit.slug, lang: locale } }).catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), V3_STORE_NAMES_MS)),
+      ]);
+      const p = itemsOf(got)[0];
+      return p?.id != null && p?.name ? { ref: String(p.id), title: String(p.name), url: typeof p.permalink === "string" ? p.permalink : null, handle: typeof p.slug === "string" ? p.slug : null } : null;
     })().catch(() => null);
   const inPlay = ((state.offeredItems ?? []) as any[]).length > 0 || !!replyFocus;
   const askCandidate = inPlay && FOLLOW_UP_ASK.test(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 5;
@@ -678,10 +685,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Its id from the products the card says were shown.
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
-  const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? replyFocus ?? null;
+  const lastShown: any = replyFocus ?? ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
   // A focus title no longer among the shown products falls back to the last shown, never to none.
-  const focusRef = (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
-  const focusTitle = focus || String(lastShown?.title ?? "");
+  const focusRef = replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
+  const focusTitle = replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
   // A turn with no words (a sticker, "[Unknown message]") after a real question (2026-11-26, replay: Teva's nuts turn
   // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
   // customer's latest worded message instead.
@@ -703,10 +710,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
       ? async () => {
         const call = (toolFunctionName: string, args: any) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName, args });
-        const one: any = await call("woocommerce.get_product", { product_id: focusRef, lang: locale });
+        // Side by side, not one after the other (2026-11-29, replay of 08953455: p50 rose 0.7 s): a simple product's
+        // variations read answers empty and is dropped.
+        const [one, varsRead]: any[] = await Promise.all([
+          call("woocommerce.get_product", { product_id: focusRef, lang: locale }),
+          call("woocommerce.list_product_variations", { product_id: focusRef, per_page: FOCUS_VARIATIONS_MAX, lang: locale }).catch(() => null),
+        ]);
         const vid = variableProductId(one);
         if (!vid) return one;
-        const vars = await call("woocommerce.list_product_variations", { product_id: vid, per_page: FOCUS_VARIATIONS_MAX, lang: locale }).catch(() => null);
+        const vars = varsRead;
         const p = itemsOf(one)[0];
         const withV = withVariations(p, vars);
         return withV === p ? one : { ok: true, result: withV };
@@ -846,7 +858,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
   if (aboutFocus) (trace as any).focusAsk = true;
   // What this turn took to be in play, and from where (the replay report prints it beside the prefetch's reads).
-  (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: ((state.offeredItems ?? []) as any[]).length ? "state" : "last_reply" } : null;
+  (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (imageParts.length) (trace as any).images = imageParts.length;
