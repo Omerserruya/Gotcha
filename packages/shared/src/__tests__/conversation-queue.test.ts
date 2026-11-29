@@ -12,7 +12,7 @@ describe("★ waitingForPersonClause", () => {
       NOT: { customerExternalId: { startsWith: "sandbox:" } },
       status: { in: ["OPEN", "WAITING"] },
       assignedAgentId: null,
-      AND: [{ OR: [{ handledBy: null }, { handledBy: "human" }, { isHandedOver: true }] }],
+      AND: [{ OR: [{ handledBy: null, assignedAiAgentId: null }, { handledBy: "human" }, { isHandedOver: true }] }],
     });
   });
 
