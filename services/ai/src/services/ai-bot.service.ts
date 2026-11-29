@@ -1259,7 +1259,7 @@ export async function generateAIBotReply(opts: {
       console.log(`[reply-engine] email conversation ${opts.conversationId}: not answered (engine tenant, email off)`);
       return { reply: null, escalation: null, awaitingApproval: null, toolCallLog: [], modelUsed: "none", totalTokens: 0 };
     }
-    // ── Reply engine v3 (ENGINE_V3_TENANTS, explicit ids; 2026-11-23): before v2. Off: exactly today's path. A v3
+    // ── Reply engine v3 (every tenant unless ENGINE_V3_EXCLUDE names it, since 2026-11-29): before v2. Off: exactly today's path. A v3
     // error falls through to today's path for this turn only. Never for the onboarding test or a sandbox run.
     if (!opts.onboardingTest && !opts.sandbox && v3Enabled(opts.tenantId)) {
       try {

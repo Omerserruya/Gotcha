@@ -12,7 +12,8 @@ vi.mock("@chatcenter/shared", async () => {
     getInternalServiceKey: () => "k",
     relevanceChannel: rel.relevanceChannel,
     relevanceHidden: hidden.relevanceHidden,
-    relevanceClassifyEnabled: (t: string) => String(process.env.RELEVANCE_CLASSIFY_TENANTS ?? "").split(",").includes(t) || process.env.RELEVANCE_CLASSIFY_TENANTS === "*",
+    // The shared rule (lib/queue.ts): every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
+    relevanceClassifyEnabled: (t: string) => !String(process.env.RELEVANCE_CLASSIFY_EXCLUDE ?? "").split(",").map((x) => x.trim()).filter(Boolean).some((x) => x === "*" || x === t),
     enqueueRelevanceClassification: async () => true,
   };
 });
@@ -25,7 +26,7 @@ const answer = (data: any, ok = true) => vi.fn(async () => ({ ok, status: ok ? 2
 
 let enqueue: any;
 beforeEach(() => {
-  process.env.RELEVANCE_CLASSIFY_TENANTS = "t1";
+  process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
   enqueue = vi.fn(async () => true);
 });
 
@@ -98,19 +99,21 @@ describe("relevanceBeforeDispatch", () => {
   it("a person's mark decides both ways, on any channel, tenant or filter, with no call and no read", async () => {
     const fetch = answer({ category: "business", confidence: 1, source: "model" });
     const d = db(false);
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "*";
     expect((await relevanceBeforeDispatch("t1", conv({ relevanceCategory: "personal", relevanceOverriddenBy: "u1" }), { fetch, enqueue, db: d })).hidden).toBe(true);
     expect((await relevanceBeforeDispatch("t1", conv({ channel: "WEBCHAT", relevanceCategory: "personal", relevanceOverriddenBy: "u1" }), { fetch, enqueue, db: d })).hidden).toBe(true);
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "t1";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     expect((await relevanceBeforeDispatch("t1", conv({ relevanceCategory: "business", relevanceConfidence: 0.2, relevanceOverriddenBy: "u1" }), { fetch, enqueue, db: d })).hidden).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     expect(d.channelAccount.findFirst).not.toHaveBeenCalled();
   });
 
-  it("no call where nothing is classified: a site chat, a tenant outside the switch, a sandbox, an account with the filter off", async () => {
+  it("no call where nothing is classified: a site chat, an excluded tenant, a sandbox, an account with the filter off", async () => {
     const fetch = answer({ category: "personal", confidence: 1, source: "model" });
     expect((await relevanceBeforeDispatch("t1", conv({ channel: "WEBCHAT" }), { fetch, enqueue, db: db() })).outcome).toBe("not_classified");
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "t2";
     expect((await relevanceBeforeDispatch("t2", conv(), { fetch, enqueue, db: db() })).outcome).toBe("not_classified");
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     expect((await relevanceBeforeDispatch("t1", conv({ customerExternalId: "sandbox:x" }), { fetch, enqueue, db: db() })).outcome).toBe("not_classified");
     const off = await relevanceBeforeDispatch("t1", conv(), { fetch, enqueue, db: db(false) });
     expect(off).toMatchObject({ hidden: false, outcome: "not_classified" });
@@ -149,12 +152,25 @@ describe("★ the label still lands after the wait; the skip is said", () => {
     expect(slow).toHaveBeenCalledTimes(1);
   });
   it("★ the classifier off in this process: said once, not on every message", async () => {
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "*";
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await relevanceBeforeDispatch("t1", conv(), { fetch: vi.fn(), enqueue, db: db() });
     await relevanceBeforeDispatch("t1", conv({ id: "c2" }), { fetch: vi.fn(), enqueue, db: db() });
-    const said = warn.mock.calls.filter((c) => String(c[0]).includes("RELEVANCE_CLASSIFY_TENANTS is empty in this process"));
+    const said = warn.mock.calls.filter((c) => String(c[0]).includes('RELEVANCE_CLASSIFY_EXCLUDE is "*" in this process'));
     expect(said.length).toBe(1);
     warn.mockRestore();
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
+  });
+});
+
+describe("★ a tenant created today (2026-11-29, Omer: its WhatsApp and Gmail were never labelled)", () => {
+  it("a fresh tenant id in no list: its WhatsApp and Gmail conversations are labelled now", async () => {
+    delete process.env.RELEVANCE_CLASSIFY_EXCLUDE;
+    for (const channel of ["WHATSAPP", "GMAIL"]) {
+      const fetch = answer({ category: "business", confidence: 0.9, source: "model" });
+      const r = await relevanceBeforeDispatch("cm_fresh_tenant", conv({ channel }), { fetch, enqueue, db: db() });
+      expect(r.outcome).toBe("labelled");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
   });
 });

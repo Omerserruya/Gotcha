@@ -69,12 +69,12 @@ export const RELEVANCE_ATTEMPTS = 3;
 export const relevanceQueue = new Queue(RELEVANCE_QUEUE, { connection: { url: REDIS_URL } });
 export const RELEVANCE_DEBOUNCE_MS = 2 * 60_000;
 
-/** RELEVANCE_CLASSIFY_TENANTS: empty or unset = none, "*" = all, else a comma list of tenant ids. */
+/** Relevance labelling for this tenant: on for every tenant unless RELEVANCE_CLASSIFY_EXCLUDE lists it. */
 export function relevanceClassifyEnabled(tenantId: string, env: Record<string, string | undefined> = process.env): boolean {
-  const v = String(env.RELEVANCE_CLASSIFY_TENANTS ?? "").trim();
-  if (!v) return false;
-  if (v === "*") return true;
-  return v.split(",").map((x) => x.trim()).filter(Boolean).includes(tenantId);
+  // Every tenant (2026-11-29, Omer: a new tenant's WhatsApp and Gmail were never labelled), unless
+  // RELEVANCE_CLASSIFY_EXCLUDE lists it ("*" = off for everyone). The old RELEVANCE_CLASSIFY_TENANTS is not read.
+  const ex = String(env.RELEVANCE_CLASSIFY_EXCLUDE ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return !!tenantId && !ex.includes("*") && !ex.includes(tenantId);
 }
 
 /**

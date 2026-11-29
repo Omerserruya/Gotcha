@@ -273,7 +273,7 @@ startPostCallAnalyzeWorker();
 // re-embeds what actually changed. See services/knowledge-sync.service.ts.
 import { startKnowledgeSyncScheduler } from "./services/knowledge-sync.service";
 startKnowledgeSyncScheduler();
-// Relevance labels for every conversation of an enabled tenant (RELEVANCE_CLASSIFY_TENANTS; empty = none).
+// Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();
 

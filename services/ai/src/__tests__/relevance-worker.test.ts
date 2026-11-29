@@ -8,8 +8,8 @@ import { relevanceClassifyEnabled, enqueueRelevanceClassification, RELEVANCE_DEB
 import { processRelevanceJob } from "../workers/relevance/worker";
 import { relevanceForTurn } from "../services/reply-engine/relevance-gate";
 
-const ORIG = process.env.RELEVANCE_CLASSIFY_TENANTS;
-afterEach(() => { if (ORIG === undefined) delete process.env.RELEVANCE_CLASSIFY_TENANTS; else process.env.RELEVANCE_CLASSIFY_TENANTS = ORIG; });
+const ORIG = process.env.RELEVANCE_CLASSIFY_EXCLUDE;
+afterEach(() => { if (ORIG === undefined) delete process.env.RELEVANCE_CLASSIFY_EXCLUDE; else process.env.RELEVANCE_CLASSIFY_EXCLUDE = ORIG; });
 
 const now = new Date("2026-11-17T12:00:00Z");
 const label = (category: any, confidence: number) => ({ category, confidence, reason: "r", source: "model" as const, classifiedAt: now.toISOString() });
@@ -21,20 +21,21 @@ const db = (c: any) => ({
 });
 
 describe("relevance for every conversation", () => {
-  it("★ the per-tenant switch: empty is none, * is all, else the listed ids", () => {
-    expect(relevanceClassifyEnabled("t1", {})).toBe(false);
-    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_TENANTS: "" })).toBe(false);
-    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_TENANTS: "*" })).toBe(true);
-    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_TENANTS: "t0, t1" })).toBe(true);
-    expect(relevanceClassifyEnabled("t2", { RELEVANCE_CLASSIFY_TENANTS: "t0,t1" })).toBe(false);
+  it("★ every tenant, a fresh one too, unless RELEVANCE_CLASSIFY_EXCLUDE names it ('*' = none)", () => {
+    expect(relevanceClassifyEnabled("cm_fresh_tenant", {})).toBe(true);
+    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_EXCLUDE: "" })).toBe(true);
+    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_EXCLUDE: "*" })).toBe(false);
+    expect(relevanceClassifyEnabled("t1", { RELEVANCE_CLASSIFY_EXCLUDE: "t0, t1" })).toBe(false);
+    expect(relevanceClassifyEnabled("t2", { RELEVANCE_CLASSIFY_EXCLUDE: "t0,t1" })).toBe(true);
+    expect(relevanceClassifyEnabled("t2", { RELEVANCE_CLASSIFY_TENANTS: "t0" })).toBe(true);
   });
 
   it("★ enqueue: one job per conversation (its id), delayed 2 minutes, removed when done; nothing when off", async () => {
     const add = vi.fn(async () => undefined);
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "*";
     expect(await enqueueRelevanceClassification("t1", "c1", { add })).toBe(false);
     expect(add).not.toHaveBeenCalled();
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "t1";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     expect(await enqueueRelevanceClassification("t1", "c1", { add })).toBe(true);
     expect(add).toHaveBeenCalledWith("classify", { tenantId: "t1", conversationId: "c1" }, expect.objectContaining({ jobId: "classify-relevance-c1", delay: RELEVANCE_DEBOUNCE_MS, removeOnComplete: true, removeOnFail: true }));
     expect(RELEVANCE_DEBOUNCE_MS).toBe(120_000);
@@ -43,7 +44,7 @@ describe("relevance for every conversation", () => {
   });
 
   it("★ the job labels and writes through the route, whoever handles the conversation", async () => {
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "*";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     const write = vi.fn(async () => undefined);
     const r = await processRelevanceJob({ tenantId: "t1", conversationId: "c1" }, { db: db(conv({ handledBy: "human" })), classify: (async () => label("personal", 0.9)) as any, write, company: async () => null as any, now: () => now });
     expect(r).toMatchObject({ category: "personal", mode: "shadow" });
@@ -52,11 +53,11 @@ describe("relevance for every conversation", () => {
 
   it("★ the job never touches an override, a disabled tenant, or a rehearsal", async () => {
     const classify = vi.fn(async () => label("personal", 0.9));
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "*";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
     const o = await processRelevanceJob({ tenantId: "t1", conversationId: "c1" }, { db: db(conv({ relevanceCategory: "business", relevanceOverriddenBy: "u1" })), classify: classify as any, company: async () => null as any, now: () => now });
     expect(o?.source).toBe("override");
     expect(await processRelevanceJob({ tenantId: "t1", conversationId: "c1" }, { db: db(conv({ customerExternalId: "sandbox:x" })), classify: classify as any, company: async () => null as any })).toBeNull();
-    process.env.RELEVANCE_CLASSIFY_TENANTS = "other";
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "t1";
     expect(await processRelevanceJob({ tenantId: "t1", conversationId: "c1" }, { db: db(conv()), classify: classify as any, company: async () => null as any })).toBeNull();
     expect(classify).not.toHaveBeenCalled();
   });

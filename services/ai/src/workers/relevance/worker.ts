@@ -3,7 +3,7 @@
  * NEEDS the a6459560 columns.
  *
  * incoming-worker enqueues one job per conversation per 2 minutes after an inbound (enqueueRelevanceClassification,
- * RELEVANCE_CLASSIFY_TENANTS). This runs the SAME path as the reply engine's Gate 1 in shadow mode
+ * every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it). This runs the SAME path as the reply engine's Gate 1 in shadow mode
  * (relevanceForTurn): a person's override first and untouched, the re-run rule, the classifier, and the write
  * through the conversation service's internal route. It labels; it never decides a reply.
  */

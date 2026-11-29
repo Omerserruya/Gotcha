@@ -8,7 +8,7 @@
  * (packages/shared relevance-hidden.ts).
  *
  * No call when the conversation already has a label or a person's mark (the stored one decides), when the
- * tenant is not in RELEVANCE_CLASSIFY_TENANTS, on a site, store or voice chat, on an account whose filter
+ * tenant RELEVANCE_CLASSIFY_EXCLUDE names, on a site, store or voice chat, on an account whose filter
  * is off, or in a sandbox rehearsal. A timeout or an error: not hidden, the path runs as before, and the
  * 2-minute job labels it.
  *
@@ -110,13 +110,14 @@ export async function relevanceBeforeDispatch(tenantId: string, conversation: Co
 
 const notedOff = new Set<string>();
 function noteNotClassified(tenantId: string): void {
-  const v = String(process.env.RELEVANCE_CLASSIFY_TENANTS ?? "").trim();
-  const key = v ? tenantId : "*";
+  // Every tenant is labelled unless RELEVANCE_CLASSIFY_EXCLUDE names it (2026-11-29); "*" there is everyone.
+  const all = String(process.env.RELEVANCE_CLASSIFY_EXCLUDE ?? "").split(",").map((x) => x.trim()).includes("*");
+  const key = all ? "*" : tenantId;
   if (notedOff.has(key)) return;
   notedOff.add(key);
-  console.warn(v
-    ? `[relevance] inline not_classified: tenant ${tenantId} is not in RELEVANCE_CLASSIFY_TENANTS of this process`
-    : "[relevance] inline not_classified: RELEVANCE_CLASSIFY_TENANTS is empty in this process, so no conversation is labelled before it is answered");
+  console.warn(all
+    ? "[relevance] inline not_classified: RELEVANCE_CLASSIFY_EXCLUDE is \"*\" in this process, so no conversation is labelled before it is answered"
+    : `[relevance] inline not_classified: tenant ${tenantId} is in RELEVANCE_CLASSIFY_EXCLUDE of this process`);
 }
 
 async function classifyNow(tenantId: string, conversationId: string, filterOn: boolean, deps: InlineDeps): Promise<Omit<InlineRelevance, "ms"> & { source?: string | null }> {

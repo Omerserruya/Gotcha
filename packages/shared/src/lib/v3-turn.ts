@@ -3,8 +3,8 @@
  *
  * Everything here lives in Redis, never in a process, so any number of incoming-worker replicas share it:
  *
- * - The SWITCH. `v3Enabled` is the same rule as services/ai reply-engine/v3/flags.ts: ENGINE_V3_TENANTS
- *   lists tenant ids explicitly; empty, unset or "*" is off for everyone. Off = today's path, untouched.
+ * - The SWITCH. `v3Enabled` is the one rule (services/ai reply-engine/v3/flags.ts uses it too): v3 for EVERY tenant,
+ *   unless ENGINE_V3_EXCLUDE lists it ("*" there = off for everyone). Off = the old path, untouched.
  * - One active turn per CONVERSATION: a lock (SET NX PX, renewed while the turn runs, released by its owner only).
  * - A cap of active turns per TENANT: a sorted set of turn ids scored by expiry, so a crashed process's slot
  *   frees itself. The rest wait in the queue.
@@ -27,21 +27,29 @@ const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 
 export const V3_TURN_QUEUE = "v3-turns";
 
-/** Explicit ids only: empty, unset or "*" is off for everyone, so a missing variable can never turn v3 on. */
-export function v3Enabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const ids = String(env.ENGINE_V3_TENANTS ?? "").split(",").map((s) => s.trim()).filter((s) => s && s !== "*");
-  return !!tenantId && ids.includes(tenantId);
+const idList = (raw: string | undefined) => String(raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+/** On unless this list names the tenant; "*" in it is off for everyone. Unset or empty: on for every tenant. */
+export function onUnlessExcluded(tenantId: string, exclude: string | undefined): boolean {
+  const ex = idList(exclude);
+  return !!tenantId && !ex.includes("*") && !ex.includes(tenantId);
 }
 
 /**
- * The v3 turn QUEUE (this pipeline) instead of the inline v3 call, per tenant: ENGINE_V3_QUEUE_TENANTS lists
- * ids, "*" = every v3 tenant. Only for a tenant v3Enabled already lets in; unset is the inline path.
+ * v3 is the engine of EVERY tenant (2026-11-29, Omer: "כל אחד חדש חייב להיות עם המנוע החדש"): a tenant created
+ * tomorrow runs it with no env change. ENGINE_V3_EXCLUDE keeps a tenant on the old engine ("*" = everyone). The old
+ * ENGINE_V3_TENANTS list is no longer read.
+ */
+export function v3Enabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return onUnlessExcluded(tenantId, env.ENGINE_V3_EXCLUDE);
+}
+
+/**
+ * The v3 turn QUEUE (this pipeline) instead of the inline v3 call: every v3 tenant (2026-11-29, with v3 the
+ * default), unless ENGINE_V3_QUEUE_EXCLUDE lists it ("*" = the inline path for everyone). The old
+ * ENGINE_V3_QUEUE_TENANTS list is no longer read.
  */
 export function v3QueueEnabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!v3Enabled(tenantId, env)) return false;
-  const v = String(env.ENGINE_V3_QUEUE_TENANTS ?? "").trim();
-  if (v === "*") return true;
-  return v.split(",").map((s) => s.trim()).filter(Boolean).includes(tenantId);
+  return v3Enabled(tenantId, env) && onUnlessExcluded(tenantId, env.ENGINE_V3_QUEUE_EXCLUDE);
 }
 
 function bounded(raw: string | undefined, min: number, max: number, fallback: number): number {

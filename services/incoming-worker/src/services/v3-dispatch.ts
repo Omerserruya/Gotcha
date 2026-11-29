@@ -14,7 +14,7 @@ import {
  * Reply engine v3: the inbound's way into the turn queue (2026-11-23, design doc component 3).
  *
  * Reached from processAIBot after every gate passed (the employee is active, nothing escalated), for a
- * tenant listed in ENGINE_V3_TENANTS only. Instead of calling the AI inline:
+ * v3 tenant (every tenant unless ENGINE_V3_EXCLUDE or ENGINE_V3_QUEUE_EXCLUDE names it). Instead of calling the AI inline:
  *
  * 1. The inbound joins the conversation's PENDING list. The next turn answers every pending inbound.
  * 2. A running turn is asked to stop (requestCancel). It stops only if it has no side effect yet; then it
