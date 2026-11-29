@@ -599,7 +599,9 @@
         "title": "ההודעה ללקוח ברגע ההעברה",
         "empty": "ריק: GOTCHA כותבת את ההודעה הרגילה, שהשיחה עוברת עכשיו לנציג אנושי.",
         "outsideHours": "מחוץ לשעות הפעילות, אחריה נשלחת גם השורה שאומרת ללקוח מתי יחזרו אליו."
-      }
+      },
+      "handledNumber": "העברות מהמספר <account></account> מגיעות ל‑<person></person>.",
+      "handledAccount": "העברות מ‑<account></account> מגיעות ל‑<person></person>."
     }
   },
   "runLog": {

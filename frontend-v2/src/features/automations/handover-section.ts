@@ -156,3 +156,50 @@ export function withHandoverMessage(h: Handover, text: string): Handover {
 export function handoverMessageProblem(h: Handover): 'tooLong' | null {
   return (h.handoverMessage ?? '').trim().length > MAX_HANDOVER_MESSAGE ? 'tooLong' : null;
 }
+
+/** A trigger account handled by one person: hand-overs on it go to them (Backend's item 7). */
+export interface HandledAccount {
+  readonly id: string;
+  readonly channel: string;
+  readonly name: string;
+  readonly person: string;
+}
+
+/**
+ * ★ Which of the trigger's accounts one person handles (Omer, 29.11; Backend:
+ * on a handled account the handler wins for who gets the hand-over; the step's
+ * first message still applies). The trigger's chosen accounts, or its single
+ * number; none chosen is "any", so every account of the trigger's channels
+ * (`channels`, by type; absent: every account).
+ */
+export function handledAccounts(
+  accounts: readonly {
+    readonly id: string;
+    readonly channel: string;
+    readonly name: string;
+    readonly handler?: { readonly kind: string; readonly name?: string } | null;
+  }[],
+  config: Readonly<Record<string, unknown>>,
+  channels?: readonly string[],
+): readonly HandledAccount[] {
+  const ids = Array.isArray(config.channelAccountIds)
+    ? config.channelAccountIds.filter((x): x is string => typeof x === 'string' && x !== '')
+    : typeof config.channelAccountId === 'string' && config.channelAccountId !== ''
+      ? [config.channelAccountId]
+      : [];
+  const types = Array.isArray(config.channels)
+    ? config.channels.filter((x): x is string => typeof x === 'string')
+    : [];
+  const reach = accounts.filter((a) =>
+    ids.length > 0
+      ? ids.includes(a.id)
+      : types.length > 0
+        ? types.includes(a.channel)
+        : channels === undefined || channels.includes(a.channel),
+  );
+  return reach.flatMap((a) =>
+    a.handler?.kind === 'user' && a.handler.name
+      ? [{ id: a.id, channel: a.channel, name: a.name, person: a.handler.name }]
+      : [],
+  );
+}

@@ -40,7 +40,9 @@ import {
   withOutsideHours,
   assignChoiceOf,
   firstMessageProblem,
+  handledAccounts,
   handoverMessageProblem,
+  type HandledAccount,
   MAX_HANDOVER_MESSAGE,
   withHandoverMessage,
   readHandover,
@@ -267,7 +269,13 @@ export function Inspector({
             automationName={automationName}
             set={set}
           />
-          <StepFields node={node} set={set} variables={variables} choices={choices} />
+          <StepFields
+            node={node}
+            set={set}
+            variables={variables}
+            choices={choices}
+            trigger={trigger}
+          />
         </>
       )}
 
@@ -670,7 +678,10 @@ function StepFields({
   set,
   variables,
   choices,
+  trigger,
 }: {
+  /** The automation's trigger: which accounts a hand-over here can come from. */
+  readonly trigger?: Trigger;
   readonly node: AutomationNode;
   readonly set: (patch: Record<string, unknown>) => void;
   readonly variables: readonly string[];
@@ -939,6 +950,15 @@ function StepFields({
             members={choices.activeMembers ?? choices.members}
             teams={choices.activeTeams ?? choices.teams}
             hours={choices.hours ?? null}
+            handled={
+              trigger && choices.accounts
+                ? handledAccounts(
+                    choices.accounts,
+                    trigger.config,
+                    trigger.type ? CHANNELS_OF[trigger.type] : undefined,
+                  )
+                : []
+            }
           />
         </>
       );
@@ -1582,7 +1602,10 @@ function HandoverSection({
   members,
   teams,
   hours,
+  handled = [],
 }: {
+  /** The trigger's accounts one person handles: who a hand-over there goes to. */
+  readonly handled?: readonly HandledAccount[];
   readonly value: unknown;
   readonly onChange: (handover: unknown) => void;
   readonly members: readonly Named[] | null;
@@ -1619,6 +1642,26 @@ function HandoverSection({
           </label>
         ))}
       </div>
+      {/* A handled account's person wins for who gets it (Backend); said beside the choice. */}
+      {handled.map((account) => (
+        <p
+          key={account.id}
+          className={styles.quiet}
+          data-testid={`inspector-handover-handled-${account.id}`}
+        >
+          {t.rich(
+            account.channel === 'WHATSAPP'
+              ? 'inspector.handover.handledNumber'
+              : 'inspector.handover.handledAccount',
+            {
+              account: () => (
+                <bdi dir={account.channel === 'WHATSAPP' ? 'ltr' : 'auto'}>{account.name}</bdi>
+              ),
+              person: () => <bdi dir="auto">{account.person}</bdi>,
+            },
+          )}
+        </p>
+      ))}
       {choice === 'none' || choice === 'department' ? (
         <p className={styles.quiet} data-testid="inspector-handover-hint">
           {t(`inspector.handover.hint.${choice}`)}

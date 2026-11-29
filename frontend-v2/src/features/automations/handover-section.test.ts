@@ -9,6 +9,7 @@ import {
   ASSIGN_CHOICES,
   MAX_HANDOVER_MESSAGE,
   MAX_HANDOVER_TEXT,
+  handledAccounts,
   handoverMessageProblem,
   withHandoverMessage,
   outsideHoursOf,
@@ -218,5 +219,35 @@ describe('★★ the hand-over message (Omer, 29.11; Backend)', () => {
       expect(m.inspector.handover.line.empty).toBeTruthy();
       expect(m.inspector.handover.line.outsideHours).toBeTruthy();
     }
+  });
+});
+
+describe('★★ handledAccounts: the trigger’s accounts one person handles', () => {
+  const accounts = [
+    { id: 'a', channel: 'WHATSAPP', name: '+972 1', handler: { kind: 'user', name: 'Dana' } },
+    { id: 'b', channel: 'WHATSAPP', name: '+972 2', handler: { kind: 'team' } },
+    { id: 'c', channel: 'EMAIL', name: 'shop@x', handler: { kind: 'user', name: 'Avi' } },
+    { id: 'd', channel: 'WEBCHAT', name: 'Site', handler: null },
+  ];
+  const ids = (r: readonly { id: string }[]) => r.map((x) => x.id);
+
+  it('chosen accounts, or the single number', () => {
+    expect(ids(handledAccounts(accounts, { channelAccountIds: ['a', 'b', 'c'] }))).toEqual([
+      'a',
+      'c',
+    ]);
+    expect(ids(handledAccounts(accounts, { channelAccountId: 'c' }))).toEqual(['c']);
+  });
+
+  it('★ none chosen is any: by the saved channel types, else the trigger’s channels, else all', () => {
+    expect(ids(handledAccounts(accounts, { channels: ['EMAIL'] }))).toEqual(['c']);
+    expect(ids(handledAccounts(accounts, {}, ['WHATSAPP']))).toEqual(['a']);
+    expect(ids(handledAccounts(accounts, {}))).toEqual(['a', 'c']);
+  });
+
+  it('a person with no name is not said', () => {
+    expect(
+      handledAccounts([{ id: 'x', channel: 'EMAIL', name: 'n', handler: { kind: 'user' } }], {}),
+    ).toEqual([]);
   });
 });

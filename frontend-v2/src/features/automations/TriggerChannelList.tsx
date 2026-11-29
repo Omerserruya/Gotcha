@@ -2,6 +2,7 @@
 
 import { Check, Globe } from 'lucide-react';
 
+import type { ChannelHandler } from '@/api/contracts/channels';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 
 import styles from './TriggerChannelList.module.css';
@@ -10,6 +11,8 @@ export interface ChannelAccountRow {
   readonly id: string;
   readonly channel: string;
   readonly name: string;
+  /** Who handles the account (Omer, 29.11); absent or `null`: not said. */
+  readonly handler?: ChannelHandler | null;
 }
 
 /**

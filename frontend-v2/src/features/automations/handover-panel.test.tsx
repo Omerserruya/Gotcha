@@ -83,6 +83,7 @@ const show = (
   data: Record<string, unknown> = {},
   locale: 'en' | 'he' = 'en',
   hours: { configured: boolean; aiSilent: boolean } | null = { configured: true, aiSilent: false },
+  extra: Record<string, unknown> = {},
 ) => {
   render(
     <NextIntlClientProvider
@@ -100,7 +101,7 @@ const show = (
         catalog={catalog}
         stats={{}}
         webhook={null}
-        choices={{ ...choices, hours }}
+        choices={{ ...choices, hours, ...extra }}
       />
     </NextIntlClientProvider>,
   );
@@ -381,5 +382,44 @@ describe('★★ the hand-over message (Omer, 29.11)', () => {
     show({ handover: { assign: { kind: 'none' }, handoverMessage: 'Hi' } });
     fireEvent.change(screen.getByTestId('inspector-handover-line'), { target: { value: '' } });
     expect((await published()).handover).toEqual({ assign: { kind: 'none' } });
+  });
+});
+
+describe('★★ a handled account: who its hand-overs go to (Omer, 29.11; Backend item 7)', () => {
+  const accounts = [
+    {
+      id: 'w1',
+      channel: 'WEBCHAT',
+      name: 'Site chat',
+      handler: { kind: 'user', userId: 'u1', name: 'Dana' },
+    },
+    { id: 'w2', channel: 'WEBCHAT', name: 'Second site', handler: { kind: 'team' } },
+    {
+      id: 'wa1',
+      channel: 'WHATSAPP',
+      name: '+972 50-123-4567',
+      handler: { kind: 'user', userId: 'u1', name: 'Dana' },
+    },
+  ];
+
+  it('★ the trigger’s accounts one person handles, each said; the team’s and other channels’ are not', () => {
+    show({}, 'en', { configured: true, aiSilent: false }, { accounts });
+    expect(screen.getByTestId('inspector-handover-handled-w1')).toHaveTextContent(
+      'Hand-overs from Site chat go to Dana.',
+    );
+    expect(screen.queryByTestId('inspector-handover-handled-w2')).toBeNull();
+    expect(screen.queryByTestId('inspector-handover-handled-wa1')).toBeNull();
+  });
+
+  it('in Hebrew', () => {
+    show({}, 'he', { configured: true, aiSilent: false }, { accounts });
+    expect(screen.getByTestId('inspector-handover-handled-w1')).toHaveTextContent(
+      'העברות מ\u2011Site chat מגיעות ל\u2011Dana.',
+    );
+  });
+
+  it('accounts unread: nothing said', () => {
+    show();
+    expect(screen.queryByTestId(/inspector-handover-handled-/)).toBeNull();
   });
 });

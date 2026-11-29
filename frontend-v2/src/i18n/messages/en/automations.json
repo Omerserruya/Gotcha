@@ -599,7 +599,9 @@
         "title": "The message the customer sees at the hand-over",
         "empty": "Empty: GOTCHA writes its usual line, that a person is taking over now.",
         "outsideHours": "Outside business hours, the line saying when they’ll hear back follows it."
-      }
+      },
+      "handledNumber": "Hand-overs from <account></account> go to <person></person>.",
+      "handledAccount": "Hand-overs from <account></account> go to <person></person>."
     }
   },
   "runLog": {

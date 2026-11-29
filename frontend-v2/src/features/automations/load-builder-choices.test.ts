@@ -18,6 +18,7 @@ vi.mock('@/api/client/server-api', () => ({
               displayName: 'Sales line',
               externalId: '972500000000',
               isActive: true,
+              handler: { kind: 'user', userId: 'u1', name: 'Dana' },
             },
             {
               id: 'i1',
@@ -80,10 +81,16 @@ describe('★★ the hand-over pickers list only who can take one', () => {
     expect(read.activeTeams).toEqual([{ id: 'd1', name: 'Sales' }]);
     expect(read.members?.map((m) => m.id)).toEqual(['u1', 'u2']);
     expect(read.teams?.map((t) => t.id)).toEqual(['d1', 'd2']);
-    // The trigger's channel list: active accounts, each with its channel and name.
+    // The trigger's channel list: active accounts, each with its channel, name and
+    // who handles it (item 7; none said reads as null).
     expect(read.accounts).toEqual([
-      { id: 'w1', channel: 'WHATSAPP', name: 'Sales line' },
-      { id: 'i1', channel: 'INSTAGRAM', name: 'teva.shop' },
+      {
+        id: 'w1',
+        channel: 'WHATSAPP',
+        name: 'Sales line',
+        handler: { kind: 'user', userId: 'u1', name: 'Dana' },
+      },
+      { id: 'i1', channel: 'INSTAGRAM', name: 'teva.shop', handler: null },
     ]);
     // Hours: enabled with an open day is "set" (the worker's rule); silent read too.
     expect(read.hours).toEqual({ configured: true, aiSilent: true });

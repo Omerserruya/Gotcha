@@ -13,7 +13,7 @@ import {
   type NodeStats,
   type WebhookTrigger,
 } from '@/api/contracts/automations';
-import { channelsSchema } from '@/api/contracts/channels';
+import { channelsSchema, type ChannelHandler } from '@/api/contracts/channels';
 import { templateListSchema } from '@/api/contracts/templates';
 import { automationEndpoints, channelEndpoints, templateEndpoints } from '@/api/endpoints/registry';
 import { loadPeople } from '@/features/people/load-people';
@@ -86,7 +86,13 @@ export interface BuilderRead {
   readonly hours: { readonly configured: boolean; readonly aiSilent: boolean } | null;
   /** The same, with each one's channel: the trigger's channel list (Omer, 29.11). */
   readonly accounts:
-    readonly { readonly id: string; readonly channel: string; readonly name: string }[] | null;
+    | readonly {
+        readonly id: string;
+        readonly channel: string;
+        readonly name: string;
+        readonly handler: ChannelHandler | null;
+      }[]
+    | null;
   /** Approved WhatsApp templates, for "Send template". */
   readonly templates:
     | readonly {
@@ -154,6 +160,7 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
             id: r.id,
             channel: r.channel,
             name: (r.displayName || r.externalId || '').trim(),
+            handler: r.handler ?? null,
           }))
           .filter((r) => r.name !== ''),
       )
