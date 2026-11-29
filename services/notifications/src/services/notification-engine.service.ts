@@ -22,7 +22,7 @@ import { createHash } from "crypto";
 import { prisma, getRedis } from "@chatcenter/shared";
 import type { JobsOptions } from "bullmq";
 import type { SystemEvent } from "./event-emitter.service";
-import { resolveRecipients, type RecipientSpec, type ResolvedUser } from "./recipient-resolver.service";
+import { resolveRecipients, handlerRecipients, type RecipientSpec, type ResolvedUser } from "./recipient-resolver.service";
 import { renderTemplate } from "./templates";
 import { localeForRecipient } from "./platform-whatsapp";
 import { deliverWhatsAppNotice, wantsWhatsApp } from "./whatsapp-notice.service";
@@ -144,6 +144,11 @@ export async function processEvent(event: SystemEvent): Promise<void> {
     if (!fallback) return;
     effective = [fallback];
   }
+
+  // A conversation alert on a handled account (2026-11-29, Omer): its handler, plus a different assignee, and nobody
+  // else, whatever a rule or the built-in route says (admins and owners included).
+  const handlerRoute = await handlerFirstRoute(event);
+  if (handlerRoute) effective = [handlerRoute];
 
   // 2. Dedup once per event payload - even if multiple prefs would match,
   //    we don't want to re-fire identical bursts.
@@ -313,8 +318,29 @@ export function defaultRoute(event: SystemEvent): { recipients: RecipientSpec; c
     const userId = event.metadata?.userId;
     return userId ? { ...base, channels, recipients: { type: "users", userIds: [userId] } as RecipientSpec } : null;
   }
+  if (event.type === "conversation.escalated") {
+    // The hand-over alert (2026-11-29): the conversation's channel account handler, else the admins (the resolver
+    // falls back to tenant_owner when the account has no active handler).
+    const conversationId = (event.metadata?.conversationId ?? (event.data as any)?.conversationId) as string | undefined;
+    if (typeof conversationId === "string" && conversationId) return { ...base, channels, recipients: { type: "conversation_handler", conversationId } as RecipientSpec };
+  }
   if (ADMINS_FOR.has(event.type)) return { ...base, channels, recipients: { type: "tenant_owner" } as RecipientSpec };
   return null;
+}
+
+/**
+ * The conversation alerts that follow the channel handler (2026-11-29): an inbound customer message (push), the
+ * AI's hand-over / escalation, and the waiting ("needs attention") alert.
+ */
+export const HANDLER_FIRST: ReadonlySet<string> = new Set(["message.inbound", "conversation.escalated", "conversation.waiting"]);
+export async function handlerFirstRoute(event: SystemEvent): Promise<{ recipients: RecipientSpec; channels: string[]; priority: string; conditions: null; departmentId: null } | null> {
+  if (!HANDLER_FIRST.has(event.type)) return null;
+  const conversationId = (event.metadata?.conversationId ?? (event.data as any)?.conversationId) as string | undefined;
+  if (typeof conversationId !== "string" || !conversationId) return null;
+  if (!(await handlerRecipients(event.tenantId, conversationId))) return null;
+  // The built-in route's channels for the event (push is added per person, as for every route).
+  const channels = ASSIGNEE_PUSH_ONLY.has(event.type) ? [] : EMAIL_BY_DEFAULT.has(event.type) ? ["in_app", "email"] : ["in_app"];
+  return { priority: "MEDIUM", conditions: null, departmentId: null, channels, recipients: { type: "conversation_handler", conversationId } as RecipientSpec };
 }
 
 /**

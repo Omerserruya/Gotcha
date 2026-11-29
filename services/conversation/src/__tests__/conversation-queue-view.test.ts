@@ -18,6 +18,8 @@ function ok(row: any, w: any): boolean {
     if (k === "AND") return (v as any[]).every((x) => ok(row, x));
     if (k === "OR") return (v as any[]).some((x) => ok(row, x));
     if (k === "NOT") return !ok(row, v);
+    // The channel handler's items (2026-11-29): a to-one relation, absent on these rows.
+    if (k === "channelAccount") return row.channelAccount != null && ok(row.channelAccount, v);
     if (v && typeof v === "object" && !(v instanceof Date)) {
       if ("in" in v) return v.in.includes(row[k]);
       if ("not" in v) return row[k] !== v.not;

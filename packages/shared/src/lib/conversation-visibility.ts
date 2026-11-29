@@ -79,12 +79,9 @@ export async function requireVisibleConversation(req: any, res: any, next: (err?
     const user = req.user;
     // An unrestricted viewer (admin, or no department) has nothing to check:
     // the handler behaves exactly as before, without an extra query per call.
-    if (!visibilityClause({ userId: user.userId, role: user.role, departmentId: user.departmentId })) { next(); return; }
-    const ok = await canViewConversation(tenantId, String(id), {
-      userId: user.userId,
-      role: user.role,
-      departmentId: user.departmentId,
-    });
+    const viewer = viewerOf(req);
+    if (!visibilityClause(viewer)) { next(); return; }
+    const ok = await canViewConversation(tenantId, String(id), viewer);
     if (!ok) { res.status(404).json({ error: "Conversation not found" }); return; }
     next();
   } catch (err) {
@@ -95,7 +92,7 @@ export async function requireVisibleConversation(req: any, res: any, next: (err?
 /** The viewer of a request, in the shape the rule takes. */
 export function viewerOf(req: any): Viewer {
   const u = req?.user ?? {};
-  return { userId: u.userId, role: u.role, departmentId: u.departmentId };
+  return { userId: u.userId, role: u.role, departmentId: u.departmentId, ...(u.support ? { support: true } : {}) };
 }
 
 /**

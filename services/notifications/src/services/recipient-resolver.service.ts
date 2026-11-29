@@ -19,7 +19,7 @@
 
 import { prisma, hasPermission, visibilityClause, canViewConversation, type Viewer } from "@chatcenter/shared";
 
-export type RecipientType = "tenant_owner" | "department_manager" | "users" | "conversation_readers";
+export type RecipientType = "tenant_owner" | "department_manager" | "users" | "conversation_readers" | "conversation_handler";
 
 /** The permission that lets someone read a customer conversation (permission-catalog). */
 export const CONVERSATION_READ = "conversation:messages:read";
@@ -27,9 +27,32 @@ export const CONVERSATION_READ = "conversation:messages:read";
 export interface RecipientSpec {
   type: RecipientType;
   userIds?: string[];
-  /** conversation_readers: the conversation each person must be able to open. */
+  /** conversation_readers / conversation_handler: the conversation each person must be able to open. */
   conversationId?: string;
 }
+
+/**
+ * May this member read this conversation: the permission to read conversations at all, and the ONE visibility rule
+ * for a conversation by id (shared canViewConversation). The viewer is built as the auth principal builds it (role,
+ * and the earliest department membership). A check that fails is a no.
+ */
+async function mayRead(u: { id: string; role: string; departmentMembers?: Array<{ departmentId: string }> }, tenantId: string, conversationId: string): Promise<boolean> {
+  const viewer: Viewer = { userId: u.id, role: u.role, departmentId: u.departmentMembers?.[0]?.departmentId ?? undefined };
+  return (async () => {
+    if (!(await hasPermission({ userId: u.id, tenantId, role: u.role }, CONVERSATION_READ))) return false;
+    // Unrestricted (an admin while the handler flag is off): nothing to look up.
+    if (!visibilityClause(viewer)) return true;
+    return canViewConversation(tenantId, conversationId, viewer);
+  })().catch((err: any) => {
+    console.warn(`[notifications] access check failed for user=${u.id}; left out:`, err?.message);
+    return false;
+  });
+}
+
+const MEMBER_SELECT = {
+  id: true, tenantId: true, email: true, name: true, notificationSoundEnabled: true, role: true,
+  departmentMembers: { select: { departmentId: true }, orderBy: { createdAt: "asc" }, take: 1 },
+} as const;
 
 export interface ResolvedUser {
   id: string;
@@ -46,6 +69,14 @@ export async function resolveRecipients(opts: {
 }): Promise<ResolvedUser[]> {
   const { tenantId, departmentId, spec } = opts;
   const out = new Map<string, ResolvedUser>();
+
+  if (spec.type === "conversation_handler") {
+    // A conversation alert on a handled account (2026-11-29, Omer): the handler, plus the assignee when someone else
+    // is assigned, never the admins as well. No active handler: the admins (tenant_owner) as before.
+    const handled = spec.conversationId ? await handlerRecipients(tenantId, spec.conversationId) : null;
+    if (handled) return handled;
+    return resolveRecipients({ tenantId, departmentId, spec: { type: "tenant_owner" } });
+  }
 
   if (spec.type === "tenant_owner") {
     // Tenant "owner" maps to ADMIN role in this codebase.
@@ -100,25 +131,16 @@ export async function resolveRecipients(opts: {
     // push carries the customer's words. No conversation id: nobody.
     const conversationId = spec.conversationId;
     if (!conversationId) return [];
+    // A handled account: its handler (plus a different assignee) only, admins included (2026-11-29). Not the
+    // visibility rule's admin exception: that is for opening a conversation, not for being alerted to it.
+    const handled = await handlerRecipients(tenantId, conversationId);
+    if (handled) return handled;
     const members = await (prisma as any).user.findMany({
       where: { tenantId, isActive: true, kind: "member" },
-      select: {
-        id: true, tenantId: true, email: true, name: true, notificationSoundEnabled: true, role: true,
-        departmentMembers: { select: { departmentId: true }, orderBy: { createdAt: "asc" }, take: 1 },
-      },
+      select: MEMBER_SELECT,
     });
     for (const u of members) {
-      const viewer: Viewer = { userId: u.id, role: u.role, departmentId: u.departmentMembers?.[0]?.departmentId ?? undefined };
-      const allowed = await (async () => {
-        if (!(await hasPermission({ userId: u.id, tenantId, role: u.role }, CONVERSATION_READ))) return false;
-        // Unrestricted (an admin, or no department): nothing to look up.
-        if (!visibilityClause(viewer)) return true;
-        return canViewConversation(tenantId, conversationId, viewer);
-      })().catch((err: any) => {
-        console.warn(`[notifications] access check failed for user=${u.id}; left out:`, err?.message);
-        return false;
-      });
-      if (allowed) {
+      if (await mayRead(u, tenantId, conversationId)) {
         const { role: _role, departmentMembers: _d, ...user } = u;
         out.set(u.id, user);
       }
@@ -135,4 +157,33 @@ export async function resolveRecipients(opts: {
   }
 
   return [...out.values()];
+}
+
+/**
+ * HANDLER FIRST (2026-11-29, Omer): who is alerted about a conversation on a channel account with a handler. The
+ * handler, an active member, plus the conversation's assignee when that is someone else (an active member too), and
+ * nobody else, admins and owners included. Null when the account has no handler, or its handler is not an active
+ * member here (ignored: the caller's route applies as before). Its own rule, not the visibility rule (whose admins
+ * see every conversation). Never throws (a failed lookup is null).
+ */
+export async function handlerRecipients(tenantId: string, conversationId: string): Promise<ResolvedUser[] | null> {
+  try {
+    const conv = await (prisma as any).conversation.findFirst({
+      where: { id: conversationId, tenantId },
+      select: { assignedAgentId: true, channelAccount: { select: { handlerUserId: true } } },
+    });
+    const handlerUserId = conv?.channelAccount?.handlerUserId;
+    if (!handlerUserId) return null;
+    const ids = [handlerUserId, ...(conv.assignedAgentId && conv.assignedAgentId !== handlerUserId ? [conv.assignedAgentId] : [])];
+    const users: any[] = await (prisma as any).user.findMany({
+      where: { tenantId, id: { in: ids }, isActive: true, kind: "member" },
+      select: { id: true, tenantId: true, email: true, name: true, notificationSoundEnabled: true },
+    });
+    const handler = users.find((u) => u.id === handlerUserId);
+    if (!handler) return null;
+    return [handler, ...users.filter((u) => u.id !== handlerUserId)];
+  } catch (err: any) {
+    console.warn(`[notifications] handler unreadable conv=${conversationId}:`, err?.message);
+    return null;
+  }
 }
