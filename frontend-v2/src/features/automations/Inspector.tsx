@@ -40,6 +40,9 @@ import {
   withOutsideHours,
   assignChoiceOf,
   firstMessageProblem,
+  handoverMessageProblem,
+  MAX_HANDOVER_MESSAGE,
+  withHandoverMessage,
   readHandover,
   withAssignChoice,
   withDepartment,
@@ -1591,6 +1594,8 @@ function HandoverSection({
   const choice = assignChoiceOf(h);
   const message = h.firstMessage;
   const problem = firstMessageProblem(h);
+  const line = h.handoverMessage ?? '';
+  const lineProblem = handoverMessageProblem(h);
   return (
     <section className={styles.field} data-testid="inspector-handover">
       <span className={styles.fieldLabel}>{t('inspector.handover.title')}</span>
@@ -1677,6 +1682,33 @@ function HandoverSection({
           ),
         })}
       </p>
+
+      {/* The line at the moment of the hand-over (Omer, 29.11): empty is today's. */}
+      <label className={styles.fieldLabel} htmlFor="inspector-handover-line">
+        {t('inspector.handover.line.title')}
+      </label>
+      <textarea
+        id="inspector-handover-line"
+        value={line}
+        rows={2}
+        maxLength={MAX_HANDOVER_MESSAGE}
+        dir="auto"
+        onChange={(e) => onChange(withHandoverMessage(h, e.target.value))}
+        data-testid="inspector-handover-line"
+      />
+      <span className={styles.quiet} data-testid="inspector-handover-line-count">
+        {t('inspector.handover.count', { count: line.trim().length, max: MAX_HANDOVER_MESSAGE })}
+      </span>
+      <p className={styles.quiet} data-testid="inspector-handover-line-hint">
+        {line.trim() === ''
+          ? t('inspector.handover.line.empty')
+          : t('inspector.handover.line.outsideHours')}
+      </p>
+      {lineProblem ? (
+        <p className={styles.problem} role="alert" data-testid="inspector-handover-line-problem">
+          {t('inspector.handover.tooLong', { max: MAX_HANDOVER_MESSAGE })}
+        </p>
+      ) : null}
 
       <label className={styles.check}>
         <input

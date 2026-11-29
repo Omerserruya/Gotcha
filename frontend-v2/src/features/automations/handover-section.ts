@@ -8,6 +8,8 @@
  *                  | { kind: 'user', userId }               a specific person
  *                  | { kind: 'department', departmentId },  a department
  *     firstMessage?: { enabled, text },
+ *     outsideHours?: 'handover' | 'defer',
+ *     handoverMessage?: string,                              the line at the hand-over
  *   }
  *
  * ★ ONE PLACE ONLY (Omer, 29.11): who gets a hand-over is said here, on the
@@ -23,6 +25,15 @@
 
 export const MAX_HANDOVER_TEXT = 1000;
 
+/**
+ * The hand-over message (Omer, 29.11; Backend): the line the customer sees at
+ * the moment of the hand-over, in place of the bot's "...מעבירים אותך עכשיו
+ * לטיפול של נציג אנושי שימשיך מכאן". Sent exactly as written. Absent or blank:
+ * today's line. Outside hours, the fixed line saying when they will hear back
+ * follows it. At most 500 characters, measured after trimming (Omer's number).
+ */
+export const MAX_HANDOVER_MESSAGE = 500;
+
 export type HandoverAssign =
   | { readonly kind: 'none' }
   | { readonly kind: 'user'; readonly userId: string }
@@ -37,6 +48,8 @@ export interface Handover {
    * it and hold the team's alert until the business opens. Absent: "handover".
    */
   readonly outsideHours?: OutsideHours;
+  /** The line at the hand-over; absent: today's. */
+  readonly handoverMessage?: string;
 }
 
 export const OUTSIDE_HOURS = ['handover', 'defer'] as const;
@@ -60,6 +73,7 @@ export function readHandover(raw: unknown): Handover {
     assign?: HandoverAssign;
     firstMessage?: Handover['firstMessage'];
     outsideHours?: OutsideHours;
+    handoverMessage?: string;
   } = {};
   const a = record(h.assign);
   if (a?.kind === 'none') out.assign = { kind: 'none' };
@@ -70,6 +84,8 @@ export function readHandover(raw: unknown): Handover {
   if (m) out.firstMessage = { enabled: m.enabled === true, text: text(m.text) };
   if (h.outsideHours === 'handover' || h.outsideHours === 'defer')
     out.outsideHours = h.outsideHours;
+  if (typeof h.handoverMessage === 'string' && h.handoverMessage !== '')
+    out.handoverMessage = h.handoverMessage;
   return out;
 }
 
@@ -126,4 +142,17 @@ export function firstMessageProblem(h: Handover): 'empty' | 'tooLong' | null {
   if (m.text.trim() === '') return 'empty';
   if (m.text.length > MAX_HANDOVER_TEXT) return 'tooLong';
   return null;
+}
+
+/** The box's text as the step keeps it: emptied, the key goes (today's line), never "". */
+export function withHandoverMessage(h: Handover, text: string): Handover {
+  const rest = Object.fromEntries(
+    Object.entries(h).filter(([key]) => key !== 'handoverMessage'),
+  ) as Handover;
+  return text === '' ? rest : { ...rest, handoverMessage: text };
+}
+
+/** What stops the hand-over message being saved (Backend measures it trimmed). */
+export function handoverMessageProblem(h: Handover): 'tooLong' | null {
+  return (h.handoverMessage ?? '').trim().length > MAX_HANDOVER_MESSAGE ? 'tooLong' : null;
 }

@@ -1,6 +1,6 @@
 import { ISSUE_CODES, type Issue } from '@/api/contracts/automations';
 
-import { MAX_HANDOVER_TEXT } from './handover-section';
+import { MAX_HANDOVER_MESSAGE, MAX_HANDOVER_TEXT } from './handover-section';
 
 /**
  * Which `issues.*` line says an issue, and its values; `null` for a code we
@@ -22,7 +22,10 @@ export function issueWords(
     return { key: 'issues.handover_invalid' };
   }
   if (issue.code === 'text_too_long') {
-    return { key: 'issues.text_too_long', values: { max: MAX_HANDOVER_TEXT } };
+    // The hand-over message has its own bound (Backend: `reason: "handover_message"`).
+    const reason = (issue as { reason?: unknown }).reason;
+    const max = reason === 'handover_message' ? MAX_HANDOVER_MESSAGE : MAX_HANDOVER_TEXT;
+    return { key: 'issues.text_too_long', values: { max } };
   }
   return { key: `issues.${issue.code}` };
 }

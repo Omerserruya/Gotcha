@@ -7,7 +7,10 @@ import he from '@/i18n/messages/he/automations.json';
 import { defaultData } from './graph';
 import {
   ASSIGN_CHOICES,
+  MAX_HANDOVER_MESSAGE,
   MAX_HANDOVER_TEXT,
+  handoverMessageProblem,
+  withHandoverMessage,
   outsideHoursOf,
   withOutsideHours,
   assignChoiceOf,
@@ -162,5 +165,58 @@ describe('★★ outside business hours (Omer, 29.11; Backend)', () => {
       firstMessage: { enabled: true, text: 'Hi' },
       assign: { kind: 'department', departmentId: '' },
     });
+  });
+});
+
+describe('★★ the hand-over message (Omer, 29.11; Backend)', () => {
+  it('written as typed; emptied, the key goes (today’s line), never ""', () => {
+    expect(withHandoverMessage({}, 'Sara takes it from here')).toEqual({
+      handoverMessage: 'Sara takes it from here',
+    });
+    expect(withHandoverMessage({ handoverMessage: 'x', outsideHours: 'defer' }, '')).toEqual({
+      outsideHours: 'defer',
+    });
+  });
+
+  it('reads a string; "" and anything else read as absent', () => {
+    expect(readHandover({ handoverMessage: 'Hi' })).toEqual({ handoverMessage: 'Hi' });
+    expect(readHandover({ handoverMessage: '' })).toEqual({});
+    expect(readHandover({ handoverMessage: 5 })).toEqual({});
+  });
+
+  it('★ at most 500, measured trimmed, as Backend measures it', () => {
+    expect(MAX_HANDOVER_MESSAGE).toBe(500);
+    expect(handoverMessageProblem({ handoverMessage: `  ${'a'.repeat(500)}  ` })).toBeNull();
+    expect(handoverMessageProblem({ handoverMessage: 'a'.repeat(501) })).toBe('tooLong');
+  });
+
+  it('★ changing who gets it keeps the message', () => {
+    expect(withAssignChoice({ handoverMessage: 'Hi' }, 'none')).toEqual({
+      handoverMessage: 'Hi',
+      assign: { kind: 'none' },
+    });
+  });
+
+  it('★★ Backend’s refusal over 500 names 500, not the first message’s 1000', () => {
+    const issue = issueSchema.parse({
+      code: 'text_too_long',
+      nodeId: 'n1',
+      reason: 'handover_message',
+      message: 'at most 500 characters.',
+    });
+    expect(issueWords(issue)).toEqual({ key: 'issues.text_too_long', values: { max: 500 } });
+    const first = issueSchema.parse({ code: 'text_too_long', nodeId: 'n1', message: 'x' });
+    expect(issueWords(first)).toEqual({
+      key: 'issues.text_too_long',
+      values: { max: MAX_HANDOVER_TEXT },
+    });
+  });
+
+  it('★ said in both languages', () => {
+    for (const m of [he, en]) {
+      expect(m.inspector.handover.line.title).toBeTruthy();
+      expect(m.inspector.handover.line.empty).toBeTruthy();
+      expect(m.inspector.handover.line.outsideHours).toBeTruthy();
+    }
   });
 });

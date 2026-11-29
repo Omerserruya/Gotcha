@@ -594,6 +594,11 @@
         "hint": "Business hours are set in your <link>workspace settings</link>.",
         "noHours": "No business hours are set yet, so this has no effect until they are.",
         "silent": "Per your workspace settings, GOTCHA doesn’t answer outside business hours, so this has no effect."
+      },
+      "line": {
+        "title": "The message the customer sees at the hand-over",
+        "empty": "Empty: GOTCHA writes its usual line, that a person is taking over now.",
+        "outsideHours": "Outside business hours, the line saying when they’ll hear back follows it."
       }
     }
   },

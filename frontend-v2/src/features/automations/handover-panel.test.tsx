@@ -354,3 +354,32 @@ describe('★★ outside business hours (Omer, 29.11)', () => {
     );
   });
 });
+
+describe('★★ the hand-over message (Omer, 29.11)', () => {
+  it('empty by default, saying the usual line is sent', () => {
+    show();
+    expect(screen.getByTestId('inspector-handover-line')).toHaveValue('');
+    expect(screen.getByTestId('inspector-handover-line-hint')).toHaveTextContent(
+      'Empty: GOTCHA writes its usual line',
+    );
+  });
+
+  it('★★ typed: written to the step; outside hours, the fixed line follows it', async () => {
+    show();
+    fireEvent.change(screen.getByTestId('inspector-handover-line'), {
+      target: { value: 'Dana from our team will take it from here.' },
+    });
+    expect((await published()).handover).toEqual({
+      handoverMessage: 'Dana from our team will take it from here.',
+    });
+    expect(screen.getByTestId('inspector-handover-line-hint')).toHaveTextContent(
+      'Outside business hours, the line saying when they’ll hear back follows it.',
+    );
+  });
+
+  it('★ emptied: the key goes', async () => {
+    show({ handover: { assign: { kind: 'none' }, handoverMessage: 'Hi' } });
+    fireEvent.change(screen.getByTestId('inspector-handover-line'), { target: { value: '' } });
+    expect((await published()).handover).toEqual({ assign: { kind: 'none' } });
+  });
+});
