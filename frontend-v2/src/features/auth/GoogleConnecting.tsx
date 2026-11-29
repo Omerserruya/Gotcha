@@ -25,9 +25,12 @@ export function GoogleConnecting() {
   const t = useTranslations('auth.google');
   const word = t('connecting');
   return (
-    <div className={styles.connecting} data-testid="google-connecting" aria-live="polite">
+    <div className={styles.connecting} data-testid="google-connecting">
+      {/* The mark is the status a screen reader announces; the line is for the eye only. */}
       <Loader size={64} label={word} />
-      <p className={styles.word}>{word}</p>
+      <p className={styles.word} aria-hidden="true">
+        {word}
+      </p>
     </div>
   );
 }

@@ -27,6 +27,14 @@ describe('★★ "מתחברים עם Google…" (2026-11-29)', () => {
     expect(screen.getByTestId('google-connecting').textContent).toContain('Connecting with Google…');
   });
 
+  it('★ announced once: the mark is the status, the line is hidden from screen readers', () => {
+    show('he', he);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    const line = screen.getByTestId('google-connecting').querySelector('p');
+    expect(line?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('google-connecting').getAttribute('aria-live')).toBeNull();
+  });
+
   it('⚠ is not the form: no field, no button', () => {
     show('he', he);
     const view = screen.getByTestId('google-connecting');
