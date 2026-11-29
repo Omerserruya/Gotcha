@@ -25,6 +25,7 @@ import { Button } from '@/design-system/primitives/button/Button';
 import { Text } from '@/design-system/primitives/text/Text';
 import { safeLinkUrl } from '@/lib/safe-url';
 
+import { GoogleConnecting } from './GoogleConnecting';
 import { SecondFactor } from './SecondFactor';
 
 import styles from './SignInPanel.module.css';
@@ -313,11 +314,12 @@ export function SignInPanel({
         window.location.assign(handOverHref);
         return;
       }
-      setStep(first);
+      arrive(first);
     });
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `arrive` is new each render; on its identity this would restart the flow
   }, [handOverHref, flow, flowQuery, restart]);
 
   /*
@@ -403,18 +405,10 @@ export function SignInPanel({
    *   would look like a hang rather than like a failure.
    */
   useEffect(() => {
+    // Back from Google, `arrive` answers it (below), in the tick it lands.
+    if (flow !== undefined) return;
     if (step?.kind !== 'staySignedIn' || answeredStayRef.current) return;
     answeredStayRef.current = true;
-    /*
-     * Back from Google: the answer given on 00a before leaving, if this tab
-     * kept it. If not, the stage's own screen below asks - never a guess.
-     */
-    if (flow !== undefined) {
-      const kept = takeRememberAnswer();
-      if (kept === null) return;
-      void send(staySignedInBody(kept));
-      return;
-    }
     void send(staySignedInBody(remember));
     // `send` and `remember` are read at the moment the stage arrives, and
     // re-running on their identity would defeat the once-only guard.
@@ -507,7 +501,23 @@ export function SignInPanel({
      * turns an address list into an account list.
      */
     if (said) setProblem(said);
-    setStep(outcome.step);
+    arrive(outcome.step);
+  }
+
+  /*
+   * A stage lands. Back from Google, "stay signed in" is answered HERE, in
+   * the same tick as the step is set, with the answer given on 00a before
+   * leaving if this tab kept it: the stage and `busy` render together, so
+   * its form never paints between them (the connecting screen holds). If
+   * nothing was kept, the stage's own screen asks - never a guess. Once:
+   * taking the kept answer removes it, so a stage that comes back is the
+   * person's to answer.
+   */
+  function arrive(next: FlowStep) {
+    setStep(next);
+    if (flow === undefined || next.kind !== 'staySignedIn') return;
+    const kept = takeRememberAnswer();
+    if (kept !== null) void send(staySignedInBody(kept));
   }
 
   /* Nothing to show until the first stage lands. */
@@ -517,6 +527,30 @@ export function SignInPanel({
    *   a password. Rendering it would draw a password box the stage will reject.
    *   The recovery screen renders that stage instead.
    */
+  /*
+   * ════════════════════════════════════════════════════════════════════════
+   * ★★ A GOOGLE LEG DRAWS "CONNECTING WITH GOOGLE", NEVER THE FORM (Omer, 29.11)
+   * ════════════════════════════════════════════════════════════════════════
+   * Prod, 29.11: `?google=start` drew the form for about 1 s before Google,
+   * and the `?flow=` resume drew it for about 2 s, then stayed on screen
+   * through the hand-over (about 3 s more inside the provider). None of it
+   * needed the person. So on both legs the connecting screen holds, through
+   * the navigation, until a stage actually needs them:
+   *   - a problem (ours or the stage's own sentence),
+   *   - a second factor,
+   *   - "stay signed in" that this tab cannot answer for them,
+   *   - the email and password, when `?google=start` found no Google source
+   *     to follow (then the form is the only way in, as before).
+   */
+  const needsPerson =
+    step !== null &&
+    (step.kind === 'chooseFactor' ||
+      (step.kind === 'staySignedIn' && !busy) ||
+      (step.kind === 'identify' && !(followGoogle && googleUrl)));
+  if ((flow !== undefined || followGoogle) && problem === null && !needsPerson) {
+    return <GoogleConnecting />;
+  }
+
   if (held === 'checking') {
     return <p className={styles.loading}>{t('signIn.starting')}</p>;
   }
