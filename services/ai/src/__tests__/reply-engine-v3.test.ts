@@ -2607,3 +2607,57 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(kinds("החישוב הזה צודק.")).toEqual([]);
   });
 });
+
+describe("★ promotions: until when, only as stated (Omer, 2026-11-29)", () => {
+  const src = (text: string, kind: any = "product") => new Map([["P1", { id: "P1", kind, text }]]);
+  it("datesIn: ISO, day.month(.year), a month's name, Hebrew and English; a price, a measure or a bare pair is no date", async () => {
+    const { datesIn } = await import("../services/reply-engine/v3/verify");
+    expect([...datesIn('{"date_on_sale_to":"2026-12-31T23:59:59"}')]).toEqual(["31-12"]);
+    expect([...datesIn("המבצע בתוקף עד 31.12", true)]).toEqual(["31-12"]);
+    expect([...datesIn("until 31/12/2026", true)]).toEqual(["31-12"]);
+    expect([...datesIn("עד 31 בדצמבר", true)]).toEqual(["31-12"]);
+    expect([...datesIn("valid until December 31", true)]).toEqual(["31-12"]);
+    expect([...datesIn("עד 12.5 ₪ לפריט", true)]).toEqual([]);
+    expect([...datesIn("בקבוק 1.5 ליטר", true)]).toEqual([]);
+    expect([...datesIn("גרסה 2.1 של המוצר", true)]).toEqual([]);
+    expect([...datesIn("המחיר 12.90", true)]).toEqual([]);
+  });
+  it("★ a sale's end the product states passes; a guessed one fails as a fact, and salvage finds its sentence", async () => {
+    const { statesUndeclared } = await import("../services/reply-engine/v3/verify");
+    const sale = src(JSON.stringify({ name: "סומק", on_sale: true, sale_price: "99", date_on_sale_to: "2026-12-31T23:59:59" }));
+    expect(verifyTurn({ reply: "הסומק במבצע ב-99 ₪ עד 31.12.", claims: [{ kind: "price", value: "99", sourceId: "P1" }], sources: sale, handoff: false }).ok).toBe(true);
+    const v = verifyTurn({ reply: "הסומק במבצע ב-99 ₪. המבצע בתוקף עד 15.12.", claims: [{ kind: "price", value: "99", sourceId: "P1" }], sources: sale, handoff: false });
+    expect(v.ok).toBe(false);
+    const why = v.failed[0].reason;
+    expect(why).toMatch(/^the reply states a date no source of this turn gives \("15\.12"\)/);
+    expect(styleOnlyFailure(v)).toBe(false);
+    expect(statesUndeclared(why, "המבצע בתוקף עד 15.12.")).toBe(true);
+    expect(statesUndeclared(why, "הסומק במבצע ב-99 ₪.")).toBe(false);
+  });
+  it("★ a relative end (\"עד סוף השבוע\", \"ends tomorrow\") is a guess unless a source says it", () => {
+    const none = src(JSON.stringify({ name: "סומק", on_sale: true }));
+    expect(verifyTurn({ reply: "המבצע בתוקף עד סוף השבוע, כדאי למהר.", claims: [], sources: none, handoff: false }).ok).toBe(false);
+    expect(verifyTurn({ reply: "The sale ends tomorrow.", claims: [], sources: none, handoff: false }).ok).toBe(false);
+    const said = src("המבצע בתוקף עד סוף השבוע על כל הסומקים", "knowledge");
+    expect(verifyTurn({ reply: "המבצע בתוקף עד סוף השבוע.", claims: [], sources: said, handoff: false }).ok).toBe(true);
+  });
+  it("no date in the reply: nothing to check; an order's own date passes", () => {
+    const order = new Map([["O1", { id: "O1", kind: "order" as const, text: '{"number":"1043","date_created":"2026-11-20T10:00:00"}' }]]);
+    expect(verifyTurn({ reply: "יש לנו מבצע על סומקים.", claims: [], sources: src("{}"), handoff: false }).ok).toBe(true);
+    expect(verifyTurn({ reply: "ההזמנה בוצעה בתאריך 20.11.", claims: [], sources: order, handoff: false }).ok).toBe(true);
+  });
+  it("★ a promotion ask reads the products on sale, with their sale dates, for the model", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: "הסומק במבצע ב-99 ₪ עד 31.12.", claims: [{ kind: "price", value: "99", sourceId: "SALE1" }] })]);
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.list_products" && o.args.on_sale === true
+      ? { ok: true, result: [{ id: 1103, name: "סומק אפרסק", price: "99", regular_price: "147", sale_price: "99", on_sale: true, date_on_sale_to: "2026-12-31T23:59:59" }] }
+      : { ok: true, result: [] }));
+    const r = await runV3Turn(say("יש מבצעים עכשיו?"), d);
+    expect(d.adapter.mock.calls.find((c: any) => c[0].args?.on_sale === true)?.[0]).toMatchObject({ toolFunctionName: "woocommerce.list_products", args: { on_sale: true } });
+    const ctx = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+    expect(ctx).toMatch(/On sale now: סומק אפרסק/);
+    expect(ctx).toMatch(/date_on_sale_to/);
+    expect(ctx).toMatch(/only a date a source states/);
+    expect(r.reply).toBe("הסומק במבצע ב-99 ₪ עד 31.12.");
+  });
+});

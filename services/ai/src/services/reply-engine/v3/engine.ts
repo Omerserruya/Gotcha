@@ -37,7 +37,7 @@ import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
-import { prefetch, itemsOf, withVariations, variableProductId, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
+import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImageParts, type TurnMediaRow } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
@@ -769,7 +769,23 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         pf.sources.set(nid, { ...src, id: nid });
       }
     }
-    couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, and any discount the knowledge states (a club, a sale, a first-order discount). Say only what a source says about how or where a code is used. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
+    // The products on sale now (2026-11-29, Omer: the store's current promotions): the store's own on-sale listing,
+    // with each sale's price and the dates it states. Bounded; none, nothing added.
+    if (storePlatform === "woocommerce") {
+      const sale: any = await Promise.race([
+        d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.list_products", args: { on_sale: true, per_page: 6, lang: locale } }).catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), prefetchTimeoutMs())),
+      ]);
+      const have = new Set([...pf.sources.values()].map((x) => x.text));
+      itemsOf(sale).slice(0, 6).forEach((p: any, n: number) => {
+        const sid = `SALE${n + 1}`;
+        const text = JSON.stringify(compactProduct(p));
+        if (have.has(text)) return;
+        pf.blocks.push({ id: sid, title: `On sale now: ${String(p?.name ?? "").slice(0, 100)}`, text: text.slice(0, 3000) });
+        pf.sources.set(sid, { id: sid, kind: "product", text });
+      });
+    }
+    couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, the products on sale and their sale prices, and any discount the knowledge states (a club, a sale, a first-order discount). Say only what a source says about how or where a code is used. Until when a sale or a code lasts: only a date a source states (a sale's date_on_sale_to, a code's \"until\"); with none stated, say nothing of when it ends. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
     couponTrace = { promotions: pf.sources.has("D1") };
   }
   // ── Prompt ──

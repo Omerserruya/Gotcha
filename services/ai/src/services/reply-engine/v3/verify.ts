@@ -66,6 +66,56 @@ export function linksNotInSources(reply: string, sources: Map<string, V3Source>,
 }
 const LINK_REASON = /^the reply states a link no source of this turn gives \("(.+?)"\)/;
 
+const HE_MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
+const EN_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const monthOf = (w: string): number => {
+  const x = String(w ?? "").toLowerCase().replace(/^[בלו]/, "");
+  const he = HE_MONTHS.indexOf(x);
+  if (he >= 0) return he + 1;
+  const en = EN_MONTHS.indexOf(x.slice(0, 3));
+  return en >= 0 && /^[a-z]+$/.test(x) ? en + 1 : 0;
+};
+const ok = (d: number, m: number) => d >= 1 && d <= 31 && m >= 1 && m <= 12;
+/** Words that make a number pair a date ("עד 31.12", "valid until 31/12"), so "1.5 ליטר" is never one. */
+const DATE_CONTEXT = /(?:(?<![\u0590-\u05FF])(?:עד|ועד|בתוקף|תוקף|תקף|תקפה|בתאריך|תאריך|מתאריך|החל\s+מ|מה-?|נגמר|נגמרת|מסתיים|מסתיימת)|\b(?:until|till|through|by|ends?|expires?|valid|from|on)\b)[\s:ה-]*$/iu;
+/**
+ * The calendar dates in a text, as "day-month" keys. `inContext`: only a pair a date word comes before, or one with
+ * a year, or one written with a month's name (the reply's side); a source's every date counts.
+ */
+export function datesIn(text: string, inContext = false): Set<string> {
+  const t = String(text ?? "");
+  const out = new Set<string>();
+  for (const m of t.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})/g)) if (ok(+m[3], +m[2])) out.add(`${+m[3]}-${+m[2]}`);
+  // Never a price, a percent or a measure ("עד 12.5 ₪", "2.5 ליטר"): a pair a currency or unit follows is no date.
+  for (const m of t.matchAll(/(?<![\d.,/])(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?![\d,]|\.\d|\s*(?:₪|ש["״]?ח|%|ק["״]?ג|גר?(?![\u0590-\u05FF])|ליטר|מ["״]?ל|ס["״]?מ|מ["״]?מ|מטר|cm|mm|kg|ml|l\b|nis|ils|\$|€))/giu)) {
+    const d = +m[1], mo = +m[2];
+    if (!ok(d, mo)) continue;
+    if (inContext && !m[3] && !DATE_CONTEXT.test(t.slice(Math.max(0, (m.index ?? 0) - 20), m.index))) continue;
+    out.add(`${d}-${mo}`);
+  }
+  for (const m of t.matchAll(/(?<!\d)(\d{1,2})\s+(?:ב|ל)?([\u0590-\u05FF]+|[A-Za-z]+)/gu)) { const mo = monthOf(m[2]); if (mo && ok(+m[1], mo)) out.add(`${+m[1]}-${mo}`); }
+  for (const m of t.matchAll(/\b([A-Za-z]+)\s+(\d{1,2})(?!\d)/g)) { const mo = monthOf(m[1]); if (mo && ok(+m[2], mo)) out.add(`${+m[2]}-${mo}`); }
+  return out;
+}
+/** A sale or a code said to end on a relative day ("המבצע בתוקף עד סוף השבוע", "the sale ends tomorrow"). */
+const RELATIVE_END = /(?<![\u0590-\u05FF])(?:ה?מבצע|ה?הנחה|ה?קוד|ה?קופון|ה?הטבה)\s+(?:\S+\s+){0,2}?(?:בתוקף|תקף|תקפה|נגמר|נגמרת|מסתיים|מסתיימת)\s+(?:עד\s+)?(?:ה?יום|מחר|ה?שבוע|ה?חודש|סוף\s+ה?שבוע|סוף\s+ה?חודש)(?![\u0590-\u05FF])|\b(?:sale|offer|discount|code|coupon)\s+(?:\w+\s+){0,2}?(?:ends?|expires?|is\s+valid|lasts)\s+(?:until\s+)?(?:today|tomorrow|this\s+week|this\s+month|the\s+end\s+of\s+(?:the\s+)?(?:week|month))\b/iu;
+/**
+ * A date or an end the reply states that no source of the turn gives (2026-11-29, Omer: promotions "until when",
+ * never a guessed date). Null when every date it states is in a source.
+ */
+export function dateNotInSources(reply: string, sources: Map<string, V3Source>): string | null {
+  const said = datesIn(reply, true);
+  const texts = [...sources.values()].map((x) => String(x.text ?? ""));
+  if (said.size) {
+    const have = new Set(texts.flatMap((x) => [...datesIn(x)]));
+    for (const k of said) if (!have.has(k)) return k.replace("-", ".");
+  }
+  const rel = RELATIVE_END.exec(String(reply ?? ""));
+  if (rel && !texts.some((x) => x.toLowerCase().includes(rel[0].toLowerCase()))) return rel[0].slice(0, 40);
+  return null;
+}
+const DATE_REASON = /^the reply states a date no source of this turn gives \("(.+?)"\)/;
+
 function valueIn(value: string, source: string): boolean {
   const l = linksIn(value, source);
   if (!l.ok) return false;
@@ -164,6 +214,8 @@ const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
  * salvage, which drops failing sentences: an undeclared fact has no claim value to find its sentence by.
  */
 export function statesUndeclared(reason: string, sentence: string): boolean {
+  const dt = DATE_REASON.exec(String(reason ?? ""));
+  if (dt) return [...datesIn(sentence, true)].some((k) => k.replace("-", ".") === dt[1]) || String(sentence ?? "").toLowerCase().includes(dt[1].toLowerCase());
   const l = LINK_REASON.exec(String(reason ?? ""));
   if (l) return (String(sentence ?? "").match(LINK) ?? []).some((x) => linkKey(x) === l[1]);
   const m = /^the reply states an? (\w+) it did not declare/.exec(String(reason ?? ""));
@@ -312,6 +364,8 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   for (const k of linksNotInSources(reply, i.sources, i.knownLinks ?? [])) {
     failed.push({ reason: `the reply states a link no source of this turn gives ("${k}"): a link is only ever copied whole from a product's or the knowledge's own link, never composed; give the product's own link, or none` });
   }
+  const dated = dateNotInSources(reply, i.sources);
+  if (dated) failed.push({ reason: `the reply states a date no source of this turn gives ("${dated}"): say until when only as a source states it, or say nothing of when it ends` });
   const counted = countsFromPartialList(reply, i.sources);
   if (counted) failed.push({ reason: `counts the store's products from one search ("${counted}"): the search shows some of them, not all; give them as examples ("למשל") or say "at least"` });
   // An undeclared price whose number a source holds is declared for the model (2026-11-23: re-asking it cost turns).

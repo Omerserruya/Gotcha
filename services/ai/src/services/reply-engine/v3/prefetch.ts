@@ -37,7 +37,9 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof LA
 }
 export const LATE = Symbol("late");
 
-const KEEP = ["id", "name", "title", "body_html", "descriptionHtml", "variations", "product_variations", "default_attributes", "price", "regular_price", "sale_price", "currency", "stock_status", "stock_quantity", "inventory_quantity", "availableForSale",
+// A sale's state and its own dates (2026-11-29, Omer: promotions "until when", only as stated): on_sale and the
+// sale window Woo gives; they were dropped here, so no sale date ever reached the model.
+const KEEP = ["id", "name", "title", "body_html", "descriptionHtml", "variations", "product_variations", "default_attributes", "price", "regular_price", "sale_price", "on_sale", "date_on_sale_from", "date_on_sale_to", "currency", "stock_status", "stock_quantity", "inventory_quantity", "availableForSale",
   "permalink", "url", "handle", "short_description", "description", "attributes", "variants", "options", "categories", "status", "number", "order_number",
   "date_created", "created_at", "total", "line_items", "shipping", "tracking", "fulfillment_status", "financial_status", "date_paid", "date_completed"];
 const strip = (s: string) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
@@ -90,6 +92,9 @@ export function variableProductId(out: any): string | null {
   const p = itemsOf(out)[0];
   return p && Array.isArray(p.variations) && p.variations.length > 0 && p.id != null ? String(p.id) : null;
 }
+
+/** One product as the model reads it: the same keys and cuts as the turn's own product blocks. */
+export function compactProduct(p: any): any { return compact(p); }
 
 /** The list inside an adapter result: { ok, result: [...] } or an array, or one object. */
 export function itemsOf(out: any): any[] {
