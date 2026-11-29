@@ -21,6 +21,8 @@ import { whenText, PLAN_ACTIONS } from "./system-tools.service";
 import { questionLanguage } from "../lib/reader-locale";
 import { planSummaryFor, stepSummaryFor } from "../lib/plan-summary";
 import { readableApproval } from "./assistant-approval-read.service";
+import { publicBlock, publicBlocks, type StoredActionBlock, type ActionBlock } from "./command-center/action-registry";
+import { settleConnectBlocks } from "./command-center/connect-sweep";
 
 // ─── Scope ──────────────────────────────────────────────────
 
@@ -188,6 +190,29 @@ export async function activeRunOf(threadId: string): Promise<{ runId: string; me
   if (!meta) return null;
   const len = await r.llen(kEvents(runId));
   return { runId, messageId: meta.messageId!, lastEventId: `${runId}:${len}` };
+}
+
+/**
+ * A run for an action that goes on after its confirm (learn_from_replies): it
+ * lives in the same run store as an answer, so GET /threads/:id/runs/:runId/events
+ * streams it. It never claims the thread (the chat stays usable).
+ */
+export async function openActionRun(a: { runId: string; owner: Owner; threadId: string; messageId: string }): Promise<void> {
+  const r = getRedis();
+  await r.hset(kMeta(a.runId), { threadId: a.threadId, messageId: a.messageId, userId: a.owner.userId, tenantId: a.owner.tenantId, status: "running", kind: "action" });
+  await r.expire(kMeta(a.runId), RUN_TTL_LIVE);
+  await appendEvent(a.runId, "run.start", { runId: a.runId, messageId: a.messageId });
+  await r.expire(kEvents(a.runId), RUN_TTL_LIVE);
+}
+
+/** The action's end on its run: an "action" event with the block, then the run closes. */
+export async function emitActionRunEvent(runId: string, messageId: string, block: ActionBlock): Promise<void> {
+  const r = getRedis();
+  if (!(await runMeta(runId))) return; // expired: the block is saved anyway
+  await appendEvent(runId, "action", { block });
+  await appendEvent(runId, "message.done", { messageId, status: "done" });
+  await r.hset(kMeta(runId), "status", "done").catch(() => undefined);
+  await Promise.all([r.expire(kEvents(runId), RUN_TTL_DONE), r.expire(kMeta(runId), RUN_TTL_DONE)]).catch(() => undefined);
 }
 
 export async function requestCancel(runId: string): Promise<void> {
@@ -402,7 +427,7 @@ export interface StartRunInput {
   thread: { id: string; scope: unknown; title: string | null; titleSource: string | null };
   text: string;
   locale: "he" | "en";
-  operator: { userName?: string; userEmail?: string; userRole?: string; tenantName?: string; viewer?: Viewer; canReadCommerce?: boolean; canReadContacts?: boolean; canReadKnowledge?: boolean };
+  operator: { userName?: string; userEmail?: string; userRole?: string; tenantName?: string; viewer?: Viewer; canReadCommerce?: boolean; canReadContacts?: boolean; canReadKnowledge?: boolean; actionKinds?: string[] };
   authToken?: string;
 }
 
@@ -509,6 +534,13 @@ async function executeRun(input: StartRunInput, run: { runId: string; messageId:
         case "awaiting_approval":
           pendingApproval = ev.approvalRequestId;
           break;
+        case "action_proposed": {
+          // A live action (item 6): saved with what it runs on, shown without it.
+          const b = ev.block as StoredActionBlock;
+          blocks.push(b);
+          await emit("action", { block: publicBlock(b) });
+          break;
+        }
         case "tool_end": {
           const s = steps.get(ev.toolCallId) ?? { id: ev.toolCallId, text: ev.label, status: "running" as const, startedAt: Date.now() };
           s.durationMs = Date.now() - s.startedAt;
@@ -677,10 +709,12 @@ export function titleFromQuestion(question: string): string | null {
 export async function threadView(o: Owner, id: string, viewer?: Viewer) {
   const t = await ownThread(o, id);
   if (!t) return null;
-  const [rows, activeRun] = await Promise.all([
+  const [read, activeRun] = await Promise.all([
     prisma.assistantMessage.findMany({ where: { threadId: t.id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     activeRunOf(t.id),
   ]);
+  // A connect block whose target got connected meanwhile reads (and is saved) done.
+  const rows = await settleConnectBlocks(o.tenantId, read).catch(() => read);
   const states = await proposalStates(o, viewer, rows);
   // An answer's language is its question's. Not stored: a question without a
   // clear language (a number) has no `lang`, and the client keeps the UI's,
@@ -693,7 +727,7 @@ export async function threadView(o: Owner, id: string, viewer?: Viewer) {
       id: m.id, threadId: m.threadId, role: m.role, text: m.text,
       // A "streaming" row whose run is gone (the process died) did not finish.
       status: m.status === "streaming" && activeRun?.messageId !== m.id ? "failed" : m.status,
-      ...(m.role === "assistant" ? { steps: m.steps ?? [], scope: m.scope, suggestions: m.suggestions ?? [], blocks: withProposalStates(m.blocks, states), sources: m.sources ?? [], actions: [], runId: m.runId } : {}),
+      ...(m.role === "assistant" ? { steps: m.steps ?? [], scope: m.scope, suggestions: m.suggestions ?? [], blocks: publicBlocks(withProposalStates(m.blocks, states), m.createdAt), sources: m.sources ?? [], actions: [], runId: m.runId } : {}),
       ...(lang ? { lang } : {}),
       createdAt: m.createdAt,
     };

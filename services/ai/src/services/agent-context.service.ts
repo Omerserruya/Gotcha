@@ -45,6 +45,8 @@ export interface OperatorContext {
   canReadContacts?: boolean;
   /** The caller holds ai:knowledge:read or is ADMIN (absent = no). */
   canReadKnowledge?: boolean;
+  /** The live actions (item 6) this caller may be offered in a Home thread (resolved by the route; absent = none). */
+  actionKinds?: string[];
 }
 
 export interface BuiltAgentContext {

@@ -37,6 +37,8 @@ import { normalizeQuery, listConversationsForSource } from "../services/assistan
 import { normalizeOrderQuery, listOrdersForSource } from "../services/assistant-commerce-query.service";
 import { questionLanguage } from "../lib/reader-locale";
 import { readableApproval } from "../services/assistant-approval-read.service";
+import { allowedActionKinds } from "../services/command-center/action-registry";
+import { decideAction } from "../services/command-center/action-confirm.service";
 
 const router = Router();
 
@@ -215,7 +217,7 @@ router.post("/threads/:id/messages", async (req: Request, res: Response) => {
     thread: { id: thread.id, scope: thread.scope, title: thread.title, titleSource: thread.titleSource },
     text,
     locale: await turnLocale(req, o, text),
-    operator: { userName: user?.name ?? undefined, userEmail: user?.email ?? undefined, userRole: user?.role ?? undefined, tenantName: tenant?.name ?? undefined, viewer: viewerOf(req), canReadCommerce: await hasPermission(principalOf(req), "customer:commerce:read").catch(() => false), canReadContacts: await canReadContacts(req), canReadKnowledge: await canReadKnowledge(req) },
+    operator: { userName: user?.name ?? undefined, userEmail: user?.email ?? undefined, userRole: user?.role ?? undefined, tenantName: tenant?.name ?? undefined, viewer: viewerOf(req), canReadCommerce: await hasPermission(principalOf(req), "customer:commerce:read").catch(() => false), canReadContacts: await canReadContacts(req), canReadKnowledge: await canReadKnowledge(req), actionKinds: await allowedActionKinds(principalOf(req)).catch(() => []) },
     authToken: (req.headers.authorization || "").replace(/^Bearer\s+/i, "") || undefined,
   });
   if (!started) { res.status(409).json({ error: "An answer is still being written", code: "RUN_IN_PROGRESS" }); return; }
@@ -272,6 +274,29 @@ router.get("/threads/:id/messages/:messageId/sources/:sourceId/records", async (
   if ("error" in q) { res.status(409).json({ error: "This list can no longer be read", code: "SOURCE_UNAVAILABLE" }); return; }
   const cursor = typeof req.query.cursor === "string" && req.query.cursor ? req.query.cursor : null;
   res.json(await listConversationsForSource(o.tenantId, viewerOf(req), locale, q, cursor));
+});
+
+/**
+ * POST /threads/:threadId/messages/:messageId/actions/:actionId
+ * { decision: "confirm" | "decline", text?, confirmText? }: the owner decides a
+ * live action block (item 6). The confirm IS the approval; see
+ * services/command-center/action-confirm for every answer.
+ */
+router.post("/threads/:id/messages/:messageId/actions/:actionId", async (req: Request, res: Response) => {
+  const o = ownerOf(req);
+  if (!o) { res.status(401).json({ error: "no user context" }); return; }
+  const r = await decideAction({
+    owner: o,
+    principal: principalOf(req),
+    viewer: viewerOf(req),
+    authToken: (req.headers.authorization || "").replace(/^Bearer\s+/i, "") || undefined,
+    locale: await localeOf(req, o),
+    threadId: String(req.params.id),
+    messageId: String(req.params.messageId),
+    actionId: String(req.params.actionId),
+    body: req.body ?? {},
+  });
+  res.status(r.status).json(r.body);
 });
 
 router.post("/threads/:id/messages/:messageId/cancel", async (req: Request, res: Response) => {
