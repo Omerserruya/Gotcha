@@ -45,6 +45,9 @@ function matches(row: any, where: any): boolean {
     if (k === "OR") return (v as any[]).some((w) => matches(row, w));
     if (k === "AND") return (v as any[]).every((w) => matches(row, w));
     if (v && typeof v === "object" && "in" in v) return v.in.includes(row[k]);
+    // A relation filter (the channel handler's { channelAccount: { handlerUserId } }, 2026-11-29): the related row
+    // must exist and match.
+    if (v && typeof v === "object" && !(v instanceof Date)) return !!row[k] && typeof row[k] === "object" && matches(row[k], v);
     return (row[k] ?? null) === v;
   });
 }
