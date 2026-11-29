@@ -8,7 +8,7 @@ const H = vi.hoisted(() => ({ settings: {} as Record<string, string>, convs: [] 
 vi.mock("../lib/durable-settings", () => ({ readDurableSetting: async (_t: string, k: string) => H.settings[k] ?? null }));
 vi.mock("../lib/prisma", () => ({ prisma: {} }));
 
-import { resolvePolicy, assignOnAiHandover, normalizeTokens, renderFirstMessage, parseWorkspaceHandover, HANDOVER_ASSIGN_KEY, employeeHandoverKey, HANDED_BY_VAR, parseHandedBy } from "../lib/handover-assignment";
+import { resolvePolicy, assignOnAiHandover, normalizeTokens, renderFirstMessage, parseWorkspaceHandover, HANDOVER_ASSIGN_KEY, employeeHandoverKey, HANDED_BY_VAR, parseHandedBy, parsePolicy, handoverMessageFor, HANDOVER_MESSAGE_MAX } from "../lib/handover-assignment";
 
 const NEA = "cmwhupr3t000bv7agm305syk8";
 const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
@@ -212,5 +212,30 @@ describe("★ outside the business hours is the step's own (2026-11-29)", () => 
     expect(resolvePolicy({ automation: { assign: null, notify: null, firstMessage: null, outsideHours: "defer" } }).outsideHours).toBe("defer");
     expect(resolvePolicy({ automation: { assign: null, notify: null, firstMessage: null } }).outsideHours).toBe("handover");
     expect(resolvePolicy({ employee: { assign: null, notify: null, firstMessage: null, outsideHours: "defer" } as any }).outsideHours).toBe("handover");
+  });
+});
+
+describe("★ the step's own hand-over message (2026-11-29, Omer)", () => {
+  const LINE = "תודה! חני מהצוות תמשיך איתך כאן.";
+  const flow = (handover: any) => ({ id: "f1", tenantId: NEA, nodes: [{ id: "n-ai", type: "hand_to_ai", data: { aiAgentId: "emp1", handover } }] });
+  const handed = () => conv({ flowVariables: { [HANDED_BY_VAR]: { flowId: "f1", nodeId: "n-ai", aiAgentId: "emp1" } } });
+  it("★ the step's line, as written (trimmed); blank, absent or not text is none", () => {
+    expect(parsePolicy({ handoverMessage: `  ${LINE}\n` })!.handoverMessage).toBe(LINE);
+    expect(parsePolicy({ handoverMessage: "   " })!.handoverMessage).toBeUndefined();
+    expect(parsePolicy({})!.handoverMessage).toBeUndefined();
+    expect(parsePolicy({ handoverMessage: 42 })!.handoverMessage).toBeUndefined();
+    expect(parsePolicy({ handoverMessage: "x".repeat(HANDOVER_MESSAGE_MAX + 50) })!.handoverMessage!.length).toBe(HANDOVER_MESSAGE_MAX);
+    expect(HANDOVER_MESSAGE_MAX).toBe(500);
+  });
+  it("★ read from the step that handed this conversation to this employee, and only from it", async () => {
+    H.convs = [handed()];
+    H.flows = [flow({ handoverMessage: LINE })];
+    expect(await handoverMessageFor(NEA, "c1", "emp1", db)).toBe(LINE);
+    expect(await handoverMessageFor(NEA, "c1", "emp2", db)).toBeNull();
+    H.settings[HANDOVER_ASSIGN_KEY] = JSON.stringify({ default: { handoverMessage: "stored elsewhere" }, channels: [] });
+    H.flows = [flow({})];
+    expect(await handoverMessageFor(NEA, "c1", "emp1", db)).toBeNull();
+    H.convs = [conv()];
+    expect(await handoverMessageFor(NEA, "c1", "emp1", db)).toBeNull();
   });
 });

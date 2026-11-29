@@ -2,7 +2,7 @@ import { toolCallRecord } from "@chatcenter/shared/src/lib/tool-call-record";
 import { routingWithdrawn, releaseWithdrawnRouting } from "./routing-withdrawn.service";
 import { localizedFallback } from "./escalation-language";
 import { emitEscalated, emitAssigned } from "./notifications-emit";
-import { assignOnAiHandover } from "@chatcenter/shared/src/lib/handover-assignment";
+import { assignOnAiHandover, handoverMessageFor } from "@chatcenter/shared/src/lib/handover-assignment";
 import { sendHandoverGreeting } from "./handover-greeting.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
@@ -1160,8 +1160,10 @@ export async function escalateToHuman(
   // the agent's voice. Falls back to the agent's configured static
   // `escalationMessage` if the oneshot fails - never block the actual
   // escalation just because copywriting hiccupped.
-  // The engine's own fixed line when it gave one (Omer's approved wording, 2026-11-23); else generated as before.
-  let escalationMessage = reason?.customerLine?.trim() || await generateEscalationHandoff(
+  // The automation step's own hand-over message when it sets one (2026-11-29, Omer), sent as written; else the engine's
+  // own fixed line when it gave one (Omer's approved wording, 2026-11-23); else generated as before.
+  const stepLine = await Promise.resolve().then(() => handoverMessageFor(tenantId, conversationId, aiAgentId ?? null)).catch(() => null);
+  let escalationMessage = stepLine || reason?.customerLine?.trim() || await generateEscalationHandoff(
     tenantId,
     conversationId,
     aiAgentId,
@@ -1191,7 +1193,8 @@ export async function escalateToHuman(
   const escalationMeta = {
     source: "ai_bot",
     escalation: true,
-    aiGenerated: escalationMessage !== fallbackMessage,
+    aiGenerated: !stepLine && escalationMessage !== fallbackMessage,
+    ...(stepLine ? { handoverMessageFrom: "automation" } : {}),
     ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
   };
   if (reason?.viaOutbox) {

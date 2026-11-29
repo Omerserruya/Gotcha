@@ -28,6 +28,8 @@ import { assignSoleMemberOnHandoff } from "./sole-member";
 export const HANDOVER_ASSIGN_KEY = "handoverAssignment";
 export const employeeHandoverKey = (aiAgentId: string) => `agent:${aiAgentId}:handover`;
 export const FIRST_MESSAGE_MAX = 1000;
+/** The step's own hand-over line (2026-11-29, Omer): at most this many characters. */
+export const HANDOVER_MESSAGE_MAX = 500;
 
 export type HandoverTarget = { kind: "user"; userId: string } | { kind: "department"; departmentId: string } | { kind: "none" };
 export interface HandoverNotify { inApp: boolean; email: boolean; whatsapp: { userId: string } | null }
@@ -38,7 +40,12 @@ export interface HandoverFirstMessage { enabled: boolean; text: string }
  * The automation step's only: absent, or from any other level, is "handover".
  */
 export type OutsideHours = "handover" | "defer";
-export interface HandoverPolicy { assign: HandoverTarget | null; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null; outsideHours?: OutsideHours | null }
+/**
+ * The hand-over message (2026-11-29, Omer): the line the customer gets at the hand-over, in place of the generated one,
+ * sent as written. The automation step's only; absent or blank is the generated line, as before. Outside the business
+ * hours the fixed outside-hours line still follows it.
+ */
+export interface HandoverPolicy { assign: HandoverTarget | null; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null; outsideHours?: OutsideHours | null; handoverMessage?: string | null }
 export interface WorkspaceHandover { default: HandoverPolicy; channels: Array<{ channelAccountId: string; policy: HandoverPolicy | null }> }
 /** The parts inherited level by level (outsideHours is the step's own, resolved apart). */
 export type PolicyPart = "assign" | "notify" | "firstMessage";
@@ -77,11 +84,17 @@ export function parseFirstMessage(raw: unknown): HandoverFirstMessage | null {
   if (!r || typeof r !== "object") return null;
   return { enabled: r.enabled === true, text: normalizeTokens(String(r.text ?? "")).slice(0, FIRST_MESSAGE_MAX) };
 }
+export function parseHandoverMessage(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  return t ? t.slice(0, HANDOVER_MESSAGE_MAX) : null;
+}
 export function parsePolicy(raw: unknown): HandoverPolicy | null {
   const r = raw as any;
   if (!r || typeof r !== "object") return null;
   const outsideHours: OutsideHours | null = r.outsideHours === "defer" ? "defer" : r.outsideHours === "handover" ? "handover" : null;
-  return { assign: parseTarget(r.assign), notify: parseNotify(r.notify), firstMessage: parseFirstMessage(r.firstMessage), ...(outsideHours ? { outsideHours } : {}) };
+  const handoverMessage = parseHandoverMessage(r.handoverMessage);
+  return { assign: parseTarget(r.assign), notify: parseNotify(r.notify), firstMessage: parseFirstMessage(r.firstMessage), ...(outsideHours ? { outsideHours } : {}), ...(handoverMessage ? { handoverMessage } : {}) };
 }
 const parseJson = (raw: string | null | undefined) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
 export function parseWorkspaceHandover(raw: string | null | undefined): WorkspaceHandover {
@@ -123,6 +136,11 @@ export async function automationPolicyFor(tenantId: string, conversationId: stri
     console.warn(`[handover-assign] node policy unreadable conv=${conversationId}: ${err?.message ?? err}`);
     return null;
   }
+}
+
+/** The hand-over line the step that handed this conversation over sets, or null (the generated line). Never throws. */
+export async function handoverMessageFor(tenantId: string, conversationId: string, aiAgentId: string | null | undefined, db: any = prisma): Promise<string | null> {
+  return (await automationPolicyFor(tenantId, conversationId, aiAgentId, db))?.handoverMessage ?? null;
 }
 
 export type PartSource = "automation" | "channel" | "employee" | "workspace" | "none";
