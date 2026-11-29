@@ -126,6 +126,17 @@ async function checkAssets() {
   console.log(`  ✓ assets served: ${ASSETS.length}`);
 }
 
+/**
+ * Authentik stores the custom CSS trimmed (dev, 29.11: 8706 chars sent, 8705
+ * read back - the final newline). So the CSS is compared with line endings
+ * unified and the ends trimmed; every other value must match exactly.
+ */
+export function sameValue(key, stored, sent) {
+  if (key !== "branding_custom_css") return stored === sent;
+  const norm = (v) => String(v ?? "").replace(/\r\n/g, "\n").trim();
+  return norm(stored) === norm(sent);
+}
+
 function brandPatch(css) {
   return { branding_custom_css: css, ...BRAND_FIELDS };
 }
@@ -141,7 +152,7 @@ async function patchAndVerify(brandUuid, brandValues, flowTitles) {
   // Read back: a 200 is not proof the value stuck.
   const brand = await api(`/core/brands/${brandUuid}/`);
   const wrong = Object.entries(brandValues)
-    .filter(([key, value]) => brand[key] !== value)
+    .filter(([key, value]) => !sameValue(key, brand[key], value))
     .map(([key]) => `brand.${key}`);
   const flows = await readFlows(Object.keys(flowTitles));
   for (const [slug, title] of Object.entries(flowTitles)) {
@@ -183,7 +194,7 @@ export async function main(argv = process.argv.slice(2)) {
     const now = brand[key] ?? "";
     const next = planned[key];
     const say = key === "branding_custom_css" ? `${now.length} chars -> ${next.length} chars` : `${now} -> ${next}`;
-    console.log(`  ${now === next ? "=" : "~"} brand.${key}: ${say}`);
+    console.log(`  ${sameValue(key, now, next) ? "=" : "~"} brand.${key}: ${say}`);
   }
   for (const [slug, title] of Object.entries(titles)) {
     console.log(`  ${flows[slug].title === title ? "=" : "~"} flow ${slug}: "${flows[slug].title}" -> "${title}"`);
