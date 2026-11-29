@@ -120,6 +120,35 @@ describe('★★ the iPhone trip', () => {
     expect(url).not.toContain(verifier);
   });
 
+  it('★★ tells the caller when the code is back, before the redeem (the stall watch starts there)', async () => {
+    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
+    const order: string[] = [];
+    redeemAppSignIn.mockImplementation(async () => {
+      order.push('redeem');
+      return true;
+    });
+    await signInWithGoogleInApp('he', undefined, () => order.push('returned'));
+    expect(order).toEqual(['returned', 'redeem']);
+  });
+
+  it('⚠ and never when the person closed it, or no code came back', async () => {
+    const onReturned = vi.fn();
+    native(
+      'ios',
+      { NavigationPolicy: { authenticate: vi.fn(async () => Promise.reject(new Error('cancelled'))) } },
+      ['authenticate'],
+    );
+    await signInWithGoogleInApp('he', undefined, onReturned);
+    native(
+      'ios',
+      { NavigationPolicy: { authenticate: vi.fn(async () => ({ url: 'gotcha://auth/done' })) } },
+      ['authenticate'],
+    );
+    expect(await signInWithGoogleInApp('he', undefined, onReturned)).toBe('failed');
+    expect(onReturned).not.toHaveBeenCalled();
+  });
+
   it('★ closed by the person: cancelled, nothing redeemed', async () => {
     native(
       'ios',

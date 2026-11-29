@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 
 import { cancelAppTrip } from '@/api/client/app-sign-in';
 
-import { GoogleConnecting } from '@/features/auth/GoogleConnecting';
+import { GOOGLE_CONNECTING_TIMEOUT_MS, GoogleConnecting } from '@/features/auth/GoogleConnecting';
 import { SignInPanel, type SignInScreenName } from '@/features/auth/SignInPanel';
 import { appPath } from '@/lib/base-path';
 import { safeInternalPath } from '@/lib/safe-url';
@@ -120,15 +120,34 @@ export function SignInScreen({
         setConnecting(true);
         // The person's own language, when the sign-in record names one (as on the web).
         let theirs = null as SignInLocale | null;
-        const outcome = await signInWithGoogleInApp(locale, (l) => {
-          theirs = l;
+        /*
+         * ★ The stall watch (the Supervisor, 2026-11-29): 15 s from the auth
+         *   browser's return to the navigation, the redeem's leg. A late
+         *   success still lands in the inbox; the screen just stops waiting.
+         */
+        let watch: ReturnType<typeof setTimeout> | undefined;
+        let returned = () => {};
+        const stalled = new Promise<'stalled'>((resolve) => {
+          returned = () => {
+            watch = setTimeout(() => resolve('stalled'), GOOGLE_CONNECTING_TIMEOUT_MS);
+          };
         });
-        if (outcome === 'signed_in') {
-          const landing = landingInApp(returnTo, theirs ?? locale);
-          window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
-        } else {
-          setConnecting(false);
-        }
+        const trip = signInWithGoogleInApp(
+          locale,
+          (l) => {
+            theirs = l;
+          },
+          () => returned(),
+        ).then((result) => {
+          if (watch) clearTimeout(watch);
+          if (result === 'signed_in') {
+            const landing = landingInApp(returnTo, theirs ?? locale);
+            window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
+          }
+          return result;
+        });
+        const outcome = await Promise.race([trip, stalled]);
+        if (outcome !== 'signed_in') setConnecting(false);
         return outcome;
       }
     : undefined;

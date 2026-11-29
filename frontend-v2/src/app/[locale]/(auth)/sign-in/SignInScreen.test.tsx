@@ -55,6 +55,7 @@ vi.mock('@/features/auth/SignInPanel', () => ({
 
 const appGoogle = vi.hoisted(() => ({ available: false }));
 vi.mock('@/features/auth/GoogleConnecting', () => ({
+  GOOGLE_CONNECTING_TIMEOUT_MS: 15_000,
   GoogleConnecting: () => <div data-testid="google-connecting" />,
 }));
 
@@ -343,6 +344,53 @@ describe('★★ the app’s Google trip shows one connecting screen, never the 
     await userEvent.click(screen.getByRole('button', { name: 'native google' }));
     await waitFor(() => expect(screen.queryByTestId('google-connecting')).toBeNull());
     expect(assign).not.toHaveBeenCalled();
+    appGoogle.available = false;
+  });
+});
+
+describe('★★ the app’s stall watch counts from the return, not the press (2026-11-29)', () => {
+  const assign = vi.fn();
+  const atSignIn = () =>
+    Object.defineProperty(window, 'location', {
+      value: { assign, pathname: '/he/sign-in', origin: 'https://app.gotcha.co.il' },
+      writable: true,
+      configurable: true,
+    });
+  type Trip = (locale: string, landedIn?: unknown, onReturned?: () => void) => Promise<string>;
+
+  it('★★ still on Google after a minute: the screen waits, nothing stalls', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    appGoogle.available = true;
+    atSignIn();
+    signInWithGoogleInApp.mockImplementation((() => new Promise<string>(() => {})) as Trip);
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    vi.useRealTimers();
+    appGoogle.available = false;
+  });
+
+  it('★★ back from Google but the redeem hangs 15 s: stalled, the form again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    appGoogle.available = true;
+    atSignIn();
+    let late: (r: string) => void = () => {};
+    signInWithGoogleInApp.mockImplementation(((_l, _t, onReturned) => {
+      onReturned?.();
+      return new Promise<string>((resolve) => (late = resolve));
+    }) as Trip);
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await waitFor(() => expect(screen.queryByTestId('google-connecting')).toBeNull());
+    // A late success still lands in the inbox.
+    assign.mockReset();
+    late('signed_in');
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    vi.useRealTimers();
     appGoogle.available = false;
   });
 });

@@ -131,6 +131,12 @@ export async function signInWithGoogleInApp(
   locale: string,
   /** Told the person's own language, when the sign-in record named one. */
   landedIn?: (locale: SignInLocale | null) => void,
+  /**
+   * Told when the auth browser has handed a code back, before the redeem:
+   * the caller's stall watch starts here, never at the press (the person may
+   * still be choosing an account or doing two-step).
+   */
+  onReturned?: () => void,
 ): Promise<AppGoogleOutcome> {
   try {
     const { verifier, challenge } = await makeVerifier();
@@ -145,6 +151,7 @@ export async function signInWithGoogleInApp(
     if (back === null) return 'cancelled';
     const code = codeFrom(back);
     if (!code) return 'failed';
+    onReturned?.();
 
     const redeemed = await redeemAppSignIn(code, verifier);
     if (!redeemed) return 'failed';
