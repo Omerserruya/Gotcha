@@ -85,7 +85,7 @@ vi.mock("../services/employee-reach.service", () => ({
   },
 }));
 
-import { goLiveEmployee, policyGuidelines, resyncEmployeePolicies, employeeFingerprint, EMPLOYEE_SETTING, EMPLOYEE_HASH_SETTING } from "../services/onboarding-employee.service";
+import { goLiveEmployee, policyGuidelines, resyncEmployeePolicies, employeeFingerprint, EMPLOYEE_SETTING, EMPLOYEE_HASH_SETTING, customerAddressForBusiness } from "../services/onboarding-employee.service";
 
 const POLICIES = [{ kind: "returns", summary: "Return within 30 days.", terms: { windowDays: 30, exchange: { allowed: true, how: "form" } } }];
 const tool = (id: string, slug: string, category: string, ti = "ti-shop") => ({ id, tenantIntegrationId: ti, isEnabled: true, catalogTool: { slug, category } });
@@ -373,5 +373,42 @@ describe("policy re-sync after go-live (an edit, a paste, a file)", () => {
 
   it("before go-live there is no employee to sync", async () => {
     expect(await resyncEmployeePolicies({ tenantId: "T" })).toBe("no_employee");
+  });
+});
+
+describe("★ a women's field speaks to her in the feminine (Omer, 2026-11-29)", () => {
+  it("makeup, cosmetics, personal care and women's fashion, in Hebrew or English: feminine", () => {
+    for (const f of ["איפור", "קוסמטיקה ואיפור", "מוצרי טיפוח", "מכון יופי", "אופנת נשים", "הלבשה תחתונה", "Makeup", "make-up artistry", "Cosmetics", "Beauty", "Skin care", "Skincare", "Personal care", "Women's fashion", "Womenswear", "Lingerie", "Nail salon"]) {
+      expect(customerAddressForBusiness(f), f).toBe("feminine");
+    }
+  });
+  it("any other field, or a word that only looks close: neutral", () => {
+    for (const f of ["Fashion", "Men's fashion", "Car care", "Healthcare", "Pet care", "Kitchen appliances", "אופנה", "אופנת גברים", "רכב", "Browsers", "retail", "", null]) {
+      expect(customerAddressForBusiness(f as any), String(f)).toBeNull();
+    }
+  });
+  it("a generic field: the business's own description decides, with the same words", () => {
+    expect(customerAddressForBusiness("retail", "חנות איפור ומוצרי טיפוח לנשים")).toBe("feminine");
+    expect(customerAddressForBusiness("E-commerce", "Clean beauty and skincare")).toBe("feminine");
+    expect(customerAddressForBusiness("retail", "Kitchen tools")).toBeNull();
+    // A field that says something else is never overruled by the description.
+    expect(customerAddressForBusiness("Kitchen appliances", "beauty of design")).toBeNull();
+  });
+  it("★ go-live: a new makeup store's employee is created with style.customerAddress feminine", async () => {
+    H.discovery = { ...H.discovery, business: { name: "NE'A", industry: "Makeup and cosmetics", summary: "איפור" } };
+    await goLiveEmployee({ tenantId: "T", actor: "u1" });
+    expect(H.agents[0].style).toEqual({ customerAddress: "feminine" });
+  });
+  it("go-live of another field leaves style unset (the neutral default)", async () => {
+    await goLiveEmployee({ tenantId: "T", actor: "u1" });
+    expect(H.agents[0].style).toBeUndefined();
+  });
+  it("a second go-live never rewrites it: the owner's choice stays", async () => {
+    H.discovery = { ...H.discovery, business: { name: "NE'A", industry: "Makeup", summary: "" } };
+    await goLiveEmployee({ tenantId: "T", actor: "u1" });
+    H.agents[0].style = {};
+    await goLiveEmployee({ tenantId: "T", actor: "u1" });
+    expect(H.agents).toHaveLength(1);
+    expect(H.agents[0].style).toEqual({});
   });
 });

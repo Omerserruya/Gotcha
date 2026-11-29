@@ -30,6 +30,24 @@ import { installOf } from "./website-widget.service";
 import { logAudit } from "./audit.service";
 import { executeAdapterTool } from "./connectors/integration-framework";
 
+
+/**
+ * The customer form for a new employee, from the business's field as the scan or the profile states it (2026-11-29,
+ * Omer: makeup, cosmetics, personal care and women's fashion are women's fields, so their customers are addressed in
+ * the feminine). "feminine", or null for the neutral default. Narrow on purpose: "care" alone is car care too, and
+ * "fashion" alone is men's fashion too.
+ */
+const WOMENS_FIELD = new RegExp([
+  "(?<![\\u0590-\\u05FF])(?:איפור|קוסמטיקה|קוסמטי|קוסמטית|טיפוח|מוצרי\\s+טיפוח|מכון\\s+יופי|יופי\\s+וטיפוח|אופנת\\s+נשים|בגדי\\s+נשים|ביגוד\\s+נשים|הלבשה\\s+תחתונה|לק\\s+ג'ל|ריסים|גבות|ציפורניים)(?![\\u0590-\\u05FF])",
+  "\\b(?:make-?up|cosmetics?|beauty|skin\\s*care|personal\\s+care|hair\\s*care|nail(?:s|\\s+salon)?|lash(?:es)?|brows?|women'?s\\s+(?:fashion|clothing|apparel|wear)|womenswear|lingerie)\\b",
+].join("|"), "iu");
+export function customerAddressForBusiness(industry: string | null | undefined, description?: string | null): "feminine" | null {
+  const field = String(industry ?? "").trim();
+  if (WOMENS_FIELD.test(field)) return "feminine";
+  // The field left generic ("retail", "e-commerce"): the business's own one-line description decides, the same words.
+  return /^(?:retail|e-?commerce|online\s+store|shop|store|חנות|קמעונאות|מסחר)?$/iu.test(field) && WOMENS_FIELD.test(String(description ?? "")) ? "feminine" : null;
+}
+
 export const EMPLOYEE_SETTING = "onboarding:employeeId";
 /** A fingerprint of the employee as go-live last wrote it: a change means the owner edited it. */
 export const EMPLOYEE_HASH_SETTING = "onboarding:employeeHash";
@@ -324,9 +342,13 @@ export async function goLiveEmployee(input: { tenantId: string; actor?: string |
     id: true, name: true, role: true, departmentId: true, identity: true, goals: true, goal: true, successCriteria: true,
     toneConfig: true, behavioral: true, persona: true, customGuardrails: true, status: true,
   } as const;
+  // A new employee of a business in a women's field speaks to the customer in the feminine (Omer, 2026-11-29: makeup,
+  // cosmetics, personal care, women's fashion). Only on creation: a setting the owner can see and change, never
+  // rewritten by a later go-live.
+  const address = customerAddressForBusiness(profileData.industry, profileData.businessDescription);
   const agent = existing
     ? await prisma.aIAgent.update({ where: { id: existing.id }, data, select: FINGERPRINTED })
-    : await prisma.aIAgent.create({ data: { tenantId, ...data }, select: FINGERPRINTED });
+    : await prisma.aIAgent.create({ data: { tenantId, ...data, ...(address ? { style: { ...((data as any).style ?? {}), customerAddress: address } } : {}) }, select: FINGERPRINTED });
   if (!existing) await writeDurableSetting(tenantId, EMPLOYEE_SETTING, agent.id, input.actor ?? undefined);
   await writeDurableSetting(tenantId, EMPLOYEE_HASH_SETTING, employeeFingerprint(agent), input.actor ?? undefined);
 
