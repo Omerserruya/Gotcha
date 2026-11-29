@@ -26,6 +26,12 @@ function matches(row: any, where: any): boolean {
     if (k === "OR") { if (!(v as any[]).some((w) => matches(row, w))) return false; continue; }
     if (k === "NOT") { if ((Array.isArray(v) ? v : [v]).some((w) => matches(row, w))) return false; continue; }
     const val = row[k] ?? null;
+    // A relation filter ({ channelAccount: { handlerUserId: null } }, the channel handler's, 2026-11-29): the related
+    // row must exist and match; an operator object is the field's own.
+    if (v !== null && typeof v === "object" && !(v instanceof Date) && !Object.keys(v).some((op) => ["in", "not", "startsWith", "endsWith", "lt", "gt"].includes(op))) {
+      if (!val || typeof val !== "object" || !matches(val, v)) return false;
+      continue;
+    }
     if (v !== null && typeof v === "object" && !(v instanceof Date)) {
       for (const [op, x] of Object.entries(v as Record<string, any>)) {
         if (op === "in") { if (!x.includes(val)) return false; }
