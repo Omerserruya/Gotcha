@@ -252,10 +252,15 @@ const SELF_PROMISE = /(?<![\u0590-\u05FF])[וש]?(?:אחפש|נחפש|אבדוק
  * כרגע." went out as the reply, and nothing came after). Only a sentence that asks nothing: "מחפשים משהו מסוים?" is
  * a question to the customer, not a promise.
  */
-const CHECKING_NOW = /^(?:רגע[,.]?\s*|שנייה[,.]?\s*|אני\s+)?(?:בודקת|בודק|בודקים|מחפשת|מחפש|מחפשים|מבררת|מברר|מבררים)(?=\s|$)/u;
+// Any of "רגע", "שנייה", "אני", "עכשיו" in front, more than one too ("רגע, אני בודקת").
+const CHECKING_NOW = /^(?:(?:רגע|שנייה|שניה|אני|עכשיו)[,.]?\s+)*(?:בודקת|בודק|בודקים|מחפשת|מחפש|מחפשים|מבררת|מברר|מבררים)(?=\s|$)|^let me (?:check|look)\b|^checking\b/iu;
+/**
+ * Each clause on its own, not only the sentence's start (2026-11-29, prod Teva: "היי, בודק אם יש לנו לדר בקטלוג." went
+ * out and nothing came after; the greeting in front hid the check). A sentence that asks something is never one.
+ */
 export function selfPromise(reply: string): boolean {
   if (SELF_PROMISE.test(String(reply ?? ""))) return true;
-  return (String(reply ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).some((x) => !/[?？]/.test(x) && CHECKING_NOW.test(x.trim()));
+  return (String(reply ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).some((x) => !/[?？]/.test(x) && x.split(/[,،;:]\s*/).some((c) => CHECKING_NOW.test(c.trim())));
 }
 /**
  * The reply is the bot's previous line again (2026-11-26, prod Teva: "אפשר לכתוב את השאלה?" then "אפשר לכתוב את השאלה
@@ -266,6 +271,26 @@ export function repeatsPrevious(reply: string, previous: string): boolean {
   const norm = (t: string) => String(t ?? "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/(?<![\u0590-\u05FF])כאן(?![\u0590-\u05FF])/gu, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const a = norm(reply), b = norm(previous);
   return !!a && !!b && a.split(" ").length >= 3 && a === b;
+}
+/**
+ * The same point said again, in other words (2026-11-29, prod Smoovee: 16 bot turns saying the item "needs a check by
+ * the measurements" before the hand-over; the pickup case said "צריך לתאם מראש" six times). Against the bot's last few
+ * lines: most of the reply's content words (three letters or more, prefixes off) were already in one of them. A short
+ * reply (under five content words) is not judged.
+ */
+export function repeatsRecent(reply: string, recent: string[]): boolean {
+  const words = (t: string) => new Set((String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map((w) => (/^[\u0590-\u05FF]/.test(w) && w.length > 4 ? w.replace(/^[והבלמשכ]/, "") : w)).filter((w) => w.length >= 3));
+  const a = words(reply);
+  if (a.size < 5) return false;
+  return recent.some((r) => {
+    const b = words(r);
+    if (b.size < 5) return false;
+    let shared = 0;
+    for (const w of a) if (b.has(w)) shared++;
+    // Of the reply's own words: a reply that says the earlier line AND something new is not a repeat.
+    return shared / a.size >= 0.7;
+  });
 }
 /** A question that asks her to choose an option ("איזו אפשרות מתאימה לך?", "איזה מהם?", "which one?"). */
 const DEAD_CHOICE = /(?<![\u0590-\u05FF])(?:איזו|איזה|אילו)\s+(?:מ?ה?)?(?:אפשרות|אפשרויות|מהם|מהן|מהאפשרויות|מהדגמים|מהמוצרים|דגם|מוצר)[^?？\n]{0,30}[?？]|\b(?:which (?:one|option|of (?:them|these))|what option)\b[^?\n]{0,30}\?/iu;
@@ -328,6 +353,9 @@ export const V3_STORE_NAMES_MS = 700;
 export const SHIPPING_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:משלוח|משלוחים|שילוח|דמי משלוח|שליח|הובלה)(?![\u0590-\u05FF])|\b(?:shipping|delivery|postage)\b/iu;
 /** The platform's own fact, true on every Woo and Shopify store: the cost is calculated at checkout. A source too. */
 export const STORE_SHIPPING_FACT = "the shipping cost of an order is calculated by the store and shown at checkout, before paying.";
+/** A reel or post the customer shared (the Instagram adapter's placeholder): it cannot be watched here. */
+export const SHARED_MEDIA = /^\s*\[Shared (?:reel|post)\b/i;
+export const SHARED_MEDIA_NOTE = "## A shared reel or post\nThe customer shared a reel or a post. You cannot watch it or see its picture; you have only its caption, when the message gives one (\"[Shared reel: ...]\"). With a caption: answer from it and the context. Without one: say once, briefly, that you cannot open shared reels or posts here, and ask what they would like to know about it. Never ask about the reel again after that, never pretend to have seen it.";
 export const SHIPPING_NOTE = "## A shipping ask\nAnswer it from the sources: the store's shipping rates (each method's cost, and the order amount from which it applies or is free) and what the knowledge says. Give the cost for her case when a source gives it. When no source gives the cost for her case, say what the sources do say (a free-shipping threshold, the methods) and that the exact shipping cost is shown at checkout (Store shipping fact). Never give a threshold or a method alone as if it were the price she asked for, and never hand over only because a shipping cost was asked.";
 /** The business's texts say a person or the store picks it, not the bot ("החנות בוחרת את המשטח המתאים", "לא מחשבים מידות לבד"). */
 export const STORE_DECIDES = /(?<![\u0590-\u05FF])(?:(?:החנות|הצוות|נציג(?:ה|ים)?|אנחנו|אנו)\s+(?:[\u0590-\u05FF]+\s+){0,2}?(?:בוחר(?:ת|ים)?|יבחר(?:ו)?|תבחר|נבחר|יתאים|תתאים|ממליצ(?:ה|ים))|לא\s+מחשבים\s+(?:[\u0590-\u05FF]+\s+){0,2}?לבד)(?![\u0590-\u05FF])|\b(?:the (?:store|team) (?:picks|chooses|selects|will (?:pick|choose|select)))\b/iu;
@@ -656,7 +684,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // read from the question it answers.
   const lastOut = String((history as any[]).filter((m) => m.direction === "OUTBOUND").at(-1)?.body ?? "");
   // The bot's own last line (not a person's: an email sender or the business app), for the repeat guard.
-  const lastBotLine = String((history as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@") && (m.metadata as any)?.source !== "whatsapp_business_app").at(-1)?.body ?? "");
+  const botLines = (history as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@") && (m.metadata as any)?.source !== "whatsapp_business_app").map((m) => String(m.body ?? ""));
+  const lastBotLine = botLines.at(-1) ?? "";
+  // The bot's last few lines, for the same point said again (repeatsRecent).
+  const recentBotLines = botLines.slice(-3);
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
   const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
   const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
@@ -891,7 +922,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // Earlier lines' links decoded, a cut one taken out: the model copies from history too (2026-11-28, chanivainberger).
   const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12)
@@ -1152,6 +1183,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
       if (!o.handoff && repeatsPrevious(o.reply, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
+      // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
+      if (!o.handoff && repeatsRecent(o.reply, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
       if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");

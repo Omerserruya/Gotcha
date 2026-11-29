@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -1816,6 +1816,20 @@ describe("★ nightly 26.11", () => {
     expect(selfPromise("מחפשים משהו מסוים?")).toBe(false);
     expect(selfPromise("יש אגוזי מלך ושקדים במלאי.")).toBe(false);
   });
+  it("★ a greeting or a clause in front does not hide it (P0 F, prod Teva: \"היי, בודק אם יש לנו לדר בקטלוג.\", then silence)", async () => {
+    expect(selfPromise("היי, בודק אם יש לנו את זה בקטלוג.")).toBe(true);
+    expect(selfPromise("שלום! רגע, אני בודקת את זה.")).toBe(true);
+    expect(selfPromise("רגע אני בודקת")).toBe(true);
+    expect(selfPromise("Hi, let me check that for you.")).toBe(true);
+    // Not a check of ours: a question, a fact, an offer the customer may take.
+    expect(selfPromise("היי, מחפשים משהו מסוים?")).toBe(false);
+    expect(selfPromise("מצוין, יש לנו את זה במלאי.")).toBe(false);
+    expect(selfPromise("אם תרצי, אפשר לבחור מידה אחרת.")).toBe(false);
+    const d = deps([respond({ reply: "היי, בודק אם יש לנו את זה בקטלוג." }), respond({ reply: "יש לנו את זה, 149 ₪.", claims: [{ kind: "price", value: "149", sourceId: "P1" }] })], { knowledge: vi.fn(async () => "") });
+    await runV3Turn(say("יש לכם את זה?"), d);
+    expect(d.generate.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any[])[0].messages)).toContain("promises to search, check or come back later");
+  });
   it("the promise is asked again; the answer goes out", async () => {
     const d = deps([respond({ reply: "בודקת אילו אגוזים ופירות יבשים יש כרגע." }), respond({ reply: "אילו אגוזים מעניינים אותך?" })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(say("יש לכם אגוזים?"), d);
@@ -2885,5 +2899,53 @@ describe("★ a shipping ask reads the store's rates (2026-11-29, prod NE'A: \"f
   });
   it("★ the rule for every fact: a related fact never stands in for the asked one", () => {
     expect(V3_RULES).toContain("Never give a related fact alone as if");
+  });
+});
+
+describe("★ the same point said again hands over once, never a loop (2026-11-29, prod Smoovee: 16 turns of \"needs a check by the measurements\")", () => {
+  const SAID = "כדי לוודא התאמה צריך בדיקה לפי המידות של בסיס המכשיר, רוחב ועומק בסנטימטרים.";
+  it("the matcher: most content words already said in one of the last lines; a short line is not judged", () => {
+    expect(repeatsRecent("צריך בדיקה לפי המידות של בסיס המכשיר כדי לוודא התאמה, רוחב ועומק.", ["שלום!", SAID])).toBe(true);
+    expect(repeatsRecent("איסוף עצמי מהחנות בנשר, צריך לתאם מראש את מועד האיסוף בטלפון.", ["צריך לתאם מראש את מועד האיסוף עצמי מהחנות בנשר."])).toBe(true);
+    expect(repeatsRecent("יש לנו משטח במידה 38 על 38 ס״מ, הוא עולה 149 ₪ ונמצא במלאי.", [SAID])).toBe(false);
+    expect(repeatsRecent("אפשר לכתוב את השאלה כאן?", ["אפשר לכתוב את השאלה?"])).toBe(false);
+    expect(repeatsRecent("", [SAID])).toBe(false);
+    // The earlier line and something new: not a repeat (the shipping answer: the threshold again, plus the checkout).
+    expect(repeatsRecent("יש משלוח חינם בקנייה מעל 399 ₪; בהזמנה קטנה יותר עלות המשלוח המדויקת מוצגת בקופה, לפני התשלום.", ["יש משלוח חינם בקנייה מעל ₪399."])).toBe(false);
+  });
+  it("★ said again: re-asked; said a third time after the re-ask: the turn hands over, it is not sent", async () => {
+    const at = new Date();
+    H.history = [
+      { direction: "INBOUND", body: "זה מתאים לבלנדר שלי?", createdAt: at },
+      { direction: "OUTBOUND", body: SAID, senderName: "AI Bot", createdAt: at },
+      { direction: "INBOUND", body: "אז מתאים או לא?", createdAt: at },
+    ];
+    const again = "צריך בדיקה לפי המידות של בסיס המכשיר כדי לוודא התאמה, רוחב ועומק בסנטימטרים.";
+    const d = deps([respond({ reply: again }), respond({ reply: again })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "אז מתאים או לא?" }, d);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any[])[0].messages)).toContain("says again what you already told the customer");
+    expect(r.reply).not.toBe(again);
+    expect(r.handoff).toBeTruthy();
+  });
+  it("said again, then something new: the new answer goes out", async () => {
+    const at = new Date();
+    H.history = [{ direction: "OUTBOUND", body: SAID, senderName: "AI Bot", createdAt: at }, { direction: "INBOUND", body: "הבסיס 18 על 35", createdAt: at }];
+    const d = deps([respond({ reply: "צריך בדיקה לפי המידות של בסיס המכשיר כדי לוודא התאמה, רוחב ועומק." }), respond({ reply: "למידה 18 על 35 מתאים משטח הזזה, 149 ₪.", claims: [{ kind: "price", value: "149", sourceId: "P1" }] })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "הבסיס 18 על 35" }, d);
+    expect(r.reply).toBe("למידה 18 על 35 מתאים משטח הזזה, 149 ₪.");
+  });
+});
+
+describe("★ a shared reel: what can be read is read, and it is asked about once (2026-11-29, prod One Of A Kind)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  it("the note tells the model it cannot watch it, to use the caption, and to ask about it once", async () => {
+    H.stores = [];
+    const d = deps([respond({ reply: "את השמלה הוורודה מהריל? יש לנו אותה במידות S עד L." })], { knowledge: vi.fn(async () => "") });
+    await runV3Turn(say('[Shared reel: "שמלת ערב ורודה"]'), d);
+    expect(ctxOf(d)).toContain("You cannot watch it");
+    expect(ctxOf(d)).toContain("Never ask about the reel again");
+    const other = deps([respond({ reply: "בשמחה." })]);
+    await runV3Turn(say("מה שעות הפעילות?"), other);
+    expect(ctxOf(other)).not.toContain(SHARED_MEDIA_NOTE.slice(0, 30));
   });
 });
