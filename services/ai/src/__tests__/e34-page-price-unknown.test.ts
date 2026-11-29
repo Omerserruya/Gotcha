@@ -171,7 +171,9 @@ describe("a product its own page sells below its price says so (Omer 2026-11-15)
 describe("the web chat card: a rules store's product whose page could not be read", () => {
   it("carries no number and priceOnSite, on the card and every variant", () => {
     const w = readFileSync(join(__dirname, "../services/woo-chat-turn.service.ts"), "utf8");
-    expect(w).toContain('const page = await pagePriceFor(raw, card.productUrl).catch(() => ({ state: "none" as const }));');
+    // Read beside the variations since 2026-11-29 (woo-card-parallel-reads.test.ts holds the behaviour).
+    expect(w).toContain('pagePriceFor(raw, head.productUrl).catch(() => ({ state: "none" as const }))');
+    expect(w).toContain("const page: any = await pageP;");
     const block = w.slice(w.indexOf('if (page.state === "unknown") {'), w.indexOf("return card;", w.indexOf('if (page.state === "unknown") {')));
     expect(block).toContain("card.price = null;");
     expect(block).toContain("card.compareAtPrice = null;");
