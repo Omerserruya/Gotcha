@@ -285,6 +285,8 @@ describe('★★ the app’s sign-in: the cookies go to the app, not to this bro
     const response = await getFromApp();
     const location = new URL(response.headers.get('location') ?? '');
     expect(`${location.protocol}//${location.host}${location.pathname}`).toBe('gotcha://auth/done');
+    // The trip's own challenge, echoed so the app takes only its own return.
+    expect(location.searchParams.get('c')).toBe(await s256(VERIFIER));
     const redeemed = await redeemHandoffCode(location.searchParams.get('code') ?? '', VERIFIER);
     expect(redeemed).toEqual({ s: 'sealed-session', i: null, t: true, l: null });
   });

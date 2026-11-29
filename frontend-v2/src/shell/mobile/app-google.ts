@@ -61,11 +61,22 @@ export async function makeVerifier(): Promise<{ verifier: string; challenge: str
   return { verifier, challenge: base64url(new Uint8Array(digest)) };
 }
 
-/** The code on gotcha://auth/done?code=…, or `null` for any other URL. */
-export function codeFrom(url: string): string | null {
+/**
+ * The code on gotcha://auth/done?code=…&c=…, or `null` for any other URL -
+ * including a return that is not THIS trip's (its `c` is not our challenge).
+ *
+ * ★★ A STALE RETURN NEVER ENDS A LIVE TRIP (Omer's Android walk, 29.11
+ *   09:54Z): a gotcha:// URL from an earlier trip reached the listener, the
+ *   trip "finished" with it, closed the Chrome tab before Google, and its
+ *   expired code redeemed to 400. Only the return that echoes our own
+ *   challenge counts; anything else is ignored.
+ */
+export function codeFrom(url: string, challenge: string): string | null {
   if (!url.startsWith(RETURN_PREFIX)) return null;
   try {
-    return new URL(url).searchParams.get('code');
+    const params = new URL(url).searchParams;
+    if (params.get('c') !== challenge) return null;
+    return params.get('code');
   } catch {
     return null;
   }
@@ -83,7 +94,7 @@ async function iosTrip(url: string): Promise<string | null> {
   }
 }
 
-function androidTrip(url: string): Promise<string | null> {
+function androidTrip(url: string, ours: (url: string) => boolean): Promise<string | null> {
   const browser = browserPlugin();
   const app = appPlugin();
   if (!browser?.addListener || !app) return Promise.reject(new Error('unavailable'));
@@ -98,20 +109,28 @@ function androidTrip(url: string): Promise<string | null> {
       for (const listener of listeners) void listener.remove();
       resolve(value);
     };
+    const keep = (listener: { remove(): Promise<void> | void }) => {
+      // Added after the trip already ended: removed at once, never left behind.
+      if (settled) void listener.remove();
+      else listeners.push(listener);
+    };
     void (async () => {
-      listeners.push(
+      keep(
         await app.addListener('appUrlOpen', (event) => {
-          if (!event.url.startsWith(RETURN_PREFIX)) return;
+          // Not this trip's return: ignored - no finish, no closing the tab.
+          if (!ours(event.url)) return;
           finish(event.url);
           void browser.close?.().catch(() => undefined);
         }),
       );
-      listeners.push(
+      keep(
         await browser.addListener!('browserFinished', () => {
           // The tab closes as the app comes back: give the return a moment.
           late = setTimeout(() => finish(null), LATE_RETURN_MS);
         }),
       );
+      // Ended while the listeners were being added: never open an orphan tab.
+      if (settled) return;
       await browser.open({ url });
     })().catch((cause: unknown) => {
       if (settled) return;
@@ -147,9 +166,9 @@ export async function signInWithGoogleInApp(
     const back =
       nativePlatform() === 'ios'
         ? await iosTrip(start.toString())
-        : await androidTrip(start.toString());
+        : await androidTrip(start.toString(), (url) => codeFrom(url, challenge) !== null);
     if (back === null) return 'cancelled';
-    const code = codeFrom(back);
+    const code = codeFrom(back, challenge);
     if (!code) return 'failed';
     onReturned?.();
 

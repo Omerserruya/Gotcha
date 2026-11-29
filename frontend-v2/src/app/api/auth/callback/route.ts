@@ -244,6 +244,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     });
     const back = new URL(APP_HANDOFF_RETURN);
     back.searchParams.set('code', code);
+    // The trip's own challenge (already public: it was in the start URL), so
+    // the app takes only ITS return - never a stale or foreign one (29.11).
+    back.searchParams.set('c', appChallenge);
     const toTheApp = NextResponse.redirect(back.toString());
     toTheApp.cookies.delete({ name: APP_HANDOFF_COOKIE, path: APP_HANDOFF_COOKIE_PATH });
     toTheApp.cookies.delete({ name: APP_TRIP_COOKIE, path: '/' });

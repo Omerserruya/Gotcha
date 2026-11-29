@@ -27,6 +27,12 @@ afterEach(() => {
   delete (window as unknown as W).Capacitor;
 });
 
+/** The return the callback sends for the trip that started at `start` (its challenge echoed). */
+const ours = (start: string, code = 'C') =>
+  `gotcha://auth/done?code=${code}&c=${new URL(start).searchParams.get('challenge')}`;
+const openedUrl = (browser: { open: { mock: { calls: unknown[][] } } }) =>
+  (browser.open.mock.calls[0]![0] as { url: string }).url;
+
 describe('★★ where Google can run inside the app (2026-11-24)', () => {
   it('★★ an iPhone build that registered authenticate: yes', () => {
     native('ios', { NavigationPolicy: { authenticate: vi.fn() } }, [
@@ -72,17 +78,19 @@ describe('★ the verifier and the return', () => {
   });
 
   it.each([
-    ['gotcha://auth/done?code=abc', 'abc'],
+    ['gotcha://auth/done?code=abc&c=OURS', 'abc'],
+    ['gotcha://auth/done?code=abc&c=THEIRS', null],
+    ['gotcha://auth/done?code=abc', null],
     ['gotcha://m/inbox/1', null],
-    ['https://app.gotcha.co.il/auth/done?code=abc', null],
+    ['https://app.gotcha.co.il/auth/done?code=abc&c=OURS', null],
   ])('%s -> %s', (url, code) => {
-    expect(codeFrom(url)).toBe(code);
+    expect(codeFrom(url, 'OURS')).toBe(code);
   });
 });
 
 describe('★★ the iPhone trip', () => {
   it('★★ the person’s language from the redeem is handed to the caller (Alea, 2026-11-25)', async () => {
-    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    const authenticate = vi.fn(async ({ url }: { url: string }) => ({ url: ours(url) }));
     native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
     redeemAppSignIn.mockResolvedValue({ locale: 'en' });
     const landedIn = vi.fn();
@@ -91,7 +99,7 @@ describe('★★ the iPhone trip', () => {
   });
 
   it('★ a redeem that names none: told null; a failed one: never told', async () => {
-    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    const authenticate = vi.fn(async ({ url }: { url: string }) => ({ url: ours(url) }));
     native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
     redeemAppSignIn.mockResolvedValue({ locale: null });
     const landedIn = vi.fn();
@@ -104,7 +112,7 @@ describe('★★ the iPhone trip', () => {
   });
 
   it('★★ out to the start with the challenge, back with a code, the code redeemed', async () => {
-    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    const authenticate = vi.fn(async ({ url }: { url: string }) => ({ url: ours(url) }));
     native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
     expect(await signInWithGoogleInApp('he')).toBe('signed_in');
     const [{ url, callbackScheme }] = authenticate.mock.calls[0] as unknown as [
@@ -121,7 +129,7 @@ describe('★★ the iPhone trip', () => {
   });
 
   it('★★ tells the caller when the code is back, before the redeem (the stall watch starts there)', async () => {
-    const authenticate = vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' }));
+    const authenticate = vi.fn(async ({ url }: { url: string }) => ({ url: ours(url) }));
     native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
     const order: string[] = [];
     redeemAppSignIn.mockImplementation(async () => {
@@ -169,7 +177,7 @@ describe('★★ the iPhone trip', () => {
       'ios',
       {
         NavigationPolicy: {
-          authenticate: vi.fn(async () => ({ url: 'gotcha://auth/done?code=C' })),
+          authenticate: vi.fn(async ({ url }: { url: string }) => ({ url: ours(url) })),
         },
       },
       ['authenticate'],
@@ -205,10 +213,24 @@ describe('★★ the Android trip', () => {
     const trip = signInWithGoogleInApp('he');
     await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
     handlers.appUrlOpen?.({ url: 'gotcha://m/inbox/1' }); // a deep link, not ours
-    handlers.appUrlOpen?.({ url: 'gotcha://auth/done?code=C' });
+    handlers.appUrlOpen?.({ url: ours(openedUrl(browser)) });
     expect(await trip).toBe('signed_in');
     expect(redeemAppSignIn.mock.calls[0]?.[0]).toBe('C');
     expect(listener.remove).toHaveBeenCalled();
+  });
+
+  it('★★ a stale return (another trip’s) is ignored: the tab stays, only ours finishes it (29.11)', async () => {
+    const { handlers, browser } = android();
+    const trip = signInWithGoogleInApp('he');
+    await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
+    handlers.appUrlOpen?.({ url: 'gotcha://auth/done?code=OLD&c=an-earlier-trip' });
+    handlers.appUrlOpen?.({ url: 'gotcha://auth/done?code=OLD' });
+    await Promise.resolve();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(redeemAppSignIn).not.toHaveBeenCalled();
+    handlers.appUrlOpen?.({ url: ours(openedUrl(browser)) });
+    expect(await trip).toBe('signed_in');
+    expect(redeemAppSignIn.mock.calls[0]?.[0]).toBe('C');
   });
 
   it('★ the tab closed with no return: cancelled, after a moment for a late one', async () => {
@@ -233,7 +255,7 @@ describe('★★ the Android trip', () => {
       await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
       handlers.browserFinished?.();
       await vi.advanceTimersByTimeAsync(300);
-      handlers.appUrlOpen?.({ url: 'gotcha://auth/done?code=C' });
+      handlers.appUrlOpen?.({ url: ours(openedUrl(browser)) });
       expect(await trip).toBe('signed_in');
     } finally {
       vi.useRealTimers();
