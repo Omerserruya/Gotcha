@@ -83,7 +83,7 @@ export async function prepareWebchatCommerceTurn(opts: { tenantId: string; conve
   return turn;
 }
 
-async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null): Promise<WooProductCard | null> {
+export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null): Promise<WooProductCard | null> {
   // Listed by the store in the last two minutes: that listing, not one more read.
   let raw: any = recentlyListedWooProduct(storeUrl, productId);
   if (!raw) {
@@ -91,6 +91,13 @@ async function readCard(tenantId: string, storeUrl: string, currency: string | n
     if (!got.ok) return null;
     raw = got.result;
   }
+  // The variations and the page's price side by side, not one after the other (2026-11-29, prod NE'A: get_product,
+  // then the variations, then the page, and three of the turn's cards passed the 2.5 s wait). The page is read on the
+  // card's URL and "was" price, which come from the product alone (buildWooProductCard), so the decision is the same.
+  const head = buildWooProductCard(raw, null, { storeUrl, currency, reason });
+  const pageP = head && !head.compareAtPrice
+    ? pagePriceFor(raw, head.productUrl).catch(() => ({ state: "none" as const }))
+    : null;
   let variations: any[] | null = null;
   if (raw?.type === "variable") {
     const v = await executeAdapterTool({ tenantId, toolFunctionName: "woocommerce.list_product_variations", args: { product_id: productId, per_page: 30 }, accessScope: "internal" });
@@ -100,8 +107,8 @@ async function readCard(tenantId: string, storeUrl: string, currency: string | n
   // A store discount the API does not carry (Smoovee: ₪262 → ₪170.30 from a
   // discount-rules plugin): the page's price, with the old one struck through.
   // Variants get it only when they all sell at the price that was discounted.
-  if (card && !card.compareAtPrice) {
-    const page = await pagePriceFor(raw, card.productUrl).catch(() => ({ state: "none" as const }));
+  if (card && !card.compareAtPrice && pageP) {
+    const page: any = await pageP;
     // A rules store whose page could not be read: no number on the card, the
     // link to the site's price instead (the API price may be the full one
     // during a sale: Smoovee 11-14 21:26).
