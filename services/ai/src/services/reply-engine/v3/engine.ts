@@ -630,7 +630,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A short ask about the product in play that names none of the store's words ("מה המחיר ?", "איפה המוצר ?"; 2026-11-28,
   // prod, Teva: the store was searched for "המחיר" and "איפה המוצר", the lupin flour was lost, and "where" was handed
   // over): the search is for the product in focus, not the literal words.
-  const inPlay = ((state.offeredItems ?? []) as any[]).length > 0;
+  // Nothing in play: the product the bot's own last reply named or linked, found through the store's catalogue
+  // (2026-11-29, prod replay of dad6ed1f, NE'A: the state held nothing for "מה ההבדל בין שתי האפשרויות קריסטל או
+  // פטאל" right after a reply that linked the highlighter). By its link's slug or its whole title, as the cards are.
+  const replyFocus: ShownProduct | null = ((state.offeredItems ?? []) as any[]).length || !lastBotLine.trim() || skipModel ? null
+    : await (async () => {
+      const pt = await productTurnP;
+      if (!pt) return null;
+      const catalogue = d.catalogue(pt, locale);
+      if (!catalogue?.length) return null;
+      const hosts = /https?:\/\//i.test(lastBotLine) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
+      const pick = pickCards({ reply: lastBotLine, shown: [], claims: [], sources: new Map(), hosts, catalogue, focus: null, incoming: "" });
+      const byId = new Map(catalogue.map((p) => [p.ref, p]));
+      const ids = pick.refs.map((r) => r.productId).filter((x): x is string => !!x && byId.has(x));
+      return ids.length ? byId.get(ids[ids.length - 1]) ?? null : null;
+    })().catch(() => null);
+  const inPlay = ((state.offeredItems ?? []) as any[]).length > 0 || !!replyFocus;
   const askCandidate = inPlay && FOLLOW_UP_ASK.test(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 5;
   let aboutFocus = false;
   if ((!kw1.products || askCandidate) && !skipModel && !discovery.noCards && storePlatform && d.storeNames && !smallTalk(incoming)) {
@@ -643,7 +658,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   // A worded question with no cue of its own while a product is in play (2026-11-29, prod NE'A: "מה ההבדל בין שתי
   // האפשרויות קריסטל או פטאל" about the highlighter just linked): it is read with that product, never with nothing.
-  if (inPlay && !kw2.products && !kw2.knowledge && !kw2.orders && !skipModel && !smallTalk(incoming) && /[\p{L}]{2,}/u.test(String(incoming ?? "").replace(/\[[^\]]*\]/g, " "))) {
+  // A question too (it has a knowledge cue, "מה ההבדל..."): the store is searched for her own words beside the
+  // product in play, so a product she names that is not the one in play is read as well.
+  if (inPlay && !kw2.products && !kw2.orders && !skipModel && !smallTalk(incoming) && /[\p{L}]{2,}/u.test(String(incoming ?? "").replace(/\[[^\]]*\]/g, " "))) {
     kw2 = { ...kw2, products: true, why: [...kw2.why, "products:in_play"] };
   }
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
@@ -661,7 +678,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Its id from the products the card says were shown.
   // No focus set: the last product shown is the one in play (2026-11-23, replay: "איך נראה כל צבע" after the lipsticks
   // were discussed had no product to read; v2 read it from its state).
-  const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? null;
+  const lastShown: any = ((state.offeredItems ?? []) as any[]).at(-1) ?? replyFocus ?? null;
   // A focus title no longer among the shown products falls back to the last shown, never to none.
   const focusRef = (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
   const focusTitle = focus || String(lastShown?.title ?? "");
@@ -671,7 +688,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const hasWords = (t: string) => /[\p{L}]{2,}/u.test(String(t ?? "").replace(/\[[^\]]*\]/g, " "));
   const searchText = hasWords(incoming) ? incoming : ([...inboundAll].reverse().find(hasWords) ?? incoming);
   const queryFrom = searchText !== incoming ? "last_worded_message" : null;
-  const query = (aboutFocus && focusTitle ? focusTitle : [searchText, focus].filter(Boolean).join(" ")).slice(0, 400);
+  // The product in play is read on its own (focusProduct below): the search is for her words alone, never pulled
+  // toward that product's title (2026-11-29, replay: "קריסטל או פטאל" searched with the shimmer's title found the
+  // shimmer again). With no product read of its own, the focus title still goes with the words.
+  const focusRead = !!focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce";
+  const query = (aboutFocus && focusTitle ? focusTitle : focusRead ? searchText : [searchText, focus].filter(Boolean).join(" ")).slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
@@ -808,6 +829,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
   if (aboutFocus) (trace as any).focusAsk = true;
+  // What this turn took to be in play, and from where (the replay report prints it beside the prefetch's reads).
+  (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: ((state.offeredItems ?? []) as any[]).length ? "state" : "last_reply" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (imageParts.length) (trace as any).images = imageParts.length;

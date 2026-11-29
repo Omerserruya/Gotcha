@@ -2533,6 +2533,49 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(r.reply).toBe(`הנה הקישור: ${REAL}`);
     expect(d2.generate).toHaveBeenCalledTimes(1);
   });
+  const HL_NAME = "צללית/הייליטר נוזלי קרמי - Kiss me highlight";
+  const HL_URL = "https://chanivainberger.co.il/product/צללית-הייליטר-נוזלי-קרמי-kiss-me-highlight/";
+  const SHIMMER = { ref: "1072", title: "שימר - Magic touch face collection", url: "https://chanivainberger.co.il/product/שימר-magic-touch-face-collection/", handle: null };
+  const NEA_CAT = [{ ref: "1013", title: HL_NAME, url: HL_URL, handle: null }, SHIMMER, { ref: "1103", title: "סומק - Magic touch face collection - Pretty peach blush", url: REAL, handle: null }];
+  it("★ the live case, nothing in play: the product the bot's own last reply linked is read, with its variations", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [
+      { direction: "INBOUND", body: "אפשר קישור גם לשימור או להייליטר", createdAt: new Date(Date.now() - 60_000) },
+      { direction: "OUTBOUND", body: `כן - להיילייטר הנוזלי הקרמי Kiss me highlight: ${encodeURI(HL_URL)}?utm_source=gotcha`, createdAt: new Date(Date.now() - 50_000), metadata: { source: "ai_bot" } },
+      { direction: "INBOUND", body: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל", createdAt: new Date() },
+    ];
+    const turn = { staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false, reason: "late" })) };
+    const d = deps([respond({ reply: "קריסטל הוא שימר כסוף קריר, ופטאל ורוד פנינה חמים." })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, id: 1013, name: HL_NAME } }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: VARIATIONS } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה ההבדל בין שתי האפשרויות קריסטל או פטאל" }, d);
+    expect(d.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1013" });
+    expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.list_product_variations")).toBe(true);
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/ורוד פנינה חמים/);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+  });
+  it("★ the replay case: another product in play; her question searches the store for her own words, never the in-play title", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, facts: { "_v3.focus": SHIMMER.title }, offeredItems: [{ ref: "1072", title: SHIMMER.title }] };
+    const d = deps([respond({ reply: "קריסטל ופטאל הם הגוונים של ההיילייטר Kiss me highlight." })], { catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 1072, name: SHIMMER.title, variations: [] } }
+      : /list_products/.test(o.toolFunctionName) ? { ok: true, result: [{ id: 1013, name: HL_NAME, description: "גוונים: קריסטל, פטאל" }] } : { ok: true, result: [] }));
+    const r = await runV3Turn(say("מה ההבדל בין שתי האפשרויות קריסטל או פטאל"), d);
+    expect(r.trace.cues.why).toContain("products:in_play");
+    const search = d.adapter.mock.calls.find((c: any) => /list_products/.test(c[0].toolFunctionName))?.[0];
+    expect(search, "a store search ran").toBeTruthy();
+    expect(String(search.args.query ?? search.args.search ?? "")).not.toMatch(/שימר|Magic touch/);
+    expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && c[0].args.product_id === "1072")).toBe(true);
+    expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/גוונים: קריסטל, פטאל/);
+  });
+  it("with no product read of its own (no store id), the focus title still goes with her words", async () => {
+    H.state = { ...H.state, facts: { "_v3.focus": "שולחן עץ" }, offeredItems: [{ ref: "P7", title: "שולחן עץ" }] };
+    const d = deps([respond({ reply: "יש בשני גדלים." })]);
+    await runV3Turn(say("באיזה גדלים יש אותו?"), d);
+    const search = d.adapter.mock.calls.find((c: any) => /list_products/.test(c[0].toolFunctionName))?.[0];
+    expect(String(search?.args.query ?? "")).toMatch(/שולחן עץ/);
+  });
   it("★ \"צודק\" to her is a gendered address: re-asked under neutral, and under the feminine form", async () => {
     const { checkReplyStyle, addressFormsUsed } = await import("../services/reply-style-check.service");
     const kinds = (t: string, addressForm: any = null) => checkReplyStyle(t, { locale: "he", isFirstReply: false, incomingMessage: "x", addressForm } as any).filter((v: any) => v.kind === "gendered_address").map((v: any) => v.match);
