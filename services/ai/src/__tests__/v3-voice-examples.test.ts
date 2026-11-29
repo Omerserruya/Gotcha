@@ -202,3 +202,15 @@ describe("★ length beside a failed fact never hands over by itself (2026-11-28
     expect((r.trace as any).lengthAccepted).toBe(true);
   });
 });
+
+describe("★ the 30-word floor on a turn (2026-11-29, prod Teva: a ~4-word voice made normal answers fail)", () => {
+  it("★ a 20-word answer at a 4-word voice is sent as it is, never re-asked", async () => {
+    H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 4 }) };
+    H.history = [];
+    const A20 = "כן, יש לנו אגוזי מלך טבעיים, שקדים ואגוזי לוז, כולם בלי מלח ובלי תוספות, בשקיות של חצי קילו בחנות.";
+    const d = deps([respond({ reply: A20 })], { knowledge: vi.fn(async () => "### Source 1: אגוזים\nאגוזי מלך טבעיים, שקדים ואגוזי לוז, בלי מלח ובלי תוספות, בשקיות של חצי קילו") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם אגוזים טבעיים בלי מלח?" } as any, d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect(r.reply).toBe(A20);
+  });
+});
