@@ -2600,6 +2600,9 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
   it("a word alone in the last reply never moves what is in play", async () => {
     const { shownLastIn } = await import("../services/reply-engine/v3/cards");
     expect(shownLastIn("ההיילייטר מעולה לערב", NEA_CAT, HOSTS)).toBeNull();
+    // A one- or two-word title is an ordinary word too: never "shown" by being written.
+    expect(shownLastIn("השימר מעולה לערב", [...NEA_CAT, { ref: "9", title: "שימר", url: null, handle: null }, { ref: "10", title: "מברשת איפור", url: null, handle: null }], HOSTS)).toBeNull();
+    expect(shownLastIn("יש לנו מברשת איפור רכה", [{ ref: "10", title: "מברשת איפור", url: null, handle: null }], HOSTS)).toBeNull();
     expect(shownLastIn(`${HL_NAME} ו-${SHIMMER.title}`, NEA_CAT, HOSTS)).toEqual({ product: SHIMMER });
   });
   it("the focus product and its variations are read side by side", async () => {
