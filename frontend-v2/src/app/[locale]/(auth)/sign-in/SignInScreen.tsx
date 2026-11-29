@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 
 import { cancelAppTrip } from '@/api/client/app-sign-in';
 
+import { GoogleConnecting } from '@/features/auth/GoogleConnecting';
 import { SignInPanel, type SignInScreenName } from '@/features/auth/SignInPanel';
 import { appPath } from '@/lib/base-path';
 import { safeInternalPath } from '@/lib/safe-url';
@@ -88,6 +89,13 @@ export function SignInScreen({
   readonly footnote: ReactNode;
 }) {
   const [screen, setScreen] = useState<SignInScreenName>('signIn');
+  /*
+   * ★ The app's Google trip, from the press to the inbox (2026-11-29): the
+   *   auth browser covers the page while it is up; when it closes, this
+   *   covers the form through the redeem until the navigation replaces the
+   *   page. Off again only when the trip did not sign in.
+   */
+  const [connecting, setConnecting] = useState(false);
   useEffect(() => {
     if (staleAppTrip) void cancelAppTrip();
   }, [staleAppTrip]);
@@ -109,6 +117,7 @@ export function SignInScreen({
         // The page's own language, read when pressed (the path's first segment).
         const head = window.location.pathname.split('/').slice(1, 3);
         const locale = head.includes('en') ? 'en' : 'he';
+        setConnecting(true);
         // The person's own language, when the sign-in record names one (as on the web).
         let theirs = null as SignInLocale | null;
         const outcome = await signInWithGoogleInApp(locale, (l) => {
@@ -117,6 +126,8 @@ export function SignInScreen({
         if (outcome === 'signed_in') {
           const landing = landingInApp(returnTo, theirs ?? locale);
           window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
+        } else {
+          setConnecting(false);
         }
         return outcome;
       }
@@ -124,6 +135,7 @@ export function SignInScreen({
 
   return (
     <div className={styles.frame}>
+      {connecting ? <GoogleConnecting /> : null}
       <aside className={styles.editorial}>
         {brand}
 

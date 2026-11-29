@@ -1,0 +1,22 @@
+@layer features {
+  .connecting {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-overlay);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-16);
+    padding: var(--space-32);
+    background-color: var(--frame-base);
+    color: var(--frame-text);
+    font-family: var(--font-sans);
+  }
+
+  .word {
+    margin: 0;
+    font-size: var(--font-size-meta);
+    color: var(--frame-text-muted);
+  }
+}

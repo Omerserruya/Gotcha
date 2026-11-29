@@ -54,6 +54,10 @@ vi.mock('@/features/auth/SignInPanel', () => ({
 }));
 
 const appGoogle = vi.hoisted(() => ({ available: false }));
+vi.mock('@/features/auth/GoogleConnecting', () => ({
+  GoogleConnecting: () => <div data-testid="google-connecting" />,
+}));
+
 const signInWithGoogleInApp = vi.hoisted(() => vi.fn());
 vi.mock('@/shell/mobile/app-google', () => ({
   appGoogleAvailable: () => appGoogle.available,
@@ -299,6 +303,46 @@ describe('★★ the app lands in the person’s language, as the web does (Alea
     await userEvent.click(screen.getByRole('button', { name: 'native google' }));
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
     expect(String(assign.mock.calls[0]![0])).toMatch(/\/en\/m\/inbox$/);
+    appGoogle.available = false;
+  });
+});
+
+describe('★★ the app’s Google trip shows one connecting screen, never the form (2026-11-29)', () => {
+  const assign = vi.fn();
+  const atSignIn = () =>
+    Object.defineProperty(window, 'location', {
+      value: { assign, pathname: '/he/sign-in', origin: 'https://app.gotcha.co.il' },
+      writable: true,
+      configurable: true,
+    });
+
+  it('★★ from the press through the redeem, and it stays up into the navigation', async () => {
+    appGoogle.available = true;
+    atSignIn();
+    assign.mockReset();
+    let finish: (outcome: string) => void = () => {};
+    signInWithGoogleInApp.mockImplementation(
+      () => new Promise<string>((resolve) => (finish = resolve)),
+    );
+    show();
+    expect(screen.queryByTestId('google-connecting')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    expect(await screen.findByTestId('google-connecting')).toBeInTheDocument();
+    finish('signed_in');
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    appGoogle.available = false;
+  });
+
+  it.each(['cancelled', 'failed'])('⚠ and goes when the trip %s, back to the form', async (outcome) => {
+    appGoogle.available = true;
+    atSignIn();
+    assign.mockReset();
+    signInWithGoogleInApp.mockImplementation(async () => outcome);
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    await waitFor(() => expect(screen.queryByTestId('google-connecting')).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
     appGoogle.available = false;
   });
 });
