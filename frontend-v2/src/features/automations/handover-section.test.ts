@@ -8,6 +8,8 @@ import { defaultData } from './graph';
 import {
   ASSIGN_CHOICES,
   MAX_HANDOVER_TEXT,
+  outsideHoursOf,
+  withOutsideHours,
   assignChoiceOf,
   firstMessageProblem,
   readHandover,
@@ -138,5 +140,27 @@ describe('★★ a refused hand-over is said by its cause (Backend 39ebfd7f)', (
     ]) {
       expect(typeof issues[key]).toBe('string');
     }
+  });
+});
+
+describe('★★ outside business hours (Omer, 29.11; Backend)', () => {
+  it('absent reads as "handover"; picking writes it; anything else reads as absent', () => {
+    expect(outsideHoursOf(readHandover({}))).toBe('handover');
+    expect(withOutsideHours({}, 'defer')).toEqual({ outsideHours: 'defer' });
+    expect(readHandover({ outsideHours: 'defer' })).toEqual({ outsideHours: 'defer' });
+    expect(readHandover({ outsideHours: 'later' })).toEqual({});
+  });
+
+  it('★ changing who gets it keeps the outside-hours choice and the message', () => {
+    expect(
+      withAssignChoice(
+        { outsideHours: 'defer', firstMessage: { enabled: true, text: 'Hi' } },
+        'department',
+      ),
+    ).toEqual({
+      outsideHours: 'defer',
+      firstMessage: { enabled: true, text: 'Hi' },
+      assign: { kind: 'department', departmentId: '' },
+    });
   });
 });

@@ -34,6 +34,7 @@ export default async function Page({
             templates: read.templates,
             numbers: read.numbers,
             accounts: read.accounts,
+            hours: read.hours,
           }}
         />
       ) : (

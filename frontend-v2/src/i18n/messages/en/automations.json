@@ -584,7 +584,17 @@
       "onlyPerson": "Sent only when the conversation lands on a specific person.",
       "noSender": "With “The whole team” there is no one to send it as, so it isn’t sent.",
       "empty": "Write the message, or turn the first message off.",
-      "tooLong": "The message is too long: up to {max, number} characters."
+      "tooLong": "The message is too long: up to {max, number} characters.",
+      "outsideHours": {
+        "title": "Outside business hours",
+        "option": {
+          "handover": "Hand over, and tell the customer when they’ll hear back",
+          "defer": "The bot keeps handling it, and the team is alerted when you open"
+        },
+        "hint": "Business hours are set in your <link>workspace settings</link>.",
+        "noHours": "No business hours are set yet, so this has no effect until they are.",
+        "silent": "Per your workspace settings, GOTCHA doesn’t answer outside business hours, so this has no effect."
+      }
     }
   },
   "runLog": {

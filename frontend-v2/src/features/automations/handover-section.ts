@@ -31,7 +31,16 @@ export type HandoverAssign =
 export interface Handover {
   readonly assign?: HandoverAssign;
   readonly firstMessage?: { readonly enabled: boolean; readonly text: string };
+  /**
+   * Outside business hours (Omer, 29.11; Backend): hand over and tell the
+   * customer when they will hear back (the default, today), or keep the bot on
+   * it and hold the team's alert until the business opens. Absent: "handover".
+   */
+  readonly outsideHours?: OutsideHours;
 }
+
+export const OUTSIDE_HOURS = ['handover', 'defer'] as const;
+export type OutsideHours = (typeof OUTSIDE_HOURS)[number];
 
 /** The three answers to "who gets the conversation". */
 export const ASSIGN_CHOICES = ['none', 'user', 'department'] as const;
@@ -47,7 +56,11 @@ const text = (raw: unknown): string => (typeof raw === 'string' ? raw : '');
 export function readHandover(raw: unknown): Handover {
   const h = record(raw);
   if (!h) return {};
-  const out: { assign?: HandoverAssign; firstMessage?: Handover['firstMessage'] } = {};
+  const out: {
+    assign?: HandoverAssign;
+    firstMessage?: Handover['firstMessage'];
+    outsideHours?: OutsideHours;
+  } = {};
   const a = record(h.assign);
   if (a?.kind === 'none') out.assign = { kind: 'none' };
   else if (a?.kind === 'user') out.assign = { kind: 'user', userId: text(a.userId) };
@@ -55,6 +68,8 @@ export function readHandover(raw: unknown): Handover {
     out.assign = { kind: 'department', departmentId: text(a.departmentId) };
   const m = record(h.firstMessage);
   if (m) out.firstMessage = { enabled: m.enabled === true, text: text(m.text) };
+  if (h.outsideHours === 'handover' || h.outsideHours === 'defer')
+    out.outsideHours = h.outsideHours;
   return out;
 }
 
@@ -64,7 +79,10 @@ export function assignChoiceOf(h: Handover): AssignChoice {
 
 /** A new answer to "who gets it". Switching kind starts its picker empty. */
 export function withAssignChoice(h: Handover, choice: AssignChoice): Handover {
-  const rest: Handover = h.firstMessage ? { firstMessage: h.firstMessage } : {};
+  // Everything but who gets it (the first message, outside hours) is kept.
+  const rest = Object.fromEntries(
+    Object.entries(h).filter(([key]) => key !== 'assign'),
+  ) as Handover;
   if (choice === 'none') return { ...rest, assign: { kind: 'none' } };
   if (choice === 'user')
     return {
@@ -86,6 +104,15 @@ export function withPerson(h: Handover, userId: string): Handover {
 
 export function withDepartment(h: Handover, departmentId: string): Handover {
   return { ...h, assign: { kind: 'department', departmentId } };
+}
+
+/** Written only once someone picks one; absent reads as "handover". */
+export function withOutsideHours(h: Handover, outsideHours: OutsideHours): Handover {
+  return { ...h, outsideHours };
+}
+
+export function outsideHoursOf(h: Handover): OutsideHours {
+  return h.outsideHours ?? 'handover';
 }
 
 export function withFirstMessage(h: Handover, enabled: boolean, body: string): Handover {

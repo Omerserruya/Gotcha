@@ -12,6 +12,7 @@ import type {
 } from '@/api/contracts/automations';
 
 import { UnavailableItem } from '@/design-system/primitives/unavailable/Unavailable';
+import { Link } from '@/i18n/navigation';
 
 import { provisionWebhook } from './automation-actions';
 import {
@@ -34,6 +35,9 @@ import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList
 import {
   ASSIGN_CHOICES,
   MAX_HANDOVER_TEXT,
+  OUTSIDE_HOURS,
+  outsideHoursOf,
+  withOutsideHours,
   assignChoiceOf,
   firstMessageProblem,
   readHandover,
@@ -115,6 +119,8 @@ export interface Choices {
   readonly skills: readonly Named[] | null;
   /** The workspace's numbers and accounts (the hand-over trigger's filter). Optional: older callers. */
   readonly numbers?: readonly Named[] | null;
+  /** Business hours, for the hand-over's "outside business hours"; `null`: unread. */
+  readonly hours?: { readonly configured: boolean; readonly aiSilent: boolean } | null;
   /** Connected, active accounts with their channel: the trigger's channel list. Optional: older callers. */
   readonly accounts?: readonly ChannelAccountRow[] | null;
   /**
@@ -929,6 +935,7 @@ function StepFields({
             onChange={(handover) => set({ handover })}
             members={choices.activeMembers ?? choices.members}
             teams={choices.activeTeams ?? choices.teams}
+            hours={choices.hours ?? null}
           />
         </>
       );
@@ -1571,11 +1578,13 @@ function HandoverSection({
   onChange,
   members,
   teams,
+  hours,
 }: {
   readonly value: unknown;
   readonly onChange: (handover: unknown) => void;
   readonly members: readonly Named[] | null;
   readonly teams: readonly Named[] | null;
+  readonly hours: { readonly configured: boolean; readonly aiSilent: boolean } | null;
 }) {
   const t = useTranslations('automations');
   const h = readHandover(value);
@@ -1628,6 +1637,46 @@ function HandoverSection({
           testid="inspector-handover-department"
         />
       ) : null}
+
+      <div
+        className={styles.checks}
+        role="radiogroup"
+        aria-label={t('inspector.handover.outsideHours.title')}
+        data-testid="inspector-handover-outside"
+      >
+        <span className={styles.fieldLabel}>{t('inspector.handover.outsideHours.title')}</span>
+        {OUTSIDE_HOURS.map((option) => (
+          <label key={option} className={styles.check}>
+            <input
+              type="radio"
+              name="handover-outside"
+              checked={outsideHoursOf(h) === option}
+              onChange={() => onChange(withOutsideHours(h, option))}
+              data-testid={`inspector-handover-outside-${option}`}
+            />
+            {t(`inspector.handover.outsideHours.option.${option}`)}
+          </label>
+        ))}
+      </div>
+      {/* Why it might not apply here: the AI is silent when closed, or no hours are set (Backend). */}
+      {hours?.aiSilent ? (
+        <p className={styles.quiet} data-testid="inspector-handover-outside-note">
+          {t('inspector.handover.outsideHours.silent')}
+        </p>
+      ) : hours && !hours.configured ? (
+        <p className={styles.quiet} data-testid="inspector-handover-outside-note">
+          {t('inspector.handover.outsideHours.noHours')}
+        </p>
+      ) : null}
+      <p className={styles.quiet} data-testid="inspector-handover-outside-hint">
+        {t.rich('inspector.handover.outsideHours.hint', {
+          link: (chunks) => (
+            <Link href="/settings/workspace" data-testid="inspector-handover-hours-link">
+              {chunks}
+            </Link>
+          ),
+        })}
+      </p>
 
       <label className={styles.check}>
         <input

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,7 +79,11 @@ const choices = {
   skills: [],
 };
 
-const show = (data: Record<string, unknown> = {}, locale: 'en' | 'he' = 'en') => {
+const show = (
+  data: Record<string, unknown> = {},
+  locale: 'en' | 'he' = 'en',
+  hours: { configured: boolean; aiSilent: boolean } | null = { configured: true, aiSilent: false },
+) => {
   render(
     <NextIntlClientProvider
       locale={locale}
@@ -96,7 +100,7 @@ const show = (data: Record<string, unknown> = {}, locale: 'en' | 'he' = 'en') =>
         catalog={catalog}
         stats={{}}
         webhook={null}
-        choices={choices}
+        choices={{ ...choices, hours }}
       />
     </NextIntlClientProvider>,
   );
@@ -128,7 +132,9 @@ describe('★★ who gets the conversation', () => {
     expect(screen.getByTestId('inspector-handover-who')).not.toHaveTextContent(
       'As in the general settings',
     );
-    expect(screen.getAllByRole('radio', { name: /team|person|department/i })).toHaveLength(3);
+    expect(within(screen.getByTestId('inspector-handover-who')).getAllByRole('radio')).toHaveLength(
+      3,
+    );
   });
 
   it('★★ a step saved before, with no section, shows the whole team', () => {
@@ -291,5 +297,60 @@ describe('★ in Hebrew', () => {
     fireEvent.click(screen.getByTestId('inspector-handover-message-on'));
     fireEvent.click(screen.getByTestId('inspector-insert-agent'));
     expect(screen.getByTestId('inspector-handover-text')).toHaveValue('{שם הנציג}');
+  });
+});
+
+describe('★★ outside business hours (Omer, 29.11)', () => {
+  it('★★ "hand over" by default; "the bot keeps handling it" is written when picked', async () => {
+    show();
+    expect(screen.getByTestId('inspector-handover-outside-handover')).toBeChecked();
+    fireEvent.click(screen.getByTestId('inspector-handover-outside-defer'));
+    expect((await published()).handover).toEqual({ outsideHours: 'defer' });
+  });
+
+  it('★ the hint links to the workspace’s business hours', () => {
+    show();
+    expect(screen.getByTestId('inspector-handover-outside-hint')).toHaveTextContent(
+      'Business hours are set in your workspace settings.',
+    );
+    expect(screen.getByTestId('inspector-handover-hours-link')).toHaveAttribute(
+      'href',
+      '/settings/workspace',
+    );
+    expect(screen.queryByTestId('inspector-handover-outside-note')).toBeNull();
+  });
+
+  it('★★ no hours set: says it has no effect until they are', () => {
+    show({}, 'en', { configured: false, aiSilent: false });
+    expect(screen.getByTestId('inspector-handover-outside-note')).toHaveTextContent(
+      'No business hours are set yet, so this has no effect until they are.',
+    );
+  });
+
+  it('★★ the AI silent when closed: says it has no effect (Backend)', () => {
+    show({}, 'en', { configured: true, aiSilent: true });
+    expect(screen.getByTestId('inspector-handover-outside-note')).toHaveTextContent(
+      'GOTCHA doesn’t answer outside business hours, so this has no effect.',
+    );
+  });
+
+  it('★ hours unread: the hint alone, no claim either way', () => {
+    show({}, 'en', null);
+    expect(screen.queryByTestId('inspector-handover-outside-note')).toBeNull();
+    expect(screen.getByTestId('inspector-handover-outside-hint')).toBeInTheDocument();
+  });
+
+  it('★ in Hebrew, in Omer’s words', () => {
+    show({}, 'he', { configured: false, aiSilent: false });
+    const group = screen.getByTestId('inspector-handover-outside');
+    expect(group).toHaveTextContent('מחוץ לשעות הפעילות');
+    expect(group).toHaveTextContent('להעביר ולהגיד ללקוח מתי יחזרו אליו');
+    expect(group).toHaveTextContent('הבוט ממשיך לטפל, וההתראה לצוות נשלחת בפתיחה');
+    expect(screen.getByTestId('inspector-handover-outside-hint')).toHaveTextContent(
+      'שעות הפעילות נקבעות בהגדרות של סביבת העבודה.',
+    );
+    expect(screen.getByTestId('inspector-handover-outside-note')).toHaveTextContent(
+      'עדיין לא הוגדרו שעות פעילות, ולכן ההגדרה הזו לא משפיעה עד שיוגדרו.',
+    );
   });
 });

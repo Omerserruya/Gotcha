@@ -38,6 +38,22 @@ vi.mock('@/api/client/server-api', () => ({
   }),
 }));
 vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn() } }));
+const ws = vi.hoisted(() => ({ hours: null as unknown }));
+vi.mock('@/features/workspace/load-workspace', () => ({
+  loadWorkspaceFacts: async () =>
+    ws.hours
+      ? { hours: ws.hours }
+      : {
+          hours: {
+            enabled: true,
+            schedule: {
+              sunday: { enabled: false },
+              monday: { enabled: true, open: '09:00', close: '17:00' },
+            },
+            aiOutsideHours: 'silent',
+          },
+        },
+}));
 vi.mock('@/features/skills/load-skills', () => ({
   loadSkillsLibrary: async () => ({ skills: null }),
 }));
@@ -69,9 +85,34 @@ describe('★★ the hand-over pickers list only who can take one', () => {
       { id: 'w1', channel: 'WHATSAPP', name: 'Sales line' },
       { id: 'i1', channel: 'INSTAGRAM', name: 'teva.shop' },
     ]);
+    // Hours: enabled with an open day is "set" (the worker's rule); silent read too.
+    expect(read.hours).toEqual({ configured: true, aiSilent: true });
     expect(read.numbers).toEqual([
       { id: 'w1', name: 'Sales line' },
       { id: 'i1', name: 'teva.shop' },
     ]);
+  });
+});
+
+describe('★ business hours "set" is the worker’s rule: enabled AND an open day', () => {
+  it('enabled with every day closed is not set; active is not silent', async () => {
+    ws.hours = {
+      enabled: true,
+      schedule: { sunday: { enabled: false }, monday: { enabled: false } },
+      aiOutsideHours: 'active',
+    };
+    const read = await loadBuilder('a1');
+    expect(read.hours).toEqual({ configured: false, aiSilent: false });
+    ws.hours = null;
+  });
+
+  it('turned off is not set, whatever the days say', async () => {
+    ws.hours = {
+      enabled: false,
+      schedule: { monday: { enabled: true } },
+      aiOutsideHours: 'active',
+    };
+    expect((await loadBuilder('a1')).hours).toEqual({ configured: false, aiSilent: false });
+    ws.hours = null;
   });
 });
