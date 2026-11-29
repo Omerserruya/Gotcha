@@ -483,3 +483,58 @@ describe("★ connect blocks settle when the target is connected (read of the th
     expect(blockOf(m, "act_ch").state).toBe("proposed");
   });
 });
+
+describe("★ set_business_hours: the user's own permission, checked here and by the auth service", () => {
+  const hours = { enabled: true, timezone: "Asia/Jerusalem", schedule: { sunday: { enabled: true, open: "09:00", close: "18:00" }, monday: { enabled: true, open: "09:00", close: "18:00" }, tuesday: { enabled: true, open: "09:00", close: "18:00" }, wednesday: { enabled: true, open: "09:00", close: "18:00" }, thursday: { enabled: true, open: "09:00", close: "18:00" }, friday: { enabled: false }, saturday: { enabled: false } } };
+  const hoursBlock = () => proposed("set_business_hours", "write", { days: { friday: { enabled: true, open: "09:00", close: "13:00" } }, timezone: null }, { details: { target: { type: "business_hours", id: null, label: "Business hours" }, before: [], after: [] } });
+  const authReplies = (put: number) => { H.fetchReply = (_u, init) => (init?.method === "PUT" ? { status: put, body: {} } : { status: 200, body: hours }); };
+
+  it("without settings:workspace:update: 403 in the existing shape before any call (ai:employees:update is not enough)", async () => {
+    H.role = "AGENT";
+    H.perms = new Set(["ai:employees:update"]);
+    const { th, m } = seed([hoursBlock()]);
+    const r = await decide(th, m, "act_set_business_hours", { decision: "confirm" });
+    expect(r.status).toBe(403);
+    expect(r.body).toEqual({ error: "Permission denied", code: "PERMISSION_DENIED", permissions: ["settings:workspace:update"] });
+    expect(H.fetches).toHaveLength(0);
+    expect(blockOf(m, "act_set_business_hours").state).toBe("proposed");
+  });
+
+  it("with the permission: written as the user, with their own token (never the internal key), 200 done", async () => {
+    H.role = "AGENT";
+    H.perms = new Set(["settings:workspace:update"]);
+    authReplies(200);
+    const { th, m } = seed([hoursBlock()]);
+    const r = await decide(th, m, "act_set_business_hours", { decision: "confirm" });
+    expect(r.status).toBe(200);
+    expect(r.body.block).toMatchObject({ state: "done", result: { targetType: "business_hours", targetId: "T", linkPath: "/settings" } });
+    expect(H.fetches.map((f) => f.init?.method ?? "GET")).toEqual(["GET", "PUT"]);
+    for (const f of H.fetches) {
+      expect(f.url).toMatch(/\/api\/agents\/settings\/business-hours$/);
+      expect(f.init.headers).toEqual({ Authorization: "Bearer user-token", "Content-Type": "application/json" });
+    }
+  });
+
+  it("the auth service refuses the write (403 or 401): 403 PERMISSION_DENIED, the block failed with not_permitted, audited", async () => {
+    for (const status of [403, 401]) {
+      authReplies(status);
+      const { th, m } = seed([hoursBlock()]);
+      const r = await decide(th, m, "act_set_business_hours", { decision: "confirm" });
+      expect(r.status).toBe(403);
+      expect(r.body).toMatchObject({ error: "Permission denied", code: "PERMISSION_DENIED", permissions: ["settings:workspace:update"], reason: "not_permitted", block: { state: "failed", result: { reason: "not_permitted" } } });
+      expect(blockOf(m, "act_set_business_hours")).toMatchObject({ state: "failed", result: { reason: "not_permitted" } });
+    }
+    expect(H.audits.filter((a) => a.action === "assistant.action.set_business_hours")).toHaveLength(2);
+  });
+
+  it("the proposal tool is not offered to a user without the permission", async () => {
+    H.role = "AGENT";
+    H.perms = new Set(["ai:employees:update"]);
+    authReplies(200);
+    const th = (await request(app()).post("/api/assistant/threads").send({})).body.data;
+    H.script = [tool("propose_set_business_hours", { days: { friday: "09:00-13:00" } }), say("ok")];
+    const r = await sse(request(app()).post(`/api/assistant/threads/${th.id}/messages`).send({ text: "open on friday" }));
+    expect(events(r.body).some((e) => e.event === "action")).toBe(false);
+    expect(H.fetches).toHaveLength(0);
+  });
+});

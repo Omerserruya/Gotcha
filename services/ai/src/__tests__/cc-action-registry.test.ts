@@ -9,7 +9,7 @@ const H = vi.hoisted(() => ({
   agents: [] as any[], kbs: [] as any[], docs: [] as any[], processed: [] as string[], convs: [] as any[],
   updates: [] as any[], fetches: [] as Array<{ url: string; init: any }>,
   hours: { enabled: true, timezone: "Asia/Jerusalem", schedule: { sunday: { enabled: true, open: "09:00", close: "18:00" }, monday: { enabled: true, open: "09:00", close: "18:00" }, tuesday: { enabled: true, open: "09:00", close: "18:00" }, wednesday: { enabled: true, open: "09:00", close: "18:00" }, thursday: { enabled: true, open: "09:00", close: "18:00" }, friday: { enabled: false }, saturday: { enabled: false } } } as any,
-  putStatus: 200, catalog: [] as any[], connected: [] as any[], perms: new Set<string>(),
+  putStatus: 200, getStatus: 200, catalog: [] as any[], connected: [] as any[], perms: new Set<string>(),
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -48,7 +48,7 @@ const refuses = async (kind: string, args: any, c: any = ctx) => { const p = awa
 beforeEach(() => {
   H.agents = [{ id: "ag1", name: "Dana", customGuardrails: ["Be kind"] }];
   H.kbs = [{ id: "kb1", name: "Main" }];
-  H.docs = []; H.processed = []; H.updates = []; H.fetches = []; H.putStatus = 200;
+  H.docs = []; H.processed = []; H.updates = []; H.fetches = []; H.putStatus = 200; H.getStatus = 200;
   H.convs = [{ id: "c1", tenantId: "T", channel: "WHATSAPP", status: "OPEN", customerName: "Noa", customerExternalId: "972", assignedAgentId: null }];
   H.catalog = [{ id: "ic1", slug: "hubspot", name: "HubSpot" }]; H.connected = []; H.perms = new Set();
   setLearningRunner(null);
@@ -56,7 +56,7 @@ beforeEach(() => {
     H.fetches.push({ url, init });
     if (String(url).includes("business-hours")) {
       if (init?.method === "PUT") return { ok: H.putStatus === 200, status: H.putStatus, json: async () => ({}) } as any;
-      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(H.hours)) } as any;
+      return { ok: H.getStatus === 200, status: H.getStatus, json: async () => (H.getStatus === 200 ? JSON.parse(JSON.stringify(H.hours)) : {}) } as any;
     }
     return { ok: true, status: 201, json: async () => ({ data: { id: "msg1" } }) } as any;
   });
@@ -68,7 +68,7 @@ describe("the registry", () => {
     const k = Object.fromEntries(actionKinds().map((d) => [d.kind, d]));
     expect(Object.keys(k).sort()).toEqual(["add_knowledge", "add_rule", "connect_channel", "connect_integration", "learn_from_replies", "reply_to_customer", "set_business_hours"]);
     expect(k.add_rule!.permission).toEqual({ permission: "ai:employees:update", roles: ["ADMIN"] });
-    expect(k.set_business_hours!.permission).toEqual({ permission: "ai:employees:update", roles: ["ADMIN"] });
+    expect(k.set_business_hours!.permission).toEqual({ permission: "settings:workspace:update", roles: ["ADMIN"] });
     expect(k.add_knowledge!.permission).toEqual({ permission: "ai:knowledge:write", roles: ["ADMIN"] });
     expect(k.reply_to_customer!.permission).toEqual({ permission: "conversation:messages:reply", roles: ["ADMIN"] });
     expect(k.learn_from_replies!.permission).toEqual({ permission: null, roles: ["ADMIN"] });
@@ -174,7 +174,8 @@ describe("set_business_hours", () => {
     expect(d.after[0]).toEqual({ key: "sunday", label: "ראשון", value: "סגור" });
     expect(d.after[7]).toEqual({ key: "timezone", label: "אזור זמן", value: "Asia/Jerusalem" });
     expect(H.fetches[0]!.url).toBe("http://auth:4001/api/agents/settings/business-hours");
-    expect(H.fetches[0]!.init.headers).toMatchObject({ Authorization: "Bearer internal-key", "x-tenant-id": "T" });
+    // As the user (their own token), never the internal key.
+    expect(H.fetches[0]!.init.headers).toEqual({ Authorization: "Bearer tok", "Content-Type": "application/json" });
   });
   it("refuses: a bad day, an unknown zone, nothing to change, no change at all", async () => {
     expect(await refuses("set_business_hours", { days: { funday: "09:00-10:00" } })).toMatch(/unknown day/);
@@ -187,13 +188,47 @@ describe("set_business_hours", () => {
     const r = await actionKind("set_business_hours")!.execute!(exec("set_business_hours", { days: { friday: { enabled: true, open: "09:00", close: "13:00" } }, timezone: null }));
     expect(r).toEqual({ state: "done", result: { targetType: "business_hours", targetId: "T", label: "Business hours", linkPath: "/settings" } });
     const put = H.fetches.find((f) => f.init?.method === "PUT")!;
-    expect(put.init.headers).toMatchObject({ Authorization: "Bearer internal-key", "x-tenant-id": "T" });
+    expect(put.init.headers).toEqual({ Authorization: "Bearer tok", "Content-Type": "application/json" });
     const body = JSON.parse(put.init.body);
     expect(body).toMatchObject({ enabled: true, timezone: "Asia/Jerusalem" });
     expect(body.schedule.friday).toEqual({ enabled: true, open: "09:00", close: "13:00" });
     expect(body.schedule.monday).toEqual({ enabled: true, open: "09:00", close: "18:00" });
-    H.putStatus = 403;
+    H.putStatus = 500;
     expect(await actionKind("set_business_hours")!.execute!(exec("set_business_hours", { days: {}, timezone: "UTC" }))).toMatchObject({ state: "failed", reason: "hours_not_saved" });
+  });
+});
+
+describe("set_business_hours as the user (the auth service decides)", () => {
+  const run = () => actionKind("set_business_hours")!.execute!(exec("set_business_hours", { days: {}, timezone: "UTC" }));
+  const denied = { state: "failed", reason: "not_permitted", http: { status: 403, code: "PERMISSION_DENIED", permissions: ["settings:workspace:update"] } };
+  it("auth refuses the write (403 or 401): failed not_permitted, answered as a 403", async () => {
+    H.putStatus = 403;
+    expect(await run()).toEqual(denied);
+    H.putStatus = 401;
+    expect(await run()).toEqual(denied);
+  });
+  it("auth refuses the read: the confirm fails not_permitted, nothing is written; the proposal is refused", async () => {
+    H.getStatus = 403;
+    expect(await run()).toEqual(denied);
+    expect(H.fetches.some((f) => f.init?.method === "PUT")).toBe(false);
+    expect(await refuses("set_business_hours", { days: { friday: "09:00-13:00" } })).toMatch(/not_permitted/);
+  });
+  it("no user token: nothing is called", async () => {
+    expect(await refuses("set_business_hours", { days: { friday: "09:00-13:00" } }, { ...ctx, authToken: undefined })).toMatch(/cannot be read/);
+    expect(await actionKind("set_business_hours")!.execute!({ ...exec("set_business_hours", { days: {}, timezone: "UTC" }), authToken: undefined })).toMatchObject({ state: "failed", reason: "hours_unreadable" });
+    expect(H.fetches).toHaveLength(0);
+  });
+  it("offered only to a user holding settings:workspace:update (or ADMIN)", async () => {
+    const agent = { userId: "u", tenantId: "T", role: "AGENT" } as any;
+    H.perms = new Set(["ai:employees:update"]);
+    let kinds = await allowedActionKinds(agent);
+    expect(kinds).toContain("add_rule");
+    expect(kinds).not.toContain("set_business_hours");
+    expect((await buildSystemAgentTools({ tenantId: "T", actionKinds: kinds })).map((t: any) => t.function.name)).not.toContain("propose_set_business_hours");
+    H.perms = new Set(["settings:workspace:update"]);
+    kinds = await allowedActionKinds(agent);
+    expect(kinds).toContain("set_business_hours");
+    expect((await buildSystemAgentTools({ tenantId: "T", actionKinds: kinds })).map((t: any) => t.function.name)).toContain("propose_set_business_hours");
   });
 });
 

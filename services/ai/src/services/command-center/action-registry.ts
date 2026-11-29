@@ -83,7 +83,7 @@ export interface ExecCtx<I = unknown> {
 
 export type ExecOutcome =
   | { state: "done"; result: ActionDone; details?: unknown }
-  | { state: "failed"; reason: string; details?: unknown; http?: { status: number; code: string } }
+  | { state: "failed"; reason: string; details?: unknown; http?: { status: number; code: string; permissions?: string[] } }
   | { state: "running"; runId: string; done: Promise<{ state: "done" | "failed"; result: ActionResult }> };
 
 export interface ToolSchema { name: string; description: string; parameters: Record<string, unknown> }

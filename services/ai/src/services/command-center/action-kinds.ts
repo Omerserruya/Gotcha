@@ -4,7 +4,7 @@
  * already uses for it:
  *   - add_rule: AIAgent.customGuardrails through normalizeGuardrails (20 rules, 280 characters), as PUT /api/ai-agents/:id/rules
  *   - add_knowledge: a KnowledgeDocument created as POST /api/knowledge-bases/:id/documents does, then processDocument
- *   - set_business_hours: the auth service's PUT /api/agents/settings/business-hours over internal HTTP
+ *   - set_business_hours: the auth service's PUT /api/agents/settings/business-hours, as the confirming user (their own token)
  *   - learn_from_replies: the learning runner (services/learning/learning-port), async
  *   - reply_to_customer: the conversation service's send route, as the confirming user (their own token)
  *   - connect_channel / connect_integration: a link to the existing connect screen, nothing runs
@@ -18,7 +18,6 @@ import {
   MAX_RULE_LEN,
   visibilityClause,
   REAL_CONVERSATION,
-  getInternalServiceKey,
   DAY_KEYS,
   type DayKey,
   type DaySchedule,
@@ -214,25 +213,36 @@ export function hoursFields(cfg: { timezone: string; schedule: Partial<Record<Da
 }
 
 const AUTH_URL = () => (process.env.AUTH_SERVICE_URL || "http://auth:4001").replace(/\/$/, "");
-/** The auth service's business-hours route, as a service (internal bearer + the tenant). */
-async function hoursCall(tenantId: string, method: "GET" | "PUT", body?: unknown): Promise<{ ok: boolean; status: number; json: any }> {
+/**
+ * The auth service's business-hours route, as the confirming user: their own
+ * bearer token (never the internal key), so the auth service checks their
+ * settings:workspace permission itself.
+ */
+async function hoursCall(authToken: string, method: "GET" | "PUT", body?: unknown): Promise<{ ok: boolean; status: number; json: any }> {
   const r = await fetch(`${AUTH_URL()}/api/agents/settings/business-hours`, {
     method,
-    headers: { Authorization: `Bearer ${getInternalServiceKey()}`, "x-tenant-id": tenantId, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${authToken}`, "Content-Type": "application/json" },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(8000),
   });
   return { ok: r.ok, status: r.status, json: await r.json().catch(() => null) };
 }
-async function currentHours(tenantId: string): Promise<{ timezone: string; schedule: Partial<Record<DayKey, DaySchedule>> } | null> {
+type Hours = { timezone: string; schedule: Partial<Record<DayKey, DaySchedule>> };
+const refusedByAuth = (status: number) => status === 401 || status === 403;
+/** The stored hours as this user may read them; "refused" when the auth service says they may not. */
+async function currentHours(authToken: string | undefined): Promise<Hours | "refused" | null> {
+  if (!authToken) return null;
   try {
-    const r = await hoursCall(tenantId, "GET");
+    const r = await hoursCall(authToken, "GET");
+    if (refusedByAuth(r.status)) return "refused";
     if (!r.ok || !r.json?.schedule || typeof r.json.timezone !== "string") return null;
     return { timezone: r.json.timezone, schedule: r.json.schedule };
   } catch {
     return null;
   }
 }
+/** The auth service refused the user: the block fails not_permitted and the route answers 403. */
+const NOT_PERMITTED = { state: "failed" as const, reason: "not_permitted", http: { status: 403, code: "PERMISSION_DENIED", permissions: ["settings:workspace:update"] } };
 const applyHours = (cur: { timezone: string; schedule: Partial<Record<DayKey, DaySchedule>> }, input: HoursInput) => ({
   timezone: input.timezone ?? cur.timezone,
   schedule: Object.fromEntries(DAY_KEYS.map((k) => [k, input.days[k] ?? cur.schedule[k] ?? { enabled: false }])) as Record<DayKey, DaySchedule>,
@@ -241,7 +251,8 @@ const applyHours = (cur: { timezone: string; schedule: Partial<Record<DayKey, Da
 registerActionKind<HoursInput>({
   kind: "set_business_hours",
   presentation: "write",
-  permission: { permission: "ai:employees:update", roles: ["ADMIN"] },
+  // The workspace's own setting: the permission its settings route asks for.
+  permission: { permission: "settings:workspace:update", roles: ["ADMIN"] },
   tool: {
     name: "propose_set_business_hours",
     description:
@@ -272,7 +283,8 @@ registerActionKind<HoursInput>({
     const timezone = str(args?.timezone) || null;
     if (timezone && !validZone(timezone)) return { error: `unknown timezone: ${timezone}` };
     if (!Object.keys(days).length && !timezone) return { error: "say which days or timezone change" };
-    const cur = await currentHours(ctx.tenantId);
+    const cur = await currentHours(ctx.authToken);
+    if (cur === "refused") return { error: "not_permitted: this user may not change the business hours" };
     if (!cur) return { error: "the business hours cannot be read right now" };
     const before = hoursFields(cur, ctx.locale);
     const after = hoursFields(applyHours(cur, { days, timezone }), ctx.locale);
@@ -283,10 +295,12 @@ registerActionKind<HoursInput>({
   toBlock: standardBlock("set_business_hours", "write"),
   async execute(ctx) {
     // Applied to what is stored NOW, through the auth service's own route (it merges the other fields).
-    const cur = await currentHours(ctx.tenantId);
+    const cur = await currentHours(ctx.authToken);
+    if (cur === "refused") return NOT_PERMITTED;
     if (!cur) return { state: "failed", reason: "hours_unreadable" };
     const next = applyHours(cur, ctx.input);
-    const r = await hoursCall(ctx.tenantId, "PUT", { enabled: true, timezone: next.timezone, schedule: next.schedule }).catch(() => null);
+    const r = await hoursCall(ctx.authToken!, "PUT", { enabled: true, timezone: next.timezone, schedule: next.schedule }).catch(() => null);
+    if (r && refusedByAuth(r.status)) return NOT_PERMITTED;
     if (!r?.ok) return { state: "failed", reason: "hours_not_saved" };
     const label = he(ctx.locale) ? "שעות פעילות" : "Business hours";
     return { state: "done", result: { targetType: "business_hours", targetId: ctx.tenantId, label, linkPath: LINKS.businessHours } };

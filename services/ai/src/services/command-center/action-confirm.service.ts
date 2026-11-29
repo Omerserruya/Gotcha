@@ -159,6 +159,10 @@ export async function decideAction(i: DecideInput): Promise<DecideOutcome> {
   const b = await settle(i, outcome.state, result, outcome.details);
   const block = out(b ?? claim.block!);
   if (outcome.state === "failed" && outcome.http) {
+    // The owning service refused this user: the existing permission-denied shape, with the block.
+    if (outcome.http.status === 403) {
+      return { status: 403, body: { error: "Permission denied", code: "PERMISSION_DENIED", permissions: outcome.http.permissions ?? [], reason: outcome.reason, block } };
+    }
     return { status: outcome.http.status, body: { error: "The action could not be carried out", code: outcome.http.code, reason: outcome.reason, block } };
   }
   return { status: 200, body: { block } };
