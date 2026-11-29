@@ -42,7 +42,24 @@ export type LiveResult =
 function refusalOf(cause: unknown): readonly Issue[] | null {
   if (!isApiError(cause) || cause.status !== 422) return null;
   const parsed = refusalSchema.safeParse({ error: 'validation_failed', ...cause.issues });
-  return parsed.success ? [...parsed.data.errors, ...parsed.data.warnings] : [];
+  const issues = parsed.success ? [...parsed.data.errors, ...parsed.data.warnings] : [];
+  /*
+   * A save refused for ONE step (Backend 39ebfd7f, the hand-over section):
+   * `{ error, field: 'nodes', code, nodeId, reason? }`, with no list. Said as
+   * that step's issue, in our words, rather than a bare "couldn't save".
+   */
+  if (issues.length === 0 && cause.code && cause.nodeId) {
+    return [
+      {
+        severity: 'error',
+        code: cause.code,
+        nodeId: cause.nodeId,
+        message: cause.developerMessage ?? '',
+        ...(cause.reason ? { reason: cause.reason } : {}),
+      },
+    ];
+  }
+  return issues;
 }
 
 /**

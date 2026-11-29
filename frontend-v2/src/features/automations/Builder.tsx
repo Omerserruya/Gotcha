@@ -14,7 +14,6 @@ import {
 } from 'react';
 
 import {
-  ISSUE_CODES,
   type Automation,
   type AutomationEdge,
   type AutomationNode,
@@ -60,6 +59,7 @@ import {
   type Graph,
 } from './graph';
 import { DeleteAutomation } from './DeleteAutomation';
+import { issueWords } from './issue-words';
 import { routeNames, savedName, shownName } from './shown-name';
 import { Inspector, type Choices } from './Inspector';
 import { nodeIcon } from './node-icons';
@@ -483,10 +483,10 @@ export function Builder({
     }
   };
 
-  const issueText = (issue: Issue) =>
-    (ISSUE_CODES as readonly string[]).includes(issue.code)
-      ? t(`issues.${issue.code}` as 'issues.no_steps')
-      : issue.message;
+  const issueText = (issue: Issue) => {
+    const words = issueWords(issue);
+    return words ? t(words.key as 'issues.no_steps', words.values) : issue.message;
+  };
 
   const libraryGroups = (catalog?.groups ?? []).filter((g) => g.key !== 'trigger');
   const runs = automation.stats.runsThisWeek;

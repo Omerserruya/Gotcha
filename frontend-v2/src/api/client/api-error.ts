@@ -111,6 +111,8 @@ export interface ApiErrorInit {
   readonly field?: string;
   /** A refusal's own reason, bound and place (`GUARDRAILS_INVALID`'s `reason`, `max`, `index`). */
   readonly reason?: string;
+  /** The automation step a refusal is about, where the route names one. */
+  readonly nodeId?: string;
   readonly max?: number;
   /**
    * `detail` when a route sends it as a SENTENCE, not a record (the email
@@ -167,6 +169,8 @@ export class ApiError extends Error {
   readonly field?: string;
   /** A refusal's own reason, bound and place (`GUARDRAILS_INVALID`'s `reason`, `max`, `index`). */
   readonly reason?: string;
+  /** The automation step a refusal is about, where the route names one. */
+  readonly nodeId?: string;
   readonly max?: number;
   /**
    * `detail` when a route sends it as a SENTENCE, not a record (the email
@@ -216,6 +220,7 @@ export class ApiError extends Error {
     this.retryAfterSeconds = init.retryAfterSeconds;
     this.field = init.field;
     this.reason = init.reason;
+    this.nodeId = init.nodeId;
     this.max = init.max;
     this.detailText = init.detailText;
     this.index = init.index;

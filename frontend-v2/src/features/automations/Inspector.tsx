@@ -30,6 +30,17 @@ import {
 } from './graph';
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
+import {
+  ASSIGN_CHOICES,
+  MAX_HANDOVER_TEXT,
+  assignChoiceOf,
+  firstMessageProblem,
+  readHandover,
+  withAssignChoice,
+  withDepartment,
+  withFirstMessage,
+  withPerson,
+} from './handover-section';
 
 /** The route's limits (`LIMITS`): enforced here, where they are typed. */
 const LIMITS = { buttons: 3, buttonTitle: 20, listOptions: 10, listTitle: 24 } as const;
@@ -94,6 +105,12 @@ export interface Choices {
   readonly skills: readonly Named[] | null;
   /** The workspace's numbers and accounts (the hand-over trigger's filter). Optional: older callers. */
   readonly numbers?: readonly Named[] | null;
+  /**
+   * Who a hand-over may land on: active members and active departments only
+   * (Backend 39ebfd7f refuses anyone else). Optional: older callers.
+   */
+  readonly activeMembers?: readonly Named[] | null;
+  readonly activeTeams?: readonly Named[] | null;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -518,9 +535,12 @@ function SentAs({
 function AssigneeWords({
   text,
   onChange,
+  hint = true,
 }: {
   readonly text: string;
   readonly onChange: (text: string) => void;
+  /** The send-message step's "sent only when…" line; the hand-over says its own. */
+  readonly hint?: boolean;
 }) {
   const t = useTranslations('automations');
   const locale = useLocale();
@@ -539,9 +559,11 @@ function AssigneeWords({
   const preview = assigneePreview(text, t('inspector.sampleAgent'), t('inspector.sampleBusiness'));
   return (
     <>
-      <p className={styles.quiet} data-testid="inspector-sent-as-hint">
-        {t('inspector.sentAsHint')}
-      </p>
+      {hint ? (
+        <p className={styles.quiet} data-testid="inspector-sent-as-hint">
+          {t('inspector.sentAsHint')}
+        </p>
+      ) : null}
       <span className={styles.variables}>
         {(['agent', 'business'] as const).map((which) => (
           <button
@@ -878,13 +900,21 @@ function StepFields({
     }
     case 'hand_to_ai':
       return (
-        <Pick
-          label={t('inspector.employee')}
-          value={str(d.aiAgentId)}
-          options={choices.employees}
-          onChange={(aiAgentId) => set({ aiAgentId })}
-          testid="inspector-employee"
-        />
+        <>
+          <Pick
+            label={t('inspector.employee')}
+            value={str(d.aiAgentId)}
+            options={choices.employees}
+            onChange={(aiAgentId) => set({ aiAgentId })}
+            testid="inspector-employee"
+          />
+          <HandoverSection
+            value={d.handover}
+            onChange={(handover) => set({ handover })}
+            members={choices.activeMembers ?? choices.members}
+            teams={choices.activeTeams ?? choices.teams}
+          />
+        </>
       );
     case 'run_skill':
       return (
@@ -1445,4 +1475,119 @@ function TriggerFields({
     default:
       return <p className={styles.quiet}>{t('inspector.triggerAsIs')}</p>;
   }
+}
+
+/**
+ * The hand_to_ai step's "when the employee hands over to a person" (Omer,
+ * 29.11): who gets the conversation, and an optional first message to the
+ * customer in that person's name. The shape and its rules: handover-section.ts.
+ */
+function HandoverSection({
+  value,
+  onChange,
+  members,
+  teams,
+}: {
+  readonly value: unknown;
+  readonly onChange: (handover: unknown) => void;
+  readonly members: readonly Named[] | null;
+  readonly teams: readonly Named[] | null;
+}) {
+  const t = useTranslations('automations');
+  const h = readHandover(value);
+  const choice = assignChoiceOf(h);
+  const message = h.firstMessage;
+  const problem = firstMessageProblem(h);
+  return (
+    <section className={styles.field} data-testid="inspector-handover">
+      <span className={styles.fieldLabel}>{t('inspector.handover.title')}</span>
+      <div
+        className={styles.checks}
+        role="radiogroup"
+        aria-label={t('inspector.handover.who')}
+        data-testid="inspector-handover-who"
+      >
+        <span className={styles.fieldLabel}>{t('inspector.handover.who')}</span>
+        {ASSIGN_CHOICES.map((option) => (
+          <label key={option} className={styles.check}>
+            <input
+              type="radio"
+              name="handover-who"
+              checked={choice === option}
+              onChange={() => onChange(withAssignChoice(h, option))}
+              data-testid={`inspector-handover-who-${option}`}
+            />
+            {t(`inspector.handover.option.${option}`)}
+          </label>
+        ))}
+      </div>
+      {choice === 'inherit' || choice === 'none' || choice === 'department' ? (
+        <p className={styles.quiet} data-testid="inspector-handover-hint">
+          {t(`inspector.handover.hint.${choice}`)}
+        </p>
+      ) : null}
+      {h.assign?.kind === 'user' ? (
+        <Pick
+          label={t('inspector.handover.person')}
+          value={h.assign.userId}
+          options={members}
+          onChange={(userId) => onChange(withPerson(h, userId))}
+          testid="inspector-handover-person"
+        />
+      ) : null}
+      {h.assign?.kind === 'department' ? (
+        <Pick
+          label={t('inspector.handover.department')}
+          value={h.assign.departmentId}
+          options={teams}
+          onChange={(departmentId) => onChange(withDepartment(h, departmentId))}
+          testid="inspector-handover-department"
+        />
+      ) : null}
+
+      <label className={styles.check}>
+        <input
+          type="checkbox"
+          checked={message?.enabled === true}
+          onChange={(e) => onChange(withFirstMessage(h, e.target.checked, message?.text ?? ''))}
+          data-testid="inspector-handover-message-on"
+        />
+        {t('inspector.handover.firstMessage')}
+      </label>
+      {message?.enabled ? (
+        <>
+          <textarea
+            value={message.text}
+            rows={3}
+            maxLength={MAX_HANDOVER_TEXT}
+            dir="auto"
+            aria-label={t('inspector.handover.firstMessage')}
+            onChange={(e) => onChange(withFirstMessage(h, true, e.target.value))}
+            data-testid="inspector-handover-text"
+          />
+          <span className={styles.quiet} data-testid="inspector-handover-count">
+            {t('inspector.handover.count', {
+              count: message.text.length,
+              max: MAX_HANDOVER_TEXT,
+            })}
+          </span>
+          <AssigneeWords
+            text={message.text}
+            onChange={(text) => onChange(withFirstMessage(h, true, text))}
+            hint={false}
+          />
+          <p className={styles.quiet} data-testid="inspector-handover-only-person">
+            {choice === 'none'
+              ? t('inspector.handover.noSender')
+              : t('inspector.handover.onlyPerson')}
+          </p>
+          {problem ? (
+            <p className={styles.problem} role="alert" data-testid="inspector-handover-problem">
+              {t(`inspector.handover.${problem}`, { max: MAX_HANDOVER_TEXT })}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </section>
+  );
 }

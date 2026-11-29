@@ -178,6 +178,9 @@ export const automationOneSchema = z.object({ data: automationSchema });
 export const ISSUE_CODES = [
   /** Backend 8d8efa43: after "continue on WhatsApp" (phone), only a template sends. */
   'template_only_after_whatsapp_continue',
+  /* Backend 39ebfd7f: the hand_to_ai step's hand-over section (`reason` names which). */
+  'handover_invalid',
+  'text_too_long',
   'no_trigger',
   'trigger_node',
   'no_steps',
