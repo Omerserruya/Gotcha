@@ -9,18 +9,16 @@
  *   - reply_to_customer: the conversation service's send route, as the confirming user (their own token)
  *   - connect_channel / connect_integration: a link to the existing connect screen, nothing runs
  */
+// Deep import: the limits are read when this module loads (the tools' text), and many tests mock the shared barrel.
+import { MAX_RULES, MAX_RULE_LEN } from "@chatcenter/shared/src/lib/guardrails";
+import { DAY_KEYS, type DayKey, type DaySchedule } from "@chatcenter/shared/src/lib/business-hours";
 import {
   prisma,
   normalizeGuardrails,
   readGuardrails,
   GuardrailsError,
-  MAX_RULES,
-  MAX_RULE_LEN,
   visibilityClause,
   REAL_CONVERSATION,
-  DAY_KEYS,
-  type DayKey,
-  type DaySchedule,
   type Viewer,
 } from "@chatcenter/shared";
 import { processDocument } from "../embedding.service";
