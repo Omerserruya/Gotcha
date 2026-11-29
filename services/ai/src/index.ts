@@ -53,6 +53,7 @@ import industryPacksRoutes from "./routes/industry-packs";
 import fieldDefinitionsRoutes from "./routes/field-definitions";
 import intelligenceReviewsRoutes from "./routes/intelligence-reviews";
 import historicalImportRoutes from "./routes/historical-import";
+import learningRoutes from "./routes/learning";
 import customerSnapshotRoutes from "./routes/customer-snapshot";
 import crmAutoLinkRoutes from "./routes/crm-auto-link";
 import customerSummaryRoutes from "./routes/customer-summary";
@@ -198,6 +199,8 @@ app.use("/api/industry-packs", industryPacksRoutes);
 app.use("/api/field-definitions", fieldDefinitionsRoutes);
 app.use("/api/intelligence-reviews", intelligenceReviewsRoutes);
 app.use("/api/historical-imports", historicalImportRoutes);
+// Daily learning from the team's own replies (item 2): reads, undo, the switch.
+app.use("/api/learning", learningRoutes);
 app.use("/api/customer-snapshot", customerSnapshotRoutes);
 app.use("/api/crm", crmAutoLinkRoutes);
 app.use("/api/customer-summary", customerSummaryRoutes);
@@ -249,6 +252,9 @@ startVoicePostCallWorker();
 startPostChatSubscriber();
 import { startConversationAnalysisSweeper } from "./services/conversation-analysis.service";
 startConversationAnalysisSweeper().catch((err) => console.error("[conversation-analysis] sweeper failed to start:", err?.message));
+// Daily learning: loading the module sets the learning runner (learning-port.ts) the Command Center calls.
+import { startDailyLearning } from "./services/learning/daily-learning.service";
+startDailyLearning().catch((err) => console.error("[daily-learning] job failed to start:", err?.message));
 startIntelligenceLiveSubscriber();
 startCommerceCacheSubscriber();
 startLiveRunnerSupervisor();

@@ -162,6 +162,11 @@ export const AuditAction = {
   // answer has to name the person who approved it and the conversations it came
   // from.
   KNOWLEDGE_HISTORICAL_APPROVED: "knowledge.historical_approved",
+  // Daily learning (services/ai learning): a knowledge document or an employee
+  // rule learned from what a PERSON answered a customer, and its undo. The row
+  // names the run and the conversations it came from.
+  LEARNING_ITEM_LEARNED: "learning.item_learned",
+  LEARNING_ITEM_UNDONE: "learning.item_undone",
   // ── The rate money is charged at ──
   // Platform-level (tenantId "platform"). These decide what every Israeli
   // customer's card is debited, so they are audited separately from pricing:
