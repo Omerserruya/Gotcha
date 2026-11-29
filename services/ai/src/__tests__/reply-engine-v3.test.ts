@@ -2800,7 +2800,7 @@ describe("★ A: a wider search before handing over for something not found (202
     const d = deps([respond({ reply: "פתוחים ראשון עד חמישי." })], { knowledge });
     const r = await runV3Turn(hoursTurn(), d);
     expect(String((knowledge.mock.calls[0] as any)[1])).toContain("מה הכתובת של החנות ומתי נפתח?");
-    expect((r.trace as any).followUpQuery).toBe(true);
+    expect((r.trace as any).followUpQuery).toBe("מה הכתובת של החנות ומתי נפתח?");
   });
   it("★ looked for her words only, then a hand-over for what was not found: one wider search, and the answer from it", async () => {
     const knowledge = vi.fn().mockResolvedValueOnce("כתובת: רחוב הרצל 1.").mockResolvedValueOnce("שעות פעילות: ראשון עד חמישי.");
@@ -2808,7 +2808,7 @@ describe("★ A: a wider search before handing over for something not found (202
     const r = await runV3Turn(hoursTurn(), d);
     expect(knowledge).toHaveBeenCalledTimes(2);
     expect(String((d.generate.mock.calls[1] as any)[0].messages.at(-1).content)).toMatch(/wider search[\s\S]*ראשון עד חמישי/);
-    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ knowledge: true, wider: true, found: 1 });
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ knowledge: true, wider: true, found: 1, query: expect.stringContaining("ומתי נפתח?") });
     expect(r.handoff).toBeNull();
     expect(r.reply).toBe("פתוחים ראשון עד חמישי.");
   });
@@ -2817,7 +2817,7 @@ describe("★ A: a wider search before handing over for something not found (202
     const d = deps([respond({ reply: "", handoff: "missing_fact: opening hours not listed" })], { knowledge });
     const r = await runV3Turn(hoursTurn(), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ wider: true, found: 0 });
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ wider: true, found: 0, read: 1, titles: [] });
     expect(r.handoff).not.toBeNull();
   });
   it("★ the customer asked for a person: no wider search", async () => {

@@ -889,7 +889,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
-  if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = true;
+  if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
   const call = async (choice: any) => {
     live();
@@ -1053,7 +1053,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const had = new Set([...sources.values()].map((x) => String(x?.text ?? "")));
       const renum = more.blocks.filter((b) => !had.has(String(more.sources.get(b.id)?.text ?? "\u0000"))).map((b) => ({ ...b, id: `L${b.id}` }));
       for (const b of renum) sources.set(b.id, { ...(more.sources.get(b.id.slice(1)) as V3Source), id: b.id });
-      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length, ...(wider ? { wider: true } : {}) };
+      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length, read: more.blocks.length, query: recent.slice(0, 160), titles: renum.slice(0, 4).map((b) => String(b.title ?? "").slice(0, 60)), ...(wider ? { wider: true } : {}) };
       if (renum.length) {
         messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
