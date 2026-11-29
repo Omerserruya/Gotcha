@@ -5,6 +5,8 @@ import { randomUUID } from "crypto";
 import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
 import { visibilityClause } from "../lib/conversation-visibility";
+// The handler's queue clause, deep-imported from its import-free file (as the visibility rule is).
+import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
 import { unreadStates } from "../lib/unread-state";
 import { waitingSinceFor } from "../lib/waiting-since";
@@ -139,6 +141,8 @@ export interface ConversationFilters {
   userRole?: string;
   userId?: string;
   userDepartmentId?: string;
+  /** Support mode (req.user.support): sees everything, as the visibility rule says. */
+  userSupport?: boolean;
 }
 
 /** The business-hours time zone: the workspace's days are cut there. */
@@ -160,7 +164,7 @@ const AUTOMATED_HANDLERS = ["ai_agent", "flow"];
  * can never disagree with the rows it counts. No cursor: that is the page's.
  */
 export async function listWhere(tenantId: string, filters: ConversationFilters): Promise<any> {
-  const { status, assignedAgentId, channel, departmentId, search, includeAutomated = false, automatedOnly = false, excludeClosed = false, view, from, to, userRole, userId, userDepartmentId, hideIrrelevant = false } = filters;
+  const { status, assignedAgentId, channel, departmentId, search, includeAutomated = false, automatedOnly = false, excludeClosed = false, view, from, to, userRole, userId, userDepartmentId, userSupport, hideIrrelevant = false } = filters;
   const where: any = { tenantId };
   if (view === "irrelevant") {
     // The "not relevant" view: those labels only, any status, automated included.
@@ -173,6 +177,8 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     // automation rule come from the definition, not from the query.
     const { AND: inner, ...flat } = waitingForPersonClause();
     where.AND = [{ ...flat, ...inner[0] }];
+    // A handled account's waiting conversations are its handler's queue only, for everyone (2026-11-29).
+    if (userId) where.AND.push(handlerQueueClause(userId));
   } else if (status && view !== "irrelevant") where.status = status;
   if (view === "queue" || view === "irrelevant") {
     // Fully defined above.
@@ -259,7 +265,7 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
   // conversation (lib/merged-thread.ts): one customer, one row in the inbox.
   (where.AND as unknown[]).push({ NOT: mergedAwayWhere() });
 
-  const visibility = visibilityClause({ userId: userId!, role: userRole, departmentId: userDepartmentId });
+  const visibility = visibilityClause({ userId: userId!, role: userRole, departmentId: userDepartmentId, ...(userSupport ? { support: true } : {}) });
   if (visibility) where.OR = visibility;
 
   if (search) {

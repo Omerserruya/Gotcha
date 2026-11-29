@@ -201,7 +201,9 @@ export async function assignOnAiHandover(tenantId: string, conversationId: strin
     if (!conv || conv.isTest || String(conv.customerExternalId ?? "").startsWith("sandbox:")) return none;
     const policy = await policyFor(tenantId, aiAgentId ?? null, conv.channelAccountId, conversationId, db);
     if (conv.assignedAgentId) return { assignedAgentId: conv.assignedAgentId, departmentId: null, via: "none", policy };
-    const target = policy.assign.value;
+    // The account's handler, an active member, wins over the step's assign and every stored level (2026-11-29).
+    const handler = await activeChannelHandler(tenantId, conv.channelAccountId, db);
+    const target: HandoverTarget = handler ? { kind: "user", userId: handler } : policy.assign.value;
 
     if (target.kind === "user") {
       const user = await db.user.findFirst({ where: { id: target.userId, tenantId, kind: "member", isActive: true }, select: { id: true } });
@@ -233,6 +235,39 @@ export async function assignOnAiHandover(tenantId: string, conversationId: strin
   } catch (err: any) {
     console.warn(`[handover-assign] conv=${conversationId}: ${err?.message ?? err}`);
     return none;
+  }
+}
+
+/**
+ * The channel account's handler (ChannelAccount.handlerUserId, 2026-11-29) when that is an active member of this
+ * workspace, else null (no handler, or one who is gone or inactive: ignored). Never throws.
+ */
+export async function activeChannelHandler(tenantId: string, channelAccountId: string | null | undefined, db: any = prisma): Promise<string | null> {
+  if (!channelAccountId) return null;
+  try {
+    const account = await db.channelAccount.findFirst({ where: { id: channelAccountId, tenantId }, select: { handlerUserId: true } });
+    if (!account?.handlerUserId) return null;
+    const user = await db.user.findFirst({ where: { id: account.handlerUserId, tenantId, kind: "member", isActive: true }, select: { id: true } });
+    return user?.id ?? null;
+  } catch (err: any) {
+    console.warn(`[handover-assign] handler unreadable account=${channelAccountId}: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
+/**
+ * After an AI hand-over that automations handled and left with nobody assigned: the account's active handler gets
+ * it (as assignOnAiHandover gives it). Returns whom it assigned, or null. Never moves an assigned conversation.
+ */
+export async function assignChannelHandler(tenantId: string, conversationId: string, db: any = prisma): Promise<string | null> {
+  try {
+    const conv = await db.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true, assignedAgentId: true, isTest: true, customerExternalId: true } });
+    if (!conv || conv.assignedAgentId || conv.isTest || String(conv.customerExternalId ?? "").startsWith("sandbox:")) return null;
+    const handler = await activeChannelHandler(tenantId, conv.channelAccountId, db);
+    return handler && (await assignTo(db, tenantId, conversationId, handler, null)) ? handler : null;
+  } catch (err: any) {
+    console.warn(`[handover-assign] handler assign conv=${conversationId}: ${err?.message ?? err}`);
+    return null;
   }
 }
 

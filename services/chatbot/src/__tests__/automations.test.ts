@@ -28,6 +28,8 @@ function m(row: any, where: any): boolean {
     if (k === "OR") return (v as any[]).some((w) => m(row, w));
     if (k === "AND") return (v as any[]).every((w) => m(row, w));
     if (k === "run") return m(H.db.automationRun.find((r) => r.id === row.runId) ?? {}, v);
+    // The visibility rule's channel handler item (2026-11-29): a to-one relation, absent on these rows.
+    if (k === "channelAccount") return row.channelAccount != null && m(row.channelAccount, v);
     if (v instanceof Date) return +row[k] === +v;
     if (v && typeof v === "object") {
       if ("in" in v) return v.in.includes(row[k]);

@@ -2,7 +2,7 @@ import { toolCallRecord } from "@chatcenter/shared/src/lib/tool-call-record";
 import { routingWithdrawn, releaseWithdrawnRouting } from "./routing-withdrawn.service";
 import { localizedFallback } from "./escalation-language";
 import { emitEscalated, emitAssigned } from "./notifications-emit";
-import { assignOnAiHandover, handoverMessageFor } from "@chatcenter/shared/src/lib/handover-assignment";
+import { assignOnAiHandover, handoverMessageFor, assignChannelHandler } from "@chatcenter/shared/src/lib/handover-assignment";
 import { sendHandoverGreeting } from "./handover-greeting.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
@@ -1275,9 +1275,15 @@ export async function escalateToHuman(
   }
   // Whom it goes to (2026-11-26, Omer: NE'A): the hand-over policy of this number, this employee or the workspace;
   // with none set, a workspace of one gives it to that one (sole-member.ts), as before.
-  const assignment = automated
-    ? { assignedAgentId: ((await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null) as string | null, departmentId: null, via: "automation" as const, policy: null }
-    : await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
+  // Automations that left it with nobody: the account's active handler, if it has one (2026-11-29).
+  const automatedAssignment = async () => {
+    const current = (await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null;
+    const handler = current ? null : await assignChannelHandler(tenantId, conversationId);
+    return handler
+      ? { assignedAgentId: handler as string | null, departmentId: null, via: "user" as const, policy: null }
+      : { assignedAgentId: current as string | null, departmentId: null, via: "automation" as const, policy: null };
+  };
+  const assignment = automated ? await automatedAssignment() : await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
   const soleMember = assignment.assignedAgentId;
   // Outside the business hours with the step's "defer" (2026-11-29, Omer): handed over and in the queue as always, but
   // the team's alerts wait for the next opening (deferred-alert.ts), and are dropped if a person took it by then.

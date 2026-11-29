@@ -11,6 +11,8 @@ import {
   isoWeekKey,
   visibilityClause, type Viewer,
   buildQuietDayList, NOT_REPLAY_USAGE, waitingForPersonWhere } from "@chatcenter/shared";
+// The handler's queue clause, deep-imported from its import-free file, so barrel test doubles need not carry it.
+import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
 // By its own path, so tests that mock "@chatcenter/shared" keep the real rule.
 import { notIrrelevantWhere } from "@chatcenter/shared/src/lib/conversation-relevance";
 import { intentLabel } from "@chatcenter/shared/src/lib/conversation-intents";
@@ -247,10 +249,12 @@ export async function getDailyVolume(tenantId: string, days = 30) {
  */
 export { waitingForPersonWhere };
 
-export async function getQueueDepth(tenantId: string, opts: { hideIrrelevant?: boolean } = {}) {
+export async function getQueueDepth(tenantId: string, opts: { hideIrrelevant?: boolean; viewerUserId?: string } = {}) {
   const where = waitingForPersonWhere(tenantId);
   // Opt-in (2026-11-17): without the conversations labelled not relevant.
   if (opts.hideIrrelevant) (where.AND as unknown[]).push(notIrrelevantWhere());
+  // A handled account's waiting conversations count in its handler's queue only, for everyone (2026-11-29).
+  if (opts.viewerUserId) (where.AND as unknown[]).push(handlerQueueClause(opts.viewerUserId));
   const waitingConversations = await prisma.conversation.findMany({
     where,
     select: { createdAt: true, lastMessageAt: true },
@@ -1113,6 +1117,8 @@ export async function getQueueItems(
   // clause's own). The count reads the same `where`, so it cannot leak a total.
   const clause = opts.viewer ? visibilityClause(opts.viewer) : null;
   if (clause) (where.AND as unknown[]).push({ OR: clause });
+  // The queue on a handled account is its handler's, for everyone (2026-11-29), admins included.
+  if (opts.viewer?.userId) (where.AND as unknown[]).push(handlerQueueClause(opts.viewer.userId));
 
   const [candidates, totalWaiting] = await Promise.all([
     prisma.conversation.findMany({
