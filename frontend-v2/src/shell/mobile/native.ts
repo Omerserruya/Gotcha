@@ -63,6 +63,8 @@ interface AppPlugin {
     event: 'appUrlOpen',
     fn: (event: { readonly url: string }) => void,
   ): Promise<Listener> | Listener;
+  /** The URL that started this activity (a cold start from a deep link), if any. */
+  getLaunchUrl?(): Promise<{ readonly url?: string } | undefined>;
 }
 
 /** The app's own plugin (NavigationPolicyPlugin.java): a document in the phone's viewer. */

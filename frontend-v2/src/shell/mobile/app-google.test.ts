@@ -22,6 +22,7 @@ const native = (
 
 beforeEach(() => {
   redeemAppSignIn.mockReset().mockResolvedValue(true);
+  window.localStorage.clear();
 });
 afterEach(() => {
   delete (window as unknown as W).Capacitor;
@@ -260,5 +261,130 @@ describe('★★ the Android trip', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('★★ a reloaded page still finishes the trip (Omer’s Android walk, 29.11 11:24)', () => {
+  /** A phone whose App plugin answers getLaunchUrl and holds appUrlOpen handlers. */
+  const phone = (launchUrl?: string) => {
+    const handlers: Record<string, (event?: { url: string }) => void> = {};
+    const listener = { remove: vi.fn() };
+    const browser = {
+      open: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      addListener: vi.fn(async (event: string, fn: () => void) => {
+        handlers[event] = fn;
+        return listener;
+      }),
+    };
+    const app = {
+      addListener: vi.fn(async (event: string, fn: (e: { url: string }) => void) => {
+        handlers[event] = fn as never;
+        return listener;
+      }),
+      getLaunchUrl: vi.fn(async () => (launchUrl ? { url: launchUrl } : undefined)),
+    };
+    native('android', { Browser: browser, App: app }, ['appGoogleSignIn']);
+    return { handlers, browser, listener, app };
+  };
+  /** The page goes while Chrome is in front: a fresh module is a fresh JS context. */
+  const freshPage = async () => {
+    vi.resetModules();
+    return import('./app-google');
+  };
+  const leaveATrip = async () => {
+    const { browser } = phone();
+    void signInWithGoogleInApp('he');
+    await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
+    return openedUrl(browser);
+  };
+
+  it('★★ cold start from the return: the new page redeems it with the stored verifier', async () => {
+    const start = await leaveATrip();
+    const page = await freshPage();
+    phone(ours(start, 'FROM-LAUNCH'));
+    expect(page.pendingAppGoogleTrip()).toBe(true);
+    const onReturned = vi.fn();
+    expect(await page.resumeGoogleInApp(undefined, onReturned).outcome).toBe('signed_in');
+    expect(onReturned).toHaveBeenCalledTimes(1);
+    const [code, verifier] = redeemAppSignIn.mock.calls[0] as [string, string];
+    expect(code).toBe('FROM-LAUNCH');
+    // The verifier of THAT trip: its S256 is the challenge the start carried.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const s256 = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(s256).toBe(new URL(start).searchParams.get('challenge'));
+    // Single use: the launch URL stays, the record does not.
+    expect(page.pendingAppGoogleTrip()).toBe(false);
+  });
+
+  it('★★ a warm page reload: the held appUrlOpen finishes it', async () => {
+    const start = await leaveATrip();
+    const page = await freshPage();
+    const { handlers } = phone();
+    const resume = page.resumeGoogleInApp();
+    await vi.waitFor(() => expect(handlers.appUrlOpen).toBeDefined());
+    handlers.appUrlOpen?.({ url: 'gotcha://m/inbox/1' });
+    handlers.appUrlOpen?.({ url: ours(start, 'HELD') });
+    expect(await resume.outcome).toBe('signed_in');
+    expect(redeemAppSignIn.mock.calls[0]?.[0]).toBe('HELD');
+  });
+
+  it('⚠⚠ another trip’s return is never redeemed; stopped, nothing', async () => {
+    await leaveATrip();
+    const page = await freshPage();
+    const { listener } = phone('gotcha://auth/done?code=OLD&c=an-earlier-trip');
+    const resume = page.resumeGoogleInApp();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    resume.stop();
+    expect(await resume.outcome).toBeNull();
+    expect(redeemAppSignIn).not.toHaveBeenCalled();
+    expect(listener.remove).toHaveBeenCalled();
+  });
+
+  it('⚠⚠ the page that started the trip never resumes it (its own listener has it)', async () => {
+    const page = await freshPage();
+    const { browser } = phone();
+    void page.signInWithGoogleInApp('he');
+    await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
+    // Stored for a page that may follow, but never this one's to resume.
+    expect(window.localStorage.length).toBe(1);
+    expect(page.pendingAppGoogleTrip()).toBe(false);
+  });
+
+  it('⚠ past the handoff’s 300 s: nothing to resume', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await leaveATrip();
+      const page = await freshPage();
+      phone();
+      vi.setSystemTime(Date.now() + 301_000);
+      expect(page.pendingAppGoogleTrip()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('★ a trip that ended on its own page leaves no record', async () => {
+    const { handlers, browser } = phone();
+    const trip = signInWithGoogleInApp('he');
+    await vi.waitFor(() => expect(browser.open).toHaveBeenCalled());
+    handlers.appUrlOpen?.({ url: ours(openedUrl(browser)) });
+    expect(await trip).toBe('signed_in');
+    const page = await freshPage();
+    phone();
+    expect(page.pendingAppGoogleTrip()).toBe(false);
+  });
+
+  it('⚠ iPhone keeps nothing: its trip dies with the process', async () => {
+    const authenticate = vi.fn(async () => {
+      throw new Error('cancelled');
+    });
+    native('ios', { NavigationPolicy: { authenticate } }, ['authenticate']);
+    await signInWithGoogleInApp('he');
+    expect(window.localStorage.length).toBe(0);
   });
 });

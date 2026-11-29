@@ -32,6 +32,100 @@ const RETURN_PREFIX = 'gotcha://auth/done';
 /** After the tab closes, how long a late appUrlOpen may still arrive. */
 const LATE_RETURN_MS = 1500;
 
+/*
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ A RELOADED PAGE STILL FINISHES THE TRIP (Omer's Android walk, 29.11 11:24)
+ * ════════════════════════════════════════════════════════════════════════════
+ * Google answered, the callback sent gotcha://auth/done, and no redeem came:
+ * the app's page loaded fresh (server.url) while Chrome was in front - Android
+ * had let the app's process or WebView go. The new page had no trip in memory,
+ * so the return was rightly refused as nobody's, and the person met the form.
+ *
+ * So on Android the trip is also kept in the WebView's own storage (its
+ * challenge and verifier, for as long as the handoff cookie lives), and a
+ * fresh sign-in page that finds it looks for the return: the launch URL (a
+ * cold start from gotcha://) and any held appUrlOpen. Only the return that
+ * echoes the stored challenge counts, and the record is single use.
+ *
+ * ★ Not iPhone: ASWebAuthenticationSession lives in the app's process; if the
+ *   process goes, so does the trip, and no return can arrive.
+ * ★ No new storage plugin (no new dependencies): the WebView's localStorage is
+ *   on disk and per origin, like the session cookie it is trading for.
+ */
+const TRIP_KEY = 'gotcha.appGoogleTrip';
+/** As long as the handoff cookie (300 s): no return can come after it. */
+export const TRIP_TTL_MS = 300_000;
+/** How long a fresh page covers the form while it looks for a held return. */
+export const RESUME_LOOK_MS = 1500;
+
+interface StoredTrip {
+  readonly challenge: string;
+  readonly verifier: string;
+  readonly until: number;
+}
+
+/** This page's own trip in flight: its listener has it, the resume never does. */
+let liveChallenge: string | null = null;
+
+function tripStore(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function saveTrip(trip: StoredTrip): void {
+  try {
+    tripStore()?.setItem(TRIP_KEY, JSON.stringify(trip));
+  } catch {
+    // Storage refused: the trip still works for as long as this page lives.
+  }
+}
+
+function readTrip(): StoredTrip | null {
+  const store = tripStore();
+  let raw: string | null = null;
+  try {
+    raw = store?.getItem(TRIP_KEY) ?? null;
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const trip = JSON.parse(raw) as Partial<StoredTrip>;
+    if (
+      typeof trip.challenge === 'string' &&
+      typeof trip.verifier === 'string' &&
+      typeof trip.until === 'number' &&
+      trip.until > Date.now()
+    ) {
+      return trip as StoredTrip;
+    }
+  } catch {
+    // Not ours to read: dropped below.
+  }
+  try {
+    store?.removeItem(TRIP_KEY);
+  } catch {
+    // Nothing more to do.
+  }
+  return null;
+}
+
+/** Drops the stored trip only when it is this one: never a newer trip's record. */
+function dropTrip(challenge: string): void {
+  const store = tripStore();
+  try {
+    const raw = store?.getItem(TRIP_KEY);
+    if (raw && (JSON.parse(raw) as Partial<StoredTrip>).challenge === challenge) {
+      store?.removeItem(TRIP_KEY);
+    }
+  } catch {
+    // Unreadable: it expires on its own.
+  }
+}
+
 export function appGoogleAvailable(): boolean {
   const platform = nativePlatform();
   if (platform === 'ios') return authPlugin() !== null;
@@ -157,21 +251,47 @@ export async function signInWithGoogleInApp(
    */
   onReturned?: () => void,
 ): Promise<AppGoogleOutcome> {
+  const android = nativePlatform() === 'android';
+  let challenge: string | null = null;
   try {
-    const { verifier, challenge } = await makeVerifier();
+    const made = await makeVerifier();
+    challenge = made.challenge;
     const start = new URL(appPath('/api/bff/app-sign-in/start'), window.location.origin);
-    start.searchParams.set('challenge', challenge);
+    start.searchParams.set('challenge', made.challenge);
     start.searchParams.set('locale', locale);
 
-    const back =
-      nativePlatform() === 'ios'
-        ? await iosTrip(start.toString())
-        : await androidTrip(start.toString(), (url) => codeFrom(url, challenge) !== null);
+    let back: string | null;
+    if (android) {
+      liveChallenge = made.challenge;
+      saveTrip({ ...made, until: Date.now() + TRIP_TTL_MS });
+      back = await androidTrip(start.toString(), (url) => codeFrom(url, made.challenge) !== null);
+    } else {
+      back = await iosTrip(start.toString());
+    }
     if (back === null) return 'cancelled';
-    const code = codeFrom(back, challenge);
-    if (!code) return 'failed';
-    onReturned?.();
+    return await redeemReturn(back, made.challenge, made.verifier, landedIn, onReturned);
+  } catch {
+    return 'failed';
+  } finally {
+    if (android && challenge) {
+      dropTrip(challenge);
+      if (liveChallenge === challenge) liveChallenge = null;
+    }
+  }
+}
 
+/** The return's code traded for the session: the last leg of either trip. */
+async function redeemReturn(
+  back: string,
+  challenge: string,
+  verifier: string,
+  landedIn?: (locale: SignInLocale | null) => void,
+  onReturned?: () => void,
+): Promise<AppGoogleOutcome> {
+  const code = codeFrom(back, challenge);
+  if (!code) return 'failed';
+  onReturned?.();
+  try {
     const redeemed = await redeemAppSignIn(code, verifier);
     if (!redeemed) return 'failed';
     landedIn?.(typeof redeemed === 'object' ? redeemed.locale : null);
@@ -179,4 +299,62 @@ export async function signInWithGoogleInApp(
   } catch {
     return 'failed';
   }
+}
+
+/**
+ * A trip an earlier page of this app left unfinished (Android), still inside
+ * its time. Read at once, so the page can cover the form before it looks.
+ */
+export function pendingAppGoogleTrip(): boolean {
+  if (nativePlatform() !== 'android') return false;
+  const trip = readTrip();
+  return trip !== null && trip.challenge !== liveChallenge;
+}
+
+/**
+ * Finishes the pending trip from its return, when the return reaches this
+ * page: the launch URL, a held appUrlOpen, or one that arrives later while the
+ * trip is still inside its time. `null`: no return of its own came (stopped,
+ * or the time ran out). `stop` ends the look - the person pressed Google
+ * again, or the page is leaving.
+ */
+export function resumeGoogleInApp(
+  landedIn?: (locale: SignInLocale | null) => void,
+  onReturned?: () => void,
+): { readonly outcome: Promise<AppGoogleOutcome | null>; stop(): void } {
+  const trip = pendingAppGoogleTrip() ? readTrip() : null;
+  const app = appPlugin();
+  if (!trip || !app) return { outcome: Promise.resolve(null), stop: () => undefined };
+
+  let stop: () => void = () => undefined;
+  const back = new Promise<string | null>((resolve) => {
+    let done = false;
+    let listener: { remove(): Promise<void> | void } | undefined;
+    const finish = (url: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(expiry);
+      if (listener) void listener.remove();
+      resolve(url);
+    };
+    const expiry = setTimeout(() => finish(null), Math.max(0, trip.until - Date.now()));
+    stop = () => finish(null);
+    const mine = (url: string | undefined) => {
+      if (url && codeFrom(url, trip.challenge) !== null) finish(url);
+    };
+    void (async () => {
+      const added = await app.addListener('appUrlOpen', (event) => mine(event.url));
+      if (done) void added.remove();
+      else listener = added;
+      mine((await app.getLaunchUrl?.())?.url);
+    })().catch(() => undefined);
+  });
+
+  const outcome = back.then((url) => {
+    if (url === null) return null;
+    // Single use: a launch URL stays the same for the activity's whole life.
+    dropTrip(trip.challenge);
+    return redeemReturn(url, trip.challenge, trip.verifier, landedIn, onReturned);
+  });
+  return { outcome, stop: () => stop() };
 }
