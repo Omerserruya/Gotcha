@@ -151,12 +151,26 @@ describe("★ the inbox shows one row for the customer", () => {
     }
   });
 
+  it("★ the channel handler (2026-11-29): the queue view is the handler's for everyone, an admin included; \"all\" is not", async () => {
+    const handlerOnly = { OR: [{ channelAccountId: null }, { channelAccount: { handlerUserId: null } }, { channelAccount: { handlerUserId: "u1" } }] };
+    const queue = await listWhere(T, { ...ADMIN, view: "queue" } as any);
+    expect(queue.OR).toBeUndefined(); // the admin's visibility is unrestricted
+    expect(queue.AND).toContainEqual(handlerOnly);
+    expect((await listWhere(T, { ...AGENT, view: "queue" } as any)).AND).toContainEqual(handlerOnly);
+    const all = await listWhere(T, { ...ADMIN } as any);
+    expect(JSON.stringify(all)).not.toContain("handlerUserId");
+  });
+
   it("★ the visibility rule is still the top-level OR", async () => {
     const where = await listWhere(T, { ...AGENT } as any);
     expect(where.OR).toEqual([
-      { departmentId: "d1", assignedAgentId: null },
-      { departmentId: null, assignedAgentId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccountId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccount: { handlerUserId: null } },
+      { departmentId: null, assignedAgentId: null, channelAccountId: null },
+      { departmentId: null, assignedAgentId: null, channelAccount: { handlerUserId: null } },
       { assignedAgentId: "u1" },
+      // The channel handler (2026-11-29): the agent also sees the accounts they handle.
+      { channelAccount: { handlerUserId: "u1" } },
     ]);
     expect(where.AND).toContainEqual({ NOT: mergedAwayWhere() });
   });
