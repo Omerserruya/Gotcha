@@ -78,6 +78,9 @@ export interface BuilderRead {
   readonly skills: readonly { readonly id: string; readonly name: string }[] | null;
   /** The workspace's numbers and accounts, for the hand-over trigger's "which number". */
   readonly numbers: readonly { readonly id: string; readonly name: string }[] | null;
+  /** The same, with each one's channel: the trigger's channel list (Omer, 29.11). */
+  readonly accounts:
+    readonly { readonly id: string; readonly channel: string; readonly name: string }[] | null;
   /** Approved WhatsApp templates, for "Send template". */
   readonly templates:
     | readonly {
@@ -91,7 +94,7 @@ export interface BuilderRead {
 /** 09d: the automation with its graph, its step stats, and who and what its steps can name. */
 export async function loadBuilder(id: string): Promise<BuilderRead> {
   const api = serverApi();
-  const [one, stats, webhook, people, library, templates, numbers] = await Promise.all([
+  const [one, stats, webhook, people, library, templates, accounts] = await Promise.all([
     api
       .get({ endpoint: automationEndpoints.one(id), payload: automationOneSchema, raw: true })
       .then((r) => ({ automation: r.data as Automation | null, missing: false, forbidden: false }))
@@ -141,7 +144,11 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
       .then((rows) =>
         rows
           .filter((r) => r.isActive)
-          .map((r) => ({ id: r.id, name: (r.displayName || r.externalId || '').trim() }))
+          .map((r) => ({
+            id: r.id,
+            channel: r.channel,
+            name: (r.displayName || r.externalId || '').trim(),
+          }))
           .filter((r) => r.name !== ''),
       )
       .catch(() => null),
@@ -161,7 +168,8 @@ export async function loadBuilder(id: string): Promise<BuilderRead> {
     ),
     activeTeams: named(people.teams?.filter((d) => d.isActive) ?? null, (d) => d.name),
     templates,
-    numbers,
+    numbers: accounts?.map(({ id, name }) => ({ id, name })) ?? null,
+    accounts,
     skills: library.skills
       ? library.skills
           .filter((s) => s.status !== 'archived')

@@ -476,6 +476,12 @@
     "closingMessage": "Closing message (optional)",
     "channels": "Channels",
     "anyChannel": "None chosen: any channel",
+    "channelList": {
+      "any": "Any channel",
+      "anyHint": "Including channels connected later",
+      "byType": "Chosen by channel type ({kinds}). After a change, a new {kinds} account won’t be included automatically.",
+      "none": "You haven’t connected any channels yet."
+    },
     "keywords": "Keywords",
     "keywordsHint": "catalogue, menu - separated by commas",
     "match": "Match",

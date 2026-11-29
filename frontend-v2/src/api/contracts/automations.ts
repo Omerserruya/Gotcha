@@ -329,6 +329,13 @@ export const catalogSchema = z.object({
         .object({ whatsapp: z.boolean().catch(false), email: z.boolean().catch(false) })
         .optional()
         .catch(undefined),
+      /**
+       * The service scopes a trigger by connected account
+       * (`trigger_config.channelAccountIds`, Backend chatbot f501fb6b). Absent:
+       * it does not, and the trigger keeps its channel-type checkboxes - a list
+       * of accounts saved to an older service would match every channel.
+       */
+      channelAccounts: z.boolean().optional().catch(undefined),
     }),
     groups: z.array(
       z.looseObject({

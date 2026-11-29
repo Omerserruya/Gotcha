@@ -60,7 +60,7 @@ import {
 } from './graph';
 import { DeleteAutomation } from './DeleteAutomation';
 import { issueWords } from './issue-words';
-import { routeNames, savedName, shownName } from './shown-name';
+import { defaultRouteOf, routeNames, savedName, shownName } from './shown-name';
 import { Inspector, type Choices } from './Inspector';
 import { nodeIcon } from './node-icons';
 import { NodeCard } from './NodeCard';
@@ -1041,6 +1041,16 @@ export function Builder({
               variables={catalog?.variables ?? []}
               choices={choices}
               reach={catalog?.context.reach ?? null}
+              /*
+                The system's own routes keep the channel-type checkboxes: the
+                website chat's and Shopify chat's are known by their one type
+                (`defaultRouteOf`), and accounts would unmake them.
+              */
+              channelAccounts={
+                catalog?.context.channelAccounts === true &&
+                automation.origin !== 'setup' &&
+                defaultRouteOf(automation) === null
+              }
               automationName={name}
               types={
                 catalog?.groups

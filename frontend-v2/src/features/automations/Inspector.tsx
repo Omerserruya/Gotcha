@@ -30,6 +30,7 @@ import {
 } from './graph';
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
+import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
 import {
   ASSIGN_CHOICES,
   MAX_HANDOVER_TEXT,
@@ -45,6 +46,15 @@ import {
 /** The route's limits (`LIMITS`): enforced here, where they are typed. */
 const LIMITS = { buttons: 3, buttonTitle: 20, listOptions: 10, listTitle: 24 } as const;
 const TRIGGER_CHANNELS = ['WHATSAPP', 'INSTAGRAM', 'MESSENGER', 'EMAIL', 'WEBCHAT'] as const;
+/** The triggers scoped by connected account when the service can (Backend f501fb6b). */
+const ACCOUNT_TRIGGERS = new Set([
+  'message_received',
+  'conversation_started',
+  'new_customer',
+  'ai_handover',
+  'message_from_ad',
+  'button_tapped',
+]);
 /** Each trigger's channels, as the route accepts them (`normalizeTrigger`). */
 const CHANNELS_OF: Readonly<Record<string, readonly string[]>> = {
   message_received: TRIGGER_CHANNELS,
@@ -105,6 +115,8 @@ export interface Choices {
   readonly skills: readonly Named[] | null;
   /** The workspace's numbers and accounts (the hand-over trigger's filter). Optional: older callers. */
   readonly numbers?: readonly Named[] | null;
+  /** Connected, active accounts with their channel: the trigger's channel list. Optional: older callers. */
+  readonly accounts?: readonly ChannelAccountRow[] | null;
   /**
    * Who a hand-over may land on: active members and active departments only
    * (Backend 39ebfd7f refuses anyone else). Optional: older callers.
@@ -137,6 +149,7 @@ export function Inspector({
   types = [],
   reach = null,
   automationName = '',
+  channelAccounts = false,
   onNode,
   onGraph,
   onTrigger,
@@ -145,6 +158,8 @@ export function Inspector({
   readonly reach?: { readonly whatsapp: boolean; readonly email: boolean } | null;
   /** AU4: an email's subject starts as the automation's name. */
   readonly automationName?: string;
+  /** The service scopes a trigger by account (the catalogue's `channelAccounts`). */
+  readonly channelAccounts?: boolean;
   readonly node: AutomationNode;
   readonly graph: Graph;
   readonly trigger: Trigger;
@@ -228,6 +243,7 @@ export function Inspector({
           webhook={webhook}
           onTrigger={onTrigger}
           choices={choices}
+          channelAccounts={channelAccounts}
         />
       ) : NOT_HERE.has(node.type) ? (
         <p className={styles.why} data-testid="inspector-not-here">
@@ -1145,12 +1161,14 @@ function TriggerFields({
   webhook: initialWebhook,
   onTrigger,
   choices,
+  channelAccounts = false,
 }: {
   readonly trigger: Trigger;
   readonly automationId: string;
   readonly webhook: WebhookTrigger | null;
   readonly onTrigger: (trigger: Trigger) => void;
   readonly choices?: Choices;
+  readonly channelAccounts?: boolean;
 }) {
   const t = useTranslations('automations');
   const c = trigger.config;
@@ -1174,27 +1192,88 @@ function TriggerFields({
       .filter(Boolean);
 
   const channelList = trigger.type ? CHANNELS_OF[trigger.type] : undefined;
-  const channelPicker = channelList ? (
-    <div className={styles.checks} role="group" aria-label={t('inspector.channels')}>
-      <span className={styles.fieldLabel}>{t('inspector.channels')}</span>
-      {channelList.map((ch) => (
-        <label key={ch} className={styles.check}>
-          <input
-            type="checkbox"
-            checked={channels.includes(ch)}
-            onChange={(e) =>
-              set({
-                channels: e.target.checked ? [...channels, ch] : channels.filter((x) => x !== ch),
-              })
-            }
-            data-testid={`inspector-channel-${ch}`}
-          />
-          {t(`channels.${ch}` as 'channels.WHATSAPP')}
-        </label>
-      ))}
-      <span className={styles.quiet}>{t('inspector.anyChannel')}</span>
-    </div>
-  ) : null;
+  /*
+   * ★★ BY CONNECTED ACCOUNT (Omer, 29.11): a list of the business's own
+   *   channels, by name, "any channel" first - only when the service scopes by
+   *   account (the catalogue's flag), the accounts were read, and the trigger
+   *   takes them (a comment trigger keeps its own page picker, Backend).
+   *   Otherwise the channel-type checkboxes below, as before.
+   * ★ Saved by type (an older automation): those types' accounts read as
+   *   chosen, with the note; written as accounts only when changed. A hand-
+   *   over's single number reads as a list of one.
+   */
+  const accounts = choices?.accounts ?? null;
+  const byAccount =
+    channelAccounts &&
+    accounts !== null &&
+    channelList !== undefined &&
+    ACCOUNT_TRIGGERS.has(trigger.type ?? '');
+  const offered = byAccount ? accounts.filter((a) => channelList.includes(a.channel)) : [];
+  const savedIds = strs(c.channelAccountIds);
+  const single = str(c.channelAccountId);
+  const byType = savedIds.length === 0 && single === '' && channels.length > 0;
+  const chosenIds =
+    savedIds.length > 0
+      ? savedIds
+      : single !== ''
+        ? [single]
+        : offered.filter((a) => byType && channels.includes(a.channel)).map((a) => a.id);
+  const kindOf = (ch: string) => t(`channels.${ch}` as 'channels.WHATSAPP');
+  const accountList = !byAccount ? null : offered.length === 0 && chosenIds.length === 0 ? (
+    <p className={styles.quiet} data-testid="trigger-channels-none">
+      {t('inspector.channelList.none')}
+    </p>
+  ) : (
+    <TriggerChannelList
+      accounts={offered}
+      selected={chosenIds}
+      onChange={(ids) => {
+        // Accounts replace the type list and a hand-over's single number;
+        // none chosen saves neither key: any channel.
+        const rest = Object.fromEntries(
+          Object.entries(c).filter(
+            ([key]) => !['channels', 'channelAccountId', 'channelAccountIds'].includes(key),
+          ),
+        );
+        onTrigger({
+          ...trigger,
+          config: ids.length > 0 ? { ...rest, channelAccountIds: [...ids] } : rest,
+        });
+      }}
+      words={{
+        label: t('inspector.channels'),
+        any: t('inspector.channelList.any'),
+        anyHint: t('inspector.channelList.anyHint'),
+        kind: kindOf,
+        note: byType
+          ? t('inspector.channelList.byType', { kinds: channels.map(kindOf).join(', ') })
+          : null,
+      }}
+    />
+  );
+  const channelPicker =
+    accountList ??
+    (channelList ? (
+      <div className={styles.checks} role="group" aria-label={t('inspector.channels')}>
+        <span className={styles.fieldLabel}>{t('inspector.channels')}</span>
+        {channelList.map((ch) => (
+          <label key={ch} className={styles.check}>
+            <input
+              type="checkbox"
+              checked={channels.includes(ch)}
+              onChange={(e) =>
+                set({
+                  channels: e.target.checked ? [...channels, ch] : channels.filter((x) => x !== ch),
+                })
+              }
+              data-testid={`inspector-channel-${ch}`}
+            />
+            {t(`channels.${ch}` as 'channels.WHATSAPP')}
+          </label>
+        ))}
+        <span className={styles.quiet}>{t('inspector.anyChannel')}</span>
+      </div>
+    ) : null);
   /** A list typed with commas, kept as written while typing and saved as its items. */
   const listField = (key: string, label: string, hint: string, testid: string) => (
     <Field label={label}>
@@ -1248,16 +1327,21 @@ function TriggerFields({
       return (
         <>
           {channelPicker}
-          <Pick
-            label={t('inspector.handoverNumber')}
-            value={str(c.channelAccountId)}
-            options={choices?.numbers ?? null}
-            onChange={(channelAccountId) =>
-              set({ channelAccountId: channelAccountId || undefined })
-            }
-            testid="inspector-handover-number"
-          />
-          <span className={styles.quiet}>{t('inspector.handoverAnyNumber')}</span>
+          {/* By account, the list above already names the number. */}
+          {byAccount ? null : (
+            <>
+              <Pick
+                label={t('inspector.handoverNumber')}
+                value={str(c.channelAccountId)}
+                options={choices?.numbers ?? null}
+                onChange={(channelAccountId) =>
+                  set({ channelAccountId: channelAccountId || undefined })
+                }
+                testid="inspector-handover-number"
+              />
+              <span className={styles.quiet}>{t('inspector.handoverAnyNumber')}</span>
+            </>
+          )}
           <div
             className={styles.checks}
             role="group"

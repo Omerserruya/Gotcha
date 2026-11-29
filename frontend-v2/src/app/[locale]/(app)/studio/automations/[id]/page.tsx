@@ -33,6 +33,7 @@ export default async function Page({
             skills: read.skills,
             templates: read.templates,
             numbers: read.numbers,
+            accounts: read.accounts,
           }}
         />
       ) : (

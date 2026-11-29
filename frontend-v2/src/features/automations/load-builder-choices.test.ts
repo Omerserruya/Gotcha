@@ -8,7 +8,34 @@ import { describe, expect, it, vi } from 'vitest';
  */
 vi.mock('server-only', () => ({}));
 vi.mock('@/api/client/server-api', () => ({
-  serverApi: () => ({ get: () => Promise.reject(new Error('unread')) }),
+  serverApi: () => ({
+    get: ({ endpoint }: { endpoint: { path: string } }) =>
+      endpoint.path === '/api/channels'
+        ? Promise.resolve([
+            {
+              id: 'w1',
+              channel: 'WHATSAPP',
+              displayName: 'Sales line',
+              externalId: '972500000000',
+              isActive: true,
+            },
+            {
+              id: 'i1',
+              channel: 'INSTAGRAM',
+              displayName: null,
+              externalId: 'teva.shop',
+              isActive: true,
+            },
+            {
+              id: 'x1',
+              channel: 'WHATSAPP',
+              displayName: 'Old line',
+              externalId: '9725',
+              isActive: false,
+            },
+          ])
+        : Promise.reject(new Error('unread')),
+  }),
 }));
 vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('@/features/skills/load-skills', () => ({
@@ -37,5 +64,14 @@ describe('★★ the hand-over pickers list only who can take one', () => {
     expect(read.activeTeams).toEqual([{ id: 'd1', name: 'Sales' }]);
     expect(read.members?.map((m) => m.id)).toEqual(['u1', 'u2']);
     expect(read.teams?.map((t) => t.id)).toEqual(['d1', 'd2']);
+    // The trigger's channel list: active accounts, each with its channel and name.
+    expect(read.accounts).toEqual([
+      { id: 'w1', channel: 'WHATSAPP', name: 'Sales line' },
+      { id: 'i1', channel: 'INSTAGRAM', name: 'teva.shop' },
+    ]);
+    expect(read.numbers).toEqual([
+      { id: 'w1', name: 'Sales line' },
+      { id: 'i1', name: 'teva.shop' },
+    ]);
   });
 });
