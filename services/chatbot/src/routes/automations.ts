@@ -150,7 +150,7 @@ async function findAutomation(tenantId: string, id: string): Promise<FlowRow | n
 }
 
 function fail(res: Response, err: unknown, what: string) {
-  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field }); return; }
+  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field, ...err.detail }); return; }
   console.error(`[automations] ${what}:`, err);
   res.status(500).json({ error: `Failed to ${what}` });
 }
@@ -197,7 +197,7 @@ async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<
   const userIds = new Set<string>(), deptIds = new Set<string>();
   for (const n of handing) {
     const issue = handoverIssues(n.data.handover)[0];
-    if (issue) throw new AutomationInputError("nodes", issue.message);
+    if (issue) throw new AutomationInputError("nodes", issue.message, { code: issue.code, nodeId: n.id, ...(issue.reason ? { reason: issue.reason } : {}) });
     const a = n.data.handover.assign;
     if (a?.kind === "user") userIds.add(a.userId);
     if (a?.kind === "department") deptIds.add(a.departmentId);
@@ -207,8 +207,15 @@ async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<
     deptIds.size ? (prisma as any).department.findMany({ where: { tenantId, id: { in: [...deptIds] }, isActive: true }, select: { id: true } }) : Promise.resolve([]),
   ]);
   const okUsers = new Set((users as any[]).map((u) => u.id)), okDepts = new Set((depts as any[]).map((d) => d.id));
-  if ([...userIds].some((id) => !okUsers.has(id))) throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.");
-  if ([...deptIds].some((id) => !okDepts.has(id))) throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.");
+  for (const n of handing) {
+    const a = n.data.handover.assign;
+    if (a?.kind === "user" && !okUsers.has(a.userId)) {
+      throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_user" });
+    }
+    if (a?.kind === "department" && !okDepts.has(a.departmentId)) {
+      throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_department" });
+    }
+  }
 }
 
 /** A new automation starts with its trigger step on the canvas. */

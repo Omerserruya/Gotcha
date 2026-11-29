@@ -81,7 +81,8 @@ const TRIGGERS: TriggerDef[] = [
 export const DAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
 export class AutomationInputError extends Error {
-  constructor(public field: string, message: string) { super(message); }
+  /** detail: what the editor needs to point at the step and word it (a code, the step, why), beside the message. */
+  constructor(public field: string, message: string, public detail: { code?: string; nodeId?: string; reason?: string } = {}) { super(message); }
 }
 
 /** A trigger as stored: known type, config with only the fields that type reads. */
@@ -502,21 +503,21 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
  * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
  */
 export const HANDOVER_TEXT_MAX = 1000;
-export function handoverIssues(h: unknown): Array<{ code: string; message: string }> {
+export function handoverIssues(h: unknown): Array<{ code: string; message: string; reason?: string }> {
   if (h == null) return [];
-  const out: Array<{ code: string; message: string }> = [];
-  if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", message: "The hand-over settings are not readable." }];
+  const out: Array<{ code: string; message: string; reason?: string }> = [];
+  if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", reason: "unreadable", message: "The hand-over settings are not readable." }];
   const { assign, firstMessage } = h as any;
   if (assign != null) {
     const ok = assign && typeof assign === "object" && (
       assign.kind === "none"
       || (assign.kind === "user" && typeof assign.userId === "string" && assign.userId.trim() !== "")
       || (assign.kind === "department" && typeof assign.departmentId === "string" && assign.departmentId.trim() !== ""));
-    if (!ok) out.push({ code: "handover_invalid", message: "Pick who gets the conversation after the hand-over." });
+    if (!ok) out.push({ code: "handover_invalid", reason: "unreadable", message: "Pick who gets the conversation after the hand-over." });
   }
   if (firstMessage != null) {
     if (typeof firstMessage !== "object" || typeof firstMessage.enabled !== "boolean" || (firstMessage.text != null && typeof firstMessage.text !== "string")) {
-      out.push({ code: "handover_invalid", message: "The first message after the hand-over is not readable." });
+      out.push({ code: "handover_invalid", reason: "unreadable", message: "The first message after the hand-over is not readable." });
     } else {
       const text = String(firstMessage.text ?? "");
       if (firstMessage.enabled && !text.trim()) out.push({ code: "missing_config", message: "Write the first message after the hand-over, or turn it off." });

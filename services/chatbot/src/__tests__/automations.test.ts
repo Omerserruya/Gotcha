@@ -835,10 +835,14 @@ describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-
     for (const userId of ["gone", "elsewhere", "svc", "nobody"]) {
       const r = await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "user", userId } }));
       expect(r.status).toBe(422);
-      expect(r.body.error).toMatch(/not an active member/);
+      expect(r.body).toMatchObject({ error: expect.stringMatching(/not an active member/), field: "nodes", code: "handover_invalid", nodeId: "ai", reason: "inactive_user" });
     }
     expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toBeUndefined();
-    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "department", departmentId: "old" } }))).status).toBe(422);
+    for (const departmentId of ["old", "missing"]) {
+      const d = await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "department", departmentId } }));
+      expect(d.status).toBe(422);
+      expect(d.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "inactive_department" });
+    }
   });
   it("on create too", async () => {
     const r = await request(app).post("/api/automations").send({ name: "Who answers", ...routing({ assign: { kind: "user", userId: "gone" } }) });
@@ -846,14 +850,18 @@ describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-
   });
   it("★ the first message is capped, and on needs a text", async () => {
     const a = await create();
-    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1001) } }))).body.error).toMatch(/at most 1000/);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1001) } }))).body).toMatchObject({ error: expect.stringMatching(/at most 1000/), code: "text_too_long", nodeId: "ai" });
     expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1000) } }))).status).toBe(200);
-    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "  " } }))).status).toBe(422);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "  " } }))).body).toMatchObject({ code: "missing_config", nodeId: "ai" });
+    // Off after being on keeps its text: a valid "send nothing here".
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: false, text: "kept" } }))).status).toBe(200);
   });
   it("an unreadable shape is refused, and the go-live check names it on the step", async () => {
     const a = await create();
     for (const h of [{ assign: { kind: "user" } }, { assign: { kind: "robot" } }, { firstMessage: { enabled: "yes", text: "x" } }, "Chani", [1]]) {
-      expect((await request(app).put(`/api/automations/${a.id}`).send(routing(h))).status).toBe(422);
+      const r = await request(app).put(`/api/automations/${a.id}`).send(routing(h));
+      expect(r.status).toBe(422);
+      expect(r.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "unreadable" });
     }
     const g = routing({ assign: { kind: "robot" } });
     expect(validateAutomation(g.trigger, g.nodes, g.edges).errors).toEqual([expect.objectContaining({ code: "handover_invalid", nodeId: "ai" })]);
