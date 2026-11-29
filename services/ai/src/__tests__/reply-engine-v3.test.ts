@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -2765,4 +2765,66 @@ describe("★ Teva / Amazonas P0 (2026-11-29), C: the store's own read, never a 
     expect(verifyTurn({ reply: "יש במלאי גקו נמרי.", claims: [{ kind: "stock", value: "במלאי", sourceId: "P1" }], sources: p, handoff: false }).ok).toBe(true);
   });
 
+});
+
+describe("★ A: a wider search before handing over for something not found (2026-11-29, prod Amazonas #57, Teva #20 #30)", () => {
+  const ago = (ms: number) => new Date(Date.now() - ms);
+  it("★ a short follow-up is searched with her previous message: 'ומתי נפתח?' after the address question", () => {
+    const h = [{ direction: "INBOUND", body: "מה הכתובת של החנות", createdAt: ago(60_000) }, { direction: "OUTBOUND", body: "רחוב הרצל 1", createdAt: ago(50_000) }, { direction: "INBOUND", body: "ומתי נפתח?", createdAt: ago(0) }];
+    expect(standaloneQuery("ומתי נפתח?", h, Date.now())).toBe("מה הכתובת של החנות ומתי נפתח?");
+    expect(standaloneQuery("כמה זה עולה?", h.slice(0, 2), Date.now())).toBe("מה הכתובת של החנות כמה זה עולה?");
+    expect(standaloneQuery("שקד תבור", [{ direction: "INBOUND", body: "מה ארץ הייצור של סירופ מייפל", createdAt: ago(30_000) }], Date.now(), true)).toBe("מה ארץ הייצור של סירופ מייפל שקד תבור");
+  });
+  it("★ not a follow-up: a message of its own, a long one, an old previous message, a word that only starts with ו", () => {
+    const h = [{ direction: "INBOUND", body: "מה הכתובת של החנות", createdAt: ago(60_000) }];
+    expect(standaloneQuery("שקד תבור", h, Date.now())).toBe("שקד תבור");
+    expect(standaloneQuery("ורוד?", h, Date.now())).toBe("ורוד?");
+    expect(standaloneQuery("ומתי אתם פותחים את החנות מחר?", h, Date.now())).toBe("ומתי אתם פותחים את החנות מחר?");
+    expect(standaloneQuery("ומתי נפתח?", [{ direction: "INBOUND", body: "מה הכתובת של החנות", createdAt: ago(V3_FOLLOW_UP_MS + 60_000) }], Date.now())).toBe("ומתי נפתח?");
+    expect(standaloneQuery("ומתי נפתח?", [], Date.now())).toBe("ומתי נפתח?");
+  });
+  it("a hand-over for something not found, never a person asked for, an action or an owner rule", () => {
+    expect(factHandoff("missing_fact: opening hours not listed")).toBe(true);
+    expect(factHandoff("שעות פתיחת החנות אינן מופיעות במידע הזמין")).toBe(true);
+    expect(factHandoff("person_requested: wants a person")).toBe(false);
+    expect(factHandoff("needs_human_action: reserve bread")).toBe(false);
+    expect(factHandoff("owner rule 2: measurements given")).toBe(false);
+    expect(factHandoff("")).toBe(false);
+  });
+  const hoursTurn = () => {
+    H.history = [{ direction: "INBOUND", body: "מה הכתובת של החנות", createdAt: ago(60_000) }, { direction: "OUTBOUND", body: "רחוב הרצל 1, תל אביב", createdAt: ago(50_000) }, { direction: "INBOUND", body: "ומתי נפתח?", createdAt: ago(0) }];
+    return { ...IN, incomingMessage: "ומתי נפתח?" };
+  };
+  it("★ the first knowledge search is for the follow-up with her previous message", async () => {
+    const knowledge = vi.fn(async () => "שעות פעילות: ראשון עד חמישי.");
+    const d = deps([respond({ reply: "פתוחים ראשון עד חמישי." })], { knowledge });
+    const r = await runV3Turn(hoursTurn(), d);
+    expect(String((knowledge.mock.calls[0] as any)[1])).toContain("מה הכתובת של החנות ומתי נפתח?");
+    expect((r.trace as any).followUpQuery).toBe(true);
+  });
+  it("★ looked for her words only, then a hand-over for what was not found: one wider search, and the answer from it", async () => {
+    const knowledge = vi.fn().mockResolvedValueOnce("כתובת: רחוב הרצל 1.").mockResolvedValueOnce("שעות פעילות: ראשון עד חמישי.");
+    const d = deps([respond({ reply: "", handoff: "missing_fact: opening hours not listed" }), respond({ reply: "פתוחים ראשון עד חמישי." }, "r2")], { knowledge });
+    const r = await runV3Turn(hoursTurn(), d);
+    expect(knowledge).toHaveBeenCalledTimes(2);
+    expect(String((d.generate.mock.calls[1] as any)[0].messages.at(-1).content)).toMatch(/wider search[\s\S]*ראשון עד חמישי/);
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ knowledge: true, wider: true, found: 1 });
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe("פתוחים ראשון עד חמישי.");
+  });
+  it("★ the wider search finds only what the turn already read: no second ask, the hand-over stands", async () => {
+    const knowledge = vi.fn(async () => "כתובת: רחוב הרצל 1.");
+    const d = deps([respond({ reply: "", handoff: "missing_fact: opening hours not listed" })], { knowledge });
+    const r = await runV3Turn(hoursTurn(), d);
+    expect(d.generate).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ wider: true, found: 0 });
+    expect(r.handoff).not.toBeNull();
+  });
+  it("★ the customer asked for a person: no wider search", async () => {
+    const knowledge = vi.fn(async () => "כתובת: רחוב הרצל 1.");
+    const d = deps([respond({ reply: "", handoff: "person_requested: wants a person" })], { knowledge });
+    const r = await runV3Turn(hoursTurn(), d);
+    expect(knowledge).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).lookedBeforeHandoff).toBeUndefined();
+  });
 });

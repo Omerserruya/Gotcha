@@ -523,6 +523,32 @@ export function styleOnlyFailure(v: { failed: any[] }): boolean {
 const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
 export const bindingMissingFact = (reason: string): boolean => BINDING_FACT.test(String(reason ?? "").replace(/^missing_fact:\s*/i, ""));
 
+/** A hand-over for something not found (not the customer asking for a person, not an action, not an owner rule). */
+export function factHandoff(h: string | null | undefined): boolean {
+  const r = String(h ?? "").trim();
+  return !!r && !/^(?:person_requested|needs_human_action|owner[_ ]rule)\b|^owner rule \d/i.test(r);
+}
+/** How recent her previous message makes a short message a follow-up of it. */
+export const V3_FOLLOW_UP_MS = 30 * 60_000;
+const FOLLOW_UP_OPENER = /^(?:ו(?:מתי|איפה|מה|כמה|איך|האם|יש|למה|מי|אם)(?![\u0590-\u05FF])|(?:אז|וגם|גם)(?![\u0590-\u05FF])|and\b|also\b|so\b|what about\b)/iu;
+const FOLLOW_UP_POINTER = /(?:^|[^\p{L}])(?:זה|זאת|הוא|היא|הם|אותו|אותה|שלו|שלה|it|that|this|they|them)(?=$|[^\p{L}])/iu;
+/**
+ * The search words for a short follow-up (2026-11-29, prod Amazonas: "ומתי נפתח?" right after "מה הכתובת של החנות"
+ * searched the knowledge for "ומתי נפתח?" alone, found no hours, and was handed over): her previous message, when it
+ * is recent and the new one is a short follow-up of it (opens with "and", points back, or has no cue of its own), goes
+ * in front of it. For the knowledge search only; the store is searched for her own words.
+ */
+export function standaloneQuery(incoming: string, history: Array<{ direction?: string; body?: unknown; createdAt?: unknown }>, now: number, shortFollowUp = false): string {
+  const t = String(incoming ?? "").trim();
+  if (!t || t.split(/\s+/).filter(Boolean).length > 4) return t;
+  if (!shortFollowUp && !FOLLOW_UP_OPENER.test(t) && !FOLLOW_UP_POINTER.test(t)) return t;
+  const prev = (history ?? []).filter((m) => m?.direction === "INBOUND" && String(m.body ?? "").trim() && String(m.body ?? "").trim() !== t && /\p{L}{2,}/u.test(String(m.body ?? "").replace(/\[[^\]]*\]/g, " "))).at(-1);
+  if (!prev) return t;
+  const at = new Date(prev.createdAt as any).getTime();
+  if (!Number.isFinite(at) || now - at > V3_FOLLOW_UP_MS) return t;
+  return `${String(prev.body).trim()} ${t}`.slice(0, 400);
+}
+
 /** A hand-over reason that is allowed as it stands (the prompt's codes, and the code's own fixed cases). */
 const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|owner[_ ]rule)\b|^owner rule \d/i;
 /** Whether a hand-over should first get a resolve round: not an allowed reason, not a damaged item, not the business
@@ -739,7 +765,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : took("surface", Promise.resolve().then(() => buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })).catch(() => noSurface));
   // Its own window, not what is left of the task budget (2026-11-23, dev: the hours were in the knowledge, and the
   // 3 s budget left the search too little time; late, the turn was a hand-over).
-  const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
+  const knowledgeQuery = standaloneQuery(searchText, history as any[], d.now(), shortFollowUp);
+  const firstDeps: PrefetchDeps = knowledgeQuery !== searchText && !aboutFocus ? { ...pdeps, knowledge: (q) => pdeps.knowledge(q === query ? query.replace(searchText, knowledgeQuery).slice(0, 400) : q) } : pdeps;
+  const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps });
   mark("prefetch");
   live();
 
@@ -861,6 +889,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
+  if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = true;
   if (imageParts.length) (trace as any).images = imageParts.length;
   const call = async (choice: any) => {
     live();
@@ -1009,19 +1038,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // By kind (2026-11-23, prod replay: a knowledge search alone ran, and the measurements turn never read the store).
   const productLooked = records.some((r) => /(?:list_products|search_products|get_product)$/.test(r.tool)) || pf.blocks.some((b) => b.id.startsWith("P"));
   const knowledgeLooked = records.some((r) => r.tool === "search_knowledge") || pf.blocks.some((b) => b.id.startsWith("K"));
-  if (out?.handoff && !skipModel && !(productLooked && knowledgeLooked) && !discovery.hold && !discovery.noCards) {
-    const recent = [...inboundAll.slice(-3), incoming].filter((m, i, a) => a.indexOf(m) === i).join(" ").slice(0, 400);
-    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming)) && !productLooked;
-    const wantKnowledge = !knowledgeLooked;
+  // Looked, but only for her own last words (2026-11-29, prod Amazonas "ומתי נפתח?", Teva "שקד תבור", "בעלת המקום"): a
+  // hand-over for something not found gets one wider search first, on her recent messages and the product in play,
+  // the knowledge and (with a product in play or asked about) the store, whatever this turn already read.
+  const factHo = !!out?.handoff && !skipModel && factHandoff(out.handoff) && d.now() - t0 < V3_RESOLVE_MAX_MS;
+  const wider = factHo && (productLooked || knowledgeLooked);
+  if (out?.handoff && !skipModel && (!(productLooked && knowledgeLooked) || factHo) && !discovery.hold && !discovery.noCards) {
+    const recent = [...inboundAll.slice(-3), incoming, wider ? focusTitle : ""].filter((m, i, a) => m && a.indexOf(m) === i).join(" ").slice(0, 400);
+    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming) || (wider && !!focusTitle)) && (!productLooked || wider);
+    const wantKnowledge = !knowledgeLooked || wider;
     if (wantProducts || wantKnowledge) {
       const more = await prefetch({ cues: { knowledge: wantKnowledge, products: wantProducts, orders: false, why: ["before_handoff"] }, query: recent, timeoutMs: prefetchTimeoutMs(), deps: pdeps });
-      // Ids after the ones the turn already has.
-      const renum = more.blocks.map((b) => ({ ...b, id: `L${b.id}` }));
+      // Ids after the ones the turn already has; what the turn already read is not given again.
+      const had = new Set([...sources.values()].map((x) => String(x?.text ?? "")));
+      const renum = more.blocks.filter((b) => !had.has(String(more.sources.get(b.id)?.text ?? "\u0000"))).map((b) => ({ ...b, id: `L${b.id}` }));
       for (const b of renum) sources.set(b.id, { ...(more.sources.get(b.id.slice(1)) as V3Source), id: b.id });
-      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length };
+      (trace as any).lookedBeforeHandoff = { products: wantProducts, knowledge: wantKnowledge, found: renum.length, ...(wider ? { wider: true } : {}) };
       if (renum.length) {
         messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
-        messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent: you handed over without looking. Here is what the business has for the customer's words:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
+        messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
         if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
