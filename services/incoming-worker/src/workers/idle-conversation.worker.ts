@@ -108,6 +108,12 @@ export async function expireDueApprovals(): Promise<void> {
 }
 
 async function processIdleConversations(job: Job<IdleConversationJob>): Promise<void> {
+  // A hand-over alert held for the opening (deferred-alert.ts) rides this queue as its own job type.
+  if ((job.data as any)?.type === "deferred_alert") {
+    const { runDeferredAlert } = await import("../services/deferred-alert");
+    await runDeferredAlert(job.data as any);
+    return;
+  }
   console.log("[idle-check] Running idle conversation check...");
 
   // ── Stranded-execution sweep ────────────────────────────

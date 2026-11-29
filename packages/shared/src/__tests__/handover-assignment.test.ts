@@ -79,7 +79,7 @@ describe("★ precedence: the number, then the employee, then the workspace, par
     expect(r.notify.from).toBe("workspace");
   });
   it("nothing anywhere: the queue, no first message", () => {
-    expect(resolvePolicy({})).toEqual({ assign: { value: { kind: "none" }, from: "none" }, notify: { value: null, from: "none" }, firstMessage: { value: null, from: "none" } });
+    expect(resolvePolicy({})).toEqual({ outsideHours: "handover", assign: { value: { kind: "none" }, from: "none" }, notify: { value: null, from: "none" }, firstMessage: { value: null, from: "none" } });
   });
   it("read from the stored settings: the number's override beats the employee's", async () => {
     H.settings[HANDOVER_ASSIGN_KEY] = JSON.stringify({ default: { assign: { kind: "none" } }, channels: [{ channelAccountId: "wa1", policy: { assign: { kind: "user", userId: CHANI } } }] });
@@ -204,5 +204,13 @@ describe("★ the automation step that handed it to the AI decides first (2026-1
     expect(parseHandedBy({ [HANDED_BY_VAR]: { flowId: "f", nodeId: "", aiAgentId: "a" } })).toBeNull();
     expect(parseHandedBy(null)).toBeNull();
     expect(parseHandedBy({})).toBeNull();
+  });
+});
+
+describe("★ outside the business hours is the step's own (2026-11-29)", () => {
+  it("defer from the step; never from a stored level; absent is handover", () => {
+    expect(resolvePolicy({ automation: { assign: null, notify: null, firstMessage: null, outsideHours: "defer" } }).outsideHours).toBe("defer");
+    expect(resolvePolicy({ automation: { assign: null, notify: null, firstMessage: null } }).outsideHours).toBe("handover");
+    expect(resolvePolicy({ employee: { assign: null, notify: null, firstMessage: null, outsideHours: "defer" } as any }).outsideHours).toBe("handover");
   });
 });

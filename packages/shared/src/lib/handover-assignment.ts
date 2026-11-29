@@ -32,9 +32,16 @@ export const FIRST_MESSAGE_MAX = 1000;
 export type HandoverTarget = { kind: "user"; userId: string } | { kind: "department"; departmentId: string } | { kind: "none" };
 export interface HandoverNotify { inApp: boolean; email: boolean; whatsapp: { userId: string } | null }
 export interface HandoverFirstMessage { enabled: boolean; text: string }
-export interface HandoverPolicy { assign: HandoverTarget | null; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null }
+/**
+ * Outside the business hours (2026-11-29, Omer): "handover" hands over and alerts the team now (the default, today's
+ * behaviour); "defer" hands over the same way but holds the team's alert until the next opening (deferred-alert.ts).
+ * The automation step's only: absent, or from any other level, is "handover".
+ */
+export type OutsideHours = "handover" | "defer";
+export interface HandoverPolicy { assign: HandoverTarget | null; notify: HandoverNotify | null; firstMessage: HandoverFirstMessage | null; outsideHours?: OutsideHours | null }
 export interface WorkspaceHandover { default: HandoverPolicy; channels: Array<{ channelAccountId: string; policy: HandoverPolicy | null }> }
-export type PolicyPart = keyof HandoverPolicy;
+/** The parts inherited level by level (outsideHours is the step's own, resolved apart). */
+export type PolicyPart = "assign" | "notify" | "firstMessage";
 export const POLICY_PARTS: PolicyPart[] = ["assign", "notify", "firstMessage"];
 export const EMPTY_POLICY: HandoverPolicy = { assign: null, notify: null, firstMessage: null };
 export const NO_TARGET: HandoverTarget = { kind: "none" };
@@ -73,7 +80,8 @@ export function parseFirstMessage(raw: unknown): HandoverFirstMessage | null {
 export function parsePolicy(raw: unknown): HandoverPolicy | null {
   const r = raw as any;
   if (!r || typeof r !== "object") return null;
-  return { assign: parseTarget(r.assign), notify: parseNotify(r.notify), firstMessage: parseFirstMessage(r.firstMessage) };
+  const outsideHours: OutsideHours | null = r.outsideHours === "defer" ? "defer" : r.outsideHours === "handover" ? "handover" : null;
+  return { assign: parseTarget(r.assign), notify: parseNotify(r.notify), firstMessage: parseFirstMessage(r.firstMessage), ...(outsideHours ? { outsideHours } : {}) };
 }
 const parseJson = (raw: string | null | undefined) => { try { return raw ? JSON.parse(raw) : null; } catch { return null; } };
 export function parseWorkspaceHandover(raw: string | null | undefined): WorkspaceHandover {
@@ -119,6 +127,8 @@ export async function automationPolicyFor(tenantId: string, conversationId: stri
 
 export type PartSource = "automation" | "channel" | "employee" | "workspace" | "none";
 export interface ResolvedPolicy {
+  /** The step's own choice for a closed business; "handover" unless the step says "defer". */
+  outsideHours: OutsideHours;
   assign: { value: HandoverTarget; from: PartSource };
   notify: { value: HandoverNotify | null; from: PartSource };
   firstMessage: { value: HandoverFirstMessage | null; from: PartSource };
@@ -131,7 +141,7 @@ export function resolvePolicy(levels: { automation?: HandoverPolicy | null; chan
     for (const [from, p] of order) if (p && p[part] != null) return { value: p[part], from };
     return { value: BUILTIN_POLICY[part], from: "none" };
   };
-  return { assign: pick("assign"), notify: pick("notify"), firstMessage: pick("firstMessage") };
+  return { outsideHours: levels.automation?.outsideHours === "defer" ? "defer" : "handover", assign: pick("assign"), notify: pick("notify"), firstMessage: pick("firstMessage") };
 }
 
 /** The policy for a hand-over by this employee on this number (and, given the conversation, its automation step). */

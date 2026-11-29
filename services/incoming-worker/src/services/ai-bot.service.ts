@@ -1276,7 +1276,13 @@ export async function escalateToHuman(
     ? { assignedAgentId: ((await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null) as string | null, departmentId: null, via: "automation" as const, policy: null }
     : await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
   const soleMember = assignment.assignedAgentId;
-  if (assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department")) {
+  // Outside the business hours with the step's "defer" (2026-11-29, Omer): handed over and in the queue as always, but
+  // the team's alerts wait for the next opening (deferred-alert.ts), and are dropped if a person took it by then.
+  const { heldAlertUntil } = await import("./deferred-alert");
+  const deferUntil = assignment.policy?.outsideHours === "defer"
+    ? heldAlertUntil("defer", (await getBusinessHoursState(tenantId).catch(() => null))?.state ?? null)
+    : null;
+  if (!deferUntil && assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department")) {
     emitAssigned({ tenantId, conversationId, userId: assignment.assignedAgentId, channel: sendContext.channel });
   }
 
@@ -1317,6 +1323,20 @@ export async function escalateToHuman(
 
   // Tell the team (the notifications service routes it), unless the AI turn
   // that decided this escalation already did.
+  if (deferUntil) {
+    const { scheduleDeferredAlert } = await import("./deferred-alert");
+    await scheduleDeferredAlert({
+      tenantId, conversationId, at: deferUntil, handoverAt: new Date(),
+      escalation: reason?.notify !== false ? { agentId: aiAgentId ?? undefined, reason: reason?.case ?? "handoff", summary: reason?.summary } : null,
+      assignedUserId: assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department") ? assignment.assignedAgentId : null,
+      channel: String(sendContext.channel ?? ""),
+    }).catch((err: any) => {
+      // Never silent: unschedulable, the alert goes now.
+      console.warn(`[handover] deferred alert not scheduled conv=${conversationId}: ${err?.message ?? err}`);
+      if (reason?.notify !== false) emitEscalated({ tenantId, conversationId, agentId: aiAgentId, reason: reason?.case ?? "handoff", summary: reason?.summary });
+    });
+    return;
+  }
   if (reason?.notify !== false) {
     emitEscalated({ tenantId, conversationId, agentId: aiAgentId, reason: reason?.case ?? "handoff", summary: reason?.summary });
   }
