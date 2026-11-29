@@ -222,8 +222,9 @@ export function voiceMedianWords(voice: string | null | undefined): number | nul
  * normal answers failed as "far longer" and were cut or handed over): the voice sets the length above this floor.
  */
 export const VOICE_LENGTH_FLOOR = 30;
-export function tooLongLimit(medianWords: number): number {
-  return Math.max(VOICE_LENGTH_FLOOR, 2 * medianWords + 2);
+/** 2N + 2 words; with a floor (v3 passes VOICE_LENGTH_FLOOR), never below it. */
+export function tooLongLimit(medianWords: number, floor = 0): number {
+  return Math.max(floor, 2 * medianWords + 2);
 }
 
 /**
@@ -238,11 +239,11 @@ const ASKS_FOR_FACTS = /(?<![\u0590-\u05FF])(?:כמה|מחיר|המחיר|עול
  * (Alea proof, 2026-11-24: the voice said "usually 5 words" and the bot's median stayed 16, because anything with a
  * digit, a list or a product was exempt and the limit was 15.)
  */
-export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string } = {}): boolean {
+export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string; floor?: number } = {}): boolean {
   if (!medianWords || medianWords <= 0 || ctx.handedOff) return false;
   const text = String(reply ?? "");
   const n = text.split(/\s+/).filter(Boolean).length;
-  if (n <= tooLongLimit(medianWords)) return false;
+  if (n <= tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   const carriesFacts = /\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
   if (carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) return false;
   return true;

@@ -2739,10 +2739,12 @@ describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over",
   it("★ the length target never goes below a useful answer: 30 words at a 4-word voice", async () => {
     const { tooLongLimit, tooLongForVoice, VOICE_LENGTH_FLOOR } = await import("../services/historical-intelligence/voice-examples");
     expect(VOICE_LENGTH_FLOOR).toBe(30);
-    expect(tooLongLimit(4)).toBe(30);
-    expect(tooLongLimit(20)).toBe(42);
+    expect(tooLongLimit(4, VOICE_LENGTH_FLOOR)).toBe(30);
+    expect(tooLongLimit(20, VOICE_LENGTH_FLOOR)).toBe(42);
+    // v2's own gate keeps its 2N + 2 (no floor passed).
+    expect(tooLongLimit(4)).toBe(10);
     const answer = "כן, יש לנו אגוזי מלך טבעיים, שקדים ואגוזי לוז, כולם בלי מלח ובלי תוספות, בשקיות של חצי קילו.";
-    expect(tooLongForVoice(answer, 4, { incoming: "יש אגוזים טבעיים?" })).toBe(false);
+    expect(tooLongForVoice(answer, 4, { incoming: "יש אגוזים טבעיים?", floor: VOICE_LENGTH_FLOOR })).toBe(false);
   });
   it("★ a wordless message answered in Hebrew is never handed over as the wrong language", async () => {
     H.history = [{ direction: "INBOUND", body: "[Unknown message]", createdAt: new Date() }];
