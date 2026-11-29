@@ -104,7 +104,7 @@ router.get("/daily", requirePermission("analytics:dashboard:read"), async (req: 
 
 router.get("/queue", requirePermission("analytics:workspace:read"), async (req: Request, res: Response) => {
   try {
-    const data = await analyticsService.getQueueDepth(req.tenantId!, { hideIrrelevant: req.query.hideIrrelevant === "true" });
+    const data = await analyticsService.getQueueDepth(req.tenantId!, { hideIrrelevant: req.query.hideIrrelevant === "true", viewerUserId: req.user?.userId });
     res.json({ data });
   } catch (err) {
     console.error("Queue stats error:", err);
