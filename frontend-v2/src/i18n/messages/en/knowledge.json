@@ -351,5 +351,57 @@
     "long": "That's too long to search: up to 200 characters.",
     "failed": "Couldn't search just now. Try again in a moment."
   },
-  "importReview": "{count, plural, one {One topic waiting for approval} other {# topics waiting for approval}}"
+  "importReview": "{count, plural, one {One topic waiting for approval} other {# topics waiting for approval}}",
+  "learning": {
+    "title": "Daily learning",
+    "description": "Every night GOTCHA learns from your team’s replies: new knowledge and rules. Here’s what it learned each day, and you can undo it.",
+    "switch": {
+      "label": "Learn from the team’s replies every night",
+      "readOnly": "Only admins can change this."
+    },
+    "settingsFailed": "We couldn’t read whether daily learning is on. Try refreshing.",
+    "off": "Daily learning is off. Once you turn it on, what it learns shows here.",
+    "days": {
+      "title": "Days",
+      "failed": "We couldn’t read the list of days.",
+      "none": "Nothing has been learned yet.",
+      "items": "{count, plural, =0 {nothing learned} one {1 item} other {# items}}",
+      "conflicts": "{count, plural, one {1 conflict} other {# conflicts}}"
+    },
+    "dayFailed": "We couldn’t read this day. Try refreshing.",
+    "run": {
+      "running": "This day’s learning is still running.",
+      "failed": "This day’s learning didn’t finish.",
+      "done": "Learned from {count, plural, one {1 conversation} other {# conversations}}.",
+      "doneNoCount": "This day’s learning finished.",
+      "undo": "Undo everything learned this day",
+      "confirm": "{count, plural, one {Undo the item learned this day?} other {Undo all # items learned this day?}}",
+      "yes": "Yes, undo",
+      "back": "Back"
+    },
+    "kind": {
+      "knowledge": "Knowledge",
+      "rule": "Rule"
+    },
+    "item": {
+      "question": "Question:",
+      "employee": "Employee:",
+      "undo": "Undo"
+    },
+    "undone": "Undone.",
+    "empty": "Nothing was learned this day.",
+    "conflicts": {
+      "title": "Conflicts to review",
+      "lead": "The team’s answer differs from what’s already in the knowledge base. Nothing in it was changed.",
+      "new": "The new answer:",
+      "existing": "In the knowledge base:",
+      "open": "Open the knowledge base"
+    },
+    "skipped": "{count, plural, one {1 answer wasn’t added because it’s already there.} other {# answers weren’t added because they’re already there.}}",
+    "problem": {
+      "forbidden": "Only admins can change this.",
+      "gone": "This was already undone.",
+      "failed": "We couldn’t save this. Try again."
+    }
+  }
 }

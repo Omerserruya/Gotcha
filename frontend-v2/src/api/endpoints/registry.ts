@@ -484,6 +484,15 @@ export const agentEndpoints = {
  * persist, one answer streamed at a time, resumable and cancellable. A thread
  * is its owner's only - another user's id is a 404 on every route.
  */
+/** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */
+export const learningEndpoints = {
+  daily: (date: string) => endpoint('/api/learning/daily?date={date}', { date }),
+  days: (limit: number) => endpoint('/api/learning/days?limit={limit}', { limit: String(limit) }),
+  settings: () => endpoint('/api/learning/settings'),
+  item: (id: string) => endpoint('/api/learning/items/{id}', { id }),
+  run: (runId: string) => endpoint('/api/learning/runs/{runId}', { runId }),
+} as const;
+
 export const assistantEndpoints = {
   /** POST `{ scope? }` → 201; GET `?limit&cursor` → `{ data, nextCursor }`. */
   threads: () => endpoint('/api/assistant/threads'),
