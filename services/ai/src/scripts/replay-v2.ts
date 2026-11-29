@@ -464,6 +464,44 @@ export async function planJudgeTurns(db: any, tenantId: string, args: Args, fall
   return out;
 }
 
+/**
+ * Why a pinned turn was not planned, one code each, never its text (2026-11-29: "in no replayable conversation (test,
+ * sandbox, not LIVE...)" named four causes at once, and the closed conversations were blamed for it): not_a_message,
+ * message_<origin>, not_inbound, no_text, system_message, no_conversation, conversation_test, conversation_sandbox,
+ * conversation_<origin>, or no_customer_message_in_conversation; with the conversation's status beside it.
+ */
+export async function pinnedDropReasons(db: any, ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const msgs: any[] = await withHistoricalRecords(() => db.message.findMany({ where: { id: { in: ids }, origin: { in: ["LIVE", "HISTORICAL_IMPORT"] } }, select: { id: true, conversationId: true, direction: true, body: true, messageType: true, origin: true } }));
+  const convIds = [...new Set(msgs.map((m) => m.conversationId).filter((x): x is string => !!x))];
+  const convs: any[] = convIds.length ? await withHistoricalRecords(() => db.conversation.findMany({ where: { id: { in: convIds }, origin: { in: ["LIVE", "HISTORICAL_IMPORT"] } }, select: { id: true, isTest: true, origin: true, status: true, customerExternalId: true } })) : [];
+  const byId = new Map(convs.map((c) => [c.id, c]));
+  for (const id of ids) {
+    const m = msgs.find((x) => x.id === id);
+    if (!m) { out.set(id, "not_a_message"); continue; }
+    const c = m.conversationId ? byId.get(m.conversationId) : null;
+    const status = c?.status ? `, ${String(c.status).toLowerCase()}` : "";
+    const code = m.origin !== "LIVE" ? `message_${String(m.origin).toLowerCase()}`
+      : m.direction !== "INBOUND" ? "not_inbound"
+      : !String(m.body ?? "").trim() ? "no_text"
+      : (m.messageType ?? "text") === "system" ? "system_message"
+      : !c ? "no_conversation"
+      : c.isTest ? "conversation_test"
+      : String(c.customerExternalId ?? "").startsWith("sandbox:") ? "conversation_sandbox"
+      : c.origin !== "LIVE" && c.origin !== "HISTORICAL_IMPORT" ? `conversation_${String(c.origin).toLowerCase()}`
+      : "planned_elsewhere_or_filtered";
+    out.set(id, `${code}${status}`);
+  }
+  return out;
+}
+
+/** The look before a hand-over, for the report: which look, what it read, what was new, and the words it used. */
+export function lookLine(l: any): string {
+  const what = [l.knowledge ? "knowledge" : "", l.products ? "store" : ""].filter(Boolean).join(" + ") || "nothing";
+  const found = l.found ? `found ${l.found} new [${(l.titles ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]` : `nothing new${l.read ? ` (${l.read} read, all already given)` : ""}: the hand-over stands`;
+  return `- v3 look before hand-over: ${l.wider ? "wider" : "first"}; ${what}; ${found}; query: ${oneLine(String(l.query ?? ""), 160)}`;
+}
+
 export async function planReplay(args: Args, db: any = prisma): Promise<Map<string, PlannedTurn[]>> {
   const plan = new Map<string, PlannedTurn[]>();
   let total = 0;
@@ -483,7 +521,10 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
     const fallbackAgent = await db.aIAgent.findFirst({ where: { tenantId, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true } });
     const convs = await db.conversation.findMany({
       where: {
-        tenantId, isTest: false, origin: "LIVE",
+        // A pin is explicit (2026-11-29, Supervisor): its conversation is taken whatever its status, and also when the
+        // conversation began in imported history and went on live; test and sandbox stay out, and the turn itself must
+        // be a live inbound text (below).
+        tenantId, isTest: false, ...(pinned ? { origin: { in: ["LIVE", "HISTORICAL_IMPORT"] } } : { origin: "LIVE" }),
         NOT: { customerExternalId: { startsWith: "sandbox:" } },
         messages: { some: { direction: "INBOUND" } },
         // Pinned ids: exactly those (every one of them, whatever the per-tenant count); else the newest before --before.
@@ -565,7 +606,10 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
   if (pinned) {
     const planned = new Set([...plan.values()].flat().map((t) => t.messageId));
     const lost = [...pinned].filter((id) => !planned.has(id));
-    if (lost.length) console.warn(`[replay] ${lost.length} pinned turns are in no replayable conversation (test, sandbox, not LIVE, or not an inbound text): ${lost.slice(0, 8).join(",")}`);
+    if (lost.length) {
+      const why = await pinnedDropReasons(db, lost).catch(() => new Map<string, string>());
+      console.warn(`[replay] ${lost.length} pinned turns not replayed: ${lost.slice(0, 20).map((id) => `${id} (${why.get(id) ?? "unknown"})`).join(", ")}`);
+    }
   }
   return plan;
 }

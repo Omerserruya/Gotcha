@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("../services/connectors", () => ({}));
 vi.mock("../services/reply-engine/engine", () => ({ runReplyEngineTurn: vi.fn(), HANDOFF_LINE: { he: "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.", en: "A person from the team will continue with you here." } }));
-import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath } from "../scripts/replay-v2";
+import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath, pinnedDropReasons } from "../scripts/replay-v2";
 
 const at = (m: number) => new Date(Date.UTC(2026, 10, 10, 10, m));
 function db(convs: any[], msgs: Record<string, any[]>, agent: any = { id: "noa" }, opts: { ownerRecent?: boolean; handovers?: Record<string, any[]> } = {}) {
@@ -251,5 +251,48 @@ describe("★ --turns: the 51 team-pass turns, replayed exactly, with a before/a
     expect(teamPassVerdict(pass, "נציג מהצוות ימשיך איתך כאן.", null).transferClaim).toBe(true);
     expect(teamPassVerdict([], null, null)).toEqual({ before: "nothing", after: "silent", passLines: 0, transferClaim: false });
     expect(teamPassVerdict(["AI Bot: מעבירים אותך לנציג אנושי שימשיך לטפל בבקשה."], HAND, { reason: "x" }).before).toBe("handoff");
+  });
+});
+
+describe("★ pinned turns (2026-11-29: 8 pinned audit turns planned 0, all in conversations closed since)", () => {
+  const pinDb = (convs: any[], msgs: any[]) => {
+    const calls: any = { conv: [] };
+    return {
+      calls,
+      aIAgent: { findFirst: async () => ({ id: "noa" }) },
+      conversation: { findMany: async (a: any) => { calls.conv.push(a); const ids = a.where?.id?.in; return convs.filter((c) => !ids || ids.includes(c.id)); } },
+      message: {
+        findMany: async (a: any) => (a.where?.id?.in ? msgs.filter((m) => a.where.id.in.includes(m.id)) : msgs.filter((m) => m.conversationId === a.where.conversationId)),
+        findFirst: async () => null,
+      },
+      conversationHandover: { findMany: async () => [] },
+    };
+  };
+  it("★ a pin takes its conversation whatever its status, also one that began in imported history; test and sandbox stay out", async () => {
+    const d = pinDb([{ id: "c1", assignedAiAgentId: "a", status: "CLOSED" }], [{ id: "m1", tenantId: "t1", conversationId: "c1", direction: "INBOUND", body: "ומתי נפתח?", createdAt: at(1) }]);
+    const plan = await planReplay(parseArgs(["--turns", "m1"]), d);
+    expect(d.calls.conv[0].where).toMatchObject({ isTest: false, origin: { in: ["LIVE", "HISTORICAL_IMPORT"] }, NOT: { customerExternalId: { startsWith: "sandbox:" } } });
+    expect(d.calls.conv[0].where.status).toBeUndefined();
+    expect([...plan.values()].flat().map((t) => t.messageId)).toEqual(["m1"]);
+  });
+  it("a sampled run stays on live conversations only", async () => {
+    const d = pinDb([], []);
+    await planReplay(parseArgs(["--tenants", "t1"]), d);
+    expect(d.calls.conv[0].where.origin).toBe("LIVE");
+  });
+  it("★ every pin that does not run is named with its own reason, never its text", async () => {
+    const d = {
+      message: { findMany: async () => [
+        { id: "m1", conversationId: "c1", direction: "OUTBOUND", body: "x", origin: "LIVE" },
+        { id: "m2", conversationId: "c2", direction: "INBOUND", body: " ", origin: "LIVE" },
+        { id: "m3", conversationId: "c3", direction: "INBOUND", body: "שלום", origin: "LIVE" },
+        { id: "m4", conversationId: "c4", direction: "INBOUND", body: "שלום", origin: "HISTORICAL_IMPORT" },
+        { id: "m5", conversationId: "c5", direction: "INBOUND", body: "שלום", origin: "LIVE" },
+      ] },
+      conversation: { findMany: async () => [{ id: "c3", isTest: true, origin: "LIVE", status: "CLOSED" }, { id: "c5", isTest: false, origin: "LIVE", status: "OPEN", customerExternalId: "sandbox:x" }] },
+    };
+    const why = await pinnedDropReasons(d, ["m1", "m2", "m3", "m4", "m5", "m6"]);
+    expect(Object.fromEntries(why)).toEqual({ m1: "not_inbound", m2: "no_text", m3: "conversation_test, closed", m4: "message_historical_import", m5: "conversation_sandbox, open", m6: "not_a_message" });
+    expect(JSON.stringify(Object.fromEntries(why))).not.toContain("שלום");
   });
 });
