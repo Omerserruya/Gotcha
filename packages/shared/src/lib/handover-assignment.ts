@@ -8,8 +8,9 @@
  * account (a WhatsApp number), then the AI employee, then the workspace default. A null part inherits from the next.
  * Stored as durable settings (no migration): HANDOVER_ASSIGN_KEY holds { default, channels }, and
  * `agent:<id>:handover` an employee's policy, as `department:<id>:sla` does for SLA.
- * Before all three (2026-11-29, Omer: the settings belong in the automation): the policy on the automation step that
- * handed the conversation to this AI employee, `data.handover` on its hand_to_ai (or run_skill) node. The step leaves
+ * Instead of all three (2026-11-29, Omer: ONE place, the automation step): the policy on the automation step that
+ * handed the conversation to this AI employee, `data.handover` on its hand_to_ai (or run_skill) node, alone. The three
+ * stored levels are only a fallback for a conversation no step handed over. The step leaves
  * a pointer to itself in the conversation's flow variables (HANDED_BY_VAR), read at the hand-over, so the node's
  * current settings apply, also when the AI hands over on its very first turn. A per-channel difference is the
  * automation's own channel scope.
@@ -95,8 +96,8 @@ export function parseHandedBy(vars: unknown): HandedBy | null {
 }
 
 /**
- * The policy on the node that handed this conversation to this AI employee, or null: no pointer, another employee
- * has it since, the automation or the node is gone, or the node sets nothing. Never throws.
+ * The policy on the node that handed this conversation to this AI employee (empty parts when it sets none), or null:
+ * no pointer, another employee has it since, or the automation or the node is gone. Never throws.
  */
 export async function automationPolicyFor(tenantId: string, conversationId: string, aiAgentId: string | null | undefined, db: any = prisma): Promise<HandoverPolicy | null> {
   if (!aiAgentId) return null;
@@ -107,7 +108,9 @@ export async function automationPolicyFor(tenantId: string, conversationId: stri
     const flow = await db.chatbotFlow.findFirst({ where: { id: by.flowId, tenantId }, select: { nodes: true } });
     const node = Array.isArray(flow?.nodes) ? (flow.nodes as any[]).find((n) => n?.id === by.nodeId) : null;
     if (!node || !HANDING_NODES.has(node.type)) return null;
-    return parsePolicy(node.data?.handover);
+    // The step decides alone (Omer, 2026-11-29: one place, the automation step): what it leaves unset is the
+    // built-in (the team's queue, no first message), never a setting kept elsewhere.
+    return parsePolicy(node.data?.handover) ?? { ...EMPTY_POLICY };
   } catch (err: any) {
     console.warn(`[handover-assign] node policy unreadable conv=${conversationId}: ${err?.message ?? err}`);
     return null;
@@ -138,9 +141,12 @@ export async function policyFor(tenantId: string, aiAgentId: string | null | und
     aiAgentId ? readDurableSetting(tenantId, employeeHandoverKey(aiAgentId)).catch(() => null) : Promise.resolve(null),
     conversationId ? automationPolicyFor(tenantId, conversationId, aiAgentId, db) : Promise.resolve(null),
   ]);
+  // Handed over by an automation step: that step only. The stored levels are a silent fallback for a conversation no
+  // step handed over (routed before the pointer existed, or by the playbook).
+  if (automation) return resolvePolicy({ automation });
   const workspace = parseWorkspaceHandover(ws);
   const channel = channelAccountId ? workspace.channels.find((c) => c.channelAccountId === channelAccountId)?.policy ?? null : null;
-  return resolvePolicy({ automation, channel, employee: parsePolicy(parseJson(emp)), workspace: workspace.default });
+  return resolvePolicy({ channel, employee: parsePolicy(parseJson(emp)), workspace: workspace.default });
 }
 
 export interface HandoverAssignment {

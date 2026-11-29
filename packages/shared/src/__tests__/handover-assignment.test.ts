@@ -140,12 +140,12 @@ describe("★ the automation step that handed it to the AI decides first (2026-1
     H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
     expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).assignedAgentId).toBe(CHANI);
   });
-  it("the node sets only the assignment: the first message still comes from the chain", async () => {
+  it("★ one place: the node sets only the assignment, so there is no first message, whatever is stored elsewhere", async () => {
     H.flows = [flow({ handover: { assign: { kind: "user", userId: CHANI } } })];
     H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ firstMessage: { enabled: true, text: "from employee" } });
     const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
     expect(r.policy!.assign.from).toBe("automation");
-    expect(r.policy!.firstMessage).toEqual({ value: { enabled: true, text: "from employee" }, from: "employee" });
+    expect(r.policy!.firstMessage).toEqual({ value: null, from: "none" });
   });
   it("the node says nobody: the queue, even with a person set further down", async () => {
     H.flows = [flow({ handover: { assign: { kind: "none" } } })];
@@ -155,8 +155,18 @@ describe("★ the automation step that handed it to the AI decides first (2026-1
     expect(r).toMatchObject({ assignedAgentId: null, via: "none" });
     expect(r.policy!.assign.from).toBe("automation");
   });
-  it("★ fallback: the node has no policy, so today's chain decides", async () => {
+  it("★ one place: a node with no settings is the built-in (the queue), never a stored level", async () => {
     H.flows = [flow({})];
+    H.users = [member(CHANI), member("u2"), member("u3")];
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    H.settings[HANDOVER_ASSIGN_KEY] = JSON.stringify({ default: { assign: { kind: "user", userId: "u2" }, firstMessage: { enabled: true, text: "x" } }, channels: [] });
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r).toMatchObject({ assignedAgentId: null, via: "none" });
+    expect(r.policy!.assign).toEqual({ value: { kind: "none" }, from: "none" });
+    expect(r.policy!.firstMessage.value).toBeNull();
+  });
+  it("★ the silent fallback: no step handed it over (no pointer), so the stored levels still decide", async () => {
+    H.convs = [conv()];
     H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
     const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
     expect(r).toMatchObject({ assignedAgentId: "u2", via: "user" });
