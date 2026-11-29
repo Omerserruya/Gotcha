@@ -47,9 +47,9 @@
     btn.style.cssText =
       "position:absolute;top:" + top + "px;inset-inline-end:12px;transform:translateY(-50%);" +
       "display:flex;align-items:center;justify-content:center;background:transparent;" +
-      "border:0;padding:4px;margin:0;cursor:pointer;color:#8b8b9a;line-height:0;z-index:999;";
-    btn.addEventListener("mouseenter", function () { btn.style.color = "#7c5cfc"; });
-    btn.addEventListener("mouseleave", function () { btn.style.color = "#8b8b9a"; });
+      "border:0;padding:4px;margin:0;cursor:pointer;color:#8c887f;line-height:0;z-index:999;";
+    btn.addEventListener("mouseenter", function () { btn.style.color = "#121212"; });
+    btn.addEventListener("mouseleave", function () { btn.style.color = "#8c887f"; });
     btn.addEventListener("click", function (e) {
       e.preventDefault();
       var showing = input.type === "text";
@@ -116,8 +116,8 @@
     note.setAttribute("data-gotcha-mfa-note", "1");
     note.style.cssText = "margin:0 0 18px 0;";
     note.innerHTML =
-      '<div style="font-size:1.15rem;font-weight:800;color:#111827;line-height:1.2;">Two-step verification</div>' +
-      '<div style="font-size:13px;color:#6b7280;margin-top:4px;">For your security, confirm it&#39;s you: enter the code from your authenticator app (or a recovery code) to finish signing in.</div>';
+      '<div style="font-size:1.15rem;font-weight:600;color:#121212;line-height:1.2;">Two-step verification</div>' +
+      '<div style="font-size:13px;color:#8c887f;margin-top:4px;">For your security, confirm it&#39;s you: enter the code from your authenticator app (or a recovery code) to finish signing in.</div>';
     parent.insertBefore(note, stage);
   }
 
@@ -186,15 +186,15 @@
         cell.setAttribute("aria-label", "Digit " + (idx + 1));
         cell.style.cssText =
           "width:44px;height:52px;text-align:center;font-size:22px;font-weight:600;" +
-          "border:1px solid #d1d5db;border-radius:12px;color:#111827;background:#fff;" +
+          "border:1px solid #e6e2da;border-radius:9px;color:#121212;background:#fff;" +
           "outline:none;transition:border-color .15s,box-shadow .15s;";
         cell.addEventListener("focus", function () {
-          cell.style.borderColor = "#7c5cfc";
-          cell.style.boxShadow = "0 0 0 4px rgba(124,92,252,.15)";
+          cell.style.borderColor = "#121212";
+          cell.style.boxShadow = "0 0 0 3px rgba(18,18,18,.12)";
           cell.select();
         });
         cell.addEventListener("blur", function () {
-          cell.style.borderColor = "#d1d5db";
+          cell.style.borderColor = "#e6e2da";
           cell.style.boxShadow = "none";
         });
         cell.addEventListener("input", function () {
@@ -262,7 +262,7 @@
     var panel = document.createElement("div");
     panel.setAttribute("data-gotcha-pwrules", "1");
     panel.style.cssText =
-      "margin:10px 0 2px;padding:12px 14px;background:#f8f7fd;border:1px solid #e8e5f5;" +
+      "margin:10px 0 2px;padding:12px 14px;background:#fff;border:1px solid #e6e2da;" +
       "border-radius:12px;display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;";
     var rows = RULES.map(function (rule) {
       var row = document.createElement("div");
@@ -283,10 +283,10 @@
       var v = pw.value || "";
       rows.forEach(function (r) {
         var ok = r.rule.test(v);
-        r.dot.style.background = ok ? "#16a34a" : "#e4e1f0";
-        r.dot.style.color = ok ? "#fff" : "#a09bb3";
+        r.dot.style.background = ok ? "#16a34a" : "#e6e2da";
+        r.dot.style.color = ok ? "#fff" : "#8c887f";
         r.dot.textContent = ok ? "✓" : "";
-        r.txt.style.color = ok ? "#15803d" : "#6b7280";
+        r.txt.style.color = ok ? "#15803d" : "#8c887f";
       });
     }
     pw.addEventListener("input", update);
@@ -317,8 +317,13 @@
         if (!bg && el.shadowRoot) find(el.shadowRoot);
       });
     })(document);
-    // custom.css: .pf-c-background-image { background-color: #3b2880 !important }
-    if (bg && getComputedStyle(bg).backgroundColor === "rgb(59, 40, 128)") {
+    // The brand's CSS (the rebrand, 29.11) paints the frame #121212. On
+    // Authentik 2026.x the frame is body::before (.pf-c-background-image is
+    // gone), so either one painted that colour means the theme has applied.
+    var themed = "rgb(18, 18, 18)";
+    var frame = null;
+    try { frame = getComputedStyle(document.body, "::before").backgroundColor; } catch (e) {}
+    if (frame === themed || (bg && getComputedStyle(bg).backgroundColor === themed)) {
       html.classList.remove("gotcha-preboot");
       return true;
     }
@@ -343,10 +348,10 @@
     // CSS pseudo-elements), so this never touches the panel.
     try {
       root.querySelectorAll("p,.pf-c-form__label,.pf-c-form__helper-text,.pf-c-login__main-body,.pf-c-login__main-footer").forEach(function (el) {
-        el.style.setProperty("color", "#4b5563", "important");
+        el.style.setProperty("color", "#3a3833", "important");
       });
       root.querySelectorAll(".pf-c-title,h1,h2").forEach(function (el) {
-        el.style.setProperty("color", "#111827", "important");
+        el.style.setProperty("color", "#121212", "important");
       });
     } catch (e) {}
   }

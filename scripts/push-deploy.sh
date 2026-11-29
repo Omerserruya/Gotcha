@@ -109,6 +109,9 @@ MOUNTED_ASSETS=(
   frontend/public/favicon.ico
   frontend/public/full_icon_white.png
   frontend/public/authentik-enhance.js
+  frontend-v2/public/brand/gotcha-mark-light.png
+  frontend-v2/public/brand/gotcha-line-dark.png
+  frontend-v2/src/app/icon.svg
 )
 
 # Verify sources exist before touching the network.
