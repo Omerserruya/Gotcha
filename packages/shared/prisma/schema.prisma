@@ -331,6 +331,11 @@ model ChannelAccount {
   displayName String      @map("display_name")
   credentials Json        @default("{}") // { accessToken, appSecret, ... }
   isActive    Boolean     @default(true) @map("is_active")
+  /// The account's handler (2026-11-29): one workspace member. When set, conversations on this account
+  /// are visible only to that member (admins too when CHANNEL_HANDLER_HIDES_FROM_ADMINS=1; owners always
+  /// see all), and the AI's hand-over is assigned to them. Null means the whole team. No foreign key,
+  /// like connectedBy: an inactive or deleted user is ignored by the readers.
+  handlerUserId String? @map("handler_user_id")
 
   // Connection lifecycle
   connectionStatus ChannelConnectionStatus @default(CONNECTED) @map("connection_status")
@@ -352,6 +357,7 @@ model ChannelAccount {
 
   @@unique([channel, externalId])
   @@index([tenantId])
+  @@index([tenantId, handlerUserId])
   @@index([connectionStatus])
   @@index([tokenExpiresAt])
   inboundExclusions InboundExclusion[]
