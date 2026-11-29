@@ -105,32 +105,32 @@ afterEach(() => {
 });
 
 describe("a reply's links, said in a few words", () => {
-  it("a Hebrew-encoded product page with utm and gc: 'לצפייה במוצר', the href exactly as sent", async () => {
+  it("a Hebrew-encoded product page with utm and gc: the product's own name, the href exactly as sent", async () => {
     const shadow = await boot([reply(`מצאתי לכם את זה: ${PRODUCT}`)]);
     const b = bubble(shadow);
     const [a, ...more] = links(b);
     expect(more).toHaveLength(0);
-    expect(a.textContent).toBe("לצפייה במוצר");
+    expect(a.textContent).toBe("ביצים אורגניות 12 יחידות");
     expect(a.getAttribute("href")).toBe(PRODUCT);
     expect(a.getAttribute("target")).toBe("_top");
-    expect(b.textContent).toBe("מצאתי לכם את זה: לצפייה במוצר");
+    expect(b.textContent).toBe("מצאתי לכם את זה: ביצים אורגניות 12 יחידות");
     expect(b.getAttribute("dir")).toBe("rtl");
     expectNoRawUrl(b.textContent!);
     // Its own isolate, so it cannot reorder the Hebrew around it.
     expect(a.parentElement!.tagName).toBe("BDI");
   });
 
-  it("a plain URL on another site: its host, opened beside the chat", async () => {
+  it("a plain URL on another site: its host and path, opened beside the chat", async () => {
     const shadow = await boot([reply("את המזרן אפשר לראות כאן https://www.smoovee-ltd.com/mattress/king?ref=x.")]);
     const b = bubble(shadow);
     const [a] = links(b);
-    expect(a.textContent).toBe("smoovee-ltd.com");
+    expect(a.textContent).toBe("smoovee-ltd.com/mattress/king");
     expect(a.getAttribute("dir")).toBe("ltr");
     expect(a.getAttribute("href")).toBe("https://www.smoovee-ltd.com/mattress/king?ref=x");
     expect(a.getAttribute("target")).toBe("_blank");
     expect(a.getAttribute("rel")).toBe("noopener noreferrer");
     // The sentence's full stop stays the sentence's.
-    expect(b.textContent).toBe("את המזרן אפשר לראות כאן smoovee-ltd.com.");
+    expect(b.textContent).toBe("את המזרן אפשר לראות כאן smoovee-ltd.com/mattress/king.");
     expect(b.getAttribute("dir")).toBe("rtl");
   });
 
@@ -140,9 +140,9 @@ describe("a reply's links, said in a few words", () => {
     ]);
     const b = bubble(shadow);
     const as = links(b);
-    expect(as.map((a) => a.textContent)).toEqual(["ביצים אורגניות", "לצפייה במוצר"]);
+    expect(as.map((a) => a.textContent)).toEqual(["ביצים אורגניות", "ביצים אורגניות 12 יחידות"]);
     expect(as.map((a) => a.getAttribute("href"))).toEqual([PRODUCT, PRODUCT]);
-    expect(b.textContent).toBe("יש לנו ביצים אורגניות וגם לצפייה במוצר");
+    expect(b.textContent).toBe("יש לנו ביצים אורגניות וגם ביצים אורגניות 12 יחידות");
     expect(b.textContent).not.toContain("](");
   });
 
@@ -151,9 +151,9 @@ describe("a reply's links, said in a few words", () => {
     const shadow = await boot([reply(`הנה ${PRODUCT} ועוד אחד ${other} בהצלחה`)]);
     const b = bubble(shadow);
     const as = links(b);
-    expect(as.map((a) => a.textContent)).toEqual(["לצפייה במוצר", "smoovee-ltd.com"]);
+    expect(as.map((a) => a.textContent)).toEqual(["ביצים אורגניות 12 יחידות", "smoovee-ltd.com"]);
     expect(as.map((a) => a.getAttribute("href"))).toEqual([PRODUCT, other]);
-    expect(b.textContent).toBe("הנה לצפייה במוצר ועוד אחד smoovee-ltd.com בהצלחה");
+    expect(b.textContent).toBe("הנה ביצים אורגניות 12 יחידות ועוד אחד smoovee-ltd.com בהצלחה");
   });
 
   it("the store's home page is not a product: it reads as the host", async () => {
@@ -161,12 +161,38 @@ describe("a reply's links, said in a few words", () => {
     expect(links(bubble(shadow))[0].textContent).toBe("binyaminamarket.co.il");
   });
 
-  it("English: 'View product', and the URL's bracketed sentence keeps its bracket", async () => {
-    const shadow = await boot([reply(`Here it is (${STORE}/products/eggs?${TAGS}).`)], "en");
+  it("English: the slug's name, and the URL's bracketed sentence keeps its bracket", async () => {
+    const shadow = await boot([reply(`Here it is (${STORE}/products/free-range-eggs?${TAGS}).`)], "en");
     const b = bubble(shadow);
-    expect(links(b)[0].textContent).toBe("View product");
-    expect(links(b)[0].getAttribute("href")).toBe(`${STORE}/products/eggs?${TAGS}`);
-    expect(b.textContent).toBe("Here it is (View product).");
+    expect(links(b)[0].textContent).toBe("free range eggs");
+    expect(links(b)[0].getAttribute("href")).toBe(`${STORE}/products/free-range-eggs?${TAGS}`);
+    expect(b.textContent).toBe("Here it is (free range eggs).");
+  });
+
+  it.each([
+    ["he", "לצפייה במוצר"],
+    ["en", "View product"],
+  ])("%s: a product page whose slug is no name (an id) reads as the words for a product", async (lang, words) => {
+    const shadow = await boot([reply(`${STORE}/product/12345/`)], lang as "he" | "en");
+    expect(links(bubble(shadow))[0].textContent).toBe(words);
+  });
+
+  it("a long path is cut short with an ellipsis; the href stays whole", async () => {
+    const long = "https://smoovee-ltd.com/collections/mattresses/king-size/orthopedic-memory-foam-deluxe";
+    const shadow = await boot([reply(`See ${long}`)], "en");
+    const [a] = links(bubble(shadow));
+    expect(a.textContent!.length).toBeLessThanOrEqual(40);
+    expect(a.textContent!.endsWith("\u2026")).toBe(true);
+    expect(a.textContent!.startsWith("smoovee-ltd.com/collections/")).toBe(true);
+    expect(a.getAttribute("href")).toBe(long);
+  });
+
+  it("a percent-encoded Hebrew path reads decoded, never as %D7", async () => {
+    const url = `https://example.co.il/${encodeURIComponent("הזמנות")}/12`;
+    const shadow = await boot([reply(`ההזמנה שלכם: ${url}`)]);
+    const [a] = links(bubble(shadow));
+    expect(a.textContent).toBe("example.co.il/הזמנות/12");
+    expect(a.textContent).not.toContain("%");
   });
 
   it("not a link: javascript:, a markdown link to one, and text with no URL", async () => {
@@ -180,11 +206,20 @@ describe("a reply's links, said in a few words", () => {
     expect(bubble(shadow, 1).textContent).toBe("שלום, איך אפשר לעזור?");
   });
 
-  it("the visitor's own text is drawn as typed", async () => {
-    const shadow = await boot([{ ...reply(`מה עם ${PRODUCT}`), direction: "INBOUND", authorKind: "visitor" }]);
-    const mine = shadow.querySelector(".row[data-me='1'] .bub") as HTMLElement;
-    expect(links(mine)).toHaveLength(0);
-    expect(mine.textContent).toBe(`מה עם ${PRODUCT}`);
+  it("★★ the visitor's own link opens too, safely, said the same way (Omer, 29.11)", async () => {
+    const pasted = "https://smoovee-ltd.com/mattress/king?ref=x";
+    const shadow = await boot([
+      { ...reply(`מה עם ${PRODUCT} וגם ${pasted}`), direction: "INBOUND", authorKind: "visitor" },
+      { ...reply("[click](javascript:alert(1)) ftp://x.co.il"), direction: "INBOUND", authorKind: "visitor" },
+    ]);
+    const [mine, hostile] = Array.from(shadow.querySelectorAll(".row[data-me='1'] .bub")) as HTMLElement[];
+    const as = links(mine);
+    expect(as.map((a) => a.textContent)).toEqual(["ביצים אורגניות 12 יחידות", "smoovee-ltd.com/mattress/king"]);
+    expect(as[1].getAttribute("href")).toBe(pasted);
+    expect(as[1].getAttribute("target")).toBe("_blank");
+    expect(as[1].getAttribute("rel")).toBe("noopener noreferrer");
+    expect(links(hostile)).toHaveLength(0);
+    expect(hostile.textContent).toBe("click ftp://x.co.il");
   });
 
   it("a link's label never wraps: nowrap, cut short with an ellipsis inside the bubble", async () => {
@@ -198,7 +233,7 @@ describe("a reply's links, said in a few words", () => {
 describe("window.__gotchaLinks", () => {
   it("plain(): the pop-up's line, links said by their labels", () => {
     const L = (window as any).__gotchaLinks;
-    expect(L.plain(`מצאתי: ${PRODUCT}`, `${STORE}/`, "he")).toBe("מצאתי: לצפייה במוצר");
+    expect(L.plain(`מצאתי: ${PRODUCT}`, `${STORE}/`, "he")).toBe("מצאתי: ביצים אורגניות 12 יחידות");
     expect(L.plain("[here](https://smoovee-ltd.com/a?b=1)", `${STORE}/`, "en")).toBe("here");
   });
 

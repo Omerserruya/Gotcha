@@ -989,3 +989,28 @@ describe('★ W1 - a merged website row cannot be quoted (the send route refuses
     expect(replies).toHaveLength(1);
   });
 });
+
+describe('★★ a link in a message opens, safely (Omer, 29.11)', () => {
+  it('★★ a customer’s link and the AI’s, each an anchor to a new tab, read in a few words', async () => {
+    await show([
+      message({ id: 'in', body: 'here: https://www.teva.example/orders/12?x=1' }),
+      message({
+        id: 'out',
+        direction: 'OUTBOUND',
+        body: 'see [your order](https://teva.example/o/12)',
+      }),
+    ]);
+    const links = screen.getAllByTestId('message-link');
+    expect(links.map((a) => a.textContent)).toEqual(['teva.example/orders/12', 'your order']);
+    for (const a of links) {
+      expect(a).toHaveAttribute('target', '_blank');
+      expect(a).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+  });
+
+  it('★ a javascript: link a customer sends stays text', async () => {
+    await show([message({ body: '[win](javascript:alert(1))' })]);
+    expect(screen.queryByTestId('message-link')).toBeNull();
+    expect(screen.getByText('win')).toBeInTheDocument();
+  });
+});

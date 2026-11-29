@@ -55,7 +55,7 @@
   // bootstrap can only ever load the exact bundle it was built against -
   // a hand-typed ?v= let four commits change the bundle without changing
   // its URL, and every cache kept serving the old one.
-  var CHAT_BUNDLE = "gotcha-shopify-chat.697a45724d9f.js";
+  var CHAT_BUNDLE = "gotcha-shopify-chat.b926a72960c4.js";
   // The shared WhatsApp widget (the WhatsApp kind), stamped the same way.
   var SITE_BUNDLE = "gotcha-site.95dd53fa2557.js";
 

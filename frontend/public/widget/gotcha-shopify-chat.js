@@ -167,8 +167,11 @@ window.__gotchaBidi = (function () {
  *
  * A product URL with a Hebrew slug, percent-encoded, plus the commerce tags
  * (utm_*, gc) runs to about 200 characters of noise. In the text a visitor
- * reads it as a short label instead: "View product" for a page of this
- * store's products, else the site's host ("smoovee-ltd.com"). The href is
+ * reads it as a short label instead: a page of this store's products by
+ * the product's own name, from its slug ("ביצים אורגניות 12 יחידות"), or
+ * "View product" when the slug is no name; any other link as its host and
+ * path, decoded and cut short ("smoovee-ltd.com/mattress/king", Omer
+ * 29.11: readable, never a raw URL run). The href is
  * the URL exactly as the reply sent it, so the tags still arrive. The query
  * string is never drawn. A model's markdown [label](url) reads as its label.
  *
@@ -187,6 +190,10 @@ window.__gotchaLinks = (function () {
   // Punctuation that ends the sentence, not the URL.
   var TRAIL = /[.,;:!?…"'»׳״\]}>]/;
   var PRODUCT_PATH = /(?:^|\/)(?:products?|product-page)\/[^\/]/i;
+  // A label longer than this is cut, with an ellipsis (the bubble also clips).
+  var MAX_LABEL = 40;
+  // A letter in the scripts our stores write in: a slug that has none is an id.
+  var LETTER = /[A-Za-z\u00C0-\u024F\u0590-\u05FF\u0600-\u06FF]/;
 
   function trimUrl(raw) {
     var url = raw;
@@ -253,6 +260,43 @@ window.__gotchaLinks = (function () {
     }
   }
 
+  function decoded(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch (e) {
+      return s;
+    }
+  }
+
+  function shorten(s) {
+    return s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1).replace(/\s+$/, "") + "\u2026" : s;
+  }
+
+  /** A product page's own name, from the last part of its path; null when that is no name. */
+  function productName(href) {
+    try {
+      var parts = new URL(href).pathname.split("/").filter(Boolean);
+      var name = decoded(parts[parts.length - 1] || "")
+        .replace(/[-_+]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return LETTER.test(name) ? shorten(name) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Any other link: its host and path, decoded, no query, cut short. */
+  function readableUrl(href) {
+    var host = hostLabel(href);
+    try {
+      var path = decoded(new URL(href).pathname).replace(/\/+$/, "");
+      return shorten(host + path);
+    } catch (e) {
+      return host;
+    }
+  }
+
   /**
    * Text and links, in order. A link part: { kind: "link", href, label,
    * product, given }. `label` is null for a product page (the caller says it
@@ -290,7 +334,7 @@ window.__gotchaLinks = (function () {
         out.push({
           kind: "link",
           href: href,
-          label: given || (product ? null : hostLabel(href)),
+          label: given || (product ? productName(href) : readableUrl(href)),
           product: product,
           given: !!given,
         });
@@ -2399,15 +2443,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     // `m.locale` is the server's own statement about this message's
     // language when it has one (a translated or generated reply knows);
     // otherwise the text decides.
-    // A reply's links are said in a few words; the visitor's own text is
-    // drawn as they typed it.
-    if (m.body) {
-      row.appendChild(
-        m.direction === "INBOUND"
-          ? directedEl("div", "bub", m.body, m.locale)
-          : linkedEl("div", "bub", m.body, m.locale),
-      );
-    }
+    // Links are said in a few words, the visitor's own as well as a reply's
+    // (Omer, 29.11): a link a visitor pasted opens too, safely.
+    if (m.body) row.appendChild(linkedEl("div", "bub", m.body, m.locale));
     return row;
   }
 

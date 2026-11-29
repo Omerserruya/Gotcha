@@ -25,6 +25,7 @@ import { STREAM_SCROLLER } from './stream-scroller';
 import { sendFailure } from './send-failure';
 import { streamUndelivered } from './undelivered';
 import { plainDashes } from '@/lib/plain-dashes';
+import { LinkedText } from '@/design-system/primitives/text/LinkedText';
 import { UserText } from '@/design-system/primitives/text/UserText';
 
 /**
@@ -357,9 +358,12 @@ export async function MessageStream({
                   /* Isolated: a customer writes in their language, not the page's. */
                   <p className={styles.body}>
                     {/* Our side's words (the AI's, mostly): plain hyphens. The customer's are theirs. */}
-                    <UserText>
-                      {message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body}
-                    </UserText>
+                    {/* Links open, said in a few words, on both sides (Omer, 29.11). */}
+                    <LinkedText
+                      text={
+                        message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body
+                      }
+                    />
                   </p>
                 ) : !rendered ? (
                   <p className={styles.mediaNote} data-testid={`unknown-${message.id}`}>
