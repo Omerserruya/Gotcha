@@ -212,6 +212,61 @@ describe("★★ talk to a person reaches the server (gotcha-site.js, 2026-10-26
   });
 });
 
+describe("★★ a conversation with a person reads as one (gotcha-site.js, Omer 28.11)", () => {
+  /*
+   * The adapter said isHandedOver: false on every answer, so after the bot
+   * handed over, the widget still drew the bot typing after each message.
+   * It now passes on the server's word when the server gives it.
+   */
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  const answer = (body: unknown) => vi.fn(async (..._args: unknown[]) => ({ ok: true, status: 200, json: async () => body }));
+
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it("★★ a poll whose conversation is with a person says so", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer({ data: [], conversation: { isHandedOver: true } });
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.isHandedOver).toBe(true);
+  });
+
+  it.each([
+    ["an older answer (no conversation)", { data: [] }],
+    ["anything but an explicit true", { data: [], conversation: { isHandedOver: "yes" } }],
+  ])("%s reads as with the bot, as before", async (_name, body) => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(body);
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.isHandedOver).toBe(false);
+  });
+
+  it("★★ opening a conversation already with a person says so (from /init)", async () => {
+    mountSite(widget());
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { sessionId: "sess_1", sessionToken: "tok_1", isHandedOver: true } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: [] }) });
+    (globalThis as any).fetch = fetchMock;
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.isHandedOver).toBe(true);
+  });
+
+  it("★ opening one with the bot stays with the bot", async () => {
+    mountSite(widget());
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { sessionId: "sess_1", sessionToken: "tok_1" } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: [] }) });
+    (globalThis as any).fetch = fetchMock;
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.isHandedOver).toBe(false);
+  });
+});
+
 describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => {
   const phone = (on: boolean) => {
     (window as any).matchMedia = vi.fn().mockImplementation((q: string) => ({

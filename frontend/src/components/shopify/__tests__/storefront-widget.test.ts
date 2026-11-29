@@ -80,6 +80,8 @@ async function boot(
     onDock?: (docked: boolean) => void;
     /** A host that completes Add to cart its own way (the web chat's store, W9c). */
     addToCart?: (line: any) => Promise<{ cartPage: string | null }>;
+    /** The server's word that a person has the conversation (on open). */
+    isHandedOver?: boolean;
   } = {},
 ): Promise<Harness> {
   const host = document.createElement("div");
@@ -89,7 +91,7 @@ async function boot(
 
   const post = vi.fn(async (path: string) => {
     if (path.endsWith("/conversation")) {
-      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: false, messages: options.messages ?? [] } };
+      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: options.isHandedOver ?? false, messages: options.messages ?? [] } };
     }
     if (path.endsWith("/cart/validate")) {
       // The server hands back the variant it is willing to stand behind.
@@ -685,6 +687,64 @@ describe("welcome state", () => {
       const banner = await press(h);
       expect(banner.getAttribute("data-kind")).toBe("info");
     });
+  });
+});
+
+// ─── Typing after a hand-over (Omer, 28.11) ─────────────────
+
+describe("★★ once a person has the conversation, nothing says the bot is typing", () => {
+  const dots = (h: Harness) => h.shadow.querySelector(".typ");
+  const status = (h: Harness) => (h.shadow.querySelector(".hd-st span:last-child") as HTMLElement).textContent;
+  const send = async (h: Harness, text: string) => {
+    (h.shadow.querySelector("textarea") as HTMLTextAreaElement).value = text;
+    h.shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const history = [
+    { id: "m1", direction: "INBOUND", body: "hi", messageType: "text", author: null, authorKind: "visitor", createdAt: "2026-11-28T17:00:00.000Z", commerce: null },
+    { id: "m2", direction: "OUTBOUND", body: "Hello!", messageType: "text", author: null, authorKind: "ai", createdAt: "2026-11-28T17:00:05.000Z", commerce: null },
+  ];
+
+  it("with the bot: a message draws the dots and \"Typing…\" (the control)", async () => {
+    const h = await boot({ messages: history });
+    await send(h, "one more question");
+    expect(dots(h)).not.toBeNull();
+    expect(status(h)).toBe("Typing…");
+  });
+
+  it("★★ after \"talk to a person\": the next message draws no dots and no \"Typing…\"", async () => {
+    const h = await boot({ messages: history });
+    const original = h.post.getMockImplementation()!;
+    h.post.mockImplementation((p: string, ...rest: unknown[]) =>
+      String(p).endsWith("/handoff") ? Promise.resolve({ data: { handedOver: true } }) : original(p, ...rest),
+    );
+    (h.shadow.querySelector(".lnk") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    await send(h, "are you there?");
+    expect(dots(h)).toBeNull();
+    expect(status(h)).toBe("Replies right away");
+  });
+
+  it("★★ a conversation the server says is with a person: no dots after a message", async () => {
+    const h = await boot({ messages: history, isHandedOver: true });
+    await send(h, "hello?");
+    expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/message"))).toBe(true);
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
+  });
+
+  it("★★ the dots already showing go when a poll finds the conversation with a person", async () => {
+    const h = await boot({ messages: history });
+    // The poll after a send (1.5 s): the server says a person has it, with no new message.
+    h.fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ data: { conversationId: "conv1", status: "WAITING", isHandedOver: true, messages: [] } }),
+    }));
+    await send(h, "still there?");
+    expect(dots(h)).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
   });
 });
 
