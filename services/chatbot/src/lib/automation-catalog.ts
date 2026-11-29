@@ -494,6 +494,38 @@ export function outputsOf(node: ANode, nodes: ANode[], edges: AEdge[]): string[]
 const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
 
 /** Per-node settings an automation needs before it can go live. */
+/**
+ * "When the AI employee hands over" on a hand_to_ai / run_skill step (2026-11-29, Omer: the hand-over settings belong
+ * in the automation): `data.handover`, the HandoverPolicy shape the worker reads (shared lib/handover-assignment.ts).
+ *   assign        { kind: "none" } the team's queue | { kind: "user", userId } | { kind: "department", departmentId }
+ *   firstMessage  { enabled, text } with the {agentName} / {businessName} tokens
+ * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
+ */
+export const HANDOVER_TEXT_MAX = 1000;
+export function handoverIssues(h: unknown): Array<{ code: string; message: string }> {
+  if (h == null) return [];
+  const out: Array<{ code: string; message: string }> = [];
+  if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", message: "The hand-over settings are not readable." }];
+  const { assign, firstMessage } = h as any;
+  if (assign != null) {
+    const ok = assign && typeof assign === "object" && (
+      assign.kind === "none"
+      || (assign.kind === "user" && typeof assign.userId === "string" && assign.userId.trim() !== "")
+      || (assign.kind === "department" && typeof assign.departmentId === "string" && assign.departmentId.trim() !== ""));
+    if (!ok) out.push({ code: "handover_invalid", message: "Pick who gets the conversation after the hand-over." });
+  }
+  if (firstMessage != null) {
+    if (typeof firstMessage !== "object" || typeof firstMessage.enabled !== "boolean" || (firstMessage.text != null && typeof firstMessage.text !== "string")) {
+      out.push({ code: "handover_invalid", message: "The first message after the hand-over is not readable." });
+    } else {
+      const text = String(firstMessage.text ?? "");
+      if (firstMessage.enabled && !text.trim()) out.push({ code: "missing_config", message: "Write the first message after the hand-over, or turn it off." });
+      if (text.length > HANDOVER_TEXT_MAX) out.push({ code: "text_too_long", message: `The first message after the hand-over is at most ${HANDOVER_TEXT_MAX} characters.` });
+    }
+  }
+  return out;
+}
+
 function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, channel: Channel | null): GraphIssue[] {
   const d = n.data ?? {};
   const err = (code: string, message: string): GraphIssue => ({ severity: "error", code, nodeId: n.id, message });
@@ -549,10 +581,14 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
       if (d.to === "person" && empty(d.userId)) out.push(err("missing_config", "Pick the person."));
       if (d.to !== "person" && d.to !== "team") out.push(err("missing_config", "Assign to a team or a person."));
       break;
-    case "hand_to_ai": if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee.")); break;
+    case "hand_to_ai":
+      if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee."));
+      for (const i of handoverIssues(d.handover)) out.push(err(i.code, i.message));
+      break;
     case "run_skill":
       if (empty(d.skillId)) out.push(err("missing_config", "Pick the skill."));
       if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee who runs it."));
+      for (const i of handoverIssues(d.handover)) out.push(err(i.code, i.message));
       break;
     case "add_tag": if (empty(d.tag)) out.push(err("missing_config", "Write the tag.")); break;
     case "ai_generate":

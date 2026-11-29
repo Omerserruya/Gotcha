@@ -801,3 +801,61 @@ describe("a menu before the AI employee (2026-11-09): accepted; an open branch i
     expect(v(menu(true)).warnings.filter((w: any) => w.code === "branch_unconnected")).toEqual([]);
   });
 });
+
+describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-29, Omer: the settings belong in the automation)", () => {
+  const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
+  const GREETING = "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור.";
+  const routing = (handover: any) => ({
+    trigger: { type: "conversation_started", config: {} },
+    nodes: [{ id: "t", type: "automation_trigger", data: {} }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya", ...(handover === undefined ? {} : { handover }) } }],
+    edges: [{ id: "e1", source: "t", target: "ai" }],
+  });
+  beforeEach(() => {
+    H.db.user.push({ id: CHANI, tenantId: "T", name: "Chani", kind: "member", isActive: true }, { id: "gone", tenantId: "T", name: "Gone", kind: "member", isActive: false },
+      { id: "elsewhere", tenantId: "X", name: "Other", kind: "member", isActive: true }, { id: "svc", tenantId: "T", name: "Bot", kind: "service", isActive: true });
+    H.db.department = [{ id: "sales", tenantId: "T", isActive: true }, { id: "old", tenantId: "T", isActive: false }];
+  });
+
+  it("★ NE'A's case: Chani plus her greeting is stored on the step as given", async () => {
+    const a = await create();
+    const handover = { assign: { kind: "user", userId: CHANI }, firstMessage: { enabled: true, text: GREETING } };
+    const r = await request(app).put(`/api/automations/${a.id}`).send(routing(handover));
+    expect(r.status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual(handover);
+    expect(validateAutomation({ type: "conversation_started", config: {} }, r.body.data.nodes, r.body.data.edges).errors).toEqual([]);
+  });
+  it("nobody (the team's queue), a department, or nothing set (inherits) all save", async () => {
+    const a = await create();
+    for (const h of [{ assign: { kind: "none" } }, { assign: { kind: "department", departmentId: "sales" } }, undefined, null, { firstMessage: { enabled: false, text: "" } }]) {
+      expect((await request(app).put(`/api/automations/${a.id}`).send(routing(h))).status).toBe(200);
+    }
+  });
+  it("★ only an active member of this workspace: inactive, another tenant's, a non-member, or unknown is 422 and nothing stored", async () => {
+    const a = await create(routing(undefined));
+    for (const userId of ["gone", "elsewhere", "svc", "nobody"]) {
+      const r = await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "user", userId } }));
+      expect(r.status).toBe(422);
+      expect(r.body.error).toMatch(/not an active member/);
+    }
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toBeUndefined();
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "department", departmentId: "old" } }))).status).toBe(422);
+  });
+  it("on create too", async () => {
+    const r = await request(app).post("/api/automations").send({ name: "Who answers", ...routing({ assign: { kind: "user", userId: "gone" } }) });
+    expect(r.status).toBe(422);
+  });
+  it("★ the first message is capped, and on needs a text", async () => {
+    const a = await create();
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1001) } }))).body.error).toMatch(/at most 1000/);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1000) } }))).status).toBe(200);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "  " } }))).status).toBe(422);
+  });
+  it("an unreadable shape is refused, and the go-live check names it on the step", async () => {
+    const a = await create();
+    for (const h of [{ assign: { kind: "user" } }, { assign: { kind: "robot" } }, { firstMessage: { enabled: "yes", text: "x" } }, "Chani", [1]]) {
+      expect((await request(app).put(`/api/automations/${a.id}`).send(routing(h))).status).toBe(422);
+    }
+    const g = routing({ assign: { kind: "robot" } });
+    expect(validateAutomation(g.trigger, g.nodes, g.edges).errors).toEqual([expect.objectContaining({ code: "handover_invalid", nodeId: "ai" })]);
+  });
+});
