@@ -7,7 +7,12 @@ import {
   type Channel,
   type VoiceChannel,
 } from '@/api/contracts/channels';
-import { channelEndpoints, voiceChannelEndpoints } from '@/api/endpoints/registry';
+import { membersSchema } from '@/api/contracts/people';
+import {
+  channelEndpoints,
+  permissionEndpoints,
+  voiceChannelEndpoints,
+} from '@/api/endpoints/registry';
 import { isApiError } from '@/api/client/api-error';
 import { logger } from '@/observability/logger';
 
@@ -102,4 +107,27 @@ export async function loadChannels(now: Date = new Date()): Promise<ChannelsData
     voiceOffered: voiceResult.offered,
     windowDays: VOLUME_WINDOW_DAYS,
   };
+}
+
+/**
+ * The team's active members, for "who handles this channel" (Omer, 29.11:
+ * a dropdown of active members). `null` when unread: the picker then offers
+ * only the saved choice and the whole team.
+ */
+export async function loadActiveMembers(): Promise<
+  readonly { readonly id: string; readonly name: string }[] | null
+> {
+  try {
+    const members = await serverApi().get({
+      endpoint: permissionEndpoints.users(),
+      payload: membersSchema,
+    });
+    return members
+      .filter((m) => m.isActive)
+      .map((m) => ({ id: m.id, name: (m.name || m.email || '').trim() }))
+      .filter((m) => m.name !== '');
+  } catch (cause) {
+    logger.warn('channels.members_failed', { cause });
+    return null;
+  }
 }

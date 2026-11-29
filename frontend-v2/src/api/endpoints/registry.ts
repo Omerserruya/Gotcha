@@ -685,6 +685,12 @@ export const channelEndpoints = {
    */
   relevanceFilter: (id: string) => endpoint('/api/channels/{id}/relevance-filter', { id }),
   /**
+   * Who handles an account (Backend's item 7, 29.11): PATCH `{ handler: { kind:
+   * "team" } | { kind: "user", userId } }`, ADMIN only (403); 422 handler_invalid
+   * with reason inactive_user | unreadable.
+   */
+  handler: (id: string) => endpoint('/api/channels/accounts/{id}/handler', { id }),
+  /**
    * The Pages a Messenger grant offered, to choose from (backend 0ce84f21):
    * names and ids, never a token. 410 `SESSION_EXPIRED` for an expired,
    * replaced, another workspace's or another person's session.

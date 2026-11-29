@@ -9,6 +9,7 @@ import {
   CONNECTABLE_CHANNELS,
   voiceStateAsConnection,
   type Channel,
+  type ChannelHandler,
   type ChannelType,
   type ConnectionState,
   type VoiceChannel,
@@ -51,6 +52,8 @@ export interface ConnectedRow {
    * the backend did not say. Only a boolean draws a switch.
    */
   readonly relevanceFilter: boolean | null;
+  /** Who handles the account (Omer, 29.11); `null`: not said, no picker. */
+  readonly handler?: ChannelHandler | null;
   /** Web chat's widget id - what its embed code carries. `null` on the rest. */
   readonly widgetId?: string | null;
 }
@@ -208,6 +211,7 @@ export function buildChannelRows(
     widgetId: channel.channel === 'WEBCHAT' ? (channel.externalId ?? null) : null,
     relevanceFilter:
       typeof channel.relevanceFilterEnabled === 'boolean' ? channel.relevanceFilterEnabled : null,
+    handler: channel.handler ?? null,
   }));
 
   /*

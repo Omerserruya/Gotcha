@@ -93,6 +93,12 @@ export type ConnectionState = (typeof CONNECTION_STATES)[number];
  * `externalId` IS kept: it is the phone number or page handle the design
  * shows as the channel's identity, and it is public by nature.
  */
+export const channelHandlerSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('team') }),
+  z.object({ kind: z.literal('user'), userId: z.string().min(1), name: z.string().catch('') }),
+]);
+export type ChannelHandler = z.infer<typeof channelHandlerSchema>;
+
 export const channelSchema = z.object({
   id: z.string().min(1),
   channel: z.enum(CHANNEL_TYPES).catch('WEBCHAT'),
@@ -133,6 +139,13 @@ export const channelSchema = z.object({
    * too, so the list still parses and simply draws no switch.
    */
   relevanceFilterEnabled: z.boolean().nullish().catch(null),
+  /**
+   * ★ Who handles this account (Omer, 29.11; Backend's item 7): the whole team,
+   * or one person, who alone sees its conversations and gets their
+   * notifications. Absent (an older backend) or unreadable reads as no handler:
+   * no picker is drawn, never "the whole team" claimed for a value nobody sent.
+   */
+  handler: channelHandlerSchema.nullish().catch(null),
 });
 
 export const channelsSchema = z.array(channelSchema);

@@ -14,6 +14,7 @@ import styles from './Channels.module.css';
 import { ChannelTile } from './ChannelTile';
 import { ConnectableRow } from './ConnectableRow';
 import { DisconnectChannel } from './DisconnectChannel';
+import { ChannelHandlerPicker } from './ChannelHandlerPicker';
 import { RelevanceFilterSwitch } from './RelevanceFilterSwitch';
 import { ReconnectChannel } from './ReconnectChannel';
 import {
@@ -60,6 +61,7 @@ export async function ChannelList({
   windowDays,
   providers = null,
   install = null,
+  members = null,
 }: {
   readonly channels: readonly Channel[];
   readonly voice: readonly VoiceChannel[];
@@ -69,6 +71,8 @@ export async function ChannelList({
   readonly providers?: Readonly<Record<string, boolean>> | null;
   /** Where the Website widget is installed; `null` when unread. */
   readonly install?: WidgetInstall | null;
+  /** Active members, for "who handles this channel"; `null` when unread. */
+  readonly members?: readonly { readonly id: string; readonly name: string }[] | null;
 }) {
   const t = await getTranslations('channels');
   // The platform's error in the reader's words - never its raw English.
@@ -220,6 +224,16 @@ export async function ChannelList({
                 <span className={styles.detail} data-testid={`channel-detail-${row.id}`}>
                   {detail(row)}
                 </span>
+                {/* Who handles it (Omer, 29.11): drawn only where the server says. */}
+                {row.handler ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandlerPicker
+                      channelAccountId={row.id}
+                      handler={row.handler}
+                      members={members}
+                    />
+                  </span>
+                ) : null}
               </div>
 
               <span

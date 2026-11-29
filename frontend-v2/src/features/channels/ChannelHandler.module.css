@@ -1,0 +1,46 @@
+@layer features {
+  .handler {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-10);
+    align-items: center;
+  }
+
+  .label {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .select {
+    max-inline-size: 220px;
+    padding-block: 4px;
+    padding-inline: 8px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .select:disabled {
+    opacity: 0.6;
+  }
+
+  .help,
+  .saved,
+  .problem {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .help,
+  .saved {
+    color: var(--text-subtle);
+  }
+
+  .problem {
+    color: var(--danger-action);
+  }
+}

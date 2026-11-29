@@ -1303,5 +1303,18 @@
       "forbidden": "You do not have permission to see this channel's settings.",
       "not_found": "This mailbox was not found in this workspace."
     }
+  },
+  "handler": {
+    "title": "Who handles this channel",
+    "team": "The whole team",
+    "someone": "A team member",
+    "onePerson": "Conversations from this channel show only in the chosen person’s queue, and only they get its notifications. GOTCHA still answers first.",
+    "saved": "Saved",
+    "problem": {
+      "inactive_user": "The person you chose is no longer active on the team. Choose someone else.",
+      "unreadable": "We couldn’t save this. Choose again who handles the channel.",
+      "forbidden": "Only admins can change this.",
+      "failed": "We couldn’t save this. Try again."
+    }
   }
 }
