@@ -26,6 +26,7 @@ type Said = 'forbidden' | 'decided' | 'expired' | 'mismatch' | 'unsendable' | 'r
 export function resultHref(action: ActionBlock): string | null {
   const result = action.result;
   if (!result || !('targetType' in result)) return null;
+  if (result.linkPath) return result.linkPath;
   switch (result.targetType) {
     case 'rule':
       return '/studio/employees';

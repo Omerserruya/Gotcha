@@ -375,7 +375,13 @@ export const actionBlockSchema = z.object({
     ),
   result: z
     .union([
-      z.object({ targetType: z.string(), targetId: z.string(), label: z.string().catch('') }),
+      z.object({
+        targetType: z.string(),
+        targetId: z.string(),
+        label: z.string().catch(''),
+        /** Where the result lives, an app path (Backend, 29.11); preferred over our map. */
+        linkPath: inAppPath,
+      }),
       z.object({ reason: z.string() }),
     ])
     .nullable()
@@ -502,7 +508,11 @@ const EVENT_SCHEMAS = {
   'thread.title': z.object({ title: z.string() }),
   error: z.object({ code: z.string(), message: z.string().optional() }),
   block: z.object({ block: blockSchema }),
-  proposal: z.object({ block: proposalBlockSchema }),
+  /*
+   * A proposal made during an answer: an approval request's plan, or (Backend,
+   * 29.11) a Command Center action block on the same event, kept by its actionId.
+   */
+  proposal: z.object({ block: z.union([proposalBlockSchema, actionBlockSchema]) }),
   /** An action proposed, and (a long one, learning) its final block later on the same stream. */
   action: z.object({ block: actionBlockSchema }),
   sources: z.object({ items: eachOf(sourceSchema) }),

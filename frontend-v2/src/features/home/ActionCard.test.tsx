@@ -465,6 +465,31 @@ describe('resultHref', () => {
       resultHref(block({ result: { targetType: 'business_hours', targetId: 'h', label: '' } })),
     ).toBe('/settings/workspace');
     expect(resultHref(block({ result: { reason: 'x' } }))).toBeNull();
+    // The server's own path first (Backend, 29.11); one to elsewhere is never a link.
+    expect(
+      resultHref(
+        block({
+          result: {
+            targetType: 'channel',
+            targetId: 'c',
+            label: 'WhatsApp',
+            linkPath: '/settings/channels',
+          },
+        }),
+      ),
+    ).toBe('/settings/channels');
+    expect(
+      resultHref(
+        block({
+          result: {
+            targetType: 'knowledge_document',
+            targetId: 'k',
+            label: '',
+            linkPath: '//evil.com',
+          },
+        }),
+      ),
+    ).toBe('/studio/knowledge');
     expect(
       resultHref(block({ result: { targetType: 'alien', targetId: 'z', label: '' } })),
     ).toBeNull();

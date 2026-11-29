@@ -358,6 +358,14 @@ describe('★★ the Command Center: an action on the stream (Backend, 29.11)', 
     expect(turn.actions.map((a) => [a.actionId, a.state])).toEqual([['a1', 'done']]);
   });
 
+  it('★★ an action block on the `proposal` event is an action, by its actionId (Backend, 29.11)', () => {
+    let turn = newTurn('q1', 'Add a rule');
+    turn = applyEvent(turn, ev('proposal', action('proposed')), 1);
+    turn = applyEvent(turn, ev('action', action('done')), 2);
+    expect(turn.proposals).toEqual([]);
+    expect(turn.actions.map((a) => [a.actionId, a.state])).toEqual([['a1', 'done']]);
+  });
+
   it('a stored answer brings its actions', () => {
     const [turn] = turnsFromMessages([
       {

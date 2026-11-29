@@ -123,11 +123,22 @@ export function applyEvent(turn: ThreadTurn, event: ThreadEvent, seq: number | n
       return next.blocks.some((b) => b.id === event.data.block.id)
         ? next
         : { ...next, blocks: [...next.blocks, event.data.block] };
-    case 'proposal':
+    case 'proposal': {
+      const block = event.data.block;
+      // An action block on this event is an action (Backend, 29.11): as `action`.
+      if (block.type === 'action') {
+        return next.actions.some((a) => a.actionId === block.actionId)
+          ? {
+              ...next,
+              actions: next.actions.map((a) => (a.actionId === block.actionId ? block : a)),
+            }
+          : { ...next, actions: [...next.actions, block] };
+      }
       // One request once: a resume replays nothing, but a reload's read may have it already.
-      return next.proposals.some((p) => p.approvalRequestId === event.data.block.approvalRequestId)
+      return next.proposals.some((p) => p.approvalRequestId === block.approvalRequestId)
         ? next
-        : { ...next, proposals: [...next.proposals, event.data.block] };
+        : { ...next, proposals: [...next.proposals, block] };
+    }
     case 'action':
       // One action once, and its later block (a long action finishing) in its place.
       return next.actions.some((a) => a.actionId === event.data.block.actionId)
