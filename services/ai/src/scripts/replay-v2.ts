@@ -495,16 +495,43 @@ export async function pinnedDropReasons(db: any, ids: string[]): Promise<Map<str
   return out;
 }
 
-/** The look before a hand-over, for the report: which look, what it read, what was new, and the words it used. */
 /** A shipping ask's line: whether the store's own rates were read for it (else the checkout fact alone). */
 export function shippingLine(s: any): string {
   return `- v3 shipping ask: ${s?.rates ? "store rates read" : "store rates not readable: free threshold and checkout fact only"}`;
 }
 
+/** The look before a hand-over, for the report: which look, what it read, what was new, and the words it used. */
 export function lookLine(l: any): string {
   const what = [l.knowledge ? "knowledge" : "", l.products ? "store" : ""].filter(Boolean).join(" + ") || "nothing";
   const found = l.found ? `found ${l.found} new [${(l.titles ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]` : `nothing new${l.read ? ` (${l.read} read, all already given)` : ""}: the hand-over stands`;
   return `- v3 look before hand-over: ${l.wider ? "wider" : "first"}; ${what}; ${found}; query: ${oneLine(String(l.query ?? ""), 160)}`;
+}
+
+/** How far back a pin on a system row looks for the customer's own text (the system row follows it by seconds). */
+export const PIN_STEP_BACK_MS = 2 * 60_000;
+/**
+ * A pin on a system row (2026-11-29, prod: every audit pin was an INBOUND system row with no text, written 8 to 13 s
+ * after the customer's message, and all eight were skipped as "no_text"): the conversation's last inbound with text
+ * before it, within PIN_STEP_BACK_MS, is replayed instead, and the report says so (ids only, never text).
+ */
+export async function stepBackFromSystemPins<T extends { id: string; tenantId: string; conversationId: string | null }>(db: any, rows: T[]): Promise<T[]> {
+  if (!rows.length) return rows;
+  const full: any[] = await db.message.findMany({ where: { id: { in: rows.map((r) => r.id) } }, select: { id: true, direction: true, body: true, messageType: true, createdAt: true } });
+  const byId = new Map(full.map((m) => [m.id, m]));
+  const out: T[] = [];
+  for (const r of rows) {
+    const m = byId.get(r.id);
+    const systemRow = m && m.direction === "INBOUND" && (String(m.messageType ?? "") === "system" || !String(m.body ?? "").trim());
+    if (!systemRow || !r.conversationId) { out.push(r); continue; }
+    const at = new Date(m.createdAt);
+    const prev = await db.message.findFirst({
+      where: { tenantId: r.tenantId, conversationId: r.conversationId, direction: "INBOUND", id: { not: r.id }, messageType: { not: "system" }, body: { not: "" }, createdAt: { lte: at, gte: new Date(at.getTime() - PIN_STEP_BACK_MS) } },
+      orderBy: { createdAt: "desc" }, select: { id: true },
+    });
+    if (prev?.id) { console.warn(`[replay] pin ${r.id} is a system row with no text: replaying ${prev.id}, the customer's message before it`); out.push({ ...r, id: prev.id }); }
+    else out.push(r);
+  }
+  return out;
 }
 
 export async function planReplay(args: Args, db: any = prisma): Promise<Map<string, PlannedTurn[]>> {
@@ -515,7 +542,8 @@ export async function planReplay(args: Args, db: any = prisma): Promise<Map<stri
   let tenants = args.tenants;
   let ids = args.ids;
   if (args.turns) {
-    const rows: Array<{ id: string; tenantId: string; conversationId: string | null }> = await db.message.findMany({ where: { id: { in: args.turns } }, select: { id: true, tenantId: true, conversationId: true } });
+    const rows0: Array<{ id: string; tenantId: string; conversationId: string | null }> = await db.message.findMany({ where: { id: { in: args.turns } }, select: { id: true, tenantId: true, conversationId: true } });
+    const rows = await stepBackFromSystemPins(db, rows0);
     pinned = new Set(rows.map((r) => r.id));
     tenants = [...new Set(rows.map((r) => r.tenantId))];
     ids = [...new Set(rows.map((r) => r.conversationId).filter((x): x is string => !!x))];

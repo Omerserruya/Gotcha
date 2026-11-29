@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("../services/connectors", () => ({}));
 vi.mock("../services/reply-engine/engine", () => ({ runReplyEngineTurn: vi.fn(), HANDOFF_LINE: { he: "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.", en: "A person from the team will continue with you here." } }));
-import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath, pinnedDropReasons, lookLine, shippingLine } from "../scripts/replay-v2";
+import { parseArgs, planReplay, gateAsOf, stagesLine, searchLine, reportPath, pinnedDropReasons, lookLine, shippingLine, stepBackFromSystemPins } from "../scripts/replay-v2";
 
 const at = (m: number) => new Date(Date.UTC(2026, 10, 10, 10, m));
 function db(convs: any[], msgs: Record<string, any[]>, agent: any = { id: "noa" }, opts: { ownerRecent?: boolean; handovers?: Record<string, any[]> } = {}) {
@@ -311,5 +311,28 @@ describe("the report shows whether a shipping ask read the store's rates", () =>
   it("read, or not readable", () => {
     expect(shippingLine({ rates: true })).toBe("- v3 shipping ask: store rates read");
     expect(shippingLine({ rates: false })).toBe("- v3 shipping ask: store rates not readable: free threshold and checkout fact only");
+  });
+});
+
+describe("★ a pin on a system row replays the customer's message before it (2026-11-29: all eight audit pins skipped as no_text)", () => {
+  it("steps back to the last inbound with text within two minutes; a text pin and a far one stay", async () => {
+    const t = new Date("2026-11-26T08:38:08Z").getTime();
+    const msgs = [
+      { id: "sys1", direction: "INBOUND", body: "", messageType: "system", createdAt: new Date(t + 10_000) },
+      { id: "txt1", direction: "INBOUND", body: "x", messageType: "text", createdAt: new Date(t) },
+      { id: "txt2", direction: "INBOUND", body: "y", messageType: "text", createdAt: new Date(t) },
+      { id: "sys2", direction: "INBOUND", body: "", messageType: "system", createdAt: new Date(t + 10_000) },
+    ];
+    const db = {
+      message: {
+        findMany: async ({ where }: any) => msgs.filter((m) => where.id.in.includes(m.id)),
+        findFirst: async ({ where }: any) => (where.conversationId === "c1" && where.id.not === "sys1" ? { id: "txt1" } : null),
+      },
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const out = await stepBackFromSystemPins(db, [{ id: "sys1", tenantId: "T", conversationId: "c1" }, { id: "txt2", tenantId: "T", conversationId: "c2" }, { id: "sys2", tenantId: "T", conversationId: "c9" }]);
+    expect(out.map((r) => r.id)).toEqual(["txt1", "txt2", "sys2"]);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("pin sys1 is a system row with no text: replaying txt1");
+    warn.mockRestore();
   });
 });

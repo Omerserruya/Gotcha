@@ -38,7 +38,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE } from "../services/reply-engine/v3/engine";
+import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
 import { verifyTurn, sizesAreTheCustomers } from "../services/reply-engine/v3/verify";
@@ -2947,5 +2947,60 @@ describe("★ a shared reel: what can be read is read, and it is asked about onc
     const other = deps([respond({ reply: "בשמחה." })]);
     await runV3Turn(say("מה שעות הפעילות?"), other);
     expect(ctxOf(other)).not.toContain(SHARED_MEDIA_NOTE.slice(0, 30));
+  });
+});
+
+describe("★ the NE'A two-turn sequence, as the prod replay ran it (2026-11-29: turn 2 still handed over)", () => {
+  const ctxOf = (d: any) => JSON.stringify((d.generate.mock.calls[0] as any[])[0].messages);
+  const RATES = "Zone: ישראל (IL)\n- משלוח עד הבית: cost 30\n- משלוח חינם: free, for orders from 399";
+  // The turn hours before the replay's clock: the replay's own time is what counts.
+  const replayTurn = () => {
+    const asOf = new Date(Date.now() - 3 * 3600_000);
+    H.history = [
+      { direction: "INBOUND", body: "וכמה עולה משלוח", createdAt: new Date(asOf.getTime() - 60_000) },
+      { direction: "OUTBOUND", body: "יש משלוח חינם בקנייה מעל ₪399.", senderName: "AI Bot", createdAt: new Date(asOf.getTime() - 30_000) },
+      { direction: "INBOUND", body: "ואם מזמינה בפחות", createdAt: asOf },
+    ];
+    return { ...IN, incomingMessage: "ואם מזמינה בפחות", replay: { asOf } };
+  };
+  it("the cue: a short follow-up of the bot's own shipping line", () => {
+    expect(shippingFollowUp("ואם מזמינה בפחות", "יש משלוח חינם בקנייה מעל ₪399.", false)).toBe(true);
+    expect(shippingFollowUp("ואם בצבע כחול?", "יש לנו את זה באדום ובשחור.", false)).toBe(false);
+    expect(shippingFollowUp("תודה רבה על העזרה שלך היום באמת שמחתי מאוד", "יש משלוח חינם מעל 399.", false)).toBe(false);
+  });
+  it("★ no earlier message of hers to fold (the shipping line was the bot's own, unasked): the bot's line alone cues the read", async () => {
+    const at = new Date();
+    H.history = [
+      { direction: "OUTBOUND", body: "יש משלוח חינם בקנייה מעל ₪399.", senderName: "AI Bot", createdAt: new Date(at.getTime() - 30_000) },
+      { direction: "INBOUND", body: "ואם מזמינה בפחות", createdAt: at },
+    ];
+    const shippingRates = vi.fn(async () => RATES);
+    const d = deps([respond({ reply: "בהזמנה מתחת ל-399 ₪ המשלוח עד הבית עולה 30 ₪.", claims: [{ kind: "price", value: "30", sourceId: "SH1" }] })], { knowledge: vi.fn(async () => ""), shippingRates });
+    const r = await runV3Turn({ ...IN, incomingMessage: "ואם מזמינה בפחות" }, d);
+    expect((r.trace as any).followUpQuery).toBeUndefined();
+    expect(shippingRates).toHaveBeenCalled();
+  });
+  it("★ replayed hours later: the follow-up folds, the store's rates are read and the price below the threshold is answered", async () => {
+    const shippingRates = vi.fn(async () => RATES);
+    const d = deps([respond({ reply: "בהזמנה מתחת ל-399 ₪ המשלוח עד הבית עולה 30 ₪.", claims: [{ kind: "price", value: "30", sourceId: "SH1" }] })], {
+      knowledge: vi.fn(async () => "### Source 1: משלוחים\nהמחירים אינם כוללים דמי משלוח. משלוח חינם בקנייה מעל ₪399."), shippingRates,
+    });
+    const r = await runV3Turn(replayTurn() as any, d);
+    expect((r.trace as any).followUpQuery).toContain("וכמה עולה משלוח");
+    expect(shippingRates).toHaveBeenCalled();
+    expect(ctxOf(d)).toContain("cost 30");
+    expect(r.handoff).toBeFalsy();
+  });
+  it("★ rates unreadable and the model hands over for the price: it gets its round, and the checkout fact answers", async () => {
+    const d = deps([
+      respond({ reply: "", handoff: "missing_fact: מחיר המשלוח בהזמנה מתחת ל־399 ₪ לא מופיע במידע הזמין" }),
+      respond({ reply: "יש משלוח חינם בקנייה מעל 399 ₪; בהזמנה קטנה יותר עלות המשלוח מוצגת בקופה, לפני התשלום.", claims: [{ kind: "fact", value: "shown at checkout", sourceId: "SH2" }] }),
+    ], { knowledge: vi.fn(async () => "### Source 1: משלוחים\nמשלוח חינם בקנייה מעל ₪399."), shippingRates: vi.fn(async () => null) });
+    const r = await runV3Turn(replayTurn() as any, d);
+    expect((r.trace as any).shippingAsk).toEqual({ rates: false });
+    expect(resolvableHandoff("missing_fact: מחיר המשלוח מתחת ל־399 לא מופיע", { shippingAsk: { rates: false } })).toBe(true);
+    expect(resolvableHandoff("missing_fact: מחיר המשלוח מתחת ל־399 לא מופיע", {})).toBe(false);
+    expect(r.handoff).toBeFalsy();
+    expect(r.reply).toContain("מוצגת בקופה");
   });
 });

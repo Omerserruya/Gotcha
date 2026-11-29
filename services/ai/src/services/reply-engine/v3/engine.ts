@@ -351,6 +351,15 @@ export const V3_STORE_NAMES_MS = 700;
 
 /** A shipping ask, in her words or in the follow-up's folded query ("וכמה עולה משלוח" then "ואם מזמינה בפחות"). */
 export const SHIPPING_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:משלוח|משלוחים|שילוח|דמי משלוח|שליח|הובלה)(?![\u0590-\u05FF])|\b(?:shipping|delivery|postage)\b/iu;
+/**
+ * A short follow-up of the bot's own shipping line (2026-11-29, prod replay of NE'A: "ואם מזמינה בפחות" right after the
+ * bot said "free shipping above ₪399"): her words name no shipping, the line she answers does.
+ */
+export function shippingFollowUp(incoming: string, lastOut: string, shortFollowUp: boolean): boolean {
+  const t = String(incoming ?? "").trim();
+  const short = t.split(/\s+/).filter(Boolean).length <= 6;
+  return short && (shortFollowUp || FOLLOW_UP_OPENER.test(t)) && SHIPPING_ASK.test(String(lastOut ?? ""));
+}
 /** The platform's own fact, true on every Woo and Shopify store: the cost is calculated at checkout. A source too. */
 export const STORE_SHIPPING_FACT = "the shipping cost of an order is calculated by the store and shown at checkout, before paying.";
 /** A reel or post the customer shared (the Instagram adapter's placeholder): it cannot be watched here. */
@@ -604,6 +613,9 @@ export function resolvableHandoff(handoff: string | null, trace: Record<string, 
   const h = String(handoff).trim();
   // A missing_fact the business is not bound by (a country of origin, which shade is which) is resolved first:
   // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
+  // A shipping cost on a store is never missing: the checkout shows it (SH2), so the turn gets its round (2026-11-29,
+  // prod replay of NE'A: "the price below ₪399 is not stated" was handed over with the checkout fact unused).
+  if (/^missing_fact\b/i.test(h) && trace.shippingAsk && /משלוח|shipping|delivery/i.test(h)) return true;
   if (/^missing_fact\b/i.test(h)) return !bindingMissingFact(h);
   return !ALLOWED_HANDOFF.test(h);
 }
@@ -813,7 +825,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : took("surface", Promise.resolve().then(() => buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })).catch(() => noSurface));
   // Its own window, not what is left of the task budget (2026-11-23, dev: the hours were in the knowledge, and the
   // 3 s budget left the search too little time; late, the turn was a hand-over).
-  const knowledgeQuery = standaloneQuery(searchText, history as any[], d.now(), shortFollowUp);
+  // The turn's own time, not the clock's (2026-11-29, prod replay: every follow-up's previous message was hours older
+  // than the replay's clock, so no follow-up was ever folded there; live, the two are the same).
+  const turnAt = input.replay?.asOf ? new Date(input.replay.asOf).getTime() : d.now();
+  const knowledgeQuery = standaloneQuery(searchText, history as any[], turnAt, shortFollowUp);
   const firstDeps: PrefetchDeps = knowledgeQuery !== searchText && !aboutFocus ? { ...pdeps, knowledge: (q) => pdeps.knowledge(q === query ? query.replace(searchText, knowledgeQuery).slice(0, 400) : q) } : pdeps;
   const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps });
   mark("prefetch");
@@ -882,7 +897,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // give the threshold as the price. Bounded; late or unreadable, the note and the checkout fact still stand.
   let shippingNote: string | undefined;
   let shippingTrace: { rates: boolean } | null = null;
-  if (!skipModel && router === "main" && (storePlatform === "woocommerce" || storePlatform === "shopify") && (SHIPPING_ASK.test(incoming) || SHIPPING_ASK.test(knowledgeQuery))) {
+  if (!skipModel && router === "main" && (storePlatform === "woocommerce" || storePlatform === "shopify") && (SHIPPING_ASK.test(incoming) || SHIPPING_ASK.test(knowledgeQuery) || shippingFollowUp(incoming, lastOut, shortFollowUp))) {
     const rates = d.shippingRates
       ? await Promise.race([d.shippingRates(input.tenantId, storePlatform).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), prefetchTimeoutMs()))])
       : null;
