@@ -268,7 +268,8 @@ describe("PATCH: says it's AI when asked (A3b) and handover rules (A2), 2026-10-
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const route = readFileSync(join(__dirname, "../routes/ai-agents.ts"), "utf8");
-    expect(route).toContain('customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",');
+    // Both reads carry it: the one employee, and the list the profile reads it from.
+    expect(route.split('customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",').length - 1).toBe(2);
   });
   it("not a boolean: 400, nothing stored", async () => {
     const r = await patch({ disclosesAi: "yes" });

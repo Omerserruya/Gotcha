@@ -211,6 +211,8 @@ router.get("/", authenticate, resolveTenant, requireActiveTenant(), requirePermi
         // Always a list ([] when there are none): the employee's own rules (B4).
         customGuardrails: readGuardrails(agent.customGuardrails),
         knowledgeSources: agent.knowledgeBases.map((ak: any) => ak.knowledgeBase),
+        // As on the one-employee read: the profile reads the employee from this list (Frontend, 2026-11-29).
+        customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",
         toolCount,
         departmentName: agent.departmentId ? deptById.get(agent.departmentId) ?? null : null,
         lastTestedAt: sandbox ? (sandbox.lastMessageAt ?? sandbox.updatedAt) : null,
