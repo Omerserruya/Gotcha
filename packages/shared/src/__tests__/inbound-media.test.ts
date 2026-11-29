@@ -128,6 +128,12 @@ describe("Instagram inbound media", () => {
     });
   });
 
+  it("★ a shared reel carries its caption, inside the placeholder (prod One Of A Kind: \"[ig_reel attachment]\", asked about twice)", () => {
+    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1", title: "שמלת  ערב [חדשה] \"ורודה\"", url: "https://cdn/r.mp4" } })).toEqual({ type: "text", text: '[Shared reel: "שמלת ערב חדשה ורודה"]' });
+    expect(ig({ type: "ig_reel", payload: { reel_video_id: "r1" } })).toEqual({ type: "text", text: "[Shared reel]" });
+    expect(ig({ type: "share", payload: { url: "https://x" } })).toEqual({ type: "text", text: "[Shared post]" });
+  });
+
   it("keeps a story mention's link (it used to be dropped, leaving only \"[Story mention]\")", () => {
     expect(ig({ type: "story_mention", payload: { url: "https://lookaside.fbsbx.com/story/1" } })).toEqual({
       type: "text", text: "[Story mention]", storyMention: { url: "https://lookaside.fbsbx.com/story/1" },
