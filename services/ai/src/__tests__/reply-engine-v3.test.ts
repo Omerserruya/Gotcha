@@ -2554,6 +2554,18 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/ורוד פנינה חמים/);
     expect(r.handoff).toBeNull();
     expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+    expect(r.trace.cues.why).toContain("products:in_play");
+  });
+  it("two products in the bot's last reply: the one it linked last is in play", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [
+      { direction: "OUTBOUND", body: `לשימר: ${encodeURI(SHIMMER.url)} ולהיילייטר: ${encodeURI(HL_URL)}`, createdAt: new Date(Date.now() - 50_000), metadata: { source: "ai_bot" } },
+      { direction: "INBOUND", body: "ואיזה יותר עמיד בעיניכם", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "שניהם עמידים." })], { productTurn: vi.fn(async () => ({ staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) })), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 1013, name: HL_NAME, variations: [] } } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "ואיזה יותר עמיד בעיניכם" }, d);
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013" });
   });
   it("★ the replay case: another product in play; her question searches the store for her own words, never the in-play title", async () => {
     H.conv = { channel: "WEBCHAT" };
@@ -2566,6 +2578,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const search = d.adapter.mock.calls.find((c: any) => /list_products/.test(c[0].toolFunctionName))?.[0];
     expect(search, "a store search ran").toBeTruthy();
     expect(String(search.args.query ?? search.args.search ?? "")).not.toMatch(/שימר|Magic touch/);
+    // The knowledge too is searched for her words, not pulled toward the shimmer.
+    expect(String((d.knowledge.mock.calls[0] as any)?.[1] ?? "")).not.toMatch(/שימר|Magic touch/);
     expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product" && c[0].args.product_id === "1072")).toBe(true);
     expect((d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n")).toMatch(/גוונים: קריסטל, פטאל/);
   });
