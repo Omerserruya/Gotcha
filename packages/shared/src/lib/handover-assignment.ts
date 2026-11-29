@@ -8,6 +8,11 @@
  * account (a WhatsApp number), then the AI employee, then the workspace default. A null part inherits from the next.
  * Stored as durable settings (no migration): HANDOVER_ASSIGN_KEY holds { default, channels }, and
  * `agent:<id>:handover` an employee's policy, as `department:<id>:sla` does for SLA.
+ * Before all three (2026-11-29, Omer: the settings belong in the automation): the policy on the automation step that
+ * handed the conversation to this AI employee, `data.handover` on its hand_to_ai (or run_skill) node. The step leaves
+ * a pointer to itself in the conversation's flow variables (HANDED_BY_VAR), read at the hand-over, so the node's
+ * current settings apply, also when the AI hands over on its very first turn. A per-channel difference is the
+ * automation's own channel scope.
  *
  * Applied only to the AI's own hand-over (the reply engine, v2 and v3). A conversation already assigned stays its
  * person's. A person who is not an active member, or a department that is gone or inactive, is no target: the
@@ -78,16 +83,47 @@ export function parseWorkspaceHandover(raw: string | null | undefined): Workspac
   return { default: parsePolicy(v?.default) ?? { ...EMPTY_POLICY }, channels };
 }
 
-export type PartSource = "channel" | "employee" | "workspace" | "none";
+/** The automation step that handed this conversation to an AI employee (in Conversation.flowVariables). */
+export const HANDED_BY_VAR = "__handedBy";
+export interface HandedBy { flowId: string; nodeId: string; aiAgentId: string }
+const HANDING_NODES = new Set(["hand_to_ai", "run_skill"]);
+export function parseHandedBy(vars: unknown): HandedBy | null {
+  const h = vars && typeof vars === "object" ? (vars as any)[HANDED_BY_VAR] : null;
+  if (!h || typeof h !== "object") return null;
+  const ok = (v: unknown) => typeof v === "string" && v.length > 0;
+  return ok(h.flowId) && ok(h.nodeId) && ok(h.aiAgentId) ? { flowId: h.flowId, nodeId: h.nodeId, aiAgentId: h.aiAgentId } : null;
+}
+
+/**
+ * The policy on the node that handed this conversation to this AI employee, or null: no pointer, another employee
+ * has it since, the automation or the node is gone, or the node sets nothing. Never throws.
+ */
+export async function automationPolicyFor(tenantId: string, conversationId: string, aiAgentId: string | null | undefined, db: any = prisma): Promise<HandoverPolicy | null> {
+  if (!aiAgentId) return null;
+  try {
+    const conv = await db.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { flowVariables: true } });
+    const by = parseHandedBy(conv?.flowVariables);
+    if (!by || by.aiAgentId !== aiAgentId) return null;
+    const flow = await db.chatbotFlow.findFirst({ where: { id: by.flowId, tenantId }, select: { nodes: true } });
+    const node = Array.isArray(flow?.nodes) ? (flow.nodes as any[]).find((n) => n?.id === by.nodeId) : null;
+    if (!node || !HANDING_NODES.has(node.type)) return null;
+    return parsePolicy(node.data?.handover);
+  } catch (err: any) {
+    console.warn(`[handover-assign] node policy unreadable conv=${conversationId}: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
+export type PartSource = "automation" | "channel" | "employee" | "workspace" | "none";
 export interface ResolvedPolicy {
   assign: { value: HandoverTarget; from: PartSource };
   notify: { value: HandoverNotify | null; from: PartSource };
   firstMessage: { value: HandoverFirstMessage | null; from: PartSource };
 }
 
-/** Field by field: the number's, else the employee's, else the workspace's, else the built-in (pure). */
-export function resolvePolicy(levels: { channel?: HandoverPolicy | null; employee?: HandoverPolicy | null; workspace?: HandoverPolicy | null }): ResolvedPolicy {
-  const order: Array<[PartSource, HandoverPolicy | null | undefined]> = [["channel", levels.channel], ["employee", levels.employee], ["workspace", levels.workspace]];
+/** Field by field: the automation step's, else the number's, else the employee's, else the workspace's, else the built-in (pure). */
+export function resolvePolicy(levels: { automation?: HandoverPolicy | null; channel?: HandoverPolicy | null; employee?: HandoverPolicy | null; workspace?: HandoverPolicy | null }): ResolvedPolicy {
+  const order: Array<[PartSource, HandoverPolicy | null | undefined]> = [["automation", levels.automation], ["channel", levels.channel], ["employee", levels.employee], ["workspace", levels.workspace]];
   const pick = <K extends PolicyPart>(part: K): { value: any; from: PartSource } => {
     for (const [from, p] of order) if (p && p[part] != null) return { value: p[part], from };
     return { value: BUILTIN_POLICY[part], from: "none" };
@@ -95,15 +131,16 @@ export function resolvePolicy(levels: { channel?: HandoverPolicy | null; employe
   return { assign: pick("assign"), notify: pick("notify"), firstMessage: pick("firstMessage") };
 }
 
-/** The policy for a hand-over by this employee on this number, read from the stored settings. */
-export async function policyFor(tenantId: string, aiAgentId: string | null | undefined, channelAccountId: string | null | undefined): Promise<ResolvedPolicy> {
-  const [ws, emp] = await Promise.all([
+/** The policy for a hand-over by this employee on this number (and, given the conversation, its automation step). */
+export async function policyFor(tenantId: string, aiAgentId: string | null | undefined, channelAccountId: string | null | undefined, conversationId: string | null = null, db: any = prisma): Promise<ResolvedPolicy> {
+  const [ws, emp, automation] = await Promise.all([
     readDurableSetting(tenantId, HANDOVER_ASSIGN_KEY).catch(() => null),
     aiAgentId ? readDurableSetting(tenantId, employeeHandoverKey(aiAgentId)).catch(() => null) : Promise.resolve(null),
+    conversationId ? automationPolicyFor(tenantId, conversationId, aiAgentId, db) : Promise.resolve(null),
   ]);
   const workspace = parseWorkspaceHandover(ws);
   const channel = channelAccountId ? workspace.channels.find((c) => c.channelAccountId === channelAccountId)?.policy ?? null : null;
-  return resolvePolicy({ channel, employee: parsePolicy(parseJson(emp)), workspace: workspace.default });
+  return resolvePolicy({ automation, channel, employee: parsePolicy(parseJson(emp)), workspace: workspace.default });
 }
 
 export interface HandoverAssignment {
@@ -128,7 +165,7 @@ export async function assignOnAiHandover(tenantId: string, conversationId: strin
       select: { id: true, channelAccountId: true, assignedAgentId: true, isTest: true, customerExternalId: true },
     });
     if (!conv || conv.isTest || String(conv.customerExternalId ?? "").startsWith("sandbox:")) return none;
-    const policy = await policyFor(tenantId, aiAgentId ?? null, conv.channelAccountId);
+    const policy = await policyFor(tenantId, aiAgentId ?? null, conv.channelAccountId, conversationId, db);
     if (conv.assignedAgentId) return { assignedAgentId: conv.assignedAgentId, departmentId: null, via: "none", policy };
     const target = policy.assign.value;
 

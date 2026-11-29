@@ -33,6 +33,8 @@ import { withRemovalLine, hasRemovalLine, isOptedOutOn } from "@chatcenter/share
 import { listUnsubscribeHeaders } from "@chatcenter/shared/src/lib/list-unsubscribe";
 import type { EmailThreadContext } from "@chatcenter/shared/src/channels/email-thread";
 import { hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared/src/lib/reply-window";
+// The hand-over step's pointer to itself: HANDED_BY_VAR in @chatcenter/shared lib/handover-assignment (both pinned by tests).
+const HANDED_BY_VAR = "__handedBy";
 
 // ─── Graph shapes (ReactFlow-compatible) ─────────────────────
 
@@ -1474,6 +1476,10 @@ async function walk(
         const aiAgentId = String(node.data?.aiAgentId || "").trim() || null;
         const skillId = node.type === "run_skill" ? String(node.data?.skillId || "").trim() || null : null;
         ctx.trace.push({ nodeId: node.id, type: node.type, action: "handed_to_ai", detail: { aiAgentId, skillId } });
+        // Which step handed it over (2026-11-29): the AI's own hand-over later applies this node's "when the AI
+        // employee hands over" settings (handover-assignment.ts automationPolicyFor), also on its first turn.
+        if (ctx.flowId && aiAgentId) ctx.vars[HANDED_BY_VAR] = { flowId: ctx.flowId, nodeId: node.id, aiAgentId };
+        else delete ctx.vars[HANDED_BY_VAR];
         await persistVars(ctx);
         if (ctx.run) { ctx.run.answered = true; ctx.run.prevOwner = "ai_agent"; }
         const dispatched = await dispatchRoute("agent", aiAgentId, ctx, skillId);

@@ -326,6 +326,16 @@ describe("★ wait for reply", () => {
     expect(run().status).toBe("completed");
   });
 
+  it("★ the hand-over step leaves a pointer to itself: there already on the AI's first turn, and kept after the run", async () => {
+    let during: any = "unset";
+    processAIBot.mockImplementationOnce(async () => { during = (conv() as any).flowVariables?.__handedBy ?? null; return true; });
+    H.db.chatbotFlow.push(flow("f1", [trig, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }], [e("t", "ai")]));
+    await inbound();
+    expect(during).toEqual({ flowId: "f1", nodeId: "ai", aiAgentId: "maya" });
+    expect((conv() as any).flowVariables.__handedBy).toEqual({ flowId: "f1", nodeId: "ai", aiAgentId: "maya" });
+    expect(run().status).toBe("completed");
+  });
+
   it("'Run a skill' passes the skill to the employee", async () => {
     H.db.chatbotFlow.push(flow("f1", [trig, { id: "sk", type: "run_skill", data: { aiAgentId: "maya", skillId: "sk_exchange" } }], [e("t", "sk")]));
     await inbound();

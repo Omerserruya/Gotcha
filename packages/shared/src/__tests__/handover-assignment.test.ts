@@ -4,11 +4,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const H = vi.hoisted(() => ({ settings: {} as Record<string, string>, convs: [] as any[], users: [] as any[], depts: [] as any[], updates: [] as any[] }));
+const H = vi.hoisted(() => ({ settings: {} as Record<string, string>, convs: [] as any[], users: [] as any[], depts: [] as any[], updates: [] as any[], flows: [] as any[] }));
 vi.mock("../lib/durable-settings", () => ({ readDurableSetting: async (_t: string, k: string) => H.settings[k] ?? null }));
 vi.mock("../lib/prisma", () => ({ prisma: {} }));
 
-import { resolvePolicy, assignOnAiHandover, normalizeTokens, renderFirstMessage, parseWorkspaceHandover, HANDOVER_ASSIGN_KEY, employeeHandoverKey } from "../lib/handover-assignment";
+import { resolvePolicy, assignOnAiHandover, normalizeTokens, renderFirstMessage, parseWorkspaceHandover, HANDOVER_ASSIGN_KEY, employeeHandoverKey, HANDED_BY_VAR, parseHandedBy } from "../lib/handover-assignment";
 
 const NEA = "cmwhupr3t000bv7agm305syk8";
 const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
@@ -29,11 +29,12 @@ const db = {
     findMany: async (a: any) => H.users.filter((u) => u.tenantId === a.where.tenantId && u.kind === "member" && u.isActive).slice(0, a.take ?? 99),
   },
   department: { findFirst: async (a: any) => H.depts.find((d) => d.id === a.where.id && d.tenantId === a.where.tenantId && d.isActive) ?? null },
+  chatbotFlow: { findFirst: async (a: any) => H.flows.find((f) => f.id === a.where.id && f.tenantId === a.where.tenantId) ?? null },
 };
 const conv = (over: any = {}) => ({ id: "c1", tenantId: NEA, channelAccountId: "wa1", assignedAgentId: null, isTest: false, customerExternalId: "972500000000", status: "WAITING", departmentId: null, ...over });
 const member = (id: string, over: any = {}) => ({ id, tenantId: NEA, kind: "member", isActive: true, ...over });
 
-beforeEach(() => { H.settings = {}; H.convs = [conv()]; H.users = [member(CHANI), member("u2")]; H.depts = []; H.updates = []; });
+beforeEach(() => { H.settings = {}; H.convs = [conv()]; H.users = [member(CHANI), member("u2")]; H.depts = []; H.updates = []; H.flows = []; });
 
 describe("★ NE'A's exact config: the workspace default assigns Chani and carries her greeting", () => {
   beforeEach(() => {
@@ -118,5 +119,80 @@ describe("the placeholders", () => {
   });
   it("an unreadable setting is no setting", () => {
     expect(parseWorkspaceHandover("not json")).toEqual({ default: { assign: null, notify: null, firstMessage: null }, channels: [] });
+  });
+});
+
+describe("★ the automation step that handed it to the AI decides first (2026-11-29, Omer: settings in the automation)", () => {
+  const handover = { assign: { kind: "user", userId: CHANI }, firstMessage: { enabled: true, text: GREETING } };
+  const flow = (data: any, over: any = {}) => ({ id: "f1", tenantId: NEA, nodes: [{ id: "n-ai", type: "hand_to_ai", data: { aiAgentId: "emp1", ...data } }], ...over });
+  const handed = (over: any = {}) => conv({ flowVariables: { name: "x", [HANDED_BY_VAR]: { flowId: "f1", nodeId: "n-ai", aiAgentId: "emp1", ...over } } });
+  beforeEach(() => { H.flows = [flow({ handover })]; H.convs = [handed()]; });
+
+  it("★ NE'A's exact case from the node: Chani assigned, her greeting carried, both from the automation", async () => {
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r).toMatchObject({ assignedAgentId: CHANI, via: "user" });
+    expect(H.convs[0]).toMatchObject({ assignedAgentId: CHANI, status: "OPEN" });
+    expect(r.policy!.assign.from).toBe("automation");
+    expect(r.policy!.firstMessage).toEqual({ value: { enabled: true, text: "היי, כאן {agentName}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור." }, from: "automation" });
+  });
+  it("the node beats the number, the employee and the workspace", async () => {
+    H.settings[HANDOVER_ASSIGN_KEY] = JSON.stringify({ default: { assign: { kind: "user", userId: "u2" } }, channels: [{ channelAccountId: "wa1", policy: { assign: { kind: "user", userId: "u2" } } }] });
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).assignedAgentId).toBe(CHANI);
+  });
+  it("the node sets only the assignment: the first message still comes from the chain", async () => {
+    H.flows = [flow({ handover: { assign: { kind: "user", userId: CHANI } } })];
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ firstMessage: { enabled: true, text: "from employee" } });
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r.policy!.assign.from).toBe("automation");
+    expect(r.policy!.firstMessage).toEqual({ value: { enabled: true, text: "from employee" }, from: "employee" });
+  });
+  it("the node says nobody: the queue, even with a person set further down", async () => {
+    H.flows = [flow({ handover: { assign: { kind: "none" } } })];
+    H.users = [member(CHANI), member("u2"), member("u3")];
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r).toMatchObject({ assignedAgentId: null, via: "none" });
+    expect(r.policy!.assign.from).toBe("automation");
+  });
+  it("★ fallback: the node has no policy, so today's chain decides", async () => {
+    H.flows = [flow({})];
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r).toMatchObject({ assignedAgentId: "u2", via: "user" });
+    expect(r.policy!.assign.from).toBe("employee");
+  });
+  it("★ a stale user on the node: no target (two members: the queue), never a fallback to the chain's person", async () => {
+    H.users = [member(CHANI, { isActive: false }), member("u2"), member("u3")];
+    H.settings[employeeHandoverKey("emp1")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    const r = await assignOnAiHandover(NEA, "c1", "emp1", db);
+    expect(r).toMatchObject({ assignedAgentId: null, via: "none" });
+    expect(H.convs[0].assignedAgentId).toBeNull();
+  });
+  it("another employee has the conversation since: that node is not its policy", async () => {
+    H.settings[employeeHandoverKey("emp2")] = JSON.stringify({ assign: { kind: "user", userId: "u2" } });
+    expect((await assignOnAiHandover(NEA, "c1", "emp2", db)).assignedAgentId).toBe("u2");
+  });
+  it("the automation deleted, the node removed, or not a handing node: the chain", async () => {
+    H.settings[HANDOVER_ASSIGN_KEY] = JSON.stringify({ default: { assign: { kind: "user", userId: "u2" } }, channels: [] });
+    H.flows = [];
+    expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).policy!.assign.from).toBe("workspace");
+    H.flows = [flow({ handover }, { nodes: [{ id: "n-other", type: "hand_to_ai", data: { handover } }] })];
+    H.convs = [handed()];
+    expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).policy!.assign.from).toBe("workspace");
+    H.flows = [flow({ handover }, { nodes: [{ id: "n-ai", type: "send_message", data: { handover } }] })];
+    H.convs = [handed()];
+    expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).policy!.assign.from).toBe("workspace");
+  });
+  it("another tenant's automation is never read", async () => {
+    H.flows = [flow({ handover }, { tenantId: "other" })];
+    expect((await assignOnAiHandover(NEA, "c1", "emp1", db)).policy!.assign.from).toBe("none");
+  });
+  it("the pointer: only a whole one counts (the worker's flow executor writes the same key)", () => {
+    expect(HANDED_BY_VAR).toBe("__handedBy");
+    expect(parseHandedBy({ [HANDED_BY_VAR]: { flowId: "f", nodeId: "n", aiAgentId: "a" } })).toEqual({ flowId: "f", nodeId: "n", aiAgentId: "a" });
+    expect(parseHandedBy({ [HANDED_BY_VAR]: { flowId: "f", nodeId: "", aiAgentId: "a" } })).toBeNull();
+    expect(parseHandedBy(null)).toBeNull();
+    expect(parseHandedBy({})).toBeNull();
   });
 });
