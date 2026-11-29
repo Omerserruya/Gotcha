@@ -35,6 +35,9 @@ describe('★★ the emailed link', () => {
     await show(<CheckoutOpen reference="chk_1" token="tok_123" />);
     expect(window.location.search).toBe('?ref=chk_1');
     expect(screen.getByTestId('checkout-opening')).toHaveTextContent('Opening your payment');
+    expect(
+      screen.getByTestId('checkout-opening').querySelector('[data-testid="loader"]'),
+    ).not.toBeNull();
   });
 
   it('opened: to the page billing names, with only the reference', async () => {

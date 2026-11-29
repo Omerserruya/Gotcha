@@ -137,11 +137,4 @@
     color: var(--intent-urgent-text);
     max-inline-size: var(--size-reading);
   }
-
-  /* Before the first stage lands. Deliberately quiet - it is usually one hop. */
-  .loading {
-    margin: 0;
-    font-size: var(--font-size-caption);
-    color: var(--text-subtle);
-  }
 }

@@ -32,6 +32,7 @@ import {
   type AnswerWords,
 } from './turn-words';
 import { useAssistantThread } from './use-assistant-thread';
+import { Loader } from '@/design-system/primitives/loader/Loader';
 
 /** A title the route keeps: 1-120 characters (§2). */
 const TITLE_MAX = 120;
@@ -571,7 +572,7 @@ function StepLine({ step }: { readonly step: ThreadStep }) {
     <li className={styles.step} data-status={step.status} data-testid={`step-${step.id}`}>
       <span className={styles.stepMark} aria-hidden="true">
         {step.status === 'running' ? (
-          <span className={styles.spinner} />
+          <Loader size={14} label={step.text} />
         ) : step.status === 'done' ? (
           '✓'
         ) : step.status === 'waiting_approval' ? (

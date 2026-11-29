@@ -32,6 +32,7 @@ import { usePurchaseLinksAllowed } from '@/shell/mobile/web-only';
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-ask.module.css';
 import { approvalHref, canAsk, dockMode } from './mobile-ask';
+import { Loader } from '@/design-system/primitives/loader/Loader';
 
 /**
  * "Ask GOTCHA" on the phone (Omer, 2026-11-03): the design's ask bar on Home
@@ -320,7 +321,7 @@ function Step({ step }: { readonly step: ThreadStep }) {
     <li className={styles.step} data-status={step.status}>
       <span className={styles.stepMark} aria-hidden="true">
         {step.status === 'running' ? (
-          <span className={styles.spinner} />
+          <Loader size={14} label={step.text} />
         ) : step.status === 'done' ? (
           '✓'
         ) : step.status === 'waiting_approval' ? (

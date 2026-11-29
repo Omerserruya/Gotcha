@@ -1420,3 +1420,24 @@ describe('★★ the connecting screen never spins forever (Supervisor, 29.11)',
     expect(assign).not.toHaveBeenCalled();
   });
 });
+
+describe('★★ the wait before the first stage is the GOTCHA loader (Omer, 29.11)', () => {
+  it('the mark, with "One moment." under it, while the provider has not answered', () => {
+    startFlow.mockReturnValue(new Promise(() => {}));
+    providerSession.mockReturnValue(new Promise(() => {}));
+    show();
+    expect(screen.getByRole('status', { name: 'One moment.' })).toHaveAttribute(
+      'data-testid',
+      'loader',
+    );
+    expect(screen.getByTestId('centered-loader-word')).toHaveTextContent('One moment.');
+  });
+
+  it('the same after the provider answered, while the first stage has not', async () => {
+    startFlow.mockReturnValue(new Promise(() => {}));
+    show();
+    await waitFor(() => expect(providerSession).toHaveBeenCalled());
+    expect(screen.getByTestId('loader')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-form')).toBeNull();
+  });
+});

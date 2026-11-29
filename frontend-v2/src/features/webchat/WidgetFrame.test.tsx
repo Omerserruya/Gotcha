@@ -117,6 +117,9 @@ describe('★ the frame', () => {
     bundle.readWidgetBundle.mockReturnValue(new Promise((resolve) => (name = resolve)));
     frame();
     expect(screen.getByTestId('webchat-preview-loading')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('webchat-preview-loading').querySelector('[data-testid="loader"]'),
+    ).not.toBeNull();
     expect(screen.getByTestId('webchat-preview-frame')).toHaveAttribute(
       'sandbox',
       'allow-scripts allow-same-origin',

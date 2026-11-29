@@ -83,6 +83,8 @@
   .centered {
     display: flex;
     flex: 1;
+    flex-direction: column;
+    gap: var(--space-12);
     align-items: center;
     justify-content: center;
     inline-size: 100%;
@@ -96,5 +98,11 @@
   .centered[data-fill] {
     align-self: stretch;
     min-block-size: 100%;
+  }
+
+  .word {
+    margin: 0;
+    font-size: var(--font-size-meta);
+    color: var(--text-subtle);
   }
 }

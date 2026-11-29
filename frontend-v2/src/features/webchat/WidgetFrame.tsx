@@ -8,6 +8,7 @@ import type { WebchatConfig } from '@/api/contracts/webchat';
 import { brandInitial } from '@/lib/brand-mark';
 
 import styles from './Webchat.module.css';
+import { CenteredLoader } from '@/design-system/primitives/loader/Loader';
 
 /** Edits settle this long before the widget is booted again: no rebuild per keystroke. */
 export const SETTLE_MS = 300;
@@ -235,9 +236,14 @@ export function WidgetFrame({
         />
       )}
       {!bundle && !failed ? (
-        <p className={styles.frameNote} data-testid="webchat-preview-loading">
-          {t('frameLoading')}
-        </p>
+        <div className={styles.frameNote} data-testid="webchat-preview-loading">
+          <CenteredLoader
+            size={40}
+            minHeight={120}
+            label={t('frameLoading')}
+            word={t('frameLoading')}
+          />
+        </div>
       ) : null}
     </div>
   );

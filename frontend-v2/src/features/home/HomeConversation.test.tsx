@@ -214,6 +214,8 @@ describe('★★ the first question makes a thread, and Home becomes the convers
     await ask('How many are open?');
     await push(START, ev('step.start', 2, { stepId: 's1', text: 'Counting open conversations' }));
     expect(screen.getByTestId('step-s1')).toHaveAttribute('data-status', 'running');
+    // The running step's mark is the GOTCHA loader, not a spinner (Omer, 29.11).
+    expect(screen.getByTestId('step-s1').querySelector('[data-testid="loader"]')).not.toBeNull();
     await push(
       ev('step.done', 3, { stepId: 's1', status: 'done', durationMs: 6200 }),
       ev('text.delta', 4, { text: 'You have ' }),

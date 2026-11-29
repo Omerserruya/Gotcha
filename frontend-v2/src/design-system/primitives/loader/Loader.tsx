@@ -46,11 +46,18 @@ export function Loader({ size = 48, tone = 'dark', label }: LoaderProps) {
 export function CenteredLoader({
   minHeight = 160,
   fill = false,
+  word,
   ...loader
 }: LoaderProps & {
   readonly minHeight?: number;
   /** Take the parent's whole height (a page's card, the Copilot panel) and centre in it. */
   readonly fill?: boolean;
+  /**
+   * The words under the mark, for the eye ("רגע אחד."); the mark's own label
+   * is what a screen reader says, so this is hidden from it. Every waiting
+   * area draws this one loader (Omer, 29.11): never a generic spinner.
+   */
+  readonly word?: string;
 }) {
   return (
     <div
@@ -60,6 +67,11 @@ export function CenteredLoader({
       data-testid="centered-loader"
     >
       <Loader {...loader} />
+      {word ? (
+        <p className={styles.word} aria-hidden="true" data-testid="centered-loader-word">
+          {word}
+        </p>
+      ) : null}
     </div>
   );
 }

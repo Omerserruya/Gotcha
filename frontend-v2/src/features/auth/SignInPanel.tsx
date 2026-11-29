@@ -29,6 +29,7 @@ import { GOOGLE_CONNECTING_TIMEOUT_MS, GoogleConnecting } from './GoogleConnecti
 import { SecondFactor } from './SecondFactor';
 
 import styles from './SignInPanel.module.css';
+import { CenteredLoader } from '@/design-system/primitives/loader/Loader';
 
 /**
  * Screen 00a - sign in, in our own panel.
@@ -578,7 +579,14 @@ export function SignInPanel({
   }
 
   if (held === 'checking') {
-    return <p className={styles.loading}>{t('signIn.starting')}</p>;
+    return (
+      <CenteredLoader
+        size={48}
+        minHeight={200}
+        label={t('signIn.starting')}
+        word={t('signIn.starting')}
+      />
+    );
   }
 
   if (held) {
@@ -630,7 +638,14 @@ export function SignInPanel({
     step.kind === 'consent' ||
     step.kind === 'prompt'
   ) {
-    return <p className={styles.loading}>{t('signIn.starting')}</p>;
+    return (
+      <CenteredLoader
+        size={48}
+        minHeight={200}
+        label={t('signIn.starting')}
+        word={t('signIn.starting')}
+      />
+    );
   }
 
   if (step.kind === 'chooseFactor') {
