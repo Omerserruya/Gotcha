@@ -79,6 +79,13 @@ async function runSyncTick(): Promise<void> {
     }
   }
   if (checked > 0) console.log(`[knowledge-sync] tick complete - ${checked} integration(s) checked`);
+  // The stores' own banners and announcement bars (site-banners.service.ts; at most every 6 hours a workspace).
+  try {
+    const { refreshAllSiteBanners } = await import("./site-banners.service");
+    await refreshAllSiteBanners();
+  } catch (err: any) {
+    console.error("[knowledge-sync] site banners failed:", err?.message);
+  }
 }
 
 let _started = false;
