@@ -115,14 +115,18 @@ describe("the text of a step follows the conversation's language", () => {
     expect(botIdleText(own, "close", "en")).toBe("סוגרת את השיחה בינתיים.");
     expect(botIdleText(botIdleRuleFor("WEBCHAT", row({ groups: { liveChat: group() } }), false)!, "close", "he")).toBe("");
   });
-  it("the language: the detected one; with none, the letters of the last message", () => {
-    expect(botIdleLang("he", "thanks")).toBe("he");
+  it("★ the language: the letters of the last message first, then the detected one, then the workspace's (prod One Of A Kind, Instagram: a Hebrew conversation detected as English got the English reminder)", () => {
+    expect(botIdleLang("en", "מה תרצו לדעת על הריל שצירפתם?")).toBe("he");
+    expect(botIdleLang("en", "תודה")).toBe("he");
+    expect(botIdleLang("he", "thanks a lot")).toBe("en");
+    // No letters of either script (a reel, an emoji, a link): the detected one, then the workspace's.
     expect(botIdleLang("iw-IL", "")).toBe("he");
-    expect(botIdleLang("en", "תודה")).toBe("en");
+    expect(botIdleLang("he", "🙏 https://instagram.com/reel/x")).toBe("he");
     expect(botIdleLang("ru", "спасибо")).toBe("en");
     expect(botIdleLang(null, "תודה רבה")).toBe("he");
-    expect(botIdleLang("", "thanks a lot")).toBe("en");
     expect(botIdleLang(undefined, null)).toBe("en");
+    expect(botIdleLang(undefined, "👍", "he")).toBe("he");
+    expect(botIdleLang("", null, "en")).toBe("en");
   });
 });
 

@@ -664,6 +664,9 @@ export async function botIdleForTenant(tenantId: string): Promise<{ reminders: n
     where: { tenantId, ...botOwned(channels), lastMessageAt: { gte: new Date(Date.now() - (longest + STEP_LATE_MINUTES) * 60_000 * 2) } } as any,
     select: { id: true },
   })).map((c) => c.id);
+  // The workspace's language, for a conversation whose last message has no letters and no detected language.
+  const ws = ids.length ? await Promise.resolve().then(() => prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } })).catch(() => null) : null;
+  const workspaceLang = ws?.defaultLocale ? (String(ws.defaultLocale).toLowerCase().startsWith("he") ? "he" : "en") : null;
   for (let at = 0; at < ids.length; at += SWEEP_PAGE) {
     const conversations = await prisma.conversation.findMany({
       where: { tenantId, id: { in: ids.slice(at, at + SWEEP_PAGE) } },
@@ -707,7 +710,7 @@ export async function botIdleForTenant(tenantId: string): Promise<{ reminders: n
           if (await closeByBot(tenantId, conv.id, channels, BOT_END_CLOSE_REASON)) { closes++; console.log(`[idle-check][bot] closed (customer ended) conv=${conv.id}`); }
           continue;
         }
-        const text = botIdleText(rule, step === "remind" ? "reminder" : "close", botIdleLang(conv.detectedLocale, (last as any).body));
+        const text = botIdleText(rule, step === "remind" ? "reminder" : "close", botIdleLang(conv.detectedLocale, (last as any).body, workspaceLang));
         const allowed = !!(text && conv.channelAccount) && (await messageAllowed(conv as any));
         const send = async () => {
           const message = await prisma.message.create({
