@@ -60,8 +60,16 @@ vi.mock('@/features/auth/GoogleConnecting', () => ({
 }));
 
 const signInWithGoogleInApp = vi.hoisted(() => vi.fn());
+const leftTrip = vi.hoisted(() => ({
+  pending: false,
+  stop: vi.fn(),
+  resume: vi.fn(),
+}));
 vi.mock('@/shell/mobile/app-google', () => ({
   appGoogleAvailable: () => appGoogle.available,
+  pendingAppGoogleTrip: () => leftTrip.pending,
+  RESUME_LOOK_MS: 1500,
+  resumeGoogleInApp: leftTrip.resume,
   signInWithGoogleInApp,
 }));
 
@@ -392,5 +400,98 @@ describe('★★ the app’s stall watch counts from the return, not the press (
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
     vi.useRealTimers();
     appGoogle.available = false;
+  });
+});
+
+describe('★★ a trip an earlier page left is finished here (Omer’s Android walk, 29.11 11:24)', () => {
+  const assign = vi.fn();
+  const replace = vi.fn();
+  const atSignIn = () =>
+    Object.defineProperty(window, 'location', {
+      value: { assign, replace, pathname: '/he/sign-in', origin: 'https://app.gotcha.co.il' },
+      writable: true,
+      configurable: true,
+    });
+  type Resume = (landedIn?: (l: string | null) => void, onReturned?: () => void) => unknown;
+  const resumeWith = (impl: (onReturned?: () => void) => Promise<string | null>) =>
+    leftTrip.resume.mockImplementation(((_landedIn, onReturned) => ({
+      outcome: impl(onReturned),
+      stop: leftTrip.stop,
+    })) as Resume);
+  const reset = () => {
+    appGoogle.available = false;
+    leftTrip.pending = false;
+    leftTrip.resume.mockReset();
+    leftTrip.stop.mockReset();
+    assign.mockReset();
+    replace.mockReset();
+  };
+
+  it('★★ the return is here: covered from the first look, redeemed, into the inbox', async () => {
+    appGoogle.available = true;
+    leftTrip.pending = true;
+    atSignIn();
+    resumeWith(async (onReturned) => {
+      onReturned?.();
+      return 'signed_in';
+    });
+    show();
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(String(assign.mock.calls[0]![0])).toMatch(/\/he\/m\/inbox$/);
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    reset();
+  });
+
+  it('★ no return of its own after the look: the form, nothing said', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    appGoogle.available = true;
+    leftTrip.pending = true;
+    atSignIn();
+    resumeWith(() => new Promise<string | null>(() => {}));
+    show();
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(1_600);
+    await waitFor(() => expect(screen.queryByTestId('google-connecting')).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    reset();
+  });
+
+  it('⚠⚠ a refused redeem says so, as a press would (?google=failed)', async () => {
+    appGoogle.available = true;
+    leftTrip.pending = true;
+    atSignIn();
+    resumeWith(async (onReturned) => {
+      onReturned?.();
+      return 'failed';
+    });
+    show();
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+    expect(String(replace.mock.calls[0]![0])).toBe('/he/sign-in?google=failed');
+    reset();
+  });
+
+  it('★ a new press ends the look for the old return', async () => {
+    appGoogle.available = true;
+    leftTrip.pending = true;
+    atSignIn();
+    resumeWith(() => new Promise<string | null>(() => {}));
+    signInWithGoogleInApp.mockImplementation(() => new Promise<string>(() => {}));
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'native google' }));
+    expect(leftTrip.stop).toHaveBeenCalled();
+    expect(signInWithGoogleInApp).toHaveBeenCalled();
+    reset();
+  });
+
+  it('⚠ no trip left (every ordinary visit): no look, no cover', () => {
+    appGoogle.available = true;
+    atSignIn();
+    show();
+    expect(leftTrip.resume).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('google-connecting')).toBeNull();
+    reset();
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { cancelAppTrip } from '@/api/client/app-sign-in';
 
@@ -8,7 +8,14 @@ import { GOOGLE_CONNECTING_TIMEOUT_MS, GoogleConnecting } from '@/features/auth/
 import { SignInPanel, type SignInScreenName } from '@/features/auth/SignInPanel';
 import { appPath } from '@/lib/base-path';
 import { safeInternalPath } from '@/lib/safe-url';
-import { appGoogleAvailable, signInWithGoogleInApp } from '@/shell/mobile/app-google';
+import {
+  appGoogleAvailable,
+  pendingAppGoogleTrip,
+  RESUME_LOOK_MS,
+  resumeGoogleInApp,
+  signInWithGoogleInApp,
+  type AppGoogleOutcome,
+} from '@/shell/mobile/app-google';
 import { useOutsideTheApp } from '@/shell/mobile/web-only';
 
 import styles from './SignIn.module.css';
@@ -112,49 +119,106 @@ export function SignInScreen({
     () => appGoogleAvailable(),
     () => false,
   );
+  /*
+   * ★ The stall watch (the Supervisor, 2026-11-29): 15 s from the auth
+   *   browser's return to the navigation, the redeem's leg. A late success
+   *   still lands in the inbox; the screen just stops waiting. One follower
+   *   for both ways a trip ends here: pressed on this page, or resumed.
+   */
+  const followTrip = async (
+    run: (
+      landedIn: (locale: SignInLocale | null) => void,
+      onReturned: () => void,
+    ) => Promise<AppGoogleOutcome | null>,
+  ): Promise<AppGoogleOutcome | 'stalled' | null> => {
+    const locale = pageLocale();
+    // The person's own language, when the sign-in record names one (as on the web).
+    let theirs = null as SignInLocale | null;
+    let watch: ReturnType<typeof setTimeout> | undefined;
+    let returned = () => {};
+    const stalled = new Promise<'stalled'>((resolve) => {
+      returned = () => {
+        watch = setTimeout(() => resolve('stalled'), GOOGLE_CONNECTING_TIMEOUT_MS);
+      };
+    });
+    const trip = run(
+      (l) => {
+        theirs = l;
+      },
+      () => returned(),
+    ).then((result) => {
+      if (watch) clearTimeout(watch);
+      if (result === 'signed_in') {
+        const landing = landingInApp(returnTo, theirs ?? locale);
+        window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
+      }
+      return result;
+    });
+    return Promise.race([trip, stalled]);
+  };
+
+  /*
+   * ★★ A TRIP AN EARLIER PAGE LEFT (Omer's Android walk, 29.11 11:24): the
+   *   app's page loaded fresh while Chrome was in front, and Google's return
+   *   arrived to a page that knew no trip. This page finishes it: the form is
+   *   covered while it looks for the return, and a failure says so in the
+   *   same sentences as a press would.
+   */
+  const resumed = useRef<{ stop(): void } | null>(null);
+  /* Decided once, at the first look on the phone: the record is single use. */
+  const firstLook = useRef<boolean | null>(null);
+  const tripLeft = useSyncExternalStore(
+    noSubscription,
+    () => (firstLook.current ??= appGoogleAvailable() && pendingAppGoogleTrip()),
+    () => false,
+  );
+  /* The form stays covered for the look (RESUME_LOOK_MS), and on once a return is found. */
+  const [looking, setLooking] = useState(true);
+  useEffect(() => {
+    if (!tripLeft) return;
+    const quiet = setTimeout(() => setLooking(false), RESUME_LOOK_MS);
+    let resume: ReturnType<typeof resumeGoogleInApp> | undefined;
+    void followTrip((landedIn, onReturned) => {
+      resume = resumeGoogleInApp(landedIn, () => {
+        clearTimeout(quiet);
+        setConnecting(true);
+        onReturned();
+      });
+      return resume.outcome;
+    }).then((outcome) => {
+      // null: no return of its own came; the quiet look already showed the form.
+      if (outcome === null || outcome === 'signed_in') return;
+      const again = new URLSearchParams({ google: outcome });
+      if (returnTo) again.set('returnTo', returnTo);
+      window.location.replace(`${window.location.pathname}?${again.toString()}`);
+    });
+    resumed.current = resume ?? null;
+    return () => {
+      clearTimeout(quiet);
+      resume?.stop();
+      resumed.current = null;
+    };
+    // Once per page: the stored trip is single use.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tripLeft]);
+
   const onGoogle = appGoogle
     ? async () => {
-        // The page's own language, read when pressed (the path's first segment).
-        const head = window.location.pathname.split('/').slice(1, 3);
-        const locale = head.includes('en') ? 'en' : 'he';
+        // A new press ends any look for an earlier trip's return.
+        resumed.current?.stop();
+        setLooking(false);
         setConnecting(true);
-        // The person's own language, when the sign-in record names one (as on the web).
-        let theirs = null as SignInLocale | null;
-        /*
-         * ★ The stall watch (the Supervisor, 2026-11-29): 15 s from the auth
-         *   browser's return to the navigation, the redeem's leg. A late
-         *   success still lands in the inbox; the screen just stops waiting.
-         */
-        let watch: ReturnType<typeof setTimeout> | undefined;
-        let returned = () => {};
-        const stalled = new Promise<'stalled'>((resolve) => {
-          returned = () => {
-            watch = setTimeout(() => resolve('stalled'), GOOGLE_CONNECTING_TIMEOUT_MS);
-          };
-        });
-        const trip = signInWithGoogleInApp(
-          locale,
-          (l) => {
-            theirs = l;
-          },
-          () => returned(),
-        ).then((result) => {
-          if (watch) clearTimeout(watch);
-          if (result === 'signed_in') {
-            const landing = landingInApp(returnTo, theirs ?? locale);
-            window.location.assign(appPath(theirs ? inLocale(landing, theirs) : landing));
-          }
-          return result;
-        });
-        const outcome = await Promise.race([trip, stalled]);
+        const outcome = await followTrip((landedIn, onReturned) =>
+          signInWithGoogleInApp(pageLocale(), landedIn, onReturned),
+        );
         if (outcome !== 'signed_in') setConnecting(false);
-        return outcome;
+        return outcome ?? 'failed';
       }
     : undefined;
 
   return (
     <div className={styles.frame}>
-      {connecting ? <GoogleConnecting /> : null}
+      {connecting || (tripLeft && looking) ? <GoogleConnecting /> : null}
       <aside className={styles.editorial}>
         {brand}
 
@@ -207,6 +271,12 @@ export function SignInScreen({
 }
 
 const noSubscription = () => () => {};
+
+/** The page's own language, read when needed (the path's first segments). */
+function pageLocale(): 'he' | 'en' {
+  const head = window.location.pathname.split('/').slice(1, 3);
+  return head.includes('en') ? 'en' : 'he';
+}
 
 /**
  * Where the app goes once Google has signed it in: back to the phone screen it
