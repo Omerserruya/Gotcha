@@ -26,6 +26,15 @@ export function waitingForPersonClause() {
   };
 }
 
+/**
+ * THE QUEUE ON A HANDLED ACCOUNT (2026-11-29, Omer): a channel account with a handler (ChannelAccount.handlerUserId)
+ * puts its waiting conversations in that member's queue only, for EVERYONE, admins and owners included (the "all"
+ * views keep the visibility rule's admin exception). Push it into a queue where's AND, beside the definition above.
+ */
+export function handlerQueueClause(userId: string) {
+  return { OR: [{ channelAccountId: null }, { channelAccount: { handlerUserId: null } }, { channelAccount: { handlerUserId: userId } }] };
+}
+
 export function waitingForPersonWhere(tenantId: string) {
   return { tenantId, ...waitingForPersonClause() };
 }
