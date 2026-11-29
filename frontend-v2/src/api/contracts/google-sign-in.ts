@@ -102,7 +102,14 @@ export const setupStateSchema = z.looseObject({
  * none of them grants anything: each only picks a sentence, and they are
  * never carried into `returnTo`.
  */
-export const SIGN_IN_GOOGLE_MARKERS = ['no-account', 'cancelled', 'failed', 'start'] as const;
+export const SIGN_IN_GOOGLE_MARKERS = [
+  'no-account',
+  'cancelled',
+  'failed',
+  'start',
+  // The panel's own: a Google leg's connecting screen gave up (29.11).
+  'stalled',
+] as const;
 export type SignInGoogleMarker = (typeof SIGN_IN_GOOGLE_MARKERS)[number];
 export const ACCOUNT_GOOGLE_MARKERS = ['connected', 'other_account'] as const;
 export type AccountGoogleMarker = (typeof ACCOUNT_GOOGLE_MARKERS)[number];

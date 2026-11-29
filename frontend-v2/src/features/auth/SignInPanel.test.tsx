@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1104,7 +1104,7 @@ describe('★ recovery’s stages, named since password reset screen two, still 
 });
 
 describe('★★ Google inside the app: a button that runs the phone’s auth browser (2026-11-24)', () => {
-  const native = (onGoogle: () => Promise<'signed_in' | 'cancelled' | 'failed'>) =>
+  const native = (onGoogle: () => Promise<'signed_in' | 'cancelled' | 'failed' | 'stalled'>) =>
     render(
       <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
         <SignInPanel
@@ -1146,6 +1146,7 @@ describe('★★ Google inside the app: a button that runs the phone’s auth br
   it.each([
     ['cancelled', messages.google.cancelled],
     ['failed', messages.google.failed],
+    ['stalled', messages.google.stalled],
   ] as const)('★ %s: the button is back, with the existing line', async (outcome, line) => {
     startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
     native(async () => outcome);
@@ -1343,5 +1344,79 @@ describe('★★ a Google leg draws "Connecting with Google…", never the form 
     first.resolve(identify({ sources: [GOOGLE_SOURCE] }));
     await screen.findByTestId('sign-in-form');
     expect(connecting()).toBeNull();
+  });
+});
+
+describe('★★ the connecting screen never spins forever (Supervisor, 29.11)', () => {
+  const STALLED = '/v2/en/sign-in?google=stalled';
+  const never = () => new Promise<never>(() => {});
+  const panel = (props: { followGoogle?: boolean; flow?: string; returnTo?: string }) =>
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} {...props} />
+      </NextIntlClientProvider>,
+    );
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => {
+      vi.useRealTimers();
+    };
+  });
+
+  it('★★ ?google=start that never gets a stage: after 15 s, the sign-in page that says so', async () => {
+    startFlow.mockReturnValue(never());
+    panel({ followGoogle: true });
+    await wait(14_900);
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    await wait(200);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(STALLED);
+  });
+
+  it('★★ the resume whose executor never answers: the same, keeping returnTo', async () => {
+    window.sessionStorage.setItem('gotcha.signIn.remember', '1');
+    startFlow.mockResolvedValue(staySignedIn());
+    submitStage.mockReturnValue(never());
+    panel({ flow: 'default-source-authentication', returnTo: '/en/inbox' });
+    await wait(15_100);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(`${STALLED}&returnTo=%2Fen%2Finbox`);
+  });
+
+  it('★★ once the panel has navigated (the hand-over), a slow provider is never cut off', async () => {
+    startFlow.mockResolvedValue({ kind: 'done', idpPath: '/' });
+    panel({ flow: 'default-source-authentication' });
+    await wait(1_000);
+    expect(assign).toHaveBeenCalledWith(HANDOVER);
+    await wait(30_000);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ once it has left for Google, nothing follows it', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    panel({ followGoogle: true });
+    await wait(1_000);
+    expect(assign).toHaveBeenCalledWith(`${PROVIDER}/source/oauth/login/google/`);
+    await wait(30_000);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ a stage that needs the person stands it down', async () => {
+    startFlow.mockResolvedValue(identify());
+    panel({ flow: 'default-source-authentication' });
+    await wait(1_000);
+    expect(screen.getByTestId('sign-in-form')).toBeInTheDocument();
+    await wait(30_000);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('★ the password sign-in has none', async () => {
+    startFlow.mockReturnValue(never());
+    panel({});
+    await wait(30_000);
+    expect(assign).not.toHaveBeenCalled();
   });
 });

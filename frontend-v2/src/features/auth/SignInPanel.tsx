@@ -25,7 +25,7 @@ import { Button } from '@/design-system/primitives/button/Button';
 import { Text } from '@/design-system/primitives/text/Text';
 import { safeLinkUrl } from '@/lib/safe-url';
 
-import { GoogleConnecting } from './GoogleConnecting';
+import { GOOGLE_CONNECTING_TIMEOUT_MS, GoogleConnecting } from './GoogleConnecting';
 import { SecondFactor } from './SecondFactor';
 
 import styles from './SignInPanel.module.css';
@@ -221,7 +221,8 @@ export function SignInPanel({
    * Google, like the link. On `signed_in` the root navigates; this keeps
    * the busy label until the page leaves.
    */
-  readonly onGoogle?: () => Promise<'signed_in' | 'cancelled' | 'failed'>;
+  /** `stalled`: the app's overlay gave up waiting after the return (Mobile-Team, 29.11). */
+  readonly onGoogle?: () => Promise<'signed_in' | 'cancelled' | 'failed' | 'stalled'>;
 }) {
   const t = useTranslations('auth');
   const [step, setStep] = useState<FlowStep | null>(null);
@@ -259,6 +260,12 @@ export function SignInPanel({
   /* Pressed Google: the page is leaving for the provider. */
   const [leaving, setLeaving] = useState(false);
   const followedGoogleRef = useRef(false);
+  /* The panel has started a navigation: the connecting watchdog stands down. */
+  const leftRef = useRef(false);
+  const leave = (url: string) => {
+    leftRef.current = true;
+    window.location.assign(url);
+  };
   /*
    * ★★ SOMEBODY THE PROVIDER ALREADY HOLDS (Binyamina Market, 2026-11-25).
    *   An Authentik session with no session of ours behind it: theirs outlived
@@ -311,7 +318,7 @@ export function SignInPanel({
     void startFlow(flow, flowQuery).then((first) => {
       if (!live) return;
       if (!first) {
-        window.location.assign(handOverHref);
+        leave(handOverHref);
         return;
       }
       arrive(first);
@@ -352,7 +359,7 @@ export function SignInPanel({
       setLeaving(false);
       return;
     }
-    window.location.assign(url);
+    leave(url);
   };
 
   /* Sign the held person out, then the ordinary panel from a fresh flow. */
@@ -452,7 +459,7 @@ export function SignInPanel({
      */
     if (step.kind === 'done') {
       const target = callbackUrl ? followableCompletion(step.idpPath, callbackUrl) : null;
-      window.location.assign(target ?? handOverHref);
+      leave(target ?? handOverHref);
       return;
     }
 
@@ -467,7 +474,7 @@ export function SignInPanel({
       step.kind === 'consent' ||
       step.kind === 'prompt'
     ) {
-      window.location.assign(handOverHref);
+      leave(handOverHref);
     }
   }, [step, handOverHref, callbackUrl]);
 
@@ -547,7 +554,26 @@ export function SignInPanel({
     (step.kind === 'chooseFactor' ||
       (step.kind === 'staySignedIn' && !busy) ||
       (step.kind === 'identify' && !(followGoogle && googleUrl)));
-  if ((flow !== undefined || followGoogle) && problem === null && !needsPerson) {
+  const connecting = (flow !== undefined || followGoogle) && problem === null && !needsPerson;
+  /*
+   * ★★ AND IT NEVER SPINS FOREVER (Supervisor, 29.11). Still up after the
+   *   shared timeout with nothing navigated (a stage kind nobody named, an
+   *   executor that never answers): a fresh sign-in page that says so, over
+   *   the password form. A page, not this panel unhidden, because a stuck leg
+   *   may have no stage to draw. Any navigation the panel starts stands the
+   *   watchdog down, so a slow provider after the hand-over is never cut off.
+   */
+  useEffect(() => {
+    if (!connecting) return;
+    const timer = setTimeout(() => {
+      if (leftRef.current) return;
+      const stalled = new URLSearchParams({ google: 'stalled' });
+      if (returnTo) stalled.set('returnTo', returnTo);
+      leave(`${new URL(window.location.href).pathname}?${stalled.toString()}`);
+    }, GOOGLE_CONNECTING_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [connecting, returnTo]);
+  if (connecting) {
     return <GoogleConnecting />;
   }
 
@@ -969,7 +995,13 @@ export function SignInPanel({
                 return nativeGoogle().then((outcome) => {
                   if (outcome === 'signed_in') return;
                   setLeaving(false);
-                  setProblem(outcome === 'cancelled' ? t('google.cancelled') : t('google.failed'));
+                  setProblem(
+                    outcome === 'cancelled'
+                      ? t('google.cancelled')
+                      : outcome === 'stalled'
+                        ? t('google.stalled')
+                        : t('google.failed'),
+                  );
                 });
               });
             }}

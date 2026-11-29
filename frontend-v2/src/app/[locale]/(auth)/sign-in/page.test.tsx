@@ -510,6 +510,13 @@ describe('★★ Google sign-in on this page (2026-11-22)', () => {
     expect(notice).toHaveTextContent(messages.google.noAccount);
   });
 
+  it('★★ ?google=stalled (the connecting screen gave up) says so, over the form', async () => {
+    const view = await page({ google: 'stalled' });
+    const notice = view.getByTestId('google-notice');
+    expect(notice).toHaveAttribute('role', 'alert');
+    expect(notice).toHaveTextContent(messages.google.stalled);
+  });
+
   it('⚠⚠ a marker outside the list says nothing', async () => {
     const view = await page({ google: '<b>hi</b>' });
     expect(view.queryByTestId('google-notice')).toBeNull();

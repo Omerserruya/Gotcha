@@ -24,6 +24,7 @@ const GOOGLE_NOTICE = {
   'no-account': 'noAccount',
   cancelled: 'cancelled',
   failed: 'failed',
+  stalled: 'stalled',
 } as const;
 
 /**

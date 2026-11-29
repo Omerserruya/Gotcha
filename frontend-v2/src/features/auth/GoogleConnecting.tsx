@@ -21,6 +21,14 @@ import styles from './GoogleConnecting.module.css';
  * ★ No props: one sentence, one mark, the same everywhere. The form comes
  *   back only when a step needs the person, or one failed.
  */
+/**
+ * How long the screen may stay up with nothing having navigated before it
+ * gives up (Supervisor, 29.11): sign-in is the only way in, so a leg that
+ * never answers must never spin forever. Shared by the panel's two web legs
+ * and the app's overlay, so both give up at the same moment.
+ */
+export const GOOGLE_CONNECTING_TIMEOUT_MS = 15_000;
+
 export function GoogleConnecting() {
   const t = useTranslations('auth.google');
   const word = t('connecting');
