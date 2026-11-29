@@ -34,6 +34,8 @@ function m(row: any, where: any): boolean {
   return Object.entries(where).every(([k, v]: [string, any]) => {
     if (k === "OR") return (v as any[]).some((w) => m(row, w));
     if (k === "AND") return (v as any[]).every((w) => m(row, w));
+    // The channel handler (2026-11-29): a to-one relation; an account a fixture names without one has no handler.
+    if (k === "channelAccount") { const ca = row.channelAccount ?? (row.channelAccountId ? { handlerUserId: null } : null); return ca != null && m(ca, v); }
     if (v && typeof v === "object" && !(v instanceof Date)) {
       if ("in" in v) return v.in.includes(row[k]);
       if ("notIn" in v) return !v.notIn.includes(row[k]);
