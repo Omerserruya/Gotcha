@@ -28,3 +28,30 @@ describe("★ the model's list calls are capped", () => {
     expect(dispatched[0]).toMatchObject({ per_page: 20 });
   });
 });
+
+describe("★ a product search that times out falls back to the store's own held titles (2026-11-29, prod Amazonas)", () => {
+  const env = (catalogueMatches?: any): any => ({
+    tenantId: "T", conversationId: "C", aiAgentId: "A", lane: "replay", locale: "he", cardChannel: false, ctx: {}, skills: [],
+    toolTimeoutMs: 50, turn: newTurnTools(), incoming: "איזה זוחלים יש במלאי", ...(catalogueMatches ? { catalogueMatches } : {}),
+    deps: {
+      evaluate: async () => ({ decision: "ALLOW" }),
+      ground: async () => null,
+      dispatch: async () => new Promise(() => {}),
+    },
+  });
+  const call = [{ id: "c1", function: { name: "woocommerce.list_products", arguments: JSON.stringify({ query: "זוחלים", per_page: 20 }) } }] as any;
+  it("★ the matching titles, with their pages, and a note that price and stock were not read", async () => {
+    const out: any[] = await runToolRound(env((q: string) => (q.includes("זוחלים") ? [{ title: "גקו נמרי", url: "https://amazonas.co.il/product/gecko/" }, { title: "חרדון מזוקן", url: null }] : [])), call);
+    const body = JSON.parse(out[0].content);
+    expect(body).toMatchObject({ ok: false, reason: "timeout", catalogue: [{ name: "גקו נמרי", permalink: "https://amazonas.co.il/product/gecko/" }, { name: "חרדון מזוקן" }] });
+    expect(body.note).toMatch(/NOT read: never state a price or that it is in stock/);
+  });
+  it("no held titles, or none that match: the slow-search note as before", async () => {
+    for (const e of [env(), env(() => [])]) {
+      const out: any[] = await runToolRound(e, call);
+      const body = JSON.parse(out[0].content);
+      expect(body.catalogue).toBeUndefined();
+      expect(body.note).toMatch(/did not answer in time/);
+    }
+  });
+});

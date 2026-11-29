@@ -796,7 +796,9 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
   });
   it("the product was not prefetched (the answer came from the catalogue text): the card from the link's slug", async () => {
     const t = cardTurn();
-    const r = await runV3Turn(say(ASK), webchat([], t, [respond({ reply: REPLY, claims: KCLAIMS })]));
+    // No stock from the catalogue's text (2026-11-29: stock is the store's own read of the turn): the size only.
+    const NO_STOCK = REPLY.replace("יש במלאי: ", "");
+    const r = await runV3Turn(say(ASK), webchat([], t, [respond({ reply: NO_STOCK, claims: [KCLAIMS[0]] })]));
     expect((t.sendShopifyProducts.mock.calls[0] as any)[0].products).toEqual([{ handle: "alexa" }]);
     expect(r.structuredMessages).toHaveLength(1);
   });
@@ -2749,4 +2751,16 @@ describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over",
     expect(r.handoff).toBeNull();
     expect((r.trace as any).wrongScript).toBeUndefined();
   });
+});
+
+describe("★ Teva / Amazonas P0 (2026-11-29), C: the store's own read, never a text, for stock", () => {
+  it("★ a stock claim the knowledge holds fails; the store's product read of the turn passes", () => {
+    const k = new Map([["K1", { id: "K1", kind: "knowledge" as const, text: "מוצרים לדוגמה: גקו נמרי במלאי, חרדון במלאי" }]]);
+    const v = verifyTurn({ reply: "יש במלאי גקו נמרי.", claims: [{ kind: "stock", value: "במלאי", sourceId: "K1" }], sources: k, handoff: false });
+    expect(v.ok).toBe(false);
+    expect(v.failed[0].reason).toMatch(/not the store's own read/);
+    const p = new Map([["P1", { id: "P1", kind: "product" as const, text: '{"name":"גקו נמרי","stock_status":"instock"}' }]]);
+    expect(verifyTurn({ reply: "יש במלאי גקו נמרי.", claims: [{ kind: "stock", value: "במלאי", sourceId: "P1" }], sources: p, handoff: false }).ok).toBe(true);
+  });
+
 });

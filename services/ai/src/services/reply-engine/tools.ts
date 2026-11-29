@@ -61,6 +61,11 @@ export interface RunnerEnv {
   /** Where the product id of a call could have come from, from the arguments as the model sent them. Log only: it never changes a call. */
   idOrigin?: (tool: string, args: Record<string, unknown>) => ToolRunRecord["idOrigin"] | undefined;
   toolTimeoutMs: number;
+  /**
+   * The store's own product titles that match a search, from the catalogue this process holds (no store read): for a
+   * product search that did not answer in time. Titles and pages only, never a price or stock. Optional.
+   */
+  catalogueMatches?: (query: string) => Array<{ title: string; url?: string | null }>;
   /** The turn's stage marks (ms from the turn's start), for the live tool audit; numbers only. */
   stageMs?: Record<string, number>;
   /**
@@ -380,6 +385,17 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
   outcome = first;
   if (outcome === TIMEOUT) {
     console.warn(`[reply-engine] tool ${tool} timed out after ${timeoutMs}ms conv=${env.conversationId}`);
+    // A product search that timed out, with the store's own titles held (2026-11-29, prod Amazonas: "זוחלים" timed out
+    // 7 of 7 and the answer came from the onboarding's sample-products text as "in stock now"): the titles that match,
+    // to name or show, with no price and no stock.
+    if (isProductSearchTool(tool) && env.catalogueMatches) {
+      let matches: Array<{ title: string; url?: string | null }> = [];
+      try { matches = env.catalogueMatches(String((args as any)?.query ?? (args as any)?.search ?? env.incoming ?? "")).slice(0, 8); } catch { matches = []; }
+      if (matches.length) {
+        const note = "The store search did not answer in time. These are products from the store's own list that match the search. Their price and stock were NOT read: never state a price or that it is in stock; name them, and offer to check one.";
+        return { ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", catalogue: matches.map((m) => ({ name: m.title, ...(m.url ? { permalink: m.url } : {}) })), note })), outcome: "timeout", errorKind: "timeout", retried };
+      }
+    }
     return { ...rec("timeout", JSON.stringify({ ok: false, reason: "timeout", note: isRead ? (isProductSearchTool(tool) || /get_product|variation/.test(tool) ? SEARCH_SLOW_NOTE : ORDER_READ.test(tool) ? ORDER_FAILED_NOTE : "The lookup did not answer in time. Do not guess; say you could not check it right now. Not a reason to hand over.") : "No confirmation came back in time. Do NOT say it was done; say the team will confirm." })), outcome: "timeout", errorKind: "timeout", retried };
   }
 

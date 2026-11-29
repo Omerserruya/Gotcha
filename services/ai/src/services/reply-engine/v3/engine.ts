@@ -893,10 +893,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
 
   const turnTools = newTurnTools();
+  // The store's product pages this process holds: a link the reply carries from an earlier turn is checked against them.
+  const heldTitles: ShownProduct[] = await (async () => {
+    const pt = await productTurnP;
+    return pt ? d.catalogue(pt, locale) ?? [] : [];
+  })().catch(() => []);
+  const heldLinks: string[] = heldTitles.map((p) => String(p.url ?? "")).filter(Boolean);
   const env: RunnerEnv = {
     incoming, tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, lane, locale, cardChannel: false, skills: skills as any,
     refuse: (tool) => refuseOrderRead(tool, incoming, history as any[]) ?? refuseWrite(tool, incoming) ?? alreadyPending(tool, state.pending as any[]),
     prepare: (tool, args) => (/(?:list_products|search_products)$/.test(tool) ? cleanSearchArgs(args as any, incoming) : args),
+    // The held catalogue's titles for a product search that timed out (tools.ts): a title with a word of the search.
+    catalogueMatches: heldTitles.length ? (q: string) => {
+      const ws = String(q ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 3).map((w) => w.replace(/^[הולבמש](?=[\u0590-\u05FF]{3,})/u, ""));
+      if (!ws.length) return [];
+      return heldTitles.filter((p) => { const t = String(p.title ?? "").toLowerCase(); return ws.some((w) => t.includes(w)); }).map((p) => ({ title: p.title, url: p.url ?? null }));
+    } : undefined,
     toolTimeoutMs: 4000, turn: turnTools,
     ctx: {
       tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, contactId: (contact as any)?.id, authToken: process.env.INTERNAL_SERVICE_TOKEN,
@@ -918,11 +930,6 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
 
   const sources = new Map<string, V3Source>(pf.sources);
-  // The store's product pages this process holds: a link the reply carries from an earlier turn is checked against them.
-  const heldLinks: string[] = await (async () => {
-    const pt = await productTurnP;
-    return pt ? (d.catalogue(pt, locale) ?? []).map((p) => String(p.url ?? "")).filter(Boolean) : [];
-  })().catch(() => []);
   // The bot's own earlier replies and the business profile are sources too (the model cites them as such).
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });

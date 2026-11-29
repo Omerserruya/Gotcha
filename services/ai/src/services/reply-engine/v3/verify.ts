@@ -161,6 +161,9 @@ function checkAgainst(c: V3Claim, s: V3Source): string | null {
       return ns.every((n) => have.has(n)) ? null : `the price ${c.value} is not in ${s.id}`;
     }
     case "stock": {
+      // Stock is the store's own read of this turn, never a text (2026-11-29, prod Amazonas: the onboarding's sample
+      // products were said to be "in stock now" from the knowledge while the store search timed out).
+      if (s.kind === "knowledge") return `${s.id} is not the store's own read: stock comes only from a product the store returned this turn`;
       const out = /אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value);
       if (out) return OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is out of stock`;
       return IN_STOCK.test(s.text) && !OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is in stock`;
