@@ -117,7 +117,8 @@ describe("★ v3 checks the business's length, its opening, and a range the know
   it("★ far longer than the business writes: re-asked, and the trace says how long each draft was", async () => {
     H.company = { organizationName: "ALEA", observedVoice: voice5 };
     H.history = [{ direction: "OUTBOUND", body: "היי!", createdAt: new Date(Date.now() - 60_000) }];
-    const long = "היי, תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים";
+    // Past the 30-word floor (2026-11-29): a reply under it is never "far longer".
+    const long = "היי, תודה רבה על הפנייה שלך אלינו היום, אנחנו שמחים מאוד לעזור לך בכל שאלה שיש לך על המוצרים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו";
     const d = deps([respond({ reply: long }), respond({ reply: "היי! בשמחה, על מה רציתם לשאול?" }, "r2")]);
     const r = await runV3Turn({ ...IN, incomingMessage: "רציתי לשאול משהו" } as any, d);
     expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/far longer than this business writes/);
@@ -163,19 +164,21 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     const { lengthReason, styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
     const r = lengthReason(5, ["היי! כן, יש במלאי 🙂", "בוקר טוב, ההזמנה יוצאת היום ותגיע תוך יומיים לכתובת שמסרת לנו בהזמנה באתר", "כן"]);
     expect(r).toMatch(/^the reply is far longer than this business writes/);
-    expect(r).toContain("at most 12 words");
+    // The floor: never fewer than 30 words, whatever the voice (2026-11-29).
+    expect(r).toContain("at most 30 words");
     expect(r).toContain("\"היי! כן, יש במלאי 🙂\"");
     expect(r).not.toContain("ההזמנה יוצאת");
     expect(styleOnlyFailure({ failed: [{ reason: r }] })).toBe(true);
-    expect(lengthReason(5, [])).toContain("at most 12 words");
+    expect(lengthReason(5, [])).toContain("at most 30 words");
+    expect(lengthReason(20, [])).toContain("at most 42 words");
   });
   it("★ on the turn: the re-ask the model gets says the number", async () => {
     H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
     H.history = [];
-    const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים.";
+    const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
     const d = deps([respond({ reply: LONG }), respond({ reply: "אפשר להצטרף באתר ולקבל הטבות." }, "r2")], { knowledge: vi.fn(async () => "") });
     await runV3Turn({ ...IN, incomingMessage: "יש הטבות למועדון?" } as any, d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 12 words/);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 30 words/);
   });
 });
 
@@ -190,7 +193,7 @@ describe("★ length beside a failed fact never hands over by itself (2026-11-28
   it("★ twice a size undeclared and too long: the size sentence goes, the rest is sent long, no hand-over", async () => {
     H.company = { organizationName: "Teva", observedVoice: renderObservedVoice({ summary: "קצר וחם.", guidance: "- היי", emojiPalette: [] }, [], { medianWords: 5 }) };
     H.history = [];
-    const D = "המשטח מגיע במידות 50 ס״מ. אפשר להזמין אותו באתר שלנו בקלות, לבחור את הצבע שמתאים לכם, ולקבל אותו עד הבית תוך כמה ימי עסקים בלבד, עם אפשרות להחזרה אם משהו לא מתאים.";
+    const D = "המשטח מגיע במידות 50 ס״מ. אפשר להזמין אותו באתר שלנו בקלות, לבחור את הצבע שמתאים לכם, ולקבל אותו עד הבית תוך כמה ימי עסקים בלבד, עם אפשרות להחזרה אם משהו לא מתאים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
     const d = deps([respond({ reply: D, claims: [] }), respond({ reply: D, claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn({ ...IN, incomingMessage: "איך מזמינים משטח?" } as any, d);
     expect(r.trace.outcome).not.toBe("handoff");

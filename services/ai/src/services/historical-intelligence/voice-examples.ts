@@ -217,8 +217,13 @@ export function voiceMedianWords(voice: string | null | undefined): number | nul
 }
 
 /** The longest reply in the business's own length: 2N + 2 words (Alea, N = 5: 12). */
+/**
+ * Never below a useful answer (2026-11-29, prod Teva: a learned voice of about 4 words a message made the limit 10, and
+ * normal answers failed as "far longer" and were cut or handed over): the voice sets the length above this floor.
+ */
+export const VOICE_LENGTH_FLOOR = 30;
 export function tooLongLimit(medianWords: number): number {
-  return 2 * medianWords + 2;
+  return Math.max(VOICE_LENGTH_FLOOR, 2 * medianWords + 2);
 }
 
 /**

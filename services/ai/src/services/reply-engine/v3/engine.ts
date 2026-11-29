@@ -46,7 +46,7 @@ import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, ty
 import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
+import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
@@ -1189,10 +1189,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const quoted = (lastV.failed as any[]).map((f) => /\("(.+)"\)$/.exec(String(f.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
         const kept = pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))).join(" ").trim();
         // What is left once the failing sentences go; on small talk the fixed short line; otherwise the hand-over stands.
-        const text = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) || String(incoming ?? "").trim().split(/\s+/).length <= 6 ? smallTalkLine(incoming, locale) : null;
+        const cutText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) || String(incoming ?? "").trim().split(/\s+/).length <= 6 ? smallTalkLine(incoming, locale) : null;
+        // Too little left on a real question (2026-11-29, prod Teva: "תרצה" twice, then the hand-over line, "it answers
+        // once, then hands over"): the second draft goes with the code's own neutral address. A leak of a source id or
+        // a reply in another script is never sent this way.
+        const unsendable = (lastV.failed as any[]).some((f) => /^style: (?:source leak|foreign script)/.test(String(f.reason ?? "")));
+        const fixedDraft = !cutText && !unsendable ? neutralSecondPerson(lastDraft.reply).trim() : "";
+        const text = cutText ?? (fixedDraft && fixedDraft.split(/\s+/).filter(Boolean).length >= 2 ? fixedDraft : null);
         if (text) {
           out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
-          (trace as any).styleOnlySent = text === kept ? "cut" : "template";
+          (trace as any).styleOnlySent = text === kept ? "cut" : text === fixedDraft ? "fixed" : "template";
           (trace as any).claimsDrafts = [...((trace as any).claimsDrafts ?? []), trace.claims];
           trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
         }
@@ -1248,7 +1254,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const lang = locale;
     const cleaned = withoutStrayLetter(reply, lang);
     if (cleaned !== reply) { reply = cleaned; out = { ...out, reply: cleaned }; (trace as any).strayLetter = true; }
-    if (wrongScript(reply, lang)) {
+    // The customer wrote no words in this conversation (a sticker, "[Unknown message]"; 2026-11-29, prod Teva: a Hebrew
+    // answer to a wordless message was handed over as "not in the customer's language"): nothing to compare against.
+    const customerWrote = [...inboundAll, incoming].some((m) => !/^\s*\[[^\]]*\]\s*$/.test(String(m ?? "")) && /\p{L}{2,}/u.test(String(m ?? "")));
+    // With no words to go by, a Hebrew reply where English was only guessed stands; any other mismatch is still wrong
+    // (a "🙏🙏" to a Hebrew business answered in English gets the fixed Hebrew line).
+    const guessedOnly = !customerWrote && lang === "en" && /[\u0590-\u05FF]/.test(reply);
+    if (!guessedOnly && wrongScript(reply, lang)) {
       (trace as any).wrongScript = true;
       if (router === "micro") {
         reply = smallTalkLine(incoming, lang);

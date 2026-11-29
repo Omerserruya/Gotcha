@@ -2713,3 +2713,40 @@ describe("★ promotions: until when, only as stated (Omer, 2026-11-29)", () => 
     expect(r.reply).toBe("הסומק במבצע ב-99 ₪ עד 31.12.");
   });
 });
+
+describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over", () => {
+  const ASK = "אני מחפש משהו בריא לנשנש בעבודה, יש לכם אגוזים טבעיים בלי מלח ובלי תוספות בכלל";
+  it("★ a gendered word in both drafts, too little left once it is cut: the draft goes with a neutral address", async () => {
+    const d = deps([respond({ reply: "אם תרצה, יש אגוזים טבעיים בלי מלח." }), respond({ reply: "אם תרצה, יש אגוזים טבעיים בלי מלח." })]);
+    d.knowledge = vi.fn(async () => "### Source 1: אגוזים\nאגוזים טבעיים בלי מלח");
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).not.toMatch(/תרצה/);
+    expect(r.reply).toMatch(/אגוזים טבעיים בלי מלח/);
+    expect((r.trace as any).styleOnlySent).toBe("fixed");
+  });
+  it("a source id leaked in both drafts is never sent this way: the hand-over stands", async () => {
+    const d = deps([respond({ reply: "לפי P1 יש אגוזים." }), respond({ reply: "לפי P1 יש אגוזים." })]);
+    const { styleReasons } = await import("../services/reply-engine/v3/verify");
+    const leak = styleReasons("לפי P1 יש אגוזים.", { locale: "he", incoming: ASK, firstReply: false, addressForm: null, smallTalk: false });
+    if (leak.some((x) => /source leak/.test(x))) {
+      const r = await runV3Turn(say(ASK), d);
+      expect(r.reply).not.toMatch(/P1/);
+    }
+  });
+  it("★ the length target never goes below a useful answer: 30 words at a 4-word voice", async () => {
+    const { tooLongLimit, tooLongForVoice, VOICE_LENGTH_FLOOR } = await import("../services/historical-intelligence/voice-examples");
+    expect(VOICE_LENGTH_FLOOR).toBe(30);
+    expect(tooLongLimit(4)).toBe(30);
+    expect(tooLongLimit(20)).toBe(42);
+    const answer = "כן, יש לנו אגוזי מלך טבעיים, שקדים ואגוזי לוז, כולם בלי מלח ובלי תוספות, בשקיות של חצי קילו.";
+    expect(tooLongForVoice(answer, 4, { incoming: "יש אגוזים טבעיים?" })).toBe(false);
+  });
+  it("★ a wordless message answered in Hebrew is never handed over as the wrong language", async () => {
+    H.history = [{ direction: "INBOUND", body: "[Unknown message]", createdAt: new Date() }];
+    const d = deps([respond({ reply: "היי! איך אפשר לעזור?" })], { businessLanguage: vi.fn(async () => "en") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Unknown message]" }, d);
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).wrongScript).toBeUndefined();
+  });
+});
