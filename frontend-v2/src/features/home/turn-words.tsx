@@ -73,7 +73,8 @@ type Namespace =
   | 'home.conversation.step'
   | 'home.conversation.problem'
   | 'home.conversation.blocks'
-  | 'home.conversation.proposal';
+  | 'home.conversation.proposal'
+  | 'home.conversation.action';
 
 /** `useTranslations`, in the turn's language when it has its own. */
 export function useTurnTranslations<N extends Namespace>(namespace: N) {

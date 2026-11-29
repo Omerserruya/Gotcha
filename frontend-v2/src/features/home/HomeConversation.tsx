@@ -19,6 +19,7 @@ import { Link } from '@/i18n/navigation';
 import { typedDir } from '@/lib/typed-dir';
 
 import { AnswerBlocks, SourceChips } from './AnswerBlocks';
+import { ActionCard } from './ActionCard';
 import { ProposalCard } from './ProposalCard';
 import { AnswerText } from './AnswerText';
 import { AskContext } from './home-ask';
@@ -526,6 +527,15 @@ function TurnAnswer({
         {/* Design 7 stage 3: what the answer proposes, decided here or in Approvals. */}
         {turn.proposals.map((proposal) => (
           <ProposalCard key={proposal.approvalRequestId} proposal={proposal} />
+        ))}
+        {/* The Command Center (Omer, 29.11): an action, decided here; nothing goes to Approvals. */}
+        {turn.actions.map((action) => (
+          <ActionCard
+            key={action.actionId}
+            action={action}
+            threadId={threadId}
+            messageId={turn.messageId}
+          />
         ))}
         {turn.problem ? (
           <Problem problem={turn.problem} />

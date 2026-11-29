@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { safeInternalPath } from '@/lib/safe-url';
+
 /**
  * Home's conversations - `/api/assistant/threads` (assistant-threads-v1,
  * Backend aef95f69 + 6a4fd095).
@@ -148,11 +150,49 @@ export const recordBlockSchema = z.object({
   fields: z.array(z.object({ key: z.string(), label: z.string(), value: z.string() })),
 });
 
-export const blockSchema = z.discriminatedUnion('type', [
+/**
+ * ★ A READ result (Backend, 29.11; the Command Center's card d): a compact
+ * table of what was read, each row to its screen, and "more" to the whole
+ * list. It has no id or source of its own: it is named by its kind and title,
+ * and its "more" is the block's link, as every block's is.
+ */
+export const READ_COLUMN_TYPES = ['text', 'number', 'date'] as const;
+export const readResultBlockSchema = z
+  .object({
+    type: z.literal('read_result'),
+    kind: z.string().catch(''),
+    title: z.string().catch(''),
+    columns: z.array(
+      z.object({
+        key: z.string(),
+        label: z.string().catch(''),
+        type: z.enum(READ_COLUMN_TYPES).catch('text'),
+      }),
+    ),
+    rows: z
+      .array(
+        z.object({
+          cells: z.record(z.string(), z.union([z.string(), z.number(), z.null()]).catch(null)),
+          linkPath: link,
+        }),
+      )
+      .catch([]),
+    moreLinkPath: link,
+  })
+  .transform((block) => ({
+    ...block,
+    id: `read:${block.kind}:${block.title}`,
+    sourceId: null,
+    deepLink: block.moreLinkPath,
+    partial: null,
+  }));
+
+export const blockSchema = z.union([
   chartBlockSchema,
   breakdownBlockSchema,
   recordListBlockSchema,
   recordBlockSchema,
+  readResultBlockSchema,
 ]);
 export type AnswerBlock = z.infer<typeof blockSchema>;
 
@@ -224,6 +264,131 @@ export function proposalStateOf(
   }
 }
 
+/* ── The Command Center (Omer, 29.11): what the assistant does, decided in the conversation. ── */
+
+/**
+ * ★★ An ACTION block (Backend, 29.11): one thing the assistant will do once
+ * the thread's owner says yes. Nothing goes to Approvals; it is decided here,
+ * through `POST …/messages/:messageId/actions/:actionId` `{ decision }`.
+ *
+ * `presentation` comes from the server on every block, so this screen never
+ * maps kinds to faces:
+ *   write        add_rule, add_knowledge, set_business_hours, ...: what will
+ *                change, `before` (null for a new item) and `after`
+ *   reply        reply_to_customer: the exact words, to whom, the conversation
+ *   connect      connect_channel, connect_integration: the app's own connect
+ *                screen; no decision is posted, the block stays `proposed`
+ *   destructive  `confirmWord`, typed exactly (case-sensitive) to confirm
+ *
+ * Read forgivingly, every field but the id and the state's domain: one this
+ * screen cannot read is a card with fewer words, never a lost answer. A state
+ * it has no words for is `unknown`, drawn with no buttons. A presentation it
+ * has no face for is `write`, the plain one: the server still holds every rule
+ * (a destructive confirm without its word is a 422, not a run).
+ */
+export const ACTION_STATES = [
+  'proposed',
+  'running',
+  'done',
+  'failed',
+  'declined',
+  'expired',
+] as const;
+export type ActionState = (typeof ACTION_STATES)[number] | 'unknown';
+
+export const ACTION_PRESENTATIONS = ['write', 'reply', 'connect', 'destructive'] as const;
+export type ActionPresentation = (typeof ACTION_PRESENTATIONS)[number];
+
+/** Present and not empty, or absent. */
+const someText = z.string().min(1).optional().catch(undefined);
+/** A path inside this app ("/channels?connect=whatsapp"), never a URL elsewhere. */
+const inAppPath = z
+  .string()
+  .optional()
+  .catch(undefined)
+  .transform((p) => safeInternalPath(p) ?? undefined);
+
+export const actionFieldSchema = z.object({
+  key: z.string(),
+  label: z.string().catch(''),
+  value: z.string().catch(''),
+});
+export type ActionField = z.infer<typeof actionFieldSchema>;
+
+const fieldsOf = z.array(z.unknown()).transform((items) =>
+  items.flatMap((item) => {
+    const parsed = actionFieldSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
+/** A block whose details cannot be read: no target, no fields, no paths. */
+const NO_DETAILS = {
+  target: null,
+  before: null,
+  after: [],
+  conversationPath: undefined,
+  connectPath: undefined,
+};
+
+export const actionBlockSchema = z.object({
+  type: z.literal('action'),
+  actionId: z.string().min(1),
+  kind: z.string().catch(''),
+  presentation: z.enum(ACTION_PRESENTATIONS).catch('write'),
+  summary: z.string().catch(''),
+  details: z
+    .object({
+      /* write and connect */
+      target: z
+        .object({
+          type: z.string().catch(''),
+          id: z.string().nullable().catch(null).default(null),
+          slug: someText,
+          label: z.string().catch(''),
+        })
+        .nullable()
+        .catch(null)
+        .default(null),
+      /* write: `null` before is a new item */
+      before: fieldsOf.nullable().catch(null).default(null),
+      after: fieldsOf.catch([]).default([]),
+      /* reply */
+      conversationId: someText,
+      customerName: someText,
+      channel: someText,
+      text: z.string().optional().catch(undefined),
+      conversationPath: inAppPath,
+      /* connect */
+      connectPath: inAppPath,
+      /* learn_from_replies (item 6) */
+      dateFrom: someText,
+      dateTo: someText,
+    })
+    .catch(NO_DETAILS)
+    .default(NO_DETAILS),
+  state: z
+    .string()
+    .catch('')
+    .transform((s): ActionState =>
+      (ACTION_STATES as readonly string[]).includes(s) ? (s as ActionState) : 'unknown',
+    ),
+  result: z
+    .union([
+      z.object({ targetType: z.string(), targetId: z.string(), label: z.string().catch('') }),
+      z.object({ reason: z.string() }),
+    ])
+    .nullable()
+    .catch(null)
+    .default(null),
+  decidedAt: z.string().nullable().catch(null).default(null),
+  confirmWord: someText,
+});
+export type ActionBlock = z.infer<typeof actionBlockSchema>;
+
+/** `POST …/actions/:actionId` → `{ block }` (200, 202). */
+export const actionDecisionSchema = z.object({ block: actionBlockSchema });
+
 export const sourceSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -268,13 +433,18 @@ export type TurnLang = (typeof TURN_LANGS)[number];
 const turnLang = z.enum(TURN_LANGS).optional().catch(undefined);
 
 /*
- * `blocks` is read twice: the answer's blocks, and its proposals. Each list
- * keeps what it can read and drops the rest, so neither rejects the other.
+ * `blocks` is read three times: the answer's blocks, its proposals, and its
+ * actions (the Command Center). Each list keeps what it can read and drops
+ * the rest, so none rejects another.
  */
 export const threadMessageSchema = z.preprocess(
   (raw) =>
     raw !== null && typeof raw === 'object'
-      ? { ...raw, proposals: (raw as { blocks?: unknown }).blocks }
+      ? {
+          ...raw,
+          proposals: (raw as { blocks?: unknown }).blocks,
+          actions: (raw as { blocks?: unknown }).blocks,
+        }
       : raw,
   z.object({
     id: z.string(),
@@ -286,6 +456,7 @@ export const threadMessageSchema = z.preprocess(
     runId: z.string().nullable().catch(null).default(null),
     blocks: eachOf(blockSchema),
     proposals: eachOf(proposalBlockSchema),
+    actions: eachOf(actionBlockSchema),
     sources: eachOf(sourceSchema),
     /** On an assistant message; absent when its question had no clear language. */
     lang: turnLang,
@@ -332,6 +503,8 @@ const EVENT_SCHEMAS = {
   error: z.object({ code: z.string(), message: z.string().optional() }),
   block: z.object({ block: blockSchema }),
   proposal: z.object({ block: proposalBlockSchema }),
+  /** An action proposed, and (a long one, learning) its final block later on the same stream. */
+  action: z.object({ block: actionBlockSchema }),
   sources: z.object({ items: eachOf(sourceSchema) }),
   'message.done': z.object({
     messageId: z.string(),

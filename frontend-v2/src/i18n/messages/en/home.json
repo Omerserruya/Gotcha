@@ -527,6 +527,63 @@
         "forbidden": "You don’t have permission to decide this one.",
         "failed": "That didn’t go through. Nothing ran."
       }
+    },
+    "action": {
+      "title": "Suggested action",
+      "confirm": "Confirm",
+      "decline": "Not now",
+      "range": "From {from} to {to}",
+      "write": {
+        "before": "Before",
+        "after": "After",
+        "unset": "Not set"
+      },
+      "reply": {
+        "toOn": "The message {name} will get on {channel}:",
+        "to": "The message {name} will get:",
+        "lead": "The message the customer will get:",
+        "edit": "Edit",
+        "open": "Open the conversation"
+      },
+      "connect": {
+        "go": "Connect now"
+      },
+      "destructive": {
+        "ask": "To confirm, type {word}",
+        "note": "This can’t be undone."
+      },
+      "working": {
+        "generic": "Working on it…",
+        "learn": "Learning from the replies… this can take a few minutes.",
+        "reply": "Sending…"
+      },
+      "done": {
+        "learn": "Learning finished.",
+        "reply": "Sent.",
+        "add": "Added.",
+        "update": "Updated.",
+        "connect": "Connected."
+      },
+      "open": {
+        "named": "Open: {label}",
+        "generic": "Open"
+      },
+      "failed": "We couldn’t finish this.",
+      "reason": {
+        "window_closed": "It’s been more than 24 hours since the customer’s last message, so a regular reply can’t be sent.",
+        "conversation_closed": "The conversation is already closed.",
+        "send_failed": "Sending failed."
+      },
+      "declined": "Cancelled.",
+      "expired": "This suggestion has expired. You can ask for it again.",
+      "said": {
+        "forbidden": "You don’t have permission for this action.",
+        "decided": "You already decided this in another tab. Showing where it stands now.",
+        "expired": "This suggestion has expired. You can ask for it again.",
+        "mismatch": "That doesn’t match. Type it exactly as shown.",
+        "unsendable": "We couldn’t send the message.",
+        "requestFailed": "We couldn’t save your decision. Try again."
+      }
     }
   }
 }

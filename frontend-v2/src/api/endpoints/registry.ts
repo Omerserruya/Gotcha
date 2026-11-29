@@ -497,6 +497,17 @@ export const assistantEndpoints = {
   /** POST → 202 cancelling; the stream then ends with `message.done` cancelled. */
   cancel: (id: string, messageId: string) =>
     endpoint('/api/assistant/threads/{id}/messages/{messageId}/cancel', { id, messageId }),
+  /**
+   * The Command Center (Backend, 29.11): POST `{ decision: "confirm" | "decline",
+   * text?, confirmText? }` → `{ block }`; 409 action_decided, 410 action_expired,
+   * 422 confirm_mismatch / reply_unsendable, 403 the action's own permission.
+   */
+  action: (id: string, messageId: string, actionId: string) =>
+    endpoint('/api/assistant/threads/{id}/messages/{messageId}/actions/{actionId}', {
+      id,
+      messageId,
+      actionId,
+    }),
   /** Stage 2: the full list behind a source, `?cursor=`, 25 a page (§9.4). */
   sourceRecords: (id: string, messageId: string, sourceId: string) =>
     endpoint('/api/assistant/threads/{id}/messages/{messageId}/sources/{sourceId}/records', {

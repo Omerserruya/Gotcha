@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import type { ThreadStep } from '@/api/contracts/assistant-threads';
+import { ActionCard } from '@/features/home/ActionCard';
 import { AnswerBlocks, SourceChips } from '@/features/home/AnswerBlocks';
 import { AnswerText } from '@/features/home/AnswerText';
 import type { ThreadTurn, TurnProblem } from '@/features/home/thread-turns';
@@ -262,6 +263,15 @@ function Answer({
             {proposal.summary ? <bdi dir="auto">{proposal.summary}</bdi> : null}
           </span>
         </Link>
+      ))}
+      {/* The Command Center (Omer, 29.11): the same card as the web's, decided here. */}
+      {turn.actions.map((action) => (
+        <ActionCard
+          key={action.actionId}
+          action={action}
+          threadId={threadId}
+          messageId={turn.messageId}
+        />
       ))}
       {turn.problem ? (
         <Problem problem={turn.problem} />
