@@ -528,6 +528,7 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
  * in the automation): `data.handover`, the HandoverPolicy shape the worker reads (shared lib/handover-assignment.ts).
  *   assign        { kind: "none" } the team's queue | { kind: "user", userId } | { kind: "department", departmentId }
  *   firstMessage  { enabled, text } with the {agentName} / {businessName} tokens
+ *   outsideHours  "handover" (default) | "defer": the team's alert waits for the opening (the worker's deferred-alert.ts)
  * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
  */
 export const HANDOVER_TEXT_MAX = 1000;
@@ -535,7 +536,12 @@ export function handoverIssues(h: unknown): Array<{ code: string; message: strin
   if (h == null) return [];
   const out: Array<{ code: string; message: string; reason?: string }> = [];
   if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", reason: "unreadable", message: "The hand-over settings are not readable." }];
-  const { assign, firstMessage } = h as any;
+  const { assign, firstMessage, outsideHours } = h as any;
+  // Outside the business hours (2026-11-29, Omer): hand over now (the default), or hold the team's alert until the
+  // opening ("defer"). Absent is "handover".
+  if (outsideHours != null && outsideHours !== "handover" && outsideHours !== "defer") {
+    out.push({ code: "handover_invalid", reason: "outside_hours", message: "Choose what happens outside the business hours." });
+  }
   if (assign != null) {
     const ok = assign && typeof assign === "object" && (
       assign.kind === "none"

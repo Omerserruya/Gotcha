@@ -856,6 +856,14 @@ describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-
     // Off after being on keeps its text: a valid "send nothing here".
     expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: false, text: "kept" } }))).status).toBe(200);
   });
+  it("★ outsideHours: handover or defer save; anything else is 422 handover_invalid with reason outside_hours", async () => {
+    const a = await create();
+    for (const v of ["handover", "defer"]) expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "none" }, outsideHours: v }))).status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual({ assign: { kind: "none" }, outsideHours: "defer" });
+    const r = await request(app).put(`/api/automations/${a.id}`).send(routing({ outsideHours: "later" }));
+    expect(r.status).toBe(422);
+    expect(r.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "outside_hours" });
+  });
   it("an unreadable shape is refused, and the go-live check names it on the step", async () => {
     const a = await create();
     for (const h of [{ assign: { kind: "user" } }, { assign: { kind: "robot" } }, { firstMessage: { enabled: "yes", text: "x" } }, "Chani", [1]]) {
