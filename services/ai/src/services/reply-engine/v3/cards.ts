@@ -307,7 +307,12 @@ export function pickCards(i: PickInput): CardPick {
   }
   const keptText = [...reply.matchAll(/[^,.;:!?\n]+/g)].map((m) => m[0]).filter((c) => !SETS_ASIDE.test(c)).join(" | ");
   const outnamed = outnamedBy(reply, pool);
-  for (const p of i.shown) {
+  // The turn's products, and the catalogue's by their whole title (2026-11-29, prod NE'A: "סומק - Magic touch face
+  // collection - Pretty peach blush" written whole beside "סומק קרמי" in the catalogue was named by neither its word
+  // nor its head, and nothing was in play).
+  // A catalogue title of three words or more only: a one- or two-word title is an ordinary word too ("גלגלים").
+  const byTitle = [...i.shown, ...(i.catalogue ?? []).filter((p) => !i.shown.some((s) => s.ref === p.ref) && String(p.title ?? "").split(/\s+/).filter((w) => /[\p{L}\p{N}]{2,}/u.test(w)).length >= 3)];
+  for (const p of byTitle) {
     if (!named(keptText, p.title) || outnamed(p)) continue;
     const t = String(p.title).replace(/[‐-―−]/g, "-");
     const pos = reply.indexOf(t) >= 0 ? reply.indexOf(t) : reply.indexOf(t.split(/\s+/).slice(0, 3).join(" "));

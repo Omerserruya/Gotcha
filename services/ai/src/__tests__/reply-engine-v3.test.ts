@@ -776,7 +776,8 @@ describe("★ product cards (2026-11-24, prod Smoovee web chat: a bare link and 
     const d = deps(responses, { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
     d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: adapterProducts } : { ok: true, result: [] }));
     // The catalogue text the prod answer came from.
-    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ. במלאי.");
+    // The catalogue text with the product's own link, as the store's knowledge carries it (a link is never composed).
+    d.knowledge = vi.fn(async () => "### Source 1: קטלוג\nתמי 4: סמובי אלכסה. מידות 35×28 ס״מ. במלאי. https://smoovee-ltd.com/he/product/alexa/");
     return d;
   };
 
@@ -976,7 +977,7 @@ describe("★ the prompt stage loads beside the prefetch (2026-11-24, prod: 2.0 
 });
 
 describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, and the store's own choice is a hand-over", () => {
-  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד.\n### Source 2: קטלוג\nתמי 4 באבלס: סמובי אלכסה.";
+  const KB = "### Source 1: התאמת משטח\nשואלים את רוחב ועומק בסיס המכשיר ומחפשים בחנות עם המידות. החנות בוחרת את המשטח המתאים. לא מחשבים מידות לבד. מדריך המדידה: https://smoovee-ltd.com/he/guide/\n### Source 2: קטלוג\nתמי 4 באבלס: סמובי אלכסה.";
   const withHistory = (rows: Array<[string, string]>, incoming: string) => {
     const t0 = Date.parse("2026-11-24T19:00:00Z");
     H.history = rows.map(([dir, body], k) => ({ direction: dir, body, createdAt: new Date(t0 + k * 10_000) }));
@@ -2279,7 +2280,8 @@ describe("★ product links (2026-11-28, prod replay, chanivainberger: a claim w
   it("a link the source does not have, or one cut mid-escape, still fails", () => {
     const sources = new Map([["T1", { id: "T1", kind: "tool" as const, text: `{"permalink":"${ENC}"}` }]]);
     const cut = "https://chanivainberger.co.il/product/%d7a7%d7%a8";
-    expect(verifyTurn({ reply: `הנה: ${cut}`, claims: [{ kind: "fact", value: `קישור: ${cut}`, sourceId: "T1" }], sources, handoff: false }).failed).toHaveLength(1);
+    // The claim fails, and the link itself is one no source gives.
+    expect(verifyTurn({ reply: `הנה: ${cut}`, claims: [{ kind: "fact", value: `קישור: ${cut}`, sourceId: "T1" }], sources, handoff: false }).failed).toHaveLength(2);
   });
   it("the reply's non-ASCII link goes out encoded; an ASCII one and the text are as written", async () => {
     const { encodedLinks } = await import("../services/reply-engine/v3/engine");
@@ -2391,5 +2393,160 @@ describe("★ the trace keeps the first draft on a re-ask", () => {
     expect(r.trace.reasked).toBe(true);
     expect((r.trace as any).firstDraft?.reasons?.length).toBeGreaterThan(0);
     expect(r.trace.claims.failed).toBe(0);
+  });
+});
+
+describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, readable on our chat, the product in play read, her form", () => {
+  const REAL = "https://chanivainberger.co.il/product/סומק-magic-touch-face-collection-pretty-peach-blush/";
+  const REAL_ENC = encodeURI(REAL);
+  const FAKE = "https://chanivainberger.co.il/product/pretty-peach-blush/";
+  const BLUSH = { id: 5101, name: "סומק Magic touch face collection- Pretty peach blush", price: "89", stock_status: "instock", permalink: REAL_ENC, slug: "סומק-magic-touch-face-collection-pretty-peach-blush" };
+  const HOSTS = new Set(["chanivainberger.co.il"]);
+  const src = (text: string) => new Map([["P1", { id: "P1", kind: "product" as const, text }]]);
+
+  it("★ linksNotInSources: the data's own link passes, decoded or escaped, its query aside; a composed slug fails", async () => {
+    const { linksNotInSources } = await import("../services/reply-engine/v3/verify");
+    const s = src(JSON.stringify({ permalink: REAL }));
+    expect(linksNotInSources(`הנה: ${REAL}`, s)).toEqual([]);
+    expect(linksNotInSources(`הנה: ${REAL_ENC}.`, s)).toEqual([]);
+    expect(linksNotInSources(`הנה: ${REAL}?utm=chat`, s)).toEqual([]);
+    expect(linksNotInSources(`הנה: ${FAKE}`, s)).toEqual(["chanivainberger.co.il/product/pretty-peach-blush"]);
+    expect(linksNotInSources("אין קישור", s)).toEqual([]);
+  });
+  it("a home page of a site a source links to passes; another site, or a page of it, does not; wa.me only with a number a source has", async () => {
+    const { linksNotInSources } = await import("../services/reply-engine/v3/verify");
+    const s = new Map<string, any>([["P1", { id: "P1", kind: "product", text: JSON.stringify({ permalink: REAL }) }], ["business", { id: "business", kind: "knowledge", text: "טלפון 050-1234567" }]]);
+    expect(linksNotInSources("באתר: https://chanivainberger.co.il/", s)).toEqual([]);
+    expect(linksNotInSources("באתר: https://www.chanivainberger.co.il", s)).toEqual([]);
+    expect(linksNotInSources("https://chanivainberger.co.il/shop/", s)).toHaveLength(1);
+    expect(linksNotInSources("https://other-store.co.il/", s)).toHaveLength(1);
+    expect(linksNotInSources("https://wa.me/972501234567", s)).toEqual([]);
+    expect(linksNotInSources("https://wa.me/972509999999", s)).toHaveLength(1);
+  });
+  it("a real page of the store's held catalogue passes (a link carried from an earlier turn); a composed one still fails", async () => {
+    const empty = new Map<string, any>();
+    expect(verifyTurn({ reply: `הנה: ${REAL}`, claims: [], sources: empty, handoff: false, knownLinks: [REAL_ENC] }).ok).toBe(true);
+    expect(verifyTurn({ reply: `הנה: ${FAKE}`, claims: [], sources: empty, handoff: false, knownLinks: [REAL_ENC] }).ok).toBe(false);
+    expect(verifyTurn({ reply: `הנה: ${REAL}`, claims: [], sources: empty, handoff: false }).ok).toBe(false);
+  });
+  it("★ verifyTurn: an undeclared composed link is a fact failure; salvage finds its sentence", async () => {
+    const { statesUndeclared } = await import("../services/reply-engine/v3/verify");
+    const v = verifyTurn({ reply: `בשמחה! הנה הקישור לסומק: ${FAKE}`, claims: [], sources: src(JSON.stringify({ permalink: REAL })), handoff: false });
+    expect(v.ok).toBe(false);
+    const why = v.failed[0].reason;
+    expect(why).toMatch(/^the reply states a link no source of this turn gives \("chanivainberger\.co\.il\/product\/pretty-peach-blush"\)/);
+    expect(styleOnlyFailure(v)).toBe(false);
+    expect(statesUndeclared(why, `הנה הקישור לסומק: ${FAKE}`)).toBe(true);
+    expect(statesUndeclared(why, `הנה הקישור: ${REAL}`)).toBe(false);
+    expect(statesUndeclared(why, "בשמחה!")).toBe(false);
+  });
+  it("★ the prod turn: the composed link is asked again, the data's link goes out readable on web chat, with its card", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, facts: { "_v3.focus": BLUSH.name }, offeredItems: [{ ref: "5101", title: BLUSH.name }] };
+    const staged: any[] = [];
+    const turn = { staged, sendShopifyProducts: vi.fn(async ({ products }: any) => { staged.push({ messageType: "woo_product", body: BLUSH.name, metadata: { source: "ai_bot", commerce: { kind: "woo_commerce", products } } }); return { ok: true }; }) };
+    const d = deps([respond({ reply: `בשמחה! הנה הקישור לסומק: ${FAKE}` }), respond({ reply: `בשמחה! הנה הקישור לסומק: ${REAL}` })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: BLUSH } : { ok: true, result: [] }));
+    const r = await runV3Turn(say("אפשר קישור"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages)).toMatch(/never composed/);
+    expect(r.reply).toBe(`בשמחה! הנה הקישור לסומק: ${REAL}`);
+    expect(r.reply).not.toMatch(/%D7/i);
+    expect((turn.sendShopifyProducts.mock.calls[0] as any)?.[0].products).toEqual([{ productId: "5101" }]);
+  });
+  it("★ outboundLinks: readable on our own chats, encoded on every other channel", async () => {
+    const { outboundLinks } = await import("../services/reply-engine/v3/engine");
+    expect(outboundLinks(`הנה: ${REAL_ENC}`, "WEBCHAT")).toBe(`הנה: ${REAL}`);
+    expect(outboundLinks(`הנה: ${REAL_ENC}`, "SHOPIFY_LIVE_CHAT")).toBe(`הנה: ${REAL}`);
+    expect(outboundLinks(`הנה: ${REAL}`, "WHATSAPP")).toBe(`הנה: ${REAL_ENC}`);
+    expect(outboundLinks(`הנה: ${REAL}`, "INSTAGRAM")).toBe(`הנה: ${REAL_ENC}`);
+    expect(outboundLinks(`הנה: ${REAL}`, null)).toBe(`הנה: ${REAL_ENC}`);
+  });
+  it("on WhatsApp the same reply still goes out encoded", async () => {
+    H.conv = { channel: "WHATSAPP" };
+    const d = deps([respond({ reply: `הנה הקישור: ${REAL}` })]);
+    d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: [BLUSH] } : { ok: true, result: [] }));
+    const r = await runV3Turn(say("יש לכם סומק Pretty peach blush?"), d);
+    expect(r.reply).toBe(`הנה הקישור: ${REAL_ENC}`);
+  });
+
+  const HIGHLIGHT = { id: 6202, name: "היילייטר Kiss me highlight", type: "variable", price: "79", variations: [6203, 6204], attributes: [{ name: "גוון", options: ["קריסטל", "פטאל"] }] };
+  const VARIATIONS = [
+    { id: 6203, attributes: [{ name: "גוון", option: "קריסטל" }], price: "79", stock_status: "instock", description: "<p>שימר כסוף קריר</p>" },
+    { id: 6204, attributes: [{ name: "גוון", option: "פטאל" }], price: "79", stock_status: "outofstock", description: "<p>ורוד פנינה חמים</p>" },
+  ];
+  it("★ the product in play has variations: they are read beside it, each with its own description, and reach the model", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, facts: { "_v3.focus": HIGHLIGHT.name }, offeredItems: [{ ref: "6202", title: HIGHLIGHT.name }] };
+    const d = deps([respond({ reply: "קריסטל הוא שימר כסוף קריר, ופטאל ורוד פנינה חמים." })]);
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: HIGHLIGHT }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: VARIATIONS } : { ok: true, result: [] }));
+    const r = await runV3Turn(say("מה ההבדל בין שתי האפשרויות קריסטל או פטאל"), d);
+    expect(d.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.list_product_variations")?.[0].args).toMatchObject({ product_id: "6202" });
+    const ctx = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+    expect(ctx).toMatch(/שימר כסוף קריר/);
+    expect(ctx).toMatch(/ורוד פנינה חמים/);
+    expect(r.handoff).toBeNull();
+  });
+  it("a product with no variations is read once; a failed variations read leaves the product as it was", async () => {
+    const { withVariations, variableProductId } = await import("../services/reply-engine/v3/prefetch");
+    expect(variableProductId({ ok: true, result: { id: 7, variations: [] } })).toBeNull();
+    expect(variableProductId({ ok: true, result: HIGHLIGHT })).toBe("6202");
+    expect(withVariations(HIGHLIGHT, null)).toBe(HIGHLIGHT);
+    expect(withVariations(HIGHLIGHT, { ok: false })).toBe(HIGHLIGHT);
+    expect(withVariations(HIGHLIGHT, { ok: true, result: VARIATIONS }).product_variations).toEqual([
+      { option: "קריסטל", price: "79", regular_price: undefined, sale_price: undefined, stock_status: "instock", description: "שימר כסוף קריר" },
+      { option: "פטאל", price: "79", regular_price: undefined, sale_price: undefined, stock_status: "outofstock", description: "ורוד פנינה חמים" },
+    ]);
+  });
+  it("★ a worded question with no cue of its own while a product is in play reads that product; small talk does not", async () => {
+    H.state = { ...H.state, offeredItems: [{ ref: "6202", title: HIGHLIGHT.name }] };
+    const d = deps([respond({ reply: "קריסטל קריר יותר." })]);
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, variations: [] } } : { ok: true, result: [] }));
+    const ASK = "ואיזה יותר יפה לערב חגיגי בעיניכם";
+    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: false, products: false, orders: false });
+    const r = await runV3Turn(say(ASK), d);
+    expect(r.trace.cues.why, JSON.stringify(r.trace.cues)).toContain("products:in_play");
+    expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(true);
+    const d2 = deps([respond({ reply: "בשמחה!" })]);
+    await runV3Turn(say("תודה"), d2);
+    expect(d2.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(false);
+  });
+
+  it("★ the trace's turns 2-3: a product named from the catalogue, its card late, is in play; \"אפשר קישור\" then reads it", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const NAME = "סומק - Magic touch face collection - Pretty peach blush";
+    const CAT = [{ ref: "1103", title: NAME, url: REAL_ENC, handle: BLUSH.slug }, { ref: "1079", title: "סומק קרמי", url: null, handle: null }];
+    const late = { staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false, reason: "late" })) };
+    const d = deps([respond({ reply: `ממליצה על ${NAME}, סומק עדין בגוון אפרסק.` })], { productTurn: vi.fn(async () => late), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => CAT) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    d.knowledge = vi.fn(async () => `### Source 1: המוצרים שלנו\n${NAME} מחיר: 147 ILS קישור: ${REAL}`);
+    await runV3Turn(say("איזה סומק יש לכם בגוון אפרסק?"), d);
+    const saved = H.saved.at(-1) as any;
+    expect(saved.offeredItems.map((o: any) => o.ref)).toEqual(["1103"]);
+    H.state = saved;
+    const d2 = deps([respond({ reply: `הנה הקישור: ${REAL}` })], { productTurn: vi.fn(async () => late), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => CAT) });
+    d2.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...BLUSH, id: 1103, name: NAME } } : { ok: true, result: [] }));
+    d2.knowledge = vi.fn(async () => "### Source 1: מדיניות\nניתן לבטל הזמנה לפני משלוח.");
+    const r = await runV3Turn(say("אפשר קישור"), d2);
+    expect(d2.adapter.mock.calls.find((c: any) => c[0].toolFunctionName === "woocommerce.get_product")?.[0].args).toMatchObject({ product_id: "1103" });
+    expect(r.reply).toBe(`הנה הקישור: ${REAL}`);
+    expect(d2.generate).toHaveBeenCalledTimes(1);
+  });
+  it("★ \"צודק\" to her is a gendered address: re-asked under neutral, and under the feminine form", async () => {
+    const { checkReplyStyle, addressFormsUsed } = await import("../services/reply-style-check.service");
+    const kinds = (t: string, addressForm: any = null) => checkReplyStyle(t, { locale: "he", isFirstReply: false, incomingMessage: "x", addressForm } as any).filter((v: any) => v.kind === "gendered_address").map((v: any) => v.match);
+    expect(kinds("צודק, הקישור הקודם לא עבד. הנה הנכון.")).toEqual(["צודק"]);
+    expect(kinds("אתה צודק, סליחה.")).toHaveLength(1);
+    expect(kinds("את צודקת, סליחה.")).toHaveLength(1);
+    expect(kinds("את מוזמנת לכתוב לי מתי שנוח.")).toHaveLength(1);
+    expect(kinds("צודק, סליחה.", "feminine")).toEqual(["צודק"]);
+    expect(kinds("את צודקת, סליחה.", "feminine")).toEqual([]);
+    expect(kinds("צודקת! הנה הקישור.", "feminine")).toEqual([]);
+    expect(addressFormsUsed("צודק, סליחה.").masculine).toBe("צודק");
+    // Neutral, or said of something else: never flagged.
+    expect(kinds("נכון, סליחה. הנה הקישור.")).toEqual([]);
+    expect(kinds("המוצר מוזמן מראש מהספק.")).toEqual([]);
+    expect(kinds("החישוב הזה צודק.")).toEqual([]);
   });
 });

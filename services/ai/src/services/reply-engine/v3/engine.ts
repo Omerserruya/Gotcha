@@ -37,7 +37,7 @@ import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
-import { prefetch, type PrefetchDeps } from "./prefetch";
+import { prefetch, itemsOf, withVariations, variableProductId, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImageParts, type TurnMediaRow } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
@@ -47,7 +47,7 @@ import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck } from "../gates";
-import { pickCards, stageV3Cards, namedByWord, namedInReply, FOLLOW_UP_ASK, type CardTurn, type ShownProduct } from "./cards";
+import { pickCards, stageV3Cards, namedByWord, namedInReply, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord } from "../../connectors/woocommerce.adapter";
 import { detectCouponIntent } from "../../product-intent.service";
 import { businessLanguage } from "../../business-language";
@@ -485,6 +485,15 @@ export function withoutRepeatedGreeting(reply: string, history: Array<{ directio
   const left = cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim();
   return left && /[\p{L}\p{N}]/u.test(left) ? left : t;
 }
+/**
+ * Our own chat windows (the site widget, the Shopify chat) show a link as the text it is, so there it stays readable
+ * (2026-11-29, prod NE'A: the web chat showed "https://chanivainberger.co.il/product/%D7%A1%D7%95..."; Omer: a link
+ * the customer can read). Every other channel's app opens only an encoded one.
+ */
+export const READABLE_LINK_CHANNELS = new Set(["WEBCHAT", "SHOPIFY_LIVE_CHAT"]);
+export function outboundLinks(text: string, channel: unknown): string {
+  return READABLE_LINK_CHANNELS.has(String(channel ?? "").toUpperCase()) ? readableLinks(String(text ?? "")) : encodedLinks(text);
+}
 export function encodedLinks(text: string): string {
   return String(text ?? "").replace(/https?:\/\/[^\s<>"'`]+/giu, (u) => {
     if (!/[^\x00-\x7F]/.test(u)) return u;
@@ -632,6 +641,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Unread names (late, failed): not known to be about the focus; the literal search stands.
     if (askCandidate && names && !storeWord) { aboutFocus = true; kw2 = { ...kw2, products: true, why: [...kw2.why, "products:focus_ask"] }; }
   }
+  // A worded question with no cue of its own while a product is in play (2026-11-29, prod NE'A: "מה ההבדל בין שתי
+  // האפשרויות קריסטל או פטאל" about the highlighter just linked): it is read with that product, never with nothing.
+  if (inPlay && !kw2.products && !kw2.knowledge && !kw2.orders && !skipModel && !smallTalk(incoming) && /[\p{L}]{2,}/u.test(String(incoming ?? "").replace(/\[[^\]]*\]/g, " "))) {
+    kw2 = { ...kw2, products: true, why: [...kw2.why, "products:in_play"] };
+  }
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
@@ -663,8 +677,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
       args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, incoming) : { query: q, first: 6 } }) : null,
+    // The product in play, and its variations when it has them (prefetch.ts withVariations): a question about its
+    // options is answered from them.
     focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
-      ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { product_id: focusRef, lang: locale } })
+      ? async () => {
+        const call = (toolFunctionName: string, args: any) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName, args });
+        const one: any = await call("woocommerce.get_product", { product_id: focusRef, lang: locale });
+        const vid = variableProductId(one);
+        if (!vid) return one;
+        const vars = await call("woocommerce.list_product_variations", { product_id: vid, per_page: FOCUS_VARIATIONS_MAX, lang: locale }).catch(() => null);
+        const p = itemsOf(one)[0];
+        const withV = withVariations(p, vars);
+        return withV === p ? one : { ok: true, result: withV };
+      }
       : null,
     orders: storePlatform ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_customer_orders" : "shopify.find_latest_order", args: {} })
@@ -842,6 +867,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   };
 
   const sources = new Map<string, V3Source>(pf.sources);
+  // The store's product pages this process holds: a link the reply carries from an earlier turn is checked against them.
+  const heldLinks: string[] = await (async () => {
+    const pt = await productTurnP;
+    return pt ? (d.catalogue(pt, locale) ?? []).map((p) => String(p.url ?? "")).filter(Boolean) : [];
+  })().catch(() => []);
   // The bot's own earlier replies and the business profile are sources too (the model cites them as such).
   const earlierOut = (history as any[]).filter((m) => m.direction === "OUTBOUND").slice(-3).map((m) => String(m.body ?? "")).join("\n");
   if (earlierOut) sources.set("previous_reply", { id: "previous_reply", kind: "knowledge", text: earlierOut });
@@ -978,7 +1008,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
-      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage });
+      const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage, knownLinks: heldLinks });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
@@ -1382,24 +1412,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The products the reply names, by the cards' own reading (cards.ts namedInReply: its title, its model word, or its
   // whole head in the model's own words). None named and the product in focus was read for an answer: it stays in focus
   // (2026-11-28, prod, Teva: "29 ש״ח לקילו" named nothing and the next turn had no product to read).
-  const namedNow = reply ? namedInReply(reply, pf.shown) : [];
-  // None named and exactly ONE product in what the model saw, answered (not handed over, not "not stated" or "not
-  // there"): the answer is about it, so it is in play (the Supervisor, 2026-11-28, Teva: the model saw only the lupin
-  // flour). Two or more seen and none named: nothing is put in play.
-  const answered = !handoff && !!reply && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !saysNotThere(reply);
-  const shown = namedNow.length ? namedNow : answered && pf.focus ? [pf.focus] : answered && pf.shown.length === 1 ? [pf.shown[0]] : [];
-  const card = nextCard(state, out?.card ?? null, {
-    inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
-    actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
-    focus: shown.length ? shown[shown.length - 1].title : null,
-  });
   // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
-  // gate, beside the state write. The reply text is not changed by them.
+  // gate, beside the state write. The reply text is not changed by them. The pick comes first: the products it finds
+  // in the reply are in play too (below).
   let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[]; focusKept?: boolean } | null = null;
-  const cardsP = (async () => {
-    if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { cards: [], why: "not_an_answer" };
+  const cardChoice = await (async (): Promise<{ pt: any; refs: CardRef[]; inPlay: ShownProduct[] } | { why: string }> => {
+    if (handoff || !reply || skipModel || router !== "main" || discovery.hold || discovery.noCards || (trace as any).damaged) return { why: "not_an_answer" };
     const pt = await productTurnP;
-    if (!pt?.sendShopifyProducts) return { cards: [], why: "no_card_channel" };
+    if (!pt?.sendShopifyProducts) return { why: "no_card_channel" };
     const hosts = /https?:\/\//i.test(reply) ? await d.storeHosts(input.tenantId).catch(() => new Set<string>()) : new Set<string>();
     let catalogue: ShownProduct[] | null = null;
     try { catalogue = d.catalogue(pt, locale); } catch { catalogue = null; }
@@ -1416,8 +1436,27 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming });
     // What it chose from: the search hits and the held catalogue, and the products it named.
     cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`), ...(pick.focusKept ? { focusKept: true } : {}) };
-    return stageV3Cards(pt, pick.refs);
-  })().catch(() => ({ cards: [] as any[], why: "error" }));
+    const pool = new Map<string, ShownProduct>();
+    for (const p of [...pf.shown, ...(catalogue ?? [])]) if (p?.ref && !pool.has(p.ref)) pool.set(p.ref, p);
+    const inPlay = pick.refs.map((r) => (r.productId ? pool.get(r.productId) : undefined)).filter((p): p is ShownProduct => !!p?.title);
+    return { pt, refs: pick.refs, inPlay };
+  })().catch(() => ({ why: "error" }));
+  const namedNow = reply ? namedInReply(reply, pf.shown) : [];
+  // None named and exactly ONE product in what the model saw, answered (not handed over, not "not stated" or "not
+  // there"): the answer is about it, so it is in play (the Supervisor, 2026-11-28, Teva: the model saw only the lupin
+  // flour). Two or more seen and none named: nothing is put in play.
+  const answered = !handoff && !!reply && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !saysNotThere(reply);
+  // The products the card pick found in the reply are in play, carded or not (2026-11-29, prod NE'A: the blush and the
+  // highlighter came from the knowledge and the held catalogue, never the turn's search; their cards were late, nothing
+  // was in play, and "אפשר קישור" and the shades question read no product).
+  const pickedInPlay = "inPlay" in cardChoice ? cardChoice.inPlay : [];
+  const shown = namedNow.length ? namedNow : pickedInPlay.length ? pickedInPlay : answered && pf.focus ? [pf.focus] : answered && pf.shown.length === 1 ? [pf.shown[0]] : [];
+  const card = nextCard(state, out?.card ?? null, {
+    inbound: [...inboundAll, incoming], shown, handoff, at: new Date(d.now()).toISOString(),
+    actions: actions.filter((a) => a.status === "pending_approval" || a.status === "executed").map((a) => `${a.tool}: ${a.status === "pending_approval" ? "waiting for approval" : "done"}`),
+    focus: shown.length ? shown[shown.length - 1].title : null,
+  });
+  const cardsP = ("refs" in cardChoice ? stageV3Cards(cardChoice.pt, cardChoice.refs) : Promise.resolve({ cards: [] as any[], why: cardChoice.why })).catch(() => ({ cards: [] as any[], why: "error" }));
   const [, staged] = await Promise.all([saveState(input.tenantId, input.conversationId, lane, config.id, card as any), cardsP]);
   mark("save");
   const structuredMessages = staged.cards;
@@ -1429,7 +1468,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
   (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)), ...(cardPick ?? {}) };
 
-  if (reply) reply = encodedLinks(normaliseOutbound(reply));
+  if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
     reply,

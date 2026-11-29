@@ -208,10 +208,18 @@ const MASC_MARK = new RegExp(`(?<![${HE}])(?:אתה|מחפש|צריך|מעדיף
  * The same patterns the gendered_address check reads; a pronoun or a participle is told apart by its first
  * gendered word ("את רוצה" is feminine, "מחפש את המעיל?" is masculine).
  */
+/**
+ * A gendered word said of the customer to her face (2026-11-29, prod NE'A web chat: "צודק" to a makeup store's
+ * customer): "צודק" / "צודקת" opening a clause or after "אתה" / "את", and "מוזמן" / "מוזמנת" before an infinitive
+ * ("מוזמנת לכתוב לי"). Neutral: "נכון", "אפשר לכתוב לי".
+ */
+const ADJ_MASC = new RegExp(`(?:^|[.!?,:;\n\u2013\u2014-]\\s*|(?<![${HE}])אתה\\s+)(?:צודק|מוזמן(?=\\s+ל[${HE}]))(?![${HE}])`, "u");
+const ADJ_FEM = new RegExp(`(?:^|[.!?,:;\n\u2013\u2014-]\\s*|(?<![${HE}])את\\s+)(?:צודקת|מוזמנת(?=\\s+ל[${HE}]))(?![${HE}])`, "u");
+const adjOf = (re: RegExp, text: string) => (text.match(re)?.[0] ?? "").replace(/^[^\u0590-\u05FF]+/u, "").trim() || null;
 export function addressFormsUsed(draft: string): { masculine: string | null; feminine: string | null } {
   const plain = String(draft ?? "").replace(/PRODUCT_\d+/gi, "המוצר");
-  let masculine = (plain.match(MASC_TO_CUSTOMER) ?? plain.match(IMPERATIVE_MASC))?.[0] ?? null;
-  let feminine = (plain.match(FEM_TO_CUSTOMER) ?? plain.match(IMPERATIVE_FEM))?.[0] ?? null;
+  let masculine = (plain.match(MASC_TO_CUSTOMER) ?? plain.match(IMPERATIVE_MASC))?.[0] ?? adjOf(ADJ_MASC, plain);
+  let feminine = (plain.match(FEM_TO_CUSTOMER) ?? plain.match(IMPERATIVE_FEM))?.[0] ?? adjOf(ADJ_FEM, plain);
   for (const re of [PRONOUN_TO_CUSTOMER, PARTICIPLE_TO_CUSTOMER, PARTICIPLE_IN_QUESTION]) {
     for (const m of plain.matchAll(new RegExp(re.source, `${re.flags.replace("g", "")}g`))) {
       const f = m[0].search(FEM_MARK);
@@ -576,6 +584,7 @@ export function checkReplyStyle(draft: string, ctx: StyleCheckContext): StyleVio
       hit("gendered_address", toCustomer(MASC_TO_CUSTOMER, plain) ?? plain.match(IMPERATIVE_MASC));
       hit("gendered_address", toCustomer(FEM_TO_CUSTOMER, plain) ?? plain.match(IMPERATIVE_FEM) ?? plain.match(FEM_PRONOUN));
       hit("gendered_address", plain.match(PRONOUN_TO_CUSTOMER) ?? plain.match(PARTICIPLE_TO_CUSTOMER) ?? plain.match(PARTICIPLE_IN_QUESTION));
+      hit("gendered_address", adjOf(ADJ_MASC, plain) ?? adjOf(ADJ_FEM, plain));
     }
   }
 

@@ -35,6 +35,37 @@ function linksIn(value: string, source: string): { ok: boolean; rest: string } {
   return { ok: links.every((l) => have.has(linkKey(l))), rest: String(value).replace(LINK, " ") };
 }
 
+/** A link without its query or fragment, as linkKey gives it. */
+const pathKey = (k: string) => k.replace(/[?#].*$/, "").replace(/\/+$/, "");
+/**
+ * The reply's links that no source of the turn gives (2026-11-29, prod NE'A, chanivainberger: asked "אפשר קישור", the
+ * reply sent ".../product/pretty-peach-blush/", a slug composed from the product's English name, a 404; the real one
+ * is ".../product/סומק-magic-touch-face-collection-pretty-peach-blush/"). Only checked as a claim before, so a link
+ * written with no claim went out unchecked. A link is the source's own link (decoded, normalised, its query aside),
+ * or a site's home page whose host a source links to, or a wa.me / tel number a source has. Never composed.
+ */
+export function linksNotInSources(reply: string, sources: Map<string, V3Source>, knownLinks: readonly string[] = []): string[] {
+  const links = String(reply ?? "").match(LINK) ?? [];
+  if (!links.length) return [];
+  const texts = [...sources.values()].map((x) => String(x.text ?? ""));
+  // The store's own product pages it holds (its catalogue): a real page carried from an earlier turn is no invention.
+  const keys = [...texts.flatMap((t) => t.match(LINK) ?? []), ...knownLinks.filter((l) => typeof l === "string" && /^https?:\/\//i.test(l))].map(linkKey);
+  const have = new Set([...keys, ...keys.map(pathKey)]);
+  const hosts = new Set(keys.map((k) => k.split("/")[0]).filter(Boolean));
+  const digits = new Set(texts.flatMap((t) => (t.replace(/[\s\-()]/g, "").match(/\+?\d{7,}/g) ?? []).map((n) => n.replace(/^\+/, "").replace(/^0/, "972"))));
+  const out: string[] = [];
+  for (const l of links) {
+    const k = linkKey(l);
+    if (have.has(k) || have.has(pathKey(k))) continue;
+    const [host, ...rest] = pathKey(k).split("/");
+    if (!rest.length && hosts.has(host)) continue;
+    if (host === "wa.me" && rest.length === 1 && digits.has(rest[0].replace(/^\+/, "").replace(/^0/, "972"))) continue;
+    out.push(k);
+  }
+  return [...new Set(out)];
+}
+const LINK_REASON = /^the reply states a link no source of this turn gives \("(.+?)"\)/;
+
 function valueIn(value: string, source: string): boolean {
   const l = linksIn(value, source);
   if (!l.ok) return false;
@@ -133,6 +164,8 @@ const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
  * salvage, which drops failing sentences: an undeclared fact has no claim value to find its sentence by.
  */
 export function statesUndeclared(reason: string, sentence: string): boolean {
+  const l = LINK_REASON.exec(String(reason ?? ""));
+  if (l) return (String(sentence ?? "").match(LINK) ?? []).some((x) => linkKey(x) === l[1]);
   const m = /^the reply states an? (\w+) it did not declare/.exec(String(reason ?? ""));
   if (!m) return false;
   if (m[1] === "price") return PRICE_IN_TEXT.test(sentence);
@@ -248,7 +281,7 @@ export function countsFromPartialList(reply: string, sources: Map<string, V3Sour
   return null;
 }
 
-export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string; customerImage?: boolean }): VerifyResult {
+export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string; customerImage?: boolean; knownLinks?: readonly string[] }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
   for (const c of i.claims ?? []) {
@@ -275,6 +308,9 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   const knowledgeText = [...i.sources.values()].filter((x) => x.kind === "knowledge").map((x) => x.text).join("\n");
   for (const a of wordsAddedToName(reply, products, knowledgeText)) {
     failed.push({ reason: `names a product with words its data does not have ("${a.words.join(" ").slice(0, 40)}"): call it by its own name, "${a.title.slice(0, 80)}", and describe it only as its data does` });
+  }
+  for (const k of linksNotInSources(reply, i.sources, i.knownLinks ?? [])) {
+    failed.push({ reason: `the reply states a link no source of this turn gives ("${k}"): a link is only ever copied whole from a product's or the knowledge's own link, never composed; give the product's own link, or none` });
   }
   const counted = countsFromPartialList(reply, i.sources);
   if (counted) failed.push({ reason: `counts the store's products from one search ("${counted}"): the search shows some of them, not all; give them as examples ("למשל") or say "at least"` });

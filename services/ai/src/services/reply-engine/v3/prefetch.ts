@@ -67,6 +67,30 @@ function compact(v: any, depth = 0, key = ""): any {
   for (const k of Object.keys(v)) if (depth > 0 || KEEP.includes(k)) { const c = compact(v[k], depth + 1, k); if (c !== undefined && c !== "") out[k] = c; }
   return out;
 }
+/** At most this many of the focus product's variations are read beside it. */
+export const FOCUS_VARIATIONS_MAX = 8;
+/**
+ * The product in focus with its variations read in (2026-11-29, prod NE'A: "מה ההבדל בין שתי האפשרויות קריסטל או
+ * פטאל" about the highlighter in play; the product read gave only variation ids, so the reply asked for a link or a
+ * photo). Each variation as the model reads it: its option words, price, stock and own description, under
+ * product_variations. A product with no variations, or a read that failed, is returned as it was.
+ */
+export function withVariations(product: any, variations: any): any {
+  const list = Array.isArray(variations) ? variations : Array.isArray(variations?.result) ? variations.result : null;
+  if (!product || typeof product !== "object" || !list?.length) return product;
+  const flat = list.slice(0, FOCUS_VARIATIONS_MAX).map((v: any) => ({
+    option: (Array.isArray(v?.attributes) ? v.attributes : []).map((a: any) => String(a?.option ?? "")).filter(Boolean).join(" / "),
+    price: v?.price, regular_price: v?.regular_price, sale_price: v?.sale_price, stock_status: v?.stock_status,
+    description: strip(String(v?.description ?? "")).slice(0, 400) || undefined,
+  })).filter((v: any) => v.option);
+  return flat.length ? { ...product, product_variations: flat } : product;
+}
+/** A variable product's id, when the read says it has variations to read. */
+export function variableProductId(out: any): string | null {
+  const p = itemsOf(out)[0];
+  return p && Array.isArray(p.variations) && p.variations.length > 0 && p.id != null ? String(p.id) : null;
+}
+
 /** The list inside an adapter result: { ok, result: [...] } or an array, or one object. */
 export function itemsOf(out: any): any[] {
   const r = out?.result ?? out?.data ?? out;
