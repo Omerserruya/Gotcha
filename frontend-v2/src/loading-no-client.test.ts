@@ -45,10 +45,9 @@ const SERVER_PACKAGES = new Set([
  * ticket-csp-loading-nonce.md (option 1, the Next nonce patch, fixes them all).
  */
 const KNOWN: Record<string, string> = {
-  'app/[locale]/(app)/customers/loading.tsx': 'The live search and Add in the skeleton (04).',
-  'app/[locale]/(app)/inbox/loading.tsx': 'LoadingConversation is a client component.',
+  'app/[locale]/(app)/customers/loading.tsx': 'The live search and Add in its header (04).',
   'app/[locale]/(app)/studio/automations/loading.tsx': 'The list and its frame (CanSee, Link, icons).',
-  'app/[locale]/(app)/studio/skills/loading.tsx': 'The library itself renders as its own skeleton.',
+  'app/[locale]/(app)/studio/skills/loading.tsx': 'Its frame (the buttons: Link, the unavailable action).',
 };
 
 const walk = (dir: string): string[] =>

@@ -1,6 +1,6 @@
 import { useTranslations } from 'next-intl';
 
-import { MobileThreadSkeleton } from '@/features/mobile/MobileSkeletons';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileBarStill } from '@/shell/mobile/MobileBarStill';
 
@@ -14,7 +14,7 @@ export default function Loading() {
   return (
     <div className={ui.screen} data-testid="mobile-thread-loading">
       <MobileBarStill back={{ href: '/m/inbox', label: t('inbox.back') }} edge />
-      <MobileThreadSkeleton label={t('loading.thread')} />
+      <PageLoader label={t('loading.thread')} />
     </div>
   );
 }

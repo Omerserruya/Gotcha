@@ -1,15 +1,13 @@
 import { useTranslations } from 'next-intl';
 
-import { SkeletonCards, SkeletonRows } from '@/design-system/primitives/skeleton/Skeleton';
-import styles from '@/features/customers/Customers.module.css';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import { PageContainer } from '@/shell/PageContainer';
 
 import { CustomersActions } from '@/features/customers/CustomersActions';
 
 /**
  * 04 the moment a navigation starts: its title, line, search and Add - the
- * page's own - and its two columns as placeholders: the people, and the
- * side's cards.
+ * page's own - and the GOTCHA loader where the people will be (Omer, 29.11).
  */
 export default function Loading() {
   const t = useTranslations('customers');
@@ -22,12 +20,7 @@ export default function Loading() {
       description={t('subline')}
       actions={<CustomersActions query="" />}
     >
-      <div className={styles.columns} data-testid="customers-loading">
-        <SkeletonRows label={common('loading')} rows={9} height={64} />
-        <aside className={styles.side}>
-          <SkeletonCards label={common('loading')} count={3} columns={1} height={110} />
-        </aside>
-      </div>
+      <PageLoader label={common('loading')} testid="customers-loading" />
     </PageContainer>
   );
 }

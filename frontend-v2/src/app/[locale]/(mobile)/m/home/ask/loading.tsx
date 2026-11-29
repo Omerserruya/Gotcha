@@ -1,6 +1,6 @@
 import { useTranslations } from 'next-intl';
 
-import { MobileDetailSkeleton } from '@/features/mobile/MobileSkeletons';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileBarStill } from '@/shell/mobile/MobileBarStill';
 
@@ -13,7 +13,7 @@ export default function Loading() {
         back={{ href: '/m/home', label: t('home.askScreen.back') }}
         title={t('home.askScreen.title')}
       />
-      <MobileDetailSkeleton label={t('loading.ask')} />
+      <PageLoader label={t('loading.ask')} />
     </div>
   );
 }

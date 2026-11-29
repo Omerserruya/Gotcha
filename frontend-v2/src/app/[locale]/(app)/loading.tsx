@@ -1,6 +1,6 @@
 import { useTranslations } from 'next-intl';
 
-import { SkeletonRows } from '@/design-system/primitives/skeleton/Skeleton';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import { PageContainer } from '@/shell/PageContainer';
 
 /**
@@ -16,7 +16,7 @@ export default function Loading() {
     // Rows in the card, where a page's content will land. Its own title and
     // buttons are the page's: they draw the moment the page answers.
     <PageContainer layout="screen">
-      <SkeletonRows label={t('loading')} rows={8} testid="route-skeleton" />
+      <PageLoader label={t('loading')} testid="route-skeleton" />
     </PageContainer>
   );
 }

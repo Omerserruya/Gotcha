@@ -75,3 +75,23 @@ export function CenteredLoader({
     </div>
   );
 }
+
+/**
+ * A whole page on its way (Omer, 29.11): the loader in the page's content
+ * area, under the page's own title or bar. Every `loading.tsx` draws this;
+ * placeholders stay only where a list refreshes in place. Server-safe, as a
+ * loading file needs (src/loading-no-client.test.ts).
+ */
+export function PageLoader({
+  label,
+  testid = 'page-loader',
+}: {
+  readonly label: string;
+  readonly testid?: string;
+}) {
+  return (
+    <div className={styles.page} data-testid={testid} aria-busy="true">
+      <CenteredLoader size={56} minHeight={320} fill label={label} />
+    </div>
+  );
+}

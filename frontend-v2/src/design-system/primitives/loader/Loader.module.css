@@ -100,6 +100,14 @@
     min-block-size: 100%;
   }
 
+  /* A page's content area: the rest of the screen under its title or bar. */
+  .page {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 320px;
+  }
+
   .word {
     margin: 0;
     font-size: var(--font-size-meta);
