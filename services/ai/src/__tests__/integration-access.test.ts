@@ -232,6 +232,44 @@ describe("PATCH: says it's AI when asked (A3b) and handover rules (A2), 2026-10-
     expect(H.updated.at(-1).persona).toEqual({ grammaticalGender: "masculine", disclosesAi: false });
   });
 
+  it("★ customerAddress (2026-11-29) is stored inside style, merged with what is there; neutral or null takes it out", async () => {
+    H.agents[0].style = { useEmojis: true };
+    expect((await patch({ customerAddress: "feminine" })).status).toBe(200);
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: true, customerAddress: "feminine" });
+    expect((await patch({ customerAddress: "neutral" })).status).toBe(200);
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: true });
+    H.agents[0].style = JSON.stringify({ useEmojis: false, customerAddress: "feminine" });
+    await patch({ customerAddress: null });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false });
+  });
+  it("a style edit that does not mention customerAddress keeps it; one that sends it together wins", async () => {
+    H.agents[0].style = { useEmojis: true, customerAddress: "feminine" };
+    await patch({ style: { useEmojis: false } });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false, customerAddress: "feminine" });
+    H.agents[0].style = { useEmojis: true, customerAddress: "feminine" };
+    await patch({ style: { useEmojis: false }, customerAddress: "neutral" });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false });
+  });
+  it("customerAddress anything else: 400, nothing stored", async () => {
+    const before = H.updated.length;
+    for (const v of ["masculine", "Feminine", true, 1]) {
+      const r = await patch({ customerAddress: v });
+      expect(r.status).toBe(400);
+      expect(r.body).toMatchObject({ field: "customerAddress", code: "INVALID_CUSTOMER_ADDRESS" });
+    }
+    expect(H.updated.length).toBe(before);
+  });
+  it("the read carries it top-level: the reader takes an object or a JSON string, neutral when unset", async () => {
+    const { styleCustomerAddress } = await import("../services/reply-style-check.service");
+    expect(styleCustomerAddress({ customerAddress: "feminine" })).toBe("feminine");
+    expect(styleCustomerAddress(JSON.stringify({ customerAddress: "feminine" }))).toBe("feminine");
+    expect(styleCustomerAddress({})).toBeNull();
+    expect(styleCustomerAddress("not json")).toBeNull();
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const route = readFileSync(join(__dirname, "../routes/ai-agents.ts"), "utf8");
+    expect(route).toContain('customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",');
+  });
   it("not a boolean: 400, nothing stored", async () => {
     const r = await patch({ disclosesAi: "yes" });
     expect(r.status).toBe(400);

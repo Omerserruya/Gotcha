@@ -31,6 +31,7 @@ import { loadToolGrants, deriveAllowedOperations } from "../services/agent-loop/
 import { ensureCapabilitiesRegistered, describeAllWorlds } from "../services/capability-plane";
 import { withoutWideDashes } from "../lib/wide-dash";
 import { readReadinessStatus } from "../services/readiness-status";
+import { styleCustomerAddress } from "../services/reply-style-check.service";
 
 const router = Router();
 
@@ -454,6 +455,8 @@ router.get("/:id", authenticate, resolveTenant, requireActiveTenant(), requirePe
         readinessError: readiness?.error ?? null,
         whatsappContinue: readWhatsappContinue((agent as any).interactiveMessages),
         whatsappContinueAvailable,
+        // How it speaks to the customer (style.customerAddress, 2026-11-29): read here, so no client parses style.
+        customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",
       },
     });
   } catch (err) {
@@ -825,6 +828,33 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     } else if (updateData.interactiveMessages && typeof updateData.interactiveMessages === "object" && !Array.isArray(updateData.interactiveMessages) && !("whatsappContinue" in updateData.interactiveMessages)) {
       const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages as any;
       if (prev?.whatsappContinue) updateData.interactiveMessages = { ...updateData.interactiveMessages, whatsappContinue: prev.whatsappContinue };
+    }
+
+    // "How it speaks to the customer" (2026-11-29, Frontend's ask): style.customerAddress, merged so a body of only this
+    // works, and a style edit that does not mention it keeps it. "neutral" or null takes it out (the neutral default).
+    const styleObject = (v: unknown): Record<string, unknown> => {
+      let x: any = v;
+      if (typeof x === "string") { try { x = JSON.parse(x); } catch { x = null; } }
+      return x && typeof x === "object" && !Array.isArray(x) ? { ...x } : {};
+    };
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "customerAddress")) {
+      const ca = bodySrc.customerAddress;
+      if (ca !== null && ca !== "feminine" && ca !== "neutral") {
+        res.status(400).json({ error: 'customerAddress must be "feminine", "neutral" or null', field: "customerAddress", code: "INVALID_CUSTOMER_ADDRESS" });
+        return;
+      }
+      const current = updateData.style === undefined
+        ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { style: true } }))?.style
+        : updateData.style;
+      const next = styleObject(current);
+      if (ca === "feminine") next.customerAddress = "feminine"; else delete next.customerAddress;
+      updateData.style = next;
+    } else if (updateData.style !== undefined) {
+      const sent = styleObject(updateData.style);
+      if (!("customerAddress" in sent)) {
+        const prev = styleObject((await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { style: true } }))?.style);
+        if (prev.customerAddress === "feminine") updateData.style = { ...sent, customerAddress: "feminine" };
+      }
     }
 
     // The employee's own rules (B4): a list of text within the limits; a string
