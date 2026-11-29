@@ -17,7 +17,7 @@ import { prisma, getRedis, type Viewer } from "@chatcenter/shared";
 import { runAgent, type AgentRuntimeEvent } from "./agent-runtime.service";
 import { generateResponse, getMicroModel } from "./ai.service";
 import { withoutWideDashes } from "../lib/wide-dash";
-import { whenText, PLAN_ACTIONS } from "./system-tools.service";
+import { whenText, PLAN_ACTIONS, channelNamesList } from "./system-tools.service";
 import { questionLanguage } from "../lib/reader-locale";
 import { planSummaryFor, stepSummaryFor } from "../lib/plan-summary";
 import { readableApproval } from "./assistant-approval-read.service";
@@ -345,6 +345,7 @@ export function threadSystemLines(scope: ThreadScope, locale: "he" | "en", now =
     "Never describe the screen, a card or a button (no \"the card shows\", \"in the list below\", \"click show all\"): say what the data means. The one exception is an action card a propose_ tool offered: point at its button by the name the tool returns.",
     "When you offered an action card, never answer that you cannot do it or are unable to: the card is how it is done. Never say a screen opened or something changed before the user pressed the card's button.",
     "No screen is attached to this conversation: you see nothing of what the user has open. Never mention their screen, a selected conversation or \"context\" as a reason; find what they mean with your tools, and if no tool can answer, say which information you cannot reach, and stop.",
+    `Name a channel as it is called in ${LANG_NAME[locale]}, in the answer AND in every follow-up question, never by its code or another language's name: ${channelNamesList(locale)}.`,
     `Follow-up questions go ONLY in the ${SUGGESTIONS_MARKER} line (they appear as buttons). Never list them, or any \"want me to...\" menu of next steps, in the answer text.`,
     `Answer format for this screen: markdown limited to bold, italics, bullet and numbered lists, inline code and links (http(s) or in-app paths starting with /). No tables, images or HTML. After the answer, on its own last line, write ${SUGGESTIONS_MARKER} followed by a JSON array of 2 or 3 follow-ups the user may ask next, each {"text": a short question written in ${LANG_NAME[locale]}, "tool": the name of the ONE tool of yours that would answer it}, e.g. [{"text": "...", "tool": "system_list_conversations"}]. An action goes through propose_plan and also names it: {"text": ..., "tool": "propose_plan", "action": one of ${PLAN_ACTIONS.join(", ")}}; nothing else can be proposed. Suggest only what one of your tools can do; a follow-up without such a tool is not shown. Write nothing after that array.`,
   ];

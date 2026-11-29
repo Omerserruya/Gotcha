@@ -877,6 +877,11 @@ const CHANNEL_NAMES: Record<string, { en: string; he: string }> = {
 };
 const OTHER_CHANNEL = { en: "Another channel", he: "ערוץ אחר" };
 
+/** Every channel by the name people use in this language ("וואטסאפ, אינסטגרם, ..."), for the answer rules. */
+export function channelNamesList(locale: "he" | "en"): string {
+  return Object.values(CHANNEL_NAMES).map((n) => n[locale]).join(", ");
+}
+
 function countLabel(args: any, locale: "he" | "en" = "en"): string {
   const he = locale === "he";
   const status = args?.status && args.status !== "ANY" ? STATUS_WORDS[String(args.status)]?.[locale] ?? (he ? "שיחות מתאימות" : "matching conversations") : he ? "שיחות" : "conversations";
