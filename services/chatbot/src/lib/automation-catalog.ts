@@ -529,14 +529,22 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
  *   assign        { kind: "none" } the team's queue | { kind: "user", userId } | { kind: "department", departmentId }
  *   firstMessage  { enabled, text } with the {agentName} / {businessName} tokens
  *   outsideHours  "handover" (default) | "defer": the team's alert waits for the opening (the worker's deferred-alert.ts)
+ *   handoverMessage  the line the customer gets at the hand-over, in place of the generated one, sent as written (at
+ *                 most HANDOVER_MESSAGE_MAX; blank is the generated line; outside the hours the fixed hours line follows)
  * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
  */
 export const HANDOVER_TEXT_MAX = 1000;
+/** The step's own hand-over line (2026-11-29, Omer): the shared lib's HANDOVER_MESSAGE_MAX. */
+export const HANDOVER_MESSAGE_MAX = 500;
 export function handoverIssues(h: unknown): Array<{ code: string; message: string; reason?: string }> {
   if (h == null) return [];
   const out: Array<{ code: string; message: string; reason?: string }> = [];
   if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", reason: "unreadable", message: "The hand-over settings are not readable." }];
-  const { assign, firstMessage, outsideHours } = h as any;
+  const { assign, firstMessage, outsideHours, handoverMessage } = h as any;
+  if (handoverMessage != null) {
+    if (typeof handoverMessage !== "string") out.push({ code: "handover_invalid", reason: "unreadable", message: "The hand-over message is not readable." });
+    else if (handoverMessage.trim().length > HANDOVER_MESSAGE_MAX) out.push({ code: "text_too_long", reason: "handover_message", message: `The hand-over message is at most ${HANDOVER_MESSAGE_MAX} characters.` });
+  }
   // Outside the business hours (2026-11-29, Omer): hand over now (the default), or hold the team's alert until the
   // opening ("defer"). Absent is "handover".
   if (outsideHours != null && outsideHours !== "handover" && outsideHours !== "defer") {

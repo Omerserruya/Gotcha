@@ -864,6 +864,18 @@ describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-
     expect(r.status).toBe(422);
     expect(r.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "outside_hours" });
   });
+  it("★ the hand-over message (2026-11-29, Omer): saved as written up to 500 characters; longer is 422 text_too_long; not text is unreadable", async () => {
+    const a = await create();
+    const line = "תודה! חני מהצוות תמשיך איתך כאן.";
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "none" }, handoverMessage: line }))).status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual({ assign: { kind: "none" }, handoverMessage: line });
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: "x".repeat(500) }))).status).toBe(200);
+    const long = await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: "x".repeat(501) }));
+    expect(long.status).toBe(422);
+    expect(long.body).toMatchObject({ error: expect.stringMatching(/at most 500/), code: "text_too_long", nodeId: "ai", reason: "handover_message" });
+    const bad = await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: { he: line } }));
+    expect(bad.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "unreadable" });
+  });
   it("an unreadable shape is refused, and the go-live check names it on the step", async () => {
     const a = await create();
     for (const h of [{ assign: { kind: "user" } }, { assign: { kind: "robot" } }, { firstMessage: { enabled: "yes", text: "x" } }, "Chani", [1]]) {
