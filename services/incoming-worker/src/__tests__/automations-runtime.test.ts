@@ -162,6 +162,49 @@ beforeEach(() => {
   };
 });
 
+describe("★ connected accounts by name (2026-11-29, Omer): channelAccountIds decides alone, else types, else any", () => {
+  const f = (type: string, c: any) => ({ triggerType: type, triggerConfig: c });
+  const ev = (o: any = {}) => ({ type: "message_received" as const, channel: "WHATSAPP", message: "hi", channelAccountId: "wa_matan", ...o });
+  it("★ old type-only automations behave exactly as before", () => {
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev())).toBe(true);
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev({ channel: "INSTAGRAM" }))).toBe(false);
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev({ channelAccountId: null }))).toBe(true);
+    expect(triggerMatches(f("message_received", {}), ev({ channel: "EMAIL" }))).toBe(true);
+    expect(triggerMatches(f("conversation_started", { channels: ["WEBCHAT"] }), ev({ type: "conversation_started", channel: "WEBCHAT" }))).toBe(true);
+    expect(triggerMatches(f("conversation_started", { channels: ["WEBCHAT"] }), ev({ type: "conversation_started" }))).toBe(false);
+  });
+  it("★ chosen accounts: only those numbers, whatever channels says", () => {
+    const only = f("message_received", { channelAccountIds: ["wa_matan"], channels: ["INSTAGRAM"] });
+    expect(triggerMatches(only, ev())).toBe(true);
+    expect(triggerMatches(only, ev({ channelAccountId: "wa_omer" }))).toBe(false);
+    expect(triggerMatches(only, ev({ channelAccountId: null }))).toBe(false);
+    for (const type of ["conversation_started", "new_customer", "message_from_ad", "button_tapped"]) {
+      expect(triggerMatches(f(type, { channelAccountIds: ["wa_omer"] }), ev({ type, channelAccountId: "wa_matan", payload: "x" })), type).toBe(false);
+      expect(triggerMatches(f(type, { channelAccountIds: ["wa_omer"] }), ev({ type, channelAccountId: "wa_omer", payload: "x" })), type).toBe(true);
+    }
+  });
+  it("an empty list is no limit: types, else any", () => {
+    expect(triggerMatches(f("message_received", { channelAccountIds: [] }), ev({ channel: "EMAIL" }))).toBe(true);
+    expect(triggerMatches(f("message_received", { channelAccountIds: [], channels: ["EMAIL"] }), ev())).toBe(false);
+  });
+  it("ai_handover and comments: the old single id is a list of one; the list wins over it", () => {
+    const hand = (c: any) => f("ai_handover", c);
+    const hev = (o: any = {}) => ev({ type: "ai_handover", aiAgentId: "maya", ...o });
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan" }), hev())).toBe(true);
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan" }), hev({ channelAccountId: "wa_omer" }))).toBe(false);
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan", channelAccountIds: ["wa_omer"] }), hev({ channelAccountId: "wa_omer" }))).toBe(true);
+    expect(triggerMatches(f("comment_received", { channelAccountId: "ig1" }), ev({ type: "comment_received", channel: "INSTAGRAM", channelAccountId: "ig2" }))).toBe(false);
+    expect(triggerMatches(f("comment_received", { channelAccountIds: ["ig1", "ig2"] }), ev({ type: "comment_received", channel: "INSTAGRAM", channelAccountId: "ig2" }))).toBe(true);
+  });
+  it("★ an inbound message carries its conversation's account into the match", async () => {
+    H.db.conversation[0].channelAccountId = "wa_omer";
+    H.db.chatbotFlow.push(flow("f_matan", [trig, { id: "s", type: "send_message_text", data: { text: "Matan's" } }], [e("t", "s")], { triggerConfig: { channelAccountIds: ["wa_matan"] } }));
+    H.db.chatbotFlow.push(flow("f_omer", [trig, { id: "s", type: "send_message_text", data: { text: "Omer's" } }], [e("t", "s")], { triggerConfig: { channelAccountIds: ["wa_omer"] } }));
+    await automationsForInbound({ tenantId: T, conversation: conv() as any, messageId: "m1", message: "hello", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Omer's"]);
+  });
+});
+
 describe("matching and scheduling (pure)", () => {
   it("keywords: contains / exact / any word; channels filter", () => {
     const f = (c: any) => ({ triggerType: "message_received", triggerConfig: c });
