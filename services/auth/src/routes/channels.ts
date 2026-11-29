@@ -7,6 +7,7 @@ import jwt from "jsonwebtoken";
 import { splitErrorCode, withErrorCode } from "../lib/error-code";
 // Every row a route answers with goes through this one serializer (2026-10-10).
 import { publicChannelAccount } from "../lib/channel-account-dto";
+import { parseHandlerInput, handlerView } from "../lib/channel-handler";
 import emailTemplateRouter, { deleteEmailTemplateFor } from "./email-template";
 import {
   prisma,
@@ -46,6 +47,7 @@ import {
   webchatSeedConfig,
   WEBCHAT_COPY,
   releasePrimaryIfRemoved,
+  writeAudit,
 } from "@chatcenter/shared";
 import { startPageSession, readPageSession, endPageSession, type PageCandidate } from "../services/messenger/page-session";
 
@@ -253,6 +255,7 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
         lastHealthCheck: true,
         platformMeta: true,
         relevanceFilterEnabled: true,
+        handlerUserId: true,
         createdAt: true,
         updatedAt: true,
         _count: { select: { conversations: { where: { status: { not: "CLOSED" } } } } },
@@ -260,12 +263,22 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       orderBy: { createdAt: "asc" },
     });
 
+    // Each account's handler (2026-11-29): the team, or one member with their display name (one lookup, only
+    // when an account has one).
+    const handlerIds = [...new Set(accounts.map((a) => a.handlerUserId).filter((x): x is string => !!x))];
+    const handlerNames = new Map<string, string>(
+      handlerIds.length
+        ? (await prisma.user.findMany({ where: { tenantId: req.tenantId!, id: { in: handlerIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name] as [string, string])
+        : [],
+    );
+
     // The code a writer stored beside the sentence (lib/error-code), served apart.
     // The relevance filter only means something on a message channel (null elsewhere: no switch to show).
-    const withCode = <T extends { lastError: string | null; platformMeta: unknown; channel: unknown; relevanceFilterEnabled?: boolean }>(a: T) => ({
+    const withCode = <T extends { lastError: string | null; platformMeta: unknown; channel: unknown; relevanceFilterEnabled?: boolean; handlerUserId: string | null }>({ handlerUserId, ...a }: T) => ({
       ...publicChannelAccount(a),
       ...splitErrorCode(a.lastError),
       relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
+      handler: handlerView(handlerUserId, handlerNames),
     });
     if (!windowed) {
       res.json({ data: accounts.map(withCode) });
@@ -2324,6 +2337,43 @@ router.patch("/:id/relevance-filter", authenticate, resolveTenant, requirePermis
   } catch (err: any) {
     console.error("[channels] relevance filter failed:", err?.message);
     res.status(500).json({ error: "We could not save the setting.", code: "RELEVANCE_FILTER_SAVE_FAILED" });
+  }
+});
+
+/**
+ * PATCH /api/channels/accounts/:id/handler { handler: { kind: "team" } | { kind: "user", userId } }
+ *   -> 200 { data: { id, handler: { kind: "team" } | { kind: "user", userId, name } } }
+ * The account's handler (2026-11-29): one workspace member sees its conversations (and gets the AI's hand-over),
+ * or the whole team. The same permission as the other channel settings (an admin's). A change applies at once to
+ * what people see; conversations already assigned stay with their person.
+ *   404 { error, code: "CHANNEL_NOT_FOUND" }  not an account of this workspace
+ *   422 { error, field: "handler", code: "handler_invalid", reason: "inactive_user" | "unreadable" }
+ */
+router.patch("/accounts/:id/handler", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true, handlerUserId: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    const input = parseHandlerInput(req.body);
+    if (!input) { res.status(422).json({ error: "The handler could not be read.", field: "handler", code: "handler_invalid", reason: "unreadable" }); return; }
+    let handlerUserId: string | null = null;
+    const names = new Map<string, string>();
+    if (input.kind === "user") {
+      const member = await prisma.user.findFirst({ where: { id: input.userId, tenantId, kind: "member", isActive: true }, select: { id: true, name: true } });
+      if (!member) { res.status(422).json({ error: "The handler must be an active member of this workspace.", field: "handler", code: "handler_invalid", reason: "inactive_user" }); return; }
+      handlerUserId = member.id;
+      names.set(member.id, member.name);
+    }
+    const row = await prisma.channelAccount.update({ where: { id: found.id }, data: { handlerUserId }, select: { id: true, handlerUserId: true } });
+    void writeAudit({
+      tenantId, actorType: "user", actorId: req.user?.userId ?? null,
+      action: "channel.handler_updated", targetType: "channel_account", targetId: found.id,
+      metadata: { channel: found.channel, from: found.handlerUserId ?? null, to: row.handlerUserId ?? null },
+    });
+    res.json({ data: { id: row.id, handler: handlerView(row.handlerUserId, names) } });
+  } catch (err: any) {
+    console.error("[channels] handler save failed:", err?.message);
+    res.status(500).json({ error: "We could not save the handler.", code: "HANDLER_SAVE_FAILED" });
   }
 });
 
