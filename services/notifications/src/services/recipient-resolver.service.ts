@@ -168,14 +168,14 @@ export async function resolveRecipients(opts: {
  */
 export async function handlerRecipients(tenantId: string, conversationId: string): Promise<ResolvedUser[] | null> {
   try {
-    const conv = await (prisma as any).conversation.findFirst({
+    const conv = await prisma.conversation.findFirst({
       where: { id: conversationId, tenantId },
       select: { assignedAgentId: true, channelAccount: { select: { handlerUserId: true } } },
     });
     const handlerUserId = conv?.channelAccount?.handlerUserId;
     if (!handlerUserId) return null;
     const ids = [handlerUserId, ...(conv.assignedAgentId && conv.assignedAgentId !== handlerUserId ? [conv.assignedAgentId] : [])];
-    const users: any[] = await (prisma as any).user.findMany({
+    const users = await prisma.user.findMany({
       where: { tenantId, id: { in: ids }, isActive: true, kind: "member" },
       select: { id: true, tenantId: true, email: true, name: true, notificationSoundEnabled: true },
     });
