@@ -33,6 +33,16 @@ describe("★ media and cards", () => {
     expect(m.role).toBe("user");
     expect(m.content).toMatch(/^\[The customer sent a photo\. You cannot see or hear its content; never say or imply that you did\.\]$/);
   });
+  it("★ a photo attached to this turn says so, never \"cannot see\" (2026-11-30, Alea: both lines beside the same photo, and the reply asked her to describe it)", () => {
+    const rows = [row({ id: "a1", messageType: "image", body: "[Image]" }), row({ id: "a2", messageType: "image", body: "זה הצבע?" }), row({ id: "v1", messageType: "video", body: "[Video]" })];
+    const chat = historyChatMessages(rows, { attached: new Set(["a1", "a2", "v1"]) });
+    expect(chat[0].content).toBe("[The customer sent a photo: it is attached to this conversation's last message, look at it.]");
+    expect(chat[0].content).not.toMatch(/cannot see/);
+    expect(chat[1].content).toContain('Their caption: "זה הצבע?"');
+    // Only what is attached: a photo not in the set keeps "cannot see".
+    expect(historyChatMessages(rows, { attached: new Set(["a2"]) })[0].content).toMatch(/You cannot see or hear its content/);
+    expect(historyChatMessages(rows)[0].content).toMatch(/You cannot see or hear its content/);
+  });
   it("a caption is kept, a voice note is named", () => {
     expect(historyChatMessages([row({ messageType: "image", body: "זה הצבע?" })])[0].content).toContain('Their caption: "זה הצבע?"');
     expect(historyChatMessages([row({ messageType: "audio", body: "[Voice message]" })])[0].content).toContain("a voice or audio message");

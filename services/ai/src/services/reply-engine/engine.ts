@@ -1512,10 +1512,10 @@ export function stripLaterOpener(text: string, notFirst: boolean): string {
  * "the team is still checking" after, what a person had just answered), media are
  * described, product cards are a line, a long silence is a note.
  */
-export function historyToChat(history: any[]): any[] {
+export function historyToChat(history: any[], attached?: ReadonlySet<string>): any[] {
   return historyChatMessages(
     history.filter((m: any) => { const kind = (m?.metadata as any)?.kind; return kind !== "interim_ack" && kind !== "holding"; }),
-    { window: history.length + 1 },
+    { window: history.length + 1, attached },
   );
 }
 

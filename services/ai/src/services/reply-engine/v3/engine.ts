@@ -39,7 +39,7 @@ import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags
 import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
-import { turnImageParts, type TurnMediaRow } from "./images";
+import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
@@ -108,7 +108,7 @@ export interface V3Deps {
   whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
-  images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[]>;
+  images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
   embed: (inputs: string[]) => Promise<number[][]>;
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
   adapter: typeof executeAdapterTool;
@@ -1013,21 +1013,30 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, shippingNote, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
+  // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
+  // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
+  // saw only "you cannot see it"). At most MAX_TURN_IMAGES, the latest kept. Read before the history is rendered, so
+  // the line for an attached photo says it is attached and the one for a photo that is not keeps "cannot see".
+  const asRow = (m: any): TurnMediaRow => ({ id: String(m.id ?? ""), messageType: m.messageType ?? null, mediaUrl: m.mediaUrl ?? null, mimeType: m.metadata?.media?.mimeType ?? null });
+  const turnRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).map(asRow).filter((m) => m.id);
+  const earlierRows: TurnMediaRow[] = (history as any[]).slice(-8).filter((m) => m?.direction === "INBOUND").map(asRow).filter((m) => m.id && isImageRow(m) && !turnRows.some((t) => t.id === m.id));
+  const mediaRows: TurnMediaRow[] = [...earlierRows, ...turnRows].filter(isImageRow).slice(-MAX_TURN_IMAGES);
+  const gotImages: TurnImages = skipModel || !mediaRows.length ? { parts: [], attached: [], failed: [] } : await Promise.resolve((d.images ?? turnImages)(input.tenantId, mediaRows))
+    .then((r: any) => (Array.isArray(r) ? { parts: r, attached: mediaRows.slice(Math.max(0, mediaRows.length - r.length)).map((m) => m.id), failed: [] } : r))
+    .catch((e: any) => ({ parts: [], attached: [], failed: mediaRows.map((m) => ({ id: m.id, reason: "fetch_failed" as const, detail: String(e?.message ?? "").slice(0, 40) })) }));
+  const imageParts = gotImages.parts;
+  // Never silent: which photo did not reach the model and why (ids and reasons only).
+  for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
+  const attachedIds = new Set(gotImages.attached);
   // Earlier lines' links decoded, a cut one taken out: the model copies from history too (2026-11-28, chanivainberger).
-  const chat = historyToChat(history as any[]).slice(router === "micro" ? -4 : -12)
+  const chat = historyToChat(history as any[], attachedIds).slice(router === "micro" ? -4 : -12)
     .map((m: any) => (typeof m?.content === "string" ? { ...m, content: readableLinks(m.content) } : m));
   const lastUser = chat.at(-1)?.role === "user" ? chat.pop() : null;
-  // The customer's images of this turn, as image input (2026-11-27, item D). The turn's own messages when known, else
-  // the latest inbound.
-  const mediaRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1))
-    .map((m: any) => ({ id: String(m.id ?? ""), messageType: m.messageType ?? null, mediaUrl: m.mediaUrl ?? null, mimeType: m.metadata?.media?.mimeType ?? null }))
-    .filter((m) => m.id);
-  const imageParts = skipModel ? [] : await (d.images ?? turnImageParts)(input.tenantId, mediaRows).catch(() => []);
   // She sent an image this turn or in her last messages: a figure read from it may be said back as hers (verify.ts).
   const customerImage = imageParts.length > 0 || (history as any[]).slice(-8).some((m) => m?.direction === "INBOUND" && (!!m?.mediaUrl || /image|photo/i.test(String(m?.messageType ?? ""))));
   const userText = typeof lastUser?.content === "string" ? lastUser.content : incoming;
   const userMessage = imageParts.length
-    ? { role: "user", content: [{ type: "text", text: `${userText}\n(The customer sent ${imageParts.length === 1 ? "a photo" : `${imageParts.length} photos`}: it is attached.)` }, ...imageParts] }
+    ? { role: "user", content: [{ type: "text", text: `${userText}\n(${imageParts.length === 1 ? "The customer's photo is attached" : `The customer's ${imageParts.length} photos are attached, oldest first`}: look at ${imageParts.length === 1 ? "it" : "them"}.)` }, ...imageParts] }
     : (lastUser ?? { role: "user", content: incoming });
   const messages: any[] = [{ role: "system", content: prefix }, ...chat, { role: "system", content: context }, userMessage];
   mark("prompt");
@@ -1048,6 +1057,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
+  if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
+  if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
   const call = async (choice: any) => {
     live();
     const s0 = d.now();

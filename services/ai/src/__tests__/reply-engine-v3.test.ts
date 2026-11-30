@@ -30,7 +30,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
 }));
 vi.mock("../services/ai.service", async (orig) => ({ ...((await orig()) as any), generateResponse: vi.fn(), generateEmbeddings: vi.fn(), platformPaidScope: { run: (_: any, f: any) => f() } }));
 vi.mock("../lib/agent-model", () => ({ resolveAgentModel: () => "main-model" }));
-vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[]) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
+vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[], o?: { attached?: ReadonlySet<string> }) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.id && o?.attached?.has(m.id) ? `[ATTACHED ${m.id}] ${m.body}` : m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
 vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
 vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
 vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async (...a: any[]) => { H.saved.push(a[4]); }) }));
@@ -1933,12 +1933,46 @@ describe("★ resolve before handing over (Omer 2026-11-27: hand over only when 
 describe("★ the customer's photo reaches the model (2026-11-27, item D)", () => {
   it("the turn's image goes in the user message as an image part, and the trace counts it", async () => {
     const d = deps([respond({ reply: "רואים בתמונה מיקסר קנווד, מתאים לו משטח הזזה למיקסר.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } }]) });
-    const r = await runV3Turn(say("[Image]"), d);
+    say("[Image]");
+    H.history = [{ id: "img1", direction: "INBOUND", body: "[Image]", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Image]" }, d);
     const user = (d.generate.mock.calls[0] as any)[0].messages.filter((m: any) => m.role === "user").at(-1);
     expect(Array.isArray(user.content)).toBe(true);
     expect(user.content.some((p: any) => p.type === "image_url" && /^data:image\/png/.test(p.image_url.url))).toBe(true);
     expect(user.content[0].text).toMatch(/attached/);
     expect((r.trace as any).images).toBe(1);
+  });
+  it("★ the attached photo is never also called unseen (2026-11-30, Alea: \"you cannot see it\" beside the photo, and the reply asked her to describe it)", async () => {
+    const d = deps([respond({ reply: "רואים בתמונה מיקסר קנווד.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } }]) });
+    H.history = [{ id: "img1", direction: "INBOUND", body: "[Image]", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "[Image]" }, d);
+    // The renderer is told which photo is attached (its own line: history-fidelity.test.ts).
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).toMatch(/\[ATTACHED img1\]/);
+  });
+  it("★ a photo from her last messages is attached again when the question comes a turn later", async () => {
+    const images = vi.fn(async (_t: string, rows: any[]) => rows.map(() => ({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } })));
+    const d = deps([respond({ reply: "זה מיקסר קנווד, יש לו משטח מתאים.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: images as any });
+    const t = Date.now();
+    H.history = [
+      { id: "img1", direction: "INBOUND", body: "[Image]", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date(t - 60_000) },
+      { id: "out1", direction: "OUTBOUND", body: "היי, במה אפשר לעזור?", createdAt: new Date(t - 50_000) },
+      { id: "q1", direction: "INBOUND", body: "איזה משטח מתאים לזה?", createdAt: new Date(t) },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "איזה משטח מתאים לזה?" }, d);
+    expect((images.mock.calls[0] as any)[1].map((m: any) => m.id)).toEqual(["img1"]);
+    expect((r.trace as any).imagesEarlier).toBe(1);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/\[ATTACHED img1\]/);
+  });
+  it("★ a photo that did not reach the model is logged with its reason and keeps \"cannot see\"", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const d = deps([respond({ reply: "לא הצלחתי לפתוח את התמונה, אפשר לשלוח שוב?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "img1", reason: "status", detail: "404" }] })) as any });
+    H.history = [{ id: "img1", direction: "INBOUND", body: "[Image]", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Image]" }, d);
+    expect(warn.mock.calls.some((c) => /image not attached .*message=img1 reason=status detail=404/.test(String(c[0])))).toBe(true);
+    expect((r.trace as any).imagesFailed).toEqual(["status"]);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).not.toMatch(/ATTACHED/);
+    warn.mockRestore();
   });
   it("no image: the user message is text as before", async () => {
     const d = deps([respond({ reply: "היי, במה אפשר לעזור?" })], { images: vi.fn(async () => []) });

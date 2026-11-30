@@ -31,6 +31,7 @@ export const GAP_NOTE_MS = 6 * 60 * 60_000;
 export const DEFAULT_TIME_ZONE = "Asia/Jerusalem";
 
 export interface HistoryRow {
+  id?: string | null;
   direction: string;
   body: string | null;
   messageType?: string | null;
@@ -146,7 +147,7 @@ export function describeGap(ms: number): string {
   return d === 1 ? "1 day" : `${d} days`;
 }
 
-function render(row: HistoryRow): ChatTurn | null {
+function render(row: HistoryRow, attached?: ReadonlySet<string>): ChatTurn | null {
   const body = (row.body ?? "").trim();
   const type = (row.messageType ?? "text").toLowerCase();
   if (type === "system") return null;
@@ -155,6 +156,9 @@ function render(row: HistoryRow): ChatTurn | null {
     const kind = MEDIA_KIND[type];
     if (kind) {
       const caption = body && !PLACEHOLDER_BODY.test(body) ? ` Their caption: "${body}"` : "";
+      // An image the model is given this turn says so (2026-11-30, Alea: "you cannot see it" beside the attached photo,
+      // and the reply asked her to describe it in words). Only one that is not attached keeps "cannot see".
+      if (row.id && attached?.has(String(row.id))) return { role: "user", content: `[The customer sent ${kind}: it is attached to this conversation's last message, look at it.]${caption}` };
       return { role: "user", content: `[The customer sent ${kind}. You cannot see or hear its content; never say or imply that you did.]${caption}` };
     }
     return body ? { role: "user", content: body } : null;
@@ -179,7 +183,7 @@ function render(row: HistoryRow): ChatTurn | null {
 
 export function historyChatMessages(
   rows: HistoryRow[],
-  opts: { window?: number; timeZone?: string } = {},
+  opts: { window?: number; timeZone?: string; attached?: ReadonlySet<string> } = {},
 ): ChatTurn[] {
   const timeZone = opts.timeZone || DEFAULT_TIME_ZONE;
   const window = opts.window ?? HISTORY_WINDOW;
@@ -189,7 +193,7 @@ export function historyChatMessages(
   if (earlier) out.push({ role: "system", content: earlier });
   let prevAt: number | null = null;
   for (const row of shown) {
-    const turn = render(row);
+    const turn = render(row, opts.attached);
     if (!turn) continue;
     const t = at(row.createdAt);
     if (t !== null && prevAt !== null && t - prevAt >= GAP_NOTE_MS) {
