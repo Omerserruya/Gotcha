@@ -93,6 +93,12 @@ export const LEGAL_CONTENT = {
               "United States"
             ],
             [
+              "Deepgram",
+              "Transcribing customers' voice messages into text",
+              "Audio of voice messages",
+              "United States"
+            ],
+            [
               "iCount",
               "Payment processing and invoicing",
               "Billing contact details, payment metadata (tokenized cards)",
@@ -158,6 +164,12 @@ export const LEGAL_CONTENT = {
               "OpenAI",
               "יצירת טקסט AI ו-embeddings",
               "טקסט שיחות, טקסט מאגר ידע, טקסט פרופיל עסקי",
+              "ארצות הברית"
+            ],
+            [
+              "Deepgram",
+              "תמלול הודעות קוליות של לקוחות לטקסט",
+              "אודיו של הודעות קוליות",
               "ארצות הברית"
             ],
             [
@@ -503,6 +515,12 @@ export const LEGAL_CONTENT = {
               "United States"
             ],
             [
+              "Deepgram",
+              "Transcribing customers' voice messages into text",
+              "Audio of voice messages",
+              "United States"
+            ],
+            [
               "iCount",
               "Payment processing and invoicing",
               "Billing contact details, payment metadata (tokenized cards)",
@@ -568,6 +586,12 @@ export const LEGAL_CONTENT = {
               "OpenAI",
               "יצירת טקסט AI ו-embeddings",
               "טקסט שיחות, טקסט מאגר ידע, טקסט פרופיל עסקי",
+              "ארצות הברית"
+            ],
+            [
+              "Deepgram",
+              "תמלול הודעות קוליות של לקוחות לטקסט",
+              "אודיו של הודעות קוליות",
               "ארצות הברית"
             ],
             [

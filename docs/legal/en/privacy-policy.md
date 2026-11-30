@@ -123,6 +123,7 @@ These providers process data on our infrastructure choices and can touch data ac
 | Amazon Web Services (AWS) | Hosting, storage, backups | All platform data | il-central-1 (Israel) |
 | Cloudflare | DNS, TLS, DDoS protection, network tunnel | Traffic metadata; content in transit | Global edge |
 | OpenAI | AI text generation and embeddings | Conversation text, knowledge-base text, business profile text | United States |
+| Deepgram | Transcribing customers' voice messages into text | Audio of voice messages | United States |
 | iCount | Payment processing and invoicing | Billing contact details, payment metadata (tokenized cards) | Israel |
 | Email delivery provider (SMTP; currently Gmail/Google Workspace) | Transactional email | Recipient address, email content | Global (Google) |
 | Deepgram (optional, only if configured for a tenant's voice channel) | Speech-to-text | Call audio | United States |
