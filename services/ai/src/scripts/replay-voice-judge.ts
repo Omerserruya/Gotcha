@@ -46,8 +46,14 @@ export async function judgeTurn(args: { tenantId: string; turnId: string; custom
 
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
 
-export interface StyleTally { replies: number; withEmoji: number; words: number[]; openings: Map<string, number> }
-export const newTally = (): StyleTally => ({ replies: 0, withEmoji: 0, words: [], openings: new Map() });
+export interface StyleTally { replies: number; withEmoji: number; words: number[]; openings: Map<string, number>; hedges: number; plural: number; singular: number }
+export const newTally = (): StyleTally => ({ replies: 0, withEmoji: 0, words: [], openings: new Map(), hedges: 0, plural: 0, singular: 0 });
+
+/** A careful machine's hedge or a system limit (2026-11-30, brand voice): the replies that carry one. */
+export const HEDGE_RE = /(?<![\u0590-\u05FF])(?:לפי\s+(?:ה)?מידע\s+(?:שיש\s+)?(?:לי|שלי)|לא\s+מצוינ?(?:ת|ים|ות)?|אין\s+לי\s+(?:אישור|גישה|אפשרות|יכולת)|רגע\s+אחד|בודקים\s+רגע|פער\s+בסנכרון|בתור\s+בוט|מגבלות\s+(?:ה)?מערכת)(?![\u0590-\u05FF])|\b(?:based on the information i have|i don'?t have access|as an ai|not specified)\b/iu;
+/** Addressing the customer in the plural ("תרצו", "לכם", "אתם") vs the singular ("תרצה/י", "לך", "את/ה ..."). */
+const PLURAL_ADDRESS = /(?<![\u0590-\u05FF])(?:תרצו|תוכלו|אתם|לכם|שלכם|אליכם|מוזמנים|תשלחו|תכתבו|תגידו)(?![\u0590-\u05FF])/u;
+const SINGULAR_ADDRESS = /(?<![\u0590-\u05FF])(?:תרצה|תרצי|תוכל|תוכלי|לך|שלך|אלייך|אליך|מוזמנת|מוזמן|תשלח|תשלחי|תכתוב|תכתבי|תגיד|תגידי)(?![\u0590-\u05FF])/u;
 
 /** The first word, lowercased, without punctuation or emoji: "היי!" and "היי 😊" open the same way. */
 export function openingWord(text: string): string {
@@ -60,6 +66,9 @@ export function tally(t: StyleTally, text: string): void {
   t.replies++;
   if (EMOJI_RE.test(s)) t.withEmoji++;
   t.words.push(s.split(/\s+/).filter(Boolean).length);
+  if (HEDGE_RE.test(s)) t.hedges++;
+  if (PLURAL_ADDRESS.test(s)) t.plural++;
+  if (SINGULAR_ADDRESS.test(s)) t.singular++;
   const o = openingWord(s);
   if (o) t.openings.set(o, (t.openings.get(o) ?? 0) + 1);
 }
@@ -79,10 +88,10 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "-"
 
 /** One summary row: judged turns, fooled rate, and bot vs business on emoji, length, opening. */
 export function judgeRow(tenantId: string, voice: string, judged: number, fooled: number, bot: StyleTally, real: StyleTally): string {
-  return `| ${tenantId} | ${voice} | ${judged} | ${pct(fooled, judged)} | ${pct(bot.withEmoji, bot.replies)} / ${pct(real.withEmoji, real.replies)} | ${median(bot.words)} / ${median(real.words)} | ${topOpenings(bot.openings)} / ${topOpenings(real.openings)} |`;
+  return `| ${tenantId} | ${voice} | ${judged} | ${pct(fooled, judged)} | ${pct(bot.withEmoji, bot.replies)} / ${pct(real.withEmoji, real.replies)} | ${median(bot.words)} / ${median(real.words)} | ${pct(bot.hedges, bot.replies)} / ${pct(real.hedges, real.replies)} | ${pct(bot.plural, bot.replies)}:${pct(bot.singular, bot.replies)} / ${pct(real.plural, real.replies)}:${pct(real.singular, real.replies)} | ${topOpenings(bot.openings)} / ${topOpenings(real.openings)} |`;
 }
 
 export const JUDGE_TABLE_HEAD = [
-  "| tenant | voice | judged | fooled | emoji bot / business | median words bot / business | openings bot / business |",
-  "|---|---|---|---|---|---|---|",
+  "| tenant | voice | judged | fooled | emoji bot / business | median words bot / business | hedges bot / business | plural:singular bot / business | openings bot / business |",
+  "|---|---|---|---|---|---|---|---|---|",
 ];

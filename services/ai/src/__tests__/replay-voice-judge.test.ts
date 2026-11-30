@@ -195,6 +195,15 @@ describe("the style, bot against the business", () => {
     expect(openingWord("היי!")).toBe("היי");
     expect(t.openings.get("היי")).toBe(2);
     const real = newTally(); tally(real, "היי מותק");
-    expect(judgeRow("t1", "memory", 4, 1, t, real)).toBe("| t1 | memory | 4 | 25% | 67% / 0% | 3 / 2 | היי 2, בשמחה 1 / היי 1 |");
+    expect(judgeRow("t1", "memory", 4, 1, t, real)).toBe("| t1 | memory | 4 | 25% | 67% / 0% | 3 / 2 | 0% / 0% | 0%:0% / 0%:0% | היי 2, בשמחה 1 / היי 1 |");
+  });
+  it("★ hedges and the address, bot against the business (2026-11-30, brand voice)", () => {
+    const bot = newTally();
+    for (const x of ["לפי המידע שיש לי, המוצר במלאי. תרצו להזמין?", "רגע אחד, בודקים", "יש במלאי, תרצי לראות?"]) tally(bot, x);
+    expect(bot.hedges).toBe(2);
+    expect(bot.plural).toBe(1);
+    expect(bot.singular).toBe(1);
+    const real = newTally(); for (const x of ["יש מותק, תרצי?", "כן"]) tally(real, x);
+    expect(judgeRow("t1", "memory", 3, 1, bot, real)).toContain("| 67% / 0% | 33%:33% / 0%:50% |");
   });
 });

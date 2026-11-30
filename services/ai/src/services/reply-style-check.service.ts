@@ -98,7 +98,17 @@ const GREETING_START = /^(?:היי+|הי|שלום|אהלן|הלו|בוקר טו�
 const SELF_INTRO = /(?:^|[\s,.!])(?:אני|כאן)\s+(?:נועה|נועא|מאיה|[A-Z][a-z]+)\s+(?:מ|מצוות|מהצוות|ה)|I(?:'m| am) [A-Z][a-z]+ (?:from|with|at)/u;
 
 export const BANNED_HE = ["אשמח לעזור", "אשמח לסייע", "בהחלט", "שאלה מצוינת", "עליי לבדוק", "הינו", "הינה", "על מנת", "במידה ו", "אנא", "מתנצלת על אי הנוחות", "מתנצל על אי הנוחות", "אל תהסס", "אל תהססי", "אל תהססו", "יש לך שאלות נוספות", "המוצר זמין במלאי", "תודה על פנייתך", "אני כאן אם", "במה אוכל לעזור", "איך אפשר לעזור", "מה אפשר לעזור", "עשה רושם", "עושה רושם", "השגנו", "חקרתי", "זיהיתי", "טוב שאלה", "לא משוחק", "ראו למטה", "ראו מטה", "ראוי למטה", "כרטיס המוצר למטה", "בכרטיס למטה", "רואים את כרטיס", "ראה למטה", "ראי למטה", "ראה את הכרטיס", "אותו מטה", "לשלוח שוב את כרטיס", "לשלוח שוב את הכרטיס", "שאעזור להוסיף", "לעזור להוסיף", "חיפוש ראשוני", "בחיפוש הראשוני", "ככרטיס", "להציג כרטיס", "להציג את הכרטיס", "לשלוח כרטיס", "לשלוח את כרטיס", "רואים למטה", "תראו אותו למטה", "יש לשלוח", "יש למלא", "יש לפנות", "נמצאו שתי אופציות", "אופציות רלוונטיות", "להציג את כרטיס", "כרטיס המוצר כדי", "אנחנו לא יכולים לעשות זאת", "לא ניתן לבצע את הבקשה", "נחפר", "כדי שבדיקה תתחיל", "לרצונך", "נקודת התחלה", "הראינו", "נמצא שני", "נמצא שתי", "נמצא שלוש", "נמצא כמה", "קיבלתי את התקציב", "להלן", "עצם שמתאים", "עצם שיתאים", "להקפאה"];
+/**
+ * Checked on every draft, never listed in the prompt (the prompt's banned list has a size budget): hedges and system
+ * limits (Omer, 2026-11-30, brand voice: the bot reads as a careful machine; a system's limits are never the
+ * customer's business).
+ */
+export const BANNED_HE_CHECK = [
+  "לפי המידע שיש לי", "לפי המידע שלי", "אין לי אישור", "רגע אחד", "בודקים רגע", "פער בסנכרון", "ייתכן פער",
+  "אין לי גישה", "אין לי אפשרות לבדוק", "אין לי אפשרות לראות", "אני לא יכולה לראות", "אני לא יכול לראות", "בתור בוט", "אני רק בוט", "המערכת שלי", "מגבלות המערכת", "אין לי יכולת",
+];
 export const BANNED_EN = ["happy to help", "great question", "i hope this helps", "don't hesitate", "do you have any other questions", "thank you for reaching out", "how can i help you today"];
+export const BANNED_EN_CHECK = ["based on the information i have", "according to my information", "i don't have access", "as an ai", "as a bot", "i'm unable to see", "i am unable to see", "system limitations"];
 /**
  * A banned entry as a whole Hebrew phrase (2026-11-23): a plain substring made
  * "הינו" fire inside "הינומה" (veil) and "בהחלט" inside "בהחלטה", and every
@@ -116,7 +126,7 @@ const bannedRe = (entry: string): RegExp => {
   const ending = BANNED_ENDINGS.find(([re]) => re.test(last))?.[1] ?? "";
   return new RegExp(`(?<![${HE}])[ושכלבהמ]?${words.map(esc).join("\\s+")}${ending}(?![${HE}])`, "u");
 };
-const BANNED_HE_RE = new Map(BANNED_HE.map((b) => [b, bannedRe(b)] as const));
+const BANNED_HE_RE = new Map([...BANNED_HE, ...BANNED_HE_CHECK].map((b) => [b, bannedRe(b)] as const));
 
 /**
  * "תרצה/י", "אתה/את", "מעדיף/ה": a gender ending after a slash, 1-3 letters.
@@ -566,7 +576,7 @@ export function checkReplyStyle(draft: string, ctx: StyleCheckContext): StyleVio
   const lower = plain.toLowerCase();
   // "היי, איך אפשר לעזור?" is the right answer to a bare hello (Omer, 2026-10-26).
   const helloBack = ctx.isFirstReply && GREETING_ONLY.test(ctx.incomingMessage);
-  for (const b of ctx.locale === "he" ? BANNED_HE : BANNED_EN) {
+  for (const b of ctx.locale === "he" ? [...BANNED_HE, ...BANNED_HE_CHECK] : [...BANNED_EN, ...BANNED_EN_CHECK]) {
     if (helloBack && /אפשר לעזור|how can i help/i.test(b)) continue;
     const said = ctx.locale === "he" ? BANNED_HE_RE.get(b)!.test(plain) : lower.includes(b.toLowerCase());
     if (said) { hit("banned_phrase", b); break; }

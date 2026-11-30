@@ -2784,10 +2784,12 @@ describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over",
       expect(r.reply).not.toMatch(/P1/);
     }
   });
-  it("★ the length target never goes below a useful answer: 30 words at a 4-word voice", async () => {
+  it("★ the length target never goes below a useful answer: 16 words at a 4-word voice (2026-11-30, from 30), a listed answer exempt", async () => {
     const { tooLongLimit, tooLongForVoice, VOICE_LENGTH_FLOOR } = await import("../services/historical-intelligence/voice-examples");
-    expect(VOICE_LENGTH_FLOOR).toBe(30);
-    expect(tooLongLimit(4, VOICE_LENGTH_FLOOR)).toBe(30);
+    expect(VOICE_LENGTH_FLOOR).toBe(16);
+    expect(tooLongLimit(4, VOICE_LENGTH_FLOOR)).toBe(16);
+    // A careful-machine reply with nothing she asked for in it is too long now (Amazonas: 25 words against their 4).
+    expect(tooLongForVoice("לפי מה שאני רואה כרגע במערכת המוצר הזה נמצא אצלנו במלאי ואפשר להזמין אותו דרך האתר שלנו בכל שעה ביום או בלילה בקלות", 4, { incoming: "יש את זה?", floor: VOICE_LENGTH_FLOOR })).toBe(true);
     expect(tooLongLimit(20, VOICE_LENGTH_FLOOR)).toBe(42);
     // v2's own gate keeps its 2N + 2 (no floor passed).
     expect(tooLongLimit(4)).toBe(10);
@@ -3340,5 +3342,14 @@ describe("★ Teva x3 on a78a8275: the resolve round wrote the warehouse answer 
       expect((r.trace as any).courierStuck, final).toBe("went_wrong");
       expect((r.trace as any).courierEval, final).toMatchObject({ verdict: "went_wrong", stages: ["warehouse"] });
     }
+  });
+});
+
+describe("★ brand voice: hedges and system limits are asked again (Omer, 2026-11-30)", () => {
+  it("each phrase is a banned-phrase style reason; plain answers are not", async () => {
+    const { styleReasons } = await import("../services/reply-engine/v3/verify");
+    const sr = (t: string) => styleReasons(t, { locale: "he", incoming: "יש במלאי?", firstReply: false, addressForm: null, smallTalk: false });
+    for (const t of ["לפי המידע שיש לי, יש במלאי.", "אין לי אישור לזה.", "רגע אחד, בודקים.", "ייתכן פער בסנכרון עם האתר.", "אין לי גישה למערכת ההזמנות.", "בתור בוט אני לא יכולה לראות את זה."]) expect(sr(t).some((x) => /banned phrase/.test(x)), t).toBe(true);
+    for (const t of ["כן, יש במלאי בכחול.", "ההזמנה יצאה אתמול."]) expect(sr(t).some((x) => /banned phrase/.test(x)), t).toBe(false);
   });
 });

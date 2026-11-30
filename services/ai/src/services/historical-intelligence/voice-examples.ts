@@ -221,7 +221,9 @@ export function voiceMedianWords(voice: string | null | undefined): number | nul
  * Never below a useful answer (2026-11-29, prod Teva: a learned voice of about 4 words a message made the limit 10, and
  * normal answers failed as "far longer" and were cut or handed over): the voice sets the length above this floor.
  */
-export const VOICE_LENGTH_FLOOR = 30;
+// 16 since 2026-11-30 (Omer, brand voice: the bot's replies ran 3 to 6 times the people's; Amazonas 25 words against
+// their 4). An answer that carries what she asked (facts, a list) is still exempt in tooLongForVoice.
+export const VOICE_LENGTH_FLOOR = 16;
 /** 2N + 2 words; with a floor (v3 passes VOICE_LENGTH_FLOOR), never below it. */
 export function tooLongLimit(medianWords: number, floor = 0): number {
   return Math.max(floor, 2 * medianWords + 2);
@@ -245,7 +247,10 @@ export function tooLongForVoice(reply: string, medianWords: number | null | unde
   const n = text.split(/\s+/).filter(Boolean).length;
   if (n <= tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   const carriesFacts = /\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
-  if (carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) return false;
+  // A list of things in the reply (two commas or more) answering her question carries what she asked too.
+  const listsThings = (text.match(/[,،]/g) ?? []).length >= 2;
+  const asked = ASKS_FOR_FACTS.test(String(ctx.incoming ?? "")) || /[?？]/.test(String(ctx.incoming ?? ""));
+  if ((carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) || (listsThings && asked)) return false;
   return true;
 }
 
