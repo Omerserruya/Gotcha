@@ -508,6 +508,27 @@ export function lookLine(l: any): string {
   return `- v3 look before hand-over: ${l.wider ? "wider" : "first"}; ${what}; ${found}${named}; query: ${oneLine(String(l.query ?? ""), 160)}`;
 }
 
+/**
+ * The turn's courier and gate fields, per turn (2026-11-30: Teva's no-hand-over runs could not be explained from the
+ * report): the courier prefetch, the courier verdict, respond beside tools, the says-handling gate, the inbound rows
+ * the turn took, and the other per-turn flags.
+ */
+export function courierLine(tr: any): string {
+  const parts = [
+    `prefetch ${tr.courierPrefetch ? `${tr.courierPrefetch.ok ? "ok" : "error"} ${tr.courierPrefetch.ms}ms` : "none"}`,
+    `stuck ${tr.courierStuck ?? "none"}`,
+    `respond beside tools ${tr.respondWithTools ?? 0}`,
+    `says handling needed ${tr.saysHandlingNeeded ? "yes" : "no"}`,
+    `inbound rows ${tr.inboundCount ?? "?"}`,
+    ...(tr.emptyReplyHandoff ? ["empty-reply hand-over"] : []),
+    ...(tr.damaged ? ["damaged"] : []),
+    ...(tr.ownerStyle ? [`owner style ${JSON.stringify(tr.ownerStyle)}`] : []),
+    ...(tr.voice ? [`voice ${JSON.stringify(tr.voice)}`] : []),
+    ...(tr.imagesFailed ? [`images failed ${tr.imagesFailed.join(",")}`] : []),
+  ];
+  return `- v3 courier: ${parts.join("; ")}`;
+}
+
 /** How far back a pin on a system row looks for the customer's own text (the system row follows it by seconds). */
 export const PIN_STEP_BACK_MS = 2 * 60_000;
 /**
@@ -889,6 +910,7 @@ async function main() {
             ...(tr.followUpQuery ? [`- v3 follow-up query: ${oneLine(String(tr.followUpQuery), 160)}`] : []),
             ...(tr.shippingAsk ? [shippingLine(tr.shippingAsk)] : []),
             ...(tr.lookedBeforeHandoff ? [lookLine(tr.lookedBeforeHandoff)] : []),
+            courierLine(tr),
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             `- v3 in play: ${tr.inPlay ? `${tr.inPlay.ref} "${oneLine(String(tr.inPlay.title ?? ""), 60)}" (${tr.inPlay.from})` : "none"}; prefetch reads: ${Object.entries(tr.prefetchMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(" ") || "none"}${(tr.prefetchLate ?? []).length ? `; late: ${tr.prefetchLate.join(",")}` : ""}`,

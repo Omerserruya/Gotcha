@@ -1171,6 +1171,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
+  // How many inbound rows this turn took (a message split across rows, a burst).
+  (trace as any).inboundCount = (picked as any[]).length || 1;
   if (aboutFocus) (trace as any).focusAsk = true;
   // What this turn took to be in play, and from where (the replay report prints it beside the prefetch's reads).
   (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;

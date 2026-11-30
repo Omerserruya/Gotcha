@@ -336,3 +336,12 @@ describe("★ a pin on a system row replays the customer's message before it (20
     warn.mockRestore();
   });
 });
+
+describe("★ the per-turn courier line (2026-11-30: Teva's misses could not be explained from the report)", () => {
+  it("prints the courier and gate fields, and says none when absent", async () => {
+    const { courierLine } = await import("../scripts/replay-v2");
+    expect(courierLine({ courierPrefetch: { ok: true, ms: 412 }, courierStuck: "went_wrong", respondWithTools: 1, saysHandlingNeeded: true, inboundCount: 3 }))
+      .toBe("- v3 courier: prefetch ok 412ms; stuck went_wrong; respond beside tools 1; says handling needed yes; inbound rows 3");
+    expect(courierLine({})).toBe("- v3 courier: prefetch none; stuck none; respond beside tools 0; says handling needed no; inbound rows ?");
+  });
+});
