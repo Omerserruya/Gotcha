@@ -3271,3 +3271,25 @@ describe("★ run 2 of Teva's turn on f87c93c1: the status read errored, the rep
     expect((r.trace as any).courierStuck).toBe("went_wrong");
   });
 });
+
+describe("★ Teva x3 on 6f16496a: on a delivery question a waiting status hands over, whatever the dates", () => {
+  it("run 1's exact reply ends in a hand-over beside the warehouse statement", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    // A recent scan only (no order date the code can read): the ask alone decides.
+    const adapter = vi.fn(async (o: any) => (/baldar\./.test(o.toolFunctionName)
+      ? { ok: true, result: { count: 1, deliveries: [{ status: "במחסן", date: "2026-11-30 08:00", DeliveryNumber: "541", CustomerDeliveryNo: "2611180", StatusName: "במחסן" }] } }
+      : { ok: false, reason: "woocommerce_404" }));
+    const d = deps([respond({ reply: "ההזמנה עדיין במחסן, מצטערים על העיכוב. משלוחים יוצאים בימי א׳-ה׳, ועלות המשלוח 35 ₪.", claims: [] })], { adapter, knowledge: vi.fn(async () => "משלוחים יוצאים בימי א׳-ה׳, ועלות המשלוח 35 ₪."), now: () => Date.parse("2026-11-30T12:00:00Z") } as any);
+    const r = await runV3Turn(say("עדיין לא קיבלתי את ההזמנה, מספר 2611180"), d);
+    expect((r.trace as any).courierStuck).toBe("went_wrong");
+    expect(r.reply).toContain("ההזמנה עדיין במחסן");
+    expect(r.reply).toContain(HAND);
+  });
+  it("without a delivery question, a fresh warehouse status stays an answer", async () => {
+    const { courierLeavesHerStuck } = await import("../services/reply-engine/v3/engine");
+    const row = ['{"deliveries":[{"status":"במחסן"}]}'];
+    expect(courierLeavesHerStuck(row, { deliveryAsk: true })).toBe("went_wrong");
+    expect(courierLeavesHerStuck(row, { orderDate: new Date("2026-11-29T10:00:00Z"), now: Date.parse("2026-11-30T12:00:00Z") })).toBeNull();
+  });
+});

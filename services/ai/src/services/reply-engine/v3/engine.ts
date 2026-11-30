@@ -642,7 +642,7 @@ export function workdaysBetween(from: Date, to: Date): number {
   while (d.getTime() < end) { d.setUTCDate(d.getUTCDate() + 1); const w = d.getUTCDay(); if (w !== 5 && w !== 6) n++; }
   return n;
 }
-export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: Date | null; now?: number }): "no_record" | "went_wrong" | null {
+export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: Date | null; now?: number; deliveryAsk?: boolean }): "no_record" | "went_wrong" | null {
   if (!contents.length) return null;
   // The tool asked for her phone or name: no evidence either way.
   if (contents.some((c) => /pass the customer's phone or name|carry no phone, so a phone cannot find them/.test(c))) return null;
@@ -651,8 +651,11 @@ export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: D
   if (contents.some((c) => !empty(c) && COURIER_WRONG.test(c))) return "went_wrong";
   // Still in the warehouse days after the order (2026-11-30, replay of Teva's turn: ordered 18.11, "still in the
   // warehouse" on 30.11 and no hand-over): stuck. A fresh order in the warehouse is a normal answer.
-  if (when?.orderDate && contents.some((c) => !empty(c) && COURIER_WAITING.test(c))
-    && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
+  // On a delivery question (she asks because it is late), a waiting status is stuck, whatever the dates say (2026-11-30,
+  // Teva x3 on 6f16496a: "המשלוח עדיין במחסן" twice with no hand-over). Without the ask, the age decides.
+  const waiting = contents.some((c) => !empty(c) && COURIER_WAITING.test(c));
+  if (waiting && when?.deliveryAsk) return "went_wrong";
+  if (waiting && when?.orderDate && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
   return null;
 }
 /** The order number in her message: 5 to 12 digits standing alone (not a phone, not a price, not a date). */
@@ -1607,7 +1610,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (out && !skipModel && !out.handoff && courier && deliveryNote) {
     const courierReads = records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? ""));
     const storeReads = records.filter((r) => /^(?:woocommerce|shopify|konimbo)\./.test(r.tool) && r.outcome === "ok").map((r) => String(r.content ?? ""));
-    const stuck = courierLeavesHerStuck(courierReads, { orderDate: orderDateOf(storeReads, courierReads, incoming), now: d.now() });
+    const stuck = courierLeavesHerStuck(courierReads, { orderDate: orderDateOf(storeReads, courierReads, incoming), now: d.now(), deliveryAsk: true });
     if (stuck) {
       out = { ...out, handoff: stuck === "no_record" ? "needs_human_action: the order was found and the courier has no record of its delivery" : "needs_human_action: the courier's status says the delivery went wrong" };
       (trace as any).courierStuck = stuck;
