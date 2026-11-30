@@ -72,6 +72,7 @@ import {
 import {
   getDiscountByCode,
   listDiscounts,
+  listAutomaticDiscounts,
   createDiscount as createGqlDiscount,
   deactivateDiscount,
 } from "./shopify-gql-discounts";
@@ -1496,6 +1497,8 @@ const ShopifyAdapter: ProviderAdapter = {
       // ── Discounts ──
       case "list_discounts": {
         const limit = clampLimit(args.limit, 20, 250);
+        // The automatic ones (no code) on request: the reply engine's deal prefetch reads them as the public deals.
+        if (args.automatic === true) return await listAutomaticDiscounts(ctx, limit);
         return await listDiscounts(ctx, limit);
       }
       case "validate_discount": {

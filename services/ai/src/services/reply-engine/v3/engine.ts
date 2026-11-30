@@ -51,7 +51,8 @@ import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText } from "../../connectors/woocommerce.adapter";
-import { detectCouponIntent } from "../../product-intent.service";
+import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
+import { BANNER_SOURCE_TYPE } from "../../site-banners.service";
 import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
@@ -135,6 +136,8 @@ export interface V3Deps {
   businessLanguage?: (tenantId: string) => Promise<"he" | "en">;
   /** The coupons the business chose to show on its website widget (v2's webchatPromotionsFor). Optional. */
   promotions?: (tenantId: string, conversationId: string) => Promise<Array<{ code: string; amount: string; discountType: string; expiresAt: string | null; minimumAmount: string | null }>>;
+  /** The site's stored banners document (site-banners.service), or "" when none was read. Optional: the default reads it. */
+  banners?: (tenantId: string) => Promise<string>;
   /** The store's shipping rates as a source text (its zones and enabled methods), or null when they cannot be read. */
   shippingRates?: (tenantId: string, platform: "woocommerce" | "shopify") => Promise<string | null>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
@@ -160,6 +163,10 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     return heldCatalogue(t.storeUrl, locale)?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
   },
   promotions: (tenantId, conversationId) => webchatPromotionsFor(tenantId, conversationId),
+  banners: async (tenantId) => {
+    const row = await prisma.knowledgeDocument.findFirst({ where: { tenantId, sourceType: BANNER_SOURCE_TYPE }, orderBy: { updatedAt: "desc" }, select: { content: true } });
+    return String(row?.content ?? "");
+  },
   storeNames: async (tenantId, turn, locale) => {
     const t: any = turn;
     if (t?.provider !== "woocommerce") return null;
@@ -185,6 +192,19 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     return (await loadWooCatalogue(conn.credentials, conn.config ?? {}, locale))?.map((p) => ({ ref: p.id, title: p.name, url: p.permalink, handle: p.slug })) ?? null;
   },
 });
+
+/**
+ * The store's own discounts, read on a deal ask (2026-11-30): WooCommerce's coupons, Shopify's code and automatic
+ * discounts, as StoreRules. Shaping (promos.ts) decides what of them the turn may see; nothing is filtered here but
+ * what is not a discount at all. Empty on any failure.
+ */
+async function readStoreRules(d: V3Deps, tenantId: string, conversationId: string, platform: "woocommerce" | "shopify"): Promise<StoreRule[]> {
+  const call = (toolFunctionName: string, args: Record<string, unknown>) => d.adapter({ tenantId, conversationId, toolFunctionName, args, accessScope: "internal" } as any).catch(() => null);
+  const list = (r: any): any[] => (r?.ok && Array.isArray(r.result) ? r.result : []);
+  if (platform === "woocommerce") return list(await call("woocommerce.list_coupons", { per_page: 100 })).map((c) => wooRule(c, d.now())).filter((x): x is StoreRule => !!x);
+  const [codes, auto] = await Promise.all([call("shopify.list_discounts", { limit: 50 }), call("shopify.list_discounts", { limit: 50, automatic: true })]);
+  return [...list(auto).map((x) => shopifyRule(x, true)), ...list(codes).map((x) => shopifyRule(x, false))].filter((x): x is StoreRule => !!x);
+}
 
 /** The fixed short line for small talk whose drafts failed: a greeting is greeted, anything else acknowledged. */
 export function smallTalkLine(incoming: string, locale: "he" | "en"): string {
@@ -1040,13 +1060,36 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A coupon or discount ask (2026-11-25, live-build replay, Tehila: "מה קוד קופון לרכישה" was handed over; v2 answered
   // with her club's 5%): as v2, the codes the business chose to show are a source, and the ask is answered from them and
   // the knowledge. Never a hand-over for asking. Bounded; late or failed, no promotions block, the note still stands.
-  const couponAsk = !skipModel && router === "main" && detectCouponIntent(incoming);
+  // A deal ask more widely (2026-11-30, Omer: basket deals were missed in production, a "3+1", a "37% vs 40%", a "no
+  // VAT", a "25%"): the store's promotions are read LIVE, in parallel and bounded, before the model: the products on
+  // sale, the site's stored banners, and the store's own discounts (only the ones it shows: promos.ts). Each is a source
+  // with an id, and a reply that states a deal or a way to redeem no source holds is asked again (verify.ts).
+  const couponAsk = !skipModel && router === "main" && promoAsk(incoming);
   let couponNote: string | undefined;
   let couponTrace: { promotions: boolean } | null = null;
+  let promoTrace: { ok: boolean; ms: number; sale: number; banners: number; rules: number } | null = null;
   if (couponAsk) {
-    const promos = d.promotions
-      ? (await Promise.race([d.promotions(input.tenantId, input.conversationId).catch(() => []), new Promise<[]>((r) => setTimeout(() => r([]), V3_STORE_NAMES_MS))])) ?? []
-      : [];
+    const tp0 = d.now();
+    const ms = prefetchTimeoutMs();
+    // One read, bounded: its value, and whether it came back in time without failing.
+    const bounded = <T,>(p: Promise<T>, limit: number): Promise<{ v: T | null; ok: boolean }> => Promise.race([
+      p.then((v) => ({ v, ok: true }), () => ({ v: null, ok: false })),
+      new Promise<{ v: null; ok: false }>((r) => setTimeout(() => r({ v: null, ok: false }), limit)),
+    ]);
+    const storeOn = storePlatform === "woocommerce" || storePlatform === "shopify";
+    const [promosR, moreR, saleR, bannersR, rulesR] = await Promise.all([
+      d.promotions ? bounded(d.promotions(input.tenantId, input.conversationId), V3_STORE_NAMES_MS) : Promise.resolve({ v: [] as any[], ok: true }),
+      // The discounts the knowledge states (a club, a sale) are read for the ask too: the customer's words alone ("מה קוד
+      // קופון לרכישה") may not retrieve the club's 5% that v2 answered with.
+      bounded(prefetch({ cues: { knowledge: true, products: false, orders: false, why: ["coupon"] }, query: `${incoming} הנחה מועדון מבצע קופון הטבה discount club sale deal`.slice(0, 400), timeoutMs: ms, deps: { ...pdeps, products: null, orders: null, focusProduct: null } as any }), ms + 200),
+      // The products on sale now (2026-11-29): the store's own on-sale listing, with each sale's price and its dates.
+      storePlatform === "woocommerce"
+        ? bounded(d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.list_products", args: { on_sale: true, per_page: 6, lang: locale } }), ms)
+        : Promise.resolve(null),
+      d.banners ? bounded(d.banners(input.tenantId), ms) : Promise.resolve({ v: "", ok: true }),
+      storeOn ? bounded(readStoreRules(d, input.tenantId, input.conversationId, storePlatform as "woocommerce" | "shopify"), ms) : Promise.resolve(null),
+    ]);
+    const promos = (promosR.v ?? []) as Array<{ code: string; amount: string; discountType: string; expiresAt: string | null; minimumAmount: string | null }>;
     if (promos.length) {
       const id = "D1";
       const text = promos.map((p) => `${p.code}: ${p.discountType === "percent" ? `${p.amount}% off` : p.discountType === "fixed_product" ? `${p.amount} off each eligible product` : `${p.amount} off the cart`}${p.minimumAmount ? `, on orders from ${p.minimumAmount}` : ""}${p.expiresAt ? `, until ${String(p.expiresAt).slice(0, 10)}` : ""}`).join("\n");
@@ -1055,15 +1098,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     }
     // Where a code is entered: the platform's fact the prefix states, a source too (2026-11-25, replay of 0fbca75a: "a
     // coupon code is entered in the קוד קופון field", the prefix's own words, failed the check and was handed over).
-    if (storePlatform === "woocommerce" || storePlatform === "shopify") {
-      const text = STORE_CODE_FACT[storePlatform];
+    if (storeOn) {
+      const text = STORE_CODE_FACT[storePlatform as "woocommerce" | "shopify"];
       pf.blocks.push({ id: "S1", title: "Store facts (the platform's, always true)", text });
       pf.sources.set("S1", { id: "S1", kind: "knowledge", text });
     }
-    // The discounts the knowledge states (a club, a sale) are read for the ask too: the customer's words alone ("מה קוד
-    // קופון לרכישה") may not retrieve the club's 5% that v2 answered with. Bounded; added after the turn's own blocks.
     {
-      const more = await prefetch({ cues: { knowledge: true, products: false, orders: false, why: ["coupon"] }, query: `${incoming} הנחה מועדון מבצע קופון discount club sale`.slice(0, 400), timeoutMs: prefetchTimeoutMs(), deps: { ...pdeps, products: null, orders: null, focusProduct: null } as any }).catch(() => null);
+      const more = moreR.v;
       const have = new Set([...pf.sources.values()].map((x) => x.text));
       for (const b of more?.blocks ?? []) {
         const src = more!.sources.get(b.id);
@@ -1073,24 +1114,27 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         pf.sources.set(nid, { ...src, id: nid });
       }
     }
-    // The products on sale now (2026-11-29, Omer: the store's current promotions): the store's own on-sale listing,
-    // with each sale's price and the dates it states. Bounded; none, nothing added.
-    if (storePlatform === "woocommerce") {
-      const sale: any = await Promise.race([
-        d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.list_products", args: { on_sale: true, per_page: 6, lang: locale } }).catch(() => null),
-        new Promise((r) => setTimeout(() => r(null), prefetchTimeoutMs())),
-      ]);
+    let saleCount = 0;
+    if (saleR) {
       const have = new Set([...pf.sources.values()].map((x) => x.text));
-      itemsOf(sale).slice(0, 6).forEach((p: any, n: number) => {
+      itemsOf(saleR.v).slice(0, 6).forEach((p: any, n: number) => {
         const sid = `SALE${n + 1}`;
         const text = JSON.stringify(compactProduct(p));
         if (have.has(text)) return;
         pf.blocks.push({ id: sid, title: `On sale now: ${String(p?.name ?? "").slice(0, 100)}`, text: text.slice(0, 3000) });
         pf.sources.set(sid, { id: sid, kind: "product", text });
+        saleCount++;
       });
     }
-    couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, the products on sale and their sale prices, and any discount the knowledge states (a club, a sale, a first-order discount). Say only what a source says about how or where a code is used. Until when a sale or a code lasts: only a date a source states (a sale's date_on_sale_to, a code's \"until\"); with none stated, say nothing of when it ends. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
+    // The site's banners and the store's discounts it shows (never a private code: promos.ts).
+    const shaped = promoBlocks({ banners: String(bannersR.v ?? ""), rules: ((rulesR?.v ?? []) as StoreRule[]), widget: promos });
+    for (const b of shaped.blocks) {
+      pf.blocks.push(b);
+      pf.sources.set(b.id, { id: b.id, kind: "knowledge", text: b.text });
+    }
+    couponNote = "## A coupon or discount ask\nAnswer it from the sources above: a promotion code exactly as written, the products on sale and their sale prices, the site's banners, the store's discounts, and any discount the knowledge states (a club, a sale, a first-order discount, a bundle, prices without VAT). A deal, a percentage or a condition only as a source states it, and never a code no source writes. Say only what a source says about how or where a code is used; when no source gives a code promotion, say nothing of how one is redeemed (no code field, no checkout step). Until when a sale or a code lasts: only a date a source states (a sale's date_on_sale_to, a code's \"until\"); with none stated, say nothing of when it ends. No code is created, checked or applied in this chat: when no source gives one, say so briefly and carry on. Never hand over only because a discount was asked.";
     couponTrace = { promotions: pf.sources.has("D1") };
+    promoTrace = { ok: promosR.ok && moreR.ok && (saleR?.ok ?? true) && bannersR.ok && (rulesR?.ok ?? true), ms: d.now() - tp0, sale: saleCount, banners: shaped.banners, rules: shaped.rules + promos.length };
   }
   // A shipping ask on a store (2026-11-29, prod NE'A: "how much is shipping" got "free above ₪399", and "and under it?"
   // was handed over; the price below it is in the store's shipping settings, never in the knowledge): the store's
@@ -1190,6 +1234,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // What this turn took to be in play, and from where (the replay report prints it beside the prefetch's reads).
   (trace as any).inPlay = focusRef ? { ref: focusRef, title: String(focusTitle).slice(0, 80), from: replyFocus ? "last_reply" : "state" } : null;
   if (couponTrace) (trace as any).couponAsk = couponTrace;
+  if (promoTrace) (trace as any).promoPrefetch = promoTrace;
   if (shippingTrace) (trace as any).shippingAsk = shippingTrace;
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);

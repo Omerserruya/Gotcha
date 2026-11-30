@@ -1575,11 +1575,20 @@ describe("★ replay of 0fbca75a (2026-11-25): the club's discount, the variant 
     expect(c).toContain("[S1] Store facts (the platform's, always true)");
     expect(c).toContain("Say only what a source says about how or where a code is used");
   });
-  it("★ the replay's draft: where the code is entered, cited to the store fact, is sent (was handed over: no source)", async () => {
+  it("★ the replay's draft: where the code is entered, cited to the store fact, is sent when she asks where a code goes", async () => {
     const d = deps([respond({ reply: "קוד קופון מזינים בשדה \"קוד קופון\" בעגלה או בעמוד התשלום.", claims: [{ kind: "fact", value: "a coupon code is entered in the \"קוד קופון\" field", sourceId: "S1" }] })], { knowledge: vi.fn(async () => ""), promotions: vi.fn(async () => []) });
-    const r = await runV3Turn(say("מה קוד קופון לרכישה"), d);
+    const r = await runV3Turn(say("איפה מזינים את קוד הקופון?"), d);
     expect(r.reply).toBe("קוד קופון מזינים בשדה \"קוד קופון\" בעגלה או בעמוד התשלום.");
     expect(r.trace.claims).toMatchObject({ failed: 0 });
+  });
+  it("★ (2026-11-30, Omer) asked for a code and none was found: how to redeem one is not said, the draft is asked again", async () => {
+    const d = deps([
+      respond({ reply: "קוד קופון מזינים בשדה \"קוד קופון\" בעגלה או בעמוד התשלום.", claims: [{ kind: "fact", value: "a coupon code is entered in the \"קוד קופון\" field", sourceId: "S1" }] }),
+      respond({ reply: "כרגע אין באתר קוד קופון פעיל." }),
+    ], { knowledge: vi.fn(async () => ""), promotions: vi.fn(async () => []) });
+    const r = await runV3Turn(say("מה קוד קופון לרכישה"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(r.reply).toBe("כרגע אין באתר קוד קופון פעיל.");
   });
   it("question words are not search words: \"מה לגבי סוליקה בנדנה גינס?\" searches the three nouns", () => {
     const w = "מה לגבי סוליקה בנדנה גינס?";
@@ -3384,5 +3393,66 @@ describe("★ singular address learned from the business's people (Omer, 2026-11
     expect(styleAddressChoice({ customerAddress: "neutral" })).toBe("neutral");
     expect(styleAddressChoice({})).toBeNull();
     expect(styleCustomerAddress({ customerAddress: "neutral" })).toBeNull();
+describe("★ promotions read live on a deal ask (Omer, 2026-11-30: \"3+1\", \"37% vs 40%\", \"no VAT\", \"25%\" missed; a coupon field invented)", () => {
+  const ctxOf = (d: any, n = 0) => (d.generate.mock.calls[n] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+  const BANNERS = "Banners and announcement bars shown on shop.example, as the site wrote them, read on 2026-11-30:\n- 3+1 על כל הגרביים";
+  const storeAdapter = () => vi.fn(async (o: any) => {
+    if (o.toolFunctionName === "woocommerce.list_products" && o.args?.on_sale === true) return { ok: true, result: [{ id: 1103, name: "משטח הזזה", price: "63", regular_price: "100", sale_price: "63", on_sale: true }] };
+    if (o.toolFunctionName === "woocommerce.list_coupons") return { ok: true, result: [
+      { id: 1, code: "SOCKS", amount: "25", discount_type: "percent", status: "publish", usage_limit: null, usage_count: 0 },
+      { id: 2, code: "PRIVATE25", amount: "25", discount_type: "percent", status: "publish", usage_limit: null, usage_count: 0 },
+      { id: 3, code: "credit575", amount: "549", discount_type: "fixed_cart", status: "publish", usage_limit: 1, usage_count: 0 },
+    ] };
+    return { ok: true, result: [] };
+  });
+  it("★ a deal ask runs the prefetch in parallel: sale, banners and the store's discounts are sources the model sees; no private code", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const banners = vi.fn(async () => BANNERS);
+    const d = deps([respond({ reply: "יש 3+1 על כל הגרביים, והמשטח במבצע ב-63 ₪.", claims: [{ kind: "fact", value: "3+1 על כל הגרביים", sourceId: "B1" }, { kind: "price", value: "63", sourceId: "SALE1" }] })], { banners, promotions: vi.fn(async () => []), knowledge: vi.fn(async () => "") });
+    d.adapter = storeAdapter();
+    const r = await runV3Turn(say("יש מבצעים עכשיו?"), d);
+    expect(banners).toHaveBeenCalledWith("t1");
+    expect(d.adapter.mock.calls.map((c: any) => c[0].toolFunctionName)).toEqual(expect.arrayContaining(["woocommerce.list_products", "woocommerce.list_coupons"]));
+    const ctx = ctxOf(d);
+    expect(ctx).toContain("[B1] The site's banners");
+    expect(ctx).toContain("3+1 על כל הגרביים");
+    expect(ctx).toContain("On sale now: משטח הזזה");
+    expect(ctx).not.toContain("PRIVATE25");
+    expect(ctx).not.toContain("credit575");
+    expect(ctx).not.toContain("SOCKS");
+    expect(r.reply).toBe("יש 3+1 על כל הגרביים, והמשטח במבצע ב-63 ₪.");
+    expect((r.trace as any).promoPrefetch).toMatchObject({ ok: true, sale: 1, banners: 1 });
+    expect(typeof (r.trace as any).promoPrefetch.ms).toBe("number");
+  });
+  it("★ a reply that invents a way to redeem (a coupon field) for a deal never found is asked again, and the second answer goes", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([
+      respond({ reply: "בטח! יש 3+1 על כל הגרביים, ואת ההנחה מממשים בהזנת הקוד בשדה הקופון בעגלה." }),
+      respond({ reply: "בטח! יש 3+1 על כל הגרביים.", claims: [{ kind: "fact", value: "3+1 על כל הגרביים", sourceId: "B1" }] }),
+    ], { banners: vi.fn(async () => BANNERS), promotions: vi.fn(async () => []), knowledge: vi.fn(async () => "") });
+    d.adapter = storeAdapter();
+    const r = await runV3Turn(say("יש מבצע על גרביים?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(ctxOf(d, 1)).toMatch(/states a promotion no source of this turn gives/);
+    expect(r.reply).toBe("בטח! יש 3+1 על כל הגרביים.");
+    expect(r.trace.reasked).toBe(true);
+  });
+  it("a percentage the sale's prices do not give (40% for 100 to 63) is asked again", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([
+      respond({ reply: "המשטח במבצע של 40% הנחה.", claims: [{ kind: "fact", value: "40%", sourceId: "SALE1" }] }),
+      respond({ reply: "המשטח במבצע ב-63 ₪ במקום 100 ₪.", claims: [{ kind: "price", value: "63", sourceId: "SALE1" }] }),
+    ], { banners: vi.fn(async () => ""), promotions: vi.fn(async () => []), knowledge: vi.fn(async () => "") });
+    d.adapter = storeAdapter();
+    const r = await runV3Turn(say("כמה הנחה יש על המשטח?"), d);
+    expect(d.generate).toHaveBeenCalledTimes(2);
+    expect(r.reply).toBe("המשטח במבצע ב-63 ₪ במקום 100 ₪.");
+  });
+  it("no deal in the message: no promo prefetch", async () => {
+    const banners = vi.fn(async () => BANNERS);
+    const d = deps([respond({ reply: "בשמחה לעזור, מה מעניין אותך?" })], { banners });
+    const r = await runV3Turn(say("אפשר לשאול משהו?"), d);
+    expect(banners).not.toHaveBeenCalled();
+    expect((r.trace as any).promoPrefetch).toBeUndefined();
   });
 });

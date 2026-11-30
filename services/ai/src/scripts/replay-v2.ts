@@ -531,6 +531,15 @@ export function courierLine(tr: any): string {
   return `- v3 courier: ${parts.join("; ")}`;
 }
 
+/**
+ * The deal prefetch, per turn (2026-11-30, Omer: promotions read live on a deal ask): whether it ran, in time, and what
+ * it read (products on sale, banner lines, store discounts the business shows).
+ */
+export function promoLine(tr: any): string {
+  const p = tr.promoPrefetch;
+  return `- v3 promo: ${p ? `${p.ok ? "ok" : "partial"} ${p.ms}ms; sale ${p.sale}; banners ${p.banners}; rules ${p.rules}` : "none"}`;
+}
+
 /** How far back a pin on a system row looks for the customer's own text (the system row follows it by seconds). */
 export const PIN_STEP_BACK_MS = 2 * 60_000;
 /**
@@ -913,6 +922,7 @@ async function main() {
             ...(tr.shippingAsk ? [shippingLine(tr.shippingAsk)] : []),
             ...(tr.lookedBeforeHandoff ? [lookLine(tr.lookedBeforeHandoff)] : []),
             courierLine(tr),
+            promoLine(tr),
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             `- v3 in play: ${tr.inPlay ? `${tr.inPlay.ref} "${oneLine(String(tr.inPlay.title ?? ""), 60)}" (${tr.inPlay.from})` : "none"}; prefetch reads: ${Object.entries(tr.prefetchMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(" ") || "none"}${(tr.prefetchLate ?? []).length ? `; late: ${tr.prefetchLate.join(",")}` : ""}`,

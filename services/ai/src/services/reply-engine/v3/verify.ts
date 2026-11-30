@@ -3,6 +3,7 @@
  * each against that source. Nothing is deleted from the reply: a failure is a reason for ONE re-ask, and a second
  * failure is a hand-over. The customer's own words are never a source (they are not in the source map at all).
  */
+import { promoNotInSources, PROMO_REASON } from "./promos";
 import { wordsAddedToName } from "./cards";
 
 export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action" | "fact";
@@ -219,6 +220,8 @@ const UNDECLARED: Array<[V3ClaimKind, RegExp]> = [
 export function statesUndeclared(reason: string, sentence: string): boolean {
   const dt = DATE_REASON.exec(String(reason ?? ""));
   if (dt) return [...datesIn(sentence, true)].some((k) => k.replace("-", ".") === dt[1]) || String(sentence ?? "").toLowerCase().includes(dt[1].toLowerCase());
+  const pr = PROMO_REASON.exec(String(reason ?? ""));
+  if (pr) return String(sentence ?? "").toLowerCase().includes(pr[1].toLowerCase()) || (pr[1].length > 3 && String(sentence ?? "").replace(/\s+/g, "").includes(pr[1].replace(/\s+/g, "")));
   const l = LINK_REASON.exec(String(reason ?? ""));
   if (l) return (String(sentence ?? "").match(LINK) ?? []).some((x) => linkKey(x) === l[1]);
   const m = /^the reply states an? (\w+) it did not declare/.exec(String(reason ?? ""));
@@ -373,6 +376,10 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   for (const k of linksNotInSources(reply, i.sources, i.knownLinks ?? [])) {
     failed.push({ reason: `the reply states a link no source of this turn gives ("${k}"): a link is only ever copied whole from a product's or the knowledge's own link, never composed; give the product's own link, or none` });
   }
+  // A deal, a percentage, a code or a way to redeem that no source of this turn holds (2026-11-30, Omer: "a coupon
+  // field in the cart" was invented for a promotion never found; a "40%" was said for a "37%").
+  const promo = promoNotInSources(reply, i.sources, i.customerSaid ?? "");
+  if (promo) failed.push({ reason: `the reply states a promotion no source of this turn gives ("${promo}"): say a deal, a percentage, a condition or a code only as a source of this turn states it, and how a code is used only when a source gives a code promotion; otherwise say none was found` });
   const dated = dateNotInSources(reply, i.sources);
   if (dated) failed.push({ reason: `the reply states a date no source of this turn gives ("${dated}"): say until when only as a source states it, or say nothing of when it ends` });
   const counted = countsFromPartialList(reply, i.sources);
