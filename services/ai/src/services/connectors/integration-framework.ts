@@ -691,7 +691,24 @@ function checkRateLimit(tenantId: string, slug: string): { allowed: boolean; ret
 }
 
 /** Test-only: drop all rate buckets. */
-export function __resetRateLimits() { RATE_BUCKETS.clear(); }
+export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); }
+
+/**
+ * A provider that says the account's quota or billing limit is used up (2026-11-30, prod, GOTCHA: 184 airtable
+ * list_records calls in a day answered 429 PUBLIC_API_BILLING_LIMIT_EXCEEDED, most in one hour) is not asked again
+ * for a while: no call can succeed until the account's owner acts or the period rolls over. A plain rate limit (a
+ * 429 without a quota word) is the provider's own short back-off and is left to the model's retry as before.
+ */
+const QUOTA_EXHAUSTED = /billing[_ ]?limit|quota[_ ]?exceeded|insufficient[_ ]?quota|plan[_ ]?limit|monthly[_ ]?limit|usage[_ ]?limit[_ ]?(?:reached|exceeded)/i;
+export const QUOTA_PAUSE_MS = 60 * 60 * 1000;
+const QUOTA_PAUSES = new Map<string, number>();
+export function quotaExhausted(message: string): boolean { return QUOTA_EXHAUSTED.test(String(message ?? "")); }
+export function quotaPausedFor(tenantId: string, slug: string, now = Date.now()): number {
+  const until = QUOTA_PAUSES.get(`${tenantId}:${slug}`) ?? 0;
+  if (until <= now) { QUOTA_PAUSES.delete(`${tenantId}:${slug}`); return 0; }
+  return until - now;
+}
+export function pauseForQuota(tenantId: string, slug: string, now = Date.now()): void { QUOTA_PAUSES.set(`${tenantId}:${slug}`, now + QUOTA_PAUSE_MS); }
 
 // ─── Audit log ───────────────────────────────────────────────
 
@@ -1076,6 +1093,10 @@ export async function executeAdapterTool(opts: {
     return { ok: false, failure: "refused", reason: `unknown_tool:${opts.toolFunctionName}` };
   }
 
+  // The provider said the account's quota is used up: nothing is sent until the pause ends.
+  const paused = quotaPausedFor(opts.tenantId, slug);
+  if (paused > 0) return { ok: false, failure: "refused", reason: `quota_exhausted:${slug}:retry_after_ms=${paused}` };
+
   // Rate limit BEFORE loading the connection - denial is cheap.
   const rl = checkRateLimit(opts.tenantId, slug);
   if (!rl.allowed) {
@@ -1320,6 +1341,10 @@ export async function executeAdapterTool(opts: {
     if (provedMissing.length) {
       await addMissingScopes(conn.tenantIntegrationId, provedMissing).catch((e: any) =>
         console.warn(`[integration-framework] missing-scope persist failed for ${slug}:`, e?.message));
+    }
+    if (quotaExhausted(message)) {
+      pauseForQuota(opts.tenantId, slug);
+      console.warn(`[integration-framework] ${slug} quota exhausted for tenant ${opts.tenantId}: paused for ${QUOTA_PAUSE_MS / 60000} min`);
     }
     if (message.startsWith("store_firewall_challenge")) {
       await noteFirewallChallenge(conn.tenantIntegrationId, message);
