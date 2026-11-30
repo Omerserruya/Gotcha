@@ -42,11 +42,11 @@ Shared infrastructure facts that apply to every activity below:
 - Data categories: conversation text needed for the reply or summary; business-profile and website text during onboarding; AI usage logs recording model, feature, token counts, and cost (usage logs do not store prompt or response text).
 - Data subjects: end-customers of tenants; tenant staff users.
 - Legal basis: processor on tenant instructions for end-customer content; performance of contract for tenant-facing features.
-- Recipients: OpenAI (United States), the sole AI provider, for chat completions and embeddings. No audio is sent to OpenAI.
+- Recipients: OpenAI (United States), the sole provider of AI text generation, for chat completions and embeddings. No audio is sent to OpenAI. Deepgram (United States) transcribes customers' voice messages into text; only the audio is sent, and the transcript is stored with the message.
 - Retention: usage logs retained for the life of the account, unless the tenant configures a "usage_logs" retention policy (enforced by the scheduled purge). AI-derived artifacts (summaries, briefs, facts) follow the conversation data lifecycle.
 - Storage location: PostgreSQL in AWS il-central-1; transient processing at OpenAI in the United States under OpenAI's data processing terms.
 - Deletion path: tenant erasure deletes usage logs and AI-derived records; contact erasure deletes conversation-level content.
-- Subprocessors: OpenAI, AWS, Cloudflare.
+- Subprocessors: OpenAI, Deepgram, AWS, Cloudflare.
 
 ## Activity 4: Knowledge-base indexing and embeddings
 
@@ -142,4 +142,4 @@ Shared infrastructure facts that apply to every activity below:
 
 Contact: privacy@gotcha.co.il
 
-Effective date: July 18, 2026
+Effective date: November 30, 2026

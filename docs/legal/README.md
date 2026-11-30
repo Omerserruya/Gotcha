@@ -8,7 +8,7 @@ the codebase; where a capability is missing, it is either omitted or listed in t
 
 Every document exists in English (`en/`) and Hebrew (`he/`), with the same information in both.
 
-Effective date of the current set: July 18, 2026.
+Effective date of the current set: November 30, 2026.
 
 ## The documents
 

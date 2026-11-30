@@ -130,7 +130,7 @@ The Customer is responsible for the security measures on its side, including saf
 ## 13. International Transfers
 
 - Customer Personal Data is hosted and primarily processed in Israel (AWS region il-central-1). Israel benefits from a European Commission adequacy decision, so transfers of personal data from the EEA to Israel may rely on that decision.
-- Some Subprocessors process data outside Israel. In particular, AI text generation and embeddings are performed by OpenAI in the United States, and, where the Customer enables an optional speech-to-text provider for its voice channel, call audio may be processed in the United States (Deepgram) or per the configured Google Cloud region. For these transfers, GOTCHA relies on the respective provider's data processing terms, including the transfer safeguards those terms incorporate.
+- Some Subprocessors process data outside Israel. In particular, AI text generation and embeddings are performed by OpenAI in the United States, the audio of customers' voice messages is transcribed by Deepgram in the United States, and, where the Customer enables an optional speech-to-text provider for its voice channel, call audio may be processed in the United States (Deepgram) or per the configured Google Cloud region. For these transfers, GOTCHA relies on the respective provider's data processing terms, including the transfer safeguards those terms incorporate.
 - The regions of all Subprocessors are listed at ./subprocessors.md.
 - GOTCHA will not transfer Customer Personal Data to a country without appropriate safeguards recognized by applicable data protection law.
 
@@ -176,7 +176,7 @@ The Customer is responsible for the security measures on its side, including saf
 **Processing location and transfers**
 
 - Primary processing and storage: AWS il-central-1 (Israel), on infrastructure GOTCHA manages; backups in S3 in the same account.
-- Transfers to Subprocessors as listed in ./subprocessors.md, notably OpenAI (United States) for AI text generation and embeddings, under the provider's data processing terms.
+- Transfers to Subprocessors as listed in ./subprocessors.md, notably OpenAI (United States) for AI text generation and embeddings and Deepgram (United States) for transcribing the audio of customers' voice messages, under the provider's data processing terms.
 
 ## Annex 2: Security Measures and Subprocessors
 
@@ -187,4 +187,4 @@ The Customer is responsible for the security measures on its side, including saf
 
 Privacy matters and DPA requests: privacy@gotcha.co.il. General support: support@gotcha.co.il.
 
-Effective date: July 18, 2026.
+Effective date: November 30, 2026.

@@ -2,7 +2,7 @@
 
 > This English text is a translation provided for convenience. The Hebrew version of this document is the authoritative one, and in case of any conflict or inconsistency between the versions, the Hebrew version prevails.
 
-Effective date: July 18, 2026
+Effective date: November 30, 2026
 
 ## 1. Who we are
 
@@ -58,7 +58,7 @@ We do not run any analytics, telemetry, or tracking SDKs of our own. There is no
 
 ### 3d. AI interactions
 
-GOTCHA's AI features are powered by OpenAI, our only AI provider. The content we send to OpenAI is limited to:
+GOTCHA's AI features are powered by OpenAI, our only provider of AI text generation. Voice messages customers send are transcribed into text by Deepgram (see section 5). The content we send to OpenAI is limited to:
 
 - conversation text needed to generate a reply or a summary;
 - knowledge-base text, for generating embeddings used in retrieval;
@@ -101,8 +101,9 @@ Where GOTCHA is the processor (end-customer data), we process only on the docume
 
 ## 5. AI processing
 
-- Our only AI provider is OpenAI, used for text generation (replies, summaries, agent assistance, onboarding conversation) and text embeddings (knowledge-base retrieval).
+- Our only provider of AI text generation is OpenAI, used for text generation (replies, summaries, agent assistance, onboarding conversation) and text embeddings (knowledge-base retrieval).
 - We send OpenAI only the content described in section 3d. We do not send call audio or any other audio to OpenAI.
+- Voice messages customers send on messaging channels are transcribed into text by Deepgram, so the AI employee can read them and the business can read them in the inbox. Only the voice message's audio is sent to Deepgram; the transcript is stored with the message on our infrastructure.
 - AI usage is metered and logged (model, feature, token counts, cost) for billing and audit purposes; these logs do not contain the prompt or response text.
 - AI outputs can be inaccurate. Businesses using GOTCHA remain responsible for reviewing AI behavior and outputs in their use of the platform.
 
@@ -176,6 +177,7 @@ Primary hosting and storage are in the AWS il-central-1 region in Israel, on inf
 Some subprocessors process data outside Israel:
 
 - OpenAI processes conversation, knowledge-base, and business profile text in the United States.
+- Deepgram processes the audio of customers' voice messages in the United States.
 - Deepgram (if configured by the tenant) processes call audio in the United States.
 - Google (email delivery, and Google Cloud Speech where configured) processes data per its global or configured infrastructure.
 - Cloudflare processes traffic at its global edge.
@@ -239,4 +241,4 @@ Related documents: ./cookie-policy.md, ./subprocessors.md, ./terms-of-service.md
 
 Contact: privacy@gotcha.co.il
 
-Effective date: July 18, 2026
+Effective date: November 30, 2026
