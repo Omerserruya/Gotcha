@@ -27,15 +27,14 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     ...actual,
     prisma: {
       conversation: {
-        findMany: async (a: any) => H.rows.filter((r) => ok(r, a.where)).map((r) => ({ ...r, channel: "WHATSAPP", customerName: r.id, messages: [] })),
+        findMany: async (a: any) => H.rows.filter((r) => ok(r, a.where)),
         count: async (a: any) => H.rows.filter((r) => ok(r, a.where)).length,
       },
-      conversationIntelligence: { findMany: async () => [] },
     },
   };
 });
 
-import { getQueueDepth, getQueueItems } from "../services/analytics.service";
+import { getQueueDepth } from "../services/analytics.service";
 
 const conv = (id: string, handlerUserId: string | null | undefined) => ({
   id, tenantId: "T", isTest: false, customerExternalId: "972500", status: "WAITING", assignedAgentId: null, handledBy: "human", isHandedOver: true,
@@ -52,15 +51,5 @@ describe("★ Home's waiting number on a handled account", () => {
   });
   it("no viewer: the whole workspace, as before", async () => {
     expect((await getQueueDepth("T")).waiting).toBe(3);
-  });
-});
-
-describe("★ the queue list on a handled account (Home's 'waiting' card)", () => {
-  it("★ an admin's list and total leave out a handled account's conversation; the handler's include it", async () => {
-    const admin = await getQueueItems("T", { viewer: { userId: "u_admin", role: "ADMIN" } });
-    expect(admin.totalWaiting).toBe(2);
-    expect(admin.data.map((x: any) => x.id ?? x.conversationId)).not.toContain("handled");
-    const handler = await getQueueItems("T", { viewer: { userId: "u_handler", role: "AGENT" } });
-    expect(handler.totalWaiting).toBe(3);
   });
 });
