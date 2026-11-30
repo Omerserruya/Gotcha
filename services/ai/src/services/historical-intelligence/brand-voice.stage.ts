@@ -3,7 +3,7 @@ import { prisma, withHistoricalRecords } from "@chatcenter/shared";
 import { structuredCall } from "./llm";
 import { analyzeBrandVoice, renderVoiceStats, pairAgentReplies, renderSituationEvidence, type VoiceMessage } from "./brand-voice";
 import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT } from "./brand-voice-input";
-import { pickVoiceExamples, renderVoiceExamples, voiceLengthLine, voiceOpeningLine, type VoiceExample } from "./voice-examples";
+import { pickVoiceExamples, renderVoiceExamples, voiceAddressLine, voiceLengthLine, voiceOpeningLine, type VoiceExample } from "./voice-examples";
 import {
   recordEvent,
   tenantPromptLanguage,
@@ -223,7 +223,7 @@ export async function runBrandVoiceStage(args: {
     data: { brandVoice: { ...stats, ...voice, examples } as unknown as object },
   });
 
-  const applied = await applyObservedVoice(tenantId, voice, examples, { medianWords: stats.medianWords, openingLine: voiceOpeningLine(pairs) });
+  const applied = await applyObservedVoice(tenantId, voice, examples, { medianWords: stats.medianWords, openingLine: voiceOpeningLine(pairs), addressLine: voiceAddressLine(pairs.map((p) => p.agent)) });
 
   await recordEvent(
     importId,
@@ -253,7 +253,7 @@ async function applyObservedVoice(
   tenantId: string,
   voice: z.infer<typeof VoiceSchema>,
   examples: VoiceExample[],
-  measured: { medianWords?: number; openingLine?: string | null } = {},
+  measured: { medianWords?: number; openingLine?: string | null; addressLine?: string | null } = {},
 ): Promise<boolean> {
   const profile = await prisma.businessProfile.findUnique({
     where: { tenantId },
@@ -284,7 +284,7 @@ export function renderObservedVoice(voice: {
   greetingExample?: string;
   closingExample?: string;
   situations?: Partial<Record<"opening" | "price" | "out_of_stock" | "shipping" | "complaint" | "closing", string>>;
-}, examples: VoiceExample[] = [], measured: { medianWords?: number; openingLine?: string | null } = {}): string {
+}, examples: VoiceExample[] = [], measured: { medianWords?: number; openingLine?: string | null; addressLine?: string | null } = {}): string {
   // The learner's own example opening and closing stay unrendered (2026-10-25: the agent opened every chat with
   // them). Real short replies by the business's people are shown instead, labelled style-only (voice-examples.ts,
   // Omer 2026-11-24).
@@ -293,6 +293,8 @@ export function renderObservedVoice(voice: {
   const length = measured.medianWords ? voiceLengthLine(measured.medianWords) : null;
   if (length) lines.push(length);
   if (measured.openingLine) lines.push(measured.openingLine);
+  // Singular when the people write it (Omer, 2026-11-30); the employee's own setting still wins in the engine.
+  if (measured.addressLine) lines.push(measured.addressLine);
   if (voice.emojiPalette.length) {
     lines.push(`- Emoji this business actually uses: ${voice.emojiPalette.join(" ")}. Use only these, and only as often as the guidance says.`);
   }

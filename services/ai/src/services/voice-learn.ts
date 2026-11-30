@@ -12,7 +12,7 @@ import { analyzeBrandVoice, pairAgentReplies, renderSituationEvidence, renderVoi
 import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT, type VoiceExcludeReason } from "./historical-intelligence/brand-voice-input";
 import { VoiceSchema, VOICE_SYSTEM_PROMPT, MIN_VOICE_MESSAGES, renderObservedVoice } from "./historical-intelligence/brand-voice.stage";
 import { structuredCall } from "./historical-intelligence/llm";
-import { pickVoiceExamples, voiceOpeningLine, type VoiceExample } from "./historical-intelligence/voice-examples";
+import { pickVoiceExamples, voiceAddressLine, voiceOpeningLine, type VoiceExample } from "./historical-intelligence/voice-examples";
 import { tenantPromptLanguage, languageDirective } from "./historical-intelligence/stage-utils";
 
 /** The most recent messages weighed (both directions). */
@@ -68,5 +68,5 @@ export async function learnVoice(tenantId: string, human: HumanVoice, feature: s
   });
   if (!voice) return { status: "model_unavailable" };
   const examples = pickVoiceExamples(human.pairs, human.stats.emojiMessageShare);
-  return { status: "learned", text: renderObservedVoice(voice, examples, { medianWords: human.stats.medianWords, openingLine: voiceOpeningLine(human.pairs) }), summary: voice.summary, voice, examples };
+  return { status: "learned", text: renderObservedVoice(voice, examples, { medianWords: human.stats.medianWords, openingLine: voiceOpeningLine(human.pairs), addressLine: voiceAddressLine(human.pairs.map((p: any) => p.agent)) }), summary: voice.summary, voice, examples };
 }

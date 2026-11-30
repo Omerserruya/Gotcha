@@ -12,7 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
@@ -25,7 +25,7 @@ import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE,
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool } from "../../connectors/integration-framework";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
-import { styleCustomerAddress } from "../../reply-style-check.service";
+import { styleAddressChoice } from "../../reply-style-check.service";
 import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
 import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
@@ -1119,7 +1119,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const deliveryNote = courier && DELIVERY_ASK.test(incoming) ? courierNote(courier, String(conversation.channel).toUpperCase() === "WHATSAPP" ? String(conversation.customerExternalId ?? "") : "") : null;
   // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
   const ownerList = ownerQuestionList(ownerRules.rules);
-  const styleAddress = styleCustomerAddress(config.style);
+  // The owner's rule, else the owner's choice on the employee, else the address the business's own people write in
+  // (learned into the voice, Omer 2026-11-30), else neutral.
+  const styleAddress = (styleAddressChoice(config.style) ?? voiceAddressForm((company as any)?.observedVoice)) === "feminine" ? "feminine" : null;
   const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
   const prefix = router === "micro"

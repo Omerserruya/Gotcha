@@ -852,7 +852,9 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
         ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { style: true } }))?.style
         : updateData.style;
       const next = styleObject(current);
-      if (ca === "feminine") next.customerAddress = "feminine"; else delete next.customerAddress;
+      // "neutral" is kept as the owner's choice (it overrides an address learned from the business's people, Omer
+      // 2026-11-30); null clears the choice, so the learned one applies.
+      if (ca === "feminine" || ca === "neutral") next.customerAddress = ca; else delete next.customerAddress;
       updateData.style = next;
     } else if (updateData.style !== undefined) {
       const sent = styleObject(updateData.style);

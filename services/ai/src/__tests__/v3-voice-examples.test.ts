@@ -164,12 +164,12 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     const { lengthReason, styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
     const r = lengthReason(5, ["היי! כן, יש במלאי 🙂", "בוקר טוב, ההזמנה יוצאת היום ותגיע תוך יומיים לכתובת שמסרת לנו בהזמנה באתר", "כן"]);
     expect(r).toMatch(/^the reply is far longer than this business writes/);
-    // The floor: never fewer than 30 words, whatever the voice (2026-11-29).
-    expect(r).toContain("at most 30 words");
+    // The floor: never fewer than 16 words, whatever the voice (2026-11-29 at 30; 16 since 2026-11-30).
+    expect(r).toContain("at most 16 words");
     expect(r).toContain("\"היי! כן, יש במלאי 🙂\"");
     expect(r).not.toContain("ההזמנה יוצאת");
     expect(styleOnlyFailure({ failed: [{ reason: r }] })).toBe(true);
-    expect(lengthReason(5, [])).toContain("at most 30 words");
+    expect(lengthReason(5, [])).toContain("at most 16 words");
     expect(lengthReason(20, [])).toContain("at most 42 words");
   });
   it("★ on the turn: the re-ask the model gets says the number", async () => {
@@ -178,7 +178,7 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
     const d = deps([respond({ reply: LONG }), respond({ reply: "אפשר להצטרף באתר ולקבל הטבות." }, "r2")], { knowledge: vi.fn(async () => "") });
     await runV3Turn({ ...IN, incomingMessage: "יש הטבות למועדון?" } as any, d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 30 words/);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 16 words/);
   });
 });
 

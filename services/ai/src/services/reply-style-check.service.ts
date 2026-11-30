@@ -145,6 +145,14 @@ export function styleCustomerAddress(style: unknown): "feminine" | null {
   return s && typeof s === "object" && s.customerAddress === "feminine" ? "feminine" : null;
 }
 
+/** The owner's own choice on the employee ("feminine" or "neutral"), or null when none was made. */
+export function styleAddressChoice(style: unknown): "feminine" | "neutral" | null {
+  let s: any = style;
+  if (typeof s === "string") { try { s = JSON.parse(s); } catch { s = null; } }
+  const v = s && typeof s === "object" ? s.customerAddress : null;
+  return v === "feminine" || v === "neutral" ? v : null;
+}
+
 export const ADDRESS_WORDS = {
   masculine: ["אם מחפש", "אם אתה", "כשאתה", "תשלח", "תבחר", "תוכל", "תרצה", "תגיד", "תכתוב", "תלחץ", "תזמין", "אתה מעוניין", "אתה מחפש", "מעוניין לשמוע", "אם תרצה"],
   feminine: ["אם מחפשת", "אם את מחפשת", "כשאת", "תשלחי", "תבחרי", "תוכלי", "תרצי", "תגידי", "תכתבי", "תזמיני", "את מעוניינת", "את מחפשת", "אם תרצי"],

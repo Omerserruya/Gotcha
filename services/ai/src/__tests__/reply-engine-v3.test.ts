@@ -11,6 +11,7 @@ const H = vi.hoisted(() => ({
   saved: [] as any[],
   stores: [] as any[],
   style: {} as any,
+  company: null as any,
   conv: {} as any,
   rules: null as any,
   agent: {} as any,
@@ -31,7 +32,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
 vi.mock("../services/ai.service", async (orig) => ({ ...((await orig()) as any), generateResponse: vi.fn(), generateEmbeddings: vi.fn(), platformPaidScope: { run: (_: any, f: any) => f() } }));
 vi.mock("../lib/agent-model", () => ({ resolveAgentModel: () => "main-model" }));
 vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[], o?: { attached?: ReadonlySet<string> }) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.id && o?.attached?.has(m.id) ? `[ATTACHED ${m.id}] ${m.body}` : m.metadata?.transcript?.text ? `[Voice message, transcribed automatically: names, numbers and places may be misheard] ${m.metadata.transcript.text}` : m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
-vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
+vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => (H.company ?? { organizationName: "Demo Store" }) }));
 vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
 vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async (...a: any[]) => { H.saved.push(a[4]); }) }));
 vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.cancel_order" } }, { type: "function", function: { name: "woocommerce.get_order" } }, { type: "function", function: { name: "woocommerce.list_products" } }], names: [], dropped: { policy: [], cap: [] } }) }));
@@ -70,6 +71,7 @@ const say = (body: string) => { H.history = [{ direction: "INBOUND", body, creat
 beforeEach(() => {
   resetCueCache();
   H.style = {};
+  H.company = null;
   H.conv = {};
   H.rules = null;
   H.agent = {};
@@ -3351,5 +3353,36 @@ describe("★ brand voice: hedges and system limits are asked again (Omer, 2026-
     const sr = (t: string) => styleReasons(t, { locale: "he", incoming: "יש במלאי?", firstReply: false, addressForm: null, smallTalk: false });
     for (const t of ["לפי המידע שיש לי, יש במלאי.", "אין לי אישור לזה.", "רגע אחד, בודקים.", "ייתכן פער בסנכרון עם האתר.", "אין לי גישה למערכת ההזמנות.", "בתור בוט אני לא יכולה לראות את זה."]) expect(sr(t).some((x) => /banned phrase/.test(x)), t).toBe(true);
     for (const t of ["כן, יש במלאי בכחול.", "ההזמנה יצאה אתמול."]) expect(sr(t).some((x) => /banned phrase/.test(x)), t).toBe(false);
+  });
+});
+
+describe("★ singular address learned from the business's people (Omer, 2026-11-30)", () => {
+  it("the address line: feminine singular on a majority of addressed replies, else none", async () => {
+    const { voiceAddressLine, voiceAddressForm } = await import("../services/historical-intelligence/voice-examples");
+    const fem = Array(8).fill("תרצי שאשלח לך תמונה?"), masc = Array(3).fill("תרצה שאשלח?"), none = Array(20).fill("יש במלאי");
+    const line = voiceAddressLine([...fem, ...masc, ...none]);
+    expect(line).toMatch(/^- Customer address: feminine singular \(73%/);
+    expect(voiceAddressForm(`voice\n${line}`)).toBe("feminine");
+    expect(voiceAddressLine([...Array(5).fill("תרצי?"), ...Array(5).fill("תרצה?")])).toBeNull();
+    expect(voiceAddressLine(Array(9).fill("תרצי?"))).toBeNull();
+  });
+  const VOICE = "Short and warm.\n- Customer address: feminine singular (80% of their replies that address the customer).";
+  const prompt = async () => { const d = deps([respond({ reply: "היי, מה תרצי?" })]); await runV3Turn(say("היי"), d); return String((d.generate.mock.calls[0] as any)[0].messages[0].content); };
+  it("a learned feminine voice makes the employee address her in the feminine", async () => {
+    H.company = { organizationName: "Demo Store", observedVoice: VOICE };
+    expect(await prompt()).toMatch(/Address the customer in the feminine/);
+  });
+  it("the owner's \"neutral\" overrides it; no voice line stays neutral", async () => {
+    H.company = { organizationName: "Demo Store", observedVoice: VOICE };
+    H.style = { customerAddress: "neutral" };
+    expect(await prompt()).toMatch(/Address the customer neutrally/);
+    H.style = {}; H.company = { organizationName: "Demo Store", observedVoice: "Short and warm." };
+    expect(await prompt()).toMatch(/Address the customer neutrally/);
+  });
+  it("the employee's style keeps \"neutral\" as a choice and null clears it", async () => {
+    const { styleAddressChoice, styleCustomerAddress } = await import("../services/reply-style-check.service");
+    expect(styleAddressChoice({ customerAddress: "neutral" })).toBe("neutral");
+    expect(styleAddressChoice({})).toBeNull();
+    expect(styleCustomerAddress({ customerAddress: "neutral" })).toBeNull();
   });
 });

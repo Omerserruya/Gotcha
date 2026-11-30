@@ -247,11 +247,37 @@ export function tooLongForVoice(reply: string, medianWords: number | null | unde
   const n = text.split(/\s+/).filter(Boolean).length;
   if (n <= tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   const carriesFacts = /\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
-  // A list of things in the reply (two commas or more) answering her question carries what she asked too.
-  const listsThings = (text.match(/[,،]/g) ?? []).length >= 2;
-  const asked = ASKS_FOR_FACTS.test(String(ctx.incoming ?? "")) || /[?？]/.test(String(ctx.incoming ?? ""));
-  if ((carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) || (listsThings && asked)) return false;
+  if (carriesFacts && ASKS_FOR_FACTS.test(String(ctx.incoming ?? ""))) return false;
+  // A short list (two commas or more) answering "do you have ...?" or a facts question, up to twice the limit
+  // (2026-11-30: "natural nuts?" answered with three kinds in 17 words is useful; 40 words of prose with commas is not).
+  const incoming = String(ctx.incoming ?? "").trim();
+  const asksHave = ASKS_FOR_FACTS.test(incoming) || /^(?:ו?יש|have you got|do you have)\b/iu.test(incoming) || /^ו?יש\s/u.test(incoming);
+  if (asksHave && (text.match(/[,،]/g) ?? []).length >= 2 && n <= 2 * tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   return true;
+}
+
+// ── How the business addresses its customers (Omer, 2026-11-30: singular, learned from its own people) ──
+
+/** At least this share of the replies that address the customer, in the feminine singular, makes it the voice's form. */
+export const FEMININE_ADDRESS_SHARE = 0.6;
+/**
+ * The voice's address line from the people's own replies: feminine singular when most of the replies that address the
+ * customer do; null with too little evidence (fewer than minAddressed such replies) or another majority.
+ */
+export function voiceAddressLine(agentReplies: string[], minAddressed = 10): string | null {
+  let fem = 0, masc = 0;
+  for (const r of agentReplies) {
+    const f = addressFormsUsed(String(r ?? ""));
+    if (f.feminine && !f.masculine) fem++;
+    else if (f.masculine && !f.feminine) masc++;
+  }
+  const addressed = fem + masc;
+  if (addressed < minAddressed || fem / addressed < FEMININE_ADDRESS_SHARE) return null;
+  return `- Customer address: feminine singular (${Math.round((fem / addressed) * 100)}% of their replies that address the customer).`;
+}
+/** The address form the voice states, or null. */
+export function voiceAddressForm(voice: string | null | undefined): "feminine" | null {
+  return /^- Customer address: feminine singular/m.test(String(voice ?? "")) ? "feminine" : null;
 }
 
 // ── How the business opens (2026-11-24, Alea: the bot opened "לפי, כדי, אפשר"; the business "היי, בוקר, כן") ──
