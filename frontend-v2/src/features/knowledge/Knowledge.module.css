@@ -448,6 +448,21 @@
     color: var(--text-subtle);
   }
 
+  /* Why GOTCHA did not know (Omer, 30.11): one line under the count, its fix beside it. */
+  .gapWhy {
+    font-size: var(--font-size-micro);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+
+  .gapWhyAction {
+    margin-inline-start: var(--space-6);
+    color: var(--text-primary);
+    text-decoration: none;
+    border-block-end: var(--border-width-thin) solid var(--border-emphasis);
+    white-space: nowrap;
+  }
+
   /* "Answer": outline, radius 7, `padding:5px 11px`, 11px. */
   .answer {
     flex: none;
