@@ -430,7 +430,7 @@ export async function buildAgentFields(input: {
     // in AI Studio on avatarColor, tone, languages, escalationMessage,
     // confidenceThreshold and both autonomy caps (i.e. on when it escalates and
     // how long it may run unattended).
-    ...aiAgentCreationDefaults(),
+    ...aiAgentCreationDefaults(await businessLanguage(tenantId).catch(() => "en" as const)),
   };
 
   return agentData;

@@ -24,7 +24,27 @@ import { getDefaultModel } from "./ai.service";
  * value. Deliberately excludes identity-bearing fields (name, role, goal,
  * persona) - those are decisions the creation flow must make explicitly.
  */
-export function aiAgentCreationDefaults() {
+/**
+ * The hand-over message an employee starts with, in the business's language (2026-11-30, prod, Amazonas: a Hebrew
+ * business's employee had the English default, and a translation of it went out instead of the approved line). The
+ * Hebrew is the engine's approved hand-over line (reply-engine HANDOFF_LINE.he), word for word.
+ */
+export const ESCALATION_MESSAGE: Record<"he" | "en", string> = {
+  he: "מעבירים אותך עכשיו לטיפול של נציג אנושי שימשיך מכאן.",
+  en: "Let me connect you with a team member who can help further.",
+};
+/**
+ * The message to store: the one given when it is in the business's language (a Hebrew business's message has Hebrew
+ * letters, an English one has none), else the default in the business's language.
+ */
+export function escalationMessageFor(lang: "he" | "en", given?: string | null): string {
+  const t = String(given ?? "").trim();
+  const hebrew = /[\u0590-\u05FF]/.test(t);
+  if (t && (lang === "he" ? hebrew : !hebrew)) return t;
+  return ESCALATION_MESSAGE[lang];
+}
+
+export function aiAgentCreationDefaults(lang: "he" | "en" = "en") {
   return {
     avatarColor: "#7c5cfc",
     tone: "professional",
@@ -40,7 +60,7 @@ export function aiAgentCreationDefaults() {
     maxAutonomousMessages: 30,
     maxAutonomousMinutes: 15,
     confidenceThreshold: 0.6,
-    escalationMessage: "Let me connect you with a team member who can help further.",
+    escalationMessage: ESCALATION_MESSAGE[lang],
   };
 }
 

@@ -1,3 +1,5 @@
+import { escalationMessageFor } from "../services/ai-agent-defaults";
+import { businessLanguage } from "../services/business-language";
 import { Router, Request, Response } from "express";
 import { continueAvailability, readWhatsappContinue, parseWhatsappContinue } from "../services/whatsapp-continue.service";
 import { Prisma } from "@prisma/client";
@@ -627,7 +629,8 @@ router.post(
         maxAutonomousMessages: maxAutonomousMessages ?? 30,
         maxAutonomousMinutes: maxAutonomousMinutes ?? 15,
         confidenceThreshold: confidenceThreshold ?? 0.6,
-        escalationMessage: escalationMessage || "Let me connect you with a team member who can help further.",
+        // The owner's own text as written; with none, the default in the business's language.
+        escalationMessage: escalationMessage || escalationMessageFor(await businessLanguage(req.tenantId! as string).catch(() => "en" as const)),
         conversationFlow: conversationFlow || null,
         customGuardrails: rules && rules.length ? rules : Prisma.DbNull,
         departmentId: departmentId || null,

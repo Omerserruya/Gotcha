@@ -19,6 +19,8 @@
  * stream/event-sink contract, different tool surface + system prompt.
  */
 
+import { businessLanguage } from "./business-language";
+import { escalationMessageFor } from "./ai-agent-defaults";
 import { Prisma } from "@prisma/client";
 import { prisma, normalizeGuardrails, GuardrailsError } from "@chatcenter/shared";
 import { streamResponse } from "./ai.service";
@@ -819,7 +821,8 @@ export async function dispatchBuilderTool(
             }));
         }
         if (typeof args.escalationMessage === "string" && args.escalationMessage.trim()) {
-          data.escalationMessage = args.escalationMessage.trim();
+          // In the business's language: a message the builder wrote in another one is replaced by the default.
+          data.escalationMessage = escalationMessageFor(await businessLanguage(tenantId).catch(() => "en" as const), args.escalationMessage);
         }
         if (Object.keys(data).length === 0) return { ok: false, summary: "no fields", toModel: { ok: false, error: "send rules and/or escalationMessage" } };
         await prisma.aIAgent.update({ where: { id: agentId }, data });
