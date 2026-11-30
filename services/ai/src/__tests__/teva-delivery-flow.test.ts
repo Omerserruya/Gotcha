@@ -29,10 +29,11 @@ describe("★ a delivery question with a courier connected", () => {
   it("the note: the order first, then the courier with her phone; a person only when neither finds it", () => {
     const n = courierNote("baldar", "972501234567");
     expect(n).toMatch(/find the order/);
-    expect(n).toMatch(/baldar\.\* tools, with the customer's phone 972501234567/);
+    expect(n).toMatch(/baldar\.\* tools with the order number as the reference, the customer's phone 972501234567 and their name/);
+    expect(n).toMatch(/some couriers' records carry no phone/);
     expect(n).toMatch(/With a status or a date from the courier: answer with it, no hand-over/);
     expect(n).toMatch(/Hand over too when neither finds it/);
-    expect(courierNote("baldar", "")).not.toMatch(/phone/);
+    expect(courierNote("baldar", "")).not.toMatch(/the customer's phone/);
   });
 });
 
@@ -61,6 +62,8 @@ describe("★ a delivery the courier cannot close hands over beside what was fou
     // The tool asked for her phone: no evidence either way.
     expect(courierLeavesHerStuck(['{"count":40,"deliveries":[],"note":"pass the customer\'s phone or name to see their deliveries"}'])).toBeNull();
     expect(courierLeavesHerStuck([])).toBeNull();
+    // A phone-only search on records that carry no phone: no verdict.
+    expect(courierLeavesHerStuck(['{"count":40,"deliveries":[],"note":"these delivery records carry no phone, so a phone cannot find them: pass the customer\'s order number as the reference, or their name"}'])).toBeNull();
   });
   it("the note says so", () => {
     expect(courierNote("baldar", "972501234567")).toMatch(/no record of the order, or its status is returned, failed or stuck: say what you found AND set handoff to "needs_human_action/);

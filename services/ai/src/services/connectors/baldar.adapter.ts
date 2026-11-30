@@ -228,6 +228,43 @@ const created = new Map<string, { at: number; result: unknown }>();
 const digitsOf = (s: unknown) => String(s ?? "").replace(/\D/g, "");
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
+/** The note for a search that cannot pick the customer's rows: the model passes the order number or the name. */
+export const NO_PHONE_NOTE = "these delivery records carry no phone, so a phone cannot find them: pass the customer's order number as the reference, or their name";
+export const ASK_NOTE = "pass the customer's phone or name to see their deliveries";
+const looksLikePhone = (v: unknown) => /^(?:0|972)\d{8,9}$/.test(digitsOf(v));
+
+/**
+ * The customer's own rows (2026-11-30, Teva's records: Receiver, ExeTime, DeliveryNumber, Barcode, CustomerDeliveryNo,
+ * DeliveryStatus, CauseName, StatusName, ... and no phone at all).
+ *  - The order number she gave: CustomerDeliveryNo (the store's number for the shipment) exactly, digits compared;
+ *    only when no row has it there, any field as a whole token.
+ *  - Her phone: the last 9 digits in any field, only when the rows carry a phone at all.
+ *  - Her name: a substring of any field (Receiver), as the fallback.
+ * rows null: nothing to pick by. A phone-only search on rows with no phone is that case: it says why (a note), and
+ * it is never a "no record" verdict.
+ */
+export function pickCustomerRows<R extends Record<string, unknown>>(rows: R[], by: { phone: string; name: string; reference: string }): { rows: R[] | null; note?: string } {
+  const refDigits = digitsOf(by.reference);
+  const exact = by.reference ? rows.filter((r) => { const v = r.CustomerDeliveryNo ?? r.customerDeliveryNo; return v != null && (String(v).trim() === by.reference || (!!refDigits && digitsOf(v) === refDigits)); }) : [];
+  const token = by.reference && !exact.length ? rows.filter((r) => Object.values(r).some((v) => new RegExp(`(?<![\\w])${by.reference.replace(/[-]/g, "\\-")}(?![\\w])`).test(String(v)))) : [];
+  const byRef = exact.length ? exact : token;
+  const phonesInRows = rows.some((r) => Object.values(r).some(looksLikePhone));
+  const byPhone = by.phone.length >= 9 && phonesInRows ? rows.filter((r) => Object.values(r).some((v) => digitsOf(v).replace(/^972/, "0").endsWith(by.phone.slice(-9)))) : [];
+  const byName = by.name.length >= 2 ? rows.filter((r) => Object.values(r).some((v) => String(v).includes(by.name))) : [];
+  const usable = !!by.reference || (by.phone.length >= 9 && phonesInRows) || by.name.length >= 2;
+  if (!usable) return { rows: null, note: by.phone.length >= 9 && !phonesInRows ? NO_PHONE_NOTE : ASK_NOTE };
+  // The courier's own order (newest first) is kept.
+  const keep = new Set([...byRef, ...byPhone, ...byName]);
+  return { rows: rows.filter((r) => keep.has(r)) };
+}
+
+/** A row with its status (StatusName, CauseName) and its date (ExeTime) named plainly, beside the raw fields. */
+function withStatusAndDate(r: Record<string, unknown>): Record<string, unknown> {
+  const status = [r.StatusName, r.CauseName].map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+  const date = String(r.ExeTime ?? "").trim();
+  return { ...(status ? { status } : {}), ...(date ? { date } : {}), ...r };
+}
+
 function creds(credentials: Record<string, any>): { url: string; code: string } {
   const url = serviceUrl(credentials.serverUrl ?? credentials.server_url);
   const code = String(credentials.customerCode ?? credentials.customer_code ?? "").trim();
@@ -279,16 +316,13 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
         let rows = parseRecords(text);
         const phone = digitsOf(args.phone).replace(/^972/, "0");
         const name = String(args.name ?? "").trim();
-        // The order number the customer gave (2026-11-30, Teva): a shipment under another phone still names it.
         const reference = /^[\w-]{3,40}$/.test(String(args.reference ?? "").trim()) ? String(args.reference).trim() : "";
-        const byRef = (r: Record<string, unknown>) => !!reference && Object.values(r).some((v) => new RegExp(`(?<![\\w])${reference.replace(/[-]/g, "\\-")}(?![\\w])`).test(String(v)));
-        // Only the customer's own: by phone (the last 9 digits) or the order number they gave, else by name; never the
-        // whole list for a customer.
-        if (phone.length >= 9) rows = rows.filter((r) => byRef(r) || Object.values(r).some((v) => digitsOf(v).replace(/^972/, "0").endsWith(phone.slice(-9))));
-        else if (reference) rows = rows.filter(byRef);
-        else if (name.length >= 2) rows = rows.filter((r) => Object.values(r).some((v) => String(v).includes(name)));
-        else if (ctx.conversationId) return { from, to, count: rows.length, deliveries: [], note: "pass the customer's phone or name to see their deliveries" };
-        return { from, to, count: rows.length, deliveries: rows.slice(0, 10) };
+        const picked = pickCustomerRows(rows, { phone, name, reference });
+        if (picked.rows === null) {
+          // Nothing to tell her deliveries apart by: never the whole list for a customer, and no verdict either.
+          if (ctx.conversationId) return { from, to, count: rows.length, deliveries: [], note: picked.note };
+        } else rows = picked.rows;
+        return { from, to, count: rows.length, deliveries: rows.slice(0, 10).map(withStatusAndDate), ...(picked.note ? { note: picked.note } : {}) };
       }
       case "create_delivery": {
         const key = idempotencyKey({ tenantId: ctx.tenantId, conversationId: ctx.conversationId ?? null, toolName, args } as any);

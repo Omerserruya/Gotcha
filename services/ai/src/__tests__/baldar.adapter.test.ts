@@ -96,6 +96,27 @@ describe("★ Baldar tools", () => {
     const byRef: any = await run("baldar.list_recent_deliveries", { reference: "2611180" }, f);
     expect(byRef.deliveries.map((r: any) => r.num)).toEqual(["2"]);
   });
+  it("★ Teva's record shape (no phone field): the order number on CustomerDeliveryNo, the name as a fallback, a phone alone is no search", async () => {
+    const row = (n: string, receiver: string, cdn: string, status: string, cause: string) => `<Row><Receiver>${receiver}</Receiver><ExeTime>2026-11-20 10:${n}0</ExeTime><DeliveryNumber>54${n}</DeliveryNumber><Barcode>BC${n}</Barcode><CustomerDeliveryNo>${cdn}</CustomerDeliveryNo><DeliveryStatus>${n}</DeliveryStatus><CauseName>${cause}</CauseName><Image1></Image1><Image2></Image2><CustomerCode>270</CustomerCode><StreetName>הרצל</StreetName><HouseNumber>9</HouseNumber><CityName>בנימינה</CityName><SnifCode>1</SnifCode><StatusName>${status}</StatusName><EmploeeyCode>7</EmploeeyCode></Row>`;
+    const rows = `<R>${row("1", "דנה כהן", "2611180", "נמסר", "")}${row("2", "יוסי לוי", "26111801", "בדרך", "")}${row("3", "דנה כהן", "9001", "הוחזר", "כתובת שגויה")}</R>`;
+    const f = server({ GetCustomerRecords: () => resp("GetCustomerRecords", esc(rows)) });
+    // Exact on CustomerDeliveryNo: not the longer 26111801.
+    const byRef: any = await run("baldar.list_recent_deliveries", { reference: "2611180" }, f);
+    expect(byRef.deliveries.map((r: any) => r.DeliveryNumber)).toEqual(["541"]);
+    expect(byRef.deliveries[0]).toMatchObject({ status: "נמסר", date: "2026-11-20 10:10" });
+    // A phone cannot find these rows: with nothing else, no rows and the reason, never "no record".
+    const phoneOnly: any = await run("baldar.list_recent_deliveries", { phone: "0501234567" }, f);
+    expect(phoneOnly.deliveries).toEqual([]);
+    expect(phoneOnly.note).toMatch(/carry no phone/);
+    // The name as the fallback, with the status and its cause named.
+    const byName: any = await run("baldar.list_recent_deliveries", { phone: "0501234567", name: "דנה כהן" }, f);
+    expect(byName.deliveries.map((r: any) => r.DeliveryNumber)).toEqual(["541", "543"]);
+    expect(byName.deliveries[1].status).toBe("הוחזר, כתובת שגויה");
+    // A reference that matches nothing is a real "none".
+    const none: any = await run("baldar.list_recent_deliveries", { reference: "7777777" }, f);
+    expect(none.deliveries).toEqual([]);
+    expect(none.note).toBeUndefined();
+  });
   it("create_delivery: SaveData with the customer code; the same arguments again return the first result", async () => {
     const save = vi.fn((b: string) => resp("SaveData", "987654"));
     const f = server({ SaveData: save });
