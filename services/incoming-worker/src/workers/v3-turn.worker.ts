@@ -39,6 +39,8 @@ import {
   V3_INFLIGHT_RETRY_MS,
   v3TurnQueue,
   type V3TurnJob,
+  readChannelHandovers,
+  withOwnerHandoverMessage,
 } from "@chatcenter/shared";
 import { buildSendContext, escalateToHuman, getBusinessHoursState } from "../services/ai-bot.service";
 
@@ -461,18 +463,27 @@ export async function writeOutbox(args: { tenantId: string; conversationId: stri
   return row.id;
 }
 
+/** The customer line of a hand-over on this account: the owner's message in "message" mode, else the engine's line. */
+export function handoverCustomerLine(setting: { mode: string; message: string | null } | undefined, customerLine: string | undefined): string | undefined {
+  return setting?.mode === "message" && setting.message ? withOwnerHandoverMessage(customerLine, setting.message) : customerLine;
+}
+
 async function handoff(args: { tenantId: string; conversationId: string; aiAgentId: string; turnId: string; case: string; summary?: string; customerLine?: string }): Promise<void> {
   const c = await loadConversation(args.tenantId, args.conversationId);
   const ctx = c ? buildSendContext(c) : null;
   if (!c || !ctx) return;
   const agent = await prisma.aIAgent.findUnique({ where: { id: args.aiAgentId }, select: { escalationMessage: true } });
+  // The account's hand-over (2026-11-30, per channel): "message" says the owner's text in place of the fixed line.
+  // A step's own hand-over message still wins (escalateToHuman reads it first).
+  const setting = c.channelAccountId ? (await readChannelHandovers(args.tenantId))[c.channelAccountId] : undefined;
+  const customerLine = handoverCustomerLine(setting, args.customerLine);
   let part = 1;
   await escalateToHuman(args.tenantId, args.conversationId, ctx, agent?.escalationMessage ?? "", args.aiAgentId, {
     case: args.case,
     summary: args.summary,
     // The brain does not announce; the worker does.
     notify: true,
-    customerLine: args.customerLine,
+    customerLine,
     viaOutbox: async (text, metadata) => {
       await writeOutbox({ tenantId: args.tenantId, conversationId: args.conversationId, turnId: args.turnId, body: text, part: part++, metadata: { ...metadata, engine: "v3", turnId: args.turnId } });
     },
