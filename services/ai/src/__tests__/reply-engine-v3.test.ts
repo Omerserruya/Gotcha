@@ -3293,3 +3293,28 @@ describe("★ Teva x3 on 6f16496a: on a delivery question a waiting status hands
     expect(courierLeavesHerStuck(row, { orderDate: new Date("2026-11-29T10:00:00Z"), now: Date.parse("2026-11-30T12:00:00Z") })).toBeNull();
   });
 });
+
+describe("★ Teva's turn exactly: three inbound rows, the last multi-line (81b6d6b8 x3 on prod: 0 of 3 handed over)", () => {
+  const ROWS = ["בנימינה טבע מרקט - אנחנו כאן לכל שאלה", "ערב טוב", "יש לי הזמנה\nעדיין לא קיבלתי אותה\nההזמנה מתאריך 18/11/26\nמס הזמנה 2611180"];
+  const setup = () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    const t = Date.parse("2026-11-29T14:54:26Z");
+    H.history = ROWS.map((body, i) => ({ id: `in${i + 1}`, direction: "INBOUND", body, messageType: "text", createdAt: new Date(t + i * 13_000) }));
+  };
+  const courierRow = { Receiver: "דנה", ExeTime: "2026-11-30 08:00", DeliveryNumber: "541", CustomerDeliveryNo: "2611180", StatusName: "במחסן", CauseName: "", status: "במחסן", date: "2026-11-30 08:00" };
+  const adapter = vi.fn(async (o: any) => (/baldar\./.test(o.toolFunctionName) ? { ok: true, result: { count: 1, deliveries: [courierRow] } } : { ok: true, result: { id: 9002, number: "2611180", status: "completed", date_created: "2026-11-18T10:21:00" } }));
+  for (const [name, reply] of [["run 1", "ההזמנה עדיין במחסן אצל השליח. מצטערים על העיכוב."], ["run 2", "היי, המשלוח עדיין במחסן. מצטערים על העיכוב."], ["run 3", "ההזמנה עדיין במחסן אצל חברת המשלוחים ולא נמסרה. מצטערים על העיכוב."]] as const) {
+    it(`${name}: hands over beside the warehouse statement (with the turn's inbound ids, and with only the last row's text)`, async () => {
+      for (const inbound of [{ inboundIds: ["in1", "in2", "in3"] }, { incomingMessage: ROWS[2] }]) {
+        setup();
+        const d = deps([respond({ reply, claims: [] })], { adapter, knowledge: vi.fn(async () => ""), now: () => Date.parse("2026-11-29T15:00:00Z") } as any);
+        const r = await runV3Turn({ ...IN, ...inbound } as any, d);
+        expect((r.trace as any).courierPrefetch, JSON.stringify(inbound)).toMatchObject({ ok: true });
+        expect((r.trace as any).courierStuck, JSON.stringify(inbound)).toBe("went_wrong");
+        expect(r.reply).toContain("במחסן");
+        expect(r.reply).toContain(HAND);
+      }
+    });
+  }
+});

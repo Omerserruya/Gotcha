@@ -112,3 +112,14 @@ describe("★ the order's date is the earliest known; a failed lookup is never t
     for (const t of ["המשלוח מופיע במחסן.", "ההזמנה נמסרה ב-26.11.", "אם התשלום נכשל, אפשר לנסות שוב בקופה."]) expect(TOOL_FAILURE_TALK.test(t), t).toBe(false);
   });
 });
+
+describe("★ on a delivery question only a moving delivery is an answer (81b6d6b8 x3: the status words did not match)", () => {
+  it("received, handled, warehouse, delivered-but-not-received: a person; out for delivery or on its way: an answer", async () => {
+    const { courierLeavesHerStuck } = await import("../services/reply-engine/v3/engine");
+    const row = (status: string) => [`{"count":1,"deliveries":[{"status":"${status}","StatusName":"${status}","DeliveryNumber":"541"}]}`];
+    for (const s of ["נקלט", "בטיפול", "ממתין לשיבוץ", "במחסן", "נמסר", ""]) expect(courierLeavesHerStuck(row(s), { deliveryAsk: true }), s).toBe("went_wrong");
+    for (const s of ["יצא לחלוקה", "בדרך אליך", "בחלוקה", "Out for delivery"]) expect(courierLeavesHerStuck(row(s), { deliveryAsk: true }), s).toBeNull();
+    // Without a delivery question nothing changes: received is no verdict.
+    expect(courierLeavesHerStuck(row("נקלט"), {})).toBeNull();
+  });
+});
