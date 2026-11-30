@@ -65,6 +65,11 @@
     color: var(--text-primary);
   }
 
+  /* The page's own radios' colour (Channels.module.css), not the browser's blue. */
+  .mode input {
+    accent-color: var(--action-base);
+  }
+
   .message {
     display: flex;
     flex-direction: column;
@@ -94,6 +99,12 @@
     gap: var(--space-6) var(--space-10);
     align-items: center;
     justify-content: space-between;
+  }
+
+  /* The count and Save share the line: .help/.problem take a whole line elsewhere. */
+  .messageBar > .help,
+  .messageBar > .problem {
+    flex-basis: auto;
   }
 
   .save {
