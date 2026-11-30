@@ -25,7 +25,7 @@ const window = typeof globalThis.window !== 'undefined' ? globalThis.window : { 
 const location = typeof globalThis.location !== 'undefined' ? globalThis.location : { pathname: '/', search: '', href: '/' };
 
 class HomeLogic extends React.Component {
-  state = { mg: null, w6: 0, tq: -1, tn: 0, tph: '', uc: 0, faq: 0, biz: 'retail', menu: null, mnav: false, bar: false, offerOpen: false, tstep: 9, sec: '19', typed: null, closed: 14, count: null, ready: true };
+  state = { mg: null, w6: 0, tq: -1, tn: 0, tph: '', uc: 0, faq: 0, biz: 'retail', menu: null, mnav: false, bar: true, offerOpen: false, tstep: 9, sec: '19', typed: null, closed: 14, count: null, ready: true };
   EMBED = false;
   TALK = !!(this.props && this.props.page === 'talk');
   ECOM = !!(this.props && this.props.page === 'ecommerce');
@@ -1413,7 +1413,7 @@ class HomeLogic extends React.Component {
         qs: cur.qs.map((x, i) => ({ key: s.w6 + '-' + i, q: x[0], ask: () => this.ask(i), bg: i === s.tq ? '#FFFFFF' : 'rgba(255,255,255,.5)', bd: i === s.tq ? '#C4552F' : '#DDD5C7' })),
         empty: !qa, hasQ: !!qa, q: qa ? qa[0] : '', dots: s.tph === 'dots', hasA: !!qa && (s.tph === 'typing' || s.tph === 'done'), a: qa ? qa[1].slice(0, s.tn) : '', done: s.tph === 'done',
         down: this.baDown, move: this.baMove, up: this.baUp, key: this.baKey }; })(),
-      bar: { show: s.bar, hide: () => this.setState({ bar: false }) },
+      bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },
       sc: { railLabel: T(b.railLabel), scroll: T('scroll'), moments }, fx: fxv, dots: this.DOTS, night: this.NIGHT
     };
   }

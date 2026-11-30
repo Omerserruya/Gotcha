@@ -239,16 +239,48 @@ if (hostNode.attrs.some((a) => a.name === 'id')) throw new Error('the host eleme
 hostNode.attrs.unshift({ name: 'id', value: 'dc-root' });
 
 /**
- * Omer's decision (2026-11-30): the launch offer is over. Its bar, side tab and
+ * Omer's decision (2026-11-30): the launch offer is over. Its side tab and
  * drawer are cut from the page here, not hidden: hidden, their words still ship
- * in every page's HTML. They are three of the host's own children, each found
+ * in every page's HTML. They are two of the host's own children, each found
  * by the binding that drives it and counted. Their state is turned off too
- * (build-logic.mjs), which keeps the page's top offset at 0.
+ * (build-logic.mjs).
+ *
+ * The bar across the top stays, rewritten (Omer, later the same day): the v8
+ * pages' black, no "Launch offer" badge, the trial's words, and a link to the
+ * app's sign-up instead of the offer page (`topBar`, set in build-logic.mjs).
  */
 {
   const valueOf = (n, name) => (n.attrs || []).find((a) => a.name === name)?.value ?? '';
+  {
+    const bars = hostNode.childNodes.filter((n) => n.tagName === 'div' && valueOf(n, 'style').startsWith('display:{{ bars.offerBar }};'));
+    if (bars.length !== 1) throw new Error(`top bar: expected one, found ${bars.length}`);
+    const bar = bars[0];
+    const style = bar.attrs.find((a) => a.name === 'style');
+    if (style.value.split('background:#8E3418;').length !== 2) throw new Error('top bar: its background moved');
+    style.value = style.value.replace('background:#8E3418;', 'background:#2A2823;');
+    const kids = bar.childNodes.filter((n) => n.tagName);
+    const textOfNode = (n) => (n.childNodes || []).map((c) => (c.nodeName === '#text' ? c.value : textOfNode(c))).join('').trim();
+    const one = (what, is) => {
+      const hits = kids.filter(is);
+      if (hits.length !== 1) throw new Error(`top bar ${what}: expected one, found ${hits.length}`);
+      return hits[0];
+    };
+    const badge = one('badge', (n) => textOfNode(n) === '{{ offer.badge }}');
+    bar.childNodes.splice(bar.childNodes.indexOf(badge), 1);
+    one('text', (n) => textOfNode(n) === '{{ offer.barText }}').childNodes[0].value = '{{ topBar.text }}';
+    const btn = one('button', (n) => valueOf(n, 'onClick') === '{{ goOffer }}' || valueOf(n, 'onclick') === '{{ goOffer }}');
+    btn.tagName = btn.nodeName = 'a';
+    btn.attrs = [{ name: 'href', value: '{{ topBar.href }}' }, ...btn.attrs.filter((a) => a.name.toLowerCase() !== 'onclick')];
+    btn.childNodes = [{ nodeName: '#text', value: '{{ topBar.cta }}', parentNode: btn }];
+    const close = one('close', (n) => valueOf(n, 'title') === 'Close');
+    close.attrs.find((a) => a.name === 'title').value = '{{ topBar.closeLabel }}';
+    // The bar keeps 46px clear at its inline end for this button, but the
+    // design pins the button to the right: in Hebrew it sat on the words.
+    const cs = close.attrs.find((a) => a.name === 'style');
+    if (cs.value.split('position:absolute;right:14px;').length !== 2) throw new Error('top bar close: its position moved');
+    cs.value = cs.value.replace('position:absolute;right:14px;', 'position:absolute;inset-inline-end:14px;');
+  }
   const PROMO = [
-    ['offer bar', (n) => n.tagName === 'div' && valueOf(n, 'style').startsWith('display:{{ bars.offerBar }};')],
     ['offer tab', (n) => n.tagName === 'div' && valueOf(n, 'class') === 'offer-tab'],
     ['offer drawer', (n) => n.tagName === 'sc-if' && /^\{\{\s*offerShown\s*\}\}$/.test(valueOf(n, 'value'))],
   ];

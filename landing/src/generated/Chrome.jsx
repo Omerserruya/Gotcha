@@ -11,6 +11,22 @@ export default function Chrome({ v: $v, children }) {
         {"\n\n  "}
         <div style={$st(`height:${$A($v?.bars?.padTop)};flex:none`)}></div>
         {"\n\n  "}
+        <div style={$st(`display:${$A($v?.bars?.offerBar)};position:fixed;top:0;left:0;right:0;z-index:92;background:#2A2823;color:#FFFFFF;height:38px;box-sizing:content-box;padding-top:var(--safe-top);align-items:center;justify-content:center;gap:16px;padding-inline:24px 46px;flex-wrap:nowrap;overflow:hidden`)}>
+          {"\n    "}
+          {"\n    "}
+          <span style={$st("font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>
+            {$I($v?.topBar?.text)}
+          </span>
+          {"\n    "}
+          <a className="scp0" href={$v?.topBar?.href} style={$st("font-size:12.5px;font-weight:600;color:#FFFFFF;background:rgba(22,21,15,.3);border:1px solid rgba(255,255,255,.42);border-radius:8px;padding:5px 12px;white-space:nowrap;flex:none;cursor:pointer;transition:background .2s ease")}>
+            {$I($v?.topBar?.cta)}
+          </a>
+          {"\n    \n    "}
+          <span className="scp1" onClick={$v?.offer?.hideBar} title={$v?.topBar?.closeLabel} style={$st("position:absolute;inset-inline-end:14px;color:#FFFFFF;opacity:.75;display:flex;cursor:pointer;padding:4px;transition:opacity .2s ease")}>
+            <i data-lucide="x" width="14" height="14" stroke-width="2.4"></i>
+          </span>
+          {"\n  "}
+        </div>
         {"\n\n  "}
         {"\n\n  "}
         {"\n\n  \n  "}
@@ -45,7 +61,7 @@ export default function Chrome({ v: $v, children }) {
                     {$L(g?.items).map((it, $index) => (
                       <React.Fragment key={$index}>
                         {"\n              "}
-                        <div className="scp0" onClick={it?.go} style={$st("display:flex;align-items:center;gap:12px;padding:12px 10px;margin:0 -10px;border-radius:11px;min-height:44px;cursor:pointer")}>
+                        <div className="scp2" onClick={it?.go} style={$st("display:flex;align-items:center;gap:12px;padding:12px 10px;margin:0 -10px;border-radius:11px;min-height:44px;cursor:pointer")}>
                           {"\n                "}
                           <span style={$st("width:18px;flex:none;color:#A29B8E;display:flex")}>
                             <i data-lucide={it?.icon} width="16" height="16" stroke-width="1.9"></i>
@@ -103,7 +119,7 @@ export default function Chrome({ v: $v, children }) {
                   {$L($v?.navItems).map((n, $index) => (
                     <React.Fragment key={$index}>
                       {"\n          "}
-                      <div className="scp0" onClick={n?.click} onMouseEnter={n?.enter} data-nav-item="" style={$st(`display:flex;flex-direction:${$A($v?.navDir)};align-items:center;gap:6px;padding:8px 13px;border-radius:11px;cursor:pointer;flex:none;background:${$A(n?.bg)};color:${$A(n?.fg)}`)}>
+                      <div className="scp2" onClick={n?.click} onMouseEnter={n?.enter} data-nav-item="" style={$st(`display:flex;flex-direction:${$A($v?.navDir)};align-items:center;gap:6px;padding:8px 13px;border-radius:11px;cursor:pointer;flex:none;background:${$A(n?.bg)};color:${$A(n?.fg)}`)}>
                         {"\n            "}
                         <span data-nav-label="" style={$st("font-size:14px;font-weight:500;white-space:nowrap")}>
                           {$I(n?.t)}
@@ -134,7 +150,7 @@ export default function Chrome({ v: $v, children }) {
                     <i data-lucide={$v?.mnavIcon} width="19" height="19" stroke-width="2.2"></i>
                   </div>
                   {"\n          "}
-                  <a className="nav-cta scp1" href="#cta" data-nav-secondary="" style={$st("font-size:13.5px;font-weight:500;background:#16150F;color:#FAF8F4;border:1px solid #16150F;border-radius:11px;padding:10px 16px;white-space:nowrap;transition:background .2s ease,border-color .2s ease")}>
+                  <a className="nav-cta scp3" href="#cta" data-nav-secondary="" style={$st("font-size:13.5px;font-weight:500;background:#16150F;color:#FAF8F4;border:1px solid #16150F;border-radius:11px;padding:10px 16px;white-space:nowrap;transition:background .2s ease,border-color .2s ease")}>
                     {"Book a demo"}
                   </a>
                   {"\n          \n        "}
@@ -175,7 +191,7 @@ export default function Chrome({ v: $v, children }) {
                             {$L(col?.items).map((it, $index) => (
                               <React.Fragment key={$index}>
                                 {"\n                    "}
-                                <div className="scp2" onClick={it?.go} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:32px;cursor:pointer;overflow:hidden")}>
+                                <div className="scp4" onClick={it?.go} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:32px;cursor:pointer;overflow:hidden")}>
                                   {"\n                      "}
                                   <span style={$st("width:17px;flex:none;color:#A29B8E;display:flex")}>
                                     <i data-lucide={it?.icon} width="15" height="15" stroke-width="1.9"></i>
@@ -270,7 +286,7 @@ export default function Chrome({ v: $v, children }) {
               {"\n        "}
               <div style={$st("display:flex;gap:10px;flex:none")}>
                 {"\n          "}
-                <a className="scpn" href="#cta" style={$st("font-size:14px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
+                <a className="scpp" href="#cta" style={$st("font-size:14px;font-weight:500;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
                   {"Start free"}
                 </a>
                 {"\n        "}
@@ -303,7 +319,7 @@ export default function Chrome({ v: $v, children }) {
                   {$L($v?.social).map((so, $index) => (
                     <React.Fragment key={$index}>
                       {"\n              "}
-                      <a className="scpo" href={so?.href} target="_blank" rel="noopener" title={so?.t} style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC;transition:background .2s ease,color .2s ease,border-color .2s ease")}>
+                      <a className="scpq" href={so?.href} target="_blank" rel="noopener" title={so?.t} style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC;transition:background .2s ease,color .2s ease,border-color .2s ease")}>
                         <i data-lucide={so?.icon} width="17" height="17" stroke-width="2"></i>
                       </a>
                       {"\n            "}
@@ -342,7 +358,7 @@ export default function Chrome({ v: $v, children }) {
                         {$L(col?.items).map((li, $index) => (
                           <React.Fragment key={$index}>
                             {"\n                  "}
-                            <div className="scpp" onClick={li?.click} style={$st("font-size:13px;color:#B9B4AC;line-height:1.35;cursor:pointer;transition:color .2s ease")}>
+                            <div className="scpr" onClick={li?.click} style={$st("font-size:13px;color:#B9B4AC;line-height:1.35;cursor:pointer;transition:color .2s ease")}>
                               {$I(li?.t)}
                             </div>
                             {"\n                "}
@@ -362,7 +378,7 @@ export default function Chrome({ v: $v, children }) {
             {"\n\n      "}
             <div className="m-foot-talk" onClick={$v?.goChat} style={$st("padding:0 0 34px;display:flex;align-items:center;justify-content:flex-end;gap:18px;cursor:pointer;flex-wrap:wrap")}>
               {"\n        "}
-              <div className="scpq" style={$st("display:flex;align-items:center;justify-content:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:600;letter-spacing:-0.028em;transition:background .2s ease,color .2s ease,transform .2s cubic-bezier(.2,.75,.2,1)")}>
+              <div className="scps" style={$st("display:flex;align-items:center;justify-content:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:600;letter-spacing:-0.028em;transition:background .2s ease,color .2s ease,transform .2s cubic-bezier(.2,.75,.2,1)")}>
                 {"\n          "}
                 <span>
                   {"Let's talk"}
@@ -412,19 +428,19 @@ export default function Chrome({ v: $v, children }) {
                 {"Ramat Gan"}
               </span>
               {"\n        "}
-              <a className="scpr" href="/legal" style={$st("font-size:12px;color:#9A958D")}>
+              <a className="scpt" href="/legal" style={$st("font-size:12px;color:#9A958D")}>
                 {"Trust Center"}
               </a>
               {"\n        "}
-              <a className="scpr" href="/legal/privacy-policy" style={$st("font-size:12px;color:#9A958D")}>
+              <a className="scpt" href="/legal/privacy-policy" style={$st("font-size:12px;color:#9A958D")}>
                 {"Privacy"}
               </a>
               {"\n        "}
-              <a className="scpr" href="/legal/terms-of-service" style={$st("font-size:12px;color:#9A958D")}>
+              <a className="scpt" href="/legal/terms-of-service" style={$st("font-size:12px;color:#9A958D")}>
                 {"Terms"}
               </a>
               {"\n        "}
-              <a className="scpr" href="/legal/dpa" style={$st("font-size:12px;color:#9A958D")}>
+              <a className="scpt" href="/legal/dpa" style={$st("font-size:12px;color:#9A958D")}>
                 {"DPA"}
               </a>
               {"\n        "}

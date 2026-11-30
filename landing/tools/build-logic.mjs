@@ -77,10 +77,9 @@ src = src.replace(LOGIN_RETURN, `    return {
 
 /* Omer's decision (2026-11-30): the launch offer is over, all of it. The older
    pages (about, security, blog, careers, the product and solution pages, and the
-   chrome of the Trust and Help Centers) lose their bar, their side tab, the
-   drawer, and the navigation's offer item. The design keeps all four on state,
-   so they are turned off there:
-     - the bar starts closed, which also drops the page's 38px offset (padTop);
+   chrome of the Trust and Help Centers) lose their side tab, the drawer, and
+   the navigation's offer item. The design keeps them on state, so they are
+   turned off there (the bar stays open, rewritten, see below):
      - the tab is never shown;
      - the drawer never opens on its own, and nothing else opens it;
      - the navigation has no offer item.
@@ -88,11 +87,13 @@ src = src.replace(LOGIN_RETURN, `    return {
    those swaps and their Hebrew are gone with it.) Each change is counted. */
 {
   const OLD_PROMO_OFF = [
-    ['barOffer: true', 'barOffer: false'],
     ["tabDisplay: st.offerOpen ? 'none' : 'flex',", "tabDisplay: 'none',"],
     ['      if (this.offerDismissed || this.offerShown) return;\n', '      return;\n'],
     [", ['Pricing', null, 'pricing'], ['$1 offer!', null, 'offer']];", ", ['Pricing', null, 'pricing']];"],
   ];
+  // The top bar stays, with the trial's words (Omer, later the same day; dc2jsx.mjs).
+  OLD_PROMO_OFF.push(['      offerShown: st.offerOpen ? true : null,\n',
+    "      offerShown: st.offerOpen ? true : null,\n      topBar: st.lang === 'he'\n        ? { text: '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: 'התחל עכשיו!', href: 'https://app.gotcha.co.il/he/sign-up', closeLabel: 'סגירה' }\n        : { text: '14 days, no commitment, no credit card', cta: 'Start now!', href: 'https://app.gotcha.co.il/en/sign-up', closeLabel: 'Close' },\n"]);
   for (const [from, to] of OLD_PROMO_OFF) {
     if (src.split(from).length - 1 !== 1) throw new Error(`old promo off: expected one ${from.slice(0, 60)}`);
     src = src.replace(from, () => to);

@@ -13,7 +13,7 @@ import { leadPort } from '@/lib/old-lead';
 import UrlSync from '@/components/UrlSync';
 
 class LandingLogic extends React.Component {
-  state = { mnav: false, mgrp: null, menu: null, step: 0, uc: 0, faq: 0, shot: 0, page: (this.props && this.props.initialPage) || 'home', vol: 2, yearly: false, pfaq: 0, biz: 'retail', trade: 0, post: null, lang: (this.props && this.props.initialLang) || 'en', trace: 0, dirCat: 'All integrations', dirQ: '', pcp: 0, pai: 0, ccp: 0, cai: 0, offerOpen: false, barOffer: false, barAnn: true, widget: { q: null, typing: false, acted: false } };
+  state = { mnav: false, mgrp: null, menu: null, step: 0, uc: 0, faq: 0, shot: 0, page: (this.props && this.props.initialPage) || 'home', vol: 2, yearly: false, pfaq: 0, biz: 'retail', trade: 0, post: null, lang: (this.props && this.props.initialLang) || 'en', trace: 0, dirCat: 'All integrations', dirQ: '', pcp: 0, pai: 0, ccp: 0, cai: 0, offerOpen: false, barOffer: true, barAnn: true, widget: { q: null, typing: false, acted: false } };
 
   // The timeline spine is a grey track that fills orange as it passes the reading line,
   // so the colour arrives with the scroll rather than all at once on reveal.
@@ -3116,6 +3116,9 @@ class LandingLogic extends React.Component {
       },
 
       offerShown: st.offerOpen ? true : null,
+      topBar: st.lang === 'he'
+        ? { text: '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: 'התחל עכשיו!', href: 'https://app.gotcha.co.il/he/sign-up', closeLabel: 'סגירה' }
+        : { text: '14 days, no commitment, no credit card', cta: 'Start now!', href: 'https://app.gotcha.co.il/en/sign-up', closeLabel: 'Close' },
       bars: {
         offerBar: st.barOffer ? 'flex' : 'none',
         // with the bar up the page sits below it; closed, everything rises and only the header keeps notch clearance

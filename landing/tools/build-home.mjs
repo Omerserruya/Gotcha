@@ -264,9 +264,32 @@ const HOME_REACT_ATTRS = {
 }
 
 /**
+ * Omer (2026-11-30, later the same day): the bar across the top of every page
+ * comes back with the trial's words and a button to the app's sign-up. The
+ * design's own bar, the same black, with its close button; its words and link
+ * are rebound to `bar.text`, `bar.cta`, `bar.href` (set in the logic below).
+ * Each rebinding is counted, so a moved node fails the build.
+ */
+{
+  const bars = findAll(main, (x) => x.tagName === 'sc-if' && flagOf(x) === 'bar.show');
+  if (bars.length !== 1) throw new Error(`build-home: top bar: expected 1, found ${bars.length}`);
+  const bar = bars[0];
+  const rebind = (what, nodes, n, fix) => {
+    if (nodes.length !== n) throw new Error(`build-home: top bar ${what}: expected ${n}, found ${nodes.length}`);
+    nodes.forEach(fix);
+  };
+  const texts = (re) => { const out = []; walk(bar, (x) => { if (x.nodeName === '#text' && re.test(x.value)) out.push(x); }); return out; };
+  rebind('text', texts(/^\{\{ offer\.barText \}\}$/), 1, (x) => { x.value = '{{ bar.text }}'; });
+  rebind('short text', findAll(bar, (x) => x.tagName === 'span' && attr(x, 'data-bar-short') !== undefined), 1, (x) => { x.childNodes.forEach((c) => { c.value = '{{ bar.text }}'; }); });
+  rebind('button words', texts(/^\{\{ offer\.seeMore \}\}$/), 1, (x) => { x.value = '{{ bar.cta }}'; });
+  const setAttr = (from, to, name) => (x) => { x.attrs.find((a) => a.name === name && a.value === from).value = to; };
+  rebind('link', findAll(bar, (x) => x.tagName === 'a' && attr(x, 'href') === '{{ links.offer }}'), 1, setAttr('{{ links.offer }}', '{{ bar.href }}', 'href'));
+  rebind('close label', findAll(bar, (x) => x.tagName === 'button' && attr(x, 'aria-label') === '{{ offer.closeLabel }}'), 1, setAttr('{{ offer.closeLabel }}', '{{ bar.closeLabel }}', 'aria-label'));
+}
+
+/**
  * Omer's decision (2026-11-30): the launch offer ("first month free") is over,
  * all of it. Cut here, at compile time, so none of its markup ships:
- *   - the bar across the top of every page (and its 38px offset, below);
  *   - the side tab and the drawer it opens;
  *   - on pricing, the plan badges, the gift line under "Start free", and the
  *     pill and badge in the closing section;
@@ -276,7 +299,7 @@ const HOME_REACT_ATTRS = {
  * The logic and dictionary halves are under "logic" and "data". Each cut is
  * counted, so a moved node fails the build instead of shipping the offer.
  */
-export const PROMO_FLAGS = { 'bar.show': 1, 'offer.tabShown': 1, 'offer.open': 1, 'pl.hasGift': 1, 'p.hasGift': 1, isOffer: 1 };
+export const PROMO_FLAGS = { 'offer.tabShown': 1, 'offer.open': 1, 'pl.hasGift': 1, 'p.hasGift': 1, isOffer: 1 };
 {
   const cut = (n) => n.parentNode.childNodes.splice(n.parentNode.childNodes.indexOf(n), 1);
   for (const [flag, n] of Object.entries(PROMO_FLAGS)) {
@@ -360,7 +383,7 @@ if (!helmetCss) throw new Error('build-home: no <style> block in <helmet>');
 // Promotion off (2026-11-30): no bar, so nothing is offset by it. The design
 // does the same at runtime with html[data-nobar]; here the page is served without
 // the gap, before any script runs.
-const { css: designCss, expanded } = expandStyleSelectors(rootAssets(swap(helmetCss.trim(), '--ob: 38px;', '--ob: 0px;')));
+const { css: designCss, expanded } = expandStyleSelectors(rootAssets(helmetCss.trim()));
 const CSS_OUT = path.join(ROOT, 'src/app/(v8)/v8.css');
 fs.mkdirSync(path.dirname(CSS_OUT), { recursive: true });
 fs.writeFileSync(CSS_OUT,
@@ -479,14 +502,14 @@ logic = swap(logic, "T('Every customer interaction, end to end').replace(/,\\s*/
  * Promotion off (Omer, 2026-11-30): the logic half of the cut above.
  *   - The drawer never opens on its own (it waited for the cookie card while
  *     the offer ran; there is no drawer now).
- *   - No bar: it starts closed, so syncPv() marks the page data-nobar too.
+ *   - The top bar stays (see "Omer, later the same day" above): open on load,
+ *     with the trial's words and a button to sign-up.
  *   - The navigation's "First month free!" item, on desktop and in the phone menu.
  *   - The drawer's words, and the pricing page's gift line, badge and pill.
  *   - The pricing FAQ on trials keeps its answer without the offer's sentence.
  * Every string is counted, and the logic is checked for the offer's words last.
  */
 logic = swap(logic, '    if (this.autoOpened || this.state.offerOpen) return;\n', '    return;\n');
-logic = swap(logic, 'mnav: false, bar: true, offerOpen: false', 'mnav: false, bar: false, offerOpen: false');
 logic = swap(logic, ", ['Pricing'], ['First month free!', null, true]];", ", ['Pricing']];");
 logic = swap(logic, "const go = { 'Pricing': 'pricing', 'First month free!': 'offer' }[t]", "const go = { 'Pricing': 'pricing' }[t]");
 logic = swap(logic, ".concat([['Why us', 'why'], ['Pricing', 'pricing'], ['First month free!', 'offer']].map(", ".concat([['Why us', 'why'], ['Pricing', 'pricing']].map(");
@@ -507,6 +530,8 @@ logic = swap(logic, "giftPill: L('חודש ראשון מתנה, ל־50 העסק�
 logic = swap(logic, "endTitle: L('החודש הראשון עלינו', 'Your first month is on us'),", "endTitle: L('14 יום ניסיון', '14-day free trial'),");
 logic = swap(logic, "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),",
   "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),");
+logic = swap(logic, 'bar: { show: s.bar, hide: () => this.setState({ bar: false }) },',
+  "bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },");
 logic = swap(logic, "const offer = this.pageUrl('offer');", "const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');");
 logic = swap(logic, "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים'", "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק'");
 logic = swap(logic, "so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'", "so the credit budget and duration match what you want to evaluate'");

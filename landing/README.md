@@ -154,8 +154,7 @@ What differs from the older port:
     from the contact-page form. A 409 counts as sent. Any other failure keeps
     the form filled and shows the error line.
   - The launch offer ("first month free") is over (Omer, 2026-11-30), on every
-    page of both designs. Cut at compile time, not hidden: the bar and its 38px
-    offset, the side tab and drawer, the navigation item, pricing's gift badge,
+    page of both designs. Cut at compile time, not hidden: the side tab and drawer, the navigation item, pricing's gift badge,
     line and pill, and the offer page's branch (`PROMO_FLAGS`, and the logic and
     dictionary halves, in build-home.mjs; the older pages in dc2jsx.mjs and
     build-logic.mjs). The build fails if the words "first month free" are left
@@ -164,6 +163,11 @@ What differs from the older port:
     every link to the offer goes to pricing (`src/lib/home-links.ts`). Pricing's
     closing section offers the 14-day trial instead, and every "Start free" on
     pricing opens the app's sign-up (`app.gotcha.co.il/{he,en}/sign-up`).
+  - The bar across the top of every page stays, rewritten (Omer, 2026-11-30):
+    the v8 black, the trial's words ("14 days, no commitment, no credit card")
+    and "Start now!" opening the app's sign-up in the page's language. Its words
+    and link are rebound in build-home.mjs (v8) and dc2jsx.mjs plus
+    build-logic.mjs (older pages, `topBar`), each counted.
   - The v8 contact form (talk, why, offer, pricing) sends with the page's source
     (`landing-contact`, `-why`, `-offer`, `-pricing`).
   - Pricing keeps the design's layout and copy with billing's numbers:

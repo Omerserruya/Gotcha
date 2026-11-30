@@ -79,6 +79,34 @@ export default function HomeTemplate({ v: $v }) {
     </div>
     <div data-site="main" dir="rtl" lang="he" style={$st("position:relative;z-index:1;max-width:100%;overflow-x:clip")}>
       {"\n\n  "}
+      {$v?.bar?.show ? (
+        <>
+        {"\n    "}
+        <div data-bar="" style={$st("position:fixed;top:var(--pvo);left:0;right:0;z-index:92;height:38px;background:#2A2823;color:#FFFFFF;display:flex;align-items:center;justify-content:center;gap:16px;padding:0 46px 0 24px;overflow:hidden")}>
+          {"\n      \n      "}
+          <span data-bar-text="" style={$st("font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>
+            {$I($v?.bar?.text)}
+          </span>
+          <span data-bar-short="" style={$st("display:none;font-size:13px;font-weight:600;white-space:nowrap")}>
+            {$I($v?.bar?.text)}
+          </span>
+          {"\n      "}
+          <a className="scp0" href={$v?.bar?.href} style={$st("display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:#FFFFFF;background:rgba(196,85,47,.18);border:1px solid #E8946E;border-radius:8px;padding:5px 12px;white-space:nowrap;flex:none")}>
+            <span aria-hidden="true" style={$st("width:6px;height:6px;border-radius:50%;background:#E8946E;box-shadow:0 0 0 3px rgba(232,148,110,.25)")}></span>
+            {$I($v?.bar?.cta)}
+            <span aria-hidden="true" style={$st("color:#E8946E")}>
+              {"←"}
+            </span>
+          </a>
+          {"\n      "}
+          <button className="scp1" type="button" onClick={$v?.bar?.hide} aria-label={$v?.bar?.closeLabel} style={$st("position:absolute;left:12px;width:28px;height:28px;border:0;background:none;color:#FFFFFF;opacity:.75;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0")}>
+            <i data-lucide="x" style={$st("width:14px;height:14px")}></i>
+          </button>
+          {"\n    "}
+        </div>
+        {"\n  "}
+        </>
+      ) : null}
       {"\n\n  "}
       <div onMouseLeave={$v?.nav?.close} style={$st("position:fixed;top:calc(var(--pvo) + var(--ob) + 14px);left:0;right:0;z-index:90;padding:0 18px;pointer-events:none")}>
         {"\n    "}
@@ -99,7 +127,7 @@ export default function HomeTemplate({ v: $v }) {
               {$L($v?.nav?.items).map((n, $index) => (
                 <React.Fragment key={$index}>
                   {"\n            "}
-                  <button className="scp0" type="button" onClick={n?.click} onMouseEnter={n?.enter} aria-expanded={n?.open} style={$st(`display:flex;align-items:center;gap:6px;padding:8px 13px;border:0;border-radius:11px;background:${$A(n?.bg)};font-size:14.5px;font-weight:${$A(n?.weight)};color:${$A(n?.fg)};white-space:nowrap;cursor:pointer`)}>
+                  <button className="scp2" type="button" onClick={n?.click} onMouseEnter={n?.enter} aria-expanded={n?.open} style={$st(`display:flex;align-items:center;gap:6px;padding:8px 13px;border:0;border-radius:11px;background:${$A(n?.bg)};font-size:14.5px;font-weight:${$A(n?.weight)};color:${$A(n?.fg)};white-space:nowrap;cursor:pointer`)}>
                     {$I(n?.t)}
                     {n?.hasMenu ? (
                       <>
@@ -117,7 +145,7 @@ export default function HomeTemplate({ v: $v }) {
             {"\n        "}
             <div style={$st("margin-inline-start:auto;display:flex;align-items:center;gap:14px;flex:none")}>
               {"\n          "}
-              <a className="scp1" data-nav-login="" href={$v?.portLinks?.login} style={$st("font-size:14px;color:inherit;border-bottom:1px solid currentColor;padding-bottom:1px;white-space:nowrap")}>
+              <a className="scp3" data-nav-login="" href={$v?.portLinks?.login} style={$st("font-size:14px;color:inherit;border-bottom:1px solid currentColor;padding-bottom:1px;white-space:nowrap")}>
                 {$I($v?.nav?.login)}
               </a>
               {"\n          "}
@@ -125,7 +153,7 @@ export default function HomeTemplate({ v: $v }) {
                 <i data-lucide={$v?.nav?.burgerIcon} style={$st("width:19px;height:19px")}></i>
               </button>
               {"\n          "}
-              <a className="scp2" data-nav-cta="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("font-size:14px;font-weight:600;background:#16150F;color:#FAF8F4;border-radius:12px;padding:11px 18px;white-space:nowrap")}>
+              <a className="scp4" data-nav-cta="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("font-size:14px;font-weight:600;background:#16150F;color:#FAF8F4;border-radius:12px;padding:11px 18px;white-space:nowrap")}>
                 {$I($v?.nav?.cta)}
               </a>
               {"\n        "}
@@ -167,7 +195,7 @@ export default function HomeTemplate({ v: $v }) {
                         {$L(col?.items).map((it, $index) => (
                           <React.Fragment key={$index}>
                             {"\n                    "}
-                            <a className="scp3" href={it?.href} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:34px;color:#16150F")}>
+                            <a className="scp5" href={it?.href} style={$st("display:flex;align-items:center;gap:10px;padding:8px 9px;margin:0 -9px;border-radius:9px;min-height:34px;color:#16150F")}>
                               {"\n                      "}
                               <span style={$st("width:16px;height:16px;flex:none;color:#A29B8E;display:flex")}>
                                 <i data-lucide={it?.icon} style={$st("width:15px;height:15px")}></i>
@@ -266,7 +294,7 @@ export default function HomeTemplate({ v: $v }) {
                     {$L(g?.items).map((it, $index) => (
                       <React.Fragment key={$index}>
                         {"\n                "}
-                        <a className="scp3" href={it?.href} onClick={$v?.nav?.burger} style={$st("display:flex;align-items:center;gap:12px;padding:9px 6px;min-height:48px;border-radius:12px;color:#16150F")}>
+                        <a className="scp5" href={it?.href} onClick={$v?.nav?.burger} style={$st("display:flex;align-items:center;gap:12px;padding:9px 6px;min-height:48px;border-radius:12px;color:#16150F")}>
                           {"\n                  "}
                           <span style={$st("width:32px;height:32px;flex:none;border-radius:10px;background:#FFFFFF;box-shadow:0 0 0 1px #E8E3D9;color:#8E3418;display:flex;align-items:center;justify-content:center")}>
                             <i data-lucide={it?.icon} style={$st("width:15px;height:15px")}></i>
@@ -302,7 +330,7 @@ export default function HomeTemplate({ v: $v }) {
               {$I($v?.nav?.login)}
             </a>
             {"\n        "}
-            <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" onClick={$v?.nav?.burger} style={$st("flex:1.4;text-align:center;font-size:15px;font-weight:600;background:#A8441F;color:#FFFFFF;border-radius:14px;padding:14px")}>
+            <a className="scp6" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" onClick={$v?.nav?.burger} style={$st("flex:1.4;text-align:center;font-size:15px;font-weight:600;background:#A8441F;color:#FFFFFF;border-radius:14px;padding:14px")}>
               {$I($v?.nav?.cta)}
             </a>
             {"\n      "}
@@ -368,7 +396,7 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n        "}
                 <input value={$v?.hero?.site} onChange={$v?.hero?.onSite} type="text" inputMode="url" placeholder={$v?.hero?.placeholder} aria-label={$v?.hero?.aria} style={$st("flex:1;min-width:0;border:0;outline:none;background:transparent;font-size:clamp(16px,1.3vw,19px);padding:16px 6px;color:#16150F;text-align:right")} />
                 {"\n        "}
-                <button className="scp5" type="submit" style={$st("flex:none;min-height:60px;padding:0 28px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:clamp(15px,1.2vw,18px);font-weight:600;cursor:pointer;white-space:nowrap")}>
+                <button className="scp7" type="submit" style={$st("flex:none;min-height:60px;padding:0 28px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:clamp(15px,1.2vw,18px);font-weight:600;cursor:pointer;white-space:nowrap")}>
                   {$I($v?.hero?.button)}
                 </button>
                 {"\n      "}
@@ -1327,7 +1355,7 @@ export default function HomeTemplate({ v: $v }) {
             {$L($v?.wk?.tabs).map((wt, $index) => (
               <React.Fragment key={$index}>
                 {"\n          "}
-                <button className="scp6" type="button" role="tab" aria-selected={wt?.on} onClick={wt?.pick} style={$st(`border:1.5px solid ${$A(wt?.bd)};background:${$A(wt?.bg)};color:${$A(wt?.fg)};border-radius:99px;padding:11px 20px;font-size:15px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .3s ease,color .3s ease,border-color .3s ease`)}>
+                <button className="scp8" type="button" role="tab" aria-selected={wt?.on} onClick={wt?.pick} style={$st(`border:1.5px solid ${$A(wt?.bd)};background:${$A(wt?.bg)};color:${$A(wt?.fg)};border-radius:99px;padding:11px 20px;font-size:15px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .3s ease,color .3s ease,border-color .3s ease`)}>
                   {$I(wt?.t)}
                 </button>
                 {"\n        "}
@@ -1546,7 +1574,7 @@ export default function HomeTemplate({ v: $v }) {
               {"\n        "}
               <div style={$st("display:flex;align-items:center;gap:16px;margin-top:28px;flex-wrap:wrap")}>
                 {"\n          "}
-                <a className="scp7" href="#integrations" style={$st("font-size:15px;font-weight:600;background:#16150F;color:#FAF8F4;border-radius:12px;padding:14px 22px;display:flex;align-items:center;gap:9px;white-space:nowrap")}>
+                <a className="scp9" href="#integrations" style={$st("font-size:15px;font-weight:600;background:#16150F;color:#FAF8F4;border-radius:12px;padding:14px 22px;display:flex;align-items:center;gap:9px;white-space:nowrap")}>
                   {"לכל האינטגרציות "}
                   <span>
                     {"←"}
@@ -1657,13 +1685,13 @@ export default function HomeTemplate({ v: $v }) {
                   {"לראות את זה על העסק שלכם"}
                 </div>
                 {"\n        "}
-                <input className="scp8" name="name" type="text" placeholder="שם *" autoComplete="name" aria-label="שם *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
+                <input className="scpa" name="name" type="text" placeholder="שם *" autoComplete="name" aria-label="שם *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
                 {"\n        "}
-                <input className="scp8" name="phone" type="tel" placeholder="טלפון *" autoComplete="tel" dir="ltr" aria-label="טלפון *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
+                <input className="scpa" name="phone" type="tel" placeholder="טלפון *" autoComplete="tel" dir="ltr" aria-label="טלפון *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
                 {"\n        "}
-                <input className="scp8" name="site" type="text" placeholder="כתובת אתר *" inputMode="url" dir="ltr" aria-label="כתובת אתר *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
+                <input className="scpa" name="site" type="text" placeholder="כתובת אתר *" inputMode="url" dir="ltr" aria-label="כתובת אתר *" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
                 {"\n        "}
-                <input className="scp8" name="mail" type="email" placeholder="מייל" autoComplete="email" dir="ltr" aria-label="מייל" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
+                <input className="scpa" name="mail" type="email" placeholder="מייל" autoComplete="email" dir="ltr" aria-label="מייל" style={$st("background:#FAF8F4;border:1px solid #E8E3D9;border-radius:11px;padding:13px 14px;font-size:15px;color:#16150F;outline:none;width:100%")} />
                 {"\n        "}
                 {$v?.ctaPort?.err ? (
                   <>
@@ -1672,11 +1700,11 @@ export default function HomeTemplate({ v: $v }) {
                   </div>
                   </>
                 ) : null}
-                <button className="scp9" type="submit" style={$st("font-size:15px;font-weight:600;border:0;background:#16150F;color:#F7F5F1;border-radius:11px;padding:14px;cursor:pointer")}>
+                <button className="scpb" type="submit" style={$st("font-size:15px;font-weight:600;border:0;background:#16150F;color:#F7F5F1;border-radius:11px;padding:14px;cursor:pointer")}>
                   {"משאירים פרטים"}
                 </button>
                 {"\n        "}
-                <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("text-align:center;font-size:14px;font-weight:600;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px")}>
+                <a className="scpc" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("text-align:center;font-size:14px;font-weight:600;color:#16150F;border:1px solid #D8D2C6;border-radius:11px;padding:12px")}>
                   {"או לקביעת שיחת דמו"}
                 </a>
                 {"\n        "}
@@ -1717,7 +1745,7 @@ export default function HomeTemplate({ v: $v }) {
                     {$I($v?.ctaPort?.okBody)}
                   </div>
                   {"\n              "}
-                  <a className="scp2" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                  <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                     {$I($v?.ctaPort?.pick)}
                     <span>
                       {"←"}
@@ -1822,13 +1850,13 @@ export default function HomeTemplate({ v: $v }) {
                       {$I($v?.tk?.formNote)}
                     </div>
                     {"\n              "}
-                    <input className="scp8" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
                     {$v?.tk?.err ? (
                       <>
@@ -1838,11 +1866,11 @@ export default function HomeTemplate({ v: $v }) {
                       </>
                     ) : null}
                     {"\n              "}
-                    <button className="scp5" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
+                    <button className="scp7" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
                       {$I($v?.tk?.submitT)}
                     </button>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
+                    <a className="scpc" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
                       {$I($v?.tk?.demo)}
                     </a>
                     {"\n              "}
@@ -1879,7 +1907,7 @@ export default function HomeTemplate({ v: $v }) {
                       {$I($v?.tk?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scp2" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.tk?.pick)}
                       <span>
                         {"←"}
@@ -1931,7 +1959,7 @@ export default function HomeTemplate({ v: $v }) {
                       {"\n            "}
                     </div>
                     {"\n            "}
-                    <a className="scp2" href={w?.href} target="_blank" rel="noopener" style={$st("display:flex;align-items:center;gap:10px;min-height:58px;padding:0 28px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600;white-space:nowrap")}>
+                    <a className="scp4" href={w?.href} target="_blank" rel="noopener" style={$st("display:flex;align-items:center;gap:10px;min-height:58px;padding:0 28px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600;white-space:nowrap")}>
                       {$I(w?.cta)}
                       <span>
                         {"←"}
@@ -2006,11 +2034,11 @@ export default function HomeTemplate({ v: $v }) {
               {"\n        "}
               <div data-ec-pop="" style={$st("margin-top:4vh;display:flex;gap:12px;flex-wrap:wrap")}>
                 {"\n          "}
-                <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;min-height:60px;padding:0 30px;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600")}>
+                <a className="scp6" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;min-height:60px;padding:0 30px;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600")}>
                   {$I($v?.ec?.demo)}
                 </a>
                 {"\n          "}
-                <a className="scpb" href={$v?.links?.talk} style={$st("display:flex;align-items:center;min-height:60px;padding:0 28px;border-radius:16px;border:1.5px solid #16150F;color:#16150F;font-size:17px;font-weight:600")}>
+                <a className="scpd" href={$v?.links?.talk} style={$st("display:flex;align-items:center;min-height:60px;padding:0 28px;border-radius:16px;border:1.5px solid #16150F;color:#16150F;font-size:17px;font-weight:600")}>
                   {$I($v?.ec?.start)}
                 </a>
                 {"\n        "}
@@ -2125,7 +2153,7 @@ export default function HomeTemplate({ v: $v }) {
               {$L($v?.ec?.feats).map((f, $index) => (
                 <React.Fragment key={$index}>
                   {"\n          "}
-                  <a className="scpc" data-ec-feat="" href={f?.href} style={$st(`display:flex;flex-direction:column;gap:16px;min-height:clamp(260px,36vh,380px);padding:clamp(26px,3vw,46px);border-radius:34px;background:${$A(f?.bg)};color:#16150F;box-shadow:0 50px 90px -60px rgba(22,21,15,.45)`)}>
+                  <a className="scpe" data-ec-feat="" href={f?.href} style={$st(`display:flex;flex-direction:column;gap:16px;min-height:clamp(260px,36vh,380px);padding:clamp(26px,3vw,46px);border-radius:34px;background:${$A(f?.bg)};color:#16150F;box-shadow:0 50px 90px -60px rgba(22,21,15,.45)`)}>
                     {"\n            "}
                     <span style={$st(`width:64px;height:64px;border-radius:20px;background:#FFFFFF;color:${$A(f?.ic)};display:flex;align-items:center;justify-content:center;box-shadow:0 20px 40px -24px rgba(22,21,15,.4)`)}>
                       <i data-lucide={f?.icon} style={$st("width:28px;height:28px")}></i>
@@ -2286,7 +2314,7 @@ export default function HomeTemplate({ v: $v }) {
             {"\n      "}
             <input value={$v?.hero?.site} onChange={$v?.hero?.onSite} type="text" inputMode="url" placeholder={$v?.hero?.placeholder} aria-label={$v?.hero?.aria} style={$st("flex:1;min-width:0;border:0;outline:none;background:transparent;font-size:clamp(16px,1.3vw,19px);padding:16px 6px;color:#16150F;text-align:right")} />
             {"\n      "}
-            <button className="scp5" type="submit" style={$st("flex:none;min-height:60px;padding:0 28px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:clamp(15px,1.2vw,18px);font-weight:600;cursor:pointer;white-space:nowrap")}>
+            <button className="scp7" type="submit" style={$st("flex:none;min-height:60px;padding:0 28px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:clamp(15px,1.2vw,18px);font-weight:600;cursor:pointer;white-space:nowrap")}>
               {$I($v?.hero?.button)}
             </button>
             {"\n    "}
@@ -2305,7 +2333,7 @@ export default function HomeTemplate({ v: $v }) {
             </>
           ) : null}
           {"\n    "}
-          <a className="scpd" data-ec-rise="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:3vh;font-size:15px;font-weight:600;color:#16150F;border-bottom:1.5px solid #16150F;padding-bottom:2px")}>
+          <a className="scpf" data-ec-rise="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:3vh;font-size:15px;font-weight:600;color:#16150F;border-bottom:1.5px solid #16150F;padding-bottom:2px")}>
             {$I($v?.ec?.ctaDemo)}
           </a>
           {"\n  "}
@@ -2339,7 +2367,7 @@ export default function HomeTemplate({ v: $v }) {
               {$I($v?.wy?.sub)}
             </p>
             {"\n      "}
-            <a className="scp4" data-wz-cta="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:3vh;display:inline-flex;align-items:center;gap:12px;min-height:60px;padding:0 32px;border-radius:18px;background:#A8441F;color:#FFFFFF;font-size:18px;font-weight:600")}>
+            <a className="scp6" data-wz-cta="" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:3vh;display:inline-flex;align-items:center;gap:12px;min-height:60px;padding:0 32px;border-radius:18px;background:#A8441F;color:#FFFFFF;font-size:18px;font-weight:600")}>
               {$I($v?.wy?.cta)}
               <span>
                 {$I($v?.wy?.arrow)}
@@ -3158,13 +3186,13 @@ export default function HomeTemplate({ v: $v }) {
                       {$I($v?.tk?.formNote)}
                     </div>
                     {"\n              "}
-                    <input className="scp8" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
-                    <input className="scp8" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                    <input className="scpa" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                     {"\n              "}
                     {$v?.tk?.err ? (
                       <>
@@ -3174,11 +3202,11 @@ export default function HomeTemplate({ v: $v }) {
                       </>
                     ) : null}
                     {"\n              "}
-                    <button className="scp5" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
+                    <button className="scp7" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
                       {$I($v?.tk?.submitT)}
                     </button>
                     {"\n              "}
-                    <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
+                    <a className="scpc" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
                       {$I($v?.tk?.demo)}
                     </a>
                     {"\n              "}
@@ -3215,7 +3243,7 @@ export default function HomeTemplate({ v: $v }) {
                       {$I($v?.tk?.okBody)}
                     </div>
                     {"\n              "}
-                    <a className="scp2" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                    <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                       {$I($v?.tk?.pick)}
                       <span>
                         {"←"}
@@ -3402,7 +3430,7 @@ export default function HomeTemplate({ v: $v }) {
                     {"\n          "}
                   </div>
                   {"\n          "}
-                  <a className="scpe" href={pl?.href} style={$st(`display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;min-height:58px;border-radius:16px;padding:10px 18px;background:${$A(pl?.btnBg)};color:${$A(pl?.btnFg)};border:1.5px solid ${$A(pl?.btnBd)};font-size:17px;font-weight:600;text-align:center`)}>
+                  <a className="scpg" href={pl?.href} style={$st(`display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;min-height:58px;border-radius:16px;padding:10px 18px;background:${$A(pl?.btnBg)};color:${$A(pl?.btnFg)};border:1.5px solid ${$A(pl?.btnBd)};font-size:17px;font-weight:600;text-align:center`)}>
                     {"\n            "}
                     <span>
                       {$I(pl?.cta)}
@@ -3590,7 +3618,7 @@ export default function HomeTemplate({ v: $v }) {
                     {"\n            "}
                     <div style={$st(`padding:16px 18px;border-inline-start:1px solid #F3EFE8;background:${$A(p?.bg)}`)}>
                       {"\n              "}
-                      <a className="scpe" href={p?.href} style={$st(`display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;border-radius:14px;padding:8px 10px;background:${$A(p?.btnBg)};color:${$A(p?.btnFg)};border:1.5px solid ${$A(p?.btnBd)};font-size:15px;font-weight:600;text-align:center`)}>
+                      <a className="scpg" href={p?.href} style={$st(`display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52px;border-radius:14px;padding:8px 10px;background:${$A(p?.btnBg)};color:${$A(p?.btnFg)};border:1.5px solid ${$A(p?.btnBd)};font-size:15px;font-weight:600;text-align:center`)}>
                         <span>
                           {$I(p?.cta)}
                         </span>
@@ -3628,13 +3656,13 @@ export default function HomeTemplate({ v: $v }) {
                     {$I($v?.pr?.fLead)}
                   </div>
                   {"\n              "}
-                  <input className="scp8" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                  <input className="scpa" name="name" type="text" autoComplete="name" placeholder={$v?.tk?.phName} aria-label={$v?.tk?.phName} onChange={$v?.tk?.clearErr} style={$st(`background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bName)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                   {"\n              "}
-                  <input className="scp8" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                  <input className="scpa" name="phone" type="tel" autoComplete="tel" dir="ltr" placeholder={$v?.tk?.phPhone} aria-label={$v?.tk?.phPhone} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bPhone)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                   {"\n              "}
-                  <input className="scp8" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                  <input className="scpa" name="site" type="text" inputMode="url" dir="ltr" placeholder={$v?.tk?.phSite} aria-label={$v?.tk?.phSite} onChange={$v?.tk?.clearErr} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid ${$A($v?.tk?.bSite)};border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                   {"\n              "}
-                  <input className="scp8" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
+                  <input className="scpa" name="mail" type="email" autoComplete="email" dir="ltr" placeholder={$v?.tk?.phMail} aria-label={$v?.tk?.phMail} style={$st(`text-align:${$A($v?.tk?.inAlign)};background:#FAF8F4;border:1.5px solid #E8E3D9;border-radius:14px;padding:16px;font-size:16px;color:#16150F;outline:none;width:100%`)} />
                   {"\n              "}
                   {$v?.tk?.err ? (
                     <>
@@ -3644,11 +3672,11 @@ export default function HomeTemplate({ v: $v }) {
                     </>
                   ) : null}
                   {"\n              "}
-                  <button className="scp5" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
+                  <button className="scp7" type="submit" style={$st("margin-top:4px;min-height:58px;border:0;border-radius:16px;background:#A8441F;color:#FFFFFF;font-size:17px;font-weight:600;cursor:pointer")}>
                     {$I($v?.pr?.fSubmit)}
                   </button>
                   {"\n              "}
-                  <a className="scpa" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
+                  <a className="scpc" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("display:flex;align-items:center;justify-content:center;min-height:52px;border:1.5px solid #D8D2C6;border-radius:16px;font-size:15px;font-weight:600;color:#16150F")}>
                     {$I($v?.tk?.demo)}
                   </a>
                   {"\n              "}
@@ -3678,7 +3706,7 @@ export default function HomeTemplate({ v: $v }) {
                     {$I($v?.tk?.okBody)}
                   </div>
                   {"\n              "}
-                  <a className="scp2" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
+                  <a className="scp4" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("margin-top:6px;display:flex;align-items:center;gap:10px;min-height:56px;padding:0 26px;border-radius:16px;background:#16150F;color:#FAF8F4;font-size:16px;font-weight:600")}>
                     {$I($v?.tk?.pick)}
                     <span>
                       {"←"}
@@ -3741,7 +3769,7 @@ export default function HomeTemplate({ v: $v }) {
                 {$I($v?.pr?.cuBody)}
               </p>
               {"\n        "}
-              <a className="scp7" href={$v?.pr?.cuHref} style={$st("margin-top:4vh;display:inline-flex;align-items:center;min-height:56px;padding:0 28px;border-radius:16px;background:#FAF8F4;color:#16150F;font-size:16px;font-weight:600")}>
+              <a className="scp9" href={$v?.pr?.cuHref} style={$st("margin-top:4vh;display:inline-flex;align-items:center;min-height:56px;padding:0 28px;border-radius:16px;background:#FAF8F4;color:#16150F;font-size:16px;font-weight:600")}>
                 {$I($v?.pr?.cuCta)}
               </a>
               {"\n      "}
@@ -3822,11 +3850,11 @@ export default function HomeTemplate({ v: $v }) {
           {"\n    "}
           <div style={$st("margin-top:5vh;display:flex;gap:14px;flex-wrap:wrap;justify-content:center")}>
             {"\n      "}
-            <a className="scp7" href={$v?.pr?.offer} style={$st("min-height:72px;padding:0 36px;border-radius:18px;font-size:19px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:12px;background:#A8441F;color:#FFFFFF")}>
+            <a className="scp9" href={$v?.pr?.offer} style={$st("min-height:72px;padding:0 36px;border-radius:18px;font-size:19px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:12px;background:#A8441F;color:#FFFFFF")}>
               {$I($v?.pr?.endCta)}
             </a>
             {"\n      "}
-            <a className="scpf" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("min-height:72px;padding:0 36px;border-radius:18px;font-size:19px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;border:1.5px solid rgba(250,248,244,.5);color:#FAF8F4")}>
+            <a className="scph" href="https://calendar.app.google/pwKViwkRwQTeibnX9" target="_blank" rel="noopener" style={$st("min-height:72px;padding:0 36px;border-radius:18px;font-size:19px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;border:1.5px solid rgba(250,248,244,.5);color:#FAF8F4")}>
               {$I($v?.pr?.demo)}
             </a>
             {"\n    "}
@@ -3857,7 +3885,7 @@ export default function HomeTemplate({ v: $v }) {
               {"\n        "}
             </div>
             {"\n        "}
-            <a className="scp7" href={$v?.links?.onboarding} style={$st("font-size:14.5px;font-weight:600;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
+            <a className="scp9" href={$v?.links?.onboarding} style={$st("font-size:14.5px;font-weight:600;background:#F7F5F1;color:#16150F;border-radius:12px;padding:13px 22px;white-space:nowrap")}>
               {"התחילו בחינם"}
             </a>
             {"\n      "}
@@ -3884,15 +3912,15 @@ export default function HomeTemplate({ v: $v }) {
               {"\n          "}
               <div style={$st("display:flex;gap:8px")}>
                 {"\n            "}
-                <a className="scpg" href="https://www.instagram.com/gotcha.co.il/" target="_blank" rel="noopener" title="Instagram" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
+                <a className="scpi" href="https://www.instagram.com/gotcha.co.il/" target="_blank" rel="noopener" title="Instagram" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
                   <i data-lucide="instagram" style={$st("width:17px;height:17px")}></i>
                 </a>
                 {"\n            "}
-                <a className="scpg" href="https://www.facebook.com/gotchainbox" target="_blank" rel="noopener" title="Facebook" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
+                <a className="scpi" href="https://www.facebook.com/gotchainbox" target="_blank" rel="noopener" title="Facebook" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
                   <i data-lucide="facebook" style={$st("width:17px;height:17px")}></i>
                 </a>
                 {"\n            "}
-                <a className="scpg" href="https://www.youtube.com/channel/UCBaxp7m0y5tIjdwkNezrdgA" target="_blank" rel="noopener" title="YouTube" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
+                <a className="scpi" href="https://www.youtube.com/channel/UCBaxp7m0y5tIjdwkNezrdgA" target="_blank" rel="noopener" title="YouTube" style={$st("width:36px;height:36px;border:1px solid #262521;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#B9B4AC")}>
                   <i data-lucide="youtube" style={$st("width:17px;height:17px")}></i>
                 </a>
                 {"\n          "}
@@ -3922,55 +3950,55 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;flex-direction:column;gap:10px;margin-top:16px")}>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_omnichannel} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_omnichannel} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אומניצ'אנל"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_social} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_social} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מעורבות ברשתות"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href="#top" style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href="#top" style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"ברודקאסט בוואטסאפ"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_employee} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_employee} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"העובד החדש שלכם"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_copilot} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_copilot} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"קופיילוט"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_callpilot} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_callpilot} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"קול פיילוט (בטא)"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_knowledge} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_knowledge} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מאגר ידע"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_approvals} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_approvals} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אישורים"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_customers} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_customers} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"לקוחות"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_studio} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_studio} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"סטודיו AI"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_analytics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_analytics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אנליטיקס"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_widget} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_widget} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"ווידג'ט לחנות"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_channels} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_channels} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"ערוצים"}
                   </a>
                   {"\n            "}
@@ -3986,47 +4014,47 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;flex-direction:column;gap:10px;margin-top:16px")}>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_cosmetics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_cosmetics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"קוסמטיקה וטיפוח"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_fashion} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_fashion} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אופנה וביגוד"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_home} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_home} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"בית וריהוט"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_clinics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_clinics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"קליניקות ואסתטיקה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_food} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_food} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מסעדות ועסקים מקומיים"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_electronics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_electronics} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אלקטרוניקה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_jewellery} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_jewellery} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"תכשיטים ומתנות"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_ecommerce} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_ecommerce} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"איקומרס"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_leads} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_leads} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"טיפול בלידים"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_owner} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_owner} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מנהלים לבד"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.psol_agent} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.psol_agent} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"בקו הראשון"}
                   </a>
                   {"\n            "}
@@ -4042,23 +4070,23 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;flex-direction:column;gap:10px;margin-top:16px")}>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"Shopify"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"WooCommerce"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"Zoho"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"monday.com"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pfeat_integrations} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"לכל האינטגרציות"}
                   </a>
                   {"\n            "}
@@ -4074,23 +4102,23 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;flex-direction:column;gap:10px;margin-top:16px")}>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"למה GOTCHA"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מבצע, לא רק עונה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pwhy} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"הגבולות שלכם, לכל פעולה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.ppricing} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.ppricing} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"תמחור לפי שיחה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pco_security} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pco_security} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אבטחה"}
                   </a>
                   {"\n            "}
@@ -4106,23 +4134,23 @@ export default function HomeTemplate({ v: $v }) {
                 {"\n            "}
                 <div style={$st("display:flex;flex-direction:column;gap:10px;margin-top:16px")}>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pco_about} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pco_about} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אודות"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pco_blog} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pco_blog} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"בלוג"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.phelp} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.phelp} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"מרכז עזרה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pco_careers} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pco_careers} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"קריירה"}
                   </a>
                   {"\n              "}
-                  <a className="scph" href={$v?.portLinks?.pco_security} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
+                  <a className="scpj" href={$v?.portLinks?.pco_security} style={$st("font-size:13.5px;color:#B9B4AC;line-height:1.35")}>
                     {"אבטחה"}
                   </a>
                   {"\n            "}
@@ -4136,7 +4164,7 @@ export default function HomeTemplate({ v: $v }) {
           {"\n      "}
           <div style={$st("padding:0 0 34px;display:flex;justify-content:flex-end")}>
             {"\n        "}
-            <a className="scp7" href={$v?.links?.talk} style={$st("display:flex;align-items:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:700;letter-spacing:-0.028em")}>
+            <a className="scp9" href={$v?.links?.talk} style={$st("display:flex;align-items:center;gap:14px;background:#F7F5F1;color:#16150F;border-radius:16px;padding:20px 36px;font-size:26px;font-weight:700;letter-spacing:-0.028em")}>
               <span>
                 {"בואו נדבר"}
               </span>
@@ -4201,15 +4229,15 @@ export default function HomeTemplate({ v: $v }) {
               {"רמת גן"}
             </span>
             {"\n        "}
-            <a className="scpi" href={$v?.portLinks?.plegal_privacy_policy} style={$st("font-size:12.5px;color:#9A958D")}>
+            <a className="scpk" href={$v?.portLinks?.plegal_privacy_policy} style={$st("font-size:12.5px;color:#9A958D")}>
               {"פרטיות"}
             </a>
             {"\n        "}
-            <a className="scpi" href={$v?.portLinks?.plegal_terms_of_service} style={$st("font-size:12.5px;color:#9A958D")}>
+            <a className="scpk" href={$v?.portLinks?.plegal_terms_of_service} style={$st("font-size:12.5px;color:#9A958D")}>
               {"תנאי שימוש"}
             </a>
             {"\n        "}
-            <a className="scpi" href={$v?.portLinks?.plegal_dpa} style={$st("font-size:12.5px;color:#9A958D")}>
+            <a className="scpk" href={$v?.portLinks?.plegal_dpa} style={$st("font-size:12.5px;color:#9A958D")}>
               {"הסכם עיבוד מידע"}
             </a>
             {"\n        "}
