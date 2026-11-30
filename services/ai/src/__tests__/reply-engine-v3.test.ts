@@ -3171,3 +3171,28 @@ describe("★ a voice note in the turn (item 3, 2026-11-30)", () => {
     expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/Never guess what it said/);
   });
 });
+
+describe("★ respond beside a real tool call is not the answer (2026-11-30, replay of Teva's turn: [respond, get_order] in one message)", () => {
+  it("the tool runs, that respond is dropped, and the next respond is the answer", async () => {
+    const both = { content: "", toolCalls: [
+      { id: "r0", type: "function", function: { name: "respond", arguments: JSON.stringify({ reply: "", claims: [], handoff: null }) } },
+      { id: "t1", type: "function", function: { name: "woocommerce.get_order", arguments: JSON.stringify({ order_id: "97837" }) } },
+    ], usage: { input_tokens: 100, output_tokens: 59, total_tokens: 159, cached_tokens: 0 } };
+    const d = deps([both, respond({ reply: "ההזמנה 97837 בטיפול ותצא בקרוב.", claims: [{ kind: "status", value: "processing", sourceId: "T1" }] }, "r2")]);
+    const r = await runV3Turn(say("מה עם ההזמנה 97837?"), d);
+    expect(d.runTools).toHaveBeenCalledTimes(1);
+    expect((d.runTools.mock.calls[0] as any)[1].map((c: any) => c.function.name)).toEqual(["woocommerce.get_order"]);
+    // The assistant message carries only the calls that got a result: no dangling respond call id.
+    const second = (d.generate.mock.calls[1] as any)[0].messages;
+    const asst = second.find((m: any) => m.role === "assistant" && Array.isArray(m.tool_calls));
+    expect(asst.tool_calls.map((c: any) => c.function.name)).toEqual(["woocommerce.get_order"]);
+    expect(r.reply).toContain("ההזמנה 97837 בטיפול");
+    expect((r.trace as any).respondWithTools).toBe(1);
+    expect((r.trace as any).emptyReplyHandoff).toBeUndefined();
+  });
+  it("respond on its own is still final", async () => {
+    const d = deps([respond({ reply: "היי, במה אפשר לעזור?" })], { images: vi.fn(async () => []) });
+    await runV3Turn(say("היי"), d);
+    expect(d.runTools).not.toHaveBeenCalled();
+  });
+});

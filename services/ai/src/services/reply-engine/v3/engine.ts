@@ -1194,9 +1194,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     let r: any;
     try { r = await call(lastCall ? { type: "function", function: { name: "respond" } } : "required"); }
     catch (err: any) { if (err?.name === "CallTimeout") { trace.overBudget = true; handoffWhy = err.message; break; } throw err; }
-    const calls = (r.toolCalls ?? []) as ModelToolCall[];
-    const resp = calls.find((c) => c.function?.name === "respond");
-    if (resp) {
+    const allCalls = (r.toolCalls ?? []) as ModelToolCall[];
+    const resp = allCalls.find((c) => c.function?.name === "respond");
+    // respond beside a real tool call is not the answer (2026-11-30, replay of Teva's turn: [respond, get_order] in one
+    // message; the empty respond was taken as final, get_order never ran, the turn handed over). The tools run, that
+    // respond is dropped, and the round goes on with their results. Only respond on its own (or the forced last call)
+    // is final.
+    const others = allCalls.filter((c) => c.function?.name !== "respond");
+    const final = resp && (!others.length || lastCall);
+    if (resp && !final) (trace as any).respondWithTools = ((trace as any).respondWithTools ?? 0) + 1;
+    const calls = final ? allCalls : others;
+    if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
       if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
