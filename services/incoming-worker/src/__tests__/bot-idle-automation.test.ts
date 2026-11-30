@@ -29,6 +29,7 @@ function matches(row: any, where: any): boolean {
 }
 
 vi.mock("@chatcenter/shared", async () => ({
+  getOutboundAdapter: (ch: string) => (["WHATSAPP", "INSTAGRAM", "MESSENGER", "WEBCHAT", "SHOPIFY_LIVE_CHAT", "EMAIL", "GMAIL", "OUTLOOK"].includes(ch) ? {} : null),
   prisma: {
     conversation: {
       findMany: vi.fn(async (a: any) => { H.reads.push(a); return H.convs.filter((c) => matches(c, a.where)).map((c) => ({ ...c, channelAccount: c.channelAccountId ? { id: c.channelAccountId, channel: c.channel } : null })); }),

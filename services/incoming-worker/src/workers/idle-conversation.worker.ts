@@ -1,4 +1,5 @@
 import { Job } from "bullmq";
+import { getOutboundAdapter } from "@chatcenter/shared";
 import {
   prisma,
   createWorker,
@@ -319,7 +320,7 @@ export async function idleAutomationForTenant(tenantId: string): Promise<{ remin
         select: { direction: true, createdAt: true, messageType: true },
       },
       channelAccount: {
-        select: { id: true, channel: true },
+        select: { id: true, channel: true, isActive: true },
       },
       assignedAgent: {
         select: { id: true, name: true },
@@ -328,6 +329,9 @@ export async function idleAutomationForTenant(tenantId: string): Promise<{ remin
   });
 
   for (const conv of conversations) {
+    // No send where nothing can carry it: an inactive account, or a channel with no sender (2026-11-30, prod: idle
+    // messages on an inactive Instagram account were queued and failed with no error). The close still happens.
+    if (conv.channelAccount && !canSendOn(conv.channelAccount)) (conv as any).channelAccount = null;
     const lastMsg = conv.messages[0];
     if (!lastMsg) continue;
 
@@ -670,9 +674,10 @@ export async function botIdleForTenant(tenantId: string): Promise<{ reminders: n
   for (let at = 0; at < ids.length; at += SWEEP_PAGE) {
     const conversations = await prisma.conversation.findMany({
       where: { tenantId, id: { in: ids.slice(at, at + SWEEP_PAGE) } },
-      select: { id: true, tenantId: true, channel: true, channelAccountId: true, customerExternalId: true, detectedLocale: true, channelAccount: { select: { id: true, channel: true } } },
+      select: { id: true, tenantId: true, channel: true, channelAccountId: true, customerExternalId: true, detectedLocale: true, channelAccount: { select: { id: true, channel: true, isActive: true } } },
     });
     for (const conv of conversations) {
+      if (conv.channelAccount && !canSendOn(conv.channelAccount)) (conv as any).channelAccount = null;
       try {
         const rule = rules[String(conv.channel)];
         const last = await lastNonSystem(conv.id);
@@ -743,6 +748,11 @@ export async function botIdleForTenant(tenantId: string): Promise<{ reminders: n
     }
   }
   return { reminders, closes };
+}
+
+/** A channel account a message can go out on: active, and its channel has a sender. */
+export function canSendOn(acct: { channel: string; isActive?: boolean | null } | null | undefined): boolean {
+  return !!acct && acct.isActive !== false && !!getOutboundAdapter(acct.channel as any);
 }
 
 // ─── Setup Repeatable Job + Start Worker ────────────────────
