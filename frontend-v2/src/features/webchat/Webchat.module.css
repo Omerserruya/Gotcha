@@ -236,6 +236,13 @@
     border-block-end: var(--border-width-thin) solid var(--border-emphasis);
   }
 
+  /* A line of its own in a card: a row's padding and separator, never on the card's edge. */
+  .cardNote {
+    margin: 0;
+    padding: 14px 18px;
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
   .rowBody {
     display: flex;
     flex-direction: column;

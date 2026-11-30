@@ -967,7 +967,8 @@
         "noNumber": "To turn this on, connect a WhatsApp number first.",
         "payment": "To turn this on, the business's WhatsApp account at Meta needs a payment method.",
         "submit": "The message template is sent for Meta's approval in <channels>Settings · Channels</channels>."
-      }
+      },
+      "handoverMoved": "Handing over to a person and continuing on WhatsApp are now set for each channel, in <channels>Channels</channels>."
     },
     "install": {
       "shopify": "Shopify",
@@ -1313,6 +1314,34 @@
     "problem": {
       "inactive_user": "The person you chose is no longer active on the team. Choose someone else.",
       "unreadable": "We couldn’t save this. Choose again who handles the channel.",
+      "forbidden": "Only admins can change this.",
+      "failed": "We couldn’t save this. Try again."
+    }
+  },
+  "handover": {
+    "title": "When the employee hands over to a person",
+    "mode": {
+      "inbox": "Hand over to a person in the inbox",
+      "message": "Hand over with your own message",
+      "none": "Don’t hand over",
+      "whatsapp": "Continue on WhatsApp"
+    },
+    "messageLabel": "The message the customer sees at the hand-over",
+    "count": "{count, number}/{max, number}",
+    "saveMessage": "Save message",
+    "hint": {
+      "none": "The AI employee keeps the conversation. When a customer asks for a person, the team is notified.",
+      "noneWhatsapp": "The AI employee keeps the conversation. When a customer asks for a person, the team is notified and the AI employee offers to continue on WhatsApp.",
+      "whatsapp": "The AI employee offers the customer to continue on WhatsApp, on your main number. If they’d rather not, the conversation goes to a person in the inbox.",
+      "whatsappGone": "No connected WhatsApp number can send right now, so the conversation goes to a person in the inbox."
+    },
+    "saved": "Saved",
+    "problem": {
+      "mode_invalid": "We couldn’t save this. Choose again.",
+      "message_empty": "Write the message the customer will get.",
+      "message_too_long": "The message is too long: up to {max, number} characters.",
+      "whatsapp_unavailable": "No connected WhatsApp number can send right now.",
+      "mode_unavailable": "This option isn’t available for this channel yet.",
       "forbidden": "Only admins can change this.",
       "failed": "We couldn’t save this. Try again."
     }

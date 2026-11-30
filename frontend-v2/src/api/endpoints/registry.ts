@@ -700,6 +700,14 @@ export const channelEndpoints = {
    */
   handler: (id: string) => endpoint('/api/channels/accounts/{id}/handler', { id }),
   /**
+   * What happens at a hand-over on an account (Backend, 30.11): PATCH `{ mode,
+   * message? }`, 200 `{ data: handover }`, ADMIN only (403), 404
+   * account_not_found, 422 handover_invalid with reason mode_invalid |
+   * message_empty | message_too_long | whatsapp_unavailable |
+   * mode_unavailable (its routing is not live; see availableModes).
+   */
+  handover: (id: string) => endpoint('/api/channels/accounts/{id}/handover', { id }),
+  /**
    * The Pages a Messenger grant offered, to choose from (backend 0ce84f21):
    * names and ids, never a token. 410 `SESSION_EXPIRED` for an expired,
    * replaced, another workspace's or another person's session.

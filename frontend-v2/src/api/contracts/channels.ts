@@ -99,6 +99,42 @@ export const channelHandlerSchema = z.discriminatedUnion('kind', [
 ]);
 export type ChannelHandler = z.infer<typeof channelHandlerSchema>;
 
+/**
+ * ★★ What happens when the employee would hand over, per account (Omer,
+ * 30.11; Backend's final contract): `inbox` today's behaviour (the default),
+ * `message` hand over with the owner's message, `none` the employee keeps the
+ * conversation, `whatsapp` continue on WhatsApp on the primary number.
+ * `message` is kept when the mode moves away (null: never set);
+ * `whatsappAvailable` is the server's word on whether "whatsapp" can work here
+ * (never on a WhatsApp account). An unknown mode makes the whole value
+ * unreadable, and no picker is drawn: never a choice nobody made.
+ */
+export const HANDOVER_MODES = ['inbox', 'message', 'none', 'whatsapp'] as const;
+export type HandoverMode = (typeof HANDOVER_MODES)[number];
+export const MAX_CHANNEL_HANDOVER_MESSAGE = 500;
+/**
+ * The modes whose routing works today, so the only ones offered (Supervisor,
+ * 30.11): Backend ships the routing in phases (inbox and message, then none,
+ * then whatsapp) and says which in `availableModes`. Absent or unreadable:
+ * the first phase's two. An unknown name in the list is dropped, never the
+ * list. The saved mode is drawn even when it is not offered.
+ */
+export const DEFAULT_HANDOVER_MODES: readonly HandoverMode[] = ['inbox', 'message'];
+
+export const channelHandoverSchema = z.object({
+  mode: z.enum(HANDOVER_MODES),
+  message: z.string().nullish().catch(null),
+  whatsappAvailable: z.boolean().catch(false),
+  availableModes: z
+    .array(z.unknown())
+    .nullish()
+    .catch(null)
+    .transform((list): readonly HandoverMode[] =>
+      list ? HANDOVER_MODES.filter((mode) => list.includes(mode)) : DEFAULT_HANDOVER_MODES,
+    ),
+});
+export type ChannelHandover = z.infer<typeof channelHandoverSchema>;
+
 export const channelSchema = z.object({
   id: z.string().min(1),
   channel: z.enum(CHANNEL_TYPES).catch('WEBCHAT'),
@@ -146,6 +182,11 @@ export const channelSchema = z.object({
    * no picker is drawn, never "the whole team" claimed for a value nobody sent.
    */
   handler: channelHandlerSchema.nullish().catch(null),
+  /**
+   * ★ What happens at a hand-over on this account (Omer, 30.11). Absent (an
+   * older backend) or unreadable: no picker, never "inbox" claimed.
+   */
+  handover: channelHandoverSchema.nullish().catch(null),
 });
 
 export const channelsSchema = z.array(channelSchema);

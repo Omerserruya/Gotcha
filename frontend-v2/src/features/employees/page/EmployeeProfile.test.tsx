@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
@@ -8,7 +9,14 @@ import employees from '@/i18n/messages/en/employees.json';
 import heEmployees from '@/i18n/messages/he/employees.json';
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
-vi.mock('@/i18n/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/i18n/navigation', () => ({
+  Link: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+  useRouter: () => router,
+}));
 const save = vi.hoisted(() => vi.fn());
 // Pause and delete may not run here: they fail loudly. Save is the one under test.
 vi.mock('../actions', () => ({
@@ -479,9 +487,9 @@ describe('★★ the name is edited here, saved with the rest (Omer, 2026-11-23)
   });
 });
 
-describe('★★ "המשך בוואטסאפ": offered, when, saved with the rest (Omer, 2026-11-27)', () => {
+describe('★★ "המשך בוואטסאפ" is set per channel now, not here (Omer, 30.11; Backend)', () => {
   const on = {
-    whatsappContinue: { enabled: false, when: 'on_handover' },
+    whatsappContinue: { enabled: true, when: 'custom', rule: 'asks about delivery' },
     whatsappContinueAvailable: { ok: true },
   };
 
@@ -490,83 +498,32 @@ describe('★★ "המשך בוואטסאפ": offered, when, saved with the rest
     expect(screen.queryByTestId('profile-whatsapp-section')).toBeNull();
   });
 
-  it('turned on, "when the visitor asks": one PATCH with the route’s shape, named in the confirmation', async () => {
+  it('★★ no switch: it says where it is set, with the way there', () => {
     profile(on);
-    expect(screen.queryByTestId('profile-whatsapp-when')).toBeNull();
-    await userEvent.click(screen.getByTestId('profile-whatsapp'));
-    await userEvent.click(screen.getByTestId('profile-whatsapp-when-visitor_asks'));
-    await userEvent.click(screen.getByTestId('profile-save'));
-    expect(screen.getByTestId('profile-confirm-changes')).toHaveTextContent(
-      'Whether it offers to continue on WhatsApp',
+    expect(screen.queryByTestId('profile-whatsapp')).toBeNull();
+    const moved = screen.getByTestId('profile-whatsapp-moved');
+    expect(moved).toHaveTextContent(
+      'Continuing on WhatsApp is now set for each channel, in Channels.',
     );
-    await userEvent.click(screen.getByTestId('profile-confirm-save'));
-    expect(save.mock.calls.at(-1)![1]).toEqual({
-      whatsappContinue: { enabled: true, when: 'visitor_asks' },
-    });
+    expect(within(moved).getByRole('link', { name: 'Channels' })).toHaveAttribute(
+      'href',
+      '/settings/channels',
+    );
   });
 
-  it('★ a custom "when" needs its words: Save waits, then sends the rule trimmed', async () => {
+  it('★★ a save of something else never sends the stored value', async () => {
     profile(on);
-    await userEvent.click(screen.getByTestId('profile-whatsapp'));
-    await userEvent.click(screen.getByTestId('profile-whatsapp-when-custom'));
-    expect(screen.getByTestId('profile-whatsapp-rule-needed')).toBeInTheDocument();
-    expect(screen.getByTestId('profile-save')).toBeDisabled();
-    await userEvent.type(screen.getByTestId('profile-whatsapp-rule'), ' asks about delivery ');
+    await userEvent.clear(screen.getByTestId('profile-name'));
+    await userEvent.type(screen.getByTestId('profile-name'), 'Ronnie');
     await userEvent.click(screen.getByTestId('profile-save'));
     await userEvent.click(screen.getByTestId('profile-confirm-save'));
-    expect(save.mock.calls.at(-1)![1]).toEqual({
-      whatsappContinue: { enabled: true, when: 'custom', rule: 'asks about delivery' },
-    });
+    expect(save.mock.calls.at(-1)![1]).toEqual({ name: 'Ronnie' });
   });
 
-  it('★★ cannot be offered: off, disabled, and Backend’s reason said, in Hebrew too', () => {
-    profile(
-      {
-        whatsappContinue: { enabled: true, when: 'on_handover' },
-        whatsappContinueAvailable: { ok: false, why: 'no_website_chat' },
-      },
-      {},
-      'he',
-    );
-    expect(screen.getByTestId('profile-whatsapp')).toBeDisabled();
-    expect(screen.getByTestId('profile-whatsapp')).not.toBeChecked();
-    expect(screen.getByTestId('profile-whatsapp-why')).toHaveTextContent('אין כאן צ׳אט באתר');
-    expect(screen.queryByTestId('profile-whatsapp-when')).toBeNull();
-  });
-});
-
-describe('★ continue on WhatsApp: Backend e3cdda6f’s limits and refusal', () => {
-  const on = {
-    whatsappContinue: { enabled: true, when: 'custom', rule: 'x' },
-    whatsappContinueAvailable: { ok: true },
-  };
-
-  it('a rule over 500 characters holds Save, and says the limit', async () => {
-    profile(on);
-    await userEvent.clear(screen.getByTestId('profile-whatsapp-rule'));
-    await userEvent.click(screen.getByTestId('profile-whatsapp-rule'));
-    await userEvent.paste('a'.repeat(501));
-    expect(screen.getByTestId('profile-whatsapp-rule-needed')).toHaveTextContent(
-      'Up to 500 characters.',
-    );
-    expect(screen.getByTestId('profile-save')).toBeDisabled();
-  });
-
-  it('a refused setting (400 INVALID_WHATSAPP_CONTINUE) is said in the dialog', async () => {
-    save.mockResolvedValue({ ok: false, reason: 'invalid_whatsapp' });
-    profile(on);
-    await userEvent.type(screen.getByTestId('profile-whatsapp-rule'), 'y');
-    await userEvent.click(screen.getByTestId('profile-save'));
-    await userEvent.click(screen.getByTestId('profile-confirm-save'));
-    expect(await screen.findByTestId('profile-save-failed')).toHaveTextContent(
-      'The continue on WhatsApp setting wasn’t saved.',
-    );
-  });
-
-  it('an unknown "why" from the service: the plain "can’t right now"', () => {
-    profile({ ...on, whatsappContinueAvailable: { ok: false, why: 'later' } });
-    expect(screen.getByTestId('profile-whatsapp-why')).toHaveTextContent(
-      'This can’t be turned on right now.',
+  it('★ in Hebrew', () => {
+    profile(on, {}, 'he');
+    expect(screen.getByTestId('profile-whatsapp-moved')).toHaveTextContent(
+      'ההמשך בוואטסאפ נקבע עכשיו לכל ערוץ, בערוצים.',
     );
   });
 });

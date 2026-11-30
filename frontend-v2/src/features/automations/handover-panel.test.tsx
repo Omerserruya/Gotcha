@@ -291,7 +291,7 @@ describe('★★ a save refused for the hand-over says why, at the step', () => 
 describe('★ in Hebrew', () => {
   it('the section in Omer’s words, and the assign step’s department', () => {
     show({}, 'he');
-    expect(screen.getByTestId('inspector-handover')).toHaveTextContent('כשהעובד מעביר לאדם');
+    expect(screen.getByTestId('inspector-handover')).toHaveTextContent('כשהעובד מעביר לנציג אנושי');
     expect(screen.getByTestId('inspector-handover-who')).toHaveTextContent('מי מקבל את השיחה');
     expect(screen.getByTestId('inspector-handover-who')).toHaveTextContent('כל הצוות');
     expect(screen.getByTestId('inspector-handover-who')).toHaveTextContent('מחלקה');
