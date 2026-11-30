@@ -11,7 +11,7 @@ import { mergeVariants } from "../services/historical-intelligence/knowledge-ded
 import { oneOffOrFluff } from "../services/historical-intelligence/specificity";
 import { judgeAll } from "../services/historical-intelligence/knowledge-curation.stage";
 import { getImportModel, importPlatformPaid } from "../services/historical-intelligence/llm";
-import { autoApprovable, relevantPassages, DOC_CONFLICT } from "../services/historical-intelligence/knowledge-review.stage";
+import { autoApprovable, heldBecause, autoApproveEnabled, relevantPassages, DOC_CONFLICT } from "../services/historical-intelligence/knowledge-review.stage";
 import { cosine, foldVariant, parseDryRunArgs } from "../scripts/dry-run-import";
 import { parseFinishArgs } from "../scripts/finish-curation";
 import { laneFeature, platformPaidScope } from "../services/ai.service";
@@ -137,11 +137,12 @@ describe("5. one-offs and fluff", () => {
 });
 
 describe("6 and 7. review aids", () => {
-  it("★ auto-approve per candidate: a person's, 3+, no UNRESOLVED conflict, no doc conflict, kept or rewritten, no live data", () => {
+  it("★ auto-approve per candidate: a person's, no UNRESOLVED conflict, no doc conflict, kept or rewritten, no live data; how often asked does not count (2026-11-30, Omer)", () => {
     const ok = { humanSourced: true, occurrenceCount: 3, conflict: false, curationVerdict: "kept", curationNote: null, requiresLiveLookup: false };
     expect(autoApprovable(ok)).toBe(true);
     expect(autoApprovable({ ...ok, humanSourced: false })).toBe(false);
-    expect(autoApprovable({ ...ok, occurrenceCount: 2 })).toBe(false);
+    expect(autoApprovable({ ...ok, occurrenceCount: 1 })).toBe(true);
+    expect(autoApprovable({ ...ok, curationVerdict: "live_data" })).toBe(false);
     expect(autoApprovable({ ...ok, conflict: true })).toBe(false);
     // Settled by the newest answer (a clean switch): not blocking.
     const switched = [{ answer: "נשר", firstSeenAt: "2026-01-01", lastSeenAt: "2026-05-01" }, { answer: "טבעון", firstSeenAt: "2026-06-01", lastSeenAt: "2026-10-01" }];
@@ -154,6 +155,20 @@ describe("6 and 7. review aids", () => {
     expect(autoApprovable({ ...ok, curationVerdict: "rewritten" })).toBe(true);
     expect(autoApprovable({ ...ok, curationVerdict: "unjudged" })).toBe(false);
     expect(autoApprovable({ ...ok, requiresLiveLookup: true })).toBe(false);
+  });
+  it("★ why a candidate stays for the owner; the step is on unless switched off", () => {
+    const ok = { humanSourced: true, occurrenceCount: 1, conflict: false, curationVerdict: "kept", curationNote: null, requiresLiveLookup: false };
+    expect(heldBecause(ok)).toBeNull();
+    expect(heldBecause({ ...ok, conflict: true })).toBe("conflict");
+    expect(heldBecause({ ...ok, curationNote: `${DOC_CONFLICT} price differs` })).toBe("document_conflict");
+    expect(heldBecause({ ...ok, requiresLiveLookup: true })).toBe("live_data");
+    expect(heldBecause({ ...ok, curationVerdict: "live_data" })).toBe("live_data");
+    expect(heldBecause({ ...ok, humanSourced: false })).toBe("not_human");
+    expect(heldBecause({ ...ok, curationVerdict: null })).toBe("not_curated");
+    expect(autoApproveEnabled({} as any)).toBe(true);
+    expect(autoApproveEnabled({ HISTORICAL_IMPORT_AUTO_APPROVE: "off" } as any)).toBe(false);
+    expect(autoApproveEnabled({ HISTORICAL_IMPORT_AUTO_APPROVE: "0" } as any)).toBe(false);
+    expect(autoApproveEnabled({ HISTORICAL_IMPORT_AUTO_APPROVE: "true" } as any)).toBe(true);
   });
   it("the passages sent along share words with the question", () => {
     const docs = [{ title: "תקנון", content: "משלוחים יוצאים תוך שלושה ימי עסקים לכל הארץ.\n\nהחזרות מתקבלות תוך ארבעה עשר יום." }];
@@ -171,5 +186,19 @@ describe("scripts", () => {
     expect(() => parseDryRunArgs(["--import", "i", "--limit", "0"])).toThrow(/limit/);
     expect(parseFinishArgs(["--import", "imp1"])).toEqual({ importId: "imp1", review: true });
     expect(parseFinishArgs(["--import", "imp1", "--no-review"]).review).toBe(false);
+  });
+});
+
+describe("★ the backfill of pending import knowledge (2026-11-30)", () => {
+  it("args: a tenant or all, dry unless --write", async () => {
+    const { parseApprovePendingArgs } = await import("../scripts/approve-pending-knowledge");
+    expect(parseApprovePendingArgs(["--all"])).toEqual({ tenant: null, all: true, write: false, undo: null });
+    expect(parseApprovePendingArgs(["--tenant", "t1", "--write"])).toEqual({ tenant: "t1", all: false, write: true, undo: null });
+    expect(parseApprovePendingArgs(["--undo", "backfill-20261130", "--write"])).toEqual({ tenant: null, all: false, write: true, undo: "backfill-20261130" });
+    expect(() => parseApprovePendingArgs(["--undo"])).toThrow(/run id/);
+    const { heldSummary } = await import("../scripts/approve-pending-knowledge");
+    expect(heldSummary({ conflict: 2, document_conflict: 1, live_data: 4, not_human: 3, not_curated: 1 })).toEqual({ conflict: 3, live_data: 4, unsafe: 4 });
+    expect(() => parseApprovePendingArgs([])).toThrow(/usage/);
+    expect(() => parseApprovePendingArgs(["--all", "--tenant", "t1"])).toThrow(/choose one/);
   });
 });

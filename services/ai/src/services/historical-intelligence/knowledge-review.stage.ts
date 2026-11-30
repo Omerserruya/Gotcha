@@ -111,15 +111,15 @@ export interface TopicGroup {
 }
 
 /** HISTORICAL_IMPORT_AUTO_APPROVE=true|1: a flag for later; this stage only counts, it never approves. */
+/**
+ * On unless switched off (2026-11-30, Omer: "אם אין סתירות בייבוא ויחסית בטוח, הייתי כבר מזין"; the owner sees only
+ * the real conflicts). HISTORICAL_IMPORT_AUTO_APPROVE=0|false|off|no turns it off.
+ */
 export function autoApproveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(1|true|yes|on)$/i.test(String(env.HISTORICAL_IMPORT_AUTO_APPROVE ?? "").trim());
+  return !/^(0|false|no|off)$/i.test(String(env.HISTORICAL_IMPORT_AUTO_APPROVE ?? "").trim());
 }
 
-/**
- * Would this candidate be approved without a person? Human-sourced (a person's line behind it), asked at least 3
- * times, no conflict between answers or with a document, curated "kept", and no live data.
- */
-export function autoApprovable(c: {
+type ReviewableCandidate = {
   humanSourced: boolean;
   occurrenceCount: number;
   conflict: boolean;
@@ -127,13 +127,25 @@ export function autoApprovable(c: {
   curationVerdict: string | null;
   curationNote: string | null;
   requiresLiveLookup: boolean;
-}): boolean {
-  return c.humanSourced
-    && c.occurrenceCount >= 3
-    && !unresolvedConflict(c)
-    && !String(c.curationNote ?? "").startsWith(DOC_CONFLICT)
-    && (c.curationVerdict === "kept" || c.curationVerdict === "rewritten")
-    && !c.requiresLiveLookup;
+};
+/**
+ * Why a candidate stays for the owner, or null when it goes into the knowledge by itself. Only real conflicts and
+ * what is not safe stay (2026-11-30, Omer: "זה אמור להיות תשובות בודדות"): an unsettled conflict between answers or
+ * with a document, live data (prices, stock, order facts), an answer no person on the business side gave (a bot's
+ * line is never learned from), or one the curation did not keep. How often it was asked no longer matters: a
+ * question asked once is worth as much as one asked often (the curation's own rule).
+ */
+export function heldBecause(c: ReviewableCandidate): "conflict" | "document_conflict" | "live_data" | "not_human" | "not_curated" | null {
+  if (unresolvedConflict(c)) return "conflict";
+  if (String(c.curationNote ?? "").startsWith(DOC_CONFLICT)) return "document_conflict";
+  if (c.requiresLiveLookup || c.curationVerdict === "live_data") return "live_data";
+  if (!c.humanSourced) return "not_human";
+  if (c.curationVerdict !== "kept" && c.curationVerdict !== "rewritten") return "not_curated";
+  return null;
+}
+/** Would this candidate be approved without a person? (heldBecause says why not.) */
+export function autoApprovable(c: ReviewableCandidate): boolean {
+  return heldBecause(c) === null;
 }
 
 /**
