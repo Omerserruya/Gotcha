@@ -15,6 +15,11 @@ import {
   // storefront widget - see packages/shared/src/lib/webchat-widget.ts.
   normalizeWebchatConfig,
   isLegacyWebchatSettings,
+  readChannelHandovers,
+  writeChannelHandover,
+  parseHandoverInput,
+  handoverView,
+  primaryWhatsAppState,
   authenticate,
   resolveTenant,
   requirePermission,
@@ -272,6 +277,19 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
         : [],
     );
 
+    // Each account's hand-over (2026-11-30): the saved mode, else the webchat widget's allowHumanHandoff, else inbox.
+    // Credentials are read only for that one flag and never returned.
+    const handovers = await readChannelHandovers(req.tenantId!);
+    const waAvailable = await whatsappContinuationAvailable(req.tenantId!);
+    const webchatIds = accounts.filter((a) => String(a.channel) === "WEBCHAT" && !handovers[a.id]).map((a) => a.id);
+    const widgetAllows = new Map<string, boolean>(
+      webchatIds.length
+        ? (await prisma.channelAccount.findMany({ where: { tenantId: req.tenantId!, id: { in: webchatIds } }, select: { id: true, credentials: true } }))
+          .map((w) => [w.id, normalizeWebchatConfig(w.credentials).behaviour.allowHumanHandoff] as [string, boolean])
+        : [],
+    );
+    const handoverOf = (a: { id: string; channel: unknown }) => handoverView(handovers[a.id], { widgetAllowsHandoff: widgetAllows.get(a.id) ?? null }, String(a.channel) !== "WHATSAPP" && waAvailable);
+
     // The code a writer stored beside the sentence (lib/error-code), served apart.
     // The relevance filter only means something on a message channel (null elsewhere: no switch to show).
     const withCode = <T extends { lastError: string | null; platformMeta: unknown; channel: unknown; relevanceFilterEnabled?: boolean; handlerUserId: string | null }>({ handlerUserId, ...a }: T) => ({
@@ -279,6 +297,7 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       ...splitErrorCode(a.lastError),
       relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
       handler: handlerView(handlerUserId, handlerNames),
+      handover: handoverOf(a as any),
     });
     if (!windowed) {
       res.json({ data: accounts.map(withCode) });
@@ -2374,6 +2393,58 @@ router.patch("/accounts/:id/handler", authenticate, resolveTenant, requirePermis
   } catch (err: any) {
     console.error("[channels] handler save failed:", err?.message);
     res.status(500).json({ error: "We could not save the handler.", code: "HANDLER_SAVE_FAILED" });
+  }
+});
+
+/** The tenant's primary WhatsApp number is connected and active: a non-WhatsApp account can hand over to it. */
+async function whatsappContinuationAvailable(tenantId: string): Promise<boolean> {
+  try {
+    const { channelAccountId } = await primaryWhatsAppState(tenantId);
+    if (!channelAccountId) return false;
+    const wa = await prisma.channelAccount.findFirst({ where: { id: channelAccountId, tenantId, channel: "WHATSAPP" as any, isActive: true, connectionStatus: "CONNECTED" as any }, select: { id: true } });
+    return !!wa;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PATCH /api/channels/accounts/:id/handover { mode: "inbox" | "message" | "none" | "whatsapp", message? }
+ *   -> 200 { data: { mode, message, whatsappAvailable } }
+ * What a hand-over does on this account (2026-11-30). The same permission as the handler. A webchat account's
+ * widget allowHumanHandoff is written as a mirror ("none" off, any other mode on) for readers of the widget config.
+ *   404 { error, code: "CHANNEL_NOT_FOUND" }
+ *   422 { error: "handover_invalid", reason: "mode_invalid" | "message_empty" | "message_too_long" | "whatsapp_unavailable" }
+ */
+router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    const isWhatsApp = String(found.channel) === "WHATSAPP";
+    const available = !isWhatsApp && (await whatsappContinuationAvailable(tenantId));
+    const before = (await readChannelHandovers(tenantId))[found.id] ?? null;
+    const parsed = parseHandoverInput(req.body, { saved: before, isWhatsAppAccount: isWhatsApp, whatsappAvailable: available });
+    if (!parsed.ok) { res.status(422).json({ error: "handover_invalid", reason: parsed.reason }); return; }
+    await writeChannelHandover(tenantId, found.id, parsed.saved, req.user?.userId);
+    if (String(found.channel) === "WEBCHAT") {
+      const w = await prisma.channelAccount.findFirst({ where: { id: found.id, tenantId }, select: { credentials: true } });
+      const current = normalizeWebchatConfig(w?.credentials);
+      const allow = parsed.saved.mode !== "none";
+      if (current.behaviour.allowHumanHandoff !== allow) {
+        const next = normalizeWebchatConfig({ ...current, behaviour: { ...current.behaviour, allowHumanHandoff: allow } }, current);
+        await prisma.channelAccount.update({ where: { id: found.id }, data: { credentials: next as any } });
+      }
+    }
+    void writeAudit({
+      tenantId, actorType: "user", actorId: req.user?.userId ?? null,
+      action: "channel.handover_updated", targetType: "channel_account", targetId: found.id,
+      metadata: { channel: found.channel, from: before?.mode ?? null, to: parsed.saved.mode },
+    });
+    res.json({ data: { ...parsed.saved, whatsappAvailable: available } });
+  } catch (err: any) {
+    console.error("[channels] handover save failed:", err?.message);
+    res.status(500).json({ error: "We could not save the hand-over setting.", code: "HANDOVER_SAVE_FAILED" });
   }
 });
 

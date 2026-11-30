@@ -1,0 +1,73 @@
+/**
+ * Per channel account, what a hand-over does (2026-11-30, Omer approved the screen): hand over in the inbox (today's
+ * behaviour), hand over with the owner's message, don't hand over (the employee keeps the conversation), or continue
+ * on WhatsApp (non-WhatsApp accounts, when the tenant's primary WhatsApp number is connected).
+ *
+ * Stored as one durable setting per tenant, keyed by account id: no migration. The webchat widget's
+ * behaviour.allowHumanHandoff is read as the account's mode until a mode is saved, and written as a mirror when one
+ * is (one source of truth: this setting).
+ */
+import { readDurableSetting, writeDurableSetting } from "./durable-settings";
+
+export const HANDOVER_SETTING_KEY = "channelHandover";
+export const HANDOVER_MODES = ["inbox", "message", "none", "whatsapp"] as const;
+export type HandoverMode = (typeof HANDOVER_MODES)[number];
+export const HANDOVER_MESSAGE_MAX = 500;
+
+export interface SavedHandover { mode: HandoverMode; message: string | null }
+export interface HandoverView extends SavedHandover { whatsappAvailable: boolean }
+export type HandoverInvalid = "mode_invalid" | "message_empty" | "message_too_long" | "whatsapp_unavailable";
+
+const isMode = (v: unknown): v is HandoverMode => typeof v === "string" && (HANDOVER_MODES as readonly string[]).includes(v);
+
+/** Every account's saved hand-over of a tenant (an unreadable setting reads as none saved). */
+export async function readChannelHandovers(tenantId: string): Promise<Record<string, SavedHandover>> {
+  try {
+    const raw = await readDurableSetting(tenantId, HANDOVER_SETTING_KEY);
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const out: Record<string, SavedHandover> = {};
+    if (parsed && typeof parsed === "object") {
+      for (const [id, v] of Object.entries(parsed as Record<string, any>)) {
+        if (v && isMode(v.mode)) out[id] = { mode: v.mode, message: typeof v.message === "string" ? v.message : null };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Save one account's hand-over beside the others. */
+export async function writeChannelHandover(tenantId: string, accountId: string, saved: SavedHandover, updatedBy?: string): Promise<void> {
+  const all = await readChannelHandovers(tenantId);
+  all[accountId] = saved;
+  await writeDurableSetting(tenantId, HANDOVER_SETTING_KEY, JSON.stringify(all), updatedBy);
+}
+
+/**
+ * The PATCH body checked against what is saved: { mode, message? }. A message is trimmed and kept when the mode moves
+ * away from "message", so choosing it again restores it.
+ */
+export function parseHandoverInput(
+  body: unknown,
+  ctx: { saved: SavedHandover | null; isWhatsAppAccount: boolean; whatsappAvailable: boolean },
+): { ok: true; saved: SavedHandover } | { ok: false; reason: HandoverInvalid } {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  if (!isMode(b.mode)) return { ok: false, reason: "mode_invalid" };
+  const sent = typeof b.message === "string" ? b.message.trim() : undefined;
+  if (sent !== undefined && sent.length > HANDOVER_MESSAGE_MAX) return { ok: false, reason: "message_too_long" };
+  const message = sent !== undefined && sent.length ? sent : ctx.saved?.message ?? null;
+  if (b.mode === "message" && !message) return { ok: false, reason: "message_empty" };
+  if (b.mode === "whatsapp" && (ctx.isWhatsAppAccount || !ctx.whatsappAvailable)) return { ok: false, reason: "whatsapp_unavailable" };
+  return { ok: true, saved: { mode: b.mode, message } };
+}
+
+/**
+ * An account's hand-over as the screen and the routing read it: the saved one; else, for a webchat account, the
+ * widget's allowHumanHandoff (off = "none"); else "inbox".
+ */
+export function handoverView(saved: SavedHandover | null | undefined, fallback: { widgetAllowsHandoff?: boolean | null }, whatsappAvailable: boolean): HandoverView {
+  if (saved) return { ...saved, whatsappAvailable };
+  const mode: HandoverMode = fallback.widgetAllowsHandoff === false ? "none" : "inbox";
+  return { mode, message: null, whatsappAvailable };
+}
