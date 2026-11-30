@@ -25,7 +25,7 @@ vi.mock("@chatcenter/shared", () => ({
   decryptCredentials: () => null,
 }));
 
-import { buildHealthReport, channelStatusForNumber } from "../services/whatsapp/health.service";
+import { buildHealthReport, channelStatusForNumber, blockedByBusinessInitiatedCause, WA_BLOCKED_BUSINESS_INITIATED } from "../services/whatsapp/health.service";
 
 const SNAPSHOT = {
   can_send_message: "BLOCKED",
@@ -218,5 +218,29 @@ describe("what the channel status says", () => {
   it("keeps the terminal states terminal", () => {
     expect(channelStatusForNumber({ ...base, state: "FAILED" as never })).toBe("ERROR");
     expect(channelStatusForNumber({ ...base, state: "DISCONNECTED" as never })).toBe("DISCONNECTED");
+  });
+});
+
+describe("★ BLOCKED by a payment method: the business-initiated sentence (Omer, 2026-11-30; served behind WA_BLOCKED_WORDING)", () => {
+  const PAYMENT_ONLY = { ...SNAPSHOT, entities: SNAPSHOT.entities.map((e: any) => e.entity_type === "PHONE_NUMBER" ? { ...e, can_send_message: "AVAILABLE", errors: [] } : e) };
+  const row = (snap: any) => ({ ...(ROW as any), messagingStatus: "REGISTERED", healthSnapshot: snap }) as never;
+  const messaging = (snap: any) => buildHealthReport(row(snap)).checks.find((c: any) => c.id === "MESSAGING" && c.label === "Messaging enabled") as any;
+  it("only when every blocking error is the payment cause; an unregistered number keeps the generic sentence", () => {
+    expect(blockedByBusinessInitiatedCause(PAYMENT_ONLY as any)).toBe(true);
+    expect(blockedByBusinessInitiatedCause(SNAPSHOT as any)).toBe(false);
+    expect(blockedByBusinessInitiatedCause(null)).toBe(false);
+  });
+  it("switch on: the new sentence, and its Hebrew beside it; off: as today", () => {
+    const prev = process.env.WA_BLOCKED_WORDING;
+    try {
+      process.env.WA_BLOCKED_WORDING = "business_initiated";
+      expect(messaging(PAYMENT_ONLY).detail).toBe(WA_BLOCKED_BUSINESS_INITIATED.en);
+      expect(messaging(PAYMENT_ONLY).detailHe).toMatch(/ביוזמת העסק מחוץ לחלון 24 השעות/);
+      expect(messaging(SNAPSHOT).detail).toBe("WhatsApp is blocking this number from sending messages.");
+      expect(messaging(SNAPSHOT).detailHe).toBeUndefined();
+      delete process.env.WA_BLOCKED_WORDING;
+      expect(messaging(PAYMENT_ONLY).detail).toBe("WhatsApp is blocking this number from sending messages.");
+      expect(messaging(PAYMENT_ONLY).detailHe).toBeUndefined();
+    } finally { if (prev === undefined) delete process.env.WA_BLOCKED_WORDING; else process.env.WA_BLOCKED_WORDING = prev; }
   });
 });
