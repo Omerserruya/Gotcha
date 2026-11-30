@@ -1379,7 +1379,6 @@ window.GOTCHA_HE = {
   'A trial that ends in a few days tells you nothing. A full month is long enough to see the evenings come back and the answers land while you sleep.': 'תקופת ניסיון שנגמרת אחרי כמה ימים לא מלמדת כלום. חודש מלא מספיק כדי לראות את הערבים חוזרים ואת התשובות יוצאות בזמן שאתם ישנים.',
   'The roadmap comes from the fifty stores in this group. What you ask for in your first month is what we build next.': 'מפת הדרכים נקבעת לפי חמישים החנויות בקבוצה. מה שתבקשו בחודש הראשון הוא מה שנבנה בהמשך.',
   'Pick the plan that fits your business. The free month covers any of them.': 'בוחרים את החבילה שמתאימה לעסק שלכם. חודש המתנה תקף לכולן.',
-  'The offer is not tied to one package. Choose the one that matches how you work, and the first month is on us.': 'ההטבה לא קשורה לחבילה אחת. בוחרים את זו שמתאימה לדרך שבה אתם עובדים, והחודש הראשון עלינו.',
   'You can switch plan during the free month, and you are not asked to decide before the call.': 'אפשר להחליף חבילה במהלך חודש המתנה, ולא צריך להחליט לפני השיחה.',
   'Your free month starts': 'חודש המתנה מתחיל',
   'The free month begins only once you are connected and answering.': 'חודש המתנה מתחיל רק אחרי שהתחברתם ואתם עונים.',

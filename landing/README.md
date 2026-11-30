@@ -161,7 +161,9 @@ What differs from the older port:
     build-logic.mjs). The build fails if the words "first month free" are left
     in the template, the logic or the data. `/offer` and `/he/offer` stay as
     addresses and send the reader to pricing (`src/lib/offer-moved.tsx`), and
-    every link to the offer goes to pricing (`src/lib/home-links.ts`).
+    every link to the offer goes to pricing (`src/lib/home-links.ts`). Pricing's
+    closing section offers the 14-day trial instead, and every "Start free" on
+    pricing opens the app's sign-up (`app.gotcha.co.il/{he,en}/sign-up`).
   - The v8 contact form (talk, why, offer, pricing) sends with the page's source
     (`landing-contact`, `-why`, `-offer`, `-pricing`).
   - Pricing keeps the design's layout and copy with billing's numbers:

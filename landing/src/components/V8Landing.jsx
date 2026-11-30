@@ -580,7 +580,7 @@ class HomeLogic extends React.Component {
     const vat = L('לא כולל מע״מ 18%', 'excluding 18% VAT');
     const per = yr ? L('לשנה', '/ year') : L('לחודש', '/ month');
     const gift = '';
-    const offer = this.pageUrl('offer');
+    const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');
     const light = { bg: '#FFFFFF', bd: '#E4DFD4', fg: '#16150F', muted: '#5B564D', rule: '#EFEAE1', dot: '#C4552F', btnBg: '#16150F', btnFg: '#FAF8F4', btnBd: '#16150F', giftBg: '#FBEEE8', giftFg: '#8E3418', shadow: '0 1px 2px rgba(22,21,15,.05),0 30px 60px -36px rgba(22,21,15,.35)' };
     const dark = { bg: '#16150F', bd: '#16150F', fg: '#FAF8F4', muted: '#B8B3AA', rule: '#2A2925', dot: '#E8946E', btnBg: '#C4552F', btnFg: '#FFFFFF', btnBd: '#C4552F', giftBg: '#FAF8F4', giftFg: '#8E3418', shadow: '0 60px 120px -50px rgba(22,21,15,.6)' };
     const feats = (a) => a.map((f, i) => ({ key: i, t: L(f[0], f[1]) }));
@@ -695,8 +695,8 @@ class HomeLogic extends React.Component {
       cuBullets: [['בחירת יכולות ומגבלות לכל ארגון', 'Feature selection and numeric limits set per organisation'], ['הקצאת קרדיטים ונפחי צ׳אט וקול שסוגרים מראש', 'Credit allocation and chat and voice volumes agreed up front'], ['תנאים חודשיים או שנתיים לתקופה מוגדרת', 'Monthly or annual terms with a defined contract period'], ['מחיר לעסק שלכם, לא לפי מחירון', 'Priced for your business rather than a published tier']].map((b, i) => ({ key: i, t: L(b[0], b[1]) })),
       faqTitle: L('שאלות על התמחור', 'Questions about pricing'),
       faqs: FQ.map((f, i) => ({ key: i, q: L(f[0], f[1]), a: L(f[2], f[3]), open: fq === i, sign: fq === i ? '−' : '+', toggle: () => this.setState({ prFaq: fq === i ? -1 : i }) })),
-      endTitle: L('החודש הראשון עלינו', 'Your first month is on us'),
-      endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),
+      endTitle: L('14 יום ניסיון', '14-day free trial'),
+      endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),
       endCta: L('התחילו בחינם', 'Start free'), gift, demo: L('קבעו דמו', 'Book a demo'), offer
     };
   }

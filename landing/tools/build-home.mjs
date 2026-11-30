@@ -59,6 +59,13 @@ function swapLine(text, re, to, what) {
   return lines.join('\n');
 }
 
+/**
+ * The launch offer's words (Omer, 2026-11-30): the build fails if any is left in
+ * the template, the logic or the data. The last three are pricing's old closing
+ * section, which said the same thing in other words.
+ */
+export const PROMO_WORDS = /ראשון מתנה|חודש מתנה|first month free|month free|החודש הראשון עלינו|first month is on us|לשלם רק אחרי חודש/i;
+
 const rootAssets = (s) => s.replace(/(['"(])assets\//g, `$1${ASSETS}`);
 
 /* ─────────── template ─────────── */
@@ -283,7 +290,7 @@ export const PROMO_FLAGS = { 'bar.show': 1, 'offer.tabShown': 1, 'offer.open': 1
   if (gifts.length !== 2) throw new Error(`build-home: promo cut "pr.gift": expected 2, found ${gifts.length}`);
   gifts.forEach(cut);
   const left = [];
-  walk(main, (x) => { if (x.nodeName === '#text' && /חודש ראשון מתנה|month free/i.test(x.value)) left.push(x.value.trim()); });
+  walk(main, (x) => { if (x.nodeName === '#text' && PROMO_WORDS.test(x.value)) left.push(x.value.trim()); });
   if (left.length) throw new Error(`build-home: the offer is still in the template: ${left.join(' | ')}`);
 }
 
@@ -386,16 +393,15 @@ const dateOverride = (f, text) => OFFER_DATE.filter((o) => o.file === f).reduce(
 /**
  * Promotion off (2026-11-30): the dictionary entries that say "first month
  * free" go too, so the words are in no file the site serves, drawn or not.
- * Whole entries only, one per line in he.js and one pair in gotcha-en.js;
+ * Whole entries only (six, and the offer page's "the first month is on us"), one per line in he.js and one pair in gotcha-en.js;
  * counted.
  */
-export const PROMO_WORDS = /ראשון מתנה|חודש מתנה|first month free|month free/i;
 const PROMO_ENTRY = /^  (["']).*\1,$/;
 function dropPromo(f, text) {
   if (f === 'he.js') {
     const lines = text.split('\n');
     const keep = lines.filter((l) => !(PROMO_WORDS.test(l) && PROMO_ENTRY.test(l)));
-    if (lines.length - keep.length !== 6) throw new Error(`build-home: expected 6 offer entries in he.js, found ${lines.length - keep.length}`);
+    if (lines.length - keep.length !== 7) throw new Error(`build-home: expected 7 offer entries in he.js, found ${lines.length - keep.length}`);
     return keep.join('\n');
   }
   if (f === 'gotcha-en.js') return swap(text, '"חודש ראשון מתנה, ללא התחייבות":"First month free, no commitment",', '');
@@ -495,6 +501,13 @@ logic = swap(logic, ".concat([['Why us', 'why'], ['Pricing', 'pricing'], ['First
 logic = swap(logic, "const gift = L('חודש ראשון מתנה', 'First month free');", "const gift = '';");
 logic = swap(logic, 'hasGift: true, gift, href: offer', 'hasGift: false, gift, href: offer', 2);
 logic = swap(logic, "giftPill: L('חודש ראשון מתנה, ל־50 העסקים הראשונים', 'First month free, for the first 50 businesses'),", "giftPill: '',");
+// Omer (2026-11-30): pricing's closing section offers the trial instead, and
+// every "Start free" on pricing (the plan cards, the comparison table and the
+// closing button, all `offer`) opens the app's sign-up in the page's language.
+logic = swap(logic, "endTitle: L('החודש הראשון עלינו', 'Your first month is on us'),", "endTitle: L('14 יום ניסיון', '14-day free trial'),");
+logic = swap(logic, "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),",
+  "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),");
+logic = swap(logic, "const offer = this.pageUrl('offer');", "const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');");
 logic = swap(logic, "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים'", "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק'");
 logic = swap(logic, "so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'", "so the credit budget and duration match what you want to evaluate'");
 
