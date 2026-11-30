@@ -299,8 +299,8 @@ describe("★ the answer after a card is offered points at its button, never ref
     dispatchSystemToolCall({ id: "tc1", function: { name, arguments: JSON.stringify(args) } }, { tenantId: "T", userId: "u", locale, actionKinds: ["connect_channel", "connect_integration"] });
   it("a connect card: the result names the card's own button and says nothing has opened", async () => {
     const r = JSON.parse((await call("propose_connect_channel", { channel: "whatsapp" }, "he")).content);
-    expect(r.button).toBe("לחבר עכשיו");
-    expect(r.instruction).toContain('pressing "לחבר עכשיו" opens the screen');
+    expect(r.button).toBe("חבר עכשיו");
+    expect(r.instruction).toContain('pressing "חבר עכשיו" opens the screen');
     expect(r.instruction).toMatch(/no screen has opened/);
     expect(r.instruction).toMatch(/Never say you cannot do it/);
     expect(r.instruction).not.toMatch(/you cannot connect it yourself/i);

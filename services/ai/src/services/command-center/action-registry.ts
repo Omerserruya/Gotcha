@@ -127,7 +127,7 @@ export function actionKindByTool(toolName: string): ActionKindDef | null {
  * confirm). The answer points at it by name, so it must read exactly as on the card.
  */
 export const ACTION_BUTTON: Record<"he" | "en", { connect: string; confirm: string }> = {
-  he: { connect: "לחבר עכשיו", confirm: "לאשר" },
+  he: { connect: "חבר עכשיו", confirm: "לאשר" },
   en: { connect: "Connect now", confirm: "Confirm" },
 };
 
