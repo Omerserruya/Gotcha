@@ -19,6 +19,7 @@ import {
   writeChannelHandover,
   parseHandoverInput,
   handoverView,
+  liveHandoverModes,
   primaryWhatsAppState,
   authenticate,
   resolveTenant,
@@ -2414,7 +2415,7 @@ async function whatsappContinuationAvailable(tenantId: string): Promise<boolean>
  * What a hand-over does on this account (2026-11-30). The same permission as the handler. A webchat account's
  * widget allowHumanHandoff is written as a mirror ("none" off, any other mode on) for readers of the widget config.
  *   404 { error, code: "CHANNEL_NOT_FOUND" }
- *   422 { error: "handover_invalid", reason: "mode_invalid" | "message_empty" | "message_too_long" | "whatsapp_unavailable" }
+ *   422 { error: "handover_invalid", reason: "mode_invalid" | "mode_unavailable" | "message_empty" | "message_too_long" | "whatsapp_unavailable" }
  */
 router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
   try {
@@ -2424,7 +2425,8 @@ router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermi
     const isWhatsApp = String(found.channel) === "WHATSAPP";
     const available = !isWhatsApp && (await whatsappContinuationAvailable(tenantId));
     const before = (await readChannelHandovers(tenantId))[found.id] ?? null;
-    const parsed = parseHandoverInput(req.body, { saved: before, isWhatsAppAccount: isWhatsApp, whatsappAvailable: available });
+    const liveModes = liveHandoverModes();
+    const parsed = parseHandoverInput(req.body, { saved: before, isWhatsAppAccount: isWhatsApp, whatsappAvailable: available, liveModes });
     if (!parsed.ok) { res.status(422).json({ error: "handover_invalid", reason: parsed.reason }); return; }
     await writeChannelHandover(tenantId, found.id, parsed.saved, req.user?.userId);
     if (String(found.channel) === "WEBCHAT") {
@@ -2441,7 +2443,7 @@ router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermi
       action: "channel.handover_updated", targetType: "channel_account", targetId: found.id,
       metadata: { channel: found.channel, from: before?.mode ?? null, to: parsed.saved.mode },
     });
-    res.json({ data: { ...parsed.saved, whatsappAvailable: available } });
+    res.json({ data: handoverView(parsed.saved, {}, available, liveModes) });
   } catch (err: any) {
     console.error("[channels] handover save failed:", err?.message);
     res.status(500).json({ error: "We could not save the hand-over setting.", code: "HANDOVER_SAVE_FAILED" });
