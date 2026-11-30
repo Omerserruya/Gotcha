@@ -3828,8 +3828,9 @@ describe("the owner sets how the customer is addressed (2026-11-19: \"לפנות
   });
 
   it("★ a business with rules but no address rule keeps today's neutral behaviour: the same turn as a business with no rules", async () => {
-    // "לדבר בלשון נקבה" names no customer: it may as well be the employee's own voice.
-    const withRules = await turn(["לדבר בלשון נקבה", "לא להשתמש במקפים"], FEM);
+    // Rules that name no address form ("לדבר בלשון נקבה" sets the customer's address since 2026-11-30, Noa: see
+    // owner-rules.test.ts).
+    const withRules = await turn(["לדבר בנימוס ובקצרה", "לא להשתמש במקפים"], FEM);
     const none = await turn(null, FEM);
     for (const t of [withRules, none]) {
       expect(t.r.reply).toBe("כן, יש לנו את קפוצ'ון כחול. תרצו?");
