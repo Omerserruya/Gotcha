@@ -336,10 +336,16 @@ export function countsFromPartialList(reply: string, sources: Map<string, V3Sour
   return null;
 }
 
+/** An action claim that is only the hand-over itself. */
+export const HANDOFF_ACTION = /^\s*(?:hand[\s_-]?(?:off|over)|handed[\s_-]?over|transfer(?:red)?\s+to\s+(?:a\s+)?(?:person|human|team|agent|representative)|escalat\w*|(?:ה)?העברה\s+(?:ל|אל\s+)(?:נציג|נציגה|צוות|אדם)|הועבר(?:ה)?\s+(?:ל|אל\s+)(?:נציג|נציגה|צוות))\s*\.?\s*$/iu;
 export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<string, V3Source>; handoff: boolean; customerSaid?: string; customerImage?: boolean; knownLinks?: readonly string[] }): VerifyResult {
   const failed: VerifyResult["failed"] = [];
   let verified = 0;
   for (const c of i.claims ?? []) {
+    // The hand-over itself declared as an action ("handoff", "העברה לנציג") on a turn that does hand over: the code
+    // does it, no tool result backs it, and it is no claim about the world (2026-11-30, replay of Teva's turn: the
+    // courier read answered, then "the action handoff is backed by no action tool result" failed the draft).
+    if (i.handoff && c.kind === "action" && HANDOFF_ACTION.test(String(c.value ?? ""))) { verified++; continue; }
     const why = checkClaim(c, i.sources);
     if (why && sizeIsTheCustomers(c, String(i.reply ?? ""), i.customerSaid, i.sources)) { verified++; continue; }
     if (why && figureIsFromHerImage(c, String(i.reply ?? ""), i.customerImage)) { verified++; continue; }

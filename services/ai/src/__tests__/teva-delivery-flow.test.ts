@@ -34,3 +34,17 @@ describe("★ a delivery question with a courier connected", () => {
     expect(courierNote("baldar", "")).not.toMatch(/phone/);
   });
 });
+
+describe("★ the hand-over declared as an action is no failed claim on a turn that hands over (replay of Teva's turn)", () => {
+  it("skipped only when the turn hands over, and only for the hand-over itself", async () => {
+    const { verifyTurn, HANDOFF_ACTION } = await import("../services/reply-engine/v3/verify");
+    const sources = new Map<string, any>([["T1", { id: "T1", kind: "tool", text: "baldar.list_recent_deliveries ok {...}", action: false, ok: true }]]);
+    const claims: any[] = [{ kind: "action", value: "handoff", sourceId: "T1" }];
+    expect(verifyTurn({ reply: "אני מעבירה לנציג.", claims, sources, handoff: true }).ok).toBe(true);
+    expect(verifyTurn({ reply: "אני מעבירה לנציג.", claims, sources, handoff: false }).ok).toBe(false);
+    // A real action claimed with no action tool still fails on a hand-over turn.
+    expect(verifyTurn({ reply: "ביטלתי את ההזמנה.", claims: [{ kind: "action", value: "cancelled the order", sourceId: "T1" }], sources, handoff: true }).ok).toBe(false);
+    for (const v of ["handoff", "hand over", "escalated", "העברה לנציג", "transferred to a person"]) expect(HANDOFF_ACTION.test(v), v).toBe(true);
+    for (const v of ["cancelled", "sent the link", "שלחתי קישור"]) expect(HANDOFF_ACTION.test(v), v).toBe(false);
+  });
+});
