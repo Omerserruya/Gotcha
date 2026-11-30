@@ -471,7 +471,7 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
 
   it('★ in Hebrew', () => {
     expect(heChannelsMessages.webchat.behaviour.handoverMoved).toBe(
-      'ההעברה לאדם וההמשך בוואטסאפ נקבעים עכשיו לכל ערוץ, <channels>בערוצים</channels>.',
+      'ההעברה לנציג אנושי וההמשך בוואטסאפ נקבעים עכשיו לכל ערוץ, <channels>בערוצים</channels>.',
     );
   });
 });
