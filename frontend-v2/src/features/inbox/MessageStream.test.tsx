@@ -74,6 +74,63 @@ describe('★★ the voice note we cannot read out', () => {
   });
 });
 
+describe("★★ a voice note's automatic transcript (Omer, 2026-11-30)", () => {
+  const voice = (metadata?: unknown, over: Record<string, unknown> = {}) =>
+    message({
+      messageType: 'audio',
+      body: '[Voice message]',
+      mediaUrl: 'https://cdn.example.com/v.ogg',
+      ...(metadata === undefined ? {} : { metadata }),
+      ...over,
+    });
+
+  it('★★ shows the label and what was said under the player', async () => {
+    await show([voice({ transcript: { text: '  Is the order still coming Thursday?  ' } })]);
+    const box = screen.getByTestId('transcript-m1');
+    expect(box.textContent).toBe('Automatic transcriptIs the order still coming Thursday?');
+    expect(screen.getByTestId('audio-m1')).toBeInTheDocument();
+    // The customer's words keep their own direction.
+    expect(box.querySelector('bdi')).toHaveAttribute('dir', 'auto');
+  });
+
+  it('★ in Hebrew the label is "תמליל אוטומטי"', async () => {
+    intl.locale = 'he';
+    try {
+      await show([voice({ transcript: { text: 'מתי ההזמנה מגיעה?' } })]);
+      expect(screen.getByTestId('transcript-m1')).toHaveTextContent('תמליל אוטומטי');
+    } finally {
+      intl.locale = 'en';
+    }
+  });
+
+  it.each([
+    ['no metadata', undefined],
+    ['no transcript', { media: { mimeType: 'audio/ogg' } }],
+    ['an empty transcript', { transcript: { text: '' } }],
+    ['a blank transcript', { transcript: { text: '   ' } }],
+    ['a null text', { transcript: { text: null } }],
+    ['a malformed text', { transcript: { text: 42 } }],
+    ['a malformed transcript', { transcript: 'yes' }],
+  ])('★★ %s: nothing under the player, and the message still draws', async (_name, metadata) => {
+    await show([voice(metadata)]);
+    expect(screen.getByTestId('message-m1')).toBeInTheDocument();
+    expect(screen.getByTestId('audio-m1')).toBeInTheDocument();
+    expect(screen.queryByTestId('transcript-m1')).toBeNull();
+    expect(screen.queryByTestId('voice-m1')).toBeNull();
+  });
+
+  it('★ a voice note without its file but with a transcript shows the transcript', async () => {
+    await show([voice({ transcript: { text: 'Call me back' } }, { mediaUrl: null })]);
+    expect(screen.getByTestId('transcript-m1')).toHaveTextContent('Call me back');
+    expect(screen.queryByTestId('voice-m1')).toBeNull();
+  });
+
+  it('★ the filler body is never printed beside it', async () => {
+    await show([voice({ transcript: { text: 'Call me back' } })]);
+    expect(screen.getByTestId('message-m1')).not.toHaveTextContent('[Voice message]');
+  });
+});
+
 describe('★★ an unconstrained type gets no label we would be guessing at', () => {
   it('★★ sets no data-type for a value nobody has accounted for', async () => {
     /*
@@ -499,7 +556,7 @@ describe('★★ media in the stream, as 02 draws it - never "A photo." when the
     expect(screen.getByTestId('message-m1')).toHaveTextContent('Look at the corner of the box.');
   });
 
-  it('a voice note plays - and still says it can’t be read out', async () => {
+  it('a voice note plays - and with no transcript says nothing under it (Omer, 2026-11-30)', async () => {
     await show([
       message({ messageType: 'audio', mediaUrl: '/api/uploads/v.ogg', body: '[Voice message]' }),
     ]);
@@ -507,7 +564,8 @@ describe('★★ media in the stream, as 02 draws it - never "A photo." when the
       'src',
       '/api/bff/api/uploads/v.ogg',
     );
-    expect(screen.getByTestId('voice-m1')).toHaveTextContent(/can't read it out/i);
+    expect(screen.queryByTestId('voice-m1')).toBeNull();
+    expect(screen.queryByTestId('transcript-m1')).toBeNull();
   });
 
   it('video with its controls; a file by its name, to download', async () => {
