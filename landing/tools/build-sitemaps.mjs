@@ -64,8 +64,9 @@ function pages(dir = OUT, prefix = '') {
  * `404` is excluded: it is a real file in the export and naming it in a sitemap
  * asks a crawler to index the error page.
  */
-/** Old addresses kept alive as redirects to the home; never in a sitemap. */
-const REDIRECT_PAGES = new Set(['early-access', 'he/early-access']);
+/** Old addresses kept alive as redirects (to the home, and /offer to pricing since
+    the launch offer ended, 2026-11-30); never in a sitemap. */
+const REDIRECT_PAGES = new Set(['early-access', 'he/early-access', 'offer', 'he/offer']);
 
 function classify(p) {
   if (p === '404' || p.endsWith('/404')) return null;

@@ -153,18 +153,20 @@ What differs from the older port:
     with `npm test`). Its sent card and error line are the design's own, copied
     from the contact-page form. A 409 counts as sent. Any other failure keeps
     the form filled and shows the error line.
-  - The launch offer reads 31 December 2026 instead of 31 October, in both
-    languages and every place it appears.
-  - On a first visit the offer drawer waits for the cookie card to be answered
-    (`consentDecided()` / `onConsentDecided()` in `src/lib/consent.ts`).
+  - The launch offer ("first month free") is over (Omer, 2026-11-30), on every
+    page of both designs. Cut at compile time, not hidden: the bar and its 38px
+    offset, the side tab and drawer, the navigation item, pricing's gift badge,
+    line and pill, and the offer page's branch (`PROMO_FLAGS`, and the logic and
+    dictionary halves, in build-home.mjs; the older pages in dc2jsx.mjs and
+    build-logic.mjs). The build fails if the words "first month free" are left
+    in the template, the logic or the data. `/offer` and `/he/offer` stay as
+    addresses and send the reader to pricing (`src/lib/offer-moved.tsx`), and
+    every link to the offer goes to pricing (`src/lib/home-links.ts`).
   - The v8 contact form (talk, why, offer, pricing) sends with the page's source
     (`landing-contact`, `-why`, `-offer`, `-pricing`).
   - Pricing keeps the design's layout and copy with billing's numbers:
     `PRICING_OVERRIDES` (dollars by default, yearly ×12, billing's credits, no
     stated 3.1 rate).
-  - The older pages' offer bar, drawer and nav item carry the v8 wording
-    (`OLD_OFFER_SWAPS` in build-logic.mjs, Hebrew from the v8 dictionary in
-    build-he.mjs).
   - The older design's 12 lead cards are wired too (dc2jsx.mjs, `src/lib/old-lead.js`).
 - **`next dev` shows the reduced-motion page.** StrictMode mounts, unmounts and
   remounts the same instance, the design's unmount sets `this.dead`, and its

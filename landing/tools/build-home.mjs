@@ -256,6 +256,37 @@ const HOME_REACT_ATTRS = {
   lazy[0].attrs = lazy[0].attrs.filter((a) => a.name !== 'loading');
 }
 
+/**
+ * Omer's decision (2026-11-30): the launch offer ("first month free") is over,
+ * all of it. Cut here, at compile time, so none of its markup ships:
+ *   - the bar across the top of every page (and its 38px offset, below);
+ *   - the side tab and the drawer it opens;
+ *   - on pricing, the plan badges, the gift line under "Start free", and the
+ *     pill and badge in the closing section;
+ *   - the offer page itself: /offer and /he/offer now say where pricing is
+ *     (src/app/(v8)/offer, src/lib/offer-moved.tsx), and every link to it goes
+ *     to pricing (src/lib/home-links.ts).
+ * The logic and dictionary halves are under "logic" and "data". Each cut is
+ * counted, so a moved node fails the build instead of shipping the offer.
+ */
+export const PROMO_FLAGS = { 'bar.show': 1, 'offer.tabShown': 1, 'offer.open': 1, 'pl.hasGift': 1, 'p.hasGift': 1, isOffer: 1 };
+{
+  const cut = (n) => n.parentNode.childNodes.splice(n.parentNode.childNodes.indexOf(n), 1);
+  for (const [flag, n] of Object.entries(PROMO_FLAGS)) {
+    const hits = findAll(main, (x) => x.tagName === 'sc-if' && flagOf(x) === flag);
+    if (hits.length !== n) throw new Error(`build-home: promo cut "${flag}": expected ${n}, found ${hits.length}`);
+    hits.forEach(cut);
+  }
+  // The closing section's pill and the badge inside its button: the only
+  // elements whose whole text is the gift line.
+  const gifts = findAll(main, (x) => x.tagName === 'span' && textOf(x).trim() === '{{ pr.gift }}');
+  if (gifts.length !== 2) throw new Error(`build-home: promo cut "pr.gift": expected 2, found ${gifts.length}`);
+  gifts.forEach(cut);
+  const left = [];
+  walk(main, (x) => { if (x.nodeName === '#text' && /חודש ראשון מתנה|month free/i.test(x.value)) left.push(x.value.trim()); });
+  if (left.length) throw new Error(`build-home: the offer is still in the template: ${left.join(' | ')}`);
+}
+
 const { emitNode, pseudoRules, warnings } = createEmitter({ assetBase: ASSETS, reactAttrs: HOME_REACT_ATTRS, rootStyleAssets: true, runtimePseudo: true });
 const body = frag.childNodes.map((n) => emitNode(n, new Set(), 2)).filter(Boolean).join('\n');
 
@@ -319,7 +350,10 @@ export const MOTION_SCRIPT = ${JSON.stringify(motion)};
 
 const helmetCss = /<style>([\s\S]*?)<\/style>/.exec(helmet)?.[1];
 if (!helmetCss) throw new Error('build-home: no <style> block in <helmet>');
-const { css: designCss, expanded } = expandStyleSelectors(rootAssets(helmetCss.trim()));
+// Promotion off (2026-11-30): no bar, so nothing is offset by it. The design
+// does the same at runtime with html[data-nobar]; here the page is served without
+// the gap, before any script runs.
+const { css: designCss, expanded } = expandStyleSelectors(rootAssets(swap(helmetCss.trim(), '--ob: 38px;', '--ob: 0px;')));
 const CSS_OUT = path.join(ROOT, 'src/app/(v8)/v8.css');
 fs.mkdirSync(path.dirname(CSS_OUT), { recursive: true });
 fs.writeFileSync(CSS_OUT,
@@ -347,7 +381,31 @@ const OFFER_DATE = [
   { file: 'he.js', from: 'ב-31 באוקטובר 2026', to: 'ב-31 בדצמבר 2026', n: 3 },
   { file: 'logic', from: '31 October 2026', to: '31 December 2026', n: 2 },
 ];
-const dataOverride = (f, text) => OFFER_DATE.filter((o) => o.file === f).reduce((t, o) => swap(t, o.from, o.to, o.n), text);
+const dateOverride = (f, text) => OFFER_DATE.filter((o) => o.file === f).reduce((t, o) => swap(t, o.from, o.to, o.n), text);
+
+/**
+ * Promotion off (2026-11-30): the dictionary entries that say "first month
+ * free" go too, so the words are in no file the site serves, drawn or not.
+ * Whole entries only, one per line in he.js and one pair in gotcha-en.js;
+ * counted.
+ */
+export const PROMO_WORDS = /ראשון מתנה|חודש מתנה|first month free|month free/i;
+const PROMO_ENTRY = /^  (["']).*\1,$/;
+function dropPromo(f, text) {
+  if (f === 'he.js') {
+    const lines = text.split('\n');
+    const keep = lines.filter((l) => !(PROMO_WORDS.test(l) && PROMO_ENTRY.test(l)));
+    if (lines.length - keep.length !== 6) throw new Error(`build-home: expected 6 offer entries in he.js, found ${lines.length - keep.length}`);
+    return keep.join('\n');
+  }
+  if (f === 'gotcha-en.js') return swap(text, '"חודש ראשון מתנה, ללא התחייבות":"First month free, no commitment",', '');
+  return text;
+}
+const dataOverride = (f, text) => {
+  const out = dropPromo(f, dateOverride(f, text));
+  if (PROMO_WORDS.test(out)) throw new Error(`build-home: the offer is still in ${f}`);
+  return out;
+};
 
 const dataParts = ['he.js', 'gotcha-home-data.js', 'gotcha-en.js'].map((f) => {
   const text = dataOverride(f, fs.readFileSync(path.join(DESIGN, f), 'utf8'));
@@ -368,7 +426,7 @@ const start = src.indexOf('>', src.indexOf('<script type="text/x-dc"')) + 1;
 let logic = src.slice(start, src.lastIndexOf('</script>'));
 
 logic = swap(logic, 'class Component extends DCLogic {', 'class HomeLogic extends React.Component {');
-logic = dataOverride('logic', logic);
+logic = dateOverride('logic', logic);
 
 /**
  * Omer's decision (2026-10-30): the pricing page keeps the design's layout and
@@ -411,10 +469,34 @@ export const PRICING_OVERRIDES = [
 // split words, so all three change together.
 logic = swap(logic, "T('Every customer interaction, end to end').replace(/,\\s*/, ' \u2013 ')", "T('Every customer interaction, end to end').replace(/,\\s*/, ' - ')");
 
-// Omer's decision: on a first visit the offer drawer waits for the cookie card
-// to be answered, so the two never open on top of each other. With a decision
-// already stored, consentDecided() is true and the drawer is the design's.
-logic = swap(logic, '    if (this.autoOpened || this.state.offerOpen) return;\n', '    if (this.autoOpened || this.state.offerOpen || !consentDecided()) return;\n');
+/*
+ * Promotion off (Omer, 2026-11-30): the logic half of the cut above.
+ *   - The drawer never opens on its own (it waited for the cookie card while
+ *     the offer ran; there is no drawer now).
+ *   - No bar: it starts closed, so syncPv() marks the page data-nobar too.
+ *   - The navigation's "First month free!" item, on desktop and in the phone menu.
+ *   - The drawer's words, and the pricing page's gift line, badge and pill.
+ *   - The pricing FAQ on trials keeps its answer without the offer's sentence.
+ * Every string is counted, and the logic is checked for the offer's words last.
+ */
+logic = swap(logic, '    if (this.autoOpened || this.state.offerOpen) return;\n', '    return;\n');
+logic = swap(logic, 'mnav: false, bar: true, offerOpen: false', 'mnav: false, bar: false, offerOpen: false');
+logic = swap(logic, ", ['Pricing'], ['First month free!', null, true]];", ", ['Pricing']];");
+logic = swap(logic, "const go = { 'Pricing': 'pricing', 'First month free!': 'offer' }[t]", "const go = { 'Pricing': 'pricing' }[t]");
+logic = swap(logic, ".concat([['Why us', 'why'], ['Pricing', 'pricing'], ['First month free!', 'offer']].map(", ".concat([['Why us', 'why'], ['Pricing', 'pricing']].map(");
+{
+  const from = "    const offer = { badge: T('Launch offer'),";
+  const to = "this.setState({ offerOpen: true }); } };\n";
+  const a = logic.indexOf(from);
+  const b = logic.indexOf(to, a);
+  if (a < 0 || b < 0 || logic.indexOf(from, a + 1) >= 0) throw new Error('build-home: the drawer\'s offer object moved');
+  logic = logic.slice(0, a) + '    const offer = { open: false, tabShown: false, close: () => {}, toggle: () => {} };\n' + logic.slice(b + to.length);
+}
+logic = swap(logic, "const gift = L('חודש ראשון מתנה', 'First month free');", "const gift = '';");
+logic = swap(logic, 'hasGift: true, gift, href: offer', 'hasGift: false, gift, href: offer', 2);
+logic = swap(logic, "giftPill: L('חודש ראשון מתנה, ל־50 העסקים הראשונים', 'First month free, for the first 50 businesses'),", "giftPill: '',");
+logic = swap(logic, "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים'", "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק'");
+logic = swap(logic, "so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'", "so the credit budget and duration match what you want to evaluate'");
 
 // The data is imported, so it is ready at the first render on the server too.
 logic = swap(logic, 'ready: !!(window.GOTCHA_HE && window.GOTCHA_HOME)', 'ready: true');
@@ -459,6 +541,10 @@ logic = swap(logic, "this.load('https://cdn.jsdelivr.net/npm/lenis@1.1.13/dist/l
 logic = swap(logic, 'window.lucide', 'getLucide()', 1);
 
 logic = rootAssets(logic);
+{
+  const left = logic.split('\n').filter((l) => PROMO_WORDS.test(l)).map((l) => l.trim().slice(0, 90));
+  if (left.length) throw new Error(`build-home: the offer is still in the logic: ${left.join(' | ')}`);
+}
 
 const last = logic.lastIndexOf('}');
 logic = logic.slice(0, last) + `

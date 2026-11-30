@@ -13,7 +13,7 @@ import { leadPort } from '@/lib/old-lead';
 import UrlSync from '@/components/UrlSync';
 
 class LandingLogic extends React.Component {
-  state = { mnav: false, mgrp: null, menu: null, step: 0, uc: 0, faq: 0, shot: 0, page: (this.props && this.props.initialPage) || 'home', vol: 2, yearly: false, pfaq: 0, biz: 'retail', trade: 0, post: null, lang: (this.props && this.props.initialLang) || 'en', trace: 0, dirCat: 'All integrations', dirQ: '', pcp: 0, pai: 0, ccp: 0, cai: 0, offerOpen: false, barOffer: true, barAnn: true, widget: { q: null, typing: false, acted: false } };
+  state = { mnav: false, mgrp: null, menu: null, step: 0, uc: 0, faq: 0, shot: 0, page: (this.props && this.props.initialPage) || 'home', vol: 2, yearly: false, pfaq: 0, biz: 'retail', trade: 0, post: null, lang: (this.props && this.props.initialLang) || 'en', trace: 0, dirCat: 'All integrations', dirQ: '', pcp: 0, pai: 0, ccp: 0, cai: 0, offerOpen: false, barOffer: false, barAnn: true, widget: { q: null, typing: false, acted: false } };
 
   // The timeline spine is a grey track that fills orange as it passes the reading line,
   // so the colour arrives with the scroll rather than all at once on reveal.
@@ -232,7 +232,7 @@ class LandingLogic extends React.Component {
     this.setupSpines();
     // the offer panel introduces itself once, after the visitor has started reading
     this.offerScroll = () => {
-      if (this.offerDismissed || this.offerShown) return;
+      return;
       const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
       if (y < 700) return;
       this.offerShown = true;
@@ -938,7 +938,7 @@ class LandingLogic extends React.Component {
       }
     };
 
-    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us', null, 'why'], ['Pricing', null, 'pricing'], ['First month free!', null, 'offer']];
+    const NAV = [['Product', 'product'], ['Solutions', 'solutions'], ['Our Company', 'company'], ['Why us', null, 'why'], ['Pricing', null, 'pricing']];
     const PP = 12;
     const VOL = [
       { t: '10', n: 10, plan: 'Co-Pilot', m: 39, unit: '$0.16', note: 'Co-Pilot at its base volume: 750 credits a month, about 250 conversations, roughly $0.16 each.' },
@@ -3203,20 +3203,20 @@ class LandingLogic extends React.Component {
       },
       offer: {
         badge: 'Launch offer',
-        barText: 'First month free, no commitment! For the first 50 businesses.',
-        tabLabel: 'First month free',
-        tabDisplay: st.offerOpen ? 'none' : 'flex',   // the drawer carries its own handle when open
-        title: 'Your first month free!',
-        price: 'Free', priceNote: 'for the first month, no commitment',
+        barText: 'First 3 months for $1 in total! For the first 50 businesses.',
+        tabLabel: '$1 for 3 months',
+        tabDisplay: 'none',   // the drawer carries its own handle when open
+        title: 'Your first 3 months for $1!',
+        price: '$1', priceNote: 'in total, for 3 months, one payment',
         items: [
-          '1,000 credits for the month',
+          '1,000 credits every month',
           'Connection, onboarding and personal guidance from us',
           'For the first 50 businesses',
-          'The free month starts once you are connected'
+          'Billing and the three months start once you are connected'
         ],
         bookLabel: 'Book a call', seeMore: 'See more', closeLabel: 'Close',
         termsLabel: 'Offer terms',
-        terms: 'Offer ends 31 December 2026 or when 50 businesses have joined, whichever comes first. After the first month you continue on the plan and usage you choose, with no commitment. Regular pricing starts at $39 a month, excluding 18% VAT.',
+        terms: 'Offer ends 31 October 2026 or when 50 businesses have joined, whichever comes first. After three months you continue on the plan and usage you choose. Regular pricing starts at $39 a month, excluding 18% VAT.',
         hideBar: () => this.setState({ barOffer: false }),
         hideAnn: () => this.setState({ barAnn: false }),
         open: () => this.setState({ offerOpen: true }),

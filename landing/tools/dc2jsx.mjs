@@ -238,6 +238,27 @@ if (!hostNode) throw new Error('no host element to mark as #dc-root');
 if (hostNode.attrs.some((a) => a.name === 'id')) throw new Error('the host element already has an id');
 hostNode.attrs.unshift({ name: 'id', value: 'dc-root' });
 
+/**
+ * Omer's decision (2026-11-30): the launch offer is over. Its bar, side tab and
+ * drawer are cut from the page here, not hidden: hidden, their words still ship
+ * in every page's HTML. They are three of the host's own children, each found
+ * by the binding that drives it and counted. Their state is turned off too
+ * (build-logic.mjs), which keeps the page's top offset at 0.
+ */
+{
+  const valueOf = (n, name) => (n.attrs || []).find((a) => a.name === name)?.value ?? '';
+  const PROMO = [
+    ['offer bar', (n) => n.tagName === 'div' && valueOf(n, 'style').startsWith('display:{{ bars.offerBar }};')],
+    ['offer tab', (n) => n.tagName === 'div' && valueOf(n, 'class') === 'offer-tab'],
+    ['offer drawer', (n) => n.tagName === 'sc-if' && /^\{\{\s*offerShown\s*\}\}$/.test(valueOf(n, 'value'))],
+  ];
+  for (const [what, is] of PROMO) {
+    const hits = hostNode.childNodes.filter(is);
+    if (hits.length !== 1) throw new Error(`promo cut: expected one ${what}, found ${hits.length}`);
+    hostNode.childNodes.splice(hostNode.childNodes.indexOf(hits[0]), 1);
+  }
+}
+
 const body = frag.childNodes.map((n) => emitNode(n, new Set(), 2)).filter(Boolean).join('\n');
 
 /**
