@@ -712,7 +712,9 @@ export const TOOL_FAILURE_TALK = /(?<![\u0590-\u05FF])[ושב]?(?:(?:ה)?בדי�
  * The reply itself says a person or a check is needed ("נדרש טיפול", "צריך לטפל", "דורש בדיקה", "needs attention"): with
  * no hand-over nobody is told (2026-11-30, replay of Teva's turn: "ההזמנה עדיין במחסן, ולכן נדרש טיפול." went out).
  */
-export const SAYS_HANDLING_NEEDED = /(?<![\u0590-\u05FF])(?:נדרש(?:ת)?\s+(?:טיפול|בדיקה|התערבות)|דורש(?:ת|ים)?\s+(?:טיפול|בדיקה)|צריך\s+(?:ל)?טפל|צריך\s+(?:טיפול|בדיקה)|יש\s+לטפל|צריכה\s+טיפול|מצריך\s+(?:טיפול|בדיקה))(?![\u0590-\u05FF])|\b(?:needs? (?:attention|handling|to be (?:handled|checked))|requires? (?:attention|handling|a check))\b/iu;
+// "צריך בדיקה לפי המידות" asks the customer for a detail (the measurements): a check "by" something of hers is no
+// hand-over, so a check followed by לפי / של / עם / עבור is left out.
+export const SAYS_HANDLING_NEEDED = /(?<![\u0590-\u05FF])(?:נדרש(?:ת)?\s+(?:טיפול|בדיקה|התערבות)|דורש(?:ת|ים)?\s+(?:טיפול|בדיקה)|צריך\s+(?:ל)?טפל|צריך\s+(?:טיפול|בדיקה)|יש\s+לטפל|צריכה\s+טיפול|מצריך\s+(?:טיפול|בדיקה))(?![\u0590-\u05FF])(?!\s+(?:לפי|של|עם|עבור)(?![\u0590-\u05FF]))|\b(?:needs? (?:attention|handling|to be (?:handled|checked))|requires? (?:attention|handling|a check))\b/iu;
 /** The business's time zone, from its business hours (the zone its people work in); "UTC" when none is set. */
 async function tenantTimeZone(tenantId: string): Promise<string> {
   try { return shared.parseBusinessHours(await shared.readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC"; } catch { return "UTC"; }
@@ -1883,6 +1885,38 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         reply = statement && besideLine(statement) ? `${statement} ${line}` : line;
       }
       else { handoff = handoff ?? "a team or push-back line was all the reply had"; sideEffect = true; reply = line; }
+    }
+  }
+  // The last word, on what actually goes out (2026-11-30, Teva x3 on a78a8275: the first draft handed over for a
+  // reason that is not allowed, so the courier and says-handling gates did not run on it; the resolve round then wrote
+  // "המשלוח עדיין במחסן" with no hand-over, after them). A delivery the courier cannot close, or a reply that says
+  // handling is needed, hands over here whatever path the reply came by; what it says stays beside the line.
+  if (reply && !handoff && !skipModel) {
+    let late: string | null = null;
+    if (courier && deliveryNote) {
+      const cr = records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? ""));
+      const sr = records.filter((r) => /^(?:woocommerce|shopify|konimbo)\./.test(r.tool) && r.outcome === "ok").map((r) => String(r.content ?? ""));
+      const verdict = courierLeavesHerStuck(cr, { orderDate: orderDateOf(sr, cr, incoming), now: d.now(), deliveryAsk: true });
+      // What the evaluation saw, for the replay's courier line.
+      (trace as any).courierEval = {
+        reads: cr.length,
+        rows: cr.map((c) => (c.match(/"DeliveryNumber"/g) ?? []).length),
+        statuses: [...new Set(cr.flatMap((c) => [...c.matchAll(/"(?:status|StatusName)"\s*:\s*"([^"]{0,40})"/g)].map((m) => m[1])))].slice(0, 6),
+        stages: [...new Set(cr.flatMap((c) => [...c.matchAll(/"stage"\s*:\s*"([a-z_]+)"/g)].map((m) => m[1])))],
+        verdict: verdict ?? "none",
+      };
+      if (verdict) {
+        late = verdict === "no_record" ? "needs_human_action: the order was found and the courier has no record of its delivery" : "needs_human_action: the courier's status says the delivery is not on its way";
+        (trace as any).courierStuck = verdict;
+      }
+    }
+    if (!late && SAYS_HANDLING_NEEDED.test(reply)) { late = "needs_human_action: the reply says the matter needs handling"; (trace as any).saysHandlingNeeded = true; }
+    if (late) {
+      handoff = late;
+      sideEffect = true;
+      const statement = String(reply).trim();
+      reply = statement && besideLine(statement) ? `${statement} ${line}` : line;
+      (trace as any).lateGate = true;
     }
   }
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";

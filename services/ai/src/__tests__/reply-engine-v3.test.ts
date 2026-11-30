@@ -3318,3 +3318,27 @@ describe("★ Teva's turn exactly: three inbound rows, the last multi-line (81b6
     });
   }
 });
+
+describe("★ Teva x3 on a78a8275: the resolve round wrote the warehouse answer after the gates ran (stuck=none)", () => {
+  it("the last pass on what goes out hands over beside it, and says what it saw", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    // The real shapes: the prefetch by reference finds the row; the status read answers its details.
+    const row = { status: "במחסן", stage: "warehouse", date: "2026-11-30 08:00", Receiver: "דנה", ExeTime: "2026-11-30 08:00", DeliveryNumber: "541", CustomerDeliveryNo: "2611180", DeliveryStatus: "25", StatusName: "במחסן", CauseName: "" };
+    const adapter = vi.fn(async (o: any) => (/baldar\./.test(o.toolFunctionName) ? { ok: true, result: { from: "2026-10-16", to: "2026-11-30", count: 10, deliveries: [row] } } : { ok: false, reason: "woocommerce_404" }));
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: JSON.stringify({ found: true, delivery_number: "541", details: row }), ms: 400, outcome: "ok" })));
+    for (const final of ["מצטערים על העיכוב. המשלוח עדיין במחסן, נדרשת בדיקה להמשך הטיפול.", "מצטערים על העיכוב, המשלוח עדיין במחסן.", "המשלוח עדיין במחסן. מצטערים על העיכוב 🙏🏻"]) {
+      const d = deps([
+        toolCall("baldar.get_delivery_status", { delivery_number: "2611180" }),
+        // A first draft that hands over for a reason that is not allowed: the early gates skip it.
+        respond({ reply: "בודקים מול המחסן.", handoff: "checking with the warehouse team" }, "r2"),
+        respond({ reply: final, claims: [] }, "r3"),
+        respond({ reply: final, claims: [] }, "r4"),
+      ], { adapter, runTools, knowledge: vi.fn(async () => ""), now: () => Date.parse("2026-11-30T18:00:00Z") } as any);
+      const r = await runV3Turn(say("יש לי הזמנה\nעדיין לא קיבלתי אותה\nההזמנה מתאריך 18/11/26\nמס הזמנה 2611180"), d);
+      expect(r.reply, final).toContain(HAND);
+      expect((r.trace as any).courierStuck, final).toBe("went_wrong");
+      expect((r.trace as any).courierEval, final).toMatchObject({ verdict: "went_wrong", stages: ["warehouse"] });
+    }
+  });
+});

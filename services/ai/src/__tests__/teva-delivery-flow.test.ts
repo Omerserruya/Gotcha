@@ -91,7 +91,8 @@ describe("★ still in the warehouse days after the order is stuck; a reply that
   it("a reply that says handling or a check is needed", async () => {
     const { SAYS_HANDLING_NEEDED } = await import("../services/reply-engine/v3/engine");
     for (const t of ["ההזמנה עדיין במחסן, ולכן נדרש טיפול.", "צריך לטפל בזה.", "זה דורש בדיקה.", "This needs attention."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(true);
-    for (const t of ["ההזמנה נמסרה ב-26.11.", "אפשר לבדוק את המידות בטבלה.", "הטיפול במוצר: לנגב במטלית."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(false);
+    for (const t of ["ההזמנה נמסרה ב-26.11.", "אפשר לבדוק את המידות בטבלה.", "הטיפול במוצר: לנגב במטלית.", "צריך בדיקה לפי המידות של בסיס המכשיר, רוחב ועומק בסנטימטרים."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(false);
+    expect(SAYS_HANDLING_NEEDED.test("המשלוח עדיין במחסן, נדרשת בדיקה להמשך הטיפול.")).toBe(true);
   });
 });
 

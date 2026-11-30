@@ -520,6 +520,8 @@ export function courierLine(tr: any): string {
     `respond beside tools ${tr.respondWithTools ?? 0}`,
     `says handling needed ${tr.saysHandlingNeeded ? "yes" : "no"}`,
     `inbound rows ${tr.inboundCount ?? "?"}`,
+    ...(tr.courierEval ? [`eval reads ${tr.courierEval.reads} rows [${(tr.courierEval.rows ?? []).join(",")}] statuses [${(tr.courierEval.statuses ?? []).join(" | ")}] stages [${(tr.courierEval.stages ?? []).join(",")}] verdict ${tr.courierEval.verdict}`] : []),
+    ...(tr.lateGate ? ["late gate"] : []),
     ...(tr.emptyReplyHandoff ? ["empty-reply hand-over"] : []),
     ...(tr.damaged ? ["damaged"] : []),
     ...(tr.ownerStyle ? [`owner style ${JSON.stringify(tr.ownerStyle)}`] : []),
