@@ -1,10 +1,18 @@
 'use client';
 
 import { useTranslations } from 'next-intl';
-import { useState, useTransition } from 'react';
+import { useState, useTransition, type ReactNode } from 'react';
 
-import { GAP_ANSWER_MAX, type UnansweredQuestion } from '@/api/contracts/knowledge';
+import {
+  GAP_ANSWER_MAX,
+  GAP_PERSON_DAYS,
+  gapOf,
+  pageName,
+  type Gap,
+  type UnansweredQuestion,
+} from '@/api/contracts/knowledge';
 import { UserText } from '@/design-system/primitives/text/UserText';
+import { Link } from '@/i18n/navigation';
 import { typedDir } from '@/lib/typed-dir';
 
 import { answerGap, type GapAnswer } from './gap-actions';
@@ -21,10 +29,13 @@ import styles from './Knowledge.module.css';
 export function GapRow({
   question,
   asked,
+  importId = null,
 }: {
   readonly question: UnansweredQuestion;
   /** "Asked 14 times by 9 people", worded by the page. */
   readonly asked: string;
+  /** The import waiting for review, for "Review the import"; `null`: no link. */
+  readonly importId?: string | null;
 }) {
   const t = useTranslations('knowledge.gaps');
   const [draft, setDraft] = useState<string | null>(null);
@@ -60,6 +71,7 @@ export function GapRow({
           </span>
           {/* One person twenty times ≠ twenty people once: kept apart. */}
           <span className={styles.gapCount}>{asked}</span>
+          <GapWhy id={question.id} gap={gapOf(question)} importId={importId} />
         </span>
         {draft === null ? (
           <button
@@ -133,5 +145,67 @@ export function GapRow({
         </form>
       ) : null}
     </li>
+  );
+}
+
+/**
+ * ★ Why GOTCHA did not know, and the way to fix it (Omer, 30.11; ai
+ * dev/ai-next-1201). Nothing when the server does not say, or says what this
+ * build cannot act on. "Answered by the team" and "nowhere" are fixed by this
+ * row's own Answer, so they carry no second action.
+ */
+function GapWhy({
+  id,
+  gap,
+  importId,
+}: {
+  readonly id: string;
+  readonly gap: Gap | null;
+  readonly importId: string | null;
+}) {
+  const t = useTranslations('knowledge.gaps.why');
+  if (!gap) return null;
+  const ltr = (chunks: ReactNode) => <bdi dir="ltr">{chunks}</bdi>;
+  const user = (chunks: ReactNode) => <bdi>{chunks}</bdi>;
+  return (
+    <span className={styles.gapWhy} data-testid={`gap-why-${id}`} data-gap={gap.kind}>
+      {gap.kind === 'in_import_not_approved' ? (
+        <>
+          {gap.topic ? t.rich('importTopic', { topic: gap.topic, topicText: user }) : t('import')}
+          {importId ? (
+            <Link
+              href={{
+                pathname: '/settings/channels',
+                query: { panel: 'whatsapp', import: importId, view: 'report' },
+              }}
+              prefetch={false}
+              className={styles.gapWhyAction}
+              data-testid={`gap-why-action-${id}`}
+            >
+              {t('importAction')}
+            </Link>
+          ) : null}
+        </>
+      ) : gap.kind === 'answered_by_person_not_learned' ? (
+        t('person', { count: gap.count, days: GAP_PERSON_DAYS })
+      ) : gap.kind === 'on_site_not_scanned' ? (
+        <>
+          {t.rich('site', { page: pageName(gap.url), pageText: ltr })}
+          <Link
+            href={{
+              pathname: '/studio/knowledge',
+              query: { add: '1', way: 'page', url: gap.url },
+            }}
+            scroll={false}
+            className={styles.gapWhyAction}
+            data-testid={`gap-why-action-${id}`}
+          >
+            {t('siteAction')}
+          </Link>
+        </>
+      ) : (
+        t('nowhere')
+      )}
+    </span>
   );
 }

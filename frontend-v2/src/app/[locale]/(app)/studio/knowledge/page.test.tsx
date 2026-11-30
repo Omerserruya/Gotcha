@@ -11,12 +11,14 @@ import { DocumentDrawer, DocumentTypeLead } from '@/features/knowledge/DocumentD
 import { Drawer } from '@/shell/Drawer';
 
 const sources = vi.hoisted(() => ({ value: [] as unknown[] | null }));
+const review = vi.hoisted(() => ({ value: null as { importId: string; pending: number } | null }));
 vi.mock('@/features/knowledge/load-knowledge', () => ({
   loadKnowledge: async () => ({
     sources: sources.value,
     unanswered: [],
     conflicts: [],
     everImported: false,
+    importReview: review.value,
   }),
 }));
 vi.mock('next-intl/server', () => ({
@@ -319,5 +321,33 @@ describe('★ K1: ?q= searches, and the answer goes to the screen', () => {
     searched.mockClear();
     expect(find<{ search: unknown }>(await page({}), KnowledgeScreen)?.search).toBeNull();
     expect(searched).not.toHaveBeenCalled();
+  });
+});
+
+describe('★ why GOTCHA did not know: the page’s two hops (Omer, 30.11)', () => {
+  it.each([
+    [
+      { add: '1', way: 'page', url: 'https://shop.example/shipping' },
+      'https://shop.example/shipping',
+    ],
+    [{ add: '1', way: 'page', url: 'javascript:alert(1)' }, undefined],
+    [{ add: '1', way: 'page' }, undefined],
+    [{ add: '1', way: 'text', url: 'https://shop.example/shipping' }, undefined],
+  ])(
+    '"Add this page" %o fills in %s, and only an http(s) page on the page way',
+    async (query, url) => {
+      expect(find<{ initialUrl?: string }>(await page(query), AddKnowledge)?.initialUrl).toBe(url);
+    },
+  );
+
+  it('the import waiting for review reaches the rows; none, none', async () => {
+    review.value = { importId: 'imp7', pending: 3 };
+    expect(find<{ importReviewId: unknown }>(await page(), KnowledgeScreen)?.importReviewId).toBe(
+      'imp7',
+    );
+    review.value = null;
+    expect(
+      find<{ importReviewId: unknown }>(await page(), KnowledgeScreen)?.importReviewId,
+    ).toBeNull();
   });
 });

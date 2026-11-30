@@ -411,3 +411,16 @@ describe('★★ the sheet is a dialog like the others: Escape, focus inside, fo
     expect(screen.getByTestId('opener')).toHaveFocus();
   });
 });
+
+describe('★ "Add this page" from a gap (Omer, 30.11)', () => {
+  it('opens on the page way with the address filled in; nothing is sent until Add', () => {
+    addKnowledge.mockReset();
+    render(
+      <NextIntlClientProvider locale="en" messages={{ knowledge }}>
+        <AddKnowledge initialWay="page" initialUrl="https://shop.example/shipping" />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByTestId('add-url')).toHaveValue('https://shop.example/shipping');
+    expect(addKnowledge).not.toHaveBeenCalled();
+  });
+});

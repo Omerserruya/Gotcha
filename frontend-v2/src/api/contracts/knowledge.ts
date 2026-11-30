@@ -283,6 +283,23 @@ export function hasAmbiguousName(
  * twenty times is a stuck customer, and twenty people asking once is a
  * missing page.
  */
+/**
+ * ★ Why GOTCHA did not know (Omer, 30.11; ai dev/ai-next-1201): where the
+ * answer was, if anywhere. `null` on answered rows and when the evidence
+ * could not be read; an unknown value is `null` too, so a newer backend
+ * never draws a wrong action. `reason` above is a different thing: the
+ * retrieval miss.
+ */
+export const GAP_REASONS = [
+  'in_import_not_approved',
+  'answered_by_person_not_learned',
+  'on_site_not_scanned',
+  'nowhere',
+] as const;
+export type GapReason = (typeof GAP_REASONS)[number];
+/** The window Backend counts a team's answers in (`{count}`, last 90 days). */
+export const GAP_PERSON_DAYS = 90;
+
 export const unansweredQuestionSchema = z.object({
   id: z.string().min(1),
   question: z.string().default(''),
@@ -292,9 +309,75 @@ export const unansweredQuestionSchema = z.object({
   reason: z.string().nullable().default(null),
   lastAskedAt: z.string().nullable().default(null),
   resolvedAt: z.string().nullable().default(null),
+  gapReason: z.enum(GAP_REASONS).nullish().catch(null),
+  /** Per reason: `{candidateId, topic}`, `{count}`, `{url}`; each field read on its own. */
+  gapReasonDetail: z
+    .object({
+      candidateId: z.string().nullish().catch(null),
+      topic: z.string().nullish().catch(null),
+      count: z.number().nullish().catch(null),
+      url: z.string().nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
 });
 
 export type UnansweredQuestion = z.infer<typeof unansweredQuestionSchema>;
+
+/** One gap's why, checked whole: a reason whose detail does not hold is no line. */
+export type Gap =
+  | { readonly kind: 'in_import_not_approved'; readonly topic: string | null }
+  | { readonly kind: 'answered_by_person_not_learned'; readonly count: number }
+  | { readonly kind: 'on_site_not_scanned'; readonly url: string }
+  | { readonly kind: 'nowhere' };
+
+export function gapOf(
+  question: Pick<UnansweredQuestion, 'gapReason' | 'gapReasonDetail'>,
+): Gap | null {
+  const detail = question.gapReasonDetail ?? null;
+  switch (question.gapReason) {
+    case 'in_import_not_approved':
+      return { kind: 'in_import_not_approved', topic: detail?.topic?.trim() || null };
+    case 'answered_by_person_not_learned': {
+      const count = detail?.count;
+      return typeof count === 'number' && Number.isInteger(count) && count >= 1
+        ? { kind: 'answered_by_person_not_learned', count }
+        : null;
+    }
+    case 'on_site_not_scanned': {
+      const url = webAddress(detail?.url);
+      return url ? { kind: 'on_site_not_scanned', url } : null;
+    }
+    case 'nowhere':
+      return { kind: 'nowhere' };
+    default:
+      return null;
+  }
+}
+
+/** An http(s) address, normalised; anything else is `null` (never a `javascript:` link). */
+export function webAddress(raw: string | null | undefined): string | null {
+  if (!raw?.trim()) return null;
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A page as a reader names it: host and path, no scheme, no trailing slash, at most 60 characters. */
+export function pageName(url: string): string {
+  const { host, pathname } = new URL(url);
+  let path = pathname;
+  try {
+    path = decodeURI(pathname);
+  } catch {
+    // A malformed escape stays as written.
+  }
+  const name = `${host.replace(/^www\./, '')}${path === '/' ? '' : path.replace(/\/$/, '')}`;
+  return name.length > 60 ? `${name.slice(0, 59)}…` : name;
+}
 
 export const unansweredListSchema = z.object({
   data: z.array(unansweredQuestionSchema).default([]),

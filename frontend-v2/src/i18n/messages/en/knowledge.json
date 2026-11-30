@@ -53,6 +53,15 @@
       "gone": "This question isn't here any more.",
       "not_learned": "Saved, but GOTCHA couldn't learn it yet - the question stays open. Try again.",
       "failed": "It wasn't saved. Try again."
+    },
+    "why": {
+      "import": "The answer is in an import waiting for your approval.",
+      "importTopic": "The answer is in an import waiting for your approval, under <topicText>{topic}</topicText>.",
+      "importAction": "Review the import",
+      "person": "{count, plural, =1 {Your team answered this once in the last {days} days, but GOTCHA hasn’t learned it.} other {Your team answered this # times in the last {days} days, but GOTCHA hasn’t learned it.}}",
+      "site": "It’s on your site, at <pageText>{page}</pageText>, but that page isn’t in what GOTCHA knows yet.",
+      "siteAction": "Add this page",
+      "nowhere": "It isn’t in anything GOTCHA can read yet."
     }
   },
   "sources": {
