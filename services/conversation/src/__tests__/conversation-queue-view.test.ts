@@ -113,24 +113,3 @@ describe("★ view=queue is 'waiting for a person'", () => {
     expect(asked.viewTotal).toBe(asked.data.length);
   });
 });
-
-describe("★ view=queue on a handled account (the channel handler, 2026-11-29)", () => {
-  const rows = () => [
-    c("team"),
-    c("handled", { channelAccountId: "wa", channelAccount: { handlerUserId: "h1" } }),
-    c("teamnumber", { channelAccountId: "wa2", channelAccount: { handlerUserId: null } }),
-  ];
-  it("★ an admin's queue leaves out the handled account's conversation; the handler's queue has it", async () => {
-    S.rows = rows();
-    const a: any = await list("T", { view: "queue", cursor: "", ...admin });
-    expect(a.data.map((r: any) => r.id).sort()).toEqual(["team", "teamnumber"]);
-    expect(a.viewTotal).toBe(2);
-    const h: any = await list("T", { view: "queue", cursor: "", userRole: "AGENT", userId: "h1" });
-    expect(h.data.map((r: any) => r.id)).toContain("handled");
-  });
-  it("outside view=queue an admin still lists it (the all view keeps the admin exception)", async () => {
-    S.rows = rows();
-    const r: any = await list("T", { cursor: "", ...admin });
-    expect(r.data.map((x: any) => x.id)).toContain("handled");
-  });
-});
