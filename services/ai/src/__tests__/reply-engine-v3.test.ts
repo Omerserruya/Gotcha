@@ -3393,6 +3393,9 @@ describe("★ singular address learned from the business's people (Omer, 2026-11
     expect(styleAddressChoice({ customerAddress: "neutral" })).toBe("neutral");
     expect(styleAddressChoice({})).toBeNull();
     expect(styleCustomerAddress({ customerAddress: "neutral" })).toBeNull();
+  });
+});
+
 describe("★ promotions read live on a deal ask (Omer, 2026-11-30: \"3+1\", \"37% vs 40%\", \"no VAT\", \"25%\" missed; a coupon field invented)", () => {
   const ctxOf = (d: any, n = 0) => (d.generate.mock.calls[n] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
   const BANNERS = "Banners and announcement bars shown on shop.example, as the site wrote them, read on 2026-11-30:\n- 3+1 על כל הגרביים";
