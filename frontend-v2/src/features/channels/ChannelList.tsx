@@ -358,6 +358,7 @@ function WidgetListRow({
   readonly windowDays: number;
 }) {
   const troubled = row.parts.find(isTroubled) ?? null;
+  const webchat = row.parts.find((part) => part.channel === 'WEBCHAT') ?? null;
   const sum = (pick: (part: ConnectedRow) => number | null) => {
     const known = row.parts.map(pick).filter((n): n is number => n != null);
     return known.length > 0 ? known.reduce((a, b) => a + b, 0) : null;
@@ -398,6 +399,17 @@ function WidgetListRow({
         <span className={styles.detail} data-testid="channel-detail-widget">
           {detail}
         </span>
+        {/*
+          What happens at a hand-over (Omer, 30.11): the widget's own web chat
+          account carries it (Backend mirrors it to the widget's
+          allowHumanHandoff), and the widget's settings send owners here for
+          it. Drawn only where the server says.
+        */}
+        {webchat?.handover ? (
+          <span className={rowLink.above}>
+            <ChannelHandoverPicker channelAccountId={webchat.id} handover={webchat.handover} />
+          </span>
+        ) : null}
       </div>
       <span
         className={[
