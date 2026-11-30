@@ -15,6 +15,7 @@ import { ChannelTile } from './ChannelTile';
 import { ConnectableRow } from './ConnectableRow';
 import { DisconnectChannel } from './DisconnectChannel';
 import { ChannelHandlerPicker } from './ChannelHandlerPicker';
+import { ChannelHandoverPicker } from './ChannelHandoverPicker';
 import { RelevanceFilterSwitch } from './RelevanceFilterSwitch';
 import { ReconnectChannel } from './ReconnectChannel';
 import {
@@ -232,6 +233,12 @@ export async function ChannelList({
                       handler={row.handler}
                       members={members}
                     />
+                  </span>
+                ) : null}
+                {/* What happens at a hand-over (Omer, 30.11): drawn only where the server says. */}
+                {row.handover ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandoverPicker channelAccountId={row.id} handover={row.handover} />
                   </span>
                 ) : null}
               </div>
