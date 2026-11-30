@@ -9,6 +9,7 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
+import { auditLaneTag } from "../run-lane";
 import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
 import type { ShopifyCapability } from "@chatcenter/shared";
 import { withErrorCode, type KnownErrorCode } from "../../lib/error-code";
@@ -742,6 +743,7 @@ async function auditAdapterCall(opts: {
           durationMs: opts.durationMs,
           source: "integration-framework",
           ...(opts.actingFor ? { actingFor: opts.actingFor.userId, purpose: opts.actingFor.reason } : {}),
+          ...auditLaneTag(),
         },
       },
     });

@@ -12,6 +12,7 @@
  */
 
 import { prisma } from "@chatcenter/shared";
+import { auditLaneTag } from "./run-lane";
 
 // ─── Types ──────────────────────────────────────────────────
 
@@ -44,7 +45,8 @@ export async function logAudit(event: AuditEvent): Promise<void> {
         action: event.action,
         targetType: event.target?.type || null,
         targetId: event.target?.id || null,
-        metadata: event.metadata || undefined,
+        // A replay's rows say so (run-lane.ts), so they are never read as live turns.
+        metadata: (event.metadata || Object.keys(auditLaneTag()).length ? { ...(event.metadata ?? {}), ...auditLaneTag() } : undefined) as any,
         createdAt: event.timestamp || new Date(),
       },
     });

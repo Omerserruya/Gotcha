@@ -364,7 +364,8 @@ async function meterAndReact(
  * the ordinary runtime types (chat, knowledge resolve, ...). Never set from a
  * request; AsyncLocalStorage keeps it to that turn's own call chain.
  */
-export const platformPaidScope = new AsyncLocalStorage<{ reason: string }>();
+export { platformPaidScope } from "./run-lane";
+import { platformPaidScope } from "./run-lane";
 
 /**
  * A call made for a REPLAY (replay-v2 re-running a past conversation, prod 2026-11-17)
