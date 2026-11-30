@@ -218,7 +218,9 @@ describe('★★ ChannelHandoverPicker', () => {
 
   it('★ in Hebrew', () => {
     show({ locale: 'he', handover: { mode: 'none', message: null, whatsappAvailable: true } });
-    expect(screen.getByRole('radiogroup', { name: 'כשהעובד מעביר לנציג אנושי' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('radiogroup', { name: 'כשהעובד מעביר לנציג אנושי' }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId('channel-handover-modes-ca1')).toHaveTextContent('המשך בוואטסאפ');
     expect(screen.getByTestId('channel-handover-hint-ca1')).toHaveTextContent(
       'הצוות מקבל התראה ועובד ה‑AI מציע להמשיך בוואטסאפ.',
