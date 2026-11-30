@@ -104,13 +104,9 @@ describe("an unmapped part stays unmapped", () => {
     });
   });
 
-  it("reports a part nothing can serve as unavailable, not unmapped", async () => {
+  it("shipping is a part a courier serves now, so it resolves like any other (2026-11-30, Baldar)", async () => {
     const result = await getSystemForPart("t1", "shipping");
-
-    // Different sentences: "nothing exists to choose" versus "nobody chose".
-    expect(result.source).toBe("unavailable");
-    expect(result.reason).toMatch(/No shipping integration exists/);
-    expect(result.reasonCode).toBe("no_integrations_exist");
+    expect(result.source).not.toBe("unavailable");
   });
 
   it("degrades to unmapped rather than throwing", async () => {

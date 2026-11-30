@@ -1702,7 +1702,7 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
         return await wooRequest(auth, "GET", `${base}/orders?${params}`);
       }
       case "get_order":
-        return await wooRequest(auth, "GET", `${base}/orders/${encodeURIComponent(String(args.order_id))}`);
+        return await getOrderByIdOrNumber(auth, base, String(args.order_id ?? "").trim());
       case "update_order_status": {
         const id = encodeURIComponent(String(args.order_id));
         const order = await wooRequest(auth, "PUT", `${base}/orders/${id}`, { status: String(args.status) });
@@ -2359,6 +2359,25 @@ export function storeSlotState(url: string): { active: number; bg: number; waiti
   try { key = new URL(url).origin; } catch { key = url; }
   const s = storeSlots.get(key);
   return { active: s?.active ?? 0, bg: s?.bg ?? 0, waiting: s?.fg.length ?? 0, waitingBg: s?.bgq.length ?? 0 };
+}
+
+/**
+ * One order by the number the customer has (2026-11-30, prod, Teva: "מס הזמנה <7+ digits>" 404'd twice and the turn
+ * handed over). A store with a sequential or custom order-number plugin shows customers a number that is not the
+ * order's id. The id is read first, as before; on a 404 the store's search is asked for the number, and only an order
+ * whose own `number` is exactly that is taken. Never a near match: no exact number, the 404 stands. The ownership
+ * check runs on the result as on any read (customer-access-guard).
+ */
+export async function getOrderByIdOrNumber(auth: string, base: string, orderNumber: string): Promise<unknown> {
+  try {
+    return await wooRequest(auth, "GET", `${base}/orders/${encodeURIComponent(orderNumber)}`);
+  } catch (err: any) {
+    if (!/^woocommerce_404\b/.test(String(err?.message ?? "")) || !/^[\w-]{2,40}$/.test(orderNumber)) throw err;
+    const hits: any = await wooRequest(auth, "GET", `${base}/orders?search=${encodeURIComponent(orderNumber)}&per_page=10`).catch(() => []);
+    const exact = (Array.isArray(hits) ? hits : []).filter((o: any) => String(o?.number ?? "").trim() === orderNumber);
+    if (exact.length === 1) return exact[0];
+    throw err;
+  }
 }
 
 async function wooRequest(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {

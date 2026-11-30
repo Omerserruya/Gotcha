@@ -1,7 +1,7 @@
 import { reportOperationalFailure, ERROR_CODES, shopifyCapabilityForTool } from "@chatcenter/shared";
 import { connectPreflight, afterConnect } from "../services/connect-lifecycle.service";
 import { Router, Request, Response } from "express";
-import { enableReadToolsForIntegration } from "../services/integration-provisioning.service";
+import { enableReadToolsForIntegration, openNewSystemToEmployees } from "../services/integration-provisioning.service";
 import { prisma, authenticate, resolveTenant, requireOnboardingOrActiveTenant, requirePermission, requirePermissionOrRole, encryptCredentials, decryptCredentials, searchLeads as crmSearchLeads, searchContacts as crmSearchContacts, readDurableSetting, writeDurableSetting } from "@chatcenter/shared";
 
 /** Where the chosen use case lives. A tenant setting, so no migration. */
@@ -347,13 +347,14 @@ router.get("/business-core", async (req: Request, res: Response) => {
         roles,
         // Named so a screen can show the two facts the catalogue cannot express,
         // rather than each client rediscovering them. See business-roles.ts.
+        // The shipping note only while no courier serves the part (computed: Baldar serves it since 2026-11-30).
         catalogueNotes: [
-          "The shipping category exists and contains no integrations, so that part cannot be offered yet.",
+          ...(roleAvailability("shipping").available ? [] : ["The shipping category exists and contains no integrations, so that part cannot be offered yet."]),
           "ReturnGo is stored under the ecommerce category but serves returns, and is listed under returns here.",
         ],
-        // The same two facts as codes, in the same order, for a screen to word.
+        // The same facts as codes, in the same order, for a screen to word.
         // Beside the sentences, not instead: a strict client refuses a changed type.
-        catalogueNoteCodes: ["shipping_category_empty", "returngo_listed_under_returns"],
+        catalogueNoteCodes: [...(roleAvailability("shipping").available ? [] : ["shipping_category_empty"]), "returngo_listed_under_returns"],
       },
     });
   } catch (err) {
@@ -930,6 +931,8 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
       });
     }
 
+    // A first connect opens the system to the working employees: allowlist and read tools (2026-11-30, Teva/Baldar).
+    if (!existing) await openNewSystemToEmployees(req.tenantId!, tenantIntegration.id, entry.id, slug);
     afterConnect(slug, req.tenantId!);
     res.status(201).json({ data: tenantIntegration });
   } catch (err) {

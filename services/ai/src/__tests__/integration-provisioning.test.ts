@@ -22,7 +22,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const prismaMock: any = vi.hoisted(() => ({
   catalogTool: { findMany: undefined as any },
   tenantTool: { findMany: undefined as any, createMany: undefined as any },
-  aIAgent: { findMany: undefined as any },
+  aIAgent: { findMany: undefined as any, updateMany: undefined as any },
   agentToolPermission: { findMany: undefined as any, createMany: undefined as any },
 }));
 vi.mock("@chatcenter/shared", () => ({ prisma: prismaMock }));
@@ -30,6 +30,7 @@ vi.mock("@chatcenter/shared", () => ({ prisma: prismaMock }));
 import {
   provisionIntegrationTools,
   enableReadToolsForIntegration,
+  openNewSystemToEmployees,
 } from "../services/integration-provisioning.service";
 
 const CATALOG = [
@@ -45,6 +46,7 @@ beforeEach(() => {
   prismaMock.tenantTool.findMany = vi.fn();
   prismaMock.tenantTool.createMany = vi.fn();
   prismaMock.aIAgent.findMany = vi.fn();
+  prismaMock.aIAgent.updateMany = vi.fn(async () => ({ count: 1 }));
   prismaMock.agentToolPermission.findMany = vi.fn();
   prismaMock.agentToolPermission.createMany = vi.fn();
   prismaMock.catalogTool.findMany.mockImplementation(async ({ where }: any) => {
@@ -163,5 +165,23 @@ describe("the CRM source-of-truth toggle still means reads", () => {
 
     expect(granted).toBe(2);
     expect(prismaMock.catalogTool.findMany.mock.calls[0][0].where.category).toEqual({ in: ["READ"] });
+  });
+});
+
+describe("★ a first connect opens the system to the working employees (2026-11-30, prod, Teva: Baldar connected, the employee saw no courier tool)", () => {
+  it("adds the system to every working employee's allowlist that lacks it, and grants its READ tools only", async () => {
+    prismaMock.tenantTool.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce(tenantToolsFor(["r1", "r2"]));
+    const r = await openNewSystemToEmployees("t1", "ti1", "cat_baldar", "baldar");
+    expect(prismaMock.aIAgent.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: "t1", status: { in: ["ACTIVE", "PAUSED"] }, NOT: { integrationAccess: { has: "baldar" } } },
+      data: { integrationAccess: { push: "baldar" } },
+    });
+    expect(prismaMock.catalogTool.findMany.mock.calls[0][0].where.category).toEqual({ in: ["READ"] });
+    expect(r).toEqual({ opened: 1, granted: 2 });
+  });
+  it("never throws: the connection stands", async () => {
+    prismaMock.aIAgent.updateMany = vi.fn(async () => { throw new Error("db down"); });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(openNewSystemToEmployees("t1", "ti1", "cat_baldar", "baldar")).resolves.toEqual({ opened: 0, granted: 0 });
   });
 });

@@ -126,7 +126,14 @@ export function knowledgeHazard(incoming: string, knowledge: string): boolean {
 }
 /** For v3's checks before the model (2026-11-23): she asks for a person; a damaged or broken item. */
 export const asksForPerson = (t: string) => ASKS_FOR_PERSON.test(String(t ?? ""));
-export const damagedItem = (t: string) => STRONG_CASE.test(String(t ?? ""));
+/**
+ * Damage only: the item itself is broken, torn, missing a part or does not work. Not lateness or non-arrival ("עדיין
+ * לא קיבלתי", "לא הגיע", "איחור") and not a complaint's tone: those are in STRONG_CASE for the hand-over gates, and
+ * read here they turned "my order has not arrived" into "a damaged or broken item" with the stop-use line and a forced
+ * hand-over, before the order or the courier was ever looked up (2026-11-30, prod replay, Teva).
+ */
+const DAMAGE = /(?<![\u0590-\u05FF])(?:[וש]?(?:פגום|פגומה|פגומים|פגומות|שבור|שבורה|שבורים|שבורות|נשבר|נשברה|נשברו|סדוק|סדוקה|נסדק|קרוע|קרועה|נקרע|נקרעה|מפורק|מפורקת|מפורקים|מפורקות|התפרק|התפרקה|התפרקו|לא מחובר|לא מחוברת|לא מחוברים|לא מחוברות|התנתק|התנתקה|התנתקו|לא תקין|לא תקינה|לא עובד|לא עובדת|לא נדלק|חסר(?!\s+(?:במלאי|לכם|לך))|חסרה|חסרים|חסרות|הגיע הרוס|הגיעה הרוסה|הגיעו הרוסים|הגיע פגום|הגיעה פגומה)|נזק|הרוס|הרוסה)(?![\u0590-\u05FF])|\b(?:damaged|broken|torn|defective|cracked|came apart|missing (?:a |the )?(?:part|piece|item)|doesn'?t work|not working)\b/iu;
+export const damagedItem = (t: string) => DAMAGE.test(String(t ?? ""));
 export const safetyCase = (inbound: string[], knowledge = "") => SAFETY.test(inbound.join("\n")) || (!!knowledge && knowledgeHazard(inbound.at(-1) ?? "", knowledge));
 // A problem with the product in use, in generic verbs (no product parts): "it doesn't hold",
 // "it doesn't stop it", "it keeps moving". Asked only inside a safety conversation.

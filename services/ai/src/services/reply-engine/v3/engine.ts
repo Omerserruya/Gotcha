@@ -20,6 +20,7 @@ const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
 import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
+import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool } from "../../connectors/integration-framework";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -617,6 +618,13 @@ export function withOwnerOpener(reply: string, o: OwnerOpener | null, now: numbe
   return `${words} ${rest && /[\p{L}\p{N}]/u.test(rest) ? rest : t}`;
 }
 /** Rows that do not make a conversation started for the opener: a flow step, the system, a broadcast (Alea's flow sends "היי {{first_name}}!" first). */
+/** The couriers (business-roles: the integrations that serve shipping). */
+export const COURIER_SLUGS: string[] = Object.keys(ROLE_CAPABILITIES).filter((slug) => ROLE_CAPABILITIES[slug].includes("shipping"));
+/** A delivery that has not arrived, or where it is ("עדיין לא קיבלתי", "לא הגיע", "איפה החבילה", "מתי יגיע", "where is my order"). */
+export const DELIVERY_ASK = /(?<![\u0590-\u05FF])(?:(?:עדיין\s+)?לא\s+(?:קיבלתי|קיבלנו|הגיע|הגיעה|הגיעו)|איפה\s+(?:ה)?(?:חבילה|משלוח|הזמנה|שליח)|מתי\s+(?:יגיע|תגיע|יגיעו|אקבל|נקבל)|מעקב\s+(?:משלוח|הזמנה)|מספר\s+מעקב|סטטוס\s+(?:ה)?(?:משלוח|הזמנה))(?![\u0590-\u05FF])|\b(?:never arrived|hasn'?t arrived|didn'?t arrive|not (?:arrived|received)|where is my (?:order|package|delivery)|tracking)\b/iu;
+/** The turn's note for a delivery question with a courier connected: what to look up, in which order, and when a person. */
+export const courierNote = (slug: string, phone: string) =>
+  `## A delivery question, and the business's courier is connected\nBefore you answer: find the order (the store's order tools, by the number the customer gave or their orders), then the courier's delivery (the ${slug}.* tools${phone ? `, with the customer's phone ${phone}` : ""}, or the delivery number). Answer with what they show: the status, the date, where it is. Hand over only when neither finds it.`;
 /** The business's time zone, from its business hours (the zone its people work in); "UTC" when none is set. */
 async function tenantTimeZone(tenantId: string): Promise<string> {
   try { return shared.parseBusinessHours(await shared.readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC"; } catch { return "UTC"; }
@@ -747,7 +755,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => r.reverse())
       : loadRecentHistory<any>(input.tenantId, input.conversationId, 40),
     getCompanyContext(input.tenantId).catch(() => null),
-    prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce"] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
+    prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce", ...COURIER_SLUGS] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
     prisma.approvalRequest.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, status: "PENDING" }, select: { id: true, tool: true, summary: true }, take: 5 }).catch(() => [] as any[]),
     Promise.resolve((prisma as any).businessPolicy?.findUnique?.({ where: { tenantId: input.tenantId }, select: { data: true } })).catch(() => null),
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
@@ -1000,6 +1008,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
+  // A courier the business connected, and a delivery that did not arrive (2026-11-30, Teva/Baldar): the order and the
+  // courier are looked up before anything is said, and a hand-over only when neither finds it.
+  const courier = (stores as any[]).map((r) => r.integration?.slug).find((x) => COURIER_SLUGS.includes(x)) ?? null;
+  const deliveryNote = courier && DELIVERY_ASK.test(incoming) ? courierNote(courier, String(conversation.channel).toUpperCase() === "WHATSAPP" ? String(conversation.customerExternalId ?? "") : "") : null;
   // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
   const ownerList = ownerQuestionList(ownerRules.rules);
   const styleAddress = styleCustomerAddress(config.style);
@@ -1027,7 +1039,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
