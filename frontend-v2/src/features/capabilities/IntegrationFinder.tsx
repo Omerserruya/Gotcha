@@ -7,7 +7,12 @@ import { Search } from 'lucide-react';
 
 import { Link } from '@/i18n/navigation';
 
-import { byCategory, isIntegrationState, type Integration } from '@/api/contracts/integrations';
+import {
+  byCategory,
+  isIntegrationState,
+  isQuotaExceeded,
+  type Integration,
+} from '@/api/contracts/integrations';
 import { platformErrorReason } from '@/api/contracts/platform-errors';
 
 import { IntegrationLogo } from './IntegrationLogo';
@@ -70,6 +75,7 @@ export function IntegrationFinder({
 }) {
   const t = useTranslations('capabilities');
   const tp = useTranslations('common.platformError');
+  const tq = useTranslations('common.integrationQuota');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
 
@@ -184,7 +190,17 @@ export function IntegrationFinder({
                     its NAME, never the enum. Plain connected says what it
                     brings instead: how many actions.
                   */}
-                  {state === 'CONNECTED' && notes[entry.slug] ? (
+                  {/* Paused at its plan limit (Omer, 30.11): ahead of any note; the full line on hover. */}
+                  {isQuotaExceeded(entry.tenantConnection) ? (
+                    <span
+                      className={styles.railState}
+                      data-state="QUOTA_EXCEEDED"
+                      title={tq('paused', { name: entry.name })}
+                      data-testid={`connected-state-${entry.slug}`}
+                    >
+                      {tq('short')}
+                    </span>
+                  ) : state === 'CONNECTED' && notes[entry.slug] ? (
                     <span
                       className={styles.railState}
                       data-state={notes[entry.slug]!.state}

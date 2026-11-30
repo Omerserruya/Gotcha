@@ -474,7 +474,8 @@
     color: var(--text-subtle);
   }
 
-  .railState[data-state='ERROR'] {
+  .railState[data-state='ERROR'],
+  .railState[data-state='QUOTA_EXCEEDED'] {
     color: var(--intent-urgent-text);
   }
 

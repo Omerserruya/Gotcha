@@ -45,7 +45,9 @@ import {
   usageEndpoints,
   notificationEndpoints,
   presenceEndpoints,
+  integrationEndpoints,
 } from '@/api/endpoints/registry';
+import { integrationsSchema, isQuotaExceeded } from '@/api/contracts/integrations';
 import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
 import { loadOpenConversations } from '@/features/inbox/load-inbox';
 import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
@@ -158,6 +160,13 @@ export interface HomeData {
     /** The first rows, newest first; null when the list could not be read. */
     readonly items: readonly NeedsYouItem[] | null;
   } | null;
+  /**
+   * Connections paused at their provider's plan limit (Omer, 30.11; Backend:
+   * `lastErrorCode` QUOTA_EXCEEDED on `/api/integrations`), one alert each,
+   * by the catalogue's name. Empty when none is, or when the read failed:
+   * an unread list is no alert, never a claim that all is well elsewhere.
+   */
+  readonly quotaPaused: readonly { readonly slug: string; readonly name: string }[];
 }
 
 /** How many open conversations Home's card shows, as the queue's four. */
@@ -263,6 +272,7 @@ export async function loadHomeData(): Promise<HomeData> {
     signals,
     presence,
     open,
+    quotaPaused,
   ] = await Promise.all([
     api
       .get({
@@ -362,6 +372,14 @@ export async function loadHomeData(): Promise<HomeData> {
       .get({ endpoint: presenceEndpoints.roster(), payload: presenceRosterSchema })
       .catch(degrade<readonly AgentPresence[]>('home.presence_failed', [])),
     loadSoloOpen(api),
+    api
+      .get({ endpoint: integrationEndpoints.list(), payload: integrationsSchema })
+      .then((list) =>
+        list
+          .filter((entry) => isQuotaExceeded(entry.tenantConnection))
+          .map((entry) => ({ slug: entry.slug, name: entry.name })),
+      )
+      .catch(degrade<HomeData['quotaPaused']>('home.integrations_failed', [])),
   ]);
 
   return {
@@ -387,6 +405,7 @@ export async function loadHomeData(): Promise<HomeData> {
     isQuiet: open ? open.count === 0 : queue !== null && queue.waiting === 0,
     gate,
     open,
+    quotaPaused,
   };
 }
 
