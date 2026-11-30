@@ -1,0 +1,498 @@
+/**
+ * Product search by meaning as the main path (2026-11-30, Omer, for every organisation).
+ *
+ * catalog-semantic.service ranks by meaning only when the store's own search
+ * found nothing, only on catalogues of 300 or fewer, from a per-process cache,
+ * and never for a category ask. Seen failures: a Hebrew ask on Latin product
+ * names, a transliterated name, a synonym, and a category ask over 100+
+ * products answered from a fixed list.
+ *
+ * This keeps a persistent index per store (table product_index, one row per
+ * product: its doc text, the doc's hash, its embedding, categories and a
+ * price/stock snapshot) and searches it on every product ask:
+ *
+ *   - keyword: the store's own search (the adapter's result, in its order)
+ *     plus a title / category / tag match over the index rows;
+ *   - meaning: cosine of the query's embedding against every row (in process,
+ *     there is no pgvector), top-k above a floor;
+ *   - merged by reciprocal-rank fusion; a product whose title holds the whole
+ *     query (or the query holds its whole title) stays first.
+ *
+ * The index is for RANKING only. The price and stock a customer is told come
+ * from a live read of the shown products, done by the adapter.
+ *
+ * A category ask ("which X are in stock") reads the index by category and by
+ * meaning, in-stock snapshot first; the adapter then reads only those products
+ * live and keeps the in-stock ones. Never a whole-catalogue page.
+ *
+ * Behind PRODUCT_INDEX_SEARCH (default off). Generic: no store words here.
+ */
+import { createHash } from "crypto";
+import { prisma } from "@chatcenter/shared";
+import { generateEmbeddings } from "./ai.service";
+import { productDoc } from "./catalog-semantic.service";
+
+/** The switch. Off unless PRODUCT_INDEX_SEARCH is on / true / 1. */
+export function productIndexSearchOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_INDEX_SEARCH ?? "").trim());
+}
+
+const BATCH = 100;
+const ROWS_TTL_MS = 5 * 60_000;
+const RRF_K = 60;
+const MEANING_TOP_K = 20;
+/** text-embedding-3-small cosine: an absolute floor, and the distance from the best hit a meaning hit may be. */
+const MIN_SCORE = Number(process.env.PRODUCT_INDEX_MIN_SCORE || 0.3);
+const BAND = Number(process.env.PRODUCT_INDEX_BAND || 0.12);
+
+// ── Storage ─────────────────────────────────────────────────────────────
+
+export interface IndexRow {
+  productId: string;
+  title: string;
+  categories: string[];
+  docText: string;
+  docHash: string;
+  embedding: number[];
+  priceSnapshot: string | null;
+  stockSnapshot: string | null;
+}
+export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot">;
+
+export interface IndexDb {
+  list(tenantId: string, storeKey: string): Promise<IndexRow[]>;
+  hashes(tenantId: string, storeKey: string): Promise<IndexHash[]>;
+  upsert(tenantId: string, storeKey: string, row: IndexRow): Promise<void>;
+  updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null): Promise<void>;
+  remove(tenantId: string, storeKey: string, productIds: string[]): Promise<number>;
+}
+
+// The ProductIndex model is new in this change and the shared Prisma client in
+// this checkout was generated before it, so its delegate is reached untyped.
+// Only the delegate: every where / select / data below is a plain literal.
+const delegate = (): any => (prisma as any).productIndex;
+
+export const prismaIndexDb: IndexDb = {
+  async list(tenantId, storeKey) {
+    const where = { tenantId, storeKey };
+    const select = { productId: true, title: true, categories: true, docText: true, docHash: true, embedding: true, priceSnapshot: true, stockSnapshot: true };
+    return delegate().findMany({ where, select });
+  },
+  async hashes(tenantId, storeKey) {
+    const where = { tenantId, storeKey };
+    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true };
+    return delegate().findMany({ where, select });
+  },
+  async upsert(tenantId, storeKey, row) {
+    const where = { tenantId_storeKey_productId: { tenantId, storeKey, productId: row.productId } };
+    const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot };
+    await delegate().upsert({ where, create: { tenantId, storeKey, productId: row.productId, ...fields }, update: fields });
+  },
+  async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot) {
+    const where = { tenantId, storeKey, productId };
+    await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot } });
+  },
+  async remove(tenantId, storeKey, productIds) {
+    if (!productIds.length) return 0;
+    const where = { tenantId, storeKey, productId: { in: productIds } };
+    const r = await delegate().deleteMany({ where });
+    return Number(r?.count ?? 0);
+  },
+};
+
+type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
+const defaultEmbed: Embed = (tenantId, inputs) => generateEmbeddings({ tenantId, inputs, feature: "product_index" });
+
+let deps: { db: IndexDb; embed: Embed } = { db: prismaIndexDb, embed: defaultEmbed };
+/** Test seam: swap the storage and the embedding model. Call with no argument to restore. */
+export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed }>): void {
+  deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed };
+  rowsCache.clear();
+  queries.clear();
+  kicked.clear();
+}
+
+// ── Product facts ───────────────────────────────────────────────────────
+
+const sha = (s: string) => createHash("sha1").update(s).digest("hex");
+const nameOf = (x: any): string => (typeof x === "string" ? x : String(x?.name ?? x?.title ?? x?.value ?? ""));
+
+export function productIdOf(p: any): string {
+  return String(p?.id ?? p?.legacyResourceId ?? "").trim();
+}
+
+/** The product's categories: Woo categories, Shopify product type, and tags (a tag is often how a store groups). */
+export function productCategories(p: any): string[] {
+  const out = new Set<string>();
+  for (const c of Array.isArray(p?.categories) ? p.categories : []) { const n = nameOf(c).trim(); if (n) out.add(n); }
+  if (typeof p?.product_type === "string" && p.product_type.trim()) out.add(p.product_type.trim());
+  const tags = Array.isArray(p?.tags) ? p.tags.map(nameOf) : typeof p?.tags === "string" ? p.tags.split(",") : [];
+  for (const t of tags) { const n = String(t).trim(); if (n) out.add(n); }
+  return [...out].slice(0, 40);
+}
+
+/** In stock, out of stock or on backorder, from a Woo or a Shopify product. */
+export function stockOf(p: any): string | null {
+  if (typeof p?.stock_status === "string" && p.stock_status) return p.stock_status;
+  if (Array.isArray(p?.variants) && p.variants.length) {
+    return p.variants.some((v: any) => v?.available === true || v?.availableForSale === true || Number(v?.inventory_quantity) > 0 || String(v?.inventory_policy ?? "") === "continue") ? "instock" : "outofstock";
+  }
+  return null;
+}
+
+function priceOf(p: any): string | null {
+  if (p?.price != null && String(p.price) !== "") return String(p.price);
+  const prices = (Array.isArray(p?.variants) ? p.variants : []).map((v: any) => Number(v?.price)).filter((n: number) => Number.isFinite(n));
+  return prices.length ? String(Math.min(...prices)) : null;
+}
+
+const inStockSnap = (s: string | null) => s === "instock" || s === "onbackorder";
+
+// ── Words ───────────────────────────────────────────────────────────────
+
+/**
+ * Words that carry no product meaning in an ask: question words, stock words,
+ * articles and prepositions, Hebrew and English. Generic, no store's words.
+ */
+const STOP = new Set([
+  "which", "what", "who", "do", "does", "you", "have", "has", "are", "is", "there", "any", "some", "in", "on", "of", "for", "the", "a", "an", "and", "or", "to", "with", "me", "my", "i", "we", "your", "stock", "available", "now", "currently", "show", "all", "list", "please", "sell", "kinds", "kind", "types", "type",
+  "איזה", "אילו", "איזו", "מה", "יש", "לכם", "לך", "אצלכם", "במלאי", "מלאי", "זמין", "זמינים", "זמינות", "כרגע", "עכשיו", "של", "את", "עם", "על", "גם", "אני", "רוצה", "מחפש", "מחפשת", "אפשר", "בבקשה", "כל", "סוגי", "סוגים", "סוג", "מוכרים", "האם", "או", "וגם", "לי",
+]);
+
+/** Lower case, no Hebrew points, letters and digits only. */
+export function normalize(text: unknown): string {
+  return String(text ?? "").toLowerCase().replace(/[֑-ׇ]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** A word's comparable stem: one Hebrew prefix letter off a long word, plural endings off (Hebrew and Latin). */
+export function stem(word: string): string {
+  let w = word;
+  if (/^[א-ת]+$/.test(w)) {
+    if (w.length > 3 && /^[והבלמשכ]/.test(w)) w = w.slice(1);
+    if (w.length > 4 && /(ים|ות)$/.test(w)) w = w.slice(0, -2);
+    return w;
+  }
+  if (w.length > 4 && /ies$/.test(w)) return `${w.slice(0, -3)}y`;
+  if (w.length > 4 && /(ses|xes|ches|shes)$/.test(w)) return w.slice(0, -2);
+  if (w.length > 3 && /s$/.test(w) && !/ss$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+/** The ask's content words, stemmed. */
+export function contentStems(text: unknown): string[] {
+  return [...new Set(normalize(text).split(" ").filter((w) => w.length >= 2 && !STOP.has(w)).map(stem))];
+}
+
+const stemsOf = (text: unknown): Set<string> => new Set(normalize(text).split(" ").filter(Boolean).map(stem));
+
+// ── Rows, cached briefly per process ────────────────────────────────────
+
+interface Loaded { at: number; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string> }> }
+const rowsCache = new Map<string, Loaded>();
+const rk = (tenantId: string, storeKey: string) => `${tenantId}|${storeKey}`;
+
+async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["rows"]> {
+  const key = rk(tenantId, storeKey);
+  const hit = rowsCache.get(key);
+  if (hit && Date.now() - hit.at < ROWS_TTL_MS) return hit.rows;
+  const raw = await deps.db.list(tenantId, storeKey);
+  const rows = raw.map((r) => ({
+    ...r,
+    categories: Array.isArray(r.categories) ? r.categories : [],
+    vec: Array.isArray(r.embedding) && r.embedding.length ? Float32Array.from(r.embedding) : null,
+    titleStems: stemsOf(r.title),
+    catStems: stemsOf((r.categories ?? []).join(" ")),
+    docStems: stemsOf(r.docText),
+  }));
+  rowsCache.set(key, { at: Date.now(), rows });
+  return rows;
+}
+
+/** How many products the store's index holds (0 = not built yet, or the table is not there). Never throws. */
+export async function indexedCount(tenantId: string, storeKey: string): Promise<number> {
+  try { return (await loadRows(tenantId, storeKey)).length; } catch (err: any) {
+    console.warn(`[product-index] read failed: ${err?.message ?? err}`);
+    return 0;
+  }
+}
+
+// ── Meaning ─────────────────────────────────────────────────────────────
+
+function cosine(a: Float32Array, b: Float32Array): number {
+  let dot = 0, na = 0, nb = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+const queries = new Map<string, Float32Array>();
+async function queryVec(tenantId: string, q: string): Promise<Float32Array | null> {
+  const key = normalize(q);
+  const hit = queries.get(key);
+  if (hit) return hit;
+  const [v] = await deps.embed(tenantId, [q]);
+  if (!v?.length) return null;
+  const f = Float32Array.from(v);
+  if (queries.size > 2000) queries.clear();
+  queries.set(key, f);
+  return f;
+}
+
+/** Rows by meaning: best first, above the floor and within the band of the best. */
+function meaningRank(rows: Loaded["rows"], qv: Float32Array, k = MEANING_TOP_K): Array<{ productId: string; score: number }> {
+  const scored = rows.filter((r) => r.vec).map((r) => ({ productId: r.productId, score: cosine(qv, r.vec!) })).sort((a, b) => b.score - a.score);
+  const top = scored[0]?.score ?? 0;
+  if (top < MIN_SCORE) return [];
+  return scored.filter((x) => x.score >= MIN_SCORE && x.score >= top - BAND).slice(0, k);
+}
+
+// ── Keyword over the index ──────────────────────────────────────────────
+
+/** Rows whose title, categories or doc hold the ask's words; a title word weighs most. */
+function keywordRank(rows: Loaded["rows"], words: string[]): string[] {
+  if (!words.length) return [];
+  return rows
+    .map((r) => {
+      let s = 0;
+      for (const w of words) s += r.titleStems.has(w) ? 3 : r.catStems.has(w) ? 2 : r.docStems.has(w) ? 1 : 0;
+      return { id: r.productId, s };
+    })
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 50)
+    .map((x) => x.id);
+}
+
+/** The whole query is in the title, or the whole title is in the query: the customer named it. */
+export function exactTitleHit(title: string, query: string): boolean {
+  const t = normalize(title), q = normalize(query);
+  if (!t || !q || q.length < 3) return false;
+  return ` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `));
+}
+
+// ── Fusion ──────────────────────────────────────────────────────────────
+
+export type Via = "keyword" | "meaning" | "both";
+export interface Ranked { productId: string; via: Via; exact: boolean; score: number }
+
+/**
+ * Reciprocal-rank fusion of ranked id lists. Exact title hits first (in the
+ * order the keyword lists gave them), then the fused order. Pure: the unit the
+ * tests pin.
+ */
+export function fuseRankings(input: {
+  keywordLists: string[][];
+  meaning: string[];
+  exactIds?: Iterable<string>;
+  limit: number;
+}): Ranked[] {
+  const score = new Map<string, number>();
+  const kw = new Set<string>();
+  const firstSeen = new Map<string, number>();
+  let seq = 0;
+  const add = (list: string[], isKeyword: boolean) => list.forEach((id, i) => {
+    if (!id) return;
+    score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + i + 1));
+    if (isKeyword) kw.add(id);
+    if (!firstSeen.has(id)) firstSeen.set(id, seq++);
+  });
+  for (const l of input.keywordLists) add(l, true);
+  const mean = new Set(input.meaning.filter(Boolean));
+  add(input.meaning, false);
+  const exact = new Set([...(input.exactIds ?? [])].filter((id) => score.has(id)));
+  const order = (a: string, b: string) => (score.get(b)! - score.get(a)!) || (firstSeen.get(a)! - firstSeen.get(b)!);
+  const exactOrdered = [...exact].sort((a, b) => firstSeen.get(a)! - firstSeen.get(b)!);
+  const rest = [...score.keys()].filter((id) => !exact.has(id)).sort(order);
+  return [...exactOrdered, ...rest].slice(0, Math.max(1, input.limit)).map((id) => ({
+    productId: id,
+    via: kw.has(id) && mean.has(id) ? "both" : kw.has(id) ? "keyword" : "meaning",
+    exact: exact.has(id),
+    score: score.get(id)!,
+  }));
+}
+
+export interface HybridOpts {
+  tenantId: string;
+  storeKey: string;
+  query: string;
+  /** The store's own search result ids, in its order. */
+  keywordIds: string[];
+  /** Titles of the store's own results, for the exact-hit check (index rows are used otherwise). */
+  keywordTitles?: Record<string, string>;
+  limit?: number;
+}
+
+/**
+ * Keyword AND meaning, every time, fused. Null when the store has no index
+ * (the caller keeps its old path) or the index could not be read. A failed
+ * query embedding leaves the keyword lists alone.
+ */
+export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | null> {
+  const q = String(opts.query ?? "").trim();
+  if (!q) return null;
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch (err: any) {
+    console.warn(`[product-index] read failed, plain search kept: ${err?.message ?? err}`);
+    return null;
+  }
+  if (!rows.length) return null;
+  const words = contentStems(q);
+  const indexKw = keywordRank(rows, words);
+  let meaning: string[] = [];
+  try {
+    const qv = await queryVec(opts.tenantId, q);
+    if (qv) meaning = meaningRank(rows, qv).map((x) => x.productId);
+  } catch (err: any) {
+    console.warn(`[product-index] query embedding failed, keyword only: ${err?.message ?? err}`);
+  }
+  const titleOf = new Map(rows.map((r) => [r.productId, r.title]));
+  for (const [id, t] of Object.entries(opts.keywordTitles ?? {})) titleOf.set(id, t);
+  const exactIds = [...opts.keywordIds, ...indexKw].filter((id) => exactTitleHit(titleOf.get(id) ?? "", q));
+  return fuseRankings({ keywordLists: [opts.keywordIds.map(String), indexKw], meaning, exactIds, limit: opts.limit ?? 10 });
+}
+
+/**
+ * The ask names one of the store's categories and nothing else ("which X are in
+ * stock", "X?"): every content word is a category word of some indexed product.
+ */
+export async function isCategoryAsk(tenantId: string, storeKey: string, query: string): Promise<boolean> {
+  const words = contentStems(query);
+  if (!words.length || words.length > 3) return false;
+  const rows = await loadRows(tenantId, storeKey).catch(() => [] as Loaded["rows"]);
+  if (!rows.length) return false;
+  const cats = new Set<string>();
+  for (const r of rows) for (const c of r.catStems) cats.add(c);
+  return words.every((w) => cats.has(w));
+}
+
+/**
+ * A category ask's candidates: the products in a category the ask names, then
+ * the products closest in meaning; in-stock snapshot first, then by meaning.
+ * Ids only: the caller reads them live and keeps those in stock.
+ */
+export async function categoryCandidates(opts: { tenantId: string; storeKey: string; query: string; limit?: number }): Promise<Array<{ productId: string; via: "category" | "meaning" }>> {
+  const limit = Math.max(1, opts.limit ?? 20);
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return []; }
+  if (!rows.length) return [];
+  const words = contentStems(opts.query);
+  const score = new Map<string, number>();
+  let meaningIds: string[] = [];
+  const inCat = rows.filter((r) => words.length && words.some((w) => r.catStems.has(w)));
+  const inCatIds = new Set(inCat.map((r) => r.productId));
+  try {
+    const qv = await queryVec(opts.tenantId, opts.query);
+    if (qv) {
+      for (const r of rows) if (r.vec) score.set(r.productId, cosine(qv, r.vec));
+      meaningIds = meaningRank(rows, qv).map((x) => x.productId).filter((id) => !inCatIds.has(id));
+    }
+  } catch (err: any) {
+    console.warn(`[product-index] query embedding failed, category words only: ${err?.message ?? err}`);
+  }
+  const byRow = new Map(rows.map((r) => [r.productId, r]));
+  const rank = (ids: string[]) => ids.sort((a, b) =>
+    (Number(inStockSnap(byRow.get(b)?.stockSnapshot ?? null)) - Number(inStockSnap(byRow.get(a)?.stockSnapshot ?? null))) ||
+    ((score.get(b) ?? 0) - (score.get(a) ?? 0)));
+  return [
+    ...rank(inCat.map((r) => r.productId)).map((productId) => ({ productId, via: "category" as const })),
+    ...rank(meaningIds).map((productId) => ({ productId, via: "meaning" as const })),
+  ].slice(0, limit);
+}
+
+// ── Sync ────────────────────────────────────────────────────────────────
+
+export interface SyncResult { total: number; embedded: number; unchanged: number; snapshots: number; removed: number }
+
+/**
+ * Bring a store's index up to date with these products. Re-embeds only rows
+ * whose doc text changed (docHash), refreshes the price/stock snapshot of the
+ * others when it moved, and, when the listing is COMPLETE, removes the rows of
+ * products no longer in it. An incomplete listing (a read cut short) never
+ * deletes.
+ */
+export async function syncProductIndex(opts: { tenantId: string; storeKey: string; products: any[]; complete: boolean }): Promise<SyncResult> {
+  const { tenantId, storeKey } = opts;
+  const existing = new Map((await deps.db.hashes(tenantId, storeKey)).map((h) => [h.productId, h]));
+  const seen = new Set<string>();
+  const todo: IndexRow[] = [];
+  const res: SyncResult = { total: 0, embedded: 0, unchanged: 0, snapshots: 0, removed: 0 };
+  for (const p of opts.products) {
+    const productId = productIdOf(p);
+    if (!productId || seen.has(productId)) continue;
+    seen.add(productId);
+    const docText = productDoc(p);
+    if (!docText) continue;
+    const docHash = sha(docText);
+    const priceSnapshot = priceOf(p), stockSnapshot = stockOf(p);
+    const had = existing.get(productId);
+    if (had && had.docHash === docHash) {
+      res.unchanged++;
+      if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot) {
+        await deps.db.updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot);
+        res.snapshots++;
+      }
+      continue;
+    }
+    todo.push({ productId, title: String(p?.name ?? p?.title ?? ""), categories: productCategories(p), docText, docHash, embedding: [], priceSnapshot, stockSnapshot });
+  }
+  for (let i = 0; i < todo.length; i += BATCH) {
+    const part = todo.slice(i, i + BATCH);
+    const vecs = await deps.embed(tenantId, part.map((x) => x.docText));
+    for (let k = 0; k < part.length; k++) {
+      if (!vecs[k]?.length) continue;
+      await deps.db.upsert(tenantId, storeKey, { ...part[k], embedding: vecs[k] });
+      res.embedded++;
+    }
+  }
+  if (opts.complete) {
+    const gone = [...existing.keys()].filter((id) => !seen.has(id));
+    res.removed = await deps.db.remove(tenantId, storeKey, gone);
+  }
+  res.total = seen.size;
+  rowsCache.delete(rk(tenantId, storeKey));
+  console.log(`[product-index] sync store=${storeKey.slice(0, 60)} total=${res.total} embedded=${res.embedded} unchanged=${res.unchanged} snapshots=${res.snapshots} removed=${res.removed} complete=${opts.complete}`);
+  return res;
+}
+
+/**
+ * One product, as a product webhook would send it (created / updated /
+ * deleted). A product no longer published or active is removed. The webhook
+ * wiring itself is not built yet; this is its entry point.
+ */
+export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: string; product: any }): Promise<"embedded" | "unchanged" | "removed" | "skipped"> {
+  const id = productIdOf(opts.product);
+  if (!id) return "skipped";
+  const status = String(opts.product?.status ?? "publish").toLowerCase();
+  if (!(status === "publish" || status === "active") || opts.product?.catalog_visibility === "hidden") {
+    return (await removeIndexedProduct({ tenantId: opts.tenantId, storeKey: opts.storeKey, productId: id })) ? "removed" : "skipped";
+  }
+  const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false });
+  return r.embedded ? "embedded" : "unchanged";
+}
+
+export async function removeIndexedProduct(opts: { tenantId: string; storeKey: string; productId: string }): Promise<number> {
+  const n = await deps.db.remove(opts.tenantId, opts.storeKey, [String(opts.productId)]);
+  rowsCache.delete(rk(opts.tenantId, opts.storeKey));
+  return n;
+}
+
+// ── First build off the turn ────────────────────────────────────────────
+
+const kicked = new Map<string, number>();
+const KICK_COOLDOWN_MS = 60 * 60_000;
+/**
+ * A store with no index yet: build it in the background (once an hour per
+ * process at most) from the adapter's full catalogue read. The customer's turn
+ * never waits: it keeps the old search path this time.
+ */
+export function kickIndexBuild(tenantId: string, storeKey: string, read: () => Promise<{ products: any[]; complete: boolean } | null>): void {
+  const key = rk(tenantId, storeKey);
+  const at = kicked.get(key);
+  if (at && Date.now() - at < KICK_COOLDOWN_MS) return;
+  kicked.set(key, Date.now());
+  void (async () => {
+    const got = await read();
+    if (!got?.products.length) return;
+    await syncProductIndex({ tenantId, storeKey, products: got.products, complete: got.complete });
+  })().catch((err: any) => console.warn(`[product-index] first build failed store=${storeKey.slice(0, 60)}: ${err?.message ?? err}`));
+}

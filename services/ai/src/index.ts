@@ -283,6 +283,10 @@ startPostCallAnalyzeWorker();
 // re-embeds what actually changed. See services/knowledge-sync.service.ts.
 import { startKnowledgeSyncScheduler } from "./services/knowledge-sync.service";
 startKnowledgeSyncScheduler();
+// Product index: every connected store's catalogue for search by meaning, synced every 4 hours. Runs only
+// with PRODUCT_INDEX_SEARCH on. See services/product-index-sync.service.ts.
+import { startProductIndexScheduler } from "./services/product-index-sync.service";
+startProductIndexScheduler();
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();

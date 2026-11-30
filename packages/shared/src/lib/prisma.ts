@@ -43,6 +43,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "KnowledgeIntegration",
   "Message",
   "NotificationLog",
+  "ProductIndex",
   "RouterRule",
   "ScheduledMessage",
   "SystemAgentMessage",

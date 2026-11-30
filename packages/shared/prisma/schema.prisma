@@ -8501,3 +8501,28 @@ model PlatformWhatsAppTemplate {
   @@index([name, language])
   @@map("platform_whatsapp_templates")
 }
+
+/// One product of a connected store, kept for search by meaning (services/ai product-index.service.ts).
+/// Ranking only: the price and stock a customer is told are always read live from the store.
+/// storeKey: the store URL (WooCommerce) or "shopify:<shop domain>". No foreign key: a row of a store
+/// that was disconnected is harmless and is removed by the next sync of that store.
+model ProductIndex {
+  id            String   @id @default(cuid())
+  tenantId      String   @map("tenant_id")
+  storeKey      String   @map("store_key")
+  productId     String   @map("product_id")
+  title         String
+  categories    String[]
+  docText       String   @map("doc_text")
+  docHash       String   @map("doc_hash")
+  /// The embedding of docText. REAL[] (no pgvector); cosine is computed in process.
+  embedding     Float[]  @db.Real
+  priceSnapshot String?  @map("price_snapshot")
+  stockSnapshot String?  @map("stock_snapshot")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, storeKey, productId])
+  @@index([tenantId, storeKey])
+  @@map("product_index")
+}

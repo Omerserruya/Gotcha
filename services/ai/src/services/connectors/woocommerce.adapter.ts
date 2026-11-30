@@ -27,6 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1159,6 +1160,123 @@ export function namesStoreWord(text: unknown, names: string[]): boolean {
   return names.some((n) => own(String(n ?? "")).some((w) => wanted.has(w)));
 }
 
+// ── Product index (product-index.service, PRODUCT_INDEX_SEARCH) ─────────────
+
+/** The index's key for a store: its URL, and its catalogue language on a WPML / Polylang store (other ids). */
+export function wooIndexStoreKey(storeUrl: string, lang: string | null): string {
+  const url = String(storeUrl ?? "").replace(/\/$/, "");
+  return lang ? `${url}|${lang}` : url;
+}
+
+/** Most pages a catalogue read for the index takes (100 products each). A longer catalogue is read in part and never deletes. */
+export const INDEX_MAX_PAGES = Number(process.env.PRODUCT_INDEX_MAX_PAGES || 50);
+
+/** The store's whole published, visible catalogue, page by page, for the index. Off any customer's turn. */
+async function readAllWooProducts(auth: string, base: string, lang: string | null, storeUrl: string): Promise<{ products: any[]; complete: boolean }> {
+  const out: any[] = [];
+  for (let n = 1; n <= INDEX_MAX_PAGES; n++) {
+    const p = new URLSearchParams({ per_page: "100", page: String(n), status: "publish" });
+    if (lang) p.set("lang", lang);
+    const l: any = await searchScope.exit(() => wooRequestLive(auth, "GET", `${base}/products?${p}`));
+    const list = Array.isArray(l) ? l : [];
+    out.push(...list.filter((x: any) => x?.catalog_visibility !== "hidden" && (x?.status ?? "publish") === "publish" && wooProductAllowed(storeUrl, x)));
+    if (list.length < 100) return { products: out, complete: true };
+  }
+  return { products: out, complete: false };
+}
+
+/**
+ * A connected store's catalogue for the index sync (product-index-sync.service): its key and its products.
+ * Null without credentials or a store URL.
+ */
+export async function readWooCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean } | null> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  const base = `${storeUrl}/wp-json/wc/v3`;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  const lang = productLanguage({}, config);
+  const allowedCats = categoryAllowList(config);
+  setStoreAllowedProducts(storeUrl, allowedCats ? await allowedProductIds(auth, base, allowedCats) : null);
+  const got = await readAllWooProducts(auth, base, lang, storeUrl);
+  return { storeKey: wooIndexStoreKey(storeUrl, lang), ...got };
+}
+
+/** These products read from the store now (ids from the index), in the given order, visible and allowed only. One request. */
+async function wooProductsByIds(auth: string, base: string, storeUrl: string, ids: string[], lang: string | null): Promise<any[]> {
+  const clean = [...new Set(ids.map(String).filter((x) => /^\d{1,12}$/.test(x)))].slice(0, 50);
+  if (!clean.length) return [];
+  const p = new URLSearchParams({ include: clean.join(","), per_page: String(clean.length), status: "publish" });
+  if (lang) p.set("lang", lang);
+  // Outside the search's live-read cap: the shown products' live price and stock are not optional (the search
+  // itself may have spent the cap). Answered from the fresh held catalogue when it holds them; one read otherwise.
+  const url = `${base}/products?${p}`;
+  const local = localProductList(url);
+  if (local) rememberListed(url, local);
+  const l: any = local ?? await searchScope.exit(() => wooRequest(auth, "GET", url));
+  const byId = new Map((Array.isArray(l) ? l : []).filter((x: any) => x?.catalog_visibility !== "hidden" && wooProductAllowed(storeUrl, x)).map((x: any) => [String(x?.id), x]));
+  return clean.map((id) => byId.get(id)).filter(Boolean);
+}
+
+const wooInStock = (p: any) => p?.stock_status === "instock" || p?.stock_status === "onbackorder";
+
+/**
+ * list_products with the store's index (PRODUCT_INDEX_SEARCH on): keyword and meaning every time, fused; a category
+ * ask from the index, read live and kept in stock. Null = the store has no index yet (its first build is started in
+ * the background) or the ask is not one for it: the caller keeps the old path.
+ */
+async function wooIndexedSearch(o: { args: any; credentials: any; config: any; ctx: any; toolName: string; auth: string; base: string; storeUrl: string; lang: string | null }): Promise<any[] | null> {
+  const { args, ctx, auth, base, storeUrl, lang } = o;
+  const tenantId = String(ctx.tenantId);
+  const storeKey = wooIndexStoreKey(storeUrl, lang);
+  const q = String(args.customer_query || args.query || "").trim();
+  const kind = typeof args.kind === "string" && args.kind.trim() ? args.kind.trim() : null;
+  if (!q && !kind) return null;
+  if (!(await indexedCount(tenantId, storeKey))) {
+    kickIndexBuild(tenantId, storeKey, () => inBackgroundLane(() => readAllWooProducts(auth, base, lang, storeUrl)));
+    return null;
+  }
+  const per = Math.min(100, Number(args.per_page ?? 10));
+  const minP = Number(args.price_min), maxP = Number(args.price_max);
+  const inPrice = (p: any) => (!(minP > 0) || Number(p?.price) >= minP) && (!(maxP > 0) || Number(p?.price) <= maxP);
+  // A category ask: the index's products of that category and of that meaning, read live, those in stock.
+  const categoryQuery = kind ?? (await isCategoryAsk(tenantId, storeKey, q) ? q : null);
+  if (categoryQuery) {
+    const cands = await categoryCandidates({ tenantId, storeKey, query: categoryQuery, limit: Math.min(50, Math.max(per * 2, 20)) });
+    if (cands.length) {
+      const live = (await wooProductsByIds(auth, base, storeUrl, cands.map((c) => c.productId), lang)).filter(inPrice);
+      const stocked = live.filter(wooInStock);
+      const out = (stocked.length ? stocked : live).slice(0, per);
+      console.log(`[woo-search] index category query=${JSON.stringify(categoryQuery.slice(0, 60))} candidates=${cands.length} live=${live.length} in_stock=${stocked.length} results=${out.length}`);
+      if (out.length) return out;
+    }
+    if (kind) return null;
+  }
+  const plain: any = await WooCommerceAdapter.execute({ toolName: o.toolName, args: { ...args, _semantic: true }, credentials: o.credentials, config: o.config, ctx } as any);
+  if (!Array.isArray(plain)) return plain;
+  // Who it is for, or a base size: the plain search already narrowed by facts the index does not hold.
+  if (plain.length && (args.audience || args.fits_cm)) return plain;
+  const keywordTitles: Record<string, string> = {};
+  for (const p of plain) keywordTitles[String(p?.id)] = String(p?.name ?? "");
+  const ranked = await hybridProductSearch({ tenantId, storeKey, query: q || String(kind), keywordIds: plain.map((p: any) => String(p?.id)), keywordTitles, limit: per });
+  if (!ranked?.length) return plain;
+  const have = new Map(plain.map((p: any) => [String(p?.id), p]));
+  const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
+  if (missing.length) for (const p of await wooProductsByIds(auth, base, storeUrl, missing, lang).catch(() => [] as any[])) have.set(String(p.id), p);
+  // The store's own results stay as it gave them; an added one passes the ask's price and stock, and one found by
+  // meaning alone is marked related (offered as a close option, never as the item asked for).
+  const plainIds = new Set(plain.map((p: any) => String(p?.id)));
+  let added = ranked.filter((r) => !plainIds.has(r.productId) && have.has(r.productId) && inPrice(have.get(r.productId)));
+  if (args.in_stock === true) added = added.filter((r) => wooInStock(have.get(r.productId)));
+  const keep = new Set([...plainIds, ...added.map((r) => r.productId)]);
+  const out = ranked
+    .filter((r) => keep.has(r.productId) && have.has(r.productId))
+    .map((r) => (r.via === "meaning" && !plainIds.has(r.productId) ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
+  console.log(`[woo-search] index hybrid query=${JSON.stringify(q.slice(0, 60))} keyword=${plain.length} fused=${ranked.length} added=${missing.length} results=${out.length} exact=${ranked.filter((r) => r.exact).length}`);
+  return out.length ? out : plain;
+}
+
 export async function warmWooCatalog(credentials: Record<string, any>, config: Record<string, any>, nextPassMs = 0): Promise<{ ms: number; ok: boolean }> {
   const t0 = Date.now();
   try {
@@ -1754,6 +1872,12 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
         // every retry it has; only an empty answer reaches the catalogue's
         // embeddings. Internal callers (ids, a category, a kind) are left as
         // they are. The flag stops the inner call from wrapping again.
+        // PRODUCT_INDEX_SEARCH on (2026-11-30, product-index.service): keyword and meaning on EVERY search, from
+        // the store's persistent index, and a category ask from the index; null = no index yet, the path below.
+        if (productIndexSearchOn() && !args._semantic && ctx?.tenantId && !args.include && !args.category) {
+          const indexed = await wooIndexedSearch({ toolName, args, credentials, config, ctx, auth, base, storeUrl, lang });
+          if (indexed) return indexed;
+        }
         if (!args._semantic && ctx?.tenantId && !args.include && !args.category && !args.kind && String(args.customer_query ?? args.query ?? "").trim()) {
           const plain: any = await WooCommerceAdapter.execute({ toolName, args: { ...args, _semantic: true }, credentials, config, ctx } as any);
           if (!Array.isArray(plain) || plain.length) return plain;

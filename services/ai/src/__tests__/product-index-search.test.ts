@@ -1,0 +1,242 @@
+/**
+ * Product search by meaning as the main path (2026-11-30): the persistent store index, keyword AND meaning fused on
+ * every search, a category ask from the index (no whole-catalogue page), the sync's change detection, and the
+ * switch (PRODUCT_INDEX_SEARCH off = the old path, unchanged).
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+vi.mock("../services/ai.service", () => ({ generateEmbeddings: vi.fn(async () => []) }));
+vi.mock("@chatcenter/shared", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, assertPublicUrl: vi.fn(async () => undefined) };
+});
+const semanticSpy = vi.hoisted(() => vi.fn(async () => [] as any[]));
+vi.mock("../services/catalog-semantic.service", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, semanticProductSearch: semanticSpy };
+});
+
+import {
+  fuseRankings, hybridProductSearch, syncProductIndex, upsertIndexedProduct, categoryCandidates, isCategoryAsk,
+  _setProductIndexDeps, type IndexDb, type IndexRow,
+} from "../services/product-index.service";
+import Woo from "../services/connectors/woocommerce.adapter";
+
+// A stand-in for the multilingual embedding model: concept words on axes, so a Hebrew word and its Latin product
+// text land on the same axis (what the real model does for meaning, transliteration and synonyms).
+const AXES: Record<string, string[]> = {
+  scarf: ["scarf", "מטפחה", "מטפחת", "headscarf"],
+  festive: ["festive", "חגיגי", "evening", "party"],
+  infinity: ["infinity", "אינפיניטי"],
+  blanched: ["blanched", "קלופים", "מולבנים"],
+  reptile: ["reptile", "זוחל", "gecko", "snake", "lizard"],
+  shirt: ["tee", "shirt", "חולצה"],
+};
+const KEYS = Object.keys(AXES);
+let embedded = 0;
+const fakeEmbed = async (_t: string, inputs: string[]) => {
+  embedded += inputs.length;
+  return inputs.map((text) => {
+    const low = text.toLowerCase();
+    return [...KEYS.map((k) => (AXES[k].some((w) => low.includes(w)) ? 1 : 0)), 0.05];
+  });
+};
+
+function memoryDb() {
+  const rows = new Map<string, IndexRow & { tenantId: string; storeKey: string }>();
+  const k = (t: string, s: string, p: string) => `${t}|${s}|${p}`;
+  const of = (t: string, s: string) => [...rows.values()].filter((r) => r.tenantId === t && r.storeKey === s);
+  const db: IndexDb & { rows: typeof rows } = {
+    rows,
+    list: vi.fn(async (t, s) => of(t, s).map((r) => ({ ...r }))),
+    hashes: vi.fn(async (t, s) => of(t, s).map((r) => ({ productId: r.productId, docHash: r.docHash, priceSnapshot: r.priceSnapshot, stockSnapshot: r.stockSnapshot }))),
+    upsert: vi.fn(async (t, s, row) => { rows.set(k(t, s, row.productId), { ...row, tenantId: t, storeKey: s }); }),
+    updateSnapshots: vi.fn(async (t, s, p, price, stock) => { const r = rows.get(k(t, s, p)); if (r) { r.priceSnapshot = price; r.stockSnapshot = stock; } }),
+    remove: vi.fn(async (t, s, ids) => { let n = 0; for (const id of ids) if (rows.delete(k(t, s, id))) n++; return n; }),
+  };
+  return db;
+}
+
+const P = (id: number, name: string, extra: Record<string, any> = {}) => ({ id, name, status: "publish", catalog_visibility: "visible", stock_status: "instock", price: "100", ...extra });
+const CATALOGUE = [
+  P(1, "Infinity", { categories: [{ name: "Rings" }] }),
+  P(2, "Soho", { categories: [{ name: "Scarves" }], short_description: "A festive silk headscarf" }),
+  P(3, "Noting", { categories: [{ name: "Scarves" }], short_description: "An evening scarf for a party" }),
+  P(4, "Basic Tee", { categories: [{ name: "Shirts" }] }),
+  P(5, "שקדים מולבנים", { categories: [{ name: "פיצוחים" }] }),
+  P(6, "Everyday Scarf Tee", { categories: [{ name: "Shirts" }] }),
+];
+
+let db: ReturnType<typeof memoryDb>;
+beforeEach(() => {
+  db = memoryDb();
+  embedded = 0;
+  _setProductIndexDeps({ db, embed: fakeEmbed });
+  semanticSpy.mockClear();
+});
+afterEach(() => {
+  delete process.env.PRODUCT_INDEX_SEARCH;
+  vi.unstubAllGlobals();
+  _setProductIndexDeps();
+});
+
+describe("fusion ranking", () => {
+  it("★ an exact keyword hit stays first; meaning hits are included; a product in every list outranks one in a single list", () => {
+    const r = fuseRankings({ keywordLists: [["k1", "k2"], ["k2", "k3"]], meaning: ["m1", "k2"], exactIds: ["k1"], limit: 10 });
+    expect(r[0]).toMatchObject({ productId: "k1", exact: true, via: "keyword" });
+    expect(r[1]).toMatchObject({ productId: "k2", via: "both" });
+    expect(r.map((x) => x.productId)).toContain("m1");
+    expect(r.find((x) => x.productId === "m1")?.via).toBe("meaning");
+  });
+  it("exact first even when meaning ranks another product higher", () => {
+    const r = fuseRankings({ keywordLists: [["x", "exact"]], meaning: ["x", "y"], exactIds: ["exact"], limit: 3 });
+    expect(r.map((x) => x.productId)).toEqual(["exact", "x", "y"]);
+  });
+});
+
+describe("hybrid search over the index (fake embeddings)", () => {
+  beforeEach(async () => { await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE, complete: true }); });
+
+  it("★ transliteration: 'אינפיניטי' finds the product named Infinity, with no keyword hit", async () => {
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "אינפיניטי", keywordIds: [] });
+    expect(r?.[0]).toMatchObject({ productId: "1", via: "meaning" });
+  });
+  it("★ Hebrew meaning vs Latin names: 'מטפחה חגיגית' finds the festive scarves named Soho and Noting, never the tee", async () => {
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "מטפחה חגיגית", keywordIds: [] });
+    const ids = r!.map((x) => x.productId);
+    expect(ids.slice(0, 2).sort()).toEqual(["2", "3"]);
+    expect(ids).not.toContain("4");
+  });
+  it("★ synonym: 'קלופים' finds the product titled 'מולבנים'", async () => {
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "שקדים קלופים", keywordIds: [] });
+    expect(r?.[0]?.productId).toBe("5");
+  });
+  it("★ the store's exact keyword hit stays first, and meaning hits come after it", async () => {
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "Basic Tee", keywordIds: ["4"], keywordTitles: { 4: "Basic Tee" } });
+    expect(r?.[0]).toMatchObject({ productId: "4", exact: true });
+    expect(r!.map((x) => x.productId)).toContain("6");
+  });
+  it("no index for the store: null (the caller keeps its old path)", async () => {
+    expect(await hybridProductSearch({ tenantId: "t", storeKey: "other", query: "scarf", keywordIds: [] })).toBeNull();
+  });
+  it("a failed query embedding keeps the keyword lists", async () => {
+    _setProductIndexDeps({ db, embed: async () => { throw new Error("down"); } });
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "Basic Tee", keywordIds: ["4"] });
+    expect(r?.[0]?.productId).toBe("4");
+  });
+});
+
+describe("sync change detection", () => {
+  it("★ re-embeds only rows whose doc changed, and removes products gone from a complete listing", async () => {
+    const first = await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE, complete: true });
+    expect(first.embedded).toBe(CATALOGUE.length);
+    expect(embedded).toBe(CATALOGUE.length);
+
+    embedded = 0;
+    const same = await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE, complete: true });
+    expect(same).toMatchObject({ embedded: 0, unchanged: CATALOGUE.length, removed: 0 });
+    expect(embedded).toBe(0);
+
+    const next = CATALOGUE.filter((p) => p.id !== 3).map((p) => (p.id === 2 ? { ...p, name: "Soho Festive" } : p.id === 4 ? { ...p, price: "80", stock_status: "outofstock" } : p));
+    const r = await syncProductIndex({ tenantId: "t", storeKey: "s", products: next, complete: true });
+    expect(r).toMatchObject({ embedded: 1, removed: 1, snapshots: 1 });
+    expect(embedded).toBe(1);
+    expect([...db.rows.values()].map((x) => x.productId).sort()).toEqual(["1", "2", "4", "5", "6"]);
+    expect([...db.rows.values()].find((x) => x.productId === "4")).toMatchObject({ priceSnapshot: "80", stockSnapshot: "outofstock" });
+  });
+  it("an incomplete listing (read cut short) never deletes", async () => {
+    await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE, complete: true });
+    const r = await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE.slice(0, 2), complete: false });
+    expect(r.removed).toBe(0);
+    expect(db.rows.size).toBe(CATALOGUE.length);
+  });
+  it("one product (the webhook entry point): embedded, then unchanged, then removed when unpublished", async () => {
+    expect(await upsertIndexedProduct({ tenantId: "t", storeKey: "s", product: CATALOGUE[0] })).toBe("embedded");
+    expect(await upsertIndexedProduct({ tenantId: "t", storeKey: "s", product: CATALOGUE[0] })).toBe("unchanged");
+    expect(await upsertIndexedProduct({ tenantId: "t", storeKey: "s", product: { ...CATALOGUE[0], status: "draft" } })).toBe("removed");
+    expect(db.rows.size).toBe(0);
+  });
+});
+
+// ── Through the WooCommerce adapter ─────────────────────────────────────
+
+let storeN = 0;
+function wooStore(products: any[]) {
+  const storeUrl = `https://index-store${++storeN}.example.com`;
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    urls.push(url);
+    const u = new URL(url);
+    let body: any = [];
+    if (u.pathname.endsWith("/products/categories")) body = [];
+    else if (u.pathname.endsWith("/products")) {
+      const inc = u.searchParams.get("include");
+      const q = (u.searchParams.get("search") ?? "").toLowerCase();
+      if (inc) { const ids = new Set(inc.split(",")); body = products.filter((p) => ids.has(String(p.id))); }
+      else if (q) body = products.filter((p) => p.name.toLowerCase().includes(q));
+      else { const per = Number(u.searchParams.get("per_page") ?? 10); const page = Number(u.searchParams.get("page") ?? 1); body = products.slice((page - 1) * per, page * per); }
+    }
+    return { ok: true, status: 200, headers: new Map(), json: async () => body, text: async () => JSON.stringify(body) };
+  }));
+  const run = (args: Record<string, unknown>) => Woo.execute({ toolName: "list_products", args, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl }, ctx: { tenantId: "t" } } as any) as Promise<any[]>;
+  return { storeUrl, urls, run };
+}
+
+describe("category ask through the adapter (PRODUCT_INDEX_SEARCH on)", () => {
+  // 130 products: 60 reptiles (every other one sold out), 70 others. Over the old 100-product page.
+  const BIG = [
+    ...Array.from({ length: 60 }, (_, i) => P(1000 + i, `${["Gecko", "Snake", "Lizard"][i % 3]} ${i}`, { categories: [{ name: "Reptiles" }], stock_status: i % 2 ? "outofstock" : "instock" })),
+    ...Array.from({ length: 70 }, (_, i) => P(2000 + i, `Cage ${i}`, { categories: [{ name: "Equipment" }] })),
+  ];
+
+  it("★ 'which reptiles are in stock' over 130 products: from the index, read live by id, in stock only, no per_page=100 page", async () => {
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    const s = wooStore(BIG);
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: BIG, complete: true });
+    expect(await isCategoryAsk("t", s.storeUrl, "which reptiles are in stock")).toBe(true);
+    const out = await s.run({ query: "which reptiles are in stock", in_stock: true, per_page: 10 });
+    expect(out.length).toBe(10);
+    expect(out.every((p: any) => p.stock_status === "instock" && p.categories[0].name === "Reptiles")).toBe(true);
+    expect(s.urls.some((u) => /[?&]per_page=100\b/.test(u))).toBe(false);
+    expect(s.urls.some((u) => /[?&]include=/.test(u))).toBe(true);
+    expect(semanticSpy).not.toHaveBeenCalled();
+  });
+
+  it("candidates put the in-stock snapshot first", async () => {
+    await syncProductIndex({ tenantId: "t", storeKey: "cat", products: BIG, complete: true });
+    const c = await categoryCandidates({ tenantId: "t", storeKey: "cat", query: "זוחלים reptiles", limit: 30 });
+    expect(c.slice(0, 30).every((x) => Number(x.productId) % 2 === 0 && Number(x.productId) < 2000)).toBe(true);
+  });
+});
+
+describe("the switch", () => {
+  const SMALL = [P(1, "Infinity", { categories: [{ name: "Rings" }] }), P(4, "Basic Tee", { categories: [{ name: "Shirts" }] })];
+
+  it("★ off (default): the old path runs unchanged: keyword first, the semantic fallback on an empty search, the index never read", async () => {
+    const s = wooStore(SMALL);
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: SMALL, complete: true });
+    (db.list as any).mockClear();
+    semanticSpy.mockResolvedValueOnce([{ product: SMALL[0], score: 0.9 }]);
+    const out = await s.run({ query: "אינפיניטי" });
+    expect(semanticSpy).toHaveBeenCalledTimes(1);
+    expect(out.map((p: any) => [p.id, p.matched_in])).toEqual([[1, "related"]]);
+    expect(db.list).not.toHaveBeenCalled();
+  });
+
+  it("on: a meaning hit is added beside the keyword results, the old fallback is not called", async () => {
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    const s = wooStore(SMALL);
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: SMALL, complete: true });
+    const out = await s.run({ query: "אינפיניטי" });
+    expect(out.map((p: any) => [p.id, p.matched_in])).toEqual([[1, "related"]]);
+    expect(semanticSpy).not.toHaveBeenCalled();
+  });
+
+  it("on, but the store has no index yet: the old path this time, and the first build starts in the background", async () => {
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    const s = wooStore(SMALL);
+    semanticSpy.mockResolvedValueOnce([]);
+    await s.run({ query: "Basic Tee" });
+    await vi.waitFor(() => expect(db.rows.size).toBe(SMALL.length));
+  });
+});
