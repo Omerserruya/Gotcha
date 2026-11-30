@@ -32,6 +32,14 @@ export const INTEGRATION_LOGOS: Readonly<Record<string, string>> = {
   airtable: 'airtable.png',
   // 08b's knowledge sources. Confluence has no mark in the old app either: the plug.
   google_drive: 'google_drive.svg',
+  /*
+   * Prod's Israeli providers (Omer, 30.11), each from its own site: Hyp's
+   * square "H" (its favicon, hyp.co.il; the catalogue still says yaadpay) and
+   * Baldar's icon (its favicon and touch icon, baldar.co.il). Konimbo's site
+   * serves no asset to a fetch: the plug until an official file arrives.
+   */
+  yaadpay: 'yaadpay.png',
+  baldar: 'baldar.png',
 };
 
 /** The tile 10 draws for a system: its mark, or the plug. Decorative - the name is beside it. */
