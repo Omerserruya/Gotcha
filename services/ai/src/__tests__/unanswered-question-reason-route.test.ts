@@ -1,7 +1,7 @@
 /**
  * ★ GET /api/knowledge/unanswered-questions carries WHY the AI did not know:
- *   - each open row: `reason` (one of the four codes) and `reasonDetail`
- *   - the retrieval miss moved to `missReason`; the old `reason` filter still works
+ *   - each open row: `gapReason` (one of the four codes) and `gapReasonDetail`
+ *   - the retrieval miss stays `reason`; the filter takes `reason` or `missReason`
  *   - an answered row: reason and detail null (it has been learned)
  *   - the evidence unavailable: the list still serves, reasons null
  *   - another tenant's candidates and messages are never read
@@ -96,21 +96,21 @@ beforeEach(() => {
 });
 
 describe("★ the list carries why the AI did not know", () => {
-  it("each open row has reason and reasonDetail; the miss is missReason", async () => {
+  it("each open row has gapReason and gapReasonDetail; the miss stays reason", async () => {
     const r = await request(app).get("/api/knowledge/unanswered-questions");
     expect(r.status).toBe(200);
     const by = Object.fromEntries(r.body.data.map((x: any) => [x.id, x]));
 
-    expect(by.q_import).toMatchObject({ reason: "in_import_not_approved", reasonDetail: { candidateId: "cand_1", topic: "Shipping" }, missReason: "no_knowledge" });
-    expect(by.q_person).toMatchObject({ reason: "answered_by_person_not_learned", reasonDetail: { count: 2 }, missReason: "low_confidence" });
-    expect(by.q_site).toMatchObject({ reason: "on_site_not_scanned", reasonDetail: { url: "https://shop.example.com/pages/warranty" } });
-    expect(by.q_none).toMatchObject({ reason: "nowhere", reasonDetail: null });
+    expect(by.q_import).toMatchObject({ gapReason: "in_import_not_approved", gapReasonDetail: { candidateId: "cand_1", topic: "Shipping" }, reason: "no_knowledge" });
+    expect(by.q_person).toMatchObject({ gapReason: "answered_by_person_not_learned", gapReasonDetail: { count: 2 }, reason: "low_confidence" });
+    expect(by.q_site).toMatchObject({ gapReason: "on_site_not_scanned", gapReasonDetail: { url: "https://shop.example.com/pages/warranty" } });
+    expect(by.q_none).toMatchObject({ gapReason: "nowhere", gapReasonDetail: null });
     // Answered: learned, so no reason is claimed.
-    expect(by.q_done).toMatchObject({ reason: null, reasonDetail: null, missReason: "no_knowledge" });
+    expect(by.q_done).toMatchObject({ gapReason: null, gapReasonDetail: null, reason: "no_knowledge" });
 
     // The rest of the shape is unchanged.
     expect(Object.keys(by.q_import).sort()).toEqual(
-      ["distinctAskers", "firstAskedAt", "id", "lastAskedAt", "missReason", "question", "reason", "reasonDetail", "resolvedAt", "timesAsked"],
+      ["distinctAskers", "firstAskedAt", "gapReason", "gapReasonDetail", "id", "lastAskedAt", "question", "reason", "resolvedAt", "timesAsked"],
     );
     expect(r.body).toHaveProperty("nextCursor", null);
     expect(r.body).toHaveProperty("window");
@@ -138,6 +138,6 @@ describe("★ the list carries why the AI did not know", () => {
     expect(r.status).toBe(200);
     expect(r.body.data).toHaveLength(4);
     // "nowhere" claims every source was looked at; on a failed read nothing is claimed.
-    for (const row of r.body.data) expect(row).toMatchObject({ reason: null, reasonDetail: null });
+    for (const row of r.body.data) expect(row).toMatchObject({ gapReason: null, gapReasonDetail: null });
   });
 });

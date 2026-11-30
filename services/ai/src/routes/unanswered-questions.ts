@@ -63,10 +63,9 @@ router.get("/knowledge/unanswered-questions", async (req: Request, res: Response
       details.push({ field: f, message: `${f} must be an ISO-8601 date` });
     }
   }
-  // Filters on the retrieval miss (`missReason` in the response). `reason` is
-  // the same filter under its old name, kept so an existing caller still works;
-  // the computed "why" (`reason` in the response) is not filterable, because it
-  // is decided per page, not stored.
+  // Filters on the retrieval miss (`reason` in the response; `missReason` is
+  // accepted as a clearer name). The computed "why" (`gapReason`) is not
+  // filterable, because it is decided per page, not stored.
   const missParam = typeof req.query.missReason === "string" ? "missReason" : "reason";
   const rawMiss = req.query[missParam];
   const reason = typeof rawMiss === "string" ? rawMiss.trim() : "";
@@ -142,14 +141,13 @@ router.get("/knowledge/unanswered-questions", async (req: Request, res: Response
       data: page.map((r) => ({
         id: r.id,
         question: r.question,
-        // Why the AI did not know: in_import_not_approved | answered_by_person_not_learned
-        // | on_site_not_scanned | nowhere, or null (answered, or not computable).
-        reason: reasons.get(r.id)?.reason ?? null,
-        // { candidateId, topic } | { count } | { url } | null, by reason.
-        reasonDetail: reasons.get(r.id)?.reasonDetail ?? null,
-        // How retrieval missed, as recorded at the time: no_knowledge |
-        // low_confidence | conflicting. Was `reason` before 2026-11-30.
-        missReason: r.reason,
+        // How retrieval missed, as recorded at the time: no_knowledge | low_confidence | conflicting (unchanged).
+        reason: r.reason,
+        // Why the AI did not know (2026-11-30): in_import_not_approved | answered_by_person_not_learned
+        // | on_site_not_scanned | nowhere, or null (answered, or not computable). New fields, so no caller breaks.
+        gapReason: reasons.get(r.id)?.reason ?? null,
+        // { candidateId, topic } | { count } | { url } | null, by gapReason.
+        gapReasonDetail: reasons.get(r.id)?.reasonDetail ?? null,
         // Named for what each one is. `askCount` and `askedBy` are different
         // facts and a screen that collapses them cannot tell a confused
         // customer from a missing page.
