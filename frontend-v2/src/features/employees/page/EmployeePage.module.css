@@ -77,6 +77,13 @@
     color: var(--text-subtle);
   }
 
+  /* A link inside a sentence: the text's ink, a thin underline, never the browser's blue. */
+  .inlineLink {
+    color: var(--text-primary);
+    text-decoration: none;
+    border-block-end: var(--border-width-thin) solid var(--border-emphasis);
+  }
+
   .note {
     margin: 0;
     font-size: var(--font-size-counter);

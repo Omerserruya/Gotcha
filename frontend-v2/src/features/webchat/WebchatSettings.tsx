@@ -1156,7 +1156,7 @@ function Behaviour({
         A WhatsApp widget IS the hand-off: its number is chosen with its kind.
       */}
       {config.ux.kind === 'whatsapp' ? null : (
-        <p className={styles.rowHint} data-testid="webchat-handover-moved">
+        <p className={`${styles.rowHint} ${styles.cardNote}`} data-testid="webchat-handover-moved">
           {t.rich('handoverMoved', { channels: channelsLink })}
         </p>
       )}

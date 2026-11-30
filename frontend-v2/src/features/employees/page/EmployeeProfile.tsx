@@ -372,7 +372,11 @@ export function EmployeeProfile({
               <h2 className={styles.title}>{t('whatsapp.title')}</h2>
               <p className={styles.quiet} data-testid="profile-whatsapp-moved">
                 {t.rich('whatsapp.moved', {
-                  channels: (chunks) => <Link href="/settings/channels">{chunks}</Link>,
+                  channels: (chunks) => (
+                    <Link href="/settings/channels" className={styles.inlineLink}>
+                      {chunks}
+                    </Link>
+                  ),
                 })}
               </p>
             </section>
