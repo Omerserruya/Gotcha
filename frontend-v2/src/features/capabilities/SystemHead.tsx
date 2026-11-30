@@ -1,7 +1,11 @@
 import { getFormatter, getTranslations } from 'next-intl/server';
 
 import { usageFor, type Capability, type ToolUsage } from '@/api/contracts/capabilities';
-import { isIntegrationState, type Integration } from '@/api/contracts/integrations';
+import {
+  isIntegrationState,
+  isQuotaExceeded,
+  type Integration,
+} from '@/api/contracts/integrations';
 import { platformErrorReason } from '@/api/contracts/platform-errors';
 import { usableShopifyActions, type ConnectorVerdict } from '@/api/contracts/shopify-connector';
 
@@ -65,6 +69,9 @@ export async function SystemHead({
   const state = integration?.tenantConnection?.status ?? null;
   // Its last error in the reader's words (ai 272ee282) - never the platform's English.
   const tp = await getTranslations('common.platformError');
+  const tq = await getTranslations('common.integrationQuota');
+  // Paused at the provider's plan limit (Omer, 30.11): said in its own words, never "reconnect".
+  const paused = isQuotaExceeded(integration?.tenantConnection);
   const reason = platformErrorReason(
     integration?.tenantConnection?.lastError,
     integration?.tenantConnection?.lastErrorCode,
@@ -107,7 +114,11 @@ export async function SystemHead({
             })}
           </span>
         ) : null}
-        {reason ? (
+        {paused ? (
+          <span className={styles.systemError} role="note" data-testid="system-quota">
+            {tq('paused', { name: integration?.name ?? '' })}
+          </span>
+        ) : reason ? (
           <span className={styles.systemError} role="note" data-testid="system-error">
             {reason === 'unknown'
               ? t('reconnect.unknown', { name: integration?.name ?? '' })

@@ -265,6 +265,25 @@ export function isFailing(
   );
 }
 
+/**
+ * A connection paused at its provider's plan limit (Omer, 30.11; Backend):
+ * `lastErrorCode` QUOTA_EXCEEDED, set the first time the provider answers
+ * with a quota or billing limit (Airtable's PUBLIC_API_BILLING_LIMIT_EXCEEDED,
+ * OpenAI's insufficient_quota), never for a plain rate limit. `status` stays
+ * CONNECTED (the credentials are fine), the engine retries hourly, and the
+ * next success clears it. A disconnected row is not in use: no alert.
+ * `lastError`'s English is never shown; the alert says it in our words.
+ */
+export const QUOTA_EXCEEDED_CODE = 'QUOTA_EXCEEDED';
+export function isQuotaExceeded(
+  connection: z.infer<typeof connectionSchema> | null | undefined,
+): boolean {
+  return (
+    connection?.lastErrorCode?.trim() === QUOTA_EXCEEDED_CODE &&
+    connection.status !== 'DISCONNECTED'
+  );
+}
+
 // ── Tool policy, which is a second read and the authoritative one ────
 
 /**

@@ -53,5 +53,9 @@
   "loopStopped": {
     "body": "This page kept reloading on its own, so we stopped it before it slowed GOTCHA down.",
     "retry": "Try again"
+  },
+  "integrationQuota": {
+    "paused": "{name} has reached your plan’s usage limit, so it’s paused. You can upgrade the plan with {name}.",
+    "short": "Usage limit reached"
   }
 }

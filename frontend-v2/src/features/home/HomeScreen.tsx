@@ -6,6 +6,7 @@ import { TenantGateNotice } from '@/features/tenant-gate/TenantGateNotice';
 import { ActivityCard } from './ActivityCard';
 import { CommandSurface } from './CommandSurface';
 import { HomeConversation } from './HomeConversation';
+import { QuotaAlerts } from './QuotaAlerts';
 import { loadAnswerWords } from './load-answer-words';
 import { FirstSteps } from './FirstSteps';
 import { homeFace } from './first-steps';
@@ -65,6 +66,7 @@ export async function HomeScreen({
     presence,
     gate,
     open,
+    quotaPaused,
   } = await loadHomeData();
   /*
    * ★ ONE PERSON (Omer, 2026-11-15): the strip, the backlog sentence and the
@@ -113,6 +115,8 @@ export async function HomeScreen({
               : null
           }
         />
+
+        <QuotaAlerts paused={quotaPaused} />
 
         <header className={styles.greeting}>
           <Text role="serifInline" tone="subtle" as="p">
