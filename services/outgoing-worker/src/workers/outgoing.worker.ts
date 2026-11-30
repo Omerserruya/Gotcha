@@ -44,7 +44,16 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   if (!channelAccount) {
     const errMsg = `Channel account not found: ${channelAccountId}`;
     console.error(errMsg);
-    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED" } });
+    // Every failed row says why (2026-11-30, prod: FAILED idle messages with an empty error).
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
+    await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
+    return;
+  }
+  // An account switched off carries nothing: refused here, with the reason, before any provider call.
+  if ((channelAccount as any).isActive === false) {
+    const errMsg = `Channel account is not active: ${channelAccountId}`;
+    console.warn(`[outgoing] ${errMsg}`);
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
     await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
     return;
   }
@@ -119,7 +128,7 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   if (!adapter) {
     const errMsg = `No outbound adapter for channel: ${channel}`;
     console.error(errMsg);
-    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED" } });
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
     await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
     return;
   }
@@ -219,7 +228,8 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     data: {
       status,
       externalMessageId,
-      errorMessage: sendError || undefined,
+      // A provider failure that came back with no detail still says it failed, and where.
+      errorMessage: sendError || (status === "FAILED" ? `${channel} send failed with no error detail from the provider` : undefined),
       ...(metadataUpdate ? { metadata: metadataUpdate } : {}),
     },
   });

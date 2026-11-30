@@ -153,3 +153,23 @@ describe("no window, or no way to read it", () => {
     expect(H.adapter.sendTextMessage).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("★ every FAILED row says why (2026-11-30, prod: idle messages FAILED with an empty error)", () => {
+  it("a missing account, an inactive account, a provider failure with no detail", async () => {
+    H.lastInbound = hoursAgo(1);
+    P.prisma.channelAccount.findUnique.mockResolvedValueOnce(null);
+    await processOutgoingMessage(job());
+    expect(H.updates.at(-1)).toMatchObject({ status: "FAILED", errorMessage: "Channel account not found: ca1" });
+
+    P.prisma.channelAccount.findUnique.mockResolvedValueOnce({ id: "ca1", externalId: "pnid", credentials: {}, isActive: false });
+    await processOutgoingMessage(job());
+    expect(H.updates.at(-1)).toMatchObject({ status: "FAILED", errorMessage: "Channel account is not active: ca1" });
+    expect(sent()).toBe(0);
+
+    H.adapter.sendTextMessage.mockResolvedValueOnce(null);
+    // A failed send throws for the queue's retry, after the row is written.
+    await processOutgoingMessage(job()).catch(() => undefined);
+    const last = H.updates.filter((u) => u.status === "FAILED").at(-1)!;
+    expect(last.errorMessage).toMatch(/send failed with no error detail/);
+  });
+});
