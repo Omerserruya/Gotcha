@@ -1413,7 +1413,7 @@ class HomeLogic extends React.Component {
         qs: cur.qs.map((x, i) => ({ key: s.w6 + '-' + i, q: x[0], ask: () => this.ask(i), bg: i === s.tq ? '#FFFFFF' : 'rgba(255,255,255,.5)', bd: i === s.tq ? '#C4552F' : '#DDD5C7' })),
         empty: !qa, hasQ: !!qa, q: qa ? qa[0] : '', dots: s.tph === 'dots', hasA: !!qa && (s.tph === 'typing' || s.tph === 'done'), a: qa ? qa[1].slice(0, s.tn) : '', done: s.tph === 'done',
         down: this.baDown, move: this.baMove, up: this.baUp, key: this.baKey }; })(),
-      bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },
+      bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', short: this.EN_ON ? '14 days, no commitment' : '14 ימים ללא התחייבות', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },
       sc: { railLabel: T(b.railLabel), scroll: T('scroll'), moments }, fx: fxv, dots: this.DOTS, night: this.NIGHT
     };
   }

@@ -88,7 +88,7 @@ export default function HomeTemplate({ v: $v }) {
             {$I($v?.bar?.text)}
           </span>
           <span data-bar-short="" style={$st("display:none;font-size:13px;font-weight:600;white-space:nowrap")}>
-            {$I($v?.bar?.text)}
+            {$I($v?.bar?.short)}
           </span>
           {"\n      "}
           <a className="scp0" href={$v?.bar?.href} style={$st("display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:#FFFFFF;background:rgba(196,85,47,.18);border:1px solid #E8946E;border-radius:8px;padding:5px 12px;white-space:nowrap;flex:none")}>

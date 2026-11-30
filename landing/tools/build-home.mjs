@@ -267,7 +267,8 @@ const HOME_REACT_ATTRS = {
  * Omer (2026-11-30, later the same day): the bar across the top of every page
  * comes back with the trial's words and a button to the app's sign-up. The
  * design's own bar, the same black, with its close button; its words and link
- * are rebound to `bar.text`, `bar.cta`, `bar.href` (set in the logic below).
+ * are rebound to `bar.text`, `bar.cta`, `bar.href` (set in the logic below);
+ * phones show `bar.short` (the design's data-bar-short), so nothing is cut.
  * Each rebinding is counted, so a moved node fails the build.
  */
 {
@@ -280,7 +281,7 @@ const HOME_REACT_ATTRS = {
   };
   const texts = (re) => { const out = []; walk(bar, (x) => { if (x.nodeName === '#text' && re.test(x.value)) out.push(x); }); return out; };
   rebind('text', texts(/^\{\{ offer\.barText \}\}$/), 1, (x) => { x.value = '{{ bar.text }}'; });
-  rebind('short text', findAll(bar, (x) => x.tagName === 'span' && attr(x, 'data-bar-short') !== undefined), 1, (x) => { x.childNodes.forEach((c) => { c.value = '{{ bar.text }}'; }); });
+  rebind('short text', findAll(bar, (x) => x.tagName === 'span' && attr(x, 'data-bar-short') !== undefined), 1, (x) => { x.childNodes.forEach((c) => { c.value = '{{ bar.short }}'; }); });
   rebind('button words', texts(/^\{\{ offer\.seeMore \}\}$/), 1, (x) => { x.value = '{{ bar.cta }}'; });
   const setAttr = (from, to, name) => (x) => { x.attrs.find((a) => a.name === name && a.value === from).value = to; };
   rebind('link', findAll(bar, (x) => x.tagName === 'a' && attr(x, 'href') === '{{ links.offer }}'), 1, setAttr('{{ links.offer }}', '{{ bar.href }}', 'href'));
@@ -531,7 +532,7 @@ logic = swap(logic, "endTitle: L('החודש הראשון עלינו', 'Your fir
 logic = swap(logic, "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו, ומתחילים לשלם רק אחרי חודש. בלי התחייבות ובלי כרטיס אשראי', 'Choose Co-Pilot or AI Team, connect it with us, and start paying only after a month. No commitment and no card'),",
   "endBody: L('בוחרים Co-Pilot או AI Team, מתחברים איתנו ומתחילים. בלי התחייבות ובלי כרטיס אשראי.', 'Pick Co-Pilot or AI Team, connect with us and start. No commitment, no credit card.'),");
 logic = swap(logic, 'bar: { show: s.bar, hide: () => this.setState({ bar: false }) },',
-  "bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },");
+  "bar: { show: s.bar, hide: () => this.setState({ bar: false }), text: this.EN_ON ? '14 days, no commitment, no credit card' : '14 ימים ללא התחייבות וללא כרטיס אשראי', short: this.EN_ON ? '14 days, no commitment' : '14 ימים ללא התחייבות', cta: this.EN_ON ? 'Start now!' : 'התחל עכשיו!', href: this.EN_ON ? 'https://app.gotcha.co.il/en/sign-up' : 'https://app.gotcha.co.il/he/sign-up', closeLabel: this.EN_ON ? 'Close' : 'סגירה' },");
 logic = swap(logic, "const offer = this.pageUrl('offer');", "const offer = L('https://app.gotcha.co.il/he/sign-up', 'https://app.gotcha.co.il/en/sign-up');");
 logic = swap(logic, "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק. כרגע החודש הראשון מתנה ל־50 העסקים הראשונים'", "כדי שתקציב הקרדיטים והמשך יתאימו למה שאתם רוצים לבדוק'");
 logic = swap(logic, "so the credit budget and duration match what you want to evaluate. Right now the first month is free for the first 50 businesses'", "so the credit budget and duration match what you want to evaluate'");
