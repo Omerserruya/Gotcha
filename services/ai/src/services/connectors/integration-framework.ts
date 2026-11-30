@@ -344,6 +344,37 @@ export async function clearFirewallChallenge(tenantIntegrationId: string): Promi
   }
 }
 
+/**
+ * A used-up plan quota, visible to the owner (2026-11-30, Omer: an alert on Home and on the card): lastError carries the
+ * QUOTA_EXCEEDED code and lastTestedAt is when it was seen; the status stays as it is. The next successful call clears
+ * it. Never the call's problem: a note that cannot be written is only logged.
+ */
+const quotaFlagged = new Set<string>();
+const quotaChecked = new Set<string>();
+export async function noteQuotaLimit(tenantIntegrationId: string): Promise<void> {
+  if (!tenantIntegrationId || quotaFlagged.has(tenantIntegrationId)) return;
+  try {
+    await prisma.tenantIntegration.update({ where: { id: tenantIntegrationId }, data: { lastError: withErrorCode("QUOTA_EXCEEDED"), lastTestedAt: new Date() } });
+    quotaFlagged.add(tenantIntegrationId);
+    quotaChecked.add(tenantIntegrationId);
+  } catch (e: any) {
+    console.warn("[integration-framework] quota note failed:", e?.message);
+  }
+}
+export async function clearQuotaLimit(tenantIntegrationId: string): Promise<void> {
+  if (!tenantIntegrationId) return;
+  // One clear per connection after a restart, then only when this process flagged it.
+  if (!quotaFlagged.has(tenantIntegrationId) && quotaChecked.has(tenantIntegrationId)) return;
+  quotaFlagged.delete(tenantIntegrationId);
+  quotaChecked.add(tenantIntegrationId);
+  try {
+    await prisma.tenantIntegration.updateMany({ where: { id: tenantIntegrationId, lastError: { startsWith: "[QUOTA_EXCEEDED]" } }, data: { lastError: null } });
+  } catch (e: any) {
+    console.warn("[integration-framework] quota clear failed:", e?.message);
+  }
+}
+export function __resetQuotaNotes() { quotaFlagged.clear(); quotaChecked.clear(); }
+
 export async function setConnectionStatus(opts: {
   tenantIntegrationId: string;
   status: "CONNECTED" | "ERROR" | "DISCONNECTED";
@@ -1331,6 +1362,8 @@ export async function executeAdapterTool(opts: {
     }
     // The store answered: a firewall note from an earlier call no longer holds.
     if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId);
+    // The provider answered: a used-up quota no longer holds.
+    await clearQuotaLimit(conn.tenantIntegrationId);
     return { ok: true, result };
   } catch (err: any) {
     const message = err?.message || "execution_failed";
@@ -1344,6 +1377,7 @@ export async function executeAdapterTool(opts: {
     }
     if (quotaExhausted(message)) {
       pauseForQuota(opts.tenantId, slug);
+      await noteQuotaLimit(conn.tenantIntegrationId);
       console.warn(`[integration-framework] ${slug} quota exhausted for tenant ${opts.tenantId}: paused for ${QUOTA_PAUSE_MS / 60000} min`);
     }
     if (message.startsWith("store_firewall_challenge")) {
