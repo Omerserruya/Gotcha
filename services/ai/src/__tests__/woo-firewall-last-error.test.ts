@@ -77,6 +77,7 @@ describe("the connection says so, and stops saying so", () => {
   it("the framework notes it instead of flipping the connection to ERROR, and clears it after a WooCommerce success", () => {
     const src = readFileSync(join(__dirname, "../services/connectors/integration-framework.ts"), "utf8");
     expect(src).toContain('if (message.startsWith("store_firewall_challenge")) {\n      await noteFirewallChallenge(conn.tenantIntegrationId, message);\n    } else if (isAuthError(message)) {');
-    expect(src).toContain('if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId);\n    return { ok: true, result };');
+    // A success clears the firewall note (WooCommerce) and, since 2026-11-30, a quota note, before it returns.
+    expect(src).toMatch(/if \(slug === "woocommerce"\) await clearFirewallChallenge\(conn\.tenantIntegrationId\);\n(?:[^\n]*\n){0,2}\s*return \{ ok: true, result \};/);
   });
 });

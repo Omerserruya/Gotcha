@@ -232,12 +232,12 @@ describe("PATCH: says it's AI when asked (A3b) and handover rules (A2), 2026-10-
     expect(H.updated.at(-1).persona).toEqual({ grammaticalGender: "masculine", disclosesAi: false });
   });
 
-  it("★ customerAddress (2026-11-29) is stored inside style, merged with what is there; neutral or null takes it out", async () => {
+  it("★ customerAddress (2026-11-29) is stored inside style, merged with what is there; "neutral" is kept as the owner's choice (2026-11-30, it beats a learned address), null takes it out", async () => {
     H.agents[0].style = { useEmojis: true };
     expect((await patch({ customerAddress: "feminine" })).status).toBe(200);
     expect(H.updated.at(-1).style).toEqual({ useEmojis: true, customerAddress: "feminine" });
     expect((await patch({ customerAddress: "neutral" })).status).toBe(200);
-    expect(H.updated.at(-1).style).toEqual({ useEmojis: true });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: true, customerAddress: "neutral" });
     H.agents[0].style = JSON.stringify({ useEmojis: false, customerAddress: "feminine" });
     await patch({ customerAddress: null });
     expect(H.updated.at(-1).style).toEqual({ useEmojis: false });
@@ -248,7 +248,7 @@ describe("PATCH: says it's AI when asked (A3b) and handover rules (A2), 2026-10-
     expect(H.updated.at(-1).style).toEqual({ useEmojis: false, customerAddress: "feminine" });
     H.agents[0].style = { useEmojis: true, customerAddress: "feminine" };
     await patch({ style: { useEmojis: false }, customerAddress: "neutral" });
-    expect(H.updated.at(-1).style).toEqual({ useEmojis: false });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false, customerAddress: "neutral" });
   });
   it("customerAddress anything else: 400, nothing stored", async () => {
     const before = H.updated.length;
