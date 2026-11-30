@@ -843,6 +843,15 @@ export const messageSchema = z.object({
         })
         .optional()
         .catch(undefined),
+      /**
+       * A voice note's automatic transcript (Deepgram; Omer, 2026-11-30):
+       * `{ text }`. Absent until it is transcribed, and on every other
+       * message. A blank or malformed one is nothing, never the message.
+       */
+      transcript: z
+        .object({ text: z.string().nullish().catch(null) })
+        .optional()
+        .catch(undefined),
       /** The attachment could not be fetched (WhatsApp media expires) - said, never blank. */
       mediaError: z.string().optional().catch(undefined),
       /**
