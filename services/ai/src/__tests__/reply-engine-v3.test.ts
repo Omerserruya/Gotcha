@@ -3202,7 +3202,8 @@ describe("★ a delivery the courier has no record of: what was found, then a pe
     H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
     H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
     const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{\"from\":\"2026-11-16\",\"to\":\"2026-11-30\",\"count\":12,\"deliveries\":[]}", ms: 5, outcome: "ok" })));
-    const d = deps([toolCall("baldar.list_recent_deliveries", { phone: "972501234567", reference: "2611180" }), respond({ reply: "מצטערים על העיכוב. ההזמנה מסומנת כהושלמה, אך חברת השליחויות לא מציגה משלוח שלה.", claims: [] }, "r2")], { runTools, knowledge: vi.fn(async () => "") });
+    const adapter = vi.fn(async () => ({ ok: true, result: { from: "2026-11-16", to: "2026-11-30", count: 12, deliveries: [] } }));
+    const d = deps([toolCall("baldar.list_recent_deliveries", { phone: "972501234567", reference: "2611180" }), respond({ reply: "מצטערים על העיכוב. ההזמנה מסומנת כהושלמה, אך חברת השליחויות לא מציגה משלוח שלה.", claims: [] }, "r2")], { runTools, adapter, knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(say("עדיין לא קיבלתי את ההזמנה, מספר 2611180"), d);
     expect((r.trace as any).courierStuck).toBe("no_record");
     expect(r.reply).toContain("ההזמנה מסומנת כהושלמה");
@@ -3217,5 +3218,35 @@ describe("★ a reply that says handling is needed hands over, what it says stay
     expect((r.trace as any).saysHandlingNeeded).toBe(true);
     expect(r.reply).toContain("ההזמנה עדיין במחסן");
     expect(r.reply).toContain(HAND);
+  });
+});
+
+describe("★ the courier is read by the code on a delivery question (replay of Teva's turn on 0e47bfcb: get_order only, then \"not in the courier's tracking\")", () => {
+  it("the courier read happens before the model, and the turn ends with the read done and a hand-over beside what was found", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    const adapter = vi.fn(async (o: any) => (/baldar\./.test(o.toolFunctionName) ? { ok: true, result: { from: "2026-11-16", to: "2026-11-30", count: 40, deliveries: [] } } : { ok: true, result: { id: 9002, number: "2611180", status: "completed", date_created: "2026-11-18T10:21:00" } }));
+    const d = deps([toolCall("woocommerce.get_order", { order_id: "2611180" }), respond({ reply: "ההזמנה מסומנת כהושלמה, אבל לא קיבלתי אותה במעקב המשלוחים. מצטערים על זה.", claims: [] }, "r2")], { adapter, knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש לי הזמנה, עדיין לא קיבלתי אותה, ההזמנה מתאריך 18/11/26, מס הזמנה 2611180"), d);
+    const courierCall = (adapter.mock.calls as any[]).find((c) => /baldar\.list_recent_deliveries/.test(c[0].toolFunctionName));
+    expect(courierCall?.[0].args).toMatchObject({ reference: "2611180", phone: "972501234567" });
+    expect((r.trace as any).courierPrefetch).toMatchObject({ ok: true });
+    // The model saw the read before its first call.
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/The courier's deliveries for order 2611180/);
+    expect((r.trace as any).courierStuck).toBe("no_record");
+    expect(r.reply).toContain(HAND);
+  });
+  it("a courier claim with no courier read this turn is asked again", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    const d = deps([respond({ reply: "ההזמנה לא מופיעה במעקב המשלוחים." }), respond({ reply: "מה מספר ההזמנה?", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    await runV3Turn(say("מתי יגיע המשלוח שלי?"), d);
+    expect(JSON.stringify((d.generate.mock.calls[1] as any)[0].messages)).toMatch(/the courier was not read this turn/);
+  });
+  it("orderNumberIn: an order number, never a phone, a price or a date", async () => {
+    const { orderNumberIn } = await import("../services/reply-engine/v3/engine");
+    expect(orderNumberIn("ההזמנה מתאריך 18/11/26, מס הזמנה 2611180")).toBe("2611180");
+    expect(orderNumberIn("הטלפון שלי 0501234567")).toBeNull();
+    expect(orderNumberIn("שילמתי 12990₪")).toBeNull();
+    expect(orderNumberIn("מתי יגיע?")).toBeNull();
   });
 });

@@ -655,6 +655,19 @@ export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: D
     && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
   return null;
 }
+/** The order number in her message: 5 to 12 digits standing alone (not a phone, not a price, not a date). */
+export function orderNumberIn(text: string): string | null {
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/(?<![\d.,:/\-+₪$])(\d{5,12})(?![\d.,:/\-%₪$])/g)) {
+    const n = m[1];
+    if (/^0(?:5\d|[23489])\d{6,7}$/.test(n) || /^972\d{8,9}$/.test(n)) continue;
+    return n;
+  }
+  return null;
+}
+/** A claim about what the courier shows (its tracking, its records, its status). */
+export const COURIER_CLAIM = /(?:במעקב(?:\s+(?:ה)?משלוחים)?|אצל\s+(?:חברת\s+)?(?:ה)?שליח(?:ויות|ים)?|בחברת\s+(?:ה)?שליחויות|(?:חברת\s+)?(?:ה)?שליחויות\s+(?:לא\s+)?(?:מציג|מראה|רואה|מופיע)|יצא(?:ה)?\s+למשלוח|נמצא(?:ת)?\s+במחסן|עדיין\s+במחסן|בדרך\s+אלי(?:ך|כם)|נאסף|נאספה|נמסר(?:ה)?\s+ל(?:שליח|חברת))|\b(?:the courier(?:'s)? (?:shows|has no|tracking|record)|out for delivery|in (?:the )?warehouse|picked up by the courier)\b/iu;
+
 /** The order's date from the turn's store read, else the courier row's date. */
 export function orderDateOf(storeContents: string[], courierContents: string[]): Date | null {
   for (const c of storeContents) { const m = /"date_created(?:_gmt)?"\s*:\s*"([^"]+)"/.exec(c) ?? /"(?:created_at|createdAt|processed_at)"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1]))) return new Date(m[1]); }
@@ -1221,6 +1234,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const rulesText = [renderOwnerRules(ownerRules), config.customInstructions, config.instructions].filter((x) => typeof x === "string" && x.trim()).join("\n");
   if (rulesText) sources.set("business_rules", { id: "business_rules", kind: "knowledge", text: rulesText });
   const records: Array<{ tool: string; outcome?: string; decision?: string; args: any; content: string }> = [];
+  // The courier, read by the code on a delivery question (2026-11-30, replay of Teva's turn on 0e47bfcb: the model read
+  // the order only and said the courier had no record of it, a fact nothing read). With an order number in her
+  // message, the courier is read here, before the model: the order number as the reference, her phone beside it. The
+  // model answers from it, and the courier rule always has its evidence.
+  const courierRef = courier && deliveryNote && !skipModel ? orderNumberIn(incoming) : null;
+  if (courier && courierRef) {
+    const args = { reference: courierRef, ...(String(conversation.channel).toUpperCase() === "WHATSAPP" && conversation.customerExternalId ? { phone: String(conversation.customerExternalId) } : {}) };
+    const tool = `${courier}.list_recent_deliveries`;
+    const t0 = d.now();
+    const got: any = await d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: tool, args }).catch((e: any) => ({ ok: false, reason: String(e?.message ?? "error").slice(0, 120) }));
+    const ok = !!got?.ok;
+    const content = JSON.stringify(ok ? got.result : { ok: false, reason: got?.reason ?? "error" });
+    records.push({ tool, outcome: ok ? "ok" : "error", decision: "allow", args, content });
+    trace.tools.push({ tool, outcome: ok ? "ok" : "error", ms: d.now() - t0, boundMs: null } as any);
+    sources.set("C1", { id: "C1", kind: "tool", text: `${tool} ${ok ? "ok" : "error"} ${content}`, action: false, ok });
+    messages.splice(messages.length - 1, 0, { role: "system", content: `## The courier's deliveries for order ${courierRef} (read now; source C1 for your claims)\n${content.slice(0, 3000)}` });
+    (trace as any).courierPrefetch = { ok, ms: d.now() - t0 };
+  }
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
@@ -1398,6 +1429,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
       // Not when she asked the same again: the earlier answer is the answer (asksAgain).
       if (!o.handoff && !askedAgain && repeatsRecent(o.reply, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
+      // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
+      if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
       if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
