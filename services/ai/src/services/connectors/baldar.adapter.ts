@@ -258,11 +258,32 @@ export function pickCustomerRows<R extends Record<string, unknown>>(rows: R[], b
   return { rows: rows.filter((r) => keep.has(r)) };
 }
 
-/** A row with its status (StatusName, CauseName) and its date (ExeTime) named plainly, beside the raw fields. */
+/**
+ * Where the delivery is, as a stage the engine can read whatever the courier's words: by Baldar's status code first
+ * (Teva's records, 2026-11-30: 2 = "נקלט במערכת", 25 = "במחסן", 4 = "נאסף"), then by the status words.
+ */
+export type DeliveryStage = "received" | "warehouse" | "collected" | "out_for_delivery" | "delivered" | "returned" | "failed" | "unknown";
+const STAGE_BY_CODE: Record<string, DeliveryStage> = { "2": "received", "25": "warehouse", "4": "collected" };
+export function deliveryStage(r: Record<string, unknown>): DeliveryStage {
+  const code = String(r.DeliveryStatus ?? "").trim();
+  if (STAGE_BY_CODE[code]) return STAGE_BY_CODE[code];
+  const words = `${String(r.StatusName ?? "")} ${String(r.CauseName ?? "")}`;
+  if (/הוחזר|החזרה|חזר\s+לשולח/u.test(words)) return "returned";
+  if (/נכשל|לא\s+נמסר|כתובת\s+שגויה|בוטל/u.test(words)) return "failed";
+  if (/(?<![\u0590-\u05FF])נמסר(?:ה)?(?![\u0590-\u05FF])/u.test(words)) return "delivered";
+  if (/יצא(?:ה)?\s+(?:ל)?(?:חלוקה|מסירה)|בחלוקה|בדרך|בהפצה/u.test(words)) return "out_for_delivery";
+  if (/(?<![\u0590-\u05FF])נאס(?:ף|פה)(?![\u0590-\u05FF])/u.test(words)) return "collected";
+  if (/במחסן|ממתין|טרם/u.test(words)) return "warehouse";
+  if (/נקלט|נקלטה|קליטה/u.test(words)) return "received";
+  return "unknown";
+}
+
+/** A row with its status (StatusName, CauseName), its stage and its date (ExeTime) named plainly, beside the raw fields. */
 function withStatusAndDate(r: Record<string, unknown>): Record<string, unknown> {
   const status = [r.StatusName, r.CauseName].map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
   const date = String(r.ExeTime ?? "").trim();
-  return { ...(status ? { status } : {}), ...(date ? { date } : {}), ...r };
+  const stage = deliveryStage(r);
+  return { ...(status ? { status } : {}), ...(stage !== "unknown" ? { stage } : {}), ...(date ? { date } : {}), ...r };
 }
 
 function creds(credentials: Record<string, any>): { url: string; code: string } {
@@ -326,7 +347,9 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
       }
       case "list_recent_deliveries": {
         const today = new Date();
-        const from = /^\d{4}-\d{2}-\d{2}$/.test(String(args.from_date ?? "")) ? String(args.from_date) : ymd(new Date(today.getTime() - 14 * 86_400_000));
+        // Searching by the order number reaches further back (45 days): an older order's delivery is still hers.
+        const back = String(args.reference ?? "").trim() ? 45 : 14;
+        const from = /^\d{4}-\d{2}-\d{2}$/.test(String(args.from_date ?? "")) ? String(args.from_date) : ymd(new Date(today.getTime() - back * 86_400_000));
         const to = /^\d{4}-\d{2}-\d{2}$/.test(String(args.to_date ?? "")) ? String(args.to_date) : ymd(today);
         const names = await wsdlParams(url, "GetCustomerRecords", f);
         const text = await baldarRequest(url, "GetCustomerRecords", readArgs(names, { code, from, to }), f);

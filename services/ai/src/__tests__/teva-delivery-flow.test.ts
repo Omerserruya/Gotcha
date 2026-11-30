@@ -123,3 +123,15 @@ describe("★ on a delivery question only a moving delivery is an answer (81b6d6
     expect(courierLeavesHerStuck(row("נקלט"), {})).toBeNull();
   });
 });
+
+describe("★ Teva's real stages: collected is moving unless old; received and warehouse hand over", () => {
+  it("by the stage the adapter names", async () => {
+    const { courierLeavesHerStuck } = await import("../services/reply-engine/v3/engine");
+    const row = (stage: string, status: string) => [`{"count":1,"deliveries":[{"status":"${status}","stage":"${stage}","StatusName":"${status}"}]}`];
+    const now = Date.parse("2026-11-30T12:00:00Z");
+    expect(courierLeavesHerStuck(row("collected", "נאסף"), { deliveryAsk: true, orderDate: new Date("2026-11-27T10:00:00Z"), now })).toBeNull();
+    expect(courierLeavesHerStuck(row("collected", "נאסף"), { deliveryAsk: true, orderDate: new Date("2026-11-18T10:00:00Z"), now })).toBe("went_wrong");
+    expect(courierLeavesHerStuck(row("received", "נקלט במערכת"), { deliveryAsk: true })).toBe("went_wrong");
+    expect(courierLeavesHerStuck(row("warehouse", "במחסן"), { deliveryAsk: true })).toBe("went_wrong");
+  });
+});

@@ -633,7 +633,7 @@ const COURIER_WRONG = /(?<![\u0590-\u05FF])(?:הוחזר|הוחזרה|החזרה
 /** Still waiting at the courier's or the store's end: in the warehouse, not collected yet. */
 const COURIER_WAITING = /(?<![\u0590-\u05FF])(?:במחסן|ממתין\s+לאיסוף|ממתינה\s+לאיסוף|ממתין\s+למשלוח|טרם\s+נאסף|טרם\s+נאספה|לא\s+נאסף|לא\s+נאספה|טרם\s+יצא|טרם\s+יצאה)(?![\u0590-\u05FF])|\b(?:in (?:the )?warehouse|awaiting (?:pick-?up|collection)|not (?:yet )?(?:collected|picked up|shipped))\b/iu;
 /** A delivery on its way to the customer: the one courier answer a "not arrived" question can take without a person. */
-const COURIER_MOVING = /(?<![\u0590-\u05FF])(?:יצא(?:ה)?\s+(?:ל)?(?:חלוקה|מסירה|משלוח)|ב(?:דרך|חלוקה)(?:\s+(?:אלי(?:ך|כם|ה)|ללקוח))?|נמצא(?:ת)?\s+(?:אצל\s+)?(?:ה)?שליח\s+(?:ב)?(?:דרך|חלוקה)|בהפצה|במסירה)(?![\u0590-\u05FF])|\b(?:out for delivery|in transit|on (?:its|the) way|with the (?:driver|courier) for delivery)\b/iu;
+const COURIER_MOVING = /"stage"\s*:\s*"(?:collected|out_for_delivery)"|(?<![\u0590-\u05FF])(?:נאס(?:ף|פה)|יצא(?:ה)?\s+(?:ל)?(?:חלוקה|מסירה|משלוח)|ב(?:דרך|חלוקה)(?:\s+(?:אלי(?:ך|כם|ה)|ללקוח))?|נמצא(?:ת)?\s+(?:אצל\s+)?(?:ה)?שליח\s+(?:ב)?(?:דרך|חלוקה)|בהפצה|במסירה)(?![\u0590-\u05FF])|\b(?:out for delivery|in transit|on (?:its|the) way|with the (?:driver|courier) for delivery)\b/iu;
 /** Waiting longer than this many working days after the order (no shipping time stated by the store) is stuck. */
 export const WAITING_STUCK_WORKDAYS = 3;
 /** Working days from one date to another (Friday and Saturday off, the Israeli week). */
@@ -661,6 +661,8 @@ export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: D
   // have it) needs a person. The courier's own words vary, so the rule names the few that are fine, not the many
   // that are not (2026-11-30, Teva x3 on 81b6d6b8: the model said "במחסן" and no waiting word matched the status).
   if (when?.deliveryAsk && contents.some((c) => !empty(c)) && !contents.some((c) => !empty(c) && COURIER_MOVING.test(c))) return "went_wrong";
+  // Moving, but long after the order (picked up and still not with her): a person too.
+  if (when?.deliveryAsk && when.orderDate && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS * 2) return "went_wrong";
   if (waiting && when?.deliveryAsk) return "went_wrong";
   if (waiting && when?.orderDate && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
   return null;

@@ -128,6 +128,17 @@ describe("★ Baldar tools", () => {
     const nothing = server({ GetCustomerRecords: () => resp("GetCustomerRecords", "") });
     await expect(run("baldar.get_delivery_status", { delivery_number: "9999999" }, nothing)).rejects.toThrow();
   });
+  it("★ the delivery's stage by Baldar's code first, then its words (Teva's vocabulary, 2026-11-30)", async () => {
+    const { deliveryStage } = await import("../services/connectors/baldar.adapter");
+    expect(deliveryStage({ DeliveryStatus: "2", StatusName: "נקלט במערכת" })).toBe("received");
+    expect(deliveryStage({ DeliveryStatus: "25", StatusName: "במחסן" })).toBe("warehouse");
+    expect(deliveryStage({ DeliveryStatus: "4", StatusName: "נאסף" })).toBe("collected");
+    expect(deliveryStage({ StatusName: "נאסף" })).toBe("collected");
+    expect(deliveryStage({ StatusName: "נמסר" })).toBe("delivered");
+    expect(deliveryStage({ StatusName: "יצא לחלוקה" })).toBe("out_for_delivery");
+    expect(deliveryStage({ StatusName: "הוחזר לשולח" })).toBe("returned");
+    expect(deliveryStage({ StatusName: "משהו אחר" })).toBe("unknown");
+  });
   it("create_delivery: SaveData with the customer code; the same arguments again return the first result", async () => {
     const save = vi.fn((b: string) => resp("SaveData", "987654"));
     const f = server({ SaveData: save });
