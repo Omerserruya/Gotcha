@@ -78,21 +78,26 @@ describe("auto-approve", () => {
       cand({ id: "torn", conflict: true, variants: [{ answer: "a", firstSeenAt: "2026-01-01", lastSeenAt: "2026-10-01" }, { answer: "b", firstSeenAt: "2026-06-01", lastSeenAt: "2026-10-02" }] }),
       cand({ id: "live", requiresLiveLookup: true }),
     ];
+    // How often it was asked no longer counts (2026-11-30, Omer: only real conflicts stay): "rare" goes in too.
     const dry = await autoApproveImport({ tenantId: "T", importId: "imp1", dryRun: true, force: true });
-    expect(dry.ids.sort()).toEqual(["good", "settled"]);
+    expect(dry.ids.sort()).toEqual(["good", "rare", "settled"]);
+    expect(dry.held).toEqual({ conflict: 1, live_data: 1 });
     expect(H.docs).toEqual([]);
     const r = await autoApproveImport({ tenantId: "T", importId: "imp1", force: true });
-    expect(r.approved).toBe(2);
+    expect(r.approved).toBe(3);
     expect(H.cands.find((c) => c.id === "good")).toMatchObject({ status: "APPROVED", decidedBy: "auto" });
     expect(H.cands.find((c) => c.id === "torn").status).toBe("PENDING");
     expect(H.audits[0]).toMatchObject({ actorType: "system", actorId: "auto", metadata: { auto: true } });
   });
-  it("★ off unless the flag is on or the run is forced; already covered is superseded, not approved", async () => {
+  it("★ on unless the flag switches it off (2026-11-30); already covered is superseded, not approved, and counted as a duplicate", async () => {
     H.cands = [cand({ id: "good" })];
+    const prev = process.env.HISTORICAL_IMPORT_AUTO_APPROVE;
+    process.env.HISTORICAL_IMPORT_AUTO_APPROVE = "off";
     expect(await autoApproveImport({ tenantId: "T", importId: "imp1" })).toMatchObject({ enabled: false, approved: 0 });
+    if (prev === undefined) delete process.env.HISTORICAL_IMPORT_AUTO_APPROVE; else process.env.HISTORICAL_IMPORT_AUTO_APPROVE = prev;
     H.existing = { documentId: "kbdoc", title: "x" };
     const r = await autoApproveImport({ tenantId: "T", importId: "imp1", force: true });
-    expect(r).toMatchObject({ approved: 0, skipped: { "already covered": 1 } });
+    expect(r).toMatchObject({ approved: 0, duplicates: 1, skipped: {} });
     expect(H.cands[0].status).toBe("SUPERSEDED");
   });
   it("★ approveOne in auto mode refuses an unresolved conflict itself (not only the filter before it)", async () => {

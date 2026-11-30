@@ -3250,3 +3250,24 @@ describe("★ the courier is read by the code on a delivery question (replay of 
     expect(orderNumberIn("מתי יגיע?")).toBeNull();
   });
 });
+
+describe("★ run 2 of Teva's turn on f87c93c1: the status read errored, the reply said the check failed", () => {
+  it("ends in a hand-over with the warehouse statement and no failure talk", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    const adapter = vi.fn(async (o: any) => (/baldar\./.test(o.toolFunctionName)
+      ? { ok: true, result: { count: 40, deliveries: [{ status: "במחסן", date: "2026-11-29 09:00", DeliveryNumber: "541", CustomerDeliveryNo: "2611180", StatusName: "במחסן", ExeTime: "2026-11-29 09:00" }] } }
+      : { ok: false, reason: "woocommerce_404" }));
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{\"ok\":false,\"failure\":\"errored\",\"reason\":\"baldar_500\"}", ms: 400, outcome: "error" })));
+    const d = deps([
+      toolCall("baldar.get_delivery_status", { delivery_number: "2611180" }),
+      respond({ reply: "מצטערים על העיכוב. המשלוח מופיע במחסן, ובדיקת הפרטים נכשלה.", claims: [] }, "r2"),
+      respond({ reply: "מצטערים על העיכוב. המשלוח מופיע במחסן.", claims: [] }, "r3"),
+    ], { adapter, runTools, knowledge: vi.fn(async () => ""), now: () => Date.parse("2026-11-30T12:00:00Z") } as any);
+    const r = await runV3Turn(say("יש לי הזמנה, עדיין לא קיבלתי אותה, ההזמנה מתאריך 18/11/26, מס הזמנה 2611180"), d);
+    expect(r.reply).toContain("המשלוח מופיע במחסן");
+    expect(r.reply).not.toMatch(/נכשל|שגיאה/);
+    expect(r.reply).toContain(HAND);
+    expect((r.trace as any).courierStuck).toBe("went_wrong");
+  });
+});

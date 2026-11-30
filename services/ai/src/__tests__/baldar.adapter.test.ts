@@ -117,6 +117,17 @@ describe("★ Baldar tools", () => {
     expect(none.deliveries).toEqual([]);
     expect(none.note).toBeUndefined();
   });
+  it("★ get_delivery_status with the store's order number: found through CustomerDeliveryNo when the courier read errors or finds nothing (run 2 on f87c93c1)", async () => {
+    const rows = "<R><Row><Receiver>דנה</Receiver><ExeTime>2026-11-29 09:00</ExeTime><DeliveryNumber>541</DeliveryNumber><CustomerDeliveryNo>2611180</CustomerDeliveryNo><StatusName>במחסן</StatusName><CauseName></CauseName></Row></R>";
+    const errors = server({ GetCustomerRecords: () => resp("GetCustomerRecords", esc(rows)) });
+    const r: any = await run("baldar.get_delivery_status", { delivery_number: "2611180" }, errors);
+    expect(r).toMatchObject({ found: true, delivery_number: "541", by: "order_number", details: { status: "במחסן", date: "2026-11-29 09:00" } });
+    const none = server({ Getdeliverydetails: () => resp("Getdeliverydetails", ""), GetCustomerRecords: () => resp("GetCustomerRecords", esc(rows)) });
+    expect(await run("baldar.get_delivery_status", { delivery_number: "2611180" }, none)).toMatchObject({ found: true, delivery_number: "541", by: "order_number" });
+    // Neither: the courier's own error stands.
+    const nothing = server({ GetCustomerRecords: () => resp("GetCustomerRecords", "") });
+    await expect(run("baldar.get_delivery_status", { delivery_number: "9999999" }, nothing)).rejects.toThrow();
+  });
   it("create_delivery: SaveData with the customer code; the same arguments again return the first result", async () => {
     const save = vi.fn((b: string) => resp("SaveData", "987654"));
     const f = server({ SaveData: save });

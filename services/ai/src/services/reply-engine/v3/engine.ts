@@ -669,11 +669,33 @@ export function orderNumberIn(text: string): string | null {
 export const COURIER_CLAIM = /(?:במעקב(?:\s+(?:ה)?משלוחים)?|אצל\s+(?:חברת\s+)?(?:ה)?שליח(?:ויות|ים)?|בחברת\s+(?:ה)?שליחויות|(?:חברת\s+)?(?:ה)?שליחויות\s+(?:לא\s+)?(?:מציג|מראה|רואה|מופיע)|יצא(?:ה)?\s+למשלוח|נמצא(?:ת)?\s+במחסן|עדיין\s+במחסן|בדרך\s+אלי(?:ך|כם)|נאסף|נאספה|נמסר(?:ה)?\s+ל(?:שליח|חברת))|\b(?:the courier(?:'s)? (?:shows|has no|tracking|record)|out for delivery|in (?:the )?warehouse|picked up by the courier)\b/iu;
 
 /** The order's date from the turn's store read, else the courier row's date. */
-export function orderDateOf(storeContents: string[], courierContents: string[]): Date | null {
-  for (const c of storeContents) { const m = /"date_created(?:_gmt)?"\s*:\s*"([^"]+)"/.exec(c) ?? /"(?:created_at|createdAt|processed_at)"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1]))) return new Date(m[1]); }
-  for (const c of courierContents) { const m = /"date"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1].replace(" ", "T")))) return new Date(m[1].replace(" ", "T")); }
-  return null;
+export function orderDateOf(storeContents: string[], courierContents: string[], customerSaid = ""): Date | null {
+  // The EARLIEST of the store's order date, the date the customer wrote beside the order, and the courier row's date
+  // (2026-11-30, replay of Teva's turn: with no order read, the courier's latest scan was taken as the order date and
+  // a 12-day-old order looked fresh).
+  const dates: Date[] = [];
+  for (const c of storeContents) { const m = /"date_created(?:_gmt)?"\s*:\s*"([^"]+)"/.exec(c) ?? /"(?:created_at|createdAt|processed_at)"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1]))) dates.push(new Date(m[1])); }
+  for (const c of courierContents) for (const m of c.matchAll(/"(?:date|ExeTime)"\s*:\s*"([^"]+)"/g)) { const v = m[1].replace(" ", "T"); if (!isNaN(Date.parse(v))) dates.push(new Date(v)); }
+  const said = customerOrderDate(customerSaid);
+  if (said) dates.push(said);
+  return dates.length ? new Date(Math.min(...dates.map((d) => d.getTime()))) : null;
 }
+/** A date the customer wrote beside her order ("ההזמנה מתאריך 18/11/26", "הזמנתי ב-18.11"): dd/mm[/yy]. */
+export function customerOrderDate(text: string, now: Date = new Date()): Date | null {
+  const t = String(text ?? "");
+  const m = /(?:הזמנ\S*|הוזמנ\S*|order\w*)[^.\n]{0,30}?(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/iu.exec(t);
+  if (!m) return null;
+  const day = Number(m[1]), month = Number(m[2]);
+  let year = m[3] ? Number(m[3]) : now.getUTCFullYear();
+  if (year < 100) year += 2000;
+  if (!(day >= 1 && day <= 31 && month >= 1 && month <= 12)) return null;
+  const d = new Date(Date.UTC(year, month - 1, day, 12));
+  // No year given and the date would be ahead: last year.
+  if (!m[3] && d.getTime() > now.getTime()) d.setUTCFullYear(year - 1);
+  return isNaN(d.getTime()) ? null : d;
+}
+/** Telling the customer our own lookup failed ("ובדיקת הפרטים נכשלה", "התקבלה שגיאה"): never said; a failed read is no evidence. */
+export const TOOL_FAILURE_TALK = /(?<![\u0590-\u05FF])[ושב]?(?:(?:ה)?בדיק(?:ה|ת)\s+(?:\S+\s+){0,2}?נכשל(?:ה)?|נכשל(?:ה)?\s+(?:ה)?בדיקה|התקבלה\s+שגיאה|(?:ה)?שגיאה\s+(?:ב|ב?)(?:בדיקה|מעקב|מערכת|קריאה)|לא\s+הצלחתי\s+(?:לבדוק|לקרוא|למשוך|לאתר)|(?:ה)?מערכת\s+(?:לא\s+(?:עונה|זמינה)|נפלה)|תקלה\s+(?:ב)?(?:מערכת|בדיקה|מעקב))(?![\u0590-\u05FF])|\b(?:the (?:check|lookup|system) failed|an error (?:occurred|came back)|i couldn'?t (?:check|look (?:it )?up|retrieve))\b/iu;
 /**
  * The reply itself says a person or a check is needed ("נדרש טיפול", "צריך לטפל", "דורש בדיקה", "needs attention"): with
  * no hand-over nobody is told (2026-11-30, replay of Teva's turn: "ההזמנה עדיין במחסן, ולכן נדרש טיפול." went out).
@@ -1243,7 +1265,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const args = { reference: courierRef, ...(String(conversation.channel).toUpperCase() === "WHATSAPP" && conversation.customerExternalId ? { phone: String(conversation.customerExternalId) } : {}) };
     const tool = `${courier}.list_recent_deliveries`;
     const t0 = d.now();
-    const got: any = await d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: tool, args }).catch((e: any) => ({ ok: false, reason: String(e?.message ?? "error").slice(0, 120) }));
+    // The store's order by the same number, beside the courier read: its date and status are the turn's evidence too.
+    const orderTool = storePlatform === "woocommerce" ? "woocommerce.get_order" : null;
+    const [got, order]: any[] = await Promise.all([
+      d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: tool, args }).catch((e: any) => ({ ok: false, reason: String(e?.message ?? "error").slice(0, 120) })),
+      orderTool ? d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: orderTool, args: { order_id: courierRef } }).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (orderTool && order?.ok) {
+      const oc = JSON.stringify(order.result);
+      records.push({ tool: orderTool, outcome: "ok", decision: "allow", args: { order_id: courierRef }, content: oc });
+      sources.set("O1", { id: "O1", kind: "tool", text: `${orderTool} ok ${oc}`, action: false, ok: true });
+      messages.splice(messages.length - 1, 0, { role: "system", content: `## The store's order ${courierRef} (read now; source O1 for your claims)\n${oc.slice(0, 3000)}` });
+    }
     const ok = !!got?.ok;
     const content = JSON.stringify(ok ? got.result : { ok: false, reason: got?.reason ?? "error" });
     records.push({ tool, outcome: ok ? "ok" : "error", decision: "allow", args, content });
@@ -1432,6 +1465,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
+      // Our own lookup failing is never the customer's news (2026-11-30, replay of Teva's turn: "ובדיקת הפרטים נכשלה").
+      if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
       if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
@@ -1572,7 +1607,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (out && !skipModel && !out.handoff && courier && deliveryNote) {
     const courierReads = records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? ""));
     const storeReads = records.filter((r) => /^(?:woocommerce|shopify|konimbo)\./.test(r.tool) && r.outcome === "ok").map((r) => String(r.content ?? ""));
-    const stuck = courierLeavesHerStuck(courierReads, { orderDate: orderDateOf(storeReads, courierReads), now: d.now() });
+    const stuck = courierLeavesHerStuck(courierReads, { orderDate: orderDateOf(storeReads, courierReads, incoming), now: d.now() });
     if (stuck) {
       out = { ...out, handoff: stuck === "no_record" ? "needs_human_action: the order was found and the courier has no record of its delivery" : "needs_human_action: the courier's status says the delivery went wrong" };
       (trace as any).courierStuck = stuck;

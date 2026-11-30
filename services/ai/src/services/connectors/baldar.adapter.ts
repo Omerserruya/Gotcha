@@ -302,10 +302,27 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
       case "get_delivery_status": {
         const number = String(args.delivery_number ?? "").trim();
         if (!/^[\w-]{2,40}$/.test(number)) throw new Error("baldar_400: a delivery number is required");
-        const names = await wsdlParams(url, "Getdeliverydetails", f);
-        const text = await baldarRequest(url, "Getdeliverydetails", readArgs(names, { code, number }), f);
-        const records = parseRecords(text);
-        return records.length ? { found: true, delivery_number: number, details: records[0] } : { found: false, delivery_number: number };
+        // The store's order number passed for the courier's delivery number (2026-11-30, replay of Teva's turn: the
+        // model passed the order number, the read errored twice): on an error or no answer, the recent records are
+        // searched for the delivery whose CustomerDeliveryNo is that number, and its row is the answer.
+        const byOrderNumber = async () => {
+          const today = new Date();
+          const rn = await wsdlParams(url, "GetCustomerRecords", f);
+          const rows = parseRecords(await baldarRequest(url, "GetCustomerRecords", readArgs(rn, { code, from: ymd(new Date(today.getTime() - 30 * 86_400_000)), to: ymd(today) }), f));
+          const hit = pickCustomerRows(rows, { phone: "", name: "", reference: number }).rows ?? [];
+          return hit.length ? { found: true, delivery_number: String(hit[0].DeliveryNumber ?? number), by: "order_number", details: withStatusAndDate(hit[0]) } : null;
+        };
+        let records: Array<Record<string, string>> = [];
+        try {
+          const names = await wsdlParams(url, "Getdeliverydetails", f);
+          records = parseRecords(await baldarRequest(url, "Getdeliverydetails", readArgs(names, { code, number }), f));
+        } catch (err) {
+          const viaOrder = await byOrderNumber().catch(() => null);
+          if (viaOrder) return viaOrder;
+          throw err;
+        }
+        if (records.length) return { found: true, delivery_number: number, details: withStatusAndDate(records[0]) };
+        return (await byOrderNumber().catch(() => null)) ?? { found: false, delivery_number: number };
       }
       case "list_recent_deliveries": {
         const today = new Date();

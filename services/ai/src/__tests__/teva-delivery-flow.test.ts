@@ -94,3 +94,21 @@ describe("★ still in the warehouse days after the order is stuck; a reply that
     for (const t of ["ההזמנה נמסרה ב-26.11.", "אפשר לבדוק את המידות בטבלה.", "הטיפול במוצר: לנגב במטלית."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(false);
   });
 });
+
+describe("★ the order's date is the earliest known; a failed lookup is never the customer's news (run 2 on f87c93c1)", () => {
+  it("the date she wrote, the store's, the courier's: the earliest", async () => {
+    const { orderDateOf, customerOrderDate } = await import("../services/reply-engine/v3/engine");
+    const now = new Date("2026-11-30T12:00:00Z");
+    expect(customerOrderDate("ההזמנה מתאריך 18/11/26, מס הזמנה 2611180", now)?.toISOString().slice(0, 10)).toBe("2026-11-18");
+    expect(customerOrderDate("הזמנתי ב-18.11", now)?.toISOString().slice(0, 10)).toBe("2026-11-18");
+    expect(customerOrderDate("מתי יגיע?", now)).toBeNull();
+    const courier = ['{"deliveries":[{"date":"2026-11-29 09:00","ExeTime":"2026-11-29 09:00"}]}'];
+    expect(orderDateOf([], courier, "ההזמנה מתאריך 18/11/26")?.toISOString().slice(0, 10)).toBe("2026-11-18");
+    expect(orderDateOf([], courier, "")?.toISOString().slice(0, 10)).toBe("2026-11-29");
+  });
+  it("failure talk about our own lookups", async () => {
+    const { TOOL_FAILURE_TALK } = await import("../services/reply-engine/v3/engine");
+    for (const t of ["המשלוח מופיע במחסן, ובדיקת הפרטים נכשלה.", "בבדיקת המעקב התקבלה שגיאה", "לא הצלחתי לבדוק את זה", "The check failed."]) expect(TOOL_FAILURE_TALK.test(t), t).toBe(true);
+    for (const t of ["המשלוח מופיע במחסן.", "ההזמנה נמסרה ב-26.11.", "אם התשלום נכשל, אפשר לנסות שוב בקופה."]) expect(TOOL_FAILURE_TALK.test(t), t).toBe(false);
+  });
+});
