@@ -30,7 +30,8 @@ describe("★ a delivery question with a courier connected", () => {
     const n = courierNote("baldar", "972501234567");
     expect(n).toMatch(/find the order/);
     expect(n).toMatch(/baldar\.\* tools, with the customer's phone 972501234567/);
-    expect(n).toMatch(/Hand over only when neither finds it/);
+    expect(n).toMatch(/With a status or a date from the courier: answer with it, no hand-over/);
+    expect(n).toMatch(/Hand over too when neither finds it/);
     expect(courierNote("baldar", "")).not.toMatch(/phone/);
   });
 });
@@ -46,5 +47,23 @@ describe("★ the hand-over declared as an action is no failed claim on a turn t
     expect(verifyTurn({ reply: "ביטלתי את ההזמנה.", claims: [{ kind: "action", value: "cancelled the order", sourceId: "T1" }], sources, handoff: true }).ok).toBe(false);
     for (const v of ["handoff", "hand over", "escalated", "העברה לנציג", "transferred to a person"]) expect(HANDOFF_ACTION.test(v), v).toBe(true);
     for (const v of ["cancelled", "sent the link", "שלחתי קישור"]) expect(HANDOFF_ACTION.test(v), v).toBe(false);
+  });
+});
+
+describe("★ a delivery the courier cannot close hands over beside what was found (replay of Teva's turn on 04605781)", () => {
+  it("no record, or a status that went wrong: a person acts; a status or a date: no hand-over", async () => {
+    const { courierLeavesHerStuck } = await import("../services/reply-engine/v3/engine");
+    expect(courierLeavesHerStuck(['{"from":"2026-11-16","to":"2026-11-30","count":40,"deliveries":[]}'])).toBe("no_record");
+    expect(courierLeavesHerStuck(['{"found":false,"delivery_number":"544778"}'])).toBe("no_record");
+    expect(courierLeavesHerStuck(['{"deliveries":[{"num":"2","status":"הוחזר לשולח"}]}'])).toBe("went_wrong");
+    expect(courierLeavesHerStuck(['{"deliveries":[{"num":"2","status":"נמסר","date":"2026-11-26"}]}'])).toBeNull();
+    expect(courierLeavesHerStuck(['{"deliveries":[{"num":"2","status":"בדרך ללקוח"}]}'])).toBeNull();
+    // The tool asked for her phone: no evidence either way.
+    expect(courierLeavesHerStuck(['{"count":40,"deliveries":[],"note":"pass the customer\'s phone or name to see their deliveries"}'])).toBeNull();
+    expect(courierLeavesHerStuck([])).toBeNull();
+  });
+  it("the note says so", () => {
+    expect(courierNote("baldar", "972501234567")).toMatch(/no record of the order, or its status is returned, failed or stuck: say what you found AND set handoff to "needs_human_action/);
+    expect(courierNote("baldar", "")).toMatch(/order number as the reference/);
   });
 });

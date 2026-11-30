@@ -57,6 +57,7 @@ const TOOLS: ToolDefinition[] = [
       properties: {
         phone: { type: "string", description: "The customer's phone, to keep only their deliveries." },
         name: { type: "string", description: "The customer's name, when there is no phone." },
+        reference: { type: "string", description: "The store's order number the customer gave: a delivery that names it is kept too (a shipment sent under another phone, e.g. the recipient's)." },
         from_date: { type: "string", description: "YYYY-MM-DD; default 14 days ago." },
         to_date: { type: "string", description: "YYYY-MM-DD; default today." },
       },
@@ -278,8 +279,13 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
         let rows = parseRecords(text);
         const phone = digitsOf(args.phone).replace(/^972/, "0");
         const name = String(args.name ?? "").trim();
-        // Only the customer's own: by phone (the last 9 digits), else by name; never the whole list for a customer.
-        if (phone.length >= 9) rows = rows.filter((r) => Object.values(r).some((v) => digitsOf(v).replace(/^972/, "0").endsWith(phone.slice(-9))));
+        // The order number the customer gave (2026-11-30, Teva): a shipment under another phone still names it.
+        const reference = /^[\w-]{3,40}$/.test(String(args.reference ?? "").trim()) ? String(args.reference).trim() : "";
+        const byRef = (r: Record<string, unknown>) => !!reference && Object.values(r).some((v) => new RegExp(`(?<![\\w])${reference.replace(/[-]/g, "\\-")}(?![\\w])`).test(String(v)));
+        // Only the customer's own: by phone (the last 9 digits) or the order number they gave, else by name; never the
+        // whole list for a customer.
+        if (phone.length >= 9) rows = rows.filter((r) => byRef(r) || Object.values(r).some((v) => digitsOf(v).replace(/^972/, "0").endsWith(phone.slice(-9))));
+        else if (reference) rows = rows.filter(byRef);
         else if (name.length >= 2) rows = rows.filter((r) => Object.values(r).some((v) => String(v).includes(name)));
         else if (ctx.conversationId) return { from, to, count: rows.length, deliveries: [], note: "pass the customer's phone or name to see their deliveries" };
         return { from, to, count: rows.length, deliveries: rows.slice(0, 10) };

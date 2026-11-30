@@ -88,6 +88,14 @@ describe("★ Baldar tools", () => {
     const none: any = await run("baldar.list_recent_deliveries", {}, f);
     expect(none.deliveries).toEqual([]);
   });
+  it("★ list_recent_deliveries: the order number the customer gave keeps a shipment under another phone (2026-11-30, Teva)", async () => {
+    const rows = "<R><Row><num>1</num><phone>050-1234567</phone><ref>9001</ref></Row><Row><num>2</num><phone>052-7654321</phone><ref>2611180</ref></Row><Row><num>3</num><phone>053-1111111</phone><ref>26111801</ref></Row></R>";
+    const f = server({ GetCustomerRecords: () => resp("GetCustomerRecords", esc(rows)) });
+    const both: any = await run("baldar.list_recent_deliveries", { phone: "0501234567", reference: "2611180" }, f);
+    expect(both.deliveries.map((r: any) => r.num)).toEqual(["1", "2"]);
+    const byRef: any = await run("baldar.list_recent_deliveries", { reference: "2611180" }, f);
+    expect(byRef.deliveries.map((r: any) => r.num)).toEqual(["2"]);
+  });
   it("create_delivery: SaveData with the customer code; the same arguments again return the first result", async () => {
     const save = vi.fn((b: string) => resp("SaveData", "987654"));
     const f = server({ SaveData: save });

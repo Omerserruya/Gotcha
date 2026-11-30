@@ -3196,3 +3196,16 @@ describe("★ respond beside a real tool call is not the answer (2026-11-30, rep
     expect(d.runTools).not.toHaveBeenCalled();
   });
 });
+
+describe("★ a delivery the courier has no record of: what was found, then a person (replay of Teva's turn on 04605781)", () => {
+  it("the statement stays and the hand-over goes with it", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972501234567" };
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: "{\"from\":\"2026-11-16\",\"to\":\"2026-11-30\",\"count\":12,\"deliveries\":[]}", ms: 5, outcome: "ok" })));
+    const d = deps([toolCall("baldar.list_recent_deliveries", { phone: "972501234567", reference: "2611180" }), respond({ reply: "מצטערים על העיכוב. ההזמנה מסומנת כהושלמה, אך חברת השליחויות לא מציגה משלוח שלה.", claims: [] }, "r2")], { runTools, knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("עדיין לא קיבלתי את ההזמנה, מספר 2611180"), d);
+    expect((r.trace as any).courierStuck).toBe("no_record");
+    expect(r.reply).toContain("ההזמנה מסומנת כהושלמה");
+    expect(r.reply).toContain(HAND);
+  });
+});

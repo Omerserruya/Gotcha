@@ -627,7 +627,18 @@ export const COURIER_SLUGS: string[] = Object.keys(ROLE_CAPABILITIES).filter((sl
 export const DELIVERY_ASK = /(?<![\u0590-\u05FF])(?:(?:עדיין\s+)?לא\s+(?:קיבלתי|קיבלנו|הגיע|הגיעה|הגיעו)|איפה\s+(?:ה)?(?:חבילה|משלוח|הזמנה|שליח)|מתי\s+(?:יגיע|תגיע|יגיעו|אקבל|נקבל)|מעקב\s+(?:משלוח|הזמנה)|מספר\s+מעקב|סטטוס\s+(?:ה)?(?:משלוח|הזמנה))(?![\u0590-\u05FF])|\b(?:never arrived|hasn'?t arrived|didn'?t arrive|not (?:arrived|received)|where is my (?:order|package|delivery)|tracking)\b/iu;
 /** The turn's note for a delivery question with a courier connected: what to look up, in which order, and when a person. */
 export const courierNote = (slug: string, phone: string) =>
-  `## A delivery question, and the business's courier is connected\nBefore you answer: find the order (the store's order tools, by the number the customer gave or their orders), then the courier's delivery (the ${slug}.* tools${phone ? `, with the customer's phone ${phone}` : ""}, or the delivery number). Answer with what they show: the status, the date, where it is. Hand over only when neither finds it.`;
+  `## A delivery question, and the business's courier is connected\nBefore you answer: find the order (the store's order tools, by the number the customer gave or their orders), then the courier's delivery (the ${slug}.* tools${phone ? `, with the customer's phone ${phone}` : ""} and the order number as the reference, or the delivery number). With a status or a date from the courier: answer with it, no hand-over. When the courier has no record of the order, or its status is returned, failed or stuck: say what you found AND set handoff to "needs_human_action: ..." in the same reply. Hand over too when neither finds it.`;
+/** The courier's answer is no delivery for the customer, or one that went wrong: a person has to act (Omer 2026-11-23). */
+const COURIER_WRONG = /(?<![\u0590-\u05FF])(?:הוחזר|הוחזרה|החזרה\s+לשולח|חזר\s+לשולח|נכשל|נכשלה|לא\s+נמסר|לא\s+נמסרה|תקוע|תקועה|בוטל|בוטלה|כתובת\s+שגויה)(?![\u0590-\u05FF])|\b(?:returned|failed|undeliver\w*|stuck|cancell?ed|wrong address)\b/iu;
+export function courierLeavesHerStuck(contents: string[]): "no_record" | "went_wrong" | null {
+  if (!contents.length) return null;
+  // The tool asked for her phone or name: no evidence either way.
+  if (contents.some((c) => /pass the customer's phone or name/.test(c))) return null;
+  const empty = (c: string) => /"deliveries"\s*:\s*\[\s*\]/.test(c) || /"found"\s*:\s*false/.test(c);
+  if (contents.every(empty)) return "no_record";
+  if (contents.some((c) => !empty(c) && COURIER_WRONG.test(c))) return "went_wrong";
+  return null;
+}
 /** The business's time zone, from its business hours (the zone its people work in); "UTC" when none is set. */
 async function tenantTimeZone(tenantId: string): Promise<string> {
   try { return shared.parseBusinessHours(await shared.readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC"; } catch { return "UTC"; }
@@ -1495,6 +1506,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   mark("verify");
 
+  // A delivery question the courier cannot close (2026-11-30, replay of Teva's turn: "the order is completed, and the
+  // courier has no record of it" went out with no hand-over, a dead end): what was found stands, and a person acts.
+  if (out && !skipModel && !out.handoff && courier && deliveryNote) {
+    const stuck = courierLeavesHerStuck(records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? "")));
+    if (stuck) {
+      out = { ...out, handoff: stuck === "no_record" ? "needs_human_action: the order was found and the courier has no record of its delivery" : "needs_human_action: the courier's status says the delivery went wrong" };
+      (trace as any).courierStuck = stuck;
+    }
+  }
   // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
   if (out && !skipModel && damagedCase(incoming, inboundAll)) {
     const stop = STOP_USE_LINE[locale];
