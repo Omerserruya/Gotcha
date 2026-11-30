@@ -90,7 +90,8 @@ export const YaadPayAdapter: ProviderAdapter & { __fetch?: FetchLike; __readOrde
     }
   },
   async execute({ ctx, toolName, args, credentials }) {
-    if (toolName !== "yaadpay.get_order_invoice") throw new Error(`yaadpay_404: unknown tool ${toolName}`);
+    // The dispatcher passes the bare name; a prefixed one is accepted too (2026-11-30, the Baldar "unknown tool" defect).
+    if (String(toolName).replace(/^yaadpay\./, "") !== "get_order_invoice") throw new Error(`yaadpay_404: unknown tool ${toolName}`);
     const c = creds(credentials);
     const orderId = String(args.order_id ?? "").trim();
     if (!/^\d{1,20}$/.test(orderId)) throw new Error("yaadpay_400: an order id from the customer's own orders is required");

@@ -163,8 +163,10 @@ export const KonimboAdapter: ProviderAdapter & { __fetch?: FetchLike; __redis?: 
     const token = tokenOf(credentials);
     const o = { fetch: KonimboAdapter.__fetch, redis: KonimboAdapter.__redis };
     const storeUrl = typeof config?.storeUrl === "string" ? config.storeUrl : null;
-    switch (toolName) {
-      case "konimbo.search_items": {
+    // The dispatcher passes the bare name ("list_recent_deliveries"); a prefixed one is accepted too (2026-11-30: every
+    // call failed with "unknown tool", the cases were written prefixed).
+    switch (String(toolName).replace(/^konimbo\./, "")) {
+      case "search_items": {
         const query = String(args.query ?? "").trim();
         if (!query) throw new Error("konimbo_400: query is required");
         const found = await searchKonimboCatalog(ctx.tenantId, query, {
@@ -172,7 +174,7 @@ export const KonimboAdapter: ProviderAdapter & { __fetch?: FetchLike; __redis?: 
         }, o.redis);
         return { count: found.length, items: found.slice(0, 8) };
       }
-      case "konimbo.get_item": {
+      case "get_item": {
         if (!idOk(args.item_id)) throw new Error("konimbo_400: item_id is required");
         const { data } = await konimboRequest("GET", `/items/${encodeURIComponent(String(args.item_id).trim())}`, token, o);
         const item = compactItem(data, storeUrl);
@@ -180,12 +182,12 @@ export const KonimboAdapter: ProviderAdapter & { __fetch?: FetchLike; __redis?: 
         if (item) await upsertKonimboItems(ctx.tenantId, [data], o.redis).catch(() => undefined);
         return item ?? { found: false };
       }
-      case "konimbo.get_order": {
+      case "get_order": {
         if (!idOk(args.order_id)) throw new Error("konimbo_400: order_id is required");
         const { data } = await konimboRequest("GET", `/orders/${encodeURIComponent(String(args.order_id).trim())}`, token, o);
         return compactOrder(data);
       }
-      case "konimbo.add_order_status": {
+      case "add_order_status": {
         if (!idOk(args.order_id) || !String(args.status ?? "").trim()) throw new Error("konimbo_400: order_id and status are required");
         const key = idempotencyKey({ tenantId: ctx.tenantId, conversationId: ctx.conversationId ?? null, toolName, args } as any);
         const prev = added.get(key);

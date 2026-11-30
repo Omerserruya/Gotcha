@@ -258,8 +258,10 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
   async execute({ ctx, toolName, args, credentials }) {
     const f = (BaldarAdapter.__fetch ?? fetch) as FetchLike;
     const { url, code } = creds(credentials);
-    switch (toolName) {
-      case "baldar.get_delivery_status": {
+    // The dispatcher passes the bare name ("list_recent_deliveries"); a prefixed one is accepted too (2026-11-30: every
+    // call failed with "unknown tool", the cases were written prefixed).
+    switch (String(toolName).replace(/^baldar\./, "")) {
+      case "get_delivery_status": {
         const number = String(args.delivery_number ?? "").trim();
         if (!/^[\w-]{2,40}$/.test(number)) throw new Error("baldar_400: a delivery number is required");
         const names = await wsdlParams(url, "Getdeliverydetails", f);
@@ -267,7 +269,7 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
         const records = parseRecords(text);
         return records.length ? { found: true, delivery_number: number, details: records[0] } : { found: false, delivery_number: number };
       }
-      case "baldar.list_recent_deliveries": {
+      case "list_recent_deliveries": {
         const today = new Date();
         const from = /^\d{4}-\d{2}-\d{2}$/.test(String(args.from_date ?? "")) ? String(args.from_date) : ymd(new Date(today.getTime() - 14 * 86_400_000));
         const to = /^\d{4}-\d{2}-\d{2}$/.test(String(args.to_date ?? "")) ? String(args.to_date) : ymd(today);
@@ -282,7 +284,7 @@ export const BaldarAdapter: ProviderAdapter & { __fetch?: FetchLike } = {
         else if (ctx.conversationId) return { from, to, count: rows.length, deliveries: [], note: "pass the customer's phone or name to see their deliveries" };
         return { from, to, count: rows.length, deliveries: rows.slice(0, 10) };
       }
-      case "baldar.create_delivery": {
+      case "create_delivery": {
         const key = idempotencyKey({ tenantId: ctx.tenantId, conversationId: ctx.conversationId ?? null, toolName, args } as any);
         const prev = created.get(key);
         if (prev && Date.now() - prev.at < 10 * 60_000) return prev.result;

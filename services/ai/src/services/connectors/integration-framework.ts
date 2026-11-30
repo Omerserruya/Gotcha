@@ -770,6 +770,17 @@ export function registerAdapter(adapter: ProviderAdapter): void {
   REGISTRY.set(adapter.slug, adapter);
 }
 
+/**
+ * "<slug>.<tool>" as the dispatcher reads it: the adapter's slug, and the BARE tool name its execute() receives
+ * ("baldar.list_recent_deliveries" -> "baldar", "list_recent_deliveries"). One place, so a test can hold every
+ * adapter to it (2026-11-30: Baldar, Konimbo and Hyp switched on prefixed names and every call failed).
+ */
+export function splitToolName(toolFunctionName: string): { slug: string; toolName: string } | null {
+  const dot = String(toolFunctionName ?? "").indexOf(".");
+  if (dot < 0) return null;
+  return { slug: toolFunctionName.slice(0, dot), toolName: toolFunctionName.slice(dot + 1) };
+}
+
 export function getAdapter(slug: string): ProviderAdapter | null {
   return REGISTRY.get(slug) ?? null;
 }
@@ -797,10 +808,9 @@ export async function precheckAdapterAction(opts: {
   toolFunctionName: string;
   args: Record<string, unknown>;
 }): Promise<{ eligible: true } | { eligible: false; reason: string; alreadySatisfied?: boolean }> {
-  const dot = opts.toolFunctionName.indexOf(".");
-  if (dot < 0) return { eligible: true };
-  const slug = opts.toolFunctionName.slice(0, dot);
-  const toolName = opts.toolFunctionName.slice(dot + 1);
+  const split = splitToolName(opts.toolFunctionName);
+  if (!split) return { eligible: true };
+  const { slug, toolName } = split;
   const adapter = REGISTRY.get(slug);
   if (!adapter) return { eligible: true };
 
@@ -977,10 +987,9 @@ export async function executeAdapterTool(opts: {
   | { ok: false; reason: string; failure: "refused" | "errored" }
 > {
   const start = Date.now();
-  const dot = opts.toolFunctionName.indexOf(".");
-  if (dot < 0) return { ok: false, failure: "refused", reason: `bad_tool_name:${opts.toolFunctionName}` };
-  const slug = opts.toolFunctionName.slice(0, dot);
-  const toolName = opts.toolFunctionName.slice(dot + 1);
+  const split = splitToolName(opts.toolFunctionName);
+  if (!split) return { ok: false, failure: "refused", reason: `bad_tool_name:${opts.toolFunctionName}` };
+  const { slug, toolName } = split;
 
   // ── Cross-customer access guard (customer channel only) ─────────────────
   let guardIdentity: import("./customer-access-guard").RequesterIdentity | null = null;
