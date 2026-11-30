@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { VOICE_RENDERED_MAX, MAX_RULES, MAX_RULE_LEN } from "@chatcenter/shared";
-import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, ownerOpener, opensWith, OWNER_RULES_PRECEDENCE, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
+import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, ownerOpener, openerFor, opensWith, opensLike, OWNER_RULES_PRECEDENCE, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
 import { buildStablePrefix, voiceForPrompt, businessBlock } from "../services/reply-engine/prompt";
 import { needlessHandoff, correctionNote, gate3, stripFactProblems, factualProblems, neutralSecondPerson } from "../services/reply-engine/gates";
 import { checkReplyStyle, addressFormsUsed } from "../services/reply-style-check.service";
@@ -371,13 +371,30 @@ describe("an infinitive or a noun is no order to the customer (prod replay of 18
   });
 });
 
-describe("the owner's opener (2026-11-30, Alea: \"לפתוח ב'שלום יקירה'\" opened 0 of her first replies)", () => {
-  it("★ a rule that names opening and quotes the words sets them", () => {
-    expect(ownerOpener(["לפתוח ב'שלום יקירה'"])).toBe("שלום יקירה");
-    expect(ownerOpener(["תמיד לפתוח את השיחה ב\"היי איזה כיף!!\""])).toBe("היי איזה כיף!!");
-    expect(ownerOpener(["פתיחה: היי איזה כיף!!"])).toBe("היי איזה כיף!!");
-    expect(ownerOpener(["Always start with \"Hi lovely\""])).toBe("Hi lovely");
-    expect(ownerOpener(["לא להשתמש במקפים", "להתחיל כל שיחה ב״בוקר טוב״"])).toBe("בוקר טוב");
+describe("the owner's opener (2026-11-30, Alea and Noa: neither opened a single first reply)", () => {
+  const ALEA = "תמיד להתחיל שיחה בצורה ידידותית עם בוקר טוב , צהריים טובים , ערב טוב או שלום יקירה";
+  const NOA = "לפתוח שיחות כמו היי איזה כיף!! וכדומה אפשר גם להוסיף :)";
+  // 2026-11-30 in Asia/Jerusalem (UTC+2): 08:00, 14:00, 19:00, 02:00 local.
+  const at = (h: number) => Date.UTC(2026, 10, 30, h - 2, 0, 0);
+  it("★ Alea's exact rule: four openers, unquoted, split on commas and \"או\"", () => {
+    expect(ownerOpener([ALEA])).toEqual({ options: ["בוקר טוב", "צהריים טובים", "ערב טוב", "שלום יקירה"], likeThis: false });
+  });
+  it("★ Noa's exact rule: the words after \"כמו\" up to \"וכדומה\", an example of the kind", () => {
+    expect(ownerOpener([NOA])).toEqual({ options: ["היי איזה כיף!!"], likeThis: true });
+  });
+  it("★ by the business's clock: morning, afternoon, evening; at night the one that is not a time of day", () => {
+    const o = ownerOpener([ALEA])!;
+    expect(openerFor(o, at(8), "Asia/Jerusalem")).toBe("בוקר טוב");
+    expect(openerFor(o, at(14), "Asia/Jerusalem")).toBe("צהריים טובים");
+    expect(openerFor(o, at(19), "Asia/Jerusalem")).toBe("ערב טוב");
+    expect(openerFor(o, at(2), "Asia/Jerusalem")).toBe("שלום יקירה");
+    expect(openerFor(ownerOpener([NOA])!, at(8), "Asia/Jerusalem")).toBe("היי איזה כיף!!");
+  });
+  it("★ quoted words, \"פתיחה:\", English", () => {
+    expect(ownerOpener(["לפתוח ב'שלום יקירה'"])?.options).toEqual(["שלום יקירה"]);
+    expect(ownerOpener(["פתיחה: היי איזה כיף!!"])?.options).toEqual(["היי איזה כיף!!"]);
+    expect(ownerOpener(["Always start with \"Hi lovely\""])?.options).toEqual(["Hi lovely"]);
+    expect(ownerOpener(["לא להשתמש במקפים", "להתחיל כל שיחה ב״בוקר טוב״"])?.options).toEqual(["בוקר טוב"]);
   });
   it("★ every other rule sets none", () => {
     expect(ownerOpener(["לא לפתוח ב'היי'"])).toBeNull();
@@ -387,10 +404,12 @@ describe("the owner's opener (2026-11-30, Alea: \"לפתוח ב'שלום יקי�
     expect(ownerOpener([])).toBeNull();
     expect(ownerOpener(null)).toBeNull();
   });
-  it("★ a reply opens with the words whatever the punctuation", () => {
+  it("★ a reply opens with the words whatever the punctuation, or the way an example opens", () => {
     expect(opensWith("שלום יקירה, יש במלאי.", "שלום יקירה")).toBe(true);
     expect(opensWith("שלום יקירה! 😊 יש במלאי.", "שלום יקירה")).toBe(true);
     expect(opensWith("היי, יש במלאי.", "שלום יקירה")).toBe(false);
+    expect(opensLike("היי, איזה כיף שכתבת!", ownerOpener([NOA])!)).toBe(true);
+    expect(opensLike("יש במלאי.", ownerOpener([NOA])!)).toBe(false);
   });
 });
 

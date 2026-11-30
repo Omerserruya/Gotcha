@@ -19,7 +19,7 @@ import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
-import { loadRecentHistory } from "../../conversation-history.service";
+import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool } from "../../connectors/integration-framework";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -29,7 +29,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
-import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, opensWith } from "../owner-rules";
+import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
 import { productQuestionLine } from "../engine";
@@ -109,6 +109,8 @@ export interface V3Deps {
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
+  /** The business's time zone, for the owner's time-of-day opener (default: its business hours' zone). */
+  timeZone?: (tenantId: string) => Promise<string>;
   embed: (inputs: string[]) => Promise<number[][]>;
   knowledge: (tenantId: string, query: string, aiAgentId: string) => Promise<string>;
   adapter: typeof executeAdapterTool;
@@ -599,17 +601,29 @@ export function withoutRepeatedGreeting(reply: string, history: Array<{ directio
   return left && /[\p{L}\p{N}]/u.test(left) ? left : t;
 }
 /**
- * The owner's opener on the first reply of a conversation (2026-11-30, Alea: "לפתוח ב'שלום יקירה'" opened 0 of her
- * first replies; Noa's "היי איזה כיף!!" the same). Set in code, not asked of the model again: a greeting the draft
- * opened with goes, the owner's words come first, the answer follows. A reply that already opens with them is kept.
+ * The owner's opener on the first reply of a conversation (2026-11-30, Alea: "... עם בוקר טוב , צהריים טובים , ערב טוב
+ * או שלום יקירה" and Noa: "לפתוח שיחות כמו היי איזה כיף!! וכדומה" opened none of their first replies). Set in code, not
+ * asked of the model again: the opener for this hour goes first; a greeting the draft opened with is replaced, not
+ * doubled. A draft that already opens with it stands, and so does one that opens the same way as an example rule's
+ * words ("היי ..." for "כמו היי איזה כיף!! וכדומה").
  */
-export function withOwnerOpener(reply: string, opener: string | null): string {
+export function withOwnerOpener(reply: string, o: OwnerOpener | null, now: number, timeZone: string): string {
   const t = String(reply ?? "").trim();
-  if (!t || !opener || opensWith(t, opener)) return String(reply ?? "");
+  if (!t || !o) return String(reply ?? "");
+  const words = openerFor(o, now, timeZone);
+  if (opensWith(t, words) || (o.likeThis && opensLike(t, o))) return String(reply ?? "");
   const cut = fixInCode(t, [{ kind: "greeting_after_first" } as any]);
-  const rest = (cut === t ? t : cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim()) || t;
-  return /[\p{L}\p{N}]/u.test(rest) && rest !== t ? `${opener} ${rest}` : `${opener} ${t}`;
+  const rest = cut === t ? t : cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim();
+  return `${words} ${rest && /[\p{L}\p{N}]/u.test(rest) ? rest : t}`;
 }
+/** Rows that do not make a conversation started for the opener: a flow step, the system, a broadcast (Alea's flow sends "היי {{first_name}}!" first). */
+/** The business's time zone, from its business hours (the zone its people work in); "UTC" when none is set. */
+async function tenantTimeZone(tenantId: string): Promise<string> {
+  try { return shared.parseBusinessHours(await shared.readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC"; } catch { return "UTC"; }
+}
+const NOT_A_REPLY = new Set(["flow", "system", "broadcast"]);
+export const repliedBefore = (history: Array<{ direction?: string; senderName?: string | null }>) =>
+  (history ?? []).some((m) => m?.direction === "OUTBOUND" && !NOT_A_REPLY.has(String(m?.senderName ?? "").trim().toLowerCase()));
 /**
  * Our own chat windows (the site widget, the Shopify chat) show a link as the text it is, so there it stays readable
  * (2026-11-29, prod NE'A: the web chat showed "https://chanivainberger.co.il/product/%D7%A1%D7%95..."; Omer: a link
@@ -1698,9 +1712,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (reply && !handoff) reply = withoutRepeatedGreeting(reply, history as any[], d.now());
   // The owner's opener, on the first reply only (the repeated-greeting cut above never touches a first reply).
   const opener = ownerOpener(ownerRules.rules);
-  if (reply && !handoff && opener && !(history as any[]).some((m) => m.direction === "OUTBOUND") && !opensWith(reply, opener)) {
-    reply = withOwnerOpener(reply, opener);
-    (trace as any).ownerOpener = true;
+  if (reply && !handoff && opener && !repliedBefore(history as any[])) {
+    const tz = await (d.timeZone ?? tenantTimeZone)(input.tenantId).catch(() => "UTC");
+    const withIt = withOwnerOpener(reply, opener, d.now(), !tz || tz === "UTC" ? DEFAULT_TIME_ZONE : tz);
+    if (withIt !== reply) { reply = withIt; (trace as any).ownerOpener = true; }
   }
   if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.

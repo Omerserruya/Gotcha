@@ -3099,11 +3099,41 @@ describe("★ the replay of 3d518c4c: four new hand-overs (2026-11-29)", () => {
 });
 
 describe("★ the owner's opener on the first reply (2026-11-30, Alea and Noa)", () => {
-  it("the draft's greeting goes and the owner's words come first; a reply that has them is kept", async () => {
+  const ALEA = "תמיד להתחיל שיחה בצורה ידידותית עם בוקר טוב , צהריים טובים , ערב טוב או שלום יקירה";
+  const NOA = "לפתוח שיחות כמו היי איזה כיף!! וכדומה אפשר גם להוסיף :)";
+  const at = (h: number) => Date.UTC(2026, 10, 30, h - 2, 0, 0);
+  it("Alea: the opener for the hour first; the draft's greeting replaced, never doubled; one that has it kept", async () => {
     const { withOwnerOpener } = await import("../services/reply-engine/v3/engine");
-    expect(withOwnerOpener("היי! יש את זה במלאי בכחול.", "שלום יקירה")).toBe("שלום יקירה יש את זה במלאי בכחול.");
-    expect(withOwnerOpener("יש את זה במלאי בכחול.", "שלום יקירה")).toBe("שלום יקירה יש את זה במלאי בכחול.");
-    expect(withOwnerOpener("שלום יקירה, יש במלאי.", "שלום יקירה")).toBe("שלום יקירה, יש במלאי.");
-    expect(withOwnerOpener("יש במלאי.", null)).toBe("יש במלאי.");
+    const { ownerOpener } = await import("../services/reply-engine/owner-rules");
+    const o = ownerOpener([ALEA]);
+    expect(withOwnerOpener("היי! יש את זה במלאי בכחול.", o, at(8), "Asia/Jerusalem")).toBe("בוקר טוב יש את זה במלאי בכחול.");
+    expect(withOwnerOpener("יש את זה במלאי בכחול.", o, at(19), "Asia/Jerusalem")).toBe("ערב טוב יש את זה במלאי בכחול.");
+    expect(withOwnerOpener("בוקר טוב! יש במלאי.", o, at(19), "Asia/Jerusalem")).toBe("ערב טוב יש במלאי.");
+    expect(withOwnerOpener("ערב טוב, יש במלאי.", o, at(19), "Asia/Jerusalem")).toBe("ערב טוב, יש במלאי.");
+    expect(withOwnerOpener("יש במלאי.", null, at(8), "Asia/Jerusalem")).toBe("יש במלאי.");
+  });
+  it("Noa: an example of the kind; a draft that opens the same way stands, one with no greeting gets her words", async () => {
+    const { withOwnerOpener } = await import("../services/reply-engine/v3/engine");
+    const { ownerOpener } = await import("../services/reply-engine/owner-rules");
+    const o = ownerOpener([NOA]);
+    expect(withOwnerOpener("היי, איזה כיף שכתבת! יש במלאי.", o, at(8), "Asia/Jerusalem")).toBe("היי, איזה כיף שכתבת! יש במלאי.");
+    expect(withOwnerOpener("יש במלאי בכחול.", o, at(8), "Asia/Jerusalem")).toBe("היי איזה כיף!! יש במלאי בכחול.");
+    expect(withOwnerOpener("שלום, יש במלאי.", o, at(8), "Asia/Jerusalem")).toBe("היי איזה כיף!! יש במלאי.");
+  });
+  it("a flow step, the system or a broadcast before the bot is no reply: the opener still fires", async () => {
+    const { repliedBefore } = await import("../services/reply-engine/v3/engine");
+    expect(repliedBefore([{ direction: "OUTBOUND", senderName: "Flow" }, { direction: "INBOUND" }])).toBe(false);
+    expect(repliedBefore([{ direction: "OUTBOUND", senderName: "System" }])).toBe(false);
+    expect(repliedBefore([{ direction: "OUTBOUND", senderName: "AI Bot" }])).toBe(true);
+    expect(repliedBefore([{ direction: "OUTBOUND", senderName: "liat@shop.co.il" }])).toBe(true);
+  });
+  it("in a turn: Alea's rule, her flow's greeting before it, an evening clock", async () => {
+    H.agent = { customGuardrails: [ALEA] };
+    const d = deps([respond({ reply: "היי, במה אפשר לעזור?" })], { images: vi.fn(async () => []), timeZone: async () => "Asia/Jerusalem", now: () => at(19) } as any);
+    H.history = [{ id: "f1", direction: "OUTBOUND", senderName: "Flow", body: "היי דנה!", createdAt: new Date(at(19) - 60_000) }, { id: "q1", direction: "INBOUND", body: "היי", createdAt: new Date(at(19)) }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "היי" }, d);
+    // Small talk sends its fixed line ("היי, איך אפשר לעזור?"): its greeting replaced, not doubled.
+    expect(r.reply).toBe("ערב טוב איך אפשר לעזור?");
+    expect((r.trace as any).ownerOpener).toBe(true);
   });
 });

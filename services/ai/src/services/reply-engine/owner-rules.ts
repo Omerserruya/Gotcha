@@ -151,29 +151,69 @@ export function ownerAddressForm(rules: string[] | null | undefined): AddressFor
 /** The line the rewrite's correction ends with when the owner has rules: they hold for the rewritten reply too. */
 export const OWNER_RULES_REWRITE_LINE = "The business's own rules (the last section of your instructions) still apply to the rewritten reply.";
 
-// ── The owner's opener (2026-11-30, Alea: "לפתוח ב'שלום יקירה'" opened 0 of her first replies) ──
-const OPENER_WORD = new RegExp(`(?<![${HE_LETTER}])(?:ל?פתוח|פתח|פתחי|תפתח|תפתחי|פתיחה|להתחיל|התחל|התחילי|תתחיל|תתחילי)|\\b(?:start|open|begin)\\s+(?:with|by)\\b|\\bopener\\b`, "iu");
-// Double quotes first ("״“” and the plain one), then single ('׳‘’): the first quoted run of 2 to 60 characters.
-const QUOTED = [/["\u05F4\u201C\u201D\u201E]([^"\u05F4\u201C\u201D\u201E]{2,60})["\u05F4\u201C\u201D\u201E]/u, /['\u05F3\u2018\u2019]([^'\u05F3\u2018\u2019]{2,60})['\u05F3\u2018\u2019]/u];
-// "פתיחה: היי איזה כיף!!", "opener: Hi there!": the text after the colon, unquoted.
-const AFTER_COLON = new RegExp(`(?:(?<![${HE_LETTER}])פתיחה|\\bopener)\\s*:\\s*(.{2,60})$`, "iu");
+// ── The owner's opener (2026-11-30, Alea: "תמיד להתחיל שיחה בצורה ידידותית עם בוקר טוב , צהריים טובים , ערב טוב או
+// שלום יקירה", Noa: "לפתוח שיחות כמו היי איזה כיף!! וכדומה אפשר גם להוסיף :)": neither opened a single first reply) ──
+const OPENER_WORD = new RegExp(`(?<![${HE_LETTER}])(?:ל?פתוח|פתח|פתחי|תפתח|תפתחי|פתיחה|להתחיל|התחל|התחילי|תתחיל|תתחילי)(?![${HE_LETTER}])|\\b(?:start|open|begin)\\s+(?:with|by|like)\\b|\\bopener\\b`, "iu");
+// Double quotes first ("״“” and the plain one), then single ('׳‘’).
+const QUOTED = [/["\u05F4\u201C\u201D\u201E]([^"\u05F4\u201C\u201D\u201E]{2,60})["\u05F4\u201C\u201D\u201E]/gu, /['\u05F3\u2018\u2019]([^'\u05F3\u2018\u2019]{2,60})['\u05F3\u2018\u2019]/gu];
+// Where the words start once the opening is named: after "עם", "כמו", "למשל", a colon, "with", "like", "such as".
+const WORDS_FROM = new RegExp(`(?:(?<![${HE_LETTER}])(?:עם|כמו|למשל)(?![${HE_LETTER}])|:|\\b(?:with|like|such as)\\b)\\s*`, "iu");
+// Where they end: "וכדומה", "וכו", "אפשר ...", "etc", "or similar", or the end of the rule.
+const WORDS_TO = new RegExp(`(?:(?<![${HE_LETTER}])(?:וכדומה|וכו׳?|וכו'|אפשר|או\\s+משהו\\s+דומה)(?![${HE_LETTER}])|\\b(?:etc\\.?|or similar|and so on)\\b)`, "iu");
+// "כמו ... וכדומה": an example of the kind, not the exact words.
+const LIKE_THIS = new RegExp(`(?<![${HE_LETTER}])(?:כמו|וכדומה|למשל)(?![${HE_LETTER}])|\\b(?:like|such as|or similar)\\b`, "iu");
+/** The time-of-day greetings and their hours (local): a business that lists them greets by the clock. */
+const TIME_GREETINGS: Array<{ re: RegExp; from: number; to: number }> = [
+  { re: /^בוקר\s+טוב|^good\s+morning/iu, from: 5, to: 12 },
+  { re: /^צהריים\s+טובים|^צהרים\s+טובים|^good\s+afternoon/iu, from: 12, to: 17 },
+  { re: /^ערב\s+טוב|^good\s+evening/iu, from: 17, to: 23 },
+];
+
+export interface OwnerOpener {
+  /** The owner's words, each a whole opener ("בוקר טוב", "שלום יקירה"). */
+  options: string[];
+  /** The rule gives an example of the kind ("כמו ... וכדומה"): an opener of the same kind the draft wrote stands. */
+  likeThis: boolean;
+}
 
 /**
- * The words the owner wants every conversation to open with, or null. Only a rule that names opening and quotes the
- * words (or puts them after "פתיחה:"); a rule that forbids, or two different openers, set none.
+ * The opener the owner wants on a conversation's first reply, or null. A rule that names opening and either quotes the
+ * words or gives them after "עם", "כמו", "למשל" or a colon, up to "וכדומה", "אפשר" or its end, split on commas and
+ * "או". A rule that forbids, or two rules with openers, set none.
  */
-export function ownerOpener(rules: string[] | null | undefined): string | null {
-  const found = new Set<string>();
+export function ownerOpener(rules: string[] | null | undefined): OwnerOpener | null {
+  const found: OwnerOpener[] = [];
   for (const raw of rules ?? []) {
     const rule = oneLine(raw);
-    if (!OPENER_WORD.test(rule) || NEGATED.test(rule)) continue;
-    const m = QUOTED.map((re) => re.exec(rule)).find(Boolean) ?? AFTER_COLON.exec(rule);
-    const words = m?.[1]?.trim();
-    if (words && /[\p{L}]/u.test(words)) found.add(words);
+    const named = OPENER_WORD.exec(rule);
+    if (!named || NEGATED.test(rule)) continue;
+    let options = QUOTED.flatMap((re) => [...rule.matchAll(re)].map((m) => m[1].trim()));
+    if (!options.length) {
+      const after = rule.slice(named.index + named[0].length);
+      const from = WORDS_FROM.exec(after);
+      if (!from) continue;
+      let words = after.slice(from.index + from[0].length);
+      const to = WORDS_TO.exec(words);
+      if (to) words = words.slice(0, to.index);
+      options = words.split(/\s*,\s*|\s+או\s+|\s+or\s+/u).map((x) => x.replace(/^[\s\-:]+|[\s\-,]+$/gu, "").trim());
+    }
+    options = options.filter((x) => /\p{L}/u.test(x) && x.length <= 40 && x.split(/\s+/).length <= 6);
+    if (options.length) found.push({ options: [...new Set(options)], likeThis: LIKE_THIS.test(rule) });
   }
-  return found.size === 1 ? [...found][0] : null;
+  return found.length === 1 ? found[0] : null;
+}
+
+/** The opener for this moment: the time-of-day one when the owner listed it, else the first that is not one. */
+export function openerFor(o: OwnerOpener, now: number, timeZone: string): string {
+  let hour = new Date(now).getUTCHours();
+  try { hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", hour12: false }).format(now)) % 24; } catch { /* the UTC hour */ }
+  const timed = o.options.find((x) => TIME_GREETINGS.some((g) => g.re.test(x) && hour >= g.from && hour < g.to));
+  return timed ?? o.options.find((x) => !TIME_GREETINGS.some((g) => g.re.test(x))) ?? o.options[0];
 }
 
 const letters = (s: string) => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
-/** The reply already opens with the owner's words (punctuation, emoji and spacing aside). */
+/** The reply already opens with the words (punctuation, emoji and spacing aside). */
 export const opensWith = (reply: string, opener: string) => !!letters(opener) && letters(reply).startsWith(letters(opener));
+/** The reply opens the way the owner's example does: its first word ("היי ..." for "היי איזה כיף!!"). */
+export const opensLike = (reply: string, o: OwnerOpener) =>
+  o.options.some((x) => { const w = letters(x.split(/\s+/)[0]); return !!w && letters(reply).startsWith(w); });
