@@ -79,7 +79,7 @@ export function changeRows(
  * One card, four faces, chosen by the server's `presentation`:
  *   write        what will change: before and after, or the new item's fields
  *   reply        the exact message, to whom, the conversation; editable first
- *   connect      "לחבר עכשיו" goes to the app's own connect screen; no
+ *   connect      "חבר עכשיו" goes to the app's own connect screen; no
  *                decision is posted, and the card reads itself again on return
  *   destructive  the word typed exactly before "לאשר" can be pressed
  * ★ Declined stays in the conversation, greyed, "בוטל." (Omer).
