@@ -112,10 +112,26 @@ export type ChannelHandler = z.infer<typeof channelHandlerSchema>;
 export const HANDOVER_MODES = ['inbox', 'message', 'none', 'whatsapp'] as const;
 export type HandoverMode = (typeof HANDOVER_MODES)[number];
 export const MAX_CHANNEL_HANDOVER_MESSAGE = 500;
+/**
+ * The modes whose routing works today, so the only ones offered (Supervisor,
+ * 30.11): Backend ships the routing in phases (inbox and message, then none,
+ * then whatsapp) and says which in `availableModes`. Absent or unreadable:
+ * the first phase's two. An unknown name in the list is dropped, never the
+ * list. The saved mode is drawn even when it is not offered.
+ */
+export const DEFAULT_HANDOVER_MODES: readonly HandoverMode[] = ['inbox', 'message'];
+
 export const channelHandoverSchema = z.object({
   mode: z.enum(HANDOVER_MODES),
   message: z.string().nullish().catch(null),
   whatsappAvailable: z.boolean().catch(false),
+  availableModes: z
+    .array(z.unknown())
+    .nullish()
+    .catch(null)
+    .transform((list): readonly HandoverMode[] =>
+      list ? HANDOVER_MODES.filter((mode) => list.includes(mode)) : DEFAULT_HANDOVER_MODES,
+    ),
 });
 export type ChannelHandover = z.infer<typeof channelHandoverSchema>;
 

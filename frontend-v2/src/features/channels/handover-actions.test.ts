@@ -55,6 +55,7 @@ describe('★★ what happens at a hand-over: PATCH /api/channels/accounts/:id/h
     [422, 'handover_invalid', 'message_empty', 'message_empty'],
     [422, 'handover_invalid', 'message_too_long', 'message_too_long'],
     [422, 'handover_invalid', 'whatsapp_unavailable', 'whatsapp_unavailable'],
+    [422, 'handover_invalid', 'mode_unavailable', 'mode_unavailable'],
     [422, 'handover_invalid', 'something_new', 'mode_invalid'],
     [404, 'account_not_found', undefined, 'failed'],
     [500, 'X', undefined, 'failed'],

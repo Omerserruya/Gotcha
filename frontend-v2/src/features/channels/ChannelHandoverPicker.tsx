@@ -4,6 +4,7 @@ import { useTranslations } from 'next-intl';
 import { useId, useState, useTransition } from 'react';
 
 import {
+  HANDOVER_MODES,
   MAX_CHANNEL_HANDOVER_MESSAGE,
   type ChannelHandover,
   type HandoverMode,
@@ -26,6 +27,11 @@ import { setChannelHandover, type HandoverProblem } from './handover-actions';
  *   - whatsapp: the employee offers to continue on WhatsApp on the primary
  *               number; drawn only where the server says it can work, or
  *               where it is what is saved.
+ *
+ * Offered: only the modes in the server's `availableModes` (routing ships in
+ * phases; absent means inbox and message), "whatsapp" also only where it can
+ * work. The saved mode is always drawn, checked, so the screen never hides
+ * what is in force; its hint is drawn only once its routing is live.
  *
  * An automation step's own hand-over setting wins over this (Backend).
  *
@@ -55,12 +61,14 @@ export function ChannelHandoverPicker({
   const fieldId = useId();
 
   const shown: HandoverMode = writing ? 'message' : mode;
-  const modes: readonly HandoverMode[] = [
-    'inbox',
-    'message',
-    'none',
-    ...(handover.whatsappAvailable || mode === 'whatsapp' ? (['whatsapp'] as const) : []),
-  ];
+  // Only the modes whose routing works (the server's availableModes), plus
+  // whatever is saved or being written, so a saved choice is never undrawn.
+  const routed = (option: HandoverMode) => handover.availableModes.includes(option);
+  const offered = (option: HandoverMode) =>
+    routed(option) && (option !== 'whatsapp' || handover.whatsappAvailable);
+  const modes = HANDOVER_MODES.filter(
+    (option) => offered(option) || option === mode || option === shown,
+  );
   const text = draft.trim();
   const tooLong = text.length > MAX_CHANNEL_HANDOVER_MESSAGE;
   const canSaveText = text !== '' && !tooLong && (text !== savedText || mode !== 'message');
@@ -163,7 +171,8 @@ export function ChannelHandoverPicker({
           </span>
         </div>
       ) : null}
-      {shown === 'none' ? (
+      {/* A hint describes routing, so none for a mode whose routing is not live. */}
+      {!routed(shown) ? null : shown === 'none' ? (
         <p className={styles.help} data-testid={`channel-handover-hint-${channelAccountId}`}>
           {t(handover.whatsappAvailable ? 'hint.noneWhatsapp' : 'hint.none')}
         </p>

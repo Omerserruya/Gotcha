@@ -1341,6 +1341,7 @@
       "message_empty": "Write the message the customer will get.",
       "message_too_long": "The message is too long: up to {max, number} characters.",
       "whatsapp_unavailable": "No connected WhatsApp number can send right now.",
+      "mode_unavailable": "This option isn’t available for this channel yet.",
       "forbidden": "Only admins can change this.",
       "failed": "We couldn’t save this. Try again."
     }

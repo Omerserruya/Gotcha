@@ -20,6 +20,7 @@ export type HandoverProblem =
   | 'message_empty'
   | 'message_too_long'
   | 'whatsapp_unavailable'
+  | 'mode_unavailable'
   | 'forbidden'
   | 'failed';
 export type HandoverResult =
@@ -31,6 +32,7 @@ const REASONS = new Set<HandoverProblem>([
   'message_empty',
   'message_too_long',
   'whatsapp_unavailable',
+  'mode_unavailable',
 ]);
 
 /**
