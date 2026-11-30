@@ -158,6 +158,9 @@ function render(row: HistoryRow, attached?: ReadonlySet<string>): ChatTurn | nul
       const caption = body && !PLACEHOLDER_BODY.test(body) ? ` Their caption: "${body}"` : "";
       // An image the model is given this turn says so (2026-11-30, Alea: "you cannot see it" beside the attached photo,
       // and the reply asked her to describe it in words). Only one that is not attached keeps "cannot see".
+      // A voice note transcribed earlier reads as its text, marked as a transcript (voice-transcribe.service).
+      const heard = (row.metadata as any)?.transcript?.text;
+      if (typeof heard === "string" && heard.trim()) return { role: "user", content: `[Voice message, transcribed automatically: names, numbers and places may be misheard] ${heard.trim()}` };
       if (row.id && attached?.has(String(row.id))) return { role: "user", content: `[The customer sent ${kind}: it is attached to this conversation's last message, look at it.]${caption}` };
       return { role: "user", content: `[The customer sent ${kind}. You cannot see or hear its content; never say or imply that you did.]${caption}` };
     }

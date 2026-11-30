@@ -21,6 +21,7 @@ import { generateResponse, generateEmbeddings, platformPaidScope } from "../../a
 import { resolveAgentModel } from "../../../lib/agent-model";
 import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
+import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool } from "../../connectors/integration-framework";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -110,6 +111,8 @@ export interface V3Deps {
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
+  /** The turn's voice notes as text (voice-transcribe.service). */
+  transcribe?: (tenantId: string, rows: any[], opts: { persist: boolean }) => Promise<TurnTranscripts>;
   /** The business's time zone, for the owner's time-of-day opener (default: its business hours' zone). */
   timeZone?: (tenantId: string) => Promise<string>;
   embed: (inputs: string[]) => Promise<number[][]>;
@@ -767,9 +770,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   mark("load");
   live();
 
-  const inboundAll: string[] = (history as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? ""));
-  const incoming = (picked as any[]).length ? (picked as any[]).map((m) => String(m.body ?? "")).filter(Boolean).join("\n")
-    : String(input.incomingMessage ?? inboundAll.at(-1) ?? "");
+  // The customer's voice notes of this turn as text (item 3, 2026-11-30): stored transcripts as they are, the rest
+  // transcribed now (VOICE_TRANSCRIBE_VENDOR; off by default). A replay reads stored ones and writes none.
+  const voiceRows: any[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).filter((m) => m?.id && isAudioRow(m));
+  const voice: TurnTranscripts = voiceRows.length
+    ? await Promise.resolve((d.transcribe ?? transcribeTurnAudio)(input.tenantId, voiceRows, { persist: !input.replay })).catch(() => ({ texts: new Map(), failed: voiceRows.map((m) => ({ id: String(m.id), reason: "vendor_failed" as const })) }))
+    : { texts: new Map(), failed: [] };
+  const heard = (m: any) => { const t = voice.texts.get(String(m?.id ?? "")); return t ? transcriptLine(t) : null; };
+  // The history was read before the transcript was stored: its rows carry it now, so the renderer shows the text.
+  for (const m of history as any[]) {
+    const t = voice.texts.get(String(m?.id ?? ""));
+    if (t) m.metadata = { ...(m.metadata && typeof m.metadata === "object" ? m.metadata : {}), transcript: { ...((m.metadata as any)?.transcript ?? {}), text: t } };
+  }
+  const inboundAll: string[] = (history as any[]).filter((m) => m.direction === "INBOUND").map((m) => heard(m) ?? String(m.body ?? ""));
+  const incoming = (picked as any[]).length ? (picked as any[]).map((m) => heard(m) ?? String(m.body ?? "")).filter(Boolean).join("\n")
+    : (voiceRows.length && heard(voiceRows[0])) || String(input.incomingMessage ?? inboundAll.at(-1) ?? "");
+  const voiceHeard = [...voice.texts.values()].some((t) => !!t);
+  // A note that came with no words (empty, or not readable with the vendor on): ask once to write it, never guess.
+  const voiceUnheard = voiceRows.length > 0 && !voiceHeard && (voice.texts.size > 0 || voice.failed.some((f) => f.reason !== "off"));
   // With no words of the customer's anywhere (a sticker, "[Unknown message]"): the business's language (2026-11-26).
   const businessLang = await Promise.resolve().then(() => (d.businessLanguage ?? businessLanguage)(input.tenantId)).catch(() => "en" as const);
   const locale = conversationLocale([...inboundAll, incoming], (history as any[]).filter((m) => m.direction === "OUTBOUND").map((m) => String(m.body ?? "")), businessLang);
@@ -1039,7 +1057,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1085,6 +1103,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
+  if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
   const call = async (choice: any) => {

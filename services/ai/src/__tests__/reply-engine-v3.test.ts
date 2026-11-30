@@ -30,7 +30,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
 }));
 vi.mock("../services/ai.service", async (orig) => ({ ...((await orig()) as any), generateResponse: vi.fn(), generateEmbeddings: vi.fn(), platformPaidScope: { run: (_: any, f: any) => f() } }));
 vi.mock("../lib/agent-model", () => ({ resolveAgentModel: () => "main-model" }));
-vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[], o?: { attached?: ReadonlySet<string> }) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.id && o?.attached?.has(m.id) ? `[ATTACHED ${m.id}] ${m.body}` : m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
+vi.mock("../services/conversation-history.service", async (orig) => ({ ...((await orig()) as any), loadRecentHistory: async () => H.history, historyChatMessages: (h: any[], o?: { attached?: ReadonlySet<string> }) => h.map((m) => ({ role: m.direction === "INBOUND" ? "user" : "assistant", content: m.id && o?.attached?.has(m.id) ? `[ATTACHED ${m.id}] ${m.body}` : m.metadata?.transcript?.text ? `[Voice message, transcribed automatically: names, numbers and places may be misheard] ${m.metadata.transcript.text}` : m.body })), earlierNote: () => "", isPersonOutbound: () => false }));
 vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
 vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
 vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async (...a: any[]) => { H.saved.push(a[4]); }) }));
@@ -3149,5 +3149,25 @@ describe("★ the owner's question list holds on what goes out (1b, 2026-11-30, 
     expect(r.reply).toBe("בשמחה!\n1. לאיזה אירוע זה?\n2. ובאיזה צבע?");
     expect((r.trace as any).ownerStyle).toMatchObject({ questionList: "set" });
     H.rules = [];
+  });
+});
+
+describe("★ a voice note in the turn (item 3, 2026-11-30)", () => {
+  it("its transcript is the customer's words, marked, with the confirm-numbers note", async () => {
+    const transcribe = vi.fn(async () => ({ texts: new Map([["v1", "איפה ההזמנה שלי? מספר 2611180"]]), failed: [] }));
+    const d = deps([respond({ reply: "בודקת, מה השם על ההזמנה?" })], { images: vi.fn(async () => []), transcribe } as any);
+    H.history = [{ id: "v1", direction: "INBOUND", body: "[Voice message]", messageType: "audio", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.ogg", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Voice message]" }, d);
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).toMatch(/Voice message, transcribed automatically: names, numbers and places may be misheard\] איפה ההזמנה שלי\?/);
+    expect(sent).toMatch(/say it back and ask the customer to confirm it/);
+    expect((r.trace as any).voice).toMatchObject({ notes: 1, heard: 1, empty: 0 });
+  });
+  it("an empty transcript: ask once to write it, never guess", async () => {
+    const transcribe = vi.fn(async () => ({ texts: new Map([["v1", ""]]), failed: [] }));
+    const d = deps([respond({ reply: "לא הצלחתי לשמוע, אפשר לכתוב?" })], { images: vi.fn(async () => []), transcribe } as any);
+    H.history = [{ id: "v1", direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() }];
+    await runV3Turn({ ...IN, incomingMessage: "[Voice message]" }, d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/Never guess what it said/);
   });
 });
