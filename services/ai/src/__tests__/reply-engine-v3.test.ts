@@ -3137,3 +3137,17 @@ describe("★ the owner's opener on the first reply (2026-11-30, Alea and Noa)",
     expect((r.trace as any).ownerOpener).toBe(true);
   });
 });
+
+describe("★ the owner's question list holds on what goes out (1b, 2026-11-30, Noa)", () => {
+  it("asked of the model in the context, and set in code when the draft joined them", async () => {
+    H.rules = ["אם אתה שואל שאלות תכתוב בנקודות לדוגמא: 1. 2. 3."];
+    const d = deps([respond({ reply: "בשמחה! לאיזה אירוע זה? ובאיזה צבע?" })], { images: vi.fn(async () => []) });
+    H.history = [{ id: "o1", direction: "OUTBOUND", senderName: "AI Bot", body: "היי!", createdAt: new Date(Date.now() - 60_000) }, { id: "q1", direction: "INBOUND", body: "אני מחפשת שמלה", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "אני מחפשת שמלה" }, d);
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).toMatch(/The business's rule for questions/);
+    expect(r.reply).toBe("בשמחה!\n1. לאיזה אירוע זה?\n2. ובאיזה צבע?");
+    expect((r.trace as any).ownerStyle).toMatchObject({ questionList: "set" });
+    H.rules = [];
+  });
+});

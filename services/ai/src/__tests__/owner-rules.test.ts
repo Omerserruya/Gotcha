@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { VOICE_RENDERED_MAX, MAX_RULES, MAX_RULE_LEN } from "@chatcenter/shared";
-import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, ownerOpener, openerFor, opensWith, opensLike, OWNER_RULES_PRECEDENCE, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
+import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionsListed, OWNER_RULES_PRECEDENCE, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
 import { buildStablePrefix, voiceForPrompt, businessBlock } from "../services/reply-engine/prompt";
 import { needlessHandoff, correctionNote, gate3, stripFactProblems, factualProblems, neutralSecondPerson } from "../services/reply-engine/gates";
 import { checkReplyStyle, addressFormsUsed } from "../services/reply-style-check.service";
@@ -416,5 +416,33 @@ describe("the owner's opener (2026-11-30, Alea and Noa: neither opened a single 
 describe("a rule that says not to give something beats the knowledge that has it (2026-11-30, Alea: installation prices from the knowledge over \"no installation prices\")", () => {
   it("★ the precedence says so in words", () => {
     expect(OWNER_RULES_PRECEDENCE).toContain("A rule that says not to give or mention something holds even when the knowledge or a tool result has it");
+  });
+});
+
+describe("the owner's question list (2026-11-30, Noa: 7 of 7 replies with several questions sent them as one sentence)", () => {
+  const NOA = "אם אתה שואל שאלות תכתוב בנקודות לדוגמא: 1. 2. 3.";
+  it("★ Noa's rule: a numbered list for questions", () => {
+    expect(ownerQuestionList([NOA])).toEqual({ numbered: true });
+    expect(ownerQuestionList(["כשיש כמה שאלות לכתוב אותן בנקודות"])).toEqual({ numbered: false });
+    expect(ownerQuestionList(["When you ask several questions, use a numbered list"])).toEqual({ numbered: true });
+  });
+  it("★ every other rule sets none", () => {
+    expect(ownerQuestionList(["לכתוב תשובות קצרות"])).toBeNull();
+    expect(ownerQuestionList(["לא לכתוב שאלות בנקודות"])).toBeNull();
+    expect(ownerQuestionList(["המחירים ברשימה באתר"])).toBeNull();
+    expect(ownerQuestionList(null)).toBeNull();
+  });
+  it("★ two questions or more become the list; what came first stays first, what came after stays after", () => {
+    const o = { numbered: true };
+    expect(withQuestionList("שמחה לעזור! לאיזה אירוע זה? באיזה צבע? ומה התקציב?", o)).toBe("שמחה לעזור!\n1. לאיזה אירוע זה?\n2. באיזה צבע?\n3. ומה התקציב?");
+    expect(withQuestionList("יש לנו כמה דגמים. לאיזה גיל? לבן או לבת? אחרי זה אמליץ.", o)).toBe("יש לנו כמה דגמים.\n1. לאיזה גיל?\n2. לבן או לבת?\nאחרי זה אמליץ.");
+    expect(withQuestionList("לאיזה גיל? לבן או לבת?", { numbered: false })).toBe("• לאיזה גיל?\n• לבן או לבת?");
+  });
+  it("★ kept: one question, a list already, no rule", () => {
+    expect(withQuestionList("יש במלאי. באיזה צבע?", { numbered: true })).toBe("יש במלאי. באיזה צבע?");
+    const listed = "כמה שאלות:\n1. לאיזה גיל?\n2. לבן או לבת?";
+    expect(questionsListed(listed)).toBe(true);
+    expect(withQuestionList(listed, { numbered: true })).toBe(listed);
+    expect(withQuestionList("לאיזה גיל? לבן או לבת?", null)).toBe("לאיזה גיל? לבן או לבת?");
   });
 });

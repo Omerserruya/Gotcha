@@ -29,7 +29,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
-import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, type OwnerOpener } from "../owner-rules";
+import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
 import { productQuestionLine } from "../engine";
@@ -1000,6 +1000,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
+  // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
+  const ownerList = ownerQuestionList(ownerRules.rules);
   const styleAddress = styleCustomerAddress(config.style);
   const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
@@ -1025,7 +1027,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1710,12 +1712,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
   // No greeting again mid-conversation; before the trace counts what goes out.
   if (reply && !handoff) reply = withoutRepeatedGreeting(reply, history as any[], d.now());
+  // The owner's style rules hold on what goes out (1b): each checked on the final text, set in code when it did not hold,
+  // so a style rule can never turn into a hand-over. The trace says which held and which were set.
+  if (reply && !handoff && ownerList) {
+    const listed = withQuestionList(reply, ownerList);
+    if ((reply.match(/[?？]/g) ?? []).length >= 2) (trace as any).ownerStyle = { ...((trace as any).ownerStyle ?? {}), questionList: listed === reply ? "held" : "set" };
+    reply = listed;
+  }
   // The owner's opener, on the first reply only (the repeated-greeting cut above never touches a first reply).
   const opener = ownerOpener(ownerRules.rules);
   if (reply && !handoff && opener && !repliedBefore(history as any[])) {
     const tz = await (d.timeZone ?? tenantTimeZone)(input.tenantId).catch(() => "UTC");
     const withIt = withOwnerOpener(reply, opener, d.now(), !tz || tz === "UTC" ? DEFAULT_TIME_ZONE : tz);
     if (withIt !== reply) { reply = withIt; (trace as any).ownerOpener = true; }
+    (trace as any).ownerStyle = { ...((trace as any).ownerStyle ?? {}), opener: (trace as any).ownerOpener ? "set" : "held" };
   }
   if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.

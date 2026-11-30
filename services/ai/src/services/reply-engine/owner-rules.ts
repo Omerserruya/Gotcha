@@ -217,3 +217,48 @@ export const opensWith = (reply: string, opener: string) => !!letters(opener) &&
 /** The reply opens the way the owner's example does: its first word ("היי ..." for "היי איזה כיף!!"). */
 export const opensLike = (reply: string, o: OwnerOpener) =>
   o.options.some((x) => { const w = letters(x.split(/\s+/)[0]); return !!w && letters(reply).startsWith(w); });
+
+// ── The owner's question list (2026-11-30, Noa: "אם אתה שואל שאלות תכתוב בנקודות ... 1. 2. 3.", and 7 of 7 replies with
+// several questions sent them as one long sentence) ──
+const LIST_WORD = new RegExp(`(?<![${HE_LETTER}])(?:ב?נקודות|ברשימה|רשימה|ממוספר(?:ת|ים|ות)?|במספור|מספור|בולטים)(?![${HE_LETTER}])|\\b(?:bullet(?:s|ed)?|numbered|as a list|in a list)\\b|(?:^|\\s)1\\s*[.)]\\s*2\\s*[.)]`, "iu");
+const QUESTION_WORD = new RegExp(`(?<![${HE_LETTER}])[ושכ]?(?:ה)?(?:שאלה|שאלות|שואל|שואלת|שואלים|שואלות|לשאול|שאל|שאלי)(?![${HE_LETTER}])|\\bquestions?\\b|\\basks?\\b`, "iu");
+const NUMBERED = new RegExp(`(?:^|\\s)1\\s*[.)]|(?<![${HE_LETTER}])(?:ממוספר(?:ת|ים|ות)?|במספור|מספור)(?![${HE_LETTER}])|\\bnumbered\\b`, "iu");
+
+export interface OwnerQuestionList { numbered: boolean }
+/** The owner wants several questions as a list (numbered when the rule numbers them), or null. A "not" sets none. */
+export function ownerQuestionList(rules: string[] | null | undefined): OwnerQuestionList | null {
+  for (const raw of rules ?? []) {
+    const rule = oneLine(raw);
+    if (LIST_WORD.test(rule) && QUESTION_WORD.test(rule) && !NEGATED.test(rule)) return { numbered: NUMBERED.test(rule) };
+  }
+  return null;
+}
+
+/** Sentences, a link or a decimal kept whole; each with its own end mark. */
+const sentencesOf = (t: string) => (t.match(/(?:https?:\/\/\S+|[^.!?？\n]|(?<=\d)\.(?=\d))+[.!?？]*/gu) ?? []).map((x) => x.trim()).filter(Boolean);
+const isQuestion = (x: string) => /[?？]\s*$/.test(x);
+/** The reply already has its questions one per line, each marked. */
+export function questionsListed(reply: string): boolean {
+  const lines = String(reply ?? "").split("\n").map((x) => x.trim()).filter(Boolean);
+  const asks = lines.filter((l) => /[?？]/.test(l));
+  return asks.length >= 2 && asks.every((l) => /^(?:\d+[.)]|[-*•])\s/.test(l));
+}
+/**
+ * Two questions or more, as the owner's list: what the reply says first, then each question on its own line (numbered
+ * when the rule numbers them), then whatever followed the last question. One question, or a list already, is kept.
+ */
+export function withQuestionList(reply: string, o: OwnerQuestionList | null): string {
+  const t = String(reply ?? "").trim();
+  if (!o || !t || questionsListed(t)) return String(reply ?? "");
+  const parts = sentencesOf(t);
+  const asks = parts.filter(isQuestion);
+  if (asks.length < 2) return String(reply ?? "");
+  const lastAsk = parts.lastIndexOf(asks[asks.length - 1]);
+  const before = parts.slice(0, lastAsk + 1).filter((x) => !isQuestion(x)).join(" ");
+  const after = parts.slice(lastAsk + 1).join(" ");
+  const list = asks.map((q, i) => `${o.numbered ? `${i + 1}.` : "•"} ${q.replace(/^(?:\d+[.)]|[-*•])\s*/u, "")}`).join("\n");
+  return [before, list, after].filter(Boolean).join("\n");
+}
+/** The line the turn's context carries when the owner wants a list: the model writes the questions apart. */
+export const questionListNote = (o: OwnerQuestionList) =>
+  `## The business's rule for questions\nWhen you ask more than one question, write each as its own short question on its own line, ${o.numbered ? "numbered 1. 2. 3." : "as a bulleted list"}; never join them into one sentence.`;
