@@ -66,7 +66,8 @@ export const OWNER_RULES_HEADING = "# The business's own rules (written by the b
 export const OWNER_RULES_PRECEDENCE =
   "These are this business's instructions to you, in the owner's own words. Follow every one of them in every reply, a rewritten reply included. " +
   "Where one of them differs from a playbook step, a skill or a style rule above, the business's rule wins. " +
-  "They never change these: a fact, a price or a link comes only from a tool result or the knowledge, the safety rules stand, and nothing is said to be done that was not done.";
+  "They never change these: a fact, a price or a link comes only from a tool result or the knowledge, the safety rules stand, and nothing is said to be done that was not done. " +
+  "A rule that says not to give or mention something holds even when the knowledge or a tool result has it: the knowledge is what may be said, the rule decides whether it is said.";
 export const OWNER_HANDOVER_HOW =
   "These are added to the \"Handing over\" list above. When one of them is the reason, set respond.handoff (a short reason) and respond.handoff_rule to that rule's number, and tell the customer a person from the team will continue here. When none of them is the reason, handoff_rule is null.";
 
@@ -114,10 +115,10 @@ const FORM_NAMED: Record<AddressForm, RegExp[]> = {
   feminine: [heWord("[בל]?(?:לשון|גוף)\\s+נקבה|בנקבה"), /\b(?:feminine|female)\s+(?:form|gender)\b|\bin\s+the\s+feminine\b/i],
   masculine: [heWord("[בל]?(?:לשון|גוף)\\s+זכר|בזכר"), /\b(?:masculine|male)\s+(?:form|gender)\b|\bin\s+the\s+masculine\b/i],
 };
-// It is about addressing the customer: the verb of address itself, or speaking or writing with the customer named.
+// It is about addressing the customer: the verb of address itself, or speaking or writing.
 const ADDRESSES = heWord("[ושכ]?(?:ה|ב|ל)?(?:לפנות|פנייה|פניה|פונים|פונות|פנו|נפנה)");
 const SPEAKS = heWord("[ושכ]?(?:לדבר|מדברים|מדברות|דברו|לכתוב|כותבים|כותבות|כתבו|לענות|עונים|עונות|ענו)");
-const CUSTOMER = heWord("[ושכ]?(?:ל|ה|ב|מ)?(?:לקוח|לקוחה|לקוחות|פונה|פונים|פונות)");
+const SPEAKS_EN = /\b(?:speak|talk|write|reply|answer|respond)\b/i;
 const ADDRESSES_EN = /\b(?:address|speak to|talk to|write to|reply to|answer)\b[^.]*\b(?:customers?|clients?|shoppers?|visitors?)\b/i;
 // A rule that forbids, or one about the employee's own voice, sets no address form.
 const NEGATED = new RegExp(`(?<![${HE_LETTER}])(?:לא|אסור|בלי|ללא|אין)(?![${HE_LETTER}])|\\b(?:never|not|no|don'?t|without|avoid)\\b`, "iu");
@@ -126,8 +127,9 @@ const OWN_VOICE = new RegExp(`(?<![${HE_LETTER}])על\\s+עצמ|\\b(?:yourself|h
 /**
  * The address form the owner set for the customer, or null (2026-11-19: the rule "לפנות אל הלקוח בלשון נקבה בלבד",
  * and the style gate flagged the draft's "תרצי?" as a gendered address and the rewrite removed it).
- * Only a rule that says both things outright: that it is about addressing the customer, and which form. A rule that
- * forbids, one about the employee's own voice, or rules that name both forms set nothing: the neutral address stays.
+ * A rule that names one form and is about how the employee speaks or writes, or about addressing the customer, sets it.
+ * A rule that forbids, one about the employee's own voice ("על עצמך", "yourself"), or rules that name both forms set
+ * nothing: the neutral address stays.
  */
 export function ownerAddressForm(rules: string[] | null | undefined): AddressForm | null {
   const forms = new Set<AddressForm>();
@@ -135,7 +137,9 @@ export function ownerAddressForm(rules: string[] | null | undefined): AddressFor
     const rule = oneLine(raw);
     const named = (["feminine", "masculine"] as AddressForm[]).filter((f) => FORM_NAMED[f].some((re) => re.test(rule)));
     if (!named.length) continue;
-    const address = ADDRESSES.test(rule) || (SPEAKS.test(rule) && CUSTOMER.test(rule)) || ADDRESSES_EN.test(rule);
+    // Speaking or writing in a form is the customer's address unless the rule says outright that it is the employee's
+    // own voice (2026-11-30, Noa: "לדבר בלשון נקבה" set nothing, and the style gate stripped every feminine address).
+    const address = ADDRESSES.test(rule) || SPEAKS.test(rule) || ADDRESSES_EN.test(rule) || SPEAKS_EN.test(rule);
     if (!address || OWN_VOICE.test(rule)) continue;
     // Both forms in one rule, or a "not": no form is set, and none may be set by another rule either.
     if (named.length > 1 || NEGATED.test(rule)) return null;
@@ -146,3 +150,30 @@ export function ownerAddressForm(rules: string[] | null | undefined): AddressFor
 
 /** The line the rewrite's correction ends with when the owner has rules: they hold for the rewritten reply too. */
 export const OWNER_RULES_REWRITE_LINE = "The business's own rules (the last section of your instructions) still apply to the rewritten reply.";
+
+// ── The owner's opener (2026-11-30, Alea: "לפתוח ב'שלום יקירה'" opened 0 of her first replies) ──
+const OPENER_WORD = new RegExp(`(?<![${HE_LETTER}])(?:ל?פתוח|פתח|פתחי|תפתח|תפתחי|פתיחה|להתחיל|התחל|התחילי|תתחיל|תתחילי)|\\b(?:start|open|begin)\\s+(?:with|by)\\b|\\bopener\\b`, "iu");
+// Double quotes first ("״“” and the plain one), then single ('׳‘’): the first quoted run of 2 to 60 characters.
+const QUOTED = [/["\u05F4\u201C\u201D\u201E]([^"\u05F4\u201C\u201D\u201E]{2,60})["\u05F4\u201C\u201D\u201E]/u, /['\u05F3\u2018\u2019]([^'\u05F3\u2018\u2019]{2,60})['\u05F3\u2018\u2019]/u];
+// "פתיחה: היי איזה כיף!!", "opener: Hi there!": the text after the colon, unquoted.
+const AFTER_COLON = new RegExp(`(?:(?<![${HE_LETTER}])פתיחה|\\bopener)\\s*:\\s*(.{2,60})$`, "iu");
+
+/**
+ * The words the owner wants every conversation to open with, or null. Only a rule that names opening and quotes the
+ * words (or puts them after "פתיחה:"); a rule that forbids, or two different openers, set none.
+ */
+export function ownerOpener(rules: string[] | null | undefined): string | null {
+  const found = new Set<string>();
+  for (const raw of rules ?? []) {
+    const rule = oneLine(raw);
+    if (!OPENER_WORD.test(rule) || NEGATED.test(rule)) continue;
+    const m = QUOTED.map((re) => re.exec(rule)).find(Boolean) ?? AFTER_COLON.exec(rule);
+    const words = m?.[1]?.trim();
+    if (words && /[\p{L}]/u.test(words)) found.add(words);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+const letters = (s: string) => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+/** The reply already opens with the owner's words (punctuation, emoji and spacing aside). */
+export const opensWith = (reply: string, opener: string) => !!letters(opener) && letters(reply).startsWith(letters(opener));

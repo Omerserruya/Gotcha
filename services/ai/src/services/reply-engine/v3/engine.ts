@@ -29,7 +29,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
-import { readOwnerRules, ownerAddressForm, renderOwnerRules } from "../owner-rules";
+import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, opensWith } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
 import { productQuestionLine } from "../engine";
@@ -597,6 +597,18 @@ export function withoutRepeatedGreeting(reply: string, history: Array<{ directio
   if (cut === t.trim()) return t;
   const left = cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim();
   return left && /[\p{L}\p{N}]/u.test(left) ? left : t;
+}
+/**
+ * The owner's opener on the first reply of a conversation (2026-11-30, Alea: "לפתוח ב'שלום יקירה'" opened 0 of her
+ * first replies; Noa's "היי איזה כיף!!" the same). Set in code, not asked of the model again: a greeting the draft
+ * opened with goes, the owner's words come first, the answer follows. A reply that already opens with them is kept.
+ */
+export function withOwnerOpener(reply: string, opener: string | null): string {
+  const t = String(reply ?? "").trim();
+  if (!t || !opener || opensWith(t, opener)) return String(reply ?? "");
+  const cut = fixInCode(t, [{ kind: "greeting_after_first" } as any]);
+  const rest = (cut === t ? t : cut.replace(/^(?:[\s,!.:;()]|:\)|🙂|😊|👋)+/u, "").trim()) || t;
+  return /[\p{L}\p{N}]/u.test(rest) && rest !== t ? `${opener} ${rest}` : `${opener} ${t}`;
 }
 /**
  * Our own chat windows (the site widget, the Shopify chat) show a link as the text it is, so there it stays readable
@@ -1673,6 +1685,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
   // No greeting again mid-conversation; before the trace counts what goes out.
   if (reply && !handoff) reply = withoutRepeatedGreeting(reply, history as any[], d.now());
+  // The owner's opener, on the first reply only (the repeated-greeting cut above never touches a first reply).
+  const opener = ownerOpener(ownerRules.rules);
+  if (reply && !handoff && opener && !(history as any[]).some((m) => m.direction === "OUTBOUND") && !opensWith(reply, opener)) {
+    reply = withOwnerOpener(reply, opener);
+    (trace as any).ownerOpener = true;
+  }
   if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.
   if (lane === "live" && handoff && !skipModel && !(trace as any).damaged && incoming.trim()) {

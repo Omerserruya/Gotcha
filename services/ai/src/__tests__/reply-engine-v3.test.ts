@@ -3063,3 +3063,13 @@ describe("★ the replay of 3d518c4c: four new hand-overs (2026-11-29)", () => {
     expect(r.reply).not.toContain("כדאי לציין");
   });
 });
+
+describe("★ the owner's opener on the first reply (2026-11-30, Alea and Noa)", () => {
+  it("the draft's greeting goes and the owner's words come first; a reply that has them is kept", async () => {
+    const { withOwnerOpener } = await import("../services/reply-engine/v3/engine");
+    expect(withOwnerOpener("היי! יש את זה במלאי בכחול.", "שלום יקירה")).toBe("שלום יקירה יש את זה במלאי בכחול.");
+    expect(withOwnerOpener("יש את זה במלאי בכחול.", "שלום יקירה")).toBe("שלום יקירה יש את זה במלאי בכחול.");
+    expect(withOwnerOpener("שלום יקירה, יש במלאי.", "שלום יקירה")).toBe("שלום יקירה, יש במלאי.");
+    expect(withOwnerOpener("יש במלאי.", null)).toBe("יש במלאי.");
+  });
+});

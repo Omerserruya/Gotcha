@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { VOICE_RENDERED_MAX, MAX_RULES, MAX_RULE_LEN } from "@chatcenter/shared";
-import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
+import { readOwnerRules, renderOwnerRules, ownerRuleCounts, hasOwnerRules, citesOwnerHandover, neverSaid, ownerAddressForm, ownerOpener, opensWith, OWNER_RULES_PRECEDENCE, OWNER_RULES_HEADING, OWNER_RULES_REWRITE_LINE } from "../services/reply-engine/owner-rules";
 import { buildStablePrefix, voiceForPrompt, businessBlock } from "../services/reply-engine/prompt";
 import { needlessHandoff, correctionNote, gate3, stripFactProblems, factualProblems, neutralSecondPerson } from "../services/reply-engine/gates";
 import { checkReplyStyle, addressFormsUsed } from "../services/reply-style-check.service";
@@ -229,9 +229,18 @@ describe("the owner sets how the customer is addressed (2026-11-19: the rule \"�
     expect(ownerAddressForm(["Address the customer in the feminine form"])).toBe("feminine");
     expect(ownerAddressForm(["Always speak to customers in the masculine form."])).toBe("masculine");
   });
+  it("★ speaking in a form is the customer's address unless the rule says it is the employee's own voice (2026-11-30, Noa: \"לדבר בלשון נקבה\" set nothing and the style gate stripped every feminine address)", () => {
+    expect(ownerAddressForm(["לדבר בלשון נקבה"])).toBe("feminine");
+    expect(ownerAddressForm(["לכתוב תמיד בלשון נקבה"])).toBe("feminine");
+    expect(ownerAddressForm(["עונים בלשון זכר"])).toBe("masculine");
+    expect(ownerAddressForm(["Write in the feminine form"])).toBe("feminine");
+    // Still nothing: the employee's own voice, a "not", and a form that is about something else.
+    expect(ownerAddressForm(["לדבר על עצמך בלשון נקבה"])).toBeNull();
+    expect(ownerAddressForm(["לא לדבר בלשון נקבה"])).toBeNull();
+    expect(ownerAddressForm(["Write about yourself in the feminine form"])).toBeNull();
+    expect(ownerAddressForm(["תיאורי המוצרים באתר בלשון נקבה"])).toBeNull();
+  });
   it("★ every other rule sets nothing, and the neutral address stays", () => {
-    // Whose speech? The employee's own voice is as likely, and no customer is named.
-    expect(ownerAddressForm(["לדבר בלשון נקבה"])).toBeNull();
     expect(ownerAddressForm(["הנציגה כותבת ללקוח על עצמה בלשון נקבה"])).toBeNull();
     // The customer is named, and the form is still the employee's own.
     expect(ownerAddressForm(["לכתוב ללקוחות על עצמך בלשון נקבה"])).toBeNull();
@@ -359,5 +368,34 @@ describe("an infinitive or a noun is no order to the customer (prod replay of 18
     expect(neutralSecondPerson("ההזמנה תגיע עד לחצי שעה. תרצי לחכות?")).toBe("ההזמנה תגיע עד לחצי שעה. תרצו לחכות?");
     expect(neutralSecondPerson("לחצי על הקישור כדי לשלם.")).toBe("לחצו על הקישור כדי לשלם.");
     expect(neutralSecondPerson("ולחצי כאן.")).toBe("ולחצו כאן.");
+  });
+});
+
+describe("the owner's opener (2026-11-30, Alea: \"לפתוח ב'שלום יקירה'\" opened 0 of her first replies)", () => {
+  it("★ a rule that names opening and quotes the words sets them", () => {
+    expect(ownerOpener(["לפתוח ב'שלום יקירה'"])).toBe("שלום יקירה");
+    expect(ownerOpener(["תמיד לפתוח את השיחה ב\"היי איזה כיף!!\""])).toBe("היי איזה כיף!!");
+    expect(ownerOpener(["פתיחה: היי איזה כיף!!"])).toBe("היי איזה כיף!!");
+    expect(ownerOpener(["Always start with \"Hi lovely\""])).toBe("Hi lovely");
+    expect(ownerOpener(["לא להשתמש במקפים", "להתחיל כל שיחה ב״בוקר טוב״"])).toBe("בוקר טוב");
+  });
+  it("★ every other rule sets none", () => {
+    expect(ownerOpener(["לא לפתוח ב'היי'"])).toBeNull();
+    expect(ownerOpener(["לפתוח בברכה חמה"])).toBeNull();
+    expect(ownerOpener(["לכתוב 'תודה' בסוף"])).toBeNull();
+    expect(ownerOpener(["לפתוח ב'שלום יקירה'", "לפתוח ב'היי מותק'"])).toBeNull();
+    expect(ownerOpener([])).toBeNull();
+    expect(ownerOpener(null)).toBeNull();
+  });
+  it("★ a reply opens with the words whatever the punctuation", () => {
+    expect(opensWith("שלום יקירה, יש במלאי.", "שלום יקירה")).toBe(true);
+    expect(opensWith("שלום יקירה! 😊 יש במלאי.", "שלום יקירה")).toBe(true);
+    expect(opensWith("היי, יש במלאי.", "שלום יקירה")).toBe(false);
+  });
+});
+
+describe("a rule that says not to give something beats the knowledge that has it (2026-11-30, Alea: installation prices from the knowledge over \"no installation prices\")", () => {
+  it("★ the precedence says so in words", () => {
+    expect(OWNER_RULES_PRECEDENCE).toContain("A rule that says not to give or mention something holds even when the knowledge or a tool result has it");
   });
 });
