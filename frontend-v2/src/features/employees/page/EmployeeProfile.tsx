@@ -13,7 +13,7 @@ import {
 } from '@/api/contracts/employees';
 import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
 import tab from '@/features/skills/EmployeeSkills.module.css';
-import { useRouter } from '@/i18n/navigation';
+import { Link, useRouter } from '@/i18n/navigation';
 import { typedDir } from '@/lib/typed-dir';
 
 import { saveEmployeeEdits, type EmployeeEditResult } from '../actions';
@@ -33,7 +33,6 @@ import {
 import { EmployeeLimits } from './EmployeeLimits';
 import { HandoverRules } from './HandoverRules';
 import styles from './EmployeePage.module.css';
-import { WhatsappContinue } from './WhatsappContinue';
 import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
 
 /**
@@ -363,16 +362,19 @@ export function EmployeeProfile({
             <HandoverRules id="profile" rules={draft.rules} onChange={(rules) => set({ rules })} />
           </section>
 
-          {/* Omer, 2026-11-27: offer to continue on WhatsApp. Not drawn when the service does not send it. */}
+          {/*
+            Continue on WhatsApp is set per channel now (Omer, 30.11; Backend):
+            the account's hand-over replaces this employee's own switch, whose
+            stored value is left as read and never sent. Said where it was.
+          */}
           {draft.whatsapp ? (
             <section className={styles.section} data-testid="profile-whatsapp-section">
               <h2 className={styles.title}>{t('whatsapp.title')}</h2>
-              <p className={styles.quiet}>{t('whatsapp.lead')}</p>
-              <WhatsappContinue
-                draft={draft.whatsapp}
-                available={employee.whatsappContinueAvailable}
-                onChange={(whatsapp) => set({ whatsapp })}
-              />
+              <p className={styles.quiet} data-testid="profile-whatsapp-moved">
+                {t.rich('whatsapp.moved', {
+                  channels: (chunks) => <Link href="/settings/channels">{chunks}</Link>,
+                })}
+              </p>
             </section>
           ) : null}
         </div>

@@ -474,7 +474,8 @@
         "unavailable": "This can’t be turned on right now.",
         "other": "This can’t be turned on right now."
       },
-      "ruleTooLong": "Up to {max} characters."
+      "ruleTooLong": "Up to {max} characters.",
+      "moved": "Continuing on WhatsApp is now set for each channel, in <channels>Channels</channels>."
     },
     "address": {
       "title": "Addressing customers",

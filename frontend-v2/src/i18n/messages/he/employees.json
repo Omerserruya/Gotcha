@@ -474,7 +474,8 @@
         "unavailable": "אי אפשר להפעיל את זה כרגע.",
         "other": "אי אפשר להפעיל את זה כרגע."
       },
-      "ruleTooLong": "עד {max} תווים."
+      "ruleTooLong": "עד {max} תווים.",
+      "moved": "ההמשך בוואטסאפ נקבע עכשיו לכל ערוץ, <channels>בערוצים</channels>."
     },
     "address": {
       "title": "פנייה ללקוח",
