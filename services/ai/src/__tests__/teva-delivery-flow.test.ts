@@ -70,3 +70,27 @@ describe("★ a delivery the courier cannot close hands over beside what was fou
     expect(courierNote("baldar", "")).toMatch(/order number as the reference/);
   });
 });
+
+describe("★ still in the warehouse days after the order is stuck; a reply that says handling is needed hands over (replay of Teva's turn on 7194c41d)", () => {
+  const WAREHOUSE = '{"deliveries":[{"status":"במחסן","date":"2026-11-19 09:00","StatusName":"במחסן"}]}';
+  it("more than 3 working days after the order: went wrong; a fresh order: a normal answer", async () => {
+    const { courierLeavesHerStuck, workdaysBetween } = await import("../services/reply-engine/v3/engine");
+    const now = Date.parse("2026-11-30T12:00:00Z");
+    expect(courierLeavesHerStuck([WAREHOUSE], { orderDate: new Date("2026-11-18T10:00:00Z"), now })).toBe("went_wrong");
+    expect(courierLeavesHerStuck([WAREHOUSE], { orderDate: new Date("2026-11-29T10:00:00Z"), now })).toBeNull();
+    expect(courierLeavesHerStuck([WAREHOUSE], {})).toBeNull();
+    // Friday and Saturday are not working days.
+    expect(workdaysBetween(new Date("2026-11-26T10:00:00Z"), new Date("2026-11-30T10:00:00Z"))).toBe(2);
+  });
+  it("the order's date from the store read, else the courier row", async () => {
+    const { orderDateOf } = await import("../services/reply-engine/v3/engine");
+    expect(orderDateOf(['{"id":9002,"number":"2611180","date_created":"2026-11-18T10:21:00"}'], [WAREHOUSE])?.toISOString().slice(0, 10)).toBe("2026-11-18");
+    expect(orderDateOf([], [WAREHOUSE])?.toISOString().slice(0, 10)).toBe("2026-11-19");
+    expect(orderDateOf([], [])).toBeNull();
+  });
+  it("a reply that says handling or a check is needed", async () => {
+    const { SAYS_HANDLING_NEEDED } = await import("../services/reply-engine/v3/engine");
+    for (const t of ["ההזמנה עדיין במחסן, ולכן נדרש טיפול.", "צריך לטפל בזה.", "זה דורש בדיקה.", "This needs attention."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(true);
+    for (const t of ["ההזמנה נמסרה ב-26.11.", "אפשר לבדוק את המידות בטבלה.", "הטיפול במוצר: לנגב במטלית."]) expect(SAYS_HANDLING_NEEDED.test(t), t).toBe(false);
+  });
+});

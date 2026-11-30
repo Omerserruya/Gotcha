@@ -3209,3 +3209,13 @@ describe("★ a delivery the courier has no record of: what was found, then a pe
     expect(r.reply).toContain(HAND);
   });
 });
+
+describe("★ a reply that says handling is needed hands over, what it says stays (replay of Teva's turn on 7194c41d)", () => {
+  it("\"נדרש טיפול\" with no hand-over becomes a hand-over beside the statement", async () => {
+    const d = deps([respond({ reply: "מצטערים על העיכוב. ההזמנה עדיין במחסן, ולכן נדרש טיפול.", claims: [] })], { knowledge: vi.fn(async () => ""), images: vi.fn(async () => []) });
+    const r = await runV3Turn(say("עדיין לא קיבלתי את ההזמנה"), d);
+    expect((r.trace as any).saysHandlingNeeded).toBe(true);
+    expect(r.reply).toContain("ההזמנה עדיין במחסן");
+    expect(r.reply).toContain(HAND);
+  });
+});

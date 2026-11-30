@@ -630,15 +630,42 @@ export const courierNote = (slug: string, phone: string) =>
   `## A delivery question, and the business's courier is connected\nBefore you answer: find the order (the store's order tools, by the number the customer gave or their orders), then the courier's delivery (the ${slug}.* tools with the order number as the reference${phone ? `, the customer's phone ${phone}` : ""} and their name; some couriers' records carry no phone, so the order number and the name are what find them; or the delivery number). With a status or a date from the courier: answer with it, no hand-over. When the courier has no record of the order, or its status is returned, failed or stuck: say what you found AND set handoff to "needs_human_action: ..." in the same reply. Hand over too when neither finds it.`;
 /** The courier's answer is no delivery for the customer, or one that went wrong: a person has to act (Omer 2026-11-23). */
 const COURIER_WRONG = /(?<![\u0590-\u05FF])(?:הוחזר|הוחזרה|החזרה\s+לשולח|חזר\s+לשולח|נכשל|נכשלה|לא\s+נמסר|לא\s+נמסרה|תקוע|תקועה|בוטל|בוטלה|כתובת\s+שגויה)(?![\u0590-\u05FF])|\b(?:returned|failed|undeliver\w*|stuck|cancell?ed|wrong address)\b/iu;
-export function courierLeavesHerStuck(contents: string[]): "no_record" | "went_wrong" | null {
+/** Still waiting at the courier's or the store's end: in the warehouse, not collected yet. */
+const COURIER_WAITING = /(?<![\u0590-\u05FF])(?:במחסן|ממתין\s+לאיסוף|ממתינה\s+לאיסוף|ממתין\s+למשלוח|טרם\s+נאסף|טרם\s+נאספה|לא\s+נאסף|לא\s+נאספה|טרם\s+יצא|טרם\s+יצאה)(?![\u0590-\u05FF])|\b(?:in (?:the )?warehouse|awaiting (?:pick-?up|collection)|not (?:yet )?(?:collected|picked up|shipped))\b/iu;
+/** Waiting longer than this many working days after the order (no shipping time stated by the store) is stuck. */
+export const WAITING_STUCK_WORKDAYS = 3;
+/** Working days from one date to another (Friday and Saturday off, the Israeli week). */
+export function workdaysBetween(from: Date, to: Date): number {
+  let n = 0;
+  const d = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
+  const end = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate());
+  while (d.getTime() < end) { d.setUTCDate(d.getUTCDate() + 1); const w = d.getUTCDay(); if (w !== 5 && w !== 6) n++; }
+  return n;
+}
+export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: Date | null; now?: number }): "no_record" | "went_wrong" | null {
   if (!contents.length) return null;
   // The tool asked for her phone or name: no evidence either way.
   if (contents.some((c) => /pass the customer's phone or name|carry no phone, so a phone cannot find them/.test(c))) return null;
   const empty = (c: string) => /"deliveries"\s*:\s*\[\s*\]/.test(c) || /"found"\s*:\s*false/.test(c);
   if (contents.every(empty)) return "no_record";
   if (contents.some((c) => !empty(c) && COURIER_WRONG.test(c))) return "went_wrong";
+  // Still in the warehouse days after the order (2026-11-30, replay of Teva's turn: ordered 18.11, "still in the
+  // warehouse" on 30.11 and no hand-over): stuck. A fresh order in the warehouse is a normal answer.
+  if (when?.orderDate && contents.some((c) => !empty(c) && COURIER_WAITING.test(c))
+    && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
   return null;
 }
+/** The order's date from the turn's store read, else the courier row's date. */
+export function orderDateOf(storeContents: string[], courierContents: string[]): Date | null {
+  for (const c of storeContents) { const m = /"date_created(?:_gmt)?"\s*:\s*"([^"]+)"/.exec(c) ?? /"(?:created_at|createdAt|processed_at)"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1]))) return new Date(m[1]); }
+  for (const c of courierContents) { const m = /"date"\s*:\s*"([^"]+)"/.exec(c); if (m && !isNaN(Date.parse(m[1].replace(" ", "T")))) return new Date(m[1].replace(" ", "T")); }
+  return null;
+}
+/**
+ * The reply itself says a person or a check is needed ("נדרש טיפול", "צריך לטפל", "דורש בדיקה", "needs attention"): with
+ * no hand-over nobody is told (2026-11-30, replay of Teva's turn: "ההזמנה עדיין במחסן, ולכן נדרש טיפול." went out).
+ */
+export const SAYS_HANDLING_NEEDED = /(?<![\u0590-\u05FF])(?:נדרש(?:ת)?\s+(?:טיפול|בדיקה|התערבות)|דורש(?:ת|ים)?\s+(?:טיפול|בדיקה)|צריך\s+(?:ל)?טפל|צריך\s+(?:טיפול|בדיקה)|יש\s+לטפל|צריכה\s+טיפול|מצריך\s+(?:טיפול|בדיקה))(?![\u0590-\u05FF])|\b(?:needs? (?:attention|handling|to be (?:handled|checked))|requires? (?:attention|handling|a check))\b/iu;
 /** The business's time zone, from its business hours (the zone its people work in); "UTC" when none is set. */
 async function tenantTimeZone(tenantId: string): Promise<string> {
   try { return shared.parseBusinessHours(await shared.readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC"; } catch { return "UTC"; }
@@ -1509,11 +1536,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A delivery question the courier cannot close (2026-11-30, replay of Teva's turn: "the order is completed, and the
   // courier has no record of it" went out with no hand-over, a dead end): what was found stands, and a person acts.
   if (out && !skipModel && !out.handoff && courier && deliveryNote) {
-    const stuck = courierLeavesHerStuck(records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? "")));
+    const courierReads = records.filter((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok").map((r) => String(r.content ?? ""));
+    const storeReads = records.filter((r) => /^(?:woocommerce|shopify|konimbo)\./.test(r.tool) && r.outcome === "ok").map((r) => String(r.content ?? ""));
+    const stuck = courierLeavesHerStuck(courierReads, { orderDate: orderDateOf(storeReads, courierReads), now: d.now() });
     if (stuck) {
       out = { ...out, handoff: stuck === "no_record" ? "needs_human_action: the order was found and the courier has no record of its delivery" : "needs_human_action: the courier's status says the delivery went wrong" };
       (trace as any).courierStuck = stuck;
     }
+  }
+  // The reply says handling or a check is needed and hands nothing over: it hands over, what it says stays.
+  if (out && !skipModel && !out.handoff && SAYS_HANDLING_NEEDED.test(String(out.reply ?? ""))) {
+    out = { ...out, handoff: "needs_human_action: the reply says the matter needs handling" };
+    (trace as any).saysHandlingNeeded = true;
   }
   // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
   if (out && !skipModel && damagedCase(incoming, inboundAll)) {
