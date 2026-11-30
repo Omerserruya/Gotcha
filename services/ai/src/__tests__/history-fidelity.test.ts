@@ -8,7 +8,9 @@ vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 
 import { historyChatMessages, buildStateNote, isHumanAgent, HISTORY_WINDOW } from "../services/conversation-history.service";
 
-const T = Date.UTC(2026, 9, 25, 11, 0, 0); // 13:00 in Asia/Jerusalem (winter time from 25 Oct)
+// 13:00 in Asia/Jerusalem. Not 25 Oct (the day Israel moves to winter time): it failed on another machine with
+// "14:02", most likely a Node whose tzdata still had summer time that day (2026-11-30).
+const T = Date.UTC(2026, 10, 15, 11, 0, 0);
 const row = (o: any) => ({ direction: "INBOUND", body: "", messageType: "text", senderName: null, ...o });
 
 describe("★ who wrote it", () => {
@@ -87,7 +89,7 @@ describe("★ the state note", () => {
   ];
   it("already spoke today: do not greet; the last two openers are named", () => {
     const note = buildStateNote({ rows: convo, now: T + 125_000 });
-    expect(note).toContain("Local time: Sun, 25 Oct, 13:02 (Asia/Jerusalem)");
+    expect(note).toContain("Local time: Sun, 15 Nov, 13:02 (Asia/Jerusalem)");
     expect(note).toContain("already spoke to the customer today (from 13:00). Do NOT greet");
     expect(note).toContain('Your last replies began with "היי! מה" and "כן, יש"');
     expect(note).toContain("never greet twice");
