@@ -338,6 +338,21 @@ describe("★ the ask in the store's own words (PRODUCT_QUERY_REWRITE, 2026-12-0
     await rewrittenMatches({ tenantId: "t", storeKey: "r", query: "כיסוי לכתפיים לחתונה" });
     expect(rewrite).toHaveBeenCalledTimes(1);
   });
+  it("a slow rewrite never holds the search: late = this read without it; the next read of the ask has it, one call only", async () => {
+    process.env.PRODUCT_QUERY_REWRITE_WAIT_MS = "30";
+    let release!: (t: string[]) => void;
+    const rewrite = vi.fn(() => new Promise<string[]>((r) => { release = r; }));
+    _setProductIndexDeps({ db, embed: fakeEmbed, rewrite });
+    await syncProductIndex({ tenantId: "t", storeKey: "slow", products: BRIDAL, complete: true });
+    expect(await rewrittenMatches({ tenantId: "t", storeKey: "slow", query: "כיסוי לכתפיים" })).toEqual({ terms: [], hits: [] });
+    release(["שכמייה"]);
+    await new Promise((r) => setTimeout(r, 0));
+    const again = await rewrittenMatches({ tenantId: "t", storeKey: "slow", query: "כיסוי לכתפיים" });
+    expect(again.terms).toEqual(["שכמייה"]);
+    expect(again.hits[0]).toEqual({ productId: "52", term: "שכמייה" });
+    expect(rewrite).toHaveBeenCalledTimes(1);
+    delete process.env.PRODUCT_QUERY_REWRITE_WAIT_MS;
+  });
   it("a rewrite that fails or names nothing in the store: no terms, no products, never throws", async () => {
     _setProductIndexDeps({ db, embed: fakeEmbed, rewrite: async () => { throw new Error("timeout"); } });
     await syncProductIndex({ tenantId: "t", storeKey: "r2", products: BRIDAL, complete: true });

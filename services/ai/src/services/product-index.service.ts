@@ -42,10 +42,16 @@ export function productRewriteOn(env: NodeJS.ProcessEnv = process.env): boolean 
   return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_QUERY_REWRITE ?? "").trim());
 }
 const REWRITE_MAX = 3;
-const REWRITE_TIMEOUT_MS = Number(process.env.PRODUCT_QUERY_REWRITE_TIMEOUT_MS || 2500);
+/**
+ * The rewrite call runs up to REWRITE_TIMEOUT_MS and fills the cache; a search waits for it only PRODUCT_QUERY_REWRITE_WAIT_MS (1200)
+ * (2026-12-01, dev: the micro model is a reasoning model, 2-3 s; v3's whole product prefetch has 2.5 s). Late: this
+ * read goes on without it, and the next read of the same ask (the model's own search, the next turn) has it.
+ */
+const REWRITE_TIMEOUT_MS = Number(process.env.PRODUCT_QUERY_REWRITE_TIMEOUT_MS || 6000);
+const rewriteWaitMs = (): number => Number(process.env.PRODUCT_QUERY_REWRITE_WAIT_MS || 1200);
 const REWRITE_TTL_MS = 10 * 60_000;
 const VOCABULARY_MAX = 400;
-const rewrites = new Map<string, { at: number; terms: string[] }>();
+const rewrites = new Map<string, { at: number; terms: string[] | null; pending: Promise<string[]> | null }>();
 
 const BATCH = 100;
 const ROWS_TTL_MS = 5 * 60_000;
@@ -540,19 +546,26 @@ export async function rewrittenMatches(opts: { tenantId: string; storeKey: strin
   const vocabulary = storeVocabulary(rows);
   const vocabWords = new Set(vocabulary.flatMap((v) => v.split(" ")));
   const key = `${opts.tenantId}|${opts.storeKey}|${normalize(q)}`;
-  let terms = rewrites.get(key);
-  if (!terms || Date.now() - terms.at > REWRITE_TTL_MS) {
-    const raw = await deps.rewrite(opts.tenantId, q, vocabulary).catch((err: any) => { console.warn(`[product-index] query rewrite failed: ${err?.message ?? err}`); return [] as string[]; });
+  let entry = rewrites.get(key);
+  if (!entry || Date.now() - entry.at > REWRITE_TTL_MS) {
     const asked = normalize(q);
-    const kept = [...new Set(raw.map(normalize))].filter((t) => t && t !== asked && t.split(" ").every((w) => vocabWords.has(w))).slice(0, REWRITE_MAX);
-    terms = { at: Date.now(), terms: kept };
+    const fresh: { at: number; terms: string[] | null; pending: Promise<string[]> | null } = { at: Date.now(), terms: null, pending: null };
+    fresh.pending = deps.rewrite(opts.tenantId, q, vocabulary)
+      .then((raw) => [...new Set(raw.map(normalize))].filter((t) => t && t !== asked && t.split(" ").every((w) => vocabWords.has(w))).slice(0, REWRITE_MAX))
+      .catch((err: any) => { console.warn(`[product-index] query rewrite failed: ${err?.message ?? err}`); return [] as string[]; })
+      .then((kept) => { fresh.terms = kept; fresh.pending = null; return kept; });
     if (rewrites.size > 500) rewrites.clear();
-    rewrites.set(key, terms);
+    rewrites.set(key, fresh);
+    entry = fresh;
   }
+  const termsNow = entry.terms ?? (entry.pending
+    ? await Promise.race([entry.pending, new Promise<null>((r) => setTimeout(() => r(null), rewriteWaitMs()).unref?.())])
+    : []);
+  if (termsNow === null) { console.log(`[product-index] query rewrite late (over ${rewriteWaitMs()} ms): this read goes on without it`); return none; }
   const per = Math.max(1, opts.perTerm ?? 3);
   const seen = new Set<string>();
   const hits: Array<{ productId: string; term: string }> = [];
-  for (const term of terms.terms) {
+  for (const term of termsNow) {
     const words = [...new Set(term.split(" ").map(stem))];
     rows
       .map((r) => ({ id: r.productId, s: words.filter((w) => r.titleStems.has(w)).length * 2 + words.filter((w) => r.catStems.has(w)).length }))
@@ -561,7 +574,7 @@ export async function rewrittenMatches(opts: { tenantId: string; storeKey: strin
       .slice(0, per)
       .forEach((x) => { seen.add(x.id); hits.push({ productId: x.id, term }); });
   }
-  return { terms: terms.terms, hits };
+  return { terms: termsNow, hits };
 }
 
 // ── Sync ────────────────────────────────────────────────────────────────
