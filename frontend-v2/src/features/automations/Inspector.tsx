@@ -23,7 +23,6 @@ import {
   TRIGGER_NODE,
   UNREACHABLE_HANDLE,
   VIA_TYPES,
-  onlyThrough,
   removeStep,
   viaOf,
   type ChangeRefusal,
@@ -195,7 +194,13 @@ export function Inspector({
     node.type === TRIGGER_NODE
       ? t(`nodes.trigger.${trigger.type ?? 'unknown'}` as 'nodes.trigger.webhook')
       : t(`nodes.${node.type}` as 'nodes.wait');
-  const after = onlyThrough(graph, node.id).length - 1;
+  // What Remove takes with it: removeStep's own result, never a second rule. A
+  // step with one way on goes alone (its neighbours are joined); only a
+  // branching step takes what only it leads to.
+  const after =
+    node.type === TRIGGER_NODE
+      ? 0
+      : graph.nodes.length - removeStep(graph, node.id).nodes.length - 1;
 
   return (
     <div className={styles.inspector} data-testid="inspector">
