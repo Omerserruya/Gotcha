@@ -4122,3 +4122,27 @@ describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
     expect(r.reply).toMatch(/Astra/);
   });
 });
+
+describe("★ Omer's Smoovee test (2026-12-01): turn 2 asks the measurements again after 'לא יודע הרגיל'", () => {
+  const HIST = () => [
+    { direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() },
+    { direction: "OUTBOUND", body: "יש סמובי אלכסה, שמתאים לכמה דגמי תמי 4. כדי לוודא התאמה, מה רוחב ועומק בסיס המכשיר?", createdAt: new Date() },
+    { direction: "INBOUND", body: "לא יודע הרגיל", createdAt: new Date() },
+  ];
+  it("the model is asked once more to answer with the best match; its answer goes out, no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "תמי 4 רגיל לא מופיעות בהתאמות. מה רוחב ועומק הבסיס? או שתשלח תמונה?" }), respond({ reply: "סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר." })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר.");
+    expect(r.handoff ?? null).toBeNull();
+    expect(JSON.stringify((d.generate.mock.calls[1] as any[])[0].messages)).toContain("asks again for what the customer cannot give");
+  });
+  it("asked again even then: the question is cut, the rest goes out, still no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" }), respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לתמי 4.");
+    expect(r.handoff ?? null).toBeNull();
+    expect((r.trace as any).repeatedAsk).toMatchObject({ why: "cannot_give", cut: true });
+  });
+});
