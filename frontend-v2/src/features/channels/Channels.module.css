@@ -2242,6 +2242,41 @@
   }
 
   /* The templates every WhatsApp number needs: each role, its state, its text. */
+  /* I4: the template reopening a number's conversations - a label, its select, what was said. */
+  .reopen {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    margin-block: var(--space-8) var(--space-12);
+  }
+
+  .reopenLabel {
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+  }
+
+  .reopenSelect {
+    max-inline-size: 360px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--space-8);
+    background-color: var(--panel-field);
+    color: var(--text-primary);
+    font: inherit;
+  }
+
+  .reopenSaved {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    color: var(--signal-done-text);
+  }
+
+  .reopenProblem {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    color: var(--alert-text);
+  }
+
   .reqBlock {
     display: flex;
     flex-direction: column;

@@ -341,6 +341,24 @@ export default async function Page({
           {panelTab === 'templates' ? (
             <TemplatesTab
               templates={(await loadTemplates()).templates}
+              // I4: each WhatsApp account the server names a reopening template for.
+              reopen={(channels ?? []).flatMap((c) =>
+                c.channel === 'WHATSAPP' && c.reopenTemplateId !== undefined
+                  ? [
+                      {
+                        channelAccountId: c.id,
+                        // The number's own line, as the required templates name it.
+                        label:
+                          [...(whatsapp[0]?.data ?? []), ...(whatsapp[0]?.unprofiled ?? [])]
+                            .filter((n) => n.channelAccountId === c.id)
+                            .map((n) => n.phoneNumber ?? n.name)[0] ??
+                          c.displayName ??
+                          null,
+                        saved: c.reopenTemplateId,
+                      },
+                    ]
+                  : [],
+              )}
               // Each number's required templates (Backend 7e91418b), by its channel account.
               required={await Promise.all(
                 [
