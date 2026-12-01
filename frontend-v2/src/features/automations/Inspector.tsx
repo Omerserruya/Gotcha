@@ -16,6 +16,7 @@ import { Link } from '@/i18n/navigation';
 
 import { provisionWebhook } from './automation-actions';
 import {
+  buttonsOf,
   cartFirstSend,
   changeRefusal,
   changeType,
@@ -23,10 +24,13 @@ import {
   TRIGGER_NODE,
   UNREACHABLE_HANDLE,
   VIA_TYPES,
+  outputsOf,
   removeStep,
   viaOf,
+  withButtonStep,
   type ChangeRefusal,
   type Graph,
+  type StepButton,
 } from './graph';
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
@@ -280,6 +284,8 @@ export function Inspector({
             variables={variables}
             choices={choices}
             trigger={trigger}
+            graph={graph}
+            onGraph={onGraph}
           />
         </>
       )}
@@ -684,9 +690,14 @@ function StepFields({
   variables,
   choices,
   trigger,
+  graph,
+  onGraph,
 }: {
   /** The automation's trigger: which accounts a hand-over here can come from. */
   readonly trigger?: Trigger;
+  /** The canvas, for a step whose settings change its branches (buttons, A5). */
+  readonly graph?: Graph;
+  readonly onGraph?: (graph: Graph) => void;
   readonly node: AutomationNode;
   readonly set: (patch: Record<string, unknown>) => void;
   readonly variables: readonly string[];
@@ -710,6 +721,17 @@ function StepFields({
         </>
       );
     case 'send_buttons':
+      // A5/A7 (Omer, 01.12): its own branches, a type per button, each channel's limits.
+      return (
+        <>
+          <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+          {graph && onGraph ? (
+            <ButtonsEditor node={node} graph={graph} onGraph={onGraph} trigger={trigger} />
+          ) : null}
+          <Off label={t('inspector.smsFallback')} />
+          <Off label={t('inspector.headerImage')} />
+        </>
+      );
     case 'send_list': {
       const isList = node.type === 'send_list';
       const key = isList ? 'options' : 'buttons';
@@ -1802,5 +1824,221 @@ function HandoverSection({
         </>
       ) : null}
     </section>
+  );
+}
+
+/** What a buttons step may hold on the channels its trigger can reach (A7, Backend). */
+export function buttonRules(trigger: Trigger | undefined): {
+  /** WhatsApp is not ruled out: up to 3 replies, or one link alone. */
+  readonly whatsapp: boolean;
+  /** Instagram or Messenger: up to 3, replies and links together. */
+  readonly meta: boolean;
+  /** A link button can go at all: WhatsApp, Instagram or Messenger, and not a comment's private reply. */
+  readonly links: boolean;
+} {
+  const named = strs(trigger?.config.channels);
+  const type = trigger?.type ?? '';
+  const reach = named.length > 0 ? named : (CHANNELS_OF[type] ?? TRIGGER_CHANNELS);
+  const whatsapp = reach.includes('WHATSAPP');
+  const meta = reach.includes('INSTAGRAM') || reach.includes('MESSENGER');
+  return { whatsapp, meta, links: (whatsapp || meta) && type !== 'comment_received' };
+}
+
+const HTTPS = /^https:\/\/[^\s/$.?#].[^\s]*$/i;
+
+/**
+ * ★★ A5/A7 (Omer, 01.12; Backend 7ce4bb3f, 3d364b64): a buttons step's
+ * buttons. Each is a reply (its own branch on the canvas) or a link (opens
+ * it; Meta sends no tap, so no branch). The limits of every channel the
+ * trigger can reach are said, and broken ones are said at the button - the
+ * route refuses them on publish too. While it waits for a tap: a set time,
+ * after which "No reply" is a branch of its own.
+ *
+ * A step with a plain line on (every existing one, to a "wait for reply")
+ * keeps that shape and says so: its branches are on the wait. Anything that
+ * would drop a branch with steps on it (a button removed, made a link, the
+ * wait cleared) asks first, naming how many steps go with it.
+ */
+function ButtonsEditor({
+  node,
+  graph,
+  onGraph,
+  trigger,
+}: {
+  readonly node: AutomationNode;
+  readonly graph: Graph;
+  readonly onGraph: (graph: Graph) => void;
+  readonly trigger?: Trigger;
+}) {
+  const t = useTranslations('automations');
+  const [pending, setPending] = useState<{ readonly graph: Graph; readonly lost: number } | null>(
+    null,
+  );
+  const buttons = buttonsOf(node);
+  const rules = buttonRules(trigger);
+  const legacy = outputsOf(node, graph).join() === 'next';
+  const links = buttons.filter((b) => b.type === 'url');
+  const replies = buttons.filter((b) => b.type !== 'url');
+  const minutes = typeof node.data.timeoutMinutes === 'number' ? node.data.timeoutMinutes : 0;
+
+  const change = (patch: Parameters<typeof withButtonStep>[2]) => {
+    const made = withButtonStep(graph, node.id, patch);
+    if (made.lost > 0) setPending(made);
+    else {
+      setPending(null);
+      onGraph(made.graph);
+    }
+  };
+  const replace = (id: string, next: Partial<StepButton>) =>
+    change({ buttons: buttons.map((b) => (b.id === id ? { ...b, ...next } : b)) });
+
+  return (
+    <>
+      <span className={styles.fieldLabel}>{t('inspector.buttons', { max: LIMITS.buttons })}</span>
+      {buttons.map((b, i) => {
+        const isLink = b.type === 'url';
+        const badUrl = isLink && (b.url ?? '').trim() !== '' && !HTTPS.test((b.url ?? '').trim());
+        return (
+          <div key={b.id} className={styles.buttonRow} data-testid={`inspector-button-${i}`}>
+            <span className={styles.option}>
+              {rules.links ? (
+                <select
+                  value={isLink ? 'url' : 'reply'}
+                  aria-label={t('inspector.buttonType', { n: i + 1 })}
+                  onChange={(e) =>
+                    replace(
+                      b.id,
+                      e.target.value === 'url'
+                        ? { type: 'url', url: b.url ?? '' }
+                        : { type: 'reply', url: undefined },
+                    )
+                  }
+                  data-testid={`inspector-button-type-${i}`}
+                >
+                  <option value="reply">{t('inspector.buttonKind.reply')}</option>
+                  <option value="url">{t('inspector.buttonKind.url')}</option>
+                </select>
+              ) : null}
+              <input
+                value={b.title ?? ''}
+                maxLength={LIMITS.buttonTitle}
+                aria-label={t('inspector.optionTitle', { n: i + 1 })}
+                onChange={(e) => replace(b.id, { title: e.target.value })}
+                dir="auto"
+                data-testid={`inspector-option-${i}`}
+              />
+              <button
+                type="button"
+                className={styles.iconButton}
+                onClick={() => change({ buttons: buttons.filter((x) => x.id !== b.id) })}
+                aria-label={t('inspector.removeOption', { n: i + 1 })}
+                data-testid={`inspector-button-remove-${i}`}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+            {isLink ? (
+              <input
+                value={b.url ?? ''}
+                placeholder="https://"
+                dir="ltr"
+                inputMode="url"
+                aria-label={t('inspector.buttonUrl', { n: i + 1 })}
+                aria-invalid={badUrl || undefined}
+                onChange={(e) => replace(b.id, { url: e.target.value })}
+                data-testid={`inspector-button-url-${i}`}
+              />
+            ) : null}
+            <span
+              className={badUrl ? styles.buttonProblem : styles.quiet}
+              data-testid={`inspector-button-note-${i}`}
+            >
+              {badUrl
+                ? t('inspector.buttonRules.badUrl')
+                : isLink
+                  ? t('inspector.buttonRules.linkNoBranch')
+                  : legacy
+                    ? t('inspector.newBranch')
+                    : t('inspector.buttonRules.ownBranch')}
+            </span>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className={styles.textButton}
+        disabled={buttons.length >= LIMITS.buttons}
+        title={
+          buttons.length >= LIMITS.buttons
+            ? t('inspector.atMost', { max: LIMITS.buttons })
+            : undefined
+        }
+        onClick={() =>
+          change({ buttons: [...buttons, { id: crypto.randomUUID(), type: 'reply', title: '' }] })
+        }
+        data-testid="inspector-add-option"
+      >
+        {t('inspector.addButton')}
+      </button>
+
+      {/* A7: what each channel the trigger reaches allows, then what breaks it here. */}
+      <ul className={styles.buttonRules} data-testid="inspector-button-rules">
+        {rules.whatsapp ? <li>{t('inspector.buttonRules.whatsapp')}</li> : null}
+        {rules.meta ? <li>{t('inspector.buttonRules.meta')}</li> : null}
+        {!rules.links ? <li>{t('inspector.buttonRules.noLinks')}</li> : null}
+      </ul>
+      {rules.whatsapp && links.length > 1 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.oneLink')}
+        </p>
+      ) : rules.whatsapp && links.length > 0 && replies.length > 0 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.linkAlone')}
+        </p>
+      ) : null}
+
+      {legacy ? (
+        <p className={styles.quiet} data-testid="inspector-buttons-legacy">
+          {t('inspector.buttonRules.legacy')}
+        </p>
+      ) : (
+        <Duration
+          label={t('inspector.buttonRules.waitUpTo')}
+          ms={minutes * UNITS.minutes}
+          onChange={(ms) => {
+            const next = Math.round(ms / UNITS.minutes);
+            change({ timeoutMinutes: next > 0 ? Math.min(next, 7 * 24 * 60) : undefined });
+          }}
+          testid="inspector-button-timeout"
+        />
+      )}
+      {!legacy && minutes === 0 ? (
+        <p className={styles.quiet} data-testid="inspector-button-timeout-note">
+          {t('inspector.buttonRules.noTimeout')}
+        </p>
+      ) : null}
+
+      {pending ? (
+        <div className={styles.confirm} role="alert" data-testid="inspector-button-confirm">
+          <p>{t('inspector.buttonRules.dropBranch', { count: pending.lost })}</p>
+          <span className={styles.confirmActions}>
+            <button type="button" className={styles.secondary} onClick={() => setPending(null)}>
+              {t('inspector.keep')}
+            </button>
+            <button
+              type="button"
+              className={styles.danger}
+              onClick={() => {
+                onGraph(pending.graph);
+                setPending(null);
+              }}
+              data-testid="inspector-button-confirm-yes"
+            >
+              {t('inspector.remove')}
+            </button>
+          </span>
+        </div>
+      ) : null}
+    </>
   );
 }

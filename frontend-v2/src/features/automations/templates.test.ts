@@ -135,10 +135,15 @@ describe('★ the cart and the ad (Backend 972ae66d)', () => {
     const graph = templateOf('fromAd')!.build!(words, newId);
     const ask = graph.nodes[1]!;
     expect(ask.data.buttons).toEqual([
-      { id: 'prices', title: 'Prices' },
-      { id: 'talk', title: 'Talk to us' },
+      { id: 'prices', type: 'reply', title: 'Prices' },
+      { id: 'talk', type: 'reply', title: 'Talk to us' },
     ]);
-    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, 'btn:talk']);
+    // A5: the buttons step branches on itself - no "wait for reply" between.
+    expect(graph.nodes.map((x) => x.type)).not.toContain('wait_for_reply');
+    expect(graph.edges.map((e) => [e.source, e.sourceHandle])).toEqual([
+      ['trigger', null],
+      [ask.id, 'btn:talk'],
+    ]);
   });
 });
 
@@ -156,16 +161,17 @@ describe('★★ missed call and comment (Backend 742bb030, 612ffb17)', () => {
       'automation_trigger',
       'send_comment_reply',
       'send_buttons',
-      'wait_for_reply',
       'send_message_text',
       'hand_to_ai',
     ]);
     expect(graph.nodes[1]!.data).toEqual({ mode: 'text', text: 'Sent you a DM!' });
     expect(graph.nodes[2]!.data).toEqual({
       text: 'Want the price list?',
-      buttons: [{ id: 'yes', title: 'Yes' }],
+      buttons: [{ id: 'yes', type: 'reply', title: 'Yes' }],
+      timeoutMinutes: 30,
     });
-    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, null, 'btn:yes', 'reply']);
+    // A5: "Yes" and any other reply branch on the buttons step itself.
+    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, 'btn:yes', 'other']);
     // No answer in time ends the run: nobody who did not answer is handed over.
     expect(graph.edges.some((e) => e.sourceHandle === 'timeout')).toBe(false);
     // The price list and the employee are the author's; the rest is written.

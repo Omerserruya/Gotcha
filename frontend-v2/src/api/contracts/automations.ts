@@ -191,6 +191,12 @@ export const ISSUE_CODES = [
   'too_many_options',
   'title_too_long',
   'duplicate_button',
+  // A7 (Backend 7ce4bb3f): a buttons step's link buttons, and its branches (A5).
+  'too_many_url_buttons',
+  'mixed_button_types',
+  'invalid_button_url',
+  'url_buttons_not_supported',
+  'buttons_next_with_branches',
   'channel_not_supported',
   'no_customer_on_path',
   'node_unavailable',

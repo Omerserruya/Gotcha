@@ -275,21 +275,16 @@ describe('★★ AU9 - a step on a line, between two steps', () => {
       expect(freeHandles(step, made.graph)).toEqual([]);
     });
 
-    it('★ the menu: buttons, then the wait - each button, a typed reply and the timeout reach the AI', () => {
+    it('★★ A5 (Omer, 01.12): buttons branch on themselves - each button and any other reply reach the AI', () => {
       const r = route();
       let n = 0;
       const id = () => `n${++n}`;
       const withButtons = insertBetween(r, r.edges[0]!, 'send_buttons', id, plain)!;
       const buttons = withButtons.graph.nodes.find((x) => x.id === withButtons.id)!;
       const b1 = (buttons.data.buttons as { id: string }[])[0]!.id;
-      // Buttons are a plain step: one line on, as before.
-      expect(into(withButtons, 'ai')).toEqual([null]);
-      const line = withButtons.graph.edges.find((e) => e.source === withButtons.id)!;
-      expect(insertRefusal(withButtons.graph, line, 'wait_for_reply', plain)).toBeNull();
-      const made = insertBetween(withButtons.graph, line, 'wait_for_reply', id, plain)!;
-      expect(into(made, 'ai')).toEqual([`btn:${b1}`, 'reply', 'timeout']);
-      const wait = made.graph.nodes.find((x) => x.id === made.id)!;
-      expect(freeHandles(wait, made.graph)).toEqual([]);
+      // Every branch on, to where the line went; never a plain "next" beside them.
+      expect(into(withButtons, 'ai')).toEqual([`btn:${b1}`, 'other']);
+      expect(freeHandles(buttons, withButtons.graph)).toEqual([]);
     });
 
     it('a plain step keeps its one line; a cart’s "unreachable" exit stays free', () => {
