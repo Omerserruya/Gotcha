@@ -406,6 +406,17 @@ export interface InboundAdapter {
   extractHistorySync?(payload: any): NormalizedHistoryChunk[];
 }
 
+/**
+ * A send's Meta message tag (2026-12-01): HUMAN_AGENT, a reply a person typed in the inbox 24 hours to 7 days after the
+ * customer's last message (Instagram, Messenger; reply-window.ts). Other adapters ignore it.
+ */
+export interface OutboundSendOptions { tag?: "HUMAN_AGENT" }
+/** The Messenger/Instagram body fields for a send: tagged, or a plain response (`plain` null leaves the type out). */
+export function metaMessagingType(send: OutboundSendOptions | undefined, plain: "RESPONSE" | null): Record<string, string> {
+  if (send?.tag === "HUMAN_AGENT") return { messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT" };
+  return plain ? { messaging_type: plain } : {};
+}
+
 export interface OutboundAdapter {
   channel: ChannelType;
   sendTextMessage(
@@ -433,6 +444,8 @@ export interface OutboundAdapter {
      * email", which is also the only correct reading for every other channel.
      */
     emailThread?: EmailThreadContext,
+    /** How Meta should treat the send (Instagram, Messenger): the Human Agent tag for a person's reply after 24 hours. */
+    send?: OutboundSendOptions,
   ): Promise<string | null>;
   /**
    * "Typing..." on the customer's screen while a reply is prepared (reply engine v3, 2026-11-23). Optional:
@@ -476,7 +489,8 @@ export interface OutboundAdapter {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     fileName?: string,
-    caption?: string
+    caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null>;
   sendTemplateMessage?(
     credentials: ChannelCredentials,

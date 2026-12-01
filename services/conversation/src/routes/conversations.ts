@@ -233,7 +233,7 @@ router.get("/:id", async (req: Request, res: Response) => {
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     // What may be sent now (B7): free text, a template only, or nothing.
     // null if it cannot be read; the send routes still decide.
-    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id])).catch((err: any) => {
+    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id], undefined, undefined, { human: true })).catch((err: any) => {
       console.warn("[conversations] reply window unavailable:", err?.message);
       return new Map();
     });

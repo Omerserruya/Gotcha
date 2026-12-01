@@ -470,7 +470,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
     }),
     // What may be sent now (B7), one query for the page. null if unreadable.
     // Through a promise so even a synchronous throw stays decoration.
-    Promise.resolve().then(() => replyWindowsFor(tenantId, rows.map((c) => c.id))).catch((err) => {
+    Promise.resolve().then(() => replyWindowsFor(tenantId, rows.map((c) => c.id), undefined, undefined, { human: true })).catch((err) => {
       console.warn("[conversations] reply windows unavailable:", (err as Error)?.message);
       return new Map<string, ReplyWindow>();
     }),

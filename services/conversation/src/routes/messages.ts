@@ -234,6 +234,8 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
       body,
       messageType: messageType || "text",
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       // The PROVIDER's id, not ours. This is what the channel needs to render
       // the quote on the customer's phone.
@@ -489,6 +491,8 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
       body: caption || "",
       messageType,
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       mediaUrl,
       publicBaseUrl,

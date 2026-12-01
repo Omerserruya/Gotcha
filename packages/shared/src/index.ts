@@ -125,6 +125,7 @@ export {
   parseHeaderBlock,
 } from "./channels";
 export type {
+  OutboundSendOptions,
   EmailThreadContext,
   EmailMessageMeta,
   EmailThreadSourceMessage,
@@ -1423,6 +1424,8 @@ export { isWorkspaceDay, dayStart, dayOf, nextWorkspaceDay, workspaceDayWindow }
 // The customer-service window (WhatsApp 24h then template only; Instagram/Messenger 24h then closed).
 export {
   REPLY_WINDOW_MS,
+  HUMAN_AGENT_WINDOW_MS,
+  humanAgentTagOn,
   hasReplyWindow,
   replyWindowFor,
   sendAllowed,

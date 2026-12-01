@@ -9,6 +9,7 @@ import type {
   ChannelCredentials,
 } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
+import { metaMessagingType, type OutboundSendOptions } from "./types";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Unversioned: graph.instagram.com (Instagram Login) rejects version-prefixed paths.
@@ -245,7 +246,10 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     credentials: ChannelCredentials,
     _accountExternalId: string,
     recipientId: string,
-    text: string
+    text: string,
+    _replyToExternalId?: string,
+    _emailThread?: unknown,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const response = await axios.post(
@@ -253,6 +257,7 @@ export const instagramOutboundAdapter: OutboundAdapter = {
         {
           recipient: { id: recipientId },
           message: { text },
+          ...metaMessagingType(send, null),
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
       );
@@ -301,7 +306,8 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     _fileName?: string,
-    _caption?: string
+    _caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const attachmentType = mediaType === "document" ? "file" : mediaType;
@@ -309,6 +315,7 @@ export const instagramOutboundAdapter: OutboundAdapter = {
         `${igBase(credentials)}/me/messages`,
         {
           recipient: { id: recipientId },
+          ...metaMessagingType(send, null),
           message: {
             attachment: {
               type: attachmentType,

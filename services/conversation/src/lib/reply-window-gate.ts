@@ -5,7 +5,8 @@ import { hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed,
  * it be sent through this conversation's customer-service window? A refusal is
  * a 409 the composer can act on: TEMPLATE_REQUIRED (WhatsApp, send a template)
  * or REPLY_WINDOW_CLOSED (Instagram/Messenger, nothing until the customer
- * writes), with the window itself. Nothing is stored for a refused send.
+ * writes), or HUMAN_AGENT_WINDOW_CLOSED (a person, past the 7 days of Meta's
+ * Human Agent window, HUMAN_AGENT_TAG on), with the window itself. Nothing is stored for a refused send.
  *
  * Fails open: if the window cannot be read, the reply goes ahead and the
  * outgoing worker (and Meta) still decide.
@@ -25,7 +26,8 @@ export async function replyWindowRefusal(conversation: {
       channelAccountId: conversation.channelAccountId,
       customerExternalId: conversation.customerExternalId,
     });
-    const window = replyWindowFor(channel, last);
+    // A person writes here (the inbox send routes): Meta's Human Agent window counts (HUMAN_AGENT_TAG).
+    const window = replyWindowFor(channel, last, new Date(), { human: true });
     // This route sends free text or media, never a template (that is
     // POST /:id/messages/template), whatever messageType the client claims.
     const verdict = sendAllowed(window, "text");

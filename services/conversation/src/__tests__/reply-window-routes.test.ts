@@ -5,7 +5,7 @@
  * composer can offer a template or say why. No message row, no queued send,
  * no stored upload. The rule is packages/shared lib/reply-window.ts.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
@@ -202,5 +202,30 @@ describe("★ templates in a conversation", () => {
   it("Instagram: 400, templates are WhatsApp only", async () => {
     H.prisma.conversation.findFirst.mockResolvedValue(on("INSTAGRAM", "1031990639501705"));
     expect((await sendTpl({ templateId: "ok" })).body.code).toBe("TEMPLATES_WHATSAPP_ONLY");
+  });
+});
+
+describe("★ Meta's Human Agent window (HUMAN_AGENT_TAG on, 2026-12-01)", () => {
+  beforeEach(() => { process.env.HUMAN_AGENT_TAG = "on"; });
+  afterEach(() => { delete process.env.HUMAN_AGENT_TAG; });
+  it("a person's reply on Instagram at 30h is accepted and queued as a person's (humanAgent)", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("INSTAGRAM", "1031990639501705"));
+    H.lastInbound = hoursAgo(30);
+    const r = await send();
+    expect(r.status).toBe(201);
+    expect(H.queue.add.mock.calls[0][1]).toMatchObject({ channel: "INSTAGRAM", humanAgent: true });
+  });
+  it("Messenger after 8 days: 409 HUMAN_AGENT_WINDOW_CLOSED, nothing written", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("MESSENGER", "psid_1"));
+    H.lastInbound = hoursAgo(8 * 24);
+    const r = await send();
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "HUMAN_AGENT_WINDOW_CLOSED", replyWindow: { open: false, humanAgentExpired: true } });
+    expect(H.messageCreate).not.toHaveBeenCalled();
+  });
+  it("WhatsApp is unchanged: a template is still required at 30h", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("WHATSAPP"));
+    H.lastInbound = hoursAgo(30);
+    expect((await send()).body.code).toBe("TEMPLATE_REQUIRED");
   });
 });
