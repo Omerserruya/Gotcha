@@ -143,6 +143,8 @@ export function QueueMenu({
     action: (id: string) => Promise<VerbResult>,
     landsOn?: InboxView,
     said?: (count: number) => string,
+    /** Say where it went, never go there: "Return to AI" keeps the agent on their list (I2). */
+    stay = false,
   ) => {
     setBusy(true);
     setNotice(null);
@@ -161,7 +163,7 @@ export function QueueMenu({
     if (done === ids.length) {
       if (said) setNotice(said(done));
       if (landsOn === undefined) return;
-      if (ids.length === 1) {
+      if (ids.length === 1 && !stay) {
         router.push(
           { pathname: '/inbox', query: inboxQuery({ view: landsOn, channel: null, c: ids[0] }) },
           { scroll: false },
@@ -309,7 +311,13 @@ export function QueueMenu({
               data-testid="menu-back-to-ai"
               disabled={busy}
               onSelect={() =>
-                void run(plan.backToAi, returnToAi, viewAfter('returnToAi', meId !== null))
+                void run(
+                  plan.backToAi,
+                  returnToAi,
+                  viewAfter('returnToAi', meId !== null),
+                  undefined,
+                  true,
+                )
               }
             >
               <Bot size={13} aria-hidden="true" />
