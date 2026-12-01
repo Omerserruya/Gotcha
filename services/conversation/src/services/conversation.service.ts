@@ -4,6 +4,7 @@ import { getInternalServiceKey, readDurableSetting, recordHandover, employeeForC
 import { randomUUID } from "crypto";
 import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
+import { withIdentity } from "../lib/socket-bridge";
 import { visibilityClause } from "../lib/conversation-visibility";
 // The handler's queue clause, deep-imported from its import-free file (as the visibility rule is).
 import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
@@ -1107,8 +1108,15 @@ export async function getHistoryByCustomerExternalId(
   });
 }
 
-function emitToTenant(tenantId: string, event: string, data: any) {
-  try { getIO().to(`tenant:${tenantId}`).emit(event, data); } catch {}
+/**
+ * The direct emit carries the frame's identity too (2026-12-01, I3: a customer had to refresh to see the list move):
+ * the client drops a frame it cannot attribute to its workspace, and only the bus copy got tenantId (socket-bridge
+ * withIdentity), so a bus that failed or lagged left the list stale. Exported for the test.
+ */
+export function emitToTenant(tenantId: string, event: string, data: any) {
+  const frame = { event, tenantId, data: data && typeof data === "object" && !Array.isArray(data) ? { ...data } : data };
+  withIdentity(frame);
+  try { getIO().to(`tenant:${tenantId}`).emit(event, frame.data); } catch {}
   publishEvent({ event, tenantId, data }).catch(() => {});
 }
 
