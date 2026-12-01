@@ -95,7 +95,10 @@
       "missing": "The text is needed.",
       "forbidden": "Only an admin can edit templates.",
       "not_found": "This template is no longer here.",
-      "failed": "That didn’t go through. Try again."
+      "failed": "That didn’t go through. Try again.",
+      "in_review": "WhatsApp is reviewing it. It can be changed once the review is done.",
+      "no_number": "No connected WhatsApp number can reach WhatsApp for this. Connect one in Channels.",
+      "unreachable": "WhatsApp didn’t answer, so nothing changed. Try again in a moment."
     }
   },
   "remove": {
@@ -108,7 +111,10 @@
       "missing": "That didn’t go through. Try again.",
       "forbidden": "Only an admin can delete templates.",
       "not_found": "This template is no longer here.",
-      "failed": "That didn’t go through. Try again."
+      "failed": "That didn’t go through. Try again.",
+      "in_review": "WhatsApp is reviewing it. It can be changed once the review is done.",
+      "no_number": "No connected WhatsApp number can reach WhatsApp for this. Connect one in Channels.",
+      "unreachable": "WhatsApp didn’t answer, so nothing changed. Try again in a moment."
     }
   }
 }

@@ -89,6 +89,31 @@ describe('★★ I5: edit at the wire (PATCH /api/templates/:id)', () => {
   });
 });
 
+describe('★ Backend’s other refusals (01.12)', () => {
+  it('★ in review, no number to reach Meta, Meta not answering: each said as itself', async () => {
+    patch.mockRejectedValue(
+      new ApiError({ kind: 'conflict', status: 409, developerMessage: 'template_in_review' }),
+    );
+    expect(await updateTemplate('t1', { body: 'Hi', footer: '' })).toMatchObject({
+      reason: 'in_review',
+    });
+    del.mockRejectedValue(
+      new ApiError({ kind: 'conflict', status: 409, developerMessage: 'no_whatsapp_channel' }),
+    );
+    expect(await deleteTemplate('t1')).toMatchObject({ reason: 'no_number' });
+    patch.mockRejectedValue(
+      new ApiError({ kind: 'server', status: 502, developerMessage: 'meta_unreachable' }),
+    );
+    expect(await updateTemplate('t1', { body: 'Hi', footer: '' })).toMatchObject({
+      reason: 'unreachable',
+    });
+    patch.mockRejectedValue(new ApiError({ kind: 'conflict', status: 409 }));
+    expect(await updateTemplate('t1', { body: 'Hi', footer: '' })).toMatchObject({
+      reason: 'failed',
+    });
+  });
+});
+
 describe('★★ I6: delete at the wire (DELETE /api/templates/:id)', () => {
   it('★★ deleted', async () => {
     expect(await deleteTemplate('t1')).toEqual({ ok: true });

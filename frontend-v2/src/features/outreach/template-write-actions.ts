@@ -19,7 +19,14 @@ export type TemplateWriteResult =
   | { readonly ok: false; readonly reason: 'meta'; readonly message: string }
   | {
       readonly ok: false;
-      readonly reason: 'missing' | 'forbidden' | 'not_found' | 'failed';
+      readonly reason:
+        | 'missing'
+        | 'forbidden'
+        | 'not_found'
+        | 'in_review'
+        | 'no_number'
+        | 'unreachable'
+        | 'failed';
     };
 
 function refusal(cause: unknown, event: string): TemplateWriteResult {
@@ -27,6 +34,16 @@ function refusal(cause: unknown, event: string): TemplateWriteResult {
     const said = cause.userMessage?.trim();
     if (cause.status === 422 && cause.developerMessage === 'meta_error' && said) {
       return { ok: false, reason: 'meta', message: said };
+    }
+    // Backend (01.12): Meta takes no edit while it reviews; no connected number reaches Meta; Meta did not answer.
+    if (cause.status === 409 && cause.developerMessage === 'template_in_review') {
+      return { ok: false, reason: 'in_review' };
+    }
+    if (cause.status === 409 && cause.developerMessage === 'no_whatsapp_channel') {
+      return { ok: false, reason: 'no_number' };
+    }
+    if (cause.status === 502 && cause.developerMessage === 'meta_unreachable') {
+      return { ok: false, reason: 'unreachable' };
     }
     if (cause.status === 400) return { ok: false, reason: 'missing' };
     if (cause.status === 403) return { ok: false, reason: 'forbidden' };
