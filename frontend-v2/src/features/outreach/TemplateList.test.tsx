@@ -27,6 +27,14 @@ vi.mock('./DuplicateTemplate', () => ({
     </button>
   ),
 }));
+/* Delete is a client island too (I6); its own test is template-edit.test.tsx. */
+vi.mock('./DeleteTemplate', () => ({
+  DeleteTemplate: ({ id, atMeta }: { id: string; atMeta: boolean }) => (
+    <button type="button" data-testid="template-delete" data-id={id} data-at-meta={String(atMeta)}>
+      Delete
+    </button>
+  ),
+}));
 vi.mock('@/i18n/navigation', () => ({
   Link: ({
     href,
@@ -303,5 +311,35 @@ describe('★ "Filled in from" is one sentence', () => {
     expect(screen.getByTestId('template-filled-from')).toHaveTextContent(
       /^The customer, the product and when they asked$/,
     );
+  });
+});
+
+describe('★★ I5/I6: edit and delete, from the preview (Omer, 01.12)', () => {
+  it('★★ approved: Edit opens its drawer, and Delete says it goes from WhatsApp too', async () => {
+    render(await TemplatePreview({ group: templateGroups([template()])[0]! }));
+    expect(screen.getByTestId('template-edit')).toHaveAttribute(
+      'href',
+      '/outreach/templates?template=t1&editing=1',
+    );
+    expect(screen.getByTestId('template-delete')).toHaveAttribute('data-at-meta', 'true');
+  });
+
+  it("★ a draft: Edit, and Delete is a draft's", async () => {
+    render(await TemplatePreview({ group: templateGroups([template({ status: 'DRAFT' })])[0]! }));
+    expect(screen.getByTestId('template-edit').tagName).toBe('A');
+    expect(screen.getByTestId('template-delete')).toHaveAttribute('data-at-meta', 'false');
+  });
+
+  it('★★ in review at Meta: Edit is drawn, not live, and says when it will be', async () => {
+    render(
+      await TemplatePreview({
+        group: templateGroups([template({ status: 'PENDING_APPROVAL' })])[0]!,
+      }),
+    );
+    const edit = screen.getByTestId('template-edit');
+    expect(edit.tagName).toBe('SPAN');
+    expect(edit).toHaveAttribute('aria-disabled', 'true');
+    expect(edit).toHaveAttribute('title', templates.edit.inReview);
+    expect(screen.getByTestId('template-delete')).toBeInTheDocument();
   });
 });
