@@ -272,16 +272,35 @@ async function usableTemplates(tenantId: string, conversation: { channel: string
   });
 }
 
+/**
+ * The template the number reopens a conversation with (Omer I4, 2026-12-01): its own setting
+ * (channelAccount.platformMeta.reopenTemplateId) when that template is still usable here, else GOTCHA's own reopen
+ * template (gotcha_reopen, in the conversation's language first), else none. The picker starts on it.
+ */
+export async function reopenDefault(tenantId: string, conversation: { channelAccountId: string | null; detectedLocale?: string | null }, templates: Array<{ id: string; name: string; language: string }>): Promise<string | null> {
+  if (!templates.length) return null;
+  const account: any = conversation.channelAccountId
+    ? await prisma.channelAccount.findFirst({ where: { id: conversation.channelAccountId, tenantId }, select: { platformMeta: true } }).catch(() => null)
+    : null;
+  const chosen = typeof account?.platformMeta?.reopenTemplateId === "string" ? account.platformMeta.reopenTemplateId : null;
+  if (chosen && templates.some((t) => t.id === chosen)) return chosen;
+  const own = templates.filter((t) => t.name === "gotcha_reopen");
+  const lang = String(conversation.detectedLocale ?? "").slice(0, 2).toLowerCase();
+  return (own.find((t) => String(t.language).toLowerCase().startsWith(lang) && lang) ?? own[0])?.id ?? null;
+}
+
 router.get("/:conversationId/reply-templates", async (req: Request, res: Response) => {
   try {
     const conversation = await prisma.conversation.findFirst({
       where: { id: req.params.conversationId as string, tenantId: req.tenantId! },
-      select: { channel: true, channelAccountId: true },
+      select: { channel: true, channelAccountId: true, detectedLocale: true } as any,
     });
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     const templates = await usableTemplates(req.tenantId!, conversation as any);
+    const defaultTemplateId = await reopenDefault(req.tenantId!, conversation as any, templates as any[]);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
+      defaultTemplateId,
       data: templates.map((t: any) => ({
         id: t.id,
         name: t.name,

@@ -12,6 +12,7 @@ import request from "supertest";
 const H = vi.hoisted(() => ({
   prisma: {
     conversation: { findFirst: vi.fn(), update: vi.fn() },
+    channelAccount: { findFirst: vi.fn(async () => ({ platformMeta: H.platformMeta })) },
     message: { findFirst: vi.fn(), findMany: vi.fn() },
     messageTemplate: {
       // Honours what the route asks for: approved, active, WhatsApp, this number or none.
@@ -23,6 +24,7 @@ const H = vi.hoisted(() => ({
     },
   },
   templates: [] as any[],
+  platformMeta: {} as any,
   queue: { add: vi.fn() },
   messageCreate: vi.fn(async (d: any) => ({ id: "m1", ...d })),
   lastInbound: null as Date | null,
@@ -72,7 +74,7 @@ const send = (body: any = { body: "Hi again" }) => request(app).post("/api/conve
 
 beforeEach(() => {
   vi.clearAllMocks();
-  H.lastInbound = null; H.lookupFails = false; H.lookups = [];
+  H.lastInbound = null; H.lookupFails = false; H.lookups = []; H.platformMeta = {};
   const t = (id: string, over: any = {}) => ({ id, tenantId: "t1", name: `tpl_${id}`, language: "he", category: "UTILITY", channel: "WHATSAPP", channelAccountId: "ca1", status: "APPROVED", isActive: true,
     body: "Hi {{1}}, we have a reply for you", headerType: null, headerContent: null, footer: null, buttons: [{ type: "QUICK_REPLY", text: "Continue" }], variables: [{ key: "1", sample: "there" }], ...over });
   H.templates = [
@@ -156,6 +158,19 @@ describe("★ templates in a conversation", () => {
     expect(r.status).toBe(200);
     expect(r.body.data.map((x: any) => x.id).sort()).toEqual(["ok", "unbound"]);
     expect(r.body.data.find((x: any) => x.id === "ok")).toMatchObject({ name: "tpl_ok", language: "he", placeholders: [{ key: "1", sample: "there" }] });
+  });
+
+  it("★ the number's reopen template is the picker's default; else GOTCHA's own (the conversation's language first); else none", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("WHATSAPP"));
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBeNull();
+    H.templates.push({ ...H.templates[0], id: "gr_en", name: "gotcha_reopen", language: "en" }, { ...H.templates[0], id: "gr_he", name: "gotcha_reopen", language: "he" });
+    H.prisma.conversation.findFirst.mockResolvedValue({ ...on("WHATSAPP"), detectedLocale: "he-IL" });
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("gr_he");
+    H.platformMeta = { reopenTemplateId: "unbound" };
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("unbound");
+    // A setting no longer usable here (another number's): GOTCHA's own again.
+    H.platformMeta = { reopenTemplateId: "other_number" };
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("gr_he");
   });
 
   it("not WhatsApp: an empty list", async () => {
