@@ -12,7 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
@@ -1969,6 +1969,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
   // No greeting again mid-conversation; before the trace counts what goes out.
   if (reply && !handoff) reply = withoutRepeatedGreeting(reply, history as any[], d.now());
+  // The business's own greeting word, when the reply opens with one its people never use (2026-12-01, Alea: "שלום" 16
+  // times against her "היי", "בוקר טוב"). Before the owner's opener, which is the owner's own words.
+  if (reply && !handoff) {
+    const g = withBusinessGreeting(reply, voiceGreetingWords((company as any)?.observedVoice));
+    if (g.swapped) { reply = g.text; (trace as any).voiceGreeting = "set"; }
+  }
   // The owner's style rules hold on what goes out (1b): each checked on the final text, set in code when it did not hold,
   // so a style rule can never turn into a hand-over. The trace says which held and which were set.
   if (reply && !handoff && ownerList) {
@@ -1983,6 +1989,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const withIt = withOwnerOpener(reply, opener, d.now(), !tz || tz === "UTC" ? DEFAULT_TIME_ZONE : tz);
     if (withIt !== reply) { reply = withIt; (trace as any).ownerOpener = true; }
     (trace as any).ownerStyle = { ...((trace as any).ownerStyle ?? {}), opener: (trace as any).ownerOpener ? "set" : "held" };
+  }
+  // Emoji as often as the business's people use them (2026-12-01, Alea: the bot 66% against 12%); an owner rule asking
+  // for emoji means some (OWNER_EMOJI_SHARE), never most. Taken out in code on what goes out, after the opener.
+  if (reply && !handoff) {
+    const learned = voiceEmojiShare((company as any)?.observedVoice);
+    const share = ownerAsksEmoji(ownerRules.rules) ? Math.max(learned ?? 0, OWNER_EMOJI_SHARE) : learned;
+    const prior = (history as any[]).filter((m) => String(m?.direction ?? "").toUpperCase() === "OUTBOUND").map((m) => String(m?.body ?? ""));
+    const e = withinEmojiShare(reply, prior, share);
+    if (e.cut) { reply = e.text; (trace as any).emojiCut = { share, prior: prior.length }; }
   }
   if ((trace as any).tooLong) (trace as any).tooLong.sentWords = String(reply ?? "").split(/\s+/).filter(Boolean).length;
   // The question the knowledge could not answer, on the hand-over turn only, for the knowledge gaps screen.

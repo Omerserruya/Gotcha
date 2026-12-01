@@ -2795,10 +2795,11 @@ describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over",
       expect(r.reply).not.toMatch(/P1/);
     }
   });
-  it("★ the length target never goes below a useful answer: 16 words at a 4-word voice (2026-11-30, from 30), a listed answer exempt", async () => {
+  it("★ the length target is the business's own 2N + 2, with a floor of 8 (2026-12-01, from 16), a listed answer exempt", async () => {
     const { tooLongLimit, tooLongForVoice, VOICE_LENGTH_FLOOR } = await import("../services/historical-intelligence/voice-examples");
-    expect(VOICE_LENGTH_FLOOR).toBe(16);
-    expect(tooLongLimit(4, VOICE_LENGTH_FLOOR)).toBe(16);
+    expect(VOICE_LENGTH_FLOOR).toBe(8);
+    expect(tooLongLimit(4, VOICE_LENGTH_FLOOR)).toBe(10);
+    expect(tooLongLimit(2, VOICE_LENGTH_FLOOR)).toBe(8);
     // A careful-machine reply with nothing she asked for in it is too long now (Amazonas: 25 words against their 4).
     expect(tooLongForVoice("לפי מה שאני רואה כרגע במערכת המוצר הזה נמצא אצלנו במלאי ואפשר להזמין אותו דרך האתר שלנו בכל שעה ביום או בלילה בקלות", 4, { incoming: "יש את זה?", floor: VOICE_LENGTH_FLOOR })).toBe(true);
     expect(tooLongLimit(20, VOICE_LENGTH_FLOOR)).toBe(42);

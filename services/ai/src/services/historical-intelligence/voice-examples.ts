@@ -221,9 +221,10 @@ export function voiceMedianWords(voice: string | null | undefined): number | nul
  * Never below a useful answer (2026-11-29, prod Teva: a learned voice of about 4 words a message made the limit 10, and
  * normal answers failed as "far longer" and were cut or handed over): the voice sets the length above this floor.
  */
-// 16 since 2026-11-30 (Omer, brand voice: the bot's replies ran 3 to 6 times the people's; Amazonas 25 words against
-// their 4). An answer that carries what she asked (facts, a list) is still exempt in tooLongForVoice.
-export const VOICE_LENGTH_FLOOR = 16;
+// 16 on 2026-11-30 (Omer, brand voice: the bot's replies ran 3 to 6 times the people's; Amazonas 25 words against
+// their 4), 8 on 2026-12-01: the replay showed 16 sat above where the bot already was (Alea 11 vs 5, Smoovee 17 vs 5).
+// An answer that carries what she asked (facts, a list) is still exempt in tooLongForVoice. VOICE_LENGTH_FLOOR tunes it.
+export const VOICE_LENGTH_FLOOR = Math.max(4, Number(process.env.VOICE_LENGTH_FLOOR || 8));
 /** 2N + 2 words; with a floor (v3 passes VOICE_LENGTH_FLOOR), never below it. */
 export function tooLongLimit(medianWords: number, floor = 0): number {
   return Math.max(floor, 2 * medianWords + 2);
@@ -254,6 +255,75 @@ export function tooLongForVoice(reply: string, medianWords: number | null | unde
   const asksHave = ASKS_FOR_FACTS.test(incoming) || /^(?:ו?יש|have you got|do you have)\b/iu.test(incoming) || /^ו?יש\s/u.test(incoming);
   if (asksHave && (text.match(/[,،]/g) ?? []).length >= 2 && n <= 2 * tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   return true;
+}
+
+// ── Emoji, as often as the business uses them (2026-12-01: Alea's bot 66% against her people's 12%) ──
+
+const EMOJI_ALL = /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u200D\uFE0F]/gu;
+/** The voice's emoji line, from the share of the people's replies with an emoji. */
+export function voiceEmojiLine(agentReplies: string[], minReplies = 20): string | null {
+  const xs = agentReplies.map((r) => String(r ?? "").trim()).filter(Boolean);
+  if (xs.length < minReplies) return null;
+  return `- Emoji: in ${Math.round((xs.filter((x) => EMOJI.test(x)).length / xs.length) * 100)}% of their replies.`;
+}
+/**
+ * The share (0 to 100) of the business's replies that carry an emoji: the measured line, else a share the learned
+ * guidance states beside the word emoji ("emoji in about 12% of messages"). Null when the voice says neither.
+ */
+export function voiceEmojiShare(voice: string | null | undefined): number | null {
+  const v = String(voice ?? "");
+  const m = /^- Emoji: in (\d+)% of their replies/m.exec(v);
+  if (m) return Number(m[1]);
+  const g = /(?:emoji|אימוג'?י|אמוג'?י)[^.\n]{0,60}?(\d{1,3})\s*%|(\d{1,3})\s*%[^.\n]{0,60}?(?:emoji|אימוג'?י|אמוג'?י)/i.exec(v);
+  const n = g ? Number(g[1] ?? g[2]) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+/** The owner asked for emoji (a rule like "להוסיף אמוג'ים"): some, never most. */
+export const OWNER_EMOJI_SHARE = 25;
+export function ownerAsksEmoji(rules: string[] | null | undefined): boolean {
+  return (rules ?? []).some((r) => /(?:emoji|אימוג|אמוג)/i.test(String(r)) && !/(?:בלי|ללא|אל ת|לא ל|no |without|never)/i.test(String(r)));
+}
+/**
+ * This reply may carry an emoji only while the conversation's replies with one stay at the business's share: with
+ * prior replies P of which E had one, an emoji now is allowed when (E + 1) / (P + 1) is at most the share. Else the
+ * emoji are taken out in code (safe: an emoji never carries a fact).
+ */
+export function withinEmojiShare(reply: string, priorReplies: string[], sharePct: number | null): { text: string; cut: boolean } {
+  const t = String(reply ?? "");
+  if (sharePct == null || !EMOJI.test(t)) return { text: t, cut: false };
+  const prior = priorReplies.map((x) => String(x ?? "")).filter((x) => x.trim());
+  const withEmoji = prior.filter((x) => EMOJI.test(x)).length;
+  if ((withEmoji + 1) / (prior.length + 1) <= sharePct / 100) return { text: t, cut: false };
+  const text = t.replace(EMOJI_ALL, "").replace(/[ \t]{2,}/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+  return text ? { text, cut: true } : { text: t, cut: false };
+}
+
+// ── The business's own greeting words (2026-12-01: Alea's bot opened "שלום" 16 times, her people "היי", "בוקר טוב") ──
+
+const GREETING_WORDS = /^(היי+|הי|שלום|אהלן|הלו|בוקר טוב|בוקר אור|ערב טוב|צהריים טובים|hi+|hey+|hello|good (?:morning|evening|afternoon))(?![\p{L}])/iu;
+/** The voice's greeting-words line: the words its people open a first reply with, most used first. */
+export function voiceGreetingWordsLine(pairs: VoicePair[], minFirst = 10): string | null {
+  const first = pairs.filter((p) => p.firstOfConversation).map((p) => String(p.agent ?? "").trim());
+  if (first.length < minFirst) return null;
+  const words = new Map<string, number>();
+  for (const x of first) { const g = GREETING_WORDS.exec(x)?.[1]; if (g) words.set(g.toLowerCase(), (words.get(g.toLowerCase()) ?? 0) + 1); }
+  const top = [...words.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([w]) => `"${w}"`);
+  return top.length ? `- Greeting words: ${top.join(", ")}.` : null;
+}
+export function voiceGreetingWords(voice: string | null | undefined): string[] {
+  const m = /^- Greeting words: (.+)\.$/m.exec(String(voice ?? ""));
+  return m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+}
+/**
+ * A reply that opens with a greeting word the business's people do not use takes their most used one instead
+ * ("שלום רחל," becomes "היי רחל,"). Only the greeting word changes; nothing when the voice names none.
+ */
+export function withBusinessGreeting(reply: string, words: string[]): { text: string; swapped: boolean } {
+  const t = String(reply ?? "");
+  const g = GREETING_WORDS.exec(t.trim())?.[1];
+  if (!g || !words.length || words.some((w) => w.toLowerCase() === g.toLowerCase())) return { text: t, swapped: false };
+  const lead = t.length - t.trimStart().length;
+  return { text: `${t.slice(0, lead)}${words[0]}${t.slice(lead + g.length)}`, swapped: true };
 }
 
 // ── How the business addresses its customers (Omer, 2026-11-30: singular, learned from its own people) ──

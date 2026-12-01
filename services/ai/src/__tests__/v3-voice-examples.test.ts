@@ -164,12 +164,12 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     const { lengthReason, styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
     const r = lengthReason(5, ["היי! כן, יש במלאי 🙂", "בוקר טוב, ההזמנה יוצאת היום ותגיע תוך יומיים לכתובת שמסרת לנו בהזמנה באתר", "כן"]);
     expect(r).toMatch(/^the reply is far longer than this business writes/);
-    // The floor: never fewer than 16 words, whatever the voice (2026-11-29 at 30; 16 since 2026-11-30).
-    expect(r).toContain("at most 16 words");
+    // 2N + 2 with a floor of 8 (2026-11-29 at 30; 16 on 2026-11-30; 8 since 2026-12-01): N = 5 gives 12.
+    expect(r).toContain("at most 12 words");
     expect(r).toContain("\"היי! כן, יש במלאי 🙂\"");
     expect(r).not.toContain("ההזמנה יוצאת");
     expect(styleOnlyFailure({ failed: [{ reason: r }] })).toBe(true);
-    expect(lengthReason(5, [])).toContain("at most 16 words");
+    expect(lengthReason(5, [])).toContain("at most 12 words");
     expect(lengthReason(20, [])).toContain("at most 42 words");
   });
   it("★ on the turn: the re-ask the model gets says the number", async () => {
@@ -178,7 +178,7 @@ describe("★ the length re-ask gives its target (2026-11-28, replay of 0af15c3e
     const LONG = "אפשר להצטרף למועדון הלקוחות שלנו דרך האתר, ומי שמצטרפים מקבלים עדכונים על מבצעים, הטבות לחברי המועדון, הנחות מיוחדות לחגים ולימי הולדת, וגם גישה מוקדמת למוצרים חדשים ואנחנו כאן בשבילך גם בטלפון, במייל ובצ׳אט באתר, בכל ימות השבוע מהבוקר ועד הערב, עם צוות שמכיר היטב את כל המוצרים שלנו.";
     const d = deps([respond({ reply: LONG }), respond({ reply: "אפשר להצטרף באתר ולקבל הטבות." }, "r2")], { knowledge: vi.fn(async () => "") });
     await runV3Turn({ ...IN, incomingMessage: "יש הטבות למועדון?" } as any, d);
-    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 16 words/);
+    expect((d.generate.mock.calls[1] as any)[0].messages.at(-1).content).toMatch(/at most 12 words/);
   });
 });
 
@@ -212,5 +212,51 @@ describe("★ the 30-word floor on a turn (2026-11-29, prod Teva: a ~4-word voic
     const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם אגוזים טבעיים בלי מלח?" } as any, d);
     expect(d.generate).toHaveBeenCalledTimes(1);
     expect(r.reply).toBe(A20);
+  });
+});
+
+describe("★ brand voice step 2 (2026-12-01, replay d998adee vs 68bd58d4: Alea emoji 66% vs 12%, \"שלום\" vs \"היי\")", () => {
+  it("the emoji line and its share; a share the learned guidance states is read too", async () => {
+    const { voiceEmojiLine, voiceEmojiShare } = await import("../services/historical-intelligence/voice-examples");
+    const replies = [...Array(3).fill("היי 🙂"), ...Array(22).fill("כן יש")];
+    expect(voiceEmojiLine(replies)).toBe("- Emoji: in 12% of their replies.");
+    expect(voiceEmojiLine(replies.slice(0, 10))).toBeNull();
+    expect(voiceEmojiShare("x\n- Emoji: in 12% of their replies.")).toBe(12);
+    expect(voiceEmojiShare("- Emoji rarely, in about 8% of messages.")).toBe(8);
+    expect(voiceEmojiShare("Short and warm.")).toBeNull();
+  });
+  it("an emoji only while the conversation stays at the business's share; cut in code otherwise", async () => {
+    const { withinEmojiShare } = await import("../services/historical-intelligence/voice-examples");
+    expect(withinEmojiShare("כן, יש במלאי 🙂", [], 12)).toEqual({ text: "כן, יש במלאי", cut: true });
+    expect(withinEmojiShare("כן, יש במלאי 🙂", Array(8).fill("היי"), 12)).toEqual({ text: "כן, יש במלאי 🙂", cut: false });
+    expect(withinEmojiShare("כן, יש במלאי 🙂", ["היי 😊", ...Array(7).fill("היי")], 12).cut).toBe(true);
+    expect(withinEmojiShare("כן 🙂", [], null)).toEqual({ text: "כן 🙂", cut: false });
+    expect(withinEmojiShare("❤️", [], 0)).toEqual({ text: "❤️", cut: false });
+  });
+  it("an owner rule asking for emoji means some, never most; one against them is not that", async () => {
+    const { ownerAsksEmoji } = await import("../services/historical-intelligence/voice-examples");
+    expect(ownerAsksEmoji(["להוסיף אמוג'ים"])).toBe(true);
+    expect(ownerAsksEmoji(["בלי אימוג'ים בכלל"])).toBe(false);
+    expect(ownerAsksEmoji(["לענות קצר"])).toBe(false);
+  });
+  it("the greeting words line, and a greeting the people never use takes theirs", async () => {
+    const { voiceGreetingWordsLine, voiceGreetingWords, withBusinessGreeting } = await import("../services/historical-intelligence/voice-examples");
+    const pairs = [...Array(7).fill({ customer: "שאלה", agent: "היי מותק, כן", firstOfConversation: true }), ...Array(4).fill({ customer: "שאלה", agent: "בוקר טוב! יש", firstOfConversation: true })];
+    const line = voiceGreetingWordsLine(pairs as any);
+    expect(line).toBe('- Greeting words: "היי", "בוקר טוב".');
+    expect(voiceGreetingWords(`v\n${line}`)).toEqual(["היי", "בוקר טוב"]);
+    expect(withBusinessGreeting("שלום רחל, יש במלאי", ["היי", "בוקר טוב"])).toEqual({ text: "היי רחל, יש במלאי", swapped: true });
+    expect(withBusinessGreeting("בוקר טוב! יש", ["היי", "בוקר טוב"]).swapped).toBe(false);
+    expect(withBusinessGreeting("יש במלאי", ["היי"]).swapped).toBe(false);
+    expect(withBusinessGreeting("שלום, יש", []).swapped).toBe(false);
+  });
+  it("★ on the turn: the greeting word set and the emoji cut, on what goes out", async () => {
+    H.company = { organizationName: "Alea", observedVoice: "קצר וחם.\n- Emoji: in 12% of their replies.\n- Greeting words: \"היי\", \"בוקר טוב\"." };
+    H.history = [{ direction: "INBOUND", body: "יש את השמלה בכחול?", createdAt: new Date() }];
+    const d = deps([respond({ reply: "שלום! כן, יש בכחול 🙂" })], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש את השמלה בכחול?" } as any, d);
+    expect(r.reply).toBe("היי! כן, יש בכחול");
+    expect((r.trace as any).voiceGreeting).toBe("set");
+    expect((r.trace as any).emojiCut).toBeTruthy();
   });
 });
