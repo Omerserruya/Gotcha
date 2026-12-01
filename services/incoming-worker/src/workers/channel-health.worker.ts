@@ -5,7 +5,7 @@ import {
   createWorker,
   channelHealthQueue,
   decryptCredentials,
-  encryptCredentials, metaGraphBaseUrl, whatsappNumberDetails, readWhatsAppNumber, MetaWhatsAppClient } from "@chatcenter/shared";
+  encryptCredentials, metaGraphBaseUrl, whatsappNumberDetails, readWhatsAppNumber, MetaWhatsAppClient, messagingCanSend } from "@chatcenter/shared";
 import { withErrorCode, errorCodeOf, clearOwnError } from "../lib/error-code";
 import { afterNumberRead, onWhatsAppAccessRemoved } from "../services/whatsapp-access";
 
@@ -639,6 +639,16 @@ export function deriveNumberState(n: { state: string; webhookSubscribed: boolean
   return usable ? (n.canSendMessage === "LIMITED" ? "DEGRADED" : "CONNECTED") : "DEGRADED";
 }
 
+/**
+ * A number's messaging verdict and next state from a health read. Messaging only: Meta folds the CALLING capability
+ * into can_send_message, and 138024 ("calling cannot use SIP") kept all 8 prod numbers BLOCKED or LIMITED while
+ * messages flowed (2026-12-01). The raw read stays in the snapshot.
+ */
+export function numberHealthVerdict(health: any, number: { state: string; webhookSubscribed: boolean }): { canSend: string | null; next: NumberState | null } {
+  const canSend = messagingCanSend(health) ?? health?.can_send_message ?? null;
+  return { canSend, next: deriveNumberState({ state: number.state, webhookSubscribed: number.webhookSubscribed, canSendMessage: canSend }) };
+}
+
 async function refreshNumberHealth(channelAccountId: string, accessToken: string): Promise<void> {
   const number = await prisma.whatsAppNumber.findFirst({ where: { channelAccountId }, select: { id: true, tenantId: true, phoneNumberId: true, state: true, webhookSubscribed: true, lastError: true } });
   if (!number) return;
@@ -648,8 +658,7 @@ async function refreshNumberHealth(channelAccountId: string, accessToken: string
     await prisma.whatsAppNumber.updateMany({ where: { id: number.id, tenantId: number.tenantId }, data: { lastHealthCheck: new Date() } });
     return;
   }
-  const canSend = res.value?.can_send_message ?? null;
-  const next = deriveNumberState({ state: number.state, webhookSubscribed: number.webhookSubscribed, canSendMessage: canSend });
+  const { canSend, next } = numberHealthVerdict(res.value, number);
   await prisma.whatsAppNumber.updateMany({
     where: { id: number.id, tenantId: number.tenantId },
     data: {
