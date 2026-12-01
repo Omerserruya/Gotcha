@@ -8,7 +8,7 @@ import type { ReplyMode, ReplyTemplate } from '@/api/contracts/inbox';
  * it, and nothing here reaches a server.
  */
 
-export type WindowRefusal = 'template_required' | 'window_closed';
+export type WindowRefusal = 'template_required' | 'window_closed' | 'human_agent_closed';
 
 /**
  * A send refused because the window closed while the page was open: 409 with
@@ -18,6 +18,8 @@ export function windowRefusalOf(cause: unknown): WindowRefusal | null {
   if (!isApiError(cause) || cause.status !== 409) return null;
   if (cause.code === 'TEMPLATE_REQUIRED') return 'template_required';
   if (cause.code === 'REPLY_WINDOW_CLOSED') return 'window_closed';
+  // Instagram/Messenger's 7 days as a person are over too (Backend 0e5dec6a).
+  if (cause.code === 'HUMAN_AGENT_WINDOW_CLOSED') return 'human_agent_closed';
   return null;
 }
 
