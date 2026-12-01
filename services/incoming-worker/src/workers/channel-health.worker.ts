@@ -5,7 +5,7 @@ import {
   createWorker,
   channelHealthQueue,
   decryptCredentials,
-  encryptCredentials, metaGraphBaseUrl, whatsappNumberDetails, readWhatsAppNumber, MetaWhatsAppClient, messagingCanSend } from "@chatcenter/shared";
+  encryptCredentials, metaGraphBaseUrl, whatsappNumberDetails, readWhatsAppNumber, MetaWhatsAppClient, messagingCanSend, isCallingError } from "@chatcenter/shared";
 import { withErrorCode, errorCodeOf, clearOwnError } from "../lib/error-code";
 import { afterNumberRead, onWhatsAppAccessRemoved } from "../services/whatsapp-access";
 
@@ -644,13 +644,51 @@ export function deriveNumberState(n: { state: string; webhookSubscribed: boolean
  * into can_send_message, and 138024 ("calling cannot use SIP") kept all 8 prod numbers BLOCKED or LIMITED while
  * messages flowed (2026-12-01). The raw read stays in the snapshot.
  */
-export function numberHealthVerdict(health: any, number: { state: string; webhookSubscribed: boolean }): { canSend: string | null; next: NumberState | null } {
+export function numberHealthVerdict(
+  health: any,
+  number: { state: string; webhookSubscribed: boolean; lastError?: string | null; healthSnapshot?: any },
+): { canSend: string | null; next: NumberState | null; lastError: string | null | undefined } {
   const canSend = messagingCanSend(health) ?? health?.can_send_message ?? null;
-  return { canSend, next: deriveNumberState({ state: number.state, webhookSubscribed: number.webhookSubscribed, canSendMessage: canSend }) };
+  const next = deriveNumberState({ state: number.state, webhookSubscribed: number.webhookSubscribed, canSendMessage: canSend });
+  return { canSend, next, lastError: numberLastError(health, number, next) };
+}
+
+/** Meta's own sentence for why messaging is limited or blocked: the first non-calling error of a non-available entity. */
+export function metaMessagingReason(health: any): string | null {
+  for (const e of Array.isArray(health?.entities) ? health.entities : []) {
+    if (!e?.can_send_message || e.can_send_message === "AVAILABLE") continue;
+    for (const err of Array.isArray(e.errors) ? e.errors : []) {
+      if (isCallingError(err)) continue;
+      const text = String(err?.error_description ?? "").trim();
+      if (text) return text.slice(0, 300);
+    }
+  }
+  return null;
+}
+
+/**
+ * The lastError this read leaves, or undefined to leave it as it is. This read owns only what it can vouch for: an empty
+ * value, the onboarding's "not reaching" sentence once the webhook is subscribed (inbound flows, so it is no longer
+ * true), and a Meta sentence it wrote from the previous read. Anything else came from a writer that knows more.
+ */
+function numberLastError(health: any, number: { webhookSubscribed: boolean; lastError?: string | null; healthSnapshot?: any }, next: NumberState | null): string | null | undefined {
+  const stored = number.lastError ?? null;
+  const previousMeta = new Set<string>();
+  for (const e of Array.isArray(number.healthSnapshot?.entities) ? number.healthSnapshot.entities : []) {
+    for (const err of Array.isArray(e?.errors) ? e.errors : []) {
+      const text = String(err?.error_description ?? "").trim();
+      if (text) previousMeta.add(text.slice(0, 300));
+    }
+  }
+  const owned = stored === null || (stored === NOT_REACHING_SENTENCE && number.webhookSubscribed) || previousMeta.has(stored);
+  if (!owned) return undefined;
+  if (stored === NOT_REACHING_SENTENCE && !number.webhookSubscribed) return undefined;
+  const now = next === "DEGRADED" ? metaMessagingReason(health) : null;
+  return now === stored ? undefined : now;
 }
 
 async function refreshNumberHealth(channelAccountId: string, accessToken: string): Promise<void> {
-  const number = await prisma.whatsAppNumber.findFirst({ where: { channelAccountId }, select: { id: true, tenantId: true, phoneNumberId: true, state: true, webhookSubscribed: true, lastError: true } });
+  const number = await prisma.whatsAppNumber.findFirst({ where: { channelAccountId }, select: { id: true, tenantId: true, phoneNumberId: true, state: true, webhookSubscribed: true, lastError: true, healthSnapshot: true } });
   if (!number) return;
   const client = new MetaWhatsAppClient({ accessToken });
   const res = await client.getHealthStatus(number.phoneNumberId);
@@ -658,7 +696,7 @@ async function refreshNumberHealth(channelAccountId: string, accessToken: string
     await prisma.whatsAppNumber.updateMany({ where: { id: number.id, tenantId: number.tenantId }, data: { lastHealthCheck: new Date() } });
     return;
   }
-  const { canSend, next } = numberHealthVerdict(res.value, number);
+  const { canSend, next, lastError } = numberHealthVerdict(res.value, number);
   await prisma.whatsAppNumber.updateMany({
     where: { id: number.id, tenantId: number.tenantId },
     data: {
@@ -666,8 +704,8 @@ async function refreshNumberHealth(channelAccountId: string, accessToken: string
       canSendMessage: canSend,
       lastHealthCheck: new Date(),
       ...(next ? { state: next as any } : {}),
-      // The onboarding's "not reaching" sentence goes once the number is usable; any other error stays.
-      ...(next === "CONNECTED" && number.lastError === NOT_REACHING_SENTENCE ? { lastError: null } : {}),
+      // The "not reaching" sentence goes once the webhook is subscribed; a DEGRADED number shows Meta's real reason.
+      ...(lastError !== undefined ? { lastError } : {}),
     },
   });
   if (next && next !== number.state) console.log(`[channel-health] WhatsApp number ${number.phoneNumberId}: ${number.state} -> ${next} (can_send_message=${canSend ?? "-"})`);
