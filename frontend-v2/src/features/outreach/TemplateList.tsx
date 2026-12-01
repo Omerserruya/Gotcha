@@ -12,6 +12,7 @@ import {
 } from '@/api/contracts/templates';
 import { Link } from '@/i18n/navigation';
 
+import { DeleteTemplate } from './DeleteTemplate';
 import { DuplicateTemplate } from './DuplicateTemplate';
 import { SubmitTemplate } from './SendButtons';
 import styles from './Outreach.module.css';
@@ -304,7 +305,34 @@ export async function TemplatePreview({
             {t('useInCampaign')}
           </span>
         )}
+        {/*
+          I5/I6 (Omer, 01.12): edit and delete. Not while Meta is reviewing it:
+          Meta takes no edit then, and the drawn reason says when it will.
+        */}
+        {template.status === 'PENDING_APPROVAL' ? (
+          <span
+            className={styles.tplSecondary}
+            aria-disabled="true"
+            title={t('edit.inReview')}
+            data-testid="template-edit"
+          >
+            {t('edit.button')}
+          </span>
+        ) : (
+          <Link
+            href={{
+              pathname: '/outreach/templates',
+              query: { template: template.id, editing: '1' },
+            }}
+            className={styles.tplSecondary}
+            scroll={false}
+            data-testid="template-edit"
+          >
+            {t('edit.button')}
+          </Link>
+        )}
         <DuplicateTemplate id={template.id} />
+        <DeleteTemplate id={template.id} atMeta={template.status !== 'DRAFT'} />
         {/* Submit to Meta (Omer): live only through a real WhatsApp Business account. */}
         {template.status === 'DRAFT' || template.status === 'REJECTED' ? (
           waba === true && template.channel === 'WHATSAPP' ? (

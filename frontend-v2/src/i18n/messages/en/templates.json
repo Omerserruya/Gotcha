@@ -81,5 +81,34 @@
       "label": "Last line",
       "why": "Added to every marketing message, so a customer can reply to stop them. It can't be removed."
     }
+  },
+  "metaSaid": "WhatsApp’s answer:",
+  "edit": {
+    "button": "Edit",
+    "title": "Edit template",
+    "line": "The name, the language and the number stay as they are.",
+    "save": "Save",
+    "draftNote": "A draft: saved here only.",
+    "reviewNote": "Saved on WhatsApp too, which reviews it again before it can be sent.",
+    "inReview": "WhatsApp is reviewing it. It can be edited once the review is done.",
+    "error": {
+      "missing": "The text is needed.",
+      "forbidden": "Only an admin can edit templates.",
+      "not_found": "This template is no longer here.",
+      "failed": "That didn’t go through. Try again."
+    }
+  },
+  "remove": {
+    "button": "Delete",
+    "askDraft": "Delete this draft?",
+    "askAtMeta": "Delete this template here and on WhatsApp?",
+    "yes": "Delete",
+    "keep": "Keep it",
+    "error": {
+      "missing": "That didn’t go through. Try again.",
+      "forbidden": "Only an admin can delete templates.",
+      "not_found": "This template is no longer here.",
+      "failed": "That didn’t go through. Try again."
+    }
   }
 }
