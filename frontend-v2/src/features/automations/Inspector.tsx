@@ -34,6 +34,7 @@ import {
 } from './graph';
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
+import { PostPicker } from './PostPicker';
 import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
 import {
   ASSIGN_CHOICES,
@@ -1451,15 +1452,34 @@ function TriggerFields({
           )}
         </>
       );
-    case 'comment_received':
+    case 'comment_received': {
+      /*
+        ★★ A1 (Omer, 01.12): the posts are picked from the account's own, by
+        thumbnail. Its accounts: the connected Instagram and Messenger ones,
+        those of the chosen channel types when any are. Unread accounts: the
+        ids typed, as before.
+      */
+      const commentAccounts = (accounts ?? []).filter(
+        (a) =>
+          (a.channel === 'INSTAGRAM' || a.channel === 'MESSENGER') &&
+          (channels.length === 0 || channels.includes(a.channel)),
+      );
       return (
         <>
           {channelPicker}
-          {listField(
-            'postIds',
-            t('inspector.postIds'),
-            t('inspector.postIdsHint'),
-            'inspector-post-ids',
+          {commentAccounts.length > 0 ? (
+            <PostPicker
+              accounts={commentAccounts}
+              postIds={strs(c.postIds)}
+              onChange={(ids) => set({ postIds: ids.length > 0 ? [...ids] : undefined })}
+            />
+          ) : (
+            listField(
+              'postIds',
+              t('inspector.postIds'),
+              t('inspector.postIdsHint'),
+              'inspector-post-ids',
+            )
           )}
           {listField(
             'keywords',
@@ -1470,6 +1490,7 @@ function TriggerFields({
           {matchField}
         </>
       );
+    }
     case 'cart_abandoned': {
       const minutes = typeof c.delayMinutes === 'number' ? c.delayMinutes : 120;
       return (

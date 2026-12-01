@@ -734,6 +734,116 @@
     color: var(--text-muted);
   }
 
+  /* A1: the comment trigger's posts - a grid of thumbnails, caption, date; picked ones ticked. */
+  .posts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .postAccount {
+    padding: 8px 10px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .postGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .postTile {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    inline-size: 100%;
+    padding: 4px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background: none;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .postTile[aria-pressed='true'] {
+    border-color: var(--action-base);
+    box-shadow: 0 0 0 1px var(--action-base);
+  }
+
+  .postThumb {
+    position: relative;
+    display: block;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    background-color: var(--panel-field);
+    overflow: clip;
+  }
+
+  .postThumb img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  .postOn {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-end: 4px;
+    display: grid;
+    place-items: center;
+    inline-size: 20px;
+    block-size: 20px;
+    border-radius: 50%;
+    background-color: var(--action-base);
+    color: var(--action-text);
+  }
+
+  .postCaption {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--text-primary);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .postMeta {
+    font-size: 10.5px;
+    color: var(--text-subtle);
+  }
+
+  .postChosen {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .postChosen li {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .postGone {
+    font-size: 11.5px;
+    color: var(--alert-text);
+  }
+
   .iconButton {
     display: grid;
     place-items: center;

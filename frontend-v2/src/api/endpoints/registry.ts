@@ -715,6 +715,13 @@ export const channelEndpoints = {
    */
   reopenTemplate: (id: string) => endpoint('/api/channels/{id}/reopen-template', { id }),
   /**
+   * A1 (Backend c83c36b3): an Instagram or Messenger account's posts, for the
+   * comment trigger's picker. `?cursor=` pages with Meta's cursor; `?ids=`
+   * reads chosen ones, fresh. 409 the connection expired, 403 a permission
+   * missing, 502 otherwise: `{ error, detail }`, `detail` being Meta's words.
+   */
+  posts: (id: string) => endpoint('/api/channels/{id}/posts', { id }),
+  /**
    * The Pages a Messenger grant offered, to choose from (backend 0ce84f21):
    * names and ids, never a token. 410 `SESSION_EXPIRED` for an expired,
    * replaced, another workspace's or another person's session.

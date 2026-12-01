@@ -756,5 +756,35 @@
     "what": "New conversations will get no automatic answer until it's on again.",
     "yes": "Pause",
     "cancel": "Cancel"
+  },
+  "postPicker": {
+    "label": "Which posts",
+    "any": "Any post",
+    "chosen": "Chosen posts",
+    "noneYet": "Pick at least one post below. Until then it answers comments on any post.",
+    "count": "{count, plural, =1 {1 post chosen} other {# posts chosen}}",
+    "account": "Account",
+    "empty": "No posts on this account yet.",
+    "more": "Show more",
+    "reading": "Reading posts…",
+    "noCaption": "No caption",
+    "gone": "A chosen post that’s no longer on the account",
+    "unknown": "A chosen post",
+    "takeOff": "Take it off",
+    "metaSaid": "Meta’s answer:",
+    "kind": {
+      "IMAGE": "Photo",
+      "PHOTO": "Photo",
+      "VIDEO": "Video",
+      "REEL": "Reel",
+      "CAROUSEL_ALBUM": "Carousel",
+      "TEXT": "Text",
+      "LINK": "Link"
+    },
+    "problem": {
+      "expired": "The connection to this account has expired. Reconnect it in Channels.",
+      "permission": "The account didn’t give us permission to read its posts.",
+      "failed": "We couldn’t read the posts just now."
+    }
   }
 }
