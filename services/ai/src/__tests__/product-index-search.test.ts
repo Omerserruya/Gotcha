@@ -412,3 +412,14 @@ describe("★ the index path never waits on a slow store past its budget (2026-1
   });
 });
 
+
+describe("★ a sound-alike spelling finds the index's own word (2026-12-01, Smoovee by voice: 'טמי 4' for 'תמי 4')", () => {
+  it("the keyword match over the index folds ט/ת and the others", async () => {
+    const STANDS = [P(81, "Alexa", { short_description: "מתאים ל: תמי 4" }), P(82, "Ariel", { short_description: "מתאים ל: מיקרוגל" })];
+    _setProductIndexDeps({ db, embed: async (_t, inputs) => inputs.map(() => [0, 1]) });
+    await syncProductIndex({ tenantId: "t", storeKey: "sound", products: STANDS, complete: true });
+    _setProductIndexDeps({ db, embed: async () => [[1, 0]] });
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "sound", query: "משטח לטמי", keywordIds: [] });
+    expect((r ?? []).map((x) => x.productId)).toEqual(["81"]);
+  });
+});

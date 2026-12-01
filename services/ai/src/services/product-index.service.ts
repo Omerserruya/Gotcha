@@ -27,6 +27,7 @@
  *
  * Behind PRODUCT_INDEX_SEARCH (default off). Generic: no store words here.
  */
+import { soundFold, withFold } from "./sound-alike";
 import { createHash } from "crypto";
 import { prisma } from "@chatcenter/shared";
 import { generateEmbeddings, generateResponse, getMicroModel } from "./ai.service";
@@ -416,7 +417,8 @@ export function contentStems(text: unknown): string[] {
   return [...new Set(normalize(text).split(" ").filter((w) => w.length >= 2 && !STOP.has(w)).map(stem))];
 }
 
-const stemsOf = (text: unknown): Set<string> => new Set(normalize(text).split(" ").filter(Boolean).map(stem));
+// With each Hebrew stem's sound-alike fold (sound-alike.ts): "טמי" in an ask finds "תמי" in a product's text.
+const stemsOf = (text: unknown): Set<string> => new Set(withFold(normalize(text).split(" ").filter(Boolean).map(stem)));
 
 /**
  * A word's sound across scripts (2026-11-30, NE'A: "אינפיניטי" never reached "Infinite Lip Balm", by keyword or by
@@ -584,7 +586,11 @@ function keywordRank(rows: Loaded["rows"], words: string[], raw: string[] = []):
   return rows
     .map((r) => {
       let s = 0;
-      for (const w of words) s += r.titleStems.has(w) ? 3 : r.catStems.has(w) ? 2 : r.docStems.has(w) ? 1 : 0;
+      for (const w0 of words) {
+        const f = w0.length >= 3 ? soundFold(w0) : w0;
+        const has = (set: Set<string>) => set.has(w0) || set.has(f);
+        s += has(r.titleStems) ? 3 : has(r.catStems) ? 2 : has(r.docStems) ? 1 : 0;
+      }
       for (const k of sounds) if (r.titleSounds.has(k)) s += 3;
       return { id: r.productId, s };
     })

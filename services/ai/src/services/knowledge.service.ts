@@ -1,4 +1,5 @@
 import { prisma, recordUnansweredQuestion } from "@chatcenter/shared";
+import { soundVariants } from "./sound-alike";
 import { isSemanticallyRetrievable } from "./behavior-engine.service";
 
 /**
@@ -334,8 +335,12 @@ export async function lexicalKnowledge(
   if (!own.length && !expanded.length) return [];
   const kb = deps.kbIds ?? await readableKnowledgeBaseIds(tenantId, aiAgentId);
   if (!kb.length) return [];
+  // A misheard word's sound-alike spellings count as the word (2026-12-01, Smoovee by voice: "טמי 4" for the
+  // knowledge's "תמי 4"): searched too, and a chunk holding one is a hit of the ask's own word.
+  const sounds = new Map(own.map((t) => [t, soundVariants(t, 4)]));
+  const soundTerms = [...new Set([...sounds.values()].flat())].filter((t) => !own.includes(t)).slice(0, 24);
   const rows: any[] = await db.knowledgeChunk.findMany({
-    where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: [...own, ...expanded].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
+    where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: [...own, ...expanded, ...soundTerms].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
     select: { content: true, chunkIndex: true, documentId: true, document: { select: { title: true } } },
     take: 200,
   });
@@ -343,7 +348,7 @@ export async function lexicalKnowledge(
   const deliveryTime = DELIVERY_TIME_ASK.test(query);
   const scored = rows.map((r) => {
     const text = String(r.content ?? "").toLowerCase();
-    const ownHits = own.filter((t) => text.includes(t)).length;
+    const ownHits = own.filter((t) => text.includes(t) || (sounds.get(t) ?? []).some((v) => text.includes(v))).length;
     const expHits = expanded.filter((t) => text.includes(t)).length;
     // A chunk that says how many days wins a delivery-time ask: "ההזמנות" pulled in every ordering procedure
     // (Smoovee 2026-11-24), and the one chunk with "3-7 ימי עסקים" was left out of ten.

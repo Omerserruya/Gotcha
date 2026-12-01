@@ -18,6 +18,7 @@
  * API: WC REST v3 - /wp-json/wc/v3/
  */
 
+import { withFold } from "../sound-alike";
 import { AsyncLocalStorage } from "async_hooks";
 import { assertPublicUrl, getRedis } from "@chatcenter/shared";
 import { orderPhoneSearchTerms } from "../../lib/order-phone-search";
@@ -593,7 +594,8 @@ function fitForms(text: unknown): Set<string> {
     out.add(f);
     if (/[א-ת]י$/.test(f) && f.length >= 3) out.add(f.slice(0, -1));
   }
-  return out;
+  // Each form's sound-alike fold too (2026-12-01, Smoovee by voice: "טמי 4" for the list's "תמי 4").
+  return new Set(withFold(out));
 }
 
 /** The customer's word against a list word: the same, or the start of it ("מיקרו" is "מיקרוגל"). */
@@ -616,7 +618,8 @@ export function fitListMatches(list: any[], query: string, per: number): any[] {
   // here it also stands without it ("בר", the list's "ברי מים").
   const words = descriptionTokens(query)
     .filter((forms) => !forms.some((f) => STAND_WORDS.has(f) || STOCK_ASK.has(f)))
-    .map((forms) => (forms.length === 1 && /^[לבמשכוה][א-ת]{2}$/.test(forms[0]) ? [forms[0], forms[0].slice(1)] : forms));
+    .map((forms) => (forms.length === 1 && /^[לבמשכוה][א-ת]{2}$/.test(forms[0]) ? [forms[0], forms[0].slice(1)] : forms))
+    .map((forms) => withFold(forms));
   if (!words.length) return [];
   const docs = list.map((p) => ({ p, d: fitForms(fitListOf(p)) })).filter((x) => x.d.size);
   if (!docs.length) return [];
@@ -1221,7 +1224,7 @@ export function shippingRatesText(zones: WooShippingZone[]): string {
 export function namesStoreWord(text: unknown, names: string[]): boolean {
   const own = (t: string) => {
     const x = t.toLowerCase().replace(/&quot;/g, '"').replace(/&#\d+;/g, " ");
-    return [...(x.match(/[a-z]{3,}/g) ?? []).map(categoryStem), ...hebrewStems(x)].filter((w) => w.length >= 3);
+    return withFold([...(x.match(/[a-z]{3,}/g) ?? []).map(categoryStem), ...hebrewStems(x)].filter((w) => w.length >= 3));
   };
   const wanted = new Set(own(String(text ?? "")));
   if (!wanted.size) return false;
