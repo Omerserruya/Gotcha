@@ -252,7 +252,9 @@ export function tooLongForVoice(reply: string, medianWords: number | null | unde
   // out as "facts" against her people's 5); never for a how or why question, whose answer is an explanation.
   const limit = tooLongLimit(medianWords, ctx.floor ?? 0);
   const howOrWhy = /(?<![\u0590-\u05FF])(?:איך|למה|מדוע|כיצד|האם\s+(?:זה|הוא|היא|זו)\s+(?:יעזור|יחזיק|יעבוד|מתאים))(?![\u0590-\u05FF])|\b(?:how|why)\b/iu.test(String(ctx.incoming ?? ""));
-  if (carriesFacts && !howOrWhy && ASKS_FOR_FACTS.test(String(ctx.incoming ?? "")) && n <= Math.round(1.5 * limit)) return false;
+  // A list of products (bullets, cards, an appended list) up to twice the limit; a number in prose up to 1.5 times.
+  const listed = /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
+  if (carriesFacts && !howOrWhy && ASKS_FOR_FACTS.test(String(ctx.incoming ?? "")) && n <= Math.round((listed ? 2 : 1.5) * limit)) return false;
   // A short list (two commas or more) answering "do you have ...?" or a facts question, up to twice the limit
   // (2026-11-30: "natural nuts?" answered with three kinds in 17 words is useful; 40 words of prose with commas is not).
   const incoming = String(ctx.incoming ?? "").trim();
