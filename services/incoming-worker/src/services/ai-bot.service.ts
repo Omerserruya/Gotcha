@@ -1426,7 +1426,7 @@ export async function generateOneShotReply(
   tenantId: string,
   aiAgentId: string,
   userInput: string,
-  options: { maxTokens?: number; feature?: string } = {},
+  options: { maxTokens?: number; feature?: string; comment?: { target: "public" | "dm"; instructions?: string; postCaption?: string } } = {},
 ): Promise<string | null> {
   try {
     const res = await axios.post(
@@ -1437,6 +1437,7 @@ export async function generateOneShotReply(
         userInput,
         maxTokens: options.maxTokens,
         feature: options.feature,
+        ...(options.comment ? { comment: options.comment } : {}),
       },
       {
         headers: { "X-Internal-Key": INTERNAL_SERVICE_KEY, "Content-Type": "application/json" },

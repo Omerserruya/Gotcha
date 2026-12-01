@@ -493,42 +493,48 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
       }
 
       case "send_comment_reply": {
-        // Public reply on the original post - visible to everyone, distinct
-        // from Private Reply DM. data.mode picks "text" or "ai":
-        //   text - use data.text (interpolated). Simple announce-and-reply.
-        //   ai   - call data.agentId with the inbound comment text and use
-        //          the agent's response. data.fallbackText (optional) is sent
-        //          when generation fails so the flow doesn't go silent.
-        // Doesn't change recipientPsid - the run can still continue into
-        // Private Reply / DM nodes after this.
+        // A reply to the comment (2026-12-01, Omer: where it goes and the AI's instructions for it).
+        //   replyIn: "public" (default, as before) - a reply under the post, seen by everyone;
+        //            "dm" - Meta's Private Reply to the comment (the run's first DM; captures the PSID);
+        //            "both" - the public reply, then the DM. A failed public reply never stops the DM.
+        //   mode "text": data.text is the public reply, data.dmText the DM.
+        //   mode "ai":   data.agentId writes each one, with data.instructions for this reply only (they add to the
+        //                employee's rules and never override them) and the target; data.fallbackText when the
+        //                generation fails or is empty.
         const mode = String(node.data?.mode || "text").toLowerCase();
-        let body = "";
-        if (mode === "ai") {
-          const agentId = String(node.data?.agentId || "").trim();
-          if (!agentId) {
-            console.warn(`[comment-trigger] send_comment_reply ${node.id} mode=ai but no agentId set; skipping`);
-            break;
-          }
-          const generated = await generateOneShotReply(
-            args.tenantId,
-            agentId,
-            args.comment.text || "",
-            { feature: "comment_reply" },
-          );
-          body = (generated || "").trim();
-          if (!body) {
-            const fallback = interpolate(String(node.data?.fallbackText || ""), vars).trim();
-            if (!fallback) {
-              console.warn(`[comment-trigger] AI generated empty reply at ${node.id} and no fallback; skipping`);
-              break;
-            }
-            body = fallback;
-          }
-        } else {
-          body = interpolate(String(node.data?.text || ""), vars).trim();
-          if (!body) break;
+        const replyIn = ["public", "dm", "both"].includes(String(node.data?.replyIn)) ? String(node.data.replyIn) : "public";
+        const targets: Array<"public" | "dm"> = replyIn === "both" ? ["public", "dm"] : [replyIn as "public" | "dm"];
+        const agentId = String(node.data?.agentId || "").trim();
+        if (mode === "ai" && !agentId) {
+          console.warn(`[comment-trigger] send_comment_reply ${node.id} mode=ai but no agentId set; skipping`);
+          break;
         }
-        if (!(await sendCommentReplyOutbound(args.send, body)) && sendFailed(args)) return;
+        const caption = commentPostCaption(args.nodes);
+        const output: Record<string, any> = { generated: mode === "ai", usedFallback: false };
+        let anySent = false;
+        for (const target of targets) {
+          let body = "";
+          if (mode === "ai") {
+            const generated = await generateOneShotReply(args.tenantId, agentId, args.comment.text || "", {
+              feature: target === "dm" ? "comment_private_reply" : "comment_reply",
+              comment: { target, instructions: typeof node.data?.instructions === "string" ? node.data.instructions : undefined, postCaption: caption || undefined },
+            });
+            body = (generated || "").trim();
+            if (!body) {
+              body = interpolate(String(node.data?.fallbackText || ""), vars).trim();
+              if (body) output.usedFallback = true;
+            }
+          } else {
+            body = interpolate(String((target === "dm" ? node.data?.dmText : node.data?.text) || ""), vars).trim();
+          }
+          if (!body) { console.warn(`[comment-trigger] send_comment_reply ${node.id}: nothing to send (${target}); skipping it`); continue; }
+          const ok = target === "dm" ? await sendOutbound(args.send, body) : await sendCommentReplyOutbound(args.send, body);
+          output[target] = { text: body, ok };
+          if (ok) anySent = true;
+        }
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) entry.detail = { ...(entry.detail ?? {}), ...output };
+        if (!anySent && Object.keys(output).some((k) => k === "public" || k === "dm") && sendFailed(args)) return;
         break;
       }
 
@@ -712,6 +718,15 @@ async function parkForReply(args: WalkArgs, waitNode: GraphNode, vars: Record<st
     },
     { delay: timeoutMs, removeOnComplete: true, removeOnFail: 100 },
   );
+}
+
+/** The post's caption a comment automation's trigger saved with its post (the post picker), for the AI's reply. */
+export function commentPostCaption(nodes: GraphNode[]): string {
+  for (const n of nodes ?? []) {
+    const c = n?.data?.postCaption ?? n?.data?.post?.caption;
+    if (typeof c === "string" && c.trim()) return c.trim().slice(0, 600);
+  }
+  return "";
 }
 
 // ─── Outbound: Private Reply, then DM by PSID ──────────────────────────────

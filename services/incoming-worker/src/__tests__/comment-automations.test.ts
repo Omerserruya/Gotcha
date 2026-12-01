@@ -119,6 +119,7 @@ vi.mock("@chatcenter/shared", () => ({
 }));
 
 import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS } from "../services/comment-trigger.service";
+import { generateOneShotReply } from "../services/ai-bot.service";
 import { automationsForInbound, triggerMatches } from "../services/automation-runner.service";
 
 const T = "T";
@@ -297,5 +298,36 @@ describe("★ 2026-10-14: page, message waits, file names", () => {
     expect(H.db.automationRun![0].status).toBe("waiting");
     expect(H.queued[0]).toMatchObject({ data: { resumeNodeId: "m", timeout: true } });
     expect(H.queued[0].opts.delay).toBeLessThan(24 * 3_600_000);
+  });
+});
+
+describe("★ the comment reply step: where it goes and the AI's instructions (2026-12-01, Omer)", () => {
+  const one = (data: any) => [commentFlow({ nodes: [{ ...trig, data: { ...trig.data, postCaption: "משטח הזזה חדש" } }, { id: "r", type: "send_comment_reply", data }], edges: [e("t", "r")] })];
+  it("ai, both: two generations, each told its target, the instructions and the post's caption; public then the private reply", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    gen.mockImplementationOnce(async () => "short public").mockImplementationOnce(async () => "fuller private");
+    H.db.chatbotFlow = one({ mode: "ai", agentId: "maya", replyIn: "both", instructions: "invite to DM, no discounts" });
+    await processCommentTrigger(job());
+    expect(gen.mock.calls.map((c) => (c[3] as any).comment)).toEqual([
+      { target: "public", instructions: "invite to DM, no discounts", postCaption: "משטח הזזה חדש" },
+      { target: "dm", instructions: "invite to DM, no discounts", postCaption: "משטח הזזה חדש" },
+    ]);
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "short public"], ["private_reply", "fuller private"]]);
+    const step = H.db.automationRunStep!.find((s) => s.nodeId === "r");
+    expect(step.output).toMatchObject({ generated: true, usedFallback: false, public: { text: "short public", ok: true }, dm: { text: "fuller private", ok: true } });
+  });
+  it("text, dm: the DM text as Meta's private reply, no public reply", async () => {
+    H.db.chatbotFlow = one({ mode: "text", replyIn: "dm", text: "public text", dmText: "Hi {{comment.from.username}}, details inside" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["private_reply", "Hi dana, details inside"]]);
+  });
+  it("absent replyIn is today's public reply; a failed generation sends the fallback, marked", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockImplementationOnce(async () => null);
+    H.db.chatbotFlow = one({ mode: "ai", agentId: "maya", fallbackText: "Thanks! Sent you a DM" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks! Sent you a DM"]]);
+    expect(H.db.automationRunStep!.find((s) => s.nodeId === "r").output).toMatchObject({ usedFallback: true });
   });
 });
