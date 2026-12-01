@@ -108,7 +108,12 @@
     "handover_invalid": "We couldn’t read this setting. Choose again who gets the conversation.",
     "handover_inactive_user": "The person chosen is no longer active on the team. Choose someone else.",
     "handover_inactive_department": "The department chosen is inactive or was deleted. Choose another one.",
-    "text_too_long": "The message is too long: up to {max, number} characters."
+    "text_too_long": "The message is too long: up to {max, number} characters.",
+    "too_many_url_buttons": "a buttons step has more than one link button, and WhatsApp takes one",
+    "mixed_button_types": "a buttons step mixes a link button with reply buttons, which WhatsApp doesn’t allow",
+    "invalid_button_url": "a link button’s address isn’t a full https:// address",
+    "url_buttons_not_supported": "a link button is on a channel or reply that can’t show one",
+    "buttons_next_with_branches": "a buttons step has a plain line beside its branches"
   },
   "nodes": {
     "trigger": {
@@ -602,6 +607,26 @@
       },
       "handledNumber": "Hand-overs from <account></account> go to <person></person>.",
       "handledAccount": "Hand-overs from <account></account> go to <person></person>."
+    },
+    "buttonType": "Button {n}: what it does",
+    "buttonUrl": "Button {n}: link",
+    "buttonKind": {
+      "reply": "Reply",
+      "url": "Link"
+    },
+    "buttonRules": {
+      "ownBranch": "Its own branch on the canvas.",
+      "linkNoBranch": "Opens the link. No branch: WhatsApp and Meta don’t say when a link is tapped.",
+      "badUrl": "A full address that starts with https://",
+      "whatsapp": "WhatsApp: up to 3 reply buttons, or one link button on its own.",
+      "meta": "Instagram and Messenger: up to 3 buttons, replies and links together.",
+      "noLinks": "Link buttons can’t go here: only reply buttons.",
+      "oneLink": "WhatsApp takes one link button only.",
+      "linkAlone": "On WhatsApp a link button goes alone: remove the reply buttons or the link.",
+      "legacy": "This step goes on to the next one, which waits for the reply: the branches are there. New buttons steps branch on each button.",
+      "waitUpTo": "Wait for a tap up to",
+      "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
+      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
     }
   },
   "runLog": {

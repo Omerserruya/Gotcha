@@ -132,6 +132,7 @@ function ownOutputs(node: AutomationNode, graph: Graph): readonly string[] {
       'timeout',
     ];
   }
+  if (node.type === 'send_buttons') return buttonOutputs(node, graph);
   if (node.type === 'split_channel') {
     const named = list(node.data.channels).filter((c): c is string => typeof c === 'string');
     return [...(named.length > 0 ? named : MESSAGING), 'other'];
@@ -141,6 +142,110 @@ function ownOutputs(node: AutomationNode, graph: Graph): readonly string[] {
     return [...langs, 'other'];
   }
   return FIXED[node.type] ?? ['next'];
+}
+
+/** A button of a buttons step (Backend, A7): a reply branches; a link opens and does not. */
+export interface StepButton {
+  readonly id: string;
+  readonly type?: 'reply' | 'url';
+  readonly title?: string;
+  readonly url?: string;
+}
+
+export function buttonsOf(node: AutomationNode): readonly StepButton[] {
+  return list(node.data.buttons).filter(
+    (b): b is StepButton =>
+      typeof b === 'object' && b !== null && typeof (b as { id?: unknown }).id === 'string',
+  );
+}
+
+/** A branch of a buttons step (A5): one per reply button, any other reply, no reply. */
+export function isButtonBranch(handle: string | null): boolean {
+  return (
+    handle !== null && (handle.startsWith('btn:') || handle === 'other' || handle === 'timeout')
+  );
+}
+
+/**
+ * ★★ A5 (Omer, 01.12; Backend): a buttons step branches on itself - one way
+ * on per REPLY button (`btn:<id>`; a link button sends no tap, so none),
+ * `other` for any other reply, and `timeout` only when it waits a set time
+ * (`timeoutMinutes`). The route also offers `next`, for the shape every
+ * existing automation has: a buttons step with a plain line on (to a "wait
+ * for reply"), which keeps working as before. So: a step with a plain line
+ * and no branch is that shape and offers `next` only; any other - a new one,
+ * or one with branches - offers its branches, never `next` beside them (the
+ * route refuses that pair, `buttons_next_with_branches`).
+ */
+function buttonOutputs(node: AutomationNode, graph: Graph): readonly string[] {
+  const out = graph.edges.filter((e) => e.source === node.id);
+  const plain = out.some((e) => e.sourceHandle === null || e.sourceHandle === 'next');
+  if (plain && !out.some((e) => isButtonBranch(e.sourceHandle))) return ['next'];
+  const minutes = node.data.timeoutMinutes;
+  return [
+    ...buttonsOf(node)
+      .filter((b) => b.type !== 'url')
+      .map((b) => `btn:${b.id}`),
+    'other',
+    ...(typeof minutes === 'number' && minutes > 0 ? ['timeout'] : []),
+  ];
+}
+
+/**
+ * A buttons step's data changed (A5): its buttons, or how long it waits. A
+ * branch it no longer offers - a button gone or now a link, a timeout cleared
+ * - takes its line with it, and the steps only that line led to. `lost`
+ * counts them, so the screen can ask first when there are any.
+ */
+export function withButtonStep(
+  graph: Graph,
+  nodeId: string,
+  patch: { readonly buttons?: readonly StepButton[]; readonly timeoutMinutes?: number | undefined },
+): { readonly graph: Graph; readonly lost: number } {
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  if (!node) return { graph, lost: 0 };
+  const updated: AutomationNode = { ...node, data: { ...node.data, ...patch } };
+  const patched: Graph = {
+    ...graph,
+    nodes: graph.nodes.map((n) => (n.id === nodeId ? updated : n)),
+  };
+  const offered = new Set(outputsOf(updated, patched));
+  const changed: Graph = {
+    ...patched,
+    edges: patched.edges.filter(
+      (e) =>
+        !(e.source === nodeId && isButtonBranch(e.sourceHandle) && !offered.has(e.sourceHandle!)),
+    ),
+  };
+  // What only the dropped lines reached is no longer reachable from the trigger.
+  const before = reachable(graph);
+  const seen = reachable(changed);
+  const gone = new Set([...before].filter((id) => !seen.has(id)));
+  return {
+    lost: gone.size,
+    graph: {
+      ...changed,
+      nodes: changed.nodes.filter((n) => !gone.has(n.id)),
+      edges: changed.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target)),
+    },
+  };
+}
+
+/** Every step reachable from the trigger, the trigger included. */
+function reachable(graph: Graph): ReadonlySet<string> {
+  const trigger = graph.nodes.find((n) => n.type === TRIGGER_NODE);
+  const seen = new Set<string>(trigger ? [trigger.id] : []);
+  const queue = trigger ? [trigger.id] : [];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    for (const e of graph.edges) {
+      if (e.source === id && !seen.has(e.target)) {
+        seen.add(e.target);
+        queue.push(e.target);
+      }
+    }
+  }
+  return seen;
 }
 
 /** A branch is labelled on the canvas; a plain step's single `next` is not. */

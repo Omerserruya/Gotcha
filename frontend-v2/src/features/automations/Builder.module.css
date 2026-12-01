@@ -651,6 +651,8 @@
   .field textarea,
   .field select,
   .option input,
+  .option select,
+  .buttonRow > input,
   .duration input,
   .duration select {
     padding: 8px 10px;
@@ -701,6 +703,35 @@
   .option input {
     flex: 1;
     min-inline-size: 0;
+  }
+
+  /* A5/A7: a button - its kind, its title, its link - then what it does. */
+  .buttonRow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .option select {
+    flex: none;
+    padding-inline: 6px;
+  }
+
+  .buttonRow > input {
+    direction: ltr;
+  }
+
+  .buttonProblem {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--alert-text);
+  }
+
+  .buttonRules {
+    margin: 0;
+    padding-inline-start: 16px;
+    font-size: 11.5px;
+    color: var(--text-muted);
   }
 
   .iconButton {

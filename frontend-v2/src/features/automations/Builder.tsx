@@ -1207,8 +1207,14 @@ export function branchName(
 ): string {
   if (handle.startsWith('btn:')) {
     const id = handle.slice(4);
+    // A5: a buttons step branches on its own buttons; a wait for reply, on the step before it.
     const prev = graph.edges.find((e) => e.target === node.id);
-    const source = prev ? graph.nodes.find((n) => n.id === prev.source) : null;
+    const source =
+      node.type === 'send_buttons'
+        ? node
+        : prev
+          ? graph.nodes.find((n) => n.id === prev.source)
+          : null;
     const options = source
       ? ((source.data.buttons ?? source.data.options) as
           { id?: string; title?: string }[] | undefined)
@@ -1216,6 +1222,8 @@ export function branchName(
     const title = Array.isArray(options) ? options.find((o) => o?.id === id)?.title : undefined;
     return title?.trim() || t('branches.button');
   }
+  // A5: after buttons, "other" is any reply that is not one of them.
+  if (node.type === 'send_buttons' && handle === 'other') return t('branches.reply');
   if (node.type === 'language' && handle !== 'other') {
     try {
       return new Intl.DisplayNames([locale], { type: 'language' }).of(handle) ?? handle;

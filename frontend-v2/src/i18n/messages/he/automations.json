@@ -108,7 +108,12 @@
     "handover_invalid": "לא הצלחנו לקרוא את ההגדרה הזו. בחרו שוב מי מקבל את השיחה.",
     "handover_inactive_user": "האדם שנבחר כבר לא פעיל בצוות. בחרו מישהו אחר.",
     "handover_inactive_department": "המחלקה שנבחרה לא פעילה או נמחקה. בחרו מחלקה אחרת.",
-    "text_too_long": "ההודעה ארוכה מדי: עד {max, number} תווים."
+    "text_too_long": "ההודעה ארוכה מדי: עד {max, number} תווים.",
+    "too_many_url_buttons": "בצעד כפתורים יש יותר מכפתור קישור אחד, ו‑WhatsApp מקבלת אחד",
+    "mixed_button_types": "בצעד כפתורים יש כפתור קישור יחד עם כפתורי תשובה, ו‑WhatsApp לא מאפשרת את זה",
+    "invalid_button_url": "הכתובת של כפתור קישור היא לא כתובת https:// מלאה",
+    "url_buttons_not_supported": "כפתור קישור נמצא בערוץ או בתשובה שלא יכולים להציג אותו",
+    "buttons_next_with_branches": "בצעד כפתורים יש קו רגיל לצד הענפים שלו"
   },
   "nodes": {
     "trigger": {
@@ -602,6 +607,26 @@
       },
       "handledNumber": "העברות מהמספר <account></account> מגיעות ל‑<person></person>.",
       "handledAccount": "העברות מ‑<account></account> מגיעות ל‑<person></person>."
+    },
+    "buttonType": "כפתור {n}: מה הוא עושה",
+    "buttonUrl": "כפתור {n}: קישור",
+    "buttonKind": {
+      "reply": "תשובה",
+      "url": "קישור"
+    },
+    "buttonRules": {
+      "ownBranch": "ענף משלו על הקנבס.",
+      "linkNoBranch": "פותח את הקישור. בלי ענף: WhatsApp ו‑Meta לא מודיעות כשלוחצים על קישור.",
+      "badUrl": "כתובת מלאה שמתחילה ב‑https://",
+      "whatsapp": "WhatsApp: עד 3 כפתורי תשובה, או כפתור קישור אחד לבד.",
+      "meta": "Instagram ו‑Messenger: עד 3 כפתורים, תשובות וקישורים יחד.",
+      "noLinks": "כאן אי אפשר כפתורי קישור: רק כפתורי תשובה.",
+      "oneLink": "WhatsApp מקבלת כפתור קישור אחד בלבד.",
+      "linkAlone": "ב‑WhatsApp כפתור קישור הולך לבד: הסירו את כפתורי התשובה או את הקישור.",
+      "legacy": "הצעד הזה ממשיך לצעד הבא, שמחכה לתשובה: הענפים שם. צעדי כפתורים חדשים מתפצלים לפי כל כפתור.",
+      "waitUpTo": "לחכות ללחיצה עד",
+      "noTimeout": "בלי זמן מוגדר, הוא מחכה עד שיענו: אין ענף “אין תשובה”.",
+      "dropBranch": "{count, plural, =1 {זה יסיר גם את הצעד שבענף שלו.} other {זה יסיר גם את # הצעדים שבענף שלו.}}"
     }
   },
   "runLog": {

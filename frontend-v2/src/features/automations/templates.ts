@@ -179,12 +179,12 @@ export const TEMPLATES: readonly Template[] = [
   },
   {
     // From an ad → reply: thanks by name, two buttons; "Talk to us" goes to an
-    // employee (the author chooses who); "Prices" is theirs to fill.
+    // employee (the author chooses who); "Prices" is theirs to fill. The
+    // buttons step branches on itself (A5); it waits half an hour.
     key: 'fromAd',
     trigger: 'message_from_ad',
     build: (words, id) => {
       const ask = id();
-      const wait = id();
       const hand = id();
       return {
         config: {},
@@ -193,18 +193,14 @@ export const TEMPLATES: readonly Template[] = [
           node(ask, 'send_buttons', {
             text: words.adText,
             buttons: [
-              { id: 'prices', title: words.prices },
-              { id: 'talk', title: words.talk },
+              { id: 'prices', type: 'reply', title: words.prices },
+              { id: 'talk', type: 'reply', title: words.talk },
             ],
+            timeoutMinutes: 30,
           }),
-          node(wait, 'wait_for_reply', { timeoutMs: 30 * 60 * 1000 }),
           node(hand, 'hand_to_ai', { aiAgentId: '' }),
         ],
-        edges: [
-          edge(id(), 'trigger', ask),
-          edge(id(), ask, wait),
-          edge(id(), wait, hand, 'btn:talk'),
-        ],
+        edges: [edge(id(), 'trigger', ask), edge(id(), ask, hand, 'btn:talk')],
       };
     },
   },
@@ -231,13 +227,13 @@ export const TEMPLATES: readonly Template[] = [
     // Comment on a post → a public reply, then a DM with a button (Backend
     // 612ffb17): "Yes" → the price list (the author's to write); a typed
     // reply - the most interested commenter - → an employee (the author's to
-    // choose); no answer in time → the run ends, nobody is handed over.
+    // choose); no answer in time → the run ends, nobody is handed over. The
+    // buttons step branches on itself (A5).
     key: 'comment',
     trigger: 'comment_received',
     build: (words, id) => {
       const reply = id();
       const ask = id();
-      const wait = id();
       const prices = id();
       const hand = id();
       return {
@@ -247,18 +243,17 @@ export const TEMPLATES: readonly Template[] = [
           node(reply, 'send_comment_reply', { mode: 'text', text: words.commentReply }),
           node(ask, 'send_buttons', {
             text: words.priceAsk,
-            buttons: [{ id: 'yes', title: words.yes }],
+            buttons: [{ id: 'yes', type: 'reply', title: words.yes }],
+            timeoutMinutes: 30,
           }),
-          node(wait, 'wait_for_reply', { timeoutMs: 30 * 60 * 1000 }),
           node(prices, 'send_message_text', { text: '' }),
           node(hand, 'hand_to_ai', { aiAgentId: '' }),
         ],
         edges: [
           edge(id(), 'trigger', reply),
           edge(id(), reply, ask),
-          edge(id(), ask, wait),
-          edge(id(), wait, prices, 'btn:yes'),
-          edge(id(), wait, hand, 'reply'),
+          edge(id(), ask, prices, 'btn:yes'),
+          edge(id(), ask, hand, 'other'),
         ],
       };
     },
@@ -325,7 +320,9 @@ export function needsFilling(node: AutomationNode): boolean {
         empty(d.text) ||
         !Array.isArray(d.buttons) ||
         d.buttons.length === 0 ||
-        (d.buttons as { title?: unknown }[]).some((b) => empty(b?.title))
+        (d.buttons as { title?: unknown; type?: unknown; url?: unknown }[]).some(
+          (b) => empty(b?.title) || (b?.type === 'url' && empty(b?.url)),
+        )
       );
     case 'notify_team':
       return empty(d.message);
