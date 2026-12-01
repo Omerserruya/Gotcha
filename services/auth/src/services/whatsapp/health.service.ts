@@ -18,6 +18,7 @@
  * response, and a repair button only when repair is actually possible.
  */
 
+import { isCallingError, messagingCanSend } from "@chatcenter/shared";
 import {
   prisma,
   decryptCredentials,
@@ -150,7 +151,7 @@ async function clientForNumber(
  * which is not a thing they can act on and not a thing they asked for. Still in
  * the raw snapshot under Details for support.
  */
-const SIP_ERROR_CODES = new Set([138024, 138025]);
+// Matched by isCallingError (shared whatsapp/messaging-health): the 138xxx calling family, or text about calling or SIP.
 
 /** "Not linked to your WhatsApp account" - the number was never registered. */
 const NOT_REGISTERED = 141000;
@@ -161,7 +162,7 @@ function healthEntitiesToChecks(health: MetaHealthStatus | null | undefined): He
   for (const entity of health.entities) {
     if (entity.can_send_message === "AVAILABLE") continue;
     for (const err of entity.errors || []) {
-      if (err.error_code != null && SIP_ERROR_CODES.has(err.error_code)) continue;
+      if (isCallingError(err)) continue;
       out.push({
         id: err.error_code === NOT_REGISTERED ? "REGISTRATION" : "MESSAGING",
         label: entityLabel(entity.entity_type),
@@ -249,7 +250,7 @@ export function blockedByBusinessInitiatedCause(health: MetaHealthStatus | null 
   for (const e of health?.entities ?? []) {
     if (e.can_send_message !== "BLOCKED") continue;
     for (const err of e.errors ?? []) {
-      if (err.error_code != null && SIP_ERROR_CODES.has(err.error_code)) continue;
+      if (isCallingError(err)) continue;
       if (err.error_code === 141006 || err.error_code === 131042 || BUSINESS_INITIATED_CAUSE.test(`${err.error_description ?? ""} ${err.possible_solution ?? ""}`)) payment++;
       else return false;
     }
@@ -280,7 +281,9 @@ export function buildHealthReport(number: WhatsAppNumber): NumberHealthReport {
   });
 
   // 2. Messaging, straight from Meta's own verdict
-  const canSend = number.canSendMessage;
+  // Messaging only, from the stored snapshot when there is one (2026-12-01: 138024, calling via SIP, made every prod
+  // number BLOCKED while messages flowed); a row stored before this reads right at once.
+  const canSend = (messagingCanSend(health) ?? number.canSendMessage) as typeof number.canSendMessage;
   const blockedByCause = canSend === "BLOCKED" && process.env.WA_BLOCKED_WORDING === "business_initiated" && blockedByBusinessInitiatedCause(health);
   checks.push({
     id: "MESSAGING",

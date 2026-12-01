@@ -28,6 +28,7 @@
  * Reference: docs/integrations/whatsapp/01-meta-api-inventory.md
  */
 
+import { isCallingError } from "./messaging-health";
 import {
   MetaWhatsAppClient,
   type Attempted,
@@ -257,6 +258,8 @@ function blockersFromHealth(health: MetaHealthStatus | undefined): Blocker[] {
   for (const entity of health.entities || []) {
     if (entity.can_send_message === "AVAILABLE") continue;
     for (const err of entity.errors || []) {
+      // Calling or SIP (138024): never a messaging blocker (2026-12-01).
+      if (isCallingError(err)) continue;
       out.push({
         code: `META_HEALTH_${err.error_code ?? "UNKNOWN"}`,
         message: err.error_description || "Meta reported a problem with this account.",

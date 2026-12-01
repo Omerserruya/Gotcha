@@ -21,6 +21,7 @@
  * Reference: docs/integrations/whatsapp/01-meta-api-inventory.md
  */
 
+import { messagingCanSend } from "@chatcenter/shared";
 import { channelStatusForNumber } from "./health.service";
 import {
   prisma,
@@ -823,7 +824,8 @@ export async function checkNumberHealth(
   }
 
   const health = res.value;
-  const canSend = health.can_send_message;
+  // Messaging only: a calling or SIP error (138024 on every prod number, 2026-12-01) never blocks messages.
+  const canSend = messagingCanSend(health) ?? health.can_send_message;
 
   await prisma.whatsAppNumber.update({
     where: { id: numberId },
