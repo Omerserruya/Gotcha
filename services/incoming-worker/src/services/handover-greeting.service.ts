@@ -18,7 +18,8 @@ export const HANDOVER_GREETING_SOURCE = "handover_greeting";
 export const GREETING_DELAY_MS = 3000;
 export type GreetingOutcome = "sent" | "off" | "no_person" | "already_sent" | "person_wrote" | "outside_window" | "no_channel" | "empty";
 
-const personWrote = (m: { senderName?: string | null; metadata?: any; origin?: string | null }) =>
+/** A person on the business side wrote this outbound message: from the inbox (an email as the sender) or the WhatsApp Business app. */
+export const personWrote = (m: { senderName?: string | null; metadata?: any; origin?: string | null }) =>
   m.origin !== "HISTORICAL_IMPORT" && ((typeof m.senderName === "string" && m.senderName.includes("@")) || m.metadata?.source === "whatsapp_business_app");
 
 export async function sendHandoverGreeting(
