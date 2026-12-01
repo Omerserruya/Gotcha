@@ -18,7 +18,7 @@ vi.mock("../services/catalog-semantic.service", async (importOriginal) => {
 
 import {
   fuseRankings, hybridProductSearch, syncProductIndex, upsertIndexedProduct, categoryCandidates, isCategoryAsk,
-  _setProductIndexDeps, type IndexDb, type IndexRow, soundKey, keepMeaningNearKeyword,
+  _setProductIndexDeps, type IndexDb, type IndexRow, soundKey, keepMeaningNearKeyword, rewrittenMatches, storeVocabulary,
 } from "../services/product-index.service";
 import Woo from "../services/connectors/woocommerce.adapter";
 
@@ -76,6 +76,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete process.env.PRODUCT_INDEX_SEARCH;
+  delete process.env.PRODUCT_QUERY_REWRITE;
   vi.unstubAllGlobals();
   _setProductIndexDeps();
 });
@@ -311,6 +312,56 @@ describe("★ the dev end-to-end round on a bridal store (2026-12-01)", () => {
     // One word every dress category holds: all of them, as before.
     const all = await categoryCandidates({ tenantId: "t", storeKey: "c", query: "שמלות" });
     expect(all.map((x) => x.productId).sort()).toEqual(["41", "42", "43", "44"]);
+  });
+});
+
+describe("★ the ask in the store's own words (PRODUCT_QUERY_REWRITE, 2026-12-01)", () => {
+  const BRIDAL = [
+    P(51, "עליונית טול עם שרוולים", { categories: [{ name: "הינומות" }], short_description: "נשפכת עד הרצפה עם פתחים לידיים" }),
+    P(52, "שכמייה", { categories: [{ name: "הינומות" }] }),
+    P(53, "הינומה קלאסית קצרה", { categories: [{ name: "הינומות" }] }),
+    P(54, "LIBI", { categories: [{ name: "שמלות כלה" }], short_description: "שמלת מיני עם כתפיות" }),
+  ];
+  it("the vocabulary is the store's categories and title words; a term with any word outside it is dropped; at most 3", async () => {
+    const rewrite = vi.fn(async () => ["עליונית", "שכמייה", "בולרו", "הינומה קלאסית", "הינומות"]);
+    _setProductIndexDeps({ db, embed: fakeEmbed, rewrite });
+    await syncProductIndex({ tenantId: "t", storeKey: "r", products: BRIDAL, complete: true });
+    const vocabulary = storeVocabulary(BRIDAL.map((p: any) => ({ title: p.name, categories: p.categories.map((c: any) => c.name) })));
+    expect(vocabulary).toEqual(expect.arrayContaining(["הינומות", "שמלות כלה", "עליונית", "שכמייה", "libi"]));
+    const r = await rewrittenMatches({ tenantId: "t", storeKey: "r", query: "כיסוי לכתפיים לחתונה" });
+    expect(rewrite).toHaveBeenCalledWith("t", "כיסוי לכתפיים לחתונה", expect.arrayContaining(["הינומות", "עליונית"]));
+    // "בולרו" is not a word of this store: never a term.
+    expect(r.terms).toEqual(["עליונית", "שכמייה", "הינומה קלאסית"]);
+    expect(r.hits.slice(0, 2)).toEqual([{ productId: "51", term: "עליונית" }, { productId: "52", term: "שכמייה" }]);
+    expect(r.hits.some((h) => h.productId === "54")).toBe(false);
+    // The same ask again: from the cache, no second call.
+    await rewrittenMatches({ tenantId: "t", storeKey: "r", query: "כיסוי לכתפיים לחתונה" });
+    expect(rewrite).toHaveBeenCalledTimes(1);
+  });
+  it("a rewrite that fails or names nothing in the store: no terms, no products, never throws", async () => {
+    _setProductIndexDeps({ db, embed: fakeEmbed, rewrite: async () => { throw new Error("timeout"); } });
+    await syncProductIndex({ tenantId: "t", storeKey: "r2", products: BRIDAL, complete: true });
+    expect(await rewrittenMatches({ tenantId: "t", storeKey: "r2", query: "נעלי כלה" })).toEqual({ terms: [], hits: [] });
+    _setProductIndexDeps({ db, embed: fakeEmbed, rewrite: async () => ["נעליים"] });
+    await syncProductIndex({ tenantId: "t", storeKey: "r3", products: BRIDAL, complete: true });
+    expect(await rewrittenMatches({ tenantId: "t", storeKey: "r3", query: "נעלי כלה" })).toEqual({ terms: [], hits: [] });
+  });
+  it("through the adapter: only when the store's own search found 0 or 1, its products right after that hit, each with its term; off = never called", async () => {
+    const rewrite = vi.fn(async () => ["עליונית", "שכמייה"]);
+    _setProductIndexDeps({ db, embed: fakeEmbed, rewrite });
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    const s = wooStore(BRIDAL);
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: BRIDAL, complete: true });
+    await s.run({ query: "כיסוי לכתפיים", per_page: 6 });
+    expect(rewrite).not.toHaveBeenCalled();
+    process.env.PRODUCT_QUERY_REWRITE = "on";
+    const out = await s.run({ query: "כיסוי לכתפיים", per_page: 6 });
+    // The store found LIBI only in its copy: that is no name hit, so the rewrite runs and its products come first.
+    expect(out.slice(0, 3).map((p: any) => [p.id, p.matched_in ?? null, p.matched_term ?? null])).toEqual([[51, "rewrite", "עליונית"], [52, "rewrite", "שכמייה"], [54, "description", null]]);
+    // Two keyword hits from the store's own search: no rewrite.
+    rewrite.mockClear();
+    await s.run({ query: "ה", per_page: 6 });
+    expect(rewrite).toHaveBeenCalledTimes(0);
   });
 });
 

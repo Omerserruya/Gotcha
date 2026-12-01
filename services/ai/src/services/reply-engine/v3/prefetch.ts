@@ -16,7 +16,9 @@ export interface PrefetchDeps {
 }
 export interface PrefetchResult { blocks: ContextBlock[]; sources: Map<string, V3Source>; ms: Record<string, number>; late: string[]; shown: Array<{ ref: string; title: string; url?: string | null; handle?: string | null }>; knowledge: Array<{ id: string; title: string; head: string }>;
   /** The product in focus as read this turn (shown's first), or null. */
-  focus?: { ref: string; title: string; url?: string | null; handle?: string | null } | null }
+  focus?: { ref: string; title: string; url?: string | null; handle?: string | null } | null;
+  /** The store's words the product search said the ask in (PRODUCT_QUERY_REWRITE), when it did. */
+  rewrite?: string[] }
 
 /** Each knowledge chunk alone. The context's sources are "### Source N: <title>[ (weak match ...)]\n<text>". */
 export const KNOWLEDGE_EACH = 2500;
@@ -160,5 +162,7 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     blocks.push({ id, title: `The customer's order ${o?.number ?? o?.order_number ?? o?.id ?? ""}`.trim(), text: text.slice(0, 1800) });
     sources.set(id, { id, kind: "order", text });
   });
-  return { blocks, sources, ms, late, shown, knowledge: kHeads, focus: focusItems.length ? shown[0] ?? null : null };
+  // The store's words the search said her ask in (PRODUCT_QUERY_REWRITE), for the trace.
+  const rewrite = [...new Set(itemsOf(pr).map((p: any) => (typeof p?.matched_term === "string" ? p.matched_term : "")).filter(Boolean))];
+  return { blocks, sources, ms, late, shown, knowledge: kHeads, focus: focusItems.length ? shown[0] ?? null : null, ...(rewrite.length ? { rewrite } : {}) };
 }

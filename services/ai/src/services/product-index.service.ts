@@ -29,13 +29,23 @@
  */
 import { createHash } from "crypto";
 import { prisma } from "@chatcenter/shared";
-import { generateEmbeddings } from "./ai.service";
+import { generateEmbeddings, generateResponse, getMicroModel } from "./ai.service";
 import { productDoc } from "./catalog-semantic.service";
 
 /** The switch. Off unless PRODUCT_INDEX_SEARCH is on / true / 1. */
 export function productIndexSearchOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_INDEX_SEARCH ?? "").trim());
 }
+
+/** The query rewrite's own switch (default off): PRODUCT_QUERY_REWRITE on / true / 1. */
+export function productRewriteOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_QUERY_REWRITE ?? "").trim());
+}
+const REWRITE_MAX = 3;
+const REWRITE_TIMEOUT_MS = Number(process.env.PRODUCT_QUERY_REWRITE_TIMEOUT_MS || 2500);
+const REWRITE_TTL_MS = 10 * 60_000;
+const VOCABULARY_MAX = 400;
+const rewrites = new Map<string, { at: number; terms: string[] }>();
 
 const BATCH = 100;
 const ROWS_TTL_MS = 5 * 60_000;
@@ -103,13 +113,38 @@ export const prismaIndexDb: IndexDb = {
 type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
 const defaultEmbed: Embed = (tenantId, inputs) => generateEmbeddings({ tenantId, inputs, feature: "product_index" });
 
-let deps: { db: IndexDb; embed: Embed } = { db: prismaIndexDb, embed: defaultEmbed };
-/** Test seam: swap the storage and the embedding model. Call with no argument to restore. */
-export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed }>): void {
-  deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed };
+/**
+ * The ask said again in the store's own words (2026-12-01, dev bridal store: "כיסוי לכתפיים" never reached the tulle
+ * top or the cape; no word is shared and the meaning scores of the right products sat below the dresses'). One micro
+ * call: the customer's words and the store's vocabulary in, at most REWRITE_MAX search terms out. [] when none fits.
+ */
+type Rewrite = (tenantId: string, ask: string, vocabulary: string[]) => Promise<string[]>;
+const defaultRewrite: Rewrite = async (tenantId, ask, vocabulary) => {
+  const resp = await generateResponse({
+    tenantId,
+    model: getMicroModel(),
+    maxTokens: 300,
+    reasoningEffort: "minimal",
+    responseFormat: { type: "json_object" },
+    signal: AbortSignal.timeout(REWRITE_TIMEOUT_MS),
+    metadata: { type: "product_query_rewrite" },
+    messages: [
+      { role: "system", content: `A shopper asked a store for something in their own words. The store's vocabulary (its category names and the words of its product titles) is below. Answer JSON {"terms": [...]}: up to ${REWRITE_MAX} short search terms, each made ONLY of words from the vocabulary, naming the kinds of products that would answer the shopper. Nothing fits: {"terms": []}. Never a word that is not in the vocabulary.` },
+      { role: "user", content: `Shopper: ${ask.slice(0, 300)}\nVocabulary: ${vocabulary.join(" | ")}` },
+    ],
+  } as any);
+  const parsed = JSON.parse(String((resp as any)?.content ?? "{}"));
+  return Array.isArray(parsed?.terms) ? parsed.terms.map((t: unknown) => String(t ?? "")) : [];
+};
+
+let deps: { db: IndexDb; embed: Embed; rewrite: Rewrite } = { db: prismaIndexDb, embed: defaultEmbed, rewrite: defaultRewrite };
+/** Test seam: swap the storage, the embedding model and the rewrite. Call with no argument to restore. */
+export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed; rewrite: Rewrite }>): void {
+  deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed, rewrite: d?.rewrite ?? defaultRewrite };
   rowsCache.clear();
   queries.clear();
   kicked.clear();
+  rewrites.clear();
 }
 
 // ── Product facts ───────────────────────────────────────────────────────
@@ -478,6 +513,55 @@ export async function categoryCandidates(opts: { tenantId: string; storeKey: str
     ...rank(inCat.map((r) => r.productId)).map((productId) => ({ productId, via: "category" as const })),
     ...rank(meaningIds).map((productId) => ({ productId, via: "meaning" as const })),
   ].slice(0, limit);
+}
+
+// ── Query rewrite ───────────────────────────────────────────────────────
+
+/** The store's own words: every category name, then the words of its titles (no digits, no stop words), deduped. */
+export function storeVocabulary(rows: Array<{ title: string; categories?: string[] | null }>): string[] {
+  const out = new Set<string>();
+  for (const r of rows) for (const c of r.categories ?? []) { const n = normalize(c); if (n) out.add(n); }
+  for (const r of rows) for (const w of normalize(r.title).split(" ")) if (w.length >= 2 && !/\d/.test(w) && !STOP.has(w)) out.add(w);
+  return [...out].slice(0, VOCABULARY_MAX);
+}
+
+/**
+ * Products found by the ask said again in the store's words: the terms (each kept only when every one of its words is
+ * in the store's vocabulary, so a term never names what the store does not sell), and per term the products whose
+ * title or category hold its words. Never throws: a failed or slow rewrite is no terms.
+ */
+export async function rewrittenMatches(opts: { tenantId: string; storeKey: string; query: string; perTerm?: number }): Promise<{ terms: string[]; hits: Array<{ productId: string; term: string }> }> {
+  const none = { terms: [] as string[], hits: [] as Array<{ productId: string; term: string }> };
+  const q = String(opts.query ?? "").trim();
+  if (!q) return none;
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return none; }
+  if (!rows.length) return none;
+  const vocabulary = storeVocabulary(rows);
+  const vocabWords = new Set(vocabulary.flatMap((v) => v.split(" ")));
+  const key = `${opts.tenantId}|${opts.storeKey}|${normalize(q)}`;
+  let terms = rewrites.get(key);
+  if (!terms || Date.now() - terms.at > REWRITE_TTL_MS) {
+    const raw = await deps.rewrite(opts.tenantId, q, vocabulary).catch((err: any) => { console.warn(`[product-index] query rewrite failed: ${err?.message ?? err}`); return [] as string[]; });
+    const asked = normalize(q);
+    const kept = [...new Set(raw.map(normalize))].filter((t) => t && t !== asked && t.split(" ").every((w) => vocabWords.has(w))).slice(0, REWRITE_MAX);
+    terms = { at: Date.now(), terms: kept };
+    if (rewrites.size > 500) rewrites.clear();
+    rewrites.set(key, terms);
+  }
+  const per = Math.max(1, opts.perTerm ?? 3);
+  const seen = new Set<string>();
+  const hits: Array<{ productId: string; term: string }> = [];
+  for (const term of terms.terms) {
+    const words = [...new Set(term.split(" ").map(stem))];
+    rows
+      .map((r) => ({ id: r.productId, s: words.filter((w) => r.titleStems.has(w)).length * 2 + words.filter((w) => r.catStems.has(w)).length }))
+      .filter((x) => x.s > 0 && !seen.has(x.id))
+      .sort((a, b) => b.s - a.s)
+      .slice(0, per)
+      .forEach((x) => { seen.add(x.id); hits.push({ productId: x.id, term }); });
+  }
+  return { terms: terms.terms, hits };
 }
 
 // ── Sync ────────────────────────────────────────────────────────────────

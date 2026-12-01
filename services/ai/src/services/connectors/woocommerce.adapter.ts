@@ -27,7 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1259,8 +1259,13 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   if (plain.length && (args.audience || args.fits_cm)) return plain;
   const keywordTitles: Record<string, string> = {};
   for (const p of plain) keywordTitles[String(p?.id)] = String(p?.name ?? "");
+  // The store's words for her words, only when its own search found 0 or 1 product BY NAME (PRODUCT_QUERY_REWRITE,
+  // default off). A hit in a product's copy only does not count (2026-12-01, dev: "כיסוי לכתפיים" found three dresses
+  // whose text says "כתפיות", and the tulle top and the cape were never offered).
+  const byName = plain.filter((p: any) => !COPY_ONLY_MATCH.has(String(p?.matched_in ?? "")));
+  const rewritten = productRewriteOn() && q && byName.length <= 1 ? withRewrite(await rewriteProducts({ tenantId, storeKey, q, auth, base, storeUrl, lang, args, inPrice }), byName, per) : null;
   const ranked = await hybridProductSearch({ tenantId, storeKey, query: q || String(kind), keywordIds: plain.map((p: any) => String(p?.id)), keywordTitles, limit: per });
-  if (!ranked?.length) return plain;
+  if (!ranked?.length) return rewritten ? rewritten(plain) : plain;
   const have = new Map(plain.map((p: any) => [String(p?.id), p]));
   const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
   if (missing.length) for (const p of await wooProductsByIds(auth, base, storeUrl, missing, lang).catch(() => [] as any[])) have.set(String(p.id), p);
@@ -1274,7 +1279,38 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
     .filter((r) => keep.has(r.productId) && have.has(r.productId))
     .map((r) => (r.via === "meaning" && !plainIds.has(r.productId) ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
   console.log(`[woo-search] index hybrid query=${JSON.stringify(q.slice(0, 60))} keyword=${plain.length} fused=${ranked.length} added=${missing.length} results=${out.length} exact=${ranked.filter((r) => r.exact).length}`);
-  return out.length ? out : plain;
+  const result = out.length ? out : plain;
+  return rewritten ? rewritten(result) : result;
+}
+
+/** The products the rewritten terms find, read live, passing the ask's price and stock; each carries its term. */
+async function rewriteProducts(o: { tenantId: string; storeKey: string; q: string; auth: string; base: string; storeUrl: string; lang: string | null; args: any; inPrice: (p: any) => boolean }): Promise<any[]> {
+  const { terms, hits } = await rewrittenMatches({ tenantId: o.tenantId, storeKey: o.storeKey, query: o.q });
+  if (!hits.length) { if (terms.length) console.log(`[woo-search] index rewrite query=${JSON.stringify(o.q.slice(0, 60))} terms=${JSON.stringify(terms)} results=0`); return []; }
+  const live = await wooProductsByIds(o.auth, o.base, o.storeUrl, hits.map((h) => h.productId), o.lang).catch(() => [] as any[]);
+  const byId = new Map(live.map((p: any) => [String(p?.id), p]));
+  const out = hits
+    .map((h) => ({ p: byId.get(h.productId), term: h.term }))
+    .filter((x) => x.p && o.inPrice(x.p) && (o.args.in_stock !== true || wooInStock(x.p)))
+    .map((x) => ({ ...x.p, matched_in: "rewrite", matched_term: x.term }));
+  console.log(`[woo-search] index rewrite query=${JSON.stringify(o.q.slice(0, 60))} terms=${JSON.stringify(terms)} results=${out.length}`);
+  return out;
+}
+
+/** The store search's marks for a hit in a product's copy or by meaning, not by its name. */
+const COPY_ONLY_MATCH = new Set(["description", "related", "dimensions"]);
+
+/** A result with the rewrite's products right after the store's own hits BY NAME, before copy and meaning hits. */
+function withRewrite(found: any[], byName: any[], per: number): ((result: any[]) => any[]) | null {
+  if (!found.length) return null;
+  return (result: any[]) => {
+    const plainIds = new Set(byName.map((p: any) => String(p?.id)));
+    const foundIds = new Set(found.map((p: any) => String(p?.id)));
+    const head = result.filter((p: any) => plainIds.has(String(p?.id)));
+    const extra = found.filter((p: any) => !plainIds.has(String(p?.id)));
+    const rest = result.filter((p: any) => !plainIds.has(String(p?.id)) && !foundIds.has(String(p?.id)));
+    return [...head, ...extra, ...rest].slice(0, per);
+  };
 }
 
 export async function warmWooCatalog(credentials: Record<string, any>, config: Record<string, any>, nextPassMs = 0): Promise<{ ms: number; ok: boolean }> {
