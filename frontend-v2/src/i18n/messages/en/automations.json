@@ -623,7 +623,7 @@
       "noLinks": "Link buttons can’t go here: only reply buttons.",
       "oneLink": "WhatsApp takes one link button only.",
       "linkAlone": "On WhatsApp a link button goes alone: remove the reply buttons or the link.",
-      "legacy": "This step goes on to the next one, which waits for the reply: the branches are there. New buttons steps branch on each button.",
+      "legacy": "The branches are on the next step, which waits for the reply. New buttons steps branch on each button.",
       "waitUpTo": "Wait for a tap up to",
       "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
       "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
