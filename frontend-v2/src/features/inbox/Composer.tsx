@@ -302,6 +302,12 @@ export function Composer({
       onSubmit={(event) => {
         event.preventDefault();
         if ((empty && file === null) || busy || conflict || locked) return;
+        /*
+         * ★ I1 (Omer, 01.12): an agent sends several in a row. Sent from the
+         *   field (Enter) or its own Send button, the field has the caret
+         *   again afterwards; sent while somewhere else, nothing is taken.
+         */
+        const refocus = event.currentTarget.contains(document.activeElement);
         setPending(true);
         void (async () => {
           try {
@@ -356,6 +362,7 @@ export function Composer({
             setResult({ ok: false, reason: 'failed' });
           } finally {
             setPending(false);
+            if (refocus) requestAnimationFrame(() => body.current?.focus());
           }
         })();
       }}
@@ -508,7 +515,13 @@ export function Composer({
         data-testid="composer-body"
         value={text}
         rows={1}
-        disabled={busy || locked}
+        /*
+          ★ Read-only while sending, never disabled: a disabled field drops the
+            focus to the page, and the agent had to click back in (I1).
+        */
+        readOnly={busy}
+        aria-busy={busy || undefined}
+        disabled={locked}
         /*
           ★ The phone's pill has no room for the channel chip, so with two
             numbers the empty field says which one this goes out from.
