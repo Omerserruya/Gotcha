@@ -2417,20 +2417,9 @@ export function stepButtons(node: GraphNode, vars: Record<string, unknown>): Arr
     .filter((b: any) => b.id && b.title && (b.type !== "url" || /^https:\/\/\S+$/i.test(b.url)));
 }
 
-/** The step branches by its buttons: one of its edges leaves by a button's, "other" or "timeout" handle. */
-export function hasButtonBranches(nodeId: string, edges: GraphEdge[]): boolean {
-  return edges.some((e) => e.source === nodeId && typeof e.sourceHandle === "string" && (/^btn:/.test(e.sourceHandle) || e.sourceHandle === "other" || e.sourceHandle === "timeout"));
-}
-
-/** Which branch of a buttons step the reply takes: the tapped reply button (by its id, or its title typed), else "other". */
-export function buttonBranch(node: GraphNode, message: string, replyPayload?: string | null): string {
-  const opts: any[] = (Array.isArray(node.data?.buttons) ? node.data.buttons : []).filter((b: any) => b?.type !== "url");
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
-  const byId = replyPayload ? opts.find((o) => norm(o?.id) === norm(replyPayload)) : undefined;
-  const byTitle = !byId && message ? opts.find((o) => norm(o?.title) === norm(message)) : undefined;
-  const hit = byId ?? byTitle;
-  return hit ? `btn:${hit.id}` : "other";
-}
+// The buttons step's branches (A5) live in button-branches.ts, shared with the comment walker.
+export { hasButtonBranches, buttonBranch } from "./button-branches";
+import { hasButtonBranches, buttonBranch } from "./button-branches";
 
 /**
  * Which exit of a Wait-for-reply the customer's reply takes: the tapped

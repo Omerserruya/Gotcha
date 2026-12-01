@@ -26,6 +26,7 @@ import {
   type ChannelCredentials,
 } from "@chatcenter/shared";
 import { generateOneShotReply } from "./ai-bot.service";
+import { hasButtonBranches } from "./button-branches";
 
 interface GraphNode {
   id: string;
@@ -406,12 +407,24 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
       // there the DM path and its timer resume it like any automation run.
       case "send_buttons": {
         const body = interpolate(String(node.data?.text || ""), vars);
-        const buttons = (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
-          .slice(0, 3)
+        const all = (Array.isArray(node.data?.buttons) ? node.data.buttons : []).slice(0, 3);
+        // Reply buttons as quick replies; a URL button (A7) is a link, never a quick reply.
+        const buttons = all
+          .filter((b: any) => b?.type !== "url")
           .map((b: any) => ({ id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), vars).slice(0, 20) }))
           .filter((b: any) => b.id && b.title);
-        const ok = await sendOutboundWithButtons(args.send, body, buttons);
+        const links = all
+          .filter((b: any) => b?.type === "url" && typeof b?.url === "string" && /^https:\/\//i.test(b.url))
+          .map((b: any) => ({ title: interpolate(String(b?.title ?? ""), vars).slice(0, 20), url: String(b.url) }));
+        const ok = await sendOutboundWithButtons(args.send, body, buttons, links);
         if (!ok) { sendFailed(args); return; }
+        // A branch per button on the step itself (A5, 2026-12-01: Omer's comment flow sent its next message before he
+        // answered, Meta refused it, and his "yes!" resumed nothing): it waits here, as flow-executor's buttons step
+        // does; the reply resumes it there (buttonBranch: the tapped button, or its title typed).
+        if (hasButtonBranches(node.id, args.edges)) {
+          await parkForReply(args, node, vars);
+          return;
+        }
         const next = args.nodes.find((n) => n.id === nextId);
         if (next?.type === "wait_for_reply") {
           await parkForReply(args, next, vars);
@@ -709,7 +722,12 @@ async function parkForReply(args: WalkArgs, waitNode: GraphNode, vars: Record<st
   if (!args.run.conversationId) { args.run.status = "failed"; return; }
   args.run.status = "waiting";
   args.run.trace.push({ nodeId: waitNode.id, type: waitNode.type, action: "paused_for_reply" });
-  const timeoutMs = Math.min(Number(waitNode.data?.timeoutMs) > 0 ? Number(waitNode.data.timeoutMs) : 30 * 60_000, COMMENT_BRIDGE_WAIT_MAX_MS);
+  // A buttons step waits only as long as its own timeoutMinutes (no timeout set: no timer, as in flow-executor).
+  const isButtons = waitNode.type === "send_buttons";
+  const minutes = Number(waitNode.data?.timeoutMinutes);
+  if (isButtons && !(minutes > 0)) return;
+  const asked = isButtons ? minutes * 60_000 : Number(waitNode.data?.timeoutMs) > 0 ? Number(waitNode.data.timeoutMs) : 30 * 60_000;
+  const timeoutMs = Math.min(asked, COMMENT_BRIDGE_WAIT_MAX_MS);
   await flowResumeQueue.add(
     "resume",
     {
@@ -788,13 +806,29 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
   return Boolean(extId);
 }
 
+/** Instagram's text-only private reply: the message, then each reply button's title on its own line. */
+export function privateReplyText(body: string, buttons: Array<{ title: string }>): string {
+  const titles = buttons.map((b) => String(b.title ?? "").trim()).filter(Boolean);
+  return titles.length ? `${body}\n\n${titles.join("\n")}` : body;
+}
+
 async function sendOutboundWithButtons(
   send: CommentSendCtx,
   bodyText: string,
   buttons: Array<{ id: string; title: string }>,
+  links: Array<{ title: string; url: string }> = [],
 ): Promise<boolean> {
   if (!bodyText.trim()) return false;
-  if (buttons.length === 0) return sendOutbound(send, bodyText);
+  // Links go in the text: a quick reply cannot open a page.
+  const withLinks = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
+  if (buttons.length === 0) return sendOutbound(send, withLinks);
+  // Instagram's first message to a commenter (the private reply) is text only (Meta: "the text you wish to send";
+  // quick replies on it are dropped). The buttons' titles go in the text, one per line, so a typed title still takes
+  // its branch (buttonBranch reads a typed title).
+  if (!send.recipientPsid && send.channel === "INSTAGRAM") {
+    return sendOutbound(send, privateReplyText(withLinks, buttons));
+  }
+  bodyText = withLinks;
 
   const adapter = getOutboundAdapter(send.channel);
   if (!adapter) {

@@ -174,8 +174,9 @@ describe("★ one run per comment", () => {
     expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_reply"]);
     expect(H.sent[0]).toMatchObject({ body: "Sent you a DM, @dana", extra: { commentId: "cm1" } });
     // A username is not a first name: {{first_name}} is empty on a comment.
-    expect(H.sent[1]).toMatchObject({ body: "Hi @dana, want the Urban Supply price list?" });
-    expect(H.sent[1]!.extra.buttons).toEqual([{ id: "yes", title: "Yes please" }]);
+    // Instagram's private reply is text only (2026-12-01): the button's title goes in as a line.
+    expect(H.sent[1]).toMatchObject({ body: "Hi @dana, want the Urban Supply price list?\n\nYes please" });
+    expect(H.sent[1]!.extra.buttons ?? []).toEqual([]);
     expect(H.db.automationRun).toHaveLength(1);
     expect(H.db.automationRun![0]).toMatchObject({ triggerType: "comment_received", eventKey: "comment:cm1", answeredInbound: true });
 
@@ -329,5 +330,49 @@ describe("★ the comment reply step: where it goes and the AI's instructions (2
     await processCommentTrigger(job());
     expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks! Sent you a DM"]]);
     expect(H.db.automationRunStep!.find((s) => s.nodeId === "r").output).toMatchObject({ usedFallback: true });
+  });
+});
+
+describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with a branch per button, then a message", () => {
+  const omer = (channel = "INSTAGRAM") => [commentFlow({
+    nodes: [
+      trig,
+      { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "Thanks!" } },
+      { id: "b", type: "send_buttons", data: { text: "thanks for commenting, would you like to talk with us?", timeoutMinutes: 1440, buttons: [{ id: "yes", type: "reply", title: "yes!" }, { id: "site", type: "url", title: "Our site", url: "https://shop.example/" }] } },
+      { id: "go", type: "send_message_text", data: { text: "Go Ahead!" } },
+    ],
+    edges: [e("t", "pub"), e("pub", "b"), e("b", "go", "btn:yes")],
+    triggerConfig: {},
+  })];
+  it("the private reply is text with the buttons as lines; the run waits on the buttons step, nothing more is sent", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([
+      ["comment_reply", "Thanks!"],
+      ["private_reply", "thanks for commenting, would you like to talk with us?\n\nOur site https://shop.example/\n\nyes!"],
+    ]);
+    expect(H.sent[1].extra.buttons ?? []).toEqual([]);
+    const conv = H.db.conversation![0];
+    expect(conv).toMatchObject({ chatbotNodeId: "b", customerExternalId: "psid-dana" });
+    expect(H.db.automationRun![0]).toMatchObject({ status: "waiting", currentNodeId: "b" });
+    // Its own timeout (a day), inside Meta's 24 h bridge.
+    expect(H.queued[0].data).toMatchObject({ resumeNodeId: "b", timeout: true });
+    expect(H.queued[0].opts.delay).toBe(Math.min(1440 * 60_000, COMMENT_BRIDGE_WAIT_MAX_MS));
+  });
+  it("★ the typed 'yes!' takes btn:yes and 'Go Ahead!' is sent", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    const answered = await automationsForInbound({ tenantId: T, conversation: { ...conv }, messageId: "m1", message: "yes!", channel: "instagram" });
+    expect(answered).toBe(true);
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "Go Ahead!"]]);
+    expect(H.db.automationRun![0]).toMatchObject({ status: "completed" });
+  });
+  it("Messenger keeps real quick replies on the private reply", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger({ data: { ...job().data, channel: "MESSENGER" } } as any);
+    const pr = H.sent.find((s) => s.kind === "private_reply")!;
+    expect(pr.extra.buttons).toEqual([{ id: "yes", title: "yes!" }]);
   });
 });
