@@ -529,15 +529,15 @@ describe('★★ after Take control or Return to the AI, the list goes where the
     );
   });
 
-  it('★★ Return to the AI: to "Handled by GOTCHA", `c` kept', async () => {
+  it('★★ Return to the AI: the agent stays where they were, on to the next one (Omer, 01.12, I2)', async () => {
     returnToAi.mockResolvedValueOnce({ ok: true } as never);
     show({ mine: true, handedOver: true });
     await userEvent.click(screen.getByTestId('return-c1'));
-    await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
-    expect(push).toHaveBeenCalledWith(
-      { pathname: '/inbox', query: { view: 'gotcha', c: 'c1' } },
-      { scroll: false },
-    );
+    await waitFor(() => expect(returnToAi).toHaveBeenCalledWith('c1'));
+    // The action's own revalidation moves the row; this page goes nowhere.
+    await waitFor(() => expect(screen.getByTestId('return-c1')).not.toBeDisabled());
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('verb-problem-c1')).toBeNull();
   });
 
   it('⚠⚠ a refused claim stays where it is and says why', async () => {

@@ -265,13 +265,14 @@ describe('★★ Stop AI and Back to the AI, from the menu', () => {
     rightClick(screen.getByTestId('row-a2'));
     await userEvent.click(await screen.findByTestId('menu-back-to-ai'));
     expect(actions.returnToAi).toHaveBeenCalledWith('a2');
-    // and the list follows it into "Handled by GOTCHA", still open
-    await waitFor(() =>
-      expect(push).toHaveBeenCalledWith(
-        { pathname: '/inbox', query: { view: 'gotcha', c: 'a2' } },
-        { scroll: false },
-      ),
+    // ★★ I2 (Omer, 01.12): the list stays, and says where it went with a link.
+    const notice = await screen.findByTestId('queue-menu-notice');
+    expect(notice).toHaveTextContent('One conversation moved to Handled by GOTCHA.');
+    expect(screen.getByTestId('queue-menu-moved-link')).toHaveAttribute(
+      'href',
+      expect.stringContaining('gotcha'),
     );
+    expect(push).not.toHaveBeenCalled();
   });
 });
 
