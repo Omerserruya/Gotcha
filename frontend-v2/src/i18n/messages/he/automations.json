@@ -113,7 +113,8 @@
     "mixed_button_types": "בצעד כפתורים יש כפתור קישור יחד עם כפתורי תשובה, ו‑WhatsApp לא מאפשרת את זה",
     "invalid_button_url": "הכתובת של כפתור קישור היא לא כתובת https:// מלאה",
     "url_buttons_not_supported": "כפתור קישור נמצא בערוץ או בתשובה שלא יכולים להציג אותו",
-    "buttons_next_with_branches": "בצעד כפתורים יש קו רגיל לצד הענפים שלו"
+    "buttons_next_with_branches": "בצעד כפתורים יש קו רגיל לצד הענפים שלו",
+    "no_terminal": "התהליך מסתיים אחרי הצעד האחרון שלו"
   },
   "nodes": {
     "trigger": {
@@ -709,7 +710,9 @@
     "message_from_ad": "שמישהו כותב מאחת המודעות שלך",
     "button_tapped": "שלקוח לוחץ על אחד הכפתורים שלה",
     "comment_received": "שמישהו מגיב על אחד הפוסטים שלה",
-    "ai_handover": "שעובד ה־AI מעביר שיחה לנציג אנושי"
+    "ai_handover": "שעובד ה־AI מעביר שיחה לנציג אנושי",
+    "message_received_keyword": "שמגיעה הודעה עם מילת המפתח",
+    "comment_received_keyword": "שמישהו מגיב עם מילת המפתח על אחד הפוסטים שלה"
   },
   "forbidden": {
     "title": "אין לך גישה לאוטומציות",
