@@ -506,6 +506,12 @@ export function outputsOf(node: ANode, nodes: ANode[], edges: AEdge[]): string[]
     const opts = prev?.type === "send_buttons" ? prev.data?.buttons : prev?.type === "send_list" ? prev.data?.options : null;
     return [...(Array.isArray(opts) ? opts.map((o: any) => `btn:${o?.id}`) : []), "reply", "timeout"];
   }
+  // A buttons step branches by its reply buttons (Omer A5, 2026-12-01): btn:<id> each, "other", and "timeout" when it
+  // waits a set time; "next" stays for a step that goes on at once (send_buttons -> wait_for_reply).
+  if (node.type === "send_buttons") {
+    const b = Array.isArray(node.data?.buttons) ? node.data.buttons : [];
+    return ["next", ...b.filter((x: any) => x?.type !== "url").map((x: any) => `btn:${x?.id}`), "other", ...(Number(node.data?.timeoutMinutes) > 0 ? ["timeout"] : [])];
+  }
   if (node.type === "split_channel") {
     const ch = Array.isArray(node.data?.channels) && node.data.channels.length ? node.data.channels : MESSAGING;
     return [...ch, "other"];
@@ -569,6 +575,32 @@ export function handoverIssues(h: unknown): Array<{ code: string; message: strin
   return out;
 }
 
+/**
+ * URL buttons (Omer A7, 2026-12-01), per channel, as Meta takes them: WhatsApp one URL button alone (cta_url), never
+ * beside reply buttons; Instagram and Messenger up to three, mixed; no other channel has them. When the step's channel
+ * is not known, WhatsApp's rule holds wherever the trigger does not rule WhatsApp out. Per-button issues name the button.
+ */
+function buttonTypeIssues(n: ANode, b: any[], trigger: { type: string; config?: any } | null, channel: Channel | null): GraphIssue[] {
+  const out: GraphIssue[] = [];
+  const issue = (code: string, message: string, buttonId?: string): GraphIssue => ({ severity: "error", code, nodeId: n.id, message, ...(buttonId ? { buttonId } : {}) } as GraphIssue);
+  const links = b.filter((x: any) => x?.type === "url");
+  if (!links.length) return out;
+  for (const x of links) {
+    const url = String(x?.url ?? "").trim();
+    if (!/^https:\/\/[^\s/$.?#][^\s]*$/i.test(url) || url.length > 2000) out.push(issue("invalid_button_url", "A link button needs a full https:// address.", String(x?.id ?? "")));
+  }
+  const chs: string[] = Array.isArray(trigger?.config?.channels) ? trigger!.config.channels : [];
+  const maybeWhatsApp = channel ? channel === "WHATSAPP" : !chs.length || chs.includes("WHATSAPP");
+  if (maybeWhatsApp) {
+    if (links.length > 1) out.push(issue("too_many_url_buttons", "On WhatsApp a message has one link button."));
+    if (links.length < b.length) out.push(issue("mixed_button_types", "On WhatsApp a link button goes alone, without answer buttons."));
+  }
+  if (channel && !["WHATSAPP", "INSTAGRAM", "MESSENGER"].includes(channel)) out.push(issue("url_buttons_not_supported", `Link buttons do not work on ${channel}.`));
+  // A reply to a comment sends its buttons as a private reply, which has answer buttons only.
+  else if (trigger?.type === "comment_received") out.push(issue("url_buttons_not_supported", "Link buttons do not work in a private reply to a comment."));
+  return out;
+}
+
 function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, channel: Channel | null): GraphIssue[] {
   const d = n.data ?? {};
   const err = (code: string, message: string): GraphIssue => ({ severity: "error", code, nodeId: n.id, message });
@@ -600,6 +632,10 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
       if (b.some((x: any) => empty(x?.id) || empty(x?.title))) out.push(err("missing_config", "Every button needs a title."));
       if (b.some((x: any) => String(x?.title ?? "").length > LIMITS.buttonTitle)) out.push(err("title_too_long", `A button title is at most ${LIMITS.buttonTitle} characters.`));
       if (new Set(b.map((x: any) => x?.id)).size !== b.length) out.push(err("duplicate_button", "Two buttons share an id."));
+      out.push(...buttonTypeIssues(n, b, trigger, channel));
+      if (d.timeoutMinutes !== undefined && d.timeoutMinutes !== null && !(typeof d.timeoutMinutes === "number" && d.timeoutMinutes > 0 && d.timeoutMinutes <= 7 * 24 * 60)) {
+        out.push(err("invalid_delay", "The wait for an answer is between 1 minute and 7 days."));
+      }
       break;
     }
     case "send_list": {
@@ -749,6 +785,19 @@ export function validateAutomation(
   if (cart) errors.push(...cartIssues(cart, nodes ?? [], edges ?? [], ctx.reach));
   else for (const e of edges ?? []) {
     if (e.sourceHandle === UNREACHABLE_HANDLE) errors.push({ severity: "error", code: "unreachable_only_on_first_send", nodeId: e.source, message: "\"If they can't be reached\" exists only on the first message of a cart automation." });
+  }
+  // A buttons step (Omer A5): a handle it does not offer is unknown; once it branches it waits on itself, so a plain
+  // "go on" connection beside its branches would never be taken.
+  for (const s of (nodes ?? []).filter((n) => n.type === "send_buttons")) {
+    const mine = (edges ?? []).filter((e) => e.source === s.id);
+    const outs = outputsOf(s, nodes, edges);
+    for (const e of mine) if (e.sourceHandle && e.sourceHandle !== "next" && !outs.includes(e.sourceHandle)) {
+      errors.push({ severity: "error", code: "unknown_branch", nodeId: s.id, message: `A connection leaves "${labelOfNode(s.type)}" from a branch it does not have.` });
+    }
+    const branches = mine.some((e) => e.sourceHandle && e.sourceHandle !== "next");
+    if (branches && mine.some((e) => !e.sourceHandle || e.sourceHandle === "next")) {
+      errors.push({ severity: "error", code: "buttons_next_with_branches", nodeId: s.id, message: "A buttons step that branches by its buttons has no plain next step: connect each button, \"other\" and the timeout instead." });
+    }
   }
   for (const e of edges ?? []) {
     const s = byId.get(e.source);

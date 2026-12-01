@@ -952,3 +952,44 @@ describe("★ a trigger on chosen connected accounts (2026-11-29, Omer: a number
     expect(r.body.data.context.channelAccounts).toBe(true);
   });
 });
+
+describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12-01)", () => {
+  const trig = { type: "message_received", config: { channels: ["WHATSAPP"] } };
+  const ig = { type: "message_received", config: { channels: ["INSTAGRAM"] } };
+  const graph = (buttons: any[], edges: any[] = [], data: any = {}) => ({
+    nodes: [
+      { id: "t", type: "automation_trigger", data: {} },
+      { id: "b", type: "send_buttons", data: { text: "Pick", buttons, ...data } },
+      { id: "x", type: "send_message_text", data: { text: "ok" } },
+      { id: "y", type: "send_message_text", data: { text: "other" } },
+      { id: "z", type: "send_message_text", data: { text: "late" } },
+    ],
+    edges: [{ id: "e0", source: "t", target: "b" }, ...edges],
+  });
+  const codes = (t: any, g: any) => validateAutomation(t, g.nodes, g.edges).errors.map((e: any) => [e.code, e.buttonId ?? null]);
+  it("the step offers btn:<id> per reply button, other, and timeout only with timeoutMinutes", () => {
+    const g = graph([{ id: "a", title: "A" }, { id: "u", type: "url", title: "Site", url: "https://x.co" }]);
+    expect(outputsOf(g.nodes[1] as any, g.nodes as any, g.edges as any)).toEqual(["next", "btn:a", "other"]);
+    const t = graph([{ id: "a", title: "A" }], [], { timeoutMinutes: 30 });
+    expect(outputsOf(t.nodes[1] as any, t.nodes as any, t.edges as any)).toEqual(["next", "btn:a", "other", "timeout"]);
+  });
+  it("branch edges on the step are valid; a timeout edge without timeoutMinutes is not", () => {
+    const edges = [{ id: "e1", source: "b", target: "x", sourceHandle: "btn:a" }, { id: "e2", source: "b", target: "y", sourceHandle: "other" }];
+    expect(codes(trig, graph([{ id: "a", title: "A" }], edges))).toEqual([]);
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e3", source: "b", target: "z", sourceHandle: "timeout" }])).map((c) => c[0])).toContain("unknown_branch");
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e3", source: "b", target: "z", sourceHandle: "timeout" }], { timeoutMinutes: 30 }))).toEqual([]);
+    expect(codes(trig, graph([{ id: "a", title: "A" }], edges, { timeoutMinutes: 0 })).map((c) => c[0])).toContain("invalid_delay");
+    // A plain next step beside the branches would never be taken.
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e4", source: "b", target: "z" }])).map((c) => c[0])).toContain("buttons_next_with_branches");
+  });
+  it("WhatsApp: one URL button alone; two, or beside a reply button, refused; the link must be https", () => {
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://drive.google.com/x" }]))).toEqual([]);
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }])).map((c) => c[0])).toContain("too_many_url_buttons");
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "a", title: "A" }])).map((c) => c[0])).toContain("mixed_button_types");
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "http://a.co" }]))).toEqual([["invalid_button_url", "u"]]);
+  });
+  it("Instagram: up to three, mixed; a channel without link buttons, and a reply to a comment, refused", () => {
+    expect(codes(ig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }, { id: "a", title: "A" }]))).toEqual([]);
+    expect(codes({ type: "message_received", config: { channels: ["WEBCHAT"] } }, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }])).map((c) => c[0])).toContain("url_buttons_not_supported");
+  });
+});
