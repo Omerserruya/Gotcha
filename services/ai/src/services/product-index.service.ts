@@ -193,15 +193,26 @@ const stemsOf = (text: unknown): Set<string> => new Set(normalize(text).split(" 
 const HE_SOUND: Record<string, string> = { "ב": "B", "ג": "G", "ד": "D", "ז": "S", "ח": "K", "ט": "T", "כ": "K", "ך": "K", "ל": "L", "מ": "M", "ם": "M", "נ": "N", "ן": "N", "ס": "S", "פ": "P", "ף": "P", "צ": "S", "ץ": "S", "ק": "K", "ר": "R", "ש": "S", "ת": "T" };
 export function soundKey(word: string): string | null {
   const w = String(word ?? "").toLowerCase();
+  // A vowel or silent letter leaves a gap ("-"): only letters truly side by side collapse (2026-12-01, dev bridal store:
+  // "vivienne" collapsed to B-N across its vowels, too short to compare, so "ויויאן" never found VIVIENNE).
   let out = "";
   if (/^[א-ת]+$/.test(w)) {
-    for (const ch of w) out += HE_SOUND[ch] ?? "";
+    const ls = [...w];
+    ls.forEach((ch, i) => {
+      // ו is V at the start of a word, doubled (וו), or before a vowel letter (ויויאן = V-V-N); elsewhere a vowel.
+      if (ch === "ו") {
+        const consonant = i === 0 || ls[i + 1] === "ו" || ls[i - 1] === "ו" || /[יאה]/.test(ls[i + 1] ?? "");
+        out += consonant ? "B" : "-";
+        return;
+      }
+      out += HE_SOUND[ch] ?? "-";
+    });
   } else if (/^[a-z]+$/.test(w)) {
     const t = w.replace(/ph/g, "p").replace(/ch|ck|q|c(?=[aou]|$)/g, "k").replace(/sh|c(?=[eiy])/g, "s").replace(/th/g, "t").replace(/x/g, "ks");
     const L: Record<string, string> = { b: "B", v: "B", w: "B", f: "P", p: "P", g: "G", j: "G", d: "D", t: "T", k: "K", c: "K", s: "S", z: "S", l: "L", m: "M", n: "N", r: "R" };
-    for (const ch of t) out += L[ch] ?? "";
+    for (const ch of t) out += L[ch] ?? "-";
   } else return null;
-  out = out.replace(/(.)\1+/g, "$1");
+  out = out.replace(/(.)\1+/g, "$1").replace(/-/g, "");
   return out.length >= 3 ? out : null;
 }
 const latinSounds = (text: unknown): Set<string> => new Set(normalize(text).split(" ").filter((x) => /^[a-z]{4,}$/.test(x)).map(soundKey).filter((k): k is string => !!k));
@@ -272,10 +283,11 @@ function meaningRank(rows: Loaded["rows"], qv: Float32Array, k = MEANING_TOP_K):
 // ── Keyword over the index ──────────────────────────────────────────────
 
 /** Rows whose title, categories or doc hold the ask's words; a title word weighs most. */
-function keywordRank(rows: Loaded["rows"], words: string[]): string[] {
+function keywordRank(rows: Loaded["rows"], words: string[], raw: string[] = []): string[] {
   if (!words.length) return [];
-  // A Hebrew word that sounds like a Latin title word is that title word (a transliterated name).
-  const sounds = hebrewSounds(words);
+  // A Hebrew word that sounds like a Latin title word is that title word (a transliterated name). Its sound is read
+  // from the word as written too, not only its stem (2026-12-01: "ויויאן" stemmed as "and" + "ויאן", too short).
+  const sounds = [...new Set([...hebrewSounds(raw), ...hebrewSounds(words)])];
   return rows
     .map((r) => {
       let s = 0;
@@ -378,7 +390,7 @@ export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | 
   }
   if (!rows.length) return null;
   const words = contentStems(q);
-  const indexKw = keywordRank(rows, words);
+  const indexKw = keywordRank(rows, words, normalize(q).split(" ").filter((w) => w.length >= 2 && !STOP.has(w)));
   let meaning: string[] = [];
   try {
     const qv = await queryVec(opts.tenantId, q);
@@ -391,7 +403,10 @@ export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | 
   }
   const titleOf = new Map(rows.map((r) => [r.productId, r.title]));
   for (const [id, t] of Object.entries(opts.keywordTitles ?? {})) titleOf.set(id, t);
-  const exactIds = [...opts.keywordIds, ...indexKw].filter((id) => exactTitleHit(titleOf.get(id) ?? "", q));
+  // A Hebrew word that sounds like the WHOLE Latin name ("ויויאן" = VIVIENNE) is the name asked for, as an exact hit is.
+  const asked = new Set(hebrewSounds(normalize(q).split(" ")));
+  const soundExact = (id: string): boolean => { const r = rows.find((x) => x.productId === id); return !!r && r.titleSounds.size > 0 && normalize(r.title).split(" ").every((w) => /^[a-z]{4,}$/.test(w) && asked.has(soundKey(w) ?? "")); };
+  const exactIds = [...opts.keywordIds, ...indexKw].filter((id) => exactTitleHit(titleOf.get(id) ?? "", q) || soundExact(id));
   return fuseRankings({ keywordLists: [opts.keywordIds.map(String), indexKw], meaning, exactIds, limit: opts.limit ?? 10 });
 }
 
@@ -423,13 +438,20 @@ export async function categoryCandidates(opts: { tenantId: string; storeKey: str
   const words = contentStems(opts.query);
   const score = new Map<string, number>();
   let meaningIds: string[] = [];
-  const inCat = rows.filter((r) => words.length && words.some((w) => r.catStems.has(w)));
+  // The products whose categories hold EVERY word of the ask, when there are any (2026-12-01, dev bridal store: "which
+  // evening dresses are in stock" shared "dresses" with every wedding dress and listed them as evening dresses);
+  // else those holding any of its words.
+  const inAny = rows.filter((r) => words.length && words.some((w) => r.catStems.has(w)));
+  const inAll = inAny.filter((r) => words.every((w) => r.catStems.has(w)));
+  const narrowed = inAll.length > 0 && inAll.length < inAny.length;
+  const inCat = narrowed ? inAll : inAny;
   const inCatIds = new Set(inCat.map((r) => r.productId));
   try {
     const qv = await queryVec(opts.tenantId, opts.query);
     if (qv) {
       for (const r of rows) if (r.vec) score.set(r.productId, cosine(qv, r.vec));
-      meaningIds = meaningRank(rows, qv).map((x) => x.productId).filter((id) => !inCatIds.has(id));
+      // The ask named a whole category: its products are the answer, nothing else is offered as one of them.
+      meaningIds = narrowed ? [] : meaningRank(rows, qv).map((x) => x.productId).filter((id) => !inCatIds.has(id));
     }
   } catch (err: any) {
     console.warn(`[product-index] query embedding failed, category words only: ${err?.message ?? err}`);

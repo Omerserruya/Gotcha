@@ -281,3 +281,36 @@ describe("★ the harness round on real catalogues (2026-11-30)", () => {
     expect(keepMeaningNearKeyword(close, new Set(["almond"]), (id) => cats[id] ?? [])).toEqual(["almond", "near"]);
   });
 });
+
+describe("★ the dev end-to-end round on a bridal store (2026-12-01)", () => {
+  it("vowels between doubled sounds keep them apart: \"ויויאן\" is VIVIENNE; the old keys do not move", () => {
+    expect(soundKey("ויויאן")).toBe("BBN");
+    expect(soundKey("vivienne")).toBe("BBN");
+    expect(soundKey("גליאנו")).toBe(soundKey("galliano"));
+    expect(soundKey("אינפיניטי")).toBe("NPNT");
+    expect(soundKey("infinite")).toBe("NPNT");
+  });
+  it("a Hebrew word that sounds like the whole Latin name comes first, even inside a sentence", async () => {
+    const products = [P(31, "AVY", { categories: [{ name: "שמלות כלה" }], short_description: "שמלת כלה" }), P(32, "VIVIENNE", { categories: [{ name: "שמלות כלה" }], short_description: "שמלת כלה" })];
+    _setProductIndexDeps({ db, embed: async (_t, inputs) => inputs.map((t) => (/AVY/.test(t) ? [1, 0, 0] : [0.6, 0.8, 0])) });
+    await syncProductIndex({ tenantId: "t", storeKey: "b", products, complete: true });
+    _setProductIndexDeps({ db, embed: async () => [[1, 0, 0]] });
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "b", query: "אפשר פרטים על שמלת ויויאן", keywordIds: [] });
+    expect(r?.[0]?.productId).toBe("32");
+  });
+  it("a category ask whose every word one category holds lists that category alone, not its neighbours sharing a word", async () => {
+    const products = [
+      P(41, "Adele", { categories: [{ name: "שמלות ערב" }] }),
+      P(42, "Aria", { categories: [{ name: "שמלות ערב" }] }),
+      P(43, "LIEL", { categories: [{ name: "שמלות כלה" }] }),
+      P(44, "AVY", { categories: [{ name: "שמלות כלה" }] }),
+    ];
+    await syncProductIndex({ tenantId: "t", storeKey: "c", products, complete: true });
+    const r = await categoryCandidates({ tenantId: "t", storeKey: "c", query: "אילו שמלות ערב יש במלאי" });
+    expect(r.map((x) => x.productId).sort()).toEqual(["41", "42"]);
+    // One word every dress category holds: all of them, as before.
+    const all = await categoryCandidates({ tenantId: "t", storeKey: "c", query: "שמלות" });
+    expect(all.map((x) => x.productId).sort()).toEqual(["41", "42", "43", "44"]);
+  });
+});
+
