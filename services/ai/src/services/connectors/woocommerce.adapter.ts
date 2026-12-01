@@ -1915,8 +1915,10 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
           const t0 = Date.now();
           try {
             const out = await runInSearchScope(scope, () => WooCommerceAdapter.execute({ toolName, args, credentials, config, ctx } as any));
-            // Which reads went to the store (category / search / include / list), so a slow turn says what was live.
-            console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}${scope.live ? ` live_kinds=${JSON.stringify(scope.kinds)}` : ""}`);
+            console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}`);
+            // Which reads went to the store (category / search / include / list), on a line of its own: the replay
+            // reads the line above exactly.
+            if (scope.live) console.log(`[woo-search] live reads ${JSON.stringify(scope.kinds)}`);
             return out;
           } finally {
             const ms = Date.now() - t0;
