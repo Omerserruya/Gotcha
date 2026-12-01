@@ -376,3 +376,42 @@ describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with
     expect(pr.extra.buttons).toEqual([{ id: "yes", title: "yes!" }]);
   });
 });
+
+describe("★ the AI employee takes the DM after the comment steps (2026-12-01, Omer)", () => {
+  it("right after the public reply: the employee writes the first DM (the private reply) and owns the conversation, with the comment's story", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    gen.mockImplementationOnce(async () => "Hi Dana! Happy to help with the price");
+    H.db.chatbotFlow = [commentFlow({
+      nodes: [{ ...trig, data: { postCaption: "New stand" } }, { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "Thanks! Sent you a DM" } }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+      edges: [e("t", "pub"), e("pub", "ai")],
+    })];
+    await processCommentTrigger(job());
+    expect((gen.mock.calls[0][3] as any).comment).toMatchObject({ target: "dm", postCaption: "New stand" });
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks! Sent you a DM"], ["private_reply", "Hi Dana! Happy to help with the price"]]);
+    const conv = H.db.conversation![0];
+    expect(conv).toMatchObject({ customerExternalId: "psid-dana", assignedAiAgentId: "maya", handledBy: "ai_agent", chatbotNodeId: null, automationRunId: null });
+    expect(conv.flowVariables.__commentContext).toMatchObject({ commentText: "price please?", postCaption: "New stand", publicReply: "Thanks! Sent you a DM", dms: ["Hi Dana! Happy to help with the price"] });
+    expect(H.db.message!.filter((m) => m.conversationId === conv.id).map((m) => [m.direction, m.body])).toEqual([["OUTBOUND", "Hi Dana! Happy to help with the price"]]);
+    expect(H.db.automationRun![0]).toMatchObject({ status: "completed" });
+  });
+  it("after a DM was sent: no second DM (Meta allows none before the customer answers); the employee answers their next message", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    H.db.chatbotFlow = [commentFlow({
+      nodes: [trig, { id: "dm", type: "send_message_text", data: { text: "Hi! What would you like to know?" } }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+      edges: [e("t", "dm"), e("dm", "ai")],
+    })];
+    await processCommentTrigger(job());
+    expect(gen).not.toHaveBeenCalled();
+    expect(H.sent.map((s) => s.kind)).toEqual(["private_reply"]);
+    expect(H.db.conversation![0]).toMatchObject({ assignedAiAgentId: "maya", handledBy: "ai_agent" });
+    expect(H.db.conversation![0].flowVariables.__commentContext.dms).toEqual(["Hi! What would you like to know?"]);
+  });
+  it("a parked DM keeps the story for whoever answers next", async () => {
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    expect(conv.flowVariables.__commentContext).toMatchObject({ commentText: "price please?", publicReply: expect.any(String) });
+    expect(conv.flowVariables.__commentContext.dms.length).toBe(1);
+  });
+});

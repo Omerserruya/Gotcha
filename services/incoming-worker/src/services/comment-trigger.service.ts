@@ -22,6 +22,7 @@ import {
   decryptCredentials,
   getOutboundAdapter,
   flowResumeQueue,
+  publishEvent,
   type IncomingCommentJob,
   type ChannelCredentials,
 } from "@chatcenter/shared";
@@ -49,6 +50,8 @@ interface CommentSendCtx {
   // Captured from the Private Reply response on the first send. Once set,
   // subsequent send_message_* nodes go through the regular DM endpoint.
   recipientPsid: string | null;
+  /** The texts this walk sent the commenter by DM, in order (the thread's rows, the AI's context). */
+  sent?: string[];
 }
 
 export async function processCommentTrigger(job: Job<IncomingCommentJob>): Promise<void> {
@@ -342,6 +345,19 @@ interface WalkArgs {
   sourceChatbotFlowId: string | null;
   /** Set when this walk is an automation run (trigger comment_received). */
   run?: CommentRunCtx;
+  /** What this walk said and where (the comment, our public reply, our DMs): kept on the conversation it creates. */
+  story?: CommentStory;
+}
+
+/**
+ * How a DM conversation with a commenter began (2026-12-01, Omer: an AI employee continuing it needs the comment in
+ * view): stored as flowVariables.__commentContext; the AI's turn reads it, and the DMs become the thread's rows.
+ */
+export interface CommentStory { commentText: string; postCaption: string | null; publicReply: string | null; dms: string[] }
+export const COMMENT_CONTEXT_VAR = "__commentContext";
+function storyOf(args: WalkArgs): CommentStory {
+  args.send.sent ??= [];
+  return (args.story ??= { commentText: String(args.comment.text ?? ""), postCaption: commentPostCaption(args.nodes) || null, publicReply: null, dms: args.send.sent });
 }
 
 export interface CommentRunCtx {
@@ -543,12 +559,34 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
           if (!body) { console.warn(`[comment-trigger] send_comment_reply ${node.id}: nothing to send (${target}); skipping it`); continue; }
           const ok = target === "dm" ? await sendOutbound(args.send, body) : await sendCommentReplyOutbound(args.send, body);
           output[target] = { text: body, ok };
+          if (ok && target === "public") storyOf(args).publicReply = body;
           if (ok) anySent = true;
         }
         const entry = args.run?.trace[args.run.trace.length - 1];
         if (entry && entry.nodeId === node.id) entry.detail = { ...(entry.detail ?? {}), ...output };
         if (!anySent && Object.keys(output).some((k) => k === "public" || k === "dm") && sendFailed(args)) return;
         break;
+      }
+
+      case "hand_to_ai": {
+        // The AI employee takes the DM with the comment in view (2026-12-01, Omer). Meta allows one DM before the
+        // customer answers: with none sent yet, the employee writes it (Meta's private reply); with one sent, it
+        // answers the customer's next message. Either way the conversation is its own from here, and the run ends.
+        const aiAgentId = String(node.data?.aiAgentId || "").trim();
+        if (!aiAgentId) { console.warn(`[comment-trigger] hand_to_ai ${node.id} has no AI employee; stopping`); return; }
+        const story = storyOf(args);
+        if (!args.send.recipientPsid) {
+          const first = (await generateOneShotReply(args.tenantId, aiAgentId, args.comment.text || "", {
+            feature: "comment_private_reply",
+            comment: { target: "dm", postCaption: story.postCaption ?? undefined, ...(story.publicReply ? { instructions: `You already replied publicly under the post: "${story.publicReply.slice(0, 300)}". Do not repeat it; continue from it.` } : {}) },
+          }) || "").trim();
+          if (!first) { console.warn(`[comment-trigger] hand_to_ai ${node.id}: the AI wrote no first DM; stopping`); if (sendFailed(args)) return; return; }
+          if (!(await sendOutbound(args.send, first))) { if (sendFailed(args)) return; return; }
+        }
+        await handToAi(args, aiAgentId, vars, node.id);
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) { entry.action = "handed_to_ai"; entry.detail = { aiAgentId }; }
+        return;
       }
 
       case "end":
@@ -657,6 +695,9 @@ async function promoteToConversation(
   const flowExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   // An automation run claims the conversation for its reply and remembers
   // the owner it found, like a run parked from a DM.
+  // How the DM began, for whoever answers it next (the AI employee's turn reads it).
+  storyOf(args);
+  if (args.story) vars = { ...vars, [COMMENT_CONTEXT_VAR]: args.story };
   const automation = args.run
     ? {
         automationRunId: args.run.id,
@@ -694,6 +735,41 @@ async function promoteToConversation(
     });
   }
   if (args.run) args.run.conversationId = conv.id;
+  await writeSentDms(args, conv.id);
+}
+
+/** The walk's DMs as the thread's OUTBOUND rows (the inbox and the AI see what the customer got), once each. */
+async function writeSentDms(args: WalkArgs, conversationId: string): Promise<void> {
+  const story = args.story;
+  if (!story) return;
+  const written = (story as any).__written ?? 0;
+  for (const body of story.dms.slice(written)) {
+    await prisma.message.create({
+      data: { tenantId: args.tenantId, conversationId, channel: args.send.channel as any, direction: "OUTBOUND", body, messageType: "text", senderName: "Automation", status: "SENT", metadata: { source: "comment_automation" } as any },
+    }).catch((e: any) => console.warn(`[comment-trigger] DM row not written: ${e?.message ?? e}`));
+  }
+  Object.defineProperty(story, "__written", { value: story.dms.length, enumerable: false, writable: true, configurable: true });
+}
+
+/**
+ * The DM conversation to the AI employee: created (or found) by the PSID, owned by the employee, no automation cursor,
+ * the comment's story kept for its turn. Its next turn is the customer's next message (Meta: nothing before it).
+ */
+async function handToAi(args: WalkArgs, aiAgentId: string, vars: Record<string, any>, nodeId: string): Promise<void> {
+  storyOf(args);
+  const psid = args.send.recipientPsid;
+  if (!psid) return;
+  const { conversationAccountScope } = await import("@chatcenter/shared/src/lib/channel-account-reattach");
+  const accountScope = await conversationAccountScope(prisma as any, { tenantId: args.tenantId, channel: args.send.channel, channelAccountId: args.send.channelAccountId });
+  const found = await prisma.conversation.findFirst({ where: { tenantId: args.tenantId, channel: args.send.channel as any, customerExternalId: psid, ...accountScope, status: { not: "CLOSED" } }, orderBy: { createdAt: "desc" } });
+  const flowVariables = { ...vars, ...(args.story ? { [COMMENT_CONTEXT_VAR]: args.story } : {}), ...(args.run ? { __handedBy: { flowId: args.run.flowId, nodeId, aiAgentId } } : {}) } as any;
+  const data = { assignedAiAgentId: aiAgentId, handledBy: "ai_agent", chatbotFlowId: null, chatbotNodeId: null, automationRunId: null, flowVariables, flowExpiresAt: null };
+  const conv = found
+    ? await prisma.conversation.update({ where: { id: found.id }, data: data as any })
+    : await prisma.conversation.create({ data: { tenantId: args.tenantId, channel: args.send.channel as any, channelAccountId: args.send.channelAccountId, customerExternalId: psid, customerName: args.comment.fromUsername || null, status: "OPEN", ...data } as any });
+  if (args.run) args.run.conversationId = conv.id;
+  await writeSentDms(args, conv.id);
+  void Promise.resolve().then(() => publishEvent({ event: "conversation:updated", tenantId: args.tenantId, data: { id: conv.id, assignedAiAgentId: aiAgentId, handledBy: "ai_agent" } })).catch(() => {});
 }
 
 /**
@@ -786,6 +862,7 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
       return false;
     }
     send.recipientPsid = result.recipientPsid;
+    (send.sent ??= []).push(text);
     console.log(
       `[comment-trigger] Private reply sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -803,6 +880,7 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
   console.log(
     `[comment-trigger] Follow-up DM sent (${send.channel}, message=${extId || "<failed>"})`,
   );
+  if (extId) (send.sent ??= []).push(text);
   return Boolean(extId);
 }
 
@@ -856,6 +934,7 @@ async function sendOutboundWithButtons(
       return false;
     }
     send.recipientPsid = result.recipientPsid;
+    (send.sent ??= []).push(bodyText);
     console.log(
       `[comment-trigger] Private reply (with buttons) sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -873,6 +952,7 @@ async function sendOutboundWithButtons(
   console.log(
     `[comment-trigger] Follow-up interactive sent (${send.channel}, message=${extId || "<failed>"})`,
   );
+  if (extId) (send.sent ??= []).push(bodyText);
   return Boolean(extId);
 }
 
