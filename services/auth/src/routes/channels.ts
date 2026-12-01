@@ -299,6 +299,8 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
       handler: handlerView(handlerUserId, handlerNames),
       handover: handoverOf(a as any),
+      // The number's reopen template (Omer I4); null: GOTCHA's own (gotcha_reopen). WhatsApp only.
+      ...(String(a.channel) === "WHATSAPP" ? { reopenTemplateId: typeof (a.platformMeta as any)?.reopenTemplateId === "string" ? (a.platformMeta as any).reopenTemplateId : null } : {}),
     });
     if (!windowed) {
       res.json({ data: accounts.map(withCode) });
@@ -2340,6 +2342,40 @@ router.patch("/:id/relevance-filter", authenticate, resolveTenant, requirePermis
   } catch (err: any) {
     console.error("[channels] relevance filter failed:", err?.message);
     res.status(500).json({ error: "We could not save the setting.", code: "RELEVANCE_FILTER_SAVE_FAILED" });
+  }
+});
+
+/**
+ * PATCH /api/channels/:id/reopen-template { templateId: string | null }
+ *   -> 200 { data: { id, reopenTemplateId } }
+ * The template a WhatsApp number reopens a conversation with past the 24 h window (Omer I4, 2026-12-01): the inbox's
+ * template picker starts on it. null puts back GOTCHA's own (gotcha_reopen). Kept in platformMeta (no migration).
+ *   404 CHANNEL_NOT_FOUND; 400 REOPEN_TEMPLATE_NOT_APPLICABLE (not WhatsApp);
+ *   422 { code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" | "not_found" | "not_approved" | "wrong_category" | "other_number" }
+ */
+router.patch("/:id/reopen-template", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true, platformMeta: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    if (String(found.channel) !== "WHATSAPP") { res.status(400).json({ error: "Only a WhatsApp number reopens a conversation with a template.", code: "REOPEN_TEMPLATE_NOT_APPLICABLE" }); return; }
+    const raw = req.body?.templateId;
+    if (raw !== null && (typeof raw !== "string" || !raw.trim() || raw.length > 64)) { res.status(422).json({ error: "The template could not be read.", code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" }); return; }
+    if (typeof raw === "string") {
+      const t = await prisma.messageTemplate.findFirst({ where: { id: raw, tenantId }, select: { status: true, category: true, channel: true, channelAccountId: true, isActive: true } });
+      const reject = (reason: string, error: string) => res.status(422).json({ error, code: "REOPEN_TEMPLATE_INVALID", reason });
+      if (!t || (t.channel && String(t.channel) !== "WHATSAPP")) { reject("not_found", "There is no such WhatsApp template."); return; }
+      if (t.channelAccountId && t.channelAccountId !== found.id) { reject("other_number", "This template belongs to another number."); return; }
+      if (String(t.status) !== "APPROVED" || t.isActive === false) { reject("not_approved", "Only a template Meta approved can reopen a conversation."); return; }
+      if (!["UTILITY", "MARKETING"].includes(String(t.category).toUpperCase())) { reject("wrong_category", "A reopen template is a utility or marketing template."); return; }
+    }
+    const meta = found.platformMeta && typeof found.platformMeta === "object" && !Array.isArray(found.platformMeta) ? { ...(found.platformMeta as Record<string, unknown>) } : {};
+    if (raw === null) delete meta.reopenTemplateId; else meta.reopenTemplateId = raw;
+    await prisma.channelAccount.update({ where: { id: found.id }, data: { platformMeta: meta as any } });
+    res.json({ data: { id: found.id, reopenTemplateId: raw } });
+  } catch (err: any) {
+    console.error("[channels] reopen template failed:", err?.message);
+    res.status(500).json({ error: "We could not save the setting.", code: "REOPEN_TEMPLATE_SAVE_FAILED" });
   }
 });
 
