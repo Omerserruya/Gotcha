@@ -366,9 +366,16 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     credentials: ChannelCredentials,
     _accountExternalId: string,
     commentId: string,
-    card: { title: string; subtitle?: string },
+    card: { title: string; subtitle?: string } | { text: string },
     buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
   ): Promise<{ messageId: string | null; recipientPsid: string | null } | null> {
+    const asButtons = buttons.slice(0, 3).map((b) => (b.type === "web_url"
+      ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+      : { type: "postback", title: b.title.slice(0, 20), payload: b.id }));
+    // A longer text: a button template (text up to 640 characters), 2026-12-01.
+    const payload = "text" in card
+      ? { template_type: "button", text: card.text.slice(0, 640), buttons: asButtons }
+      : { template_type: "generic", elements: [{ title: card.title.slice(0, 80), ...(card.subtitle ? { subtitle: card.subtitle.slice(0, 80) } : {}), buttons: asButtons }] };
     // The generic template Meta accepts on an Instagram private reply (probed on prod 2026-12-01): title and subtitle
     // at most 80 characters each, up to three buttons, a button title at most 20.
     try {
@@ -376,21 +383,7 @@ export const instagramOutboundAdapter: OutboundAdapter = {
         `${igBase(credentials)}/me/messages`,
         {
           recipient: { comment_id: commentId },
-          message: {
-            attachment: {
-              type: "template",
-              payload: {
-                template_type: "generic",
-                elements: [{
-                  title: card.title.slice(0, 80),
-                  ...(card.subtitle ? { subtitle: card.subtitle.slice(0, 80) } : {}),
-                  buttons: buttons.slice(0, 3).map((b) => (b.type === "web_url"
-                    ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
-                    : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
-                }],
-              },
-            },
-          },
+          message: { attachment: { type: "template", payload } },
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
       );

@@ -21,6 +21,7 @@ const H = vi.hoisted(() => ({
   sent: [] as Array<{ kind: string; body: string; extra?: any }>,
   failPrivateReply: false,
   failTemplate: false,
+  failGeneric: false,
   queued: [] as any[],
 }));
 
@@ -108,8 +109,8 @@ vi.mock("@chatcenter/shared", () => ({
       return { messageId: `mid.${++H.seq}`, recipientPsid: "psid-dana" };
     },
     sendPrivateReplyTemplate: async (_c: any, _a: any, commentId: string, card: any, buttons: any[]) => {
-      if (H.failPrivateReply || H.failTemplate) return null;
-      H.sent.push({ kind: "private_template", body: [card.title, card.subtitle].filter(Boolean).join(" "), extra: { commentId, buttons } });
+      if (H.failPrivateReply || H.failTemplate || (H.failGeneric && !("text" in card))) return null;
+      H.sent.push({ kind: "private_template", body: "text" in card ? card.text : [card.title, card.subtitle].filter(Boolean).join(" "), extra: { commentId, buttons, template: "text" in card ? "button" : "generic" } });
       return { messageId: `mid.${++H.seq}`, recipientPsid: "psid-dana" };
     },
     sendCommentReply: async (_c: any, _a: any, commentId: string, body: string) => {
@@ -127,7 +128,7 @@ vi.mock("@chatcenter/shared", () => ({
   safeFetch: vi.fn(),
 }));
 
-import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard } from "../services/comment-trigger.service";
+import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes } from "../services/comment-trigger.service";
 import { generateOneShotReply } from "../services/ai-bot.service";
 import { automationsForInbound, triggerMatches } from "../services/automation-runner.service";
 
@@ -168,7 +169,7 @@ const legacyCanvas = () => ({
 });
 
 beforeEach(() => {
-  H.seq = 0; H.sent = []; H.queued = []; H.failPrivateReply = false; H.failTemplate = false;
+  H.seq = 0; H.sent = []; H.queued = []; H.failPrivateReply = false; H.failTemplate = false; H.failGeneric = false;
   H.db = {
     tenant: [{ id: T, status: "ACTIVE", name: "Urban Supply" }],
     channelAccount: [{ id: "ca1", tenantId: T, isActive: true, externalId: "ig-biz", credentials: {} }],
@@ -385,8 +386,24 @@ describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with
       ["private_reply", "thanks for commenting, would you like to talk with us?\n\nOur site https://shop.example/\n\nyes!"],
     ]);
   });
-  it("a message longer than the template holds goes as text with the lines, never cut", async () => {
+  it("★ shani-social's ~250-character message: a button template (text up to 640) with the real button", async () => {
+    const long = "היי! תודה על התגובה 💛 ".repeat(11).trim();
+    expect(long.length).toBeGreaterThan(160);
+    H.db.chatbotFlow = [commentFlow({ nodes: [trig, { id: "b", type: "send_buttons", data: { text: long, buttons: [{ id: "b1", title: "שלחי לי !" }] } }, { id: "w", type: "wait_for_reply", data: { timeoutMs: 60_000 } }], edges: [e("t", "b"), e("b", "w")] })];
+    await processCommentTrigger(job());
+    expect(H.sent[0]).toMatchObject({ kind: "private_template", body: long, extra: { template: "button", buttons: [{ type: "postback", id: "b1", title: "שלחי לי !" }] } });
+  });
+  it("a short message whose generic card Meta refuses: the button template next", async () => {
+    H.failGeneric = true;
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    expect(H.sent[1]).toMatchObject({ kind: "private_template", extra: { template: "button" } });
+  });
+  it("the shapes: the generic card when it fits, then the button template up to 640; longer goes as text lines", async () => {
     const long = "א".repeat(60) + " " + "ב".repeat(60) + " " + "ג".repeat(60);
+    expect(templateShapes("short").map((x) => x.kind)).toEqual(["generic", "button"]);
+    expect(templateShapes(long).map((x) => x.kind)).toEqual(["button"]);
+    expect(templateShapes("א".repeat(700))).toEqual([]);
     expect(templateCard(long)).toBeNull();
     expect(templateCard("short")).toEqual({ title: "short" });
     expect(templateCard("מילה ".repeat(25).trim())).toMatchObject({ title: expect.any(String), subtitle: expect.any(String) });

@@ -48,3 +48,13 @@ describe("★ Instagram's private reply with real buttons (2026-12-01, probed on
     ]);
   });
 });
+
+describe("★ a longer private reply: the button template (text up to 640)", () => {
+  it("template_type button, the text and the buttons", async () => {
+    const text = "ת".repeat(300);
+    await (InstagramAdapter as any).sendPrivateReplyTemplate(creds, "ig", "cm2", { text }, [{ type: "postback", id: "b1", title: "שלחי לי !" }]);
+    const p = H.posts[0].body.message.attachment.payload;
+    expect(H.posts[0].body.recipient).toEqual({ comment_id: "cm2" });
+    expect(p).toEqual({ template_type: "button", text, buttons: [{ type: "postback", title: "שלחי לי !", payload: "b1" }] });
+  });
+});

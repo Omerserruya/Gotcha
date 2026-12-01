@@ -935,6 +935,16 @@ export function templateCard(body: string): { title: string; subtitle?: string }
   return subtitle.length <= 80 ? { title, subtitle } : null;
 }
 
+/** The templates to try for a private reply's text, in order: the generic card when it fits, the button template (640). */
+export function templateShapes(body: string): Array<{ kind: "generic" | "button"; card: { title: string; subtitle?: string } | { text: string } }> {
+  const out: Array<{ kind: "generic" | "button"; card: { title: string; subtitle?: string } | { text: string } }> = [];
+  const card = templateCard(body);
+  if (card) out.push({ kind: "generic", card });
+  const text = String(body ?? "").trim();
+  if (text && text.length <= 640) out.push({ kind: "button", card: { text } });
+  return out;
+}
+
 /** Instagram's text-only private reply: the message, then each reply button's title on its own line. */
 export function privateReplyText(body: string, buttons: Array<{ title: string }>): string {
   const titles = buttons.map((b) => String(b.title ?? "").trim()).filter(Boolean);
@@ -951,24 +961,28 @@ async function sendOutboundWithButtons(
   // Instagram's first message to a commenter (the private reply): a generic template with real buttons (2026-12-01,
   // probed on prod: Meta drops quick replies there but takes a generic template; a tap arrives as a postback whose
   // payload is the button id, and the parked flow resumes on it). Postback buttons for the answers, web_url for the
-  // links, three at most. When Meta refuses it (nothing is sent), or the text is longer than the template holds: the
+  // links, three at most. When Meta refuses every template (nothing is sent), or the text is longer than 640: the
   // text with the buttons' titles as lines, so a typed title still takes its branch.
   if (!send.recipientPsid && send.channel === "INSTAGRAM" && (buttons.length || links.length)) {
     const adapter = getOutboundAdapter(send.channel);
-    const card = templateCard(bodyText);
-    if (card && adapter?.sendPrivateReplyTemplate) {
+    if (adapter?.sendPrivateReplyTemplate) {
       const tplButtons = [
         ...buttons.map((b) => ({ type: "postback" as const, id: b.id, title: b.title })),
         ...links.map((l) => ({ type: "web_url" as const, url: l.url, title: l.title })),
       ].slice(0, 3);
-      const r = await adapter.sendPrivateReplyTemplate(send.credentials, send.channelAccountExternalId, send.commentId, card, tplButtons);
-      if (r) {
-        send.recipientPsid = r.recipientPsid;
-        (send.sent ??= []).push(privateReplyText(bodyText, tplButtons));
-        console.log(`[comment-trigger] Private reply (template, ${tplButtons.length} button(s)) sent (${send.channel}, message=${r.messageId}, psid=${r.recipientPsid || "<none>"})`);
-        return true;
+      // Up to 160 characters: the generic card (proven on prod), then the button template; longer (up to 640): the
+      // button template (2026-12-01: shani-social's message is ~250 characters). Each refusal sends nothing.
+      for (const shape of templateShapes(bodyText)) {
+        const r = await adapter.sendPrivateReplyTemplate(send.credentials, send.channelAccountExternalId, send.commentId, shape.card, tplButtons);
+        if (r) {
+          send.recipientPsid = r.recipientPsid;
+          (send.sent ??= []).push(privateReplyText(bodyText, tplButtons));
+          console.log(`[comment-trigger] Private reply (${shape.kind} template, ${tplButtons.length} button(s)) sent (${send.channel}, message=${r.messageId}, psid=${r.recipientPsid || "<none>"})`);
+          return true;
+        }
+        console.warn(`[comment-trigger] Private reply ${shape.kind} template refused (${send.channel}, comment=${send.commentId})`);
       }
-      console.warn(`[comment-trigger] Private reply template refused (${send.channel}, comment=${send.commentId}); sending the text with the buttons as lines`);
+      console.warn(`[comment-trigger] No template taken; sending the text with the buttons as lines (${send.channel}, comment=${send.commentId})`);
     }
     const withLinksText = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
     return sendOutbound(send, privateReplyText(withLinksText, buttons));

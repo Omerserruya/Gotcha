@@ -522,7 +522,8 @@ export interface OutboundAdapter {
     credentials: ChannelCredentials,
     accountExternalId: string,
     commentId: string,
-    card: { title: string; subtitle?: string },
+    /** A generic template's card (title, subtitle: 80 characters each), or a button template's text (up to 640). */
+    card: { title: string; subtitle?: string } | { text: string },
     buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
   ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
   // Public reply - post a child comment under the original comment, visible to
