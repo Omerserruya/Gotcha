@@ -411,7 +411,8 @@ describe("★ prod replay --engine both, c30d7395 (2026-11-23)", () => {
     const d = deps([respond({ reply: "עובי החומר 2.2\u20132.5 מ\"מ \u2014 לפי הדגם\u2011ים.", claims: [{ kind: "size", value: "2.2", sourceId: "K1" }] })], { knowledge: vi.fn(async () => "### Source 1: מפרט\nעובי החומר 2.2 עד 2.5 מ\"מ") });
     const r = await runV3Turn(say("מה עובי השטיח?"), d);
     expect(d.generate).toHaveBeenCalledTimes(1);
-    expect(r.reply).toBe("עובי החומר 2.2-2.5 מ\"מ - לפי הדגם-ים.");
+    // A dash between words reads as a pause: a comma (2026-12-01); the range stays.
+    expect(r.reply).toBe("עובי החומר 2.2-2.5 מ\"מ, לפי הדגם-ים.");
   });
 });
 
@@ -3458,5 +3459,55 @@ describe("★ promotions read live on a deal ask (Omer, 2026-11-30: \"3+1\", \"3
     const r = await runV3Turn(say("אפשר לשאול משהו?"), d);
     expect(banners).not.toHaveBeenCalled();
     expect((r.trace as any).promoPrefetch).toBeUndefined();
+  });
+});
+
+describe("★ step 2 replay fixes (2026-12-01, c5c78da6 vs 6afdd124)", () => {
+  it("a style-only re-ask whose second draft trips a claim check sends the first draft's answer, never a hand-over", async () => {
+    const d = deps([respond({ reply: "אשמח לעזור! איזה צבע מעניין?" }), respond({ reply: "המשטח עולה 99 ש״ח.", claims: [] }, "r2")], { knowledge: vi.fn(async () => "") });
+    const r = await runV3Turn(say("יש לכם משטח?"), d);
+    expect(r.trace.outcome).not.toBe("handoff");
+    expect(r.reply).toBe("איזה צבע מעניין?");
+    expect((r.trace as any).styleReaskKeptFirst).toBe(true);
+  });
+  it("the customer's own figure said back to her is not an invented promotion", async () => {
+    const { promoNotInSources } = await import("../services/reply-engine/v3/promos");
+    const none = new Map<string, any>();
+    expect(promoNotInSources("ההנחה של 7% שציינת לא מופיעה אצלנו כרגע.", none, "ראיתי שיש לכם הנחה של 7%")).toBeNull();
+    expect(promoNotInSources("יש מבצע 3+1 כמו שכתבת.", none, "יש 3+1?")).toBeNull();
+    expect(promoNotInSources("יש הנחה של 7% על הכל.", none, "יש הנחות?")).toBe("7%");
+  });
+});
+
+describe("★ Smoovee replay round (2026-12-01): hedges on the final reply, dash, address, length caps", () => {
+  it("hedge phrases go in code; the sentence stays", async () => {
+    const { withoutHedges } = await import("../services/reply-style-check.service");
+    expect(withoutHedges("לפי המידע שיש לנו, מעדכנים את המלאי כל שבוע.")).toBe("מעדכנים את המלאי כל שבוע.");
+    expect(withoutHedges("תודה! לפי הנתונים שיש כאן המידות לא מספיקות.")).toBe("תודה! המידות לא מספיקות.");
+    expect(withoutHedges("המשטח הקטן לא מופיע בנתונים שיש לי.")).toBe("המשטח הקטן לא מופיע אצלנו.");
+    expect(withoutHedges("לפי המידות, אליס לא יכסה את הבסיס.")).toBe("לפי המידות, אליס לא יכסה את הבסיס.");
+  });
+  it("the variants are re-asked too", async () => {
+    const { styleReasons } = await import("../services/reply-engine/v3/verify");
+    const sr = (t: string) => styleReasons(t, { locale: "he", incoming: "יש במלאי?", firstReply: false, addressForm: null, smallTalk: false });
+    for (const t of ["לפי המידע שיש לנו, יש במלאי.", "לפי הנתונים שיש כאן אין.", "אי אפשר לאשר כאן אם יש."]) expect(sr(t).some((x) => /banned phrase/.test(x)), t).toBe(true);
+  });
+  it("a dash between words becomes a comma; a number range stays", async () => {
+    const { normaliseOutbound } = await import("../services/reply-engine/v3/engine");
+    expect(normaliseOutbound("לא צריך לפתוח את האריזה - אפשר לשלוח תמונה")).toBe("לא צריך לפתוח את האריזה, אפשר לשלוח תמונה");
+    expect(normaliseOutbound("3 - 7 ימי עסקים")).toBe("3 - 7 ימי עסקים");
+    expect(normaliseOutbound("3–7 ימי עסקים")).toBe("3-7 ימי עסקים");
+  });
+  it("\"אתה מדבר\" is a gendered address", async () => {
+    const { addressFormsUsed } = await import("../services/reply-style-check.service");
+    expect(addressFormsUsed("אתה מדבר עם AI").masculine).toBeTruthy();
+  });
+  it("length: facts exempt only up to 1.5x the target, never on a how or why question", async () => {
+    const { tooLongForVoice, VOICE_LENGTH_FLOOR } = await import("../services/historical-intelligence/voice-examples");
+    const w = (n: number) => `משטח 33×46 ${Array(n - 2).fill("מילה").join(" ")}`;
+    // N = 5: the target 12, the facts ceiling 18.
+    expect(tooLongForVoice(w(17), 5, { incoming: "כמה זה עולה?", floor: VOICE_LENGTH_FLOOR })).toBe(false);
+    expect(tooLongForVoice(w(26), 5, { incoming: "כמה זה עולה?", floor: VOICE_LENGTH_FLOOR })).toBe(true);
+    expect(tooLongForVoice(w(16), 5, { incoming: "איך המעצור עוזר בלישה? כמה הוא עולה?", floor: VOICE_LENGTH_FLOOR })).toBe(true);
   });
 });

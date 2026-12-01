@@ -106,7 +106,21 @@ export const BANNED_HE = ["אשמח לעזור", "אשמח לסייע", "בהח�
 export const BANNED_HE_CHECK = [
   "לפי המידע שיש לי", "לפי המידע שלי", "אין לי אישור", "רגע אחד", "בודקים רגע", "פער בסנכרון", "ייתכן פער",
   "אין לי גישה", "אין לי אפשרות לבדוק", "אין לי אפשרות לראות", "אני לא יכולה לראות", "אני לא יכול לראות", "בתור בוט", "אני רק בוט", "המערכת שלי", "מגבלות המערכת", "אין לי יכולת",
+  // Variants the Smoovee replay sent (2026-12-01).
+  "לפי המידע שיש לנו", "לפי הנתונים שיש לי", "לפי הנתונים שיש לנו", "לפי הנתונים שיש כאן", "לפי הנתונים כאן", "בנתונים שיש לי", "בנתונים שיש לנו", "במידע שיש לי", "במידע שיש לנו", "אי אפשר לאמת", "אי אפשר לאשר כאן", "לא ניתן לאמת", "לא ניתן לאשר כאן",
 ];
+/**
+ * The hedge said on what goes out, taken out in code (2026-12-01, Smoovee replay: "לפי המידע שיש לנו", "לפי הנתונים
+ * שיש כאן" reached the customer through a path that accepts a style failure): the phrase goes, the sentence stays.
+ * "לא מופיע בנתונים שיש לי" becomes "לא מופיע אצלנו".
+ */
+const HEDGE_LEAD = /(?<![\u0590-\u05FF])(?:ו)?לפי\s+ה?(?:מידע|נתונים)(?:\s+ש(?:יש|נמצא|מופיע)(?:ים)?)?(?:\s+(?:לי|לנו|כאן|אצלי|אצלנו|בידי|בידינו))*(?:\s+כרגע)?\s*[,:]?\s*/gu;
+const HEDGE_IN = /\s+ב(?:מידע|נתונים)\s+ש(?:יש|נמצא)(?:\s+(?:לי|לנו|כאן|אצלי|אצלנו))+(?![\u0590-\u05FF])/gu;
+export function withoutHedges(text: string): string {
+  const t = String(text ?? "");
+  const out = t.replace(HEDGE_IN, " אצלנו").replace(HEDGE_LEAD, "").replace(/\s{2,}/g, " ").replace(/(^|[.!?]\s+),\s*/g, "$1").trim();
+  return out.split(/\s+/).filter(Boolean).length >= 2 ? out : t;
+}
 export const BANNED_EN = ["happy to help", "great question", "i hope this helps", "don't hesitate", "do you have any other questions", "thank you for reaching out", "how can i help you today"];
 export const BANNED_EN_CHECK = ["based on the information i have", "according to my information", "i don't have access", "as an ai", "as a bot", "i'm unable to see", "i am unable to see", "system limitations"];
 /**
@@ -157,7 +171,7 @@ export const ADDRESS_WORDS = {
   masculine: ["אם מחפש", "אם אתה", "כשאתה", "תשלח", "תבחר", "תוכל", "תרצה", "תגיד", "תכתוב", "תלחץ", "תזמין", "אתה מעוניין", "אתה מחפש", "מעוניין לשמוע", "אם תרצה"],
   feminine: ["אם מחפשת", "אם את מחפשת", "כשאת", "תשלחי", "תבחרי", "תוכלי", "תרצי", "תגידי", "תכתבי", "תזמיני", "את מעוניינת", "את מחפשת", "אם תרצי"],
   /** After "אתה" / "את". */
-  afterPronoun: ["רוצה", "מחפש", "מחפשת", "צריך", "צריכה", "מעדיף", "מעדיפה", "יכול", "יכולה", "מעוניין", "מעוניינת", "יודע", "יודעת", "חושב", "חושבת", "מתכוון", "מתכוונת", "אוהב", "אוהבת", "לובש", "לובשת"],
+  afterPronoun: ["מדבר", "מדברת", "רוצה", "מחפש", "מחפשת", "צריך", "צריכה", "מעדיף", "מעדיפה", "יכול", "יכולה", "מעוניין", "מעוניינת", "יודע", "יודעת", "חושב", "חושבת", "מתכוון", "מתכוונת", "אוהב", "אוהבת", "לובש", "לובשת"],
   /** Opening a question. */
   openingQuestion: ["מחפש", "מחפשת", "מעדיף", "מעדיפה", "מעוניין", "מעוניינת", "צריך", "צריכה", "מתלבט", "מתלבטת"],
   /** A question word, and the participle that follows it inside the question. */

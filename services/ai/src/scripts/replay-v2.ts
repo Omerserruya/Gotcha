@@ -540,6 +540,12 @@ export function promoLine(tr: any): string {
   return `- v3 promo: ${p ? `${p.ok ? "ok" : "partial"} ${p.ms}ms; sale ${p.sale}; banners ${p.banners}; rules ${p.rules}` : "none"}`;
 }
 
+/** The voice's hold on the turn (2026-12-01): length re-ask and acceptance, emoji cut, greeting set, hedge cut. */
+export function voiceLine(tr: any): string {
+  const t = tr.tooLong;
+  return `- v3 voice: ${t ? `tooLong ${t.firstWords}w->${t.sentWords ?? "?"}w${tr.lengthAccepted ? " accepted" : ""}` : "length ok"}; emoji ${tr.emojiCut ? `cut (share ${tr.emojiCut.share}%)` : "kept"}; greeting ${tr.voiceGreeting ?? "-"}; hedge ${tr.hedgeCut ? "cut" : "-"}${tr.styleReaskKeptFirst ? "; style re-ask kept the first draft" : ""}`;
+}
+
 /** How far back a pin on a system row looks for the customer's own text (the system row follows it by seconds). */
 export const PIN_STEP_BACK_MS = 2 * 60_000;
 /**
@@ -923,6 +929,7 @@ async function main() {
             ...(tr.lookedBeforeHandoff ? [lookLine(tr.lookedBeforeHandoff)] : []),
             courierLine(tr),
             promoLine(tr),
+            voiceLine(tr),
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             `- v3 in play: ${tr.inPlay ? `${tr.inPlay.ref} "${oneLine(String(tr.inPlay.title ?? ""), 60)}" (${tr.inPlay.from})` : "none"}; prefetch reads: ${Object.entries(tr.prefetchMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(" ") || "none"}${(tr.prefetchLate ?? []).length ? `; late: ${tr.prefetchLate.join(",")}` : ""}`,

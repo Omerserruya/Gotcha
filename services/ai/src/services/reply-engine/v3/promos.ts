@@ -183,7 +183,10 @@ export function promoNotInSources(reply: string, sources: Map<string, { id?: str
     const pathStated = texts.some((x) => REDEEM_SOURCE.test(x.text) && CODE_SOURCE.test(x.text));
     if (!pathStated || (!codeFound && !redeemAsk(incoming))) return redeem[0].trim().slice(0, 40);
   }
-  const have = percentsIn(all);
+  // What the customer herself wrote (2026-12-01, replay: her own "7%" said back to her was handed over as an invented
+  // promotion): her figures may be echoed. Never for the redemption path above, which only a source can state.
+  const allSaid = `${all}\n${String(incoming ?? "")}`;
+  const have = percentsIn(allSaid);
   for (const sentence of r.split(/(?<=[.!?\n])\s+/)) {
     if (!PROMO_WORD.test(sentence)) continue;
     for (const m of sentence.matchAll(PERCENT)) {
@@ -191,14 +194,14 @@ export function promoNotInSources(reply: string, sources: Map<string, { id?: str
       if (n > 0 && n < 100 && !have.has(n)) return m[0].trim();
     }
   }
-  const compact = all.replace(/\s+/g, "");
+  const compact = allSaid.replace(/\s+/g, "");
   for (const m of r.matchAll(/(?<![\d.])(\d{1,2})\s*\+\s*(\d{1,2})(?![\d.])/gu)) if (!compact.includes(`${m[1]}+${m[2]}`)) return m[0];
   const vat = VAT_FREE.exec(r);
-  if (vat && !VAT_FREE.test(all)) return vat[0].trim();
+  if (vat && !VAT_FREE.test(allSaid)) return vat[0].trim();
   for (const m of r.matchAll(CODE_GIVEN)) {
     const code = m[1];
     if (!/[A-Z]/.test(code)) continue;
-    if (!new RegExp(`(?<![A-Za-z0-9])${code.replace(/[-_]/g, "[-_]")}(?![A-Za-z0-9])`, "i").test(all)) return code;
+    if (!new RegExp(`(?<![A-Za-z0-9])${code.replace(/[-_]/g, "[-_]")}(?![A-Za-z0-9])`, "i").test(allSaid)) return code;
   }
   return null;
 }

@@ -45,7 +45,7 @@ import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnIm
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
-import { BANNED_HE, fixInCode } from "../../reply-style-check.service";
+import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
@@ -462,7 +462,9 @@ const ASKED_SIZE = /(?:מידות|מידה|רוחב|עומק|אורך|גודל)|
 /** A product search that found nothing fitting, said to the customer. */
 const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאתי)\s+(?:משטח|מוצר|דגם|פריט)?\s*(?:ש)?מתאים|אין\s+(?:לנו\s+)?(?:משטח|מוצר|דגם)\s+(?:ש)?מתאים)/u;
 /** Each v3 outbound text: en and em dashes and the non-breaking hyphen become "-" (Omer: no long dashes ever). */
-export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011\u2013\u2014]/g, "-");
+// A dash between words reads as a pause: a comma (2026-12-01, Smoovee replay: "לא צריך לפתוח את האריזה - אפשר לשלוח").
+// A range between numbers stays a range ("3-7 ימי עסקים").
+export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011\u2013\u2014]/g, "-").replace(/(?<=[\p{L})"'״׳])\s+-\s+(?=[\p{L}("'])/gu, ", ");
 /**
  * The reply answers from this turn's sources: with its not-known and pass clauses set aside, at least six words remain,
  * and either a declared claim verified or two of their content words are in a source.
@@ -1640,8 +1642,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Style only, twice (no fact, no claim): never a hand-over (2026-11-27, prod replay: "style: banned phrase",
       // "style: gendered address", "style: source leak" became the bare hand-over line on a greeting). The failing
       // sentences go; what is left is sent, else the fixed short line.
-      if (!out && router === "main" && lastV && styleOnlyFailure(lastV)) {
-        const lastDraft = lastSecond ?? firstOut;
+      // The re-ask was for style only and the second draft tripped a claim check (2026-12-01, replay of c5c78da6: 3 new
+      // hand-overs, "a stock it did not declare", after a length re-ask): a style re-ask never costs the turn its
+      // answer. The first draft, which invented nothing, is the one the style handling below works on.
+      const firstWasStyleOnly = styleOnlyFailure(firstV) && !!lastV && !styleOnlyFailure(lastV);
+      if (firstWasStyleOnly) (trace as any).styleReaskKeptFirst = true;
+      const styleV = firstWasStyleOnly ? firstV : lastV;
+      if (!out && router === "main" && styleV && styleOnlyFailure(styleV)) {
+        const lastV = styleV;
+        const lastDraft = firstWasStyleOnly ? firstOut : lastSecond ?? firstOut;
         const pieces = (lastDraft.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
         const quoted = (lastV.failed as any[]).map((f) => /\("(.+)"\)$/.exec(String(f.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
         const kept = pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))).join(" ").trim();
@@ -1989,6 +1998,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const withIt = withOwnerOpener(reply, opener, d.now(), !tz || tz === "UTC" ? DEFAULT_TIME_ZONE : tz);
     if (withIt !== reply) { reply = withIt; (trace as any).ownerOpener = true; }
     (trace as any).ownerStyle = { ...((trace as any).ownerStyle ?? {}), opener: (trace as any).ownerOpener ? "set" : "held" };
+  }
+  // A hedge or a system limit on what goes out, whatever path the reply came by (2026-12-01, Smoovee replay).
+  if (reply && !handoff) {
+    const h = withoutHedges(reply);
+    if (h !== reply) { reply = h; (trace as any).hedgeCut = true; }
   }
   // Emoji as often as the business's people use them (2026-12-01, Alea: the bot 66% against 12%); an owner rule asking
   // for emoji means some (OWNER_EMOJI_SHARE), never most. Taken out in code on what goes out, after the opener.
