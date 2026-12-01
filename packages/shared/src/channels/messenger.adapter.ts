@@ -272,6 +272,37 @@ export const messengerOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // A button template: up to three, a link (web_url) or an answer (postback, its payload the button id).
+    const response = await axios.post(
+      `${FB_API_URL}/me/messages`,
+      {
+        recipient: { id: recipientId },
+        messaging_type: "RESPONSE",
+        message: {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: bodyText.slice(0, 640),
+              buttons: buttons.slice(0, 3).map((b) => (b.type === "url" && b.url
+                ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+                : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
+            },
+          },
+        },
+      },
+      { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+    );
+    return response.data?.message_id || null;
+  },
+
   async sendMediaMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,

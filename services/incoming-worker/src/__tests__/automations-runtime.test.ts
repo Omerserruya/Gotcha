@@ -112,6 +112,10 @@ vi.mock("@chatcenter/shared", () => ({
       H.sent.push({ kind: "buttons", body, extra: buttons });
       return `wamid.${++H.seq}`;
     },
+    sendButtonsWithLinks: async (_c: any, _a: any, _r: any, body: string, buttons: any[]) => {
+      H.sent.push({ kind: "link_buttons", body, extra: buttons });
+      return `wamid.${++H.seq}`;
+    },
   }),
   decryptCredentials: () => ({}),
   publishEvent: async () => undefined,
@@ -324,6 +328,67 @@ describe("★ dispatch", () => {
     await inbound();
     expect(H.sent.map((s) => s.body)).toEqual(["closed"]);
     expect(H.db.automationRunStep.find((s) => s.nodeId === "h").branch).toBe("closed");
+  });
+});
+
+// A branch per button on the buttons step itself (Omer A5, 2026-12-01).
+const branchingFlow = (timeoutMinutes?: number) => flow("f_br", [
+  trig,
+  { id: "b", type: "send_buttons", data: { text: "Pick", buttons: [{ id: "call", title: "Call me back" }, { id: "write", title: "Write here" }], ...(timeoutMinutes ? { timeoutMinutes } : {}) } },
+  { id: "call_msg", type: "send_message_text", data: { text: "We will call you" } },
+  { id: "other_msg", type: "send_message_text", data: { text: "Got your words" } },
+  { id: "late", type: "send_message_text", data: { text: "Still there?" } },
+], [e("t", "b"), e("b", "call_msg", "btn:call"), e("b", "other_msg", "other"), ...(timeoutMinutes ? [e("b", "late", "timeout")] : [])]);
+
+describe("★ a branch per button on the buttons step (A5)", () => {
+  it("the step sends and waits on itself; the tapped button takes its branch", async () => {
+    H.db.chatbotFlow.push(branchingFlow());
+    await inbound();
+    expect(run()).toMatchObject({ status: "waiting", currentNodeId: "b" });
+    expect(conv()).toMatchObject({ chatbotNodeId: "b" });
+    // No timeoutMinutes: no timer.
+    expect(H.queued).toHaveLength(0);
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m2", message: "Call me back", channel: "whatsapp", replyPayload: "call" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "We will call you"]);
+    expect(run().status).toBe("completed");
+  });
+  it("any other reply takes 'other'; a typed button title is that button", async () => {
+    H.db.chatbotFlow.push(branchingFlow());
+    await inbound();
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m2", message: "what are your hours", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "Got your words"]);
+    H.sent = []; H.db.automationRun = []; H.db.automationRunStep = []; Object.assign(conv(), { chatbotNodeId: null, chatbotFlowId: null, automationRunId: null, handledBy: "ai_agent" });
+    await inbound({ eventKey: "msg:m3" });
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m4", message: "call me back", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "We will call you"]);
+  });
+  it("timeoutMinutes sets the timer; no reply takes 'timeout'", async () => {
+    H.db.chatbotFlow.push(branchingFlow(15));
+    await inbound();
+    expect(H.queued[0]).toMatchObject({ data: { resumeNodeId: "b", timeout: true }, opts: { delay: 15 * 60_000 } });
+    await resumeAutomationRun({ tenantId: T, conversationId: CONV, runId: run().id, message: "", channel: "whatsapp", fromTimer: true, timeout: true });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "Still there?"]);
+  });
+  it("★ an old graph (send_buttons -> wait_for_reply, no branch handles on the step) works exactly as before", async () => {
+    H.db.chatbotFlow.push(buttonsFlow());
+    await inbound();
+    expect(run()).toMatchObject({ status: "waiting", currentNodeId: "w" });
+  });
+});
+
+describe("★ URL buttons (A7)", () => {
+  it("a URL button goes through the channel's link buttons, with its https link; a non-https link is dropped", async () => {
+    H.db.chatbotFlow.push(flow("f_url", [
+      trig,
+      { id: "b", type: "send_buttons", data: { text: "The catalogue", buttons: [{ id: "u1", type: "url", title: "Open", url: "https://drive.google.com/x" }, { id: "u2", type: "url", title: "Bad", url: "http://x" }] } },
+    ], [e("t", "b")]));
+    await inbound();
+    expect(H.sent[0]).toMatchObject({ kind: "link_buttons", body: "The catalogue", extra: [{ id: "u1", type: "url", title: "Open", url: "https://drive.google.com/x" }] });
+  });
+  it("reply buttons alone still go as reply buttons", async () => {
+    H.db.chatbotFlow.push(buttonsFlow());
+    await inbound();
+    expect(H.sent[0].kind).toBe("buttons");
   });
 });
 

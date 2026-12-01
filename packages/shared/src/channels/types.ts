@@ -457,6 +457,19 @@ export interface OutboundAdapter {
     emailThread?: EmailThreadContext,
   ): Promise<string | null>;
   /**
+   * Buttons that include a link (2026-12-01, Omer A7: a reply button or a URL button, e.g. a Drive link). WhatsApp:
+   * exactly one URL button and nothing else (interactive cta_url). Messenger and Instagram: a button template, up to
+   * three, postback and web_url mixed; a postback tap comes back as the reply payload. Implemented only where the
+   * channel has it; callers check for it.
+   */
+  sendButtonsWithLinks?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null>;
+  /**
    * A list message (WhatsApp: up to 10 rows behind one button). The reply
    * arrives as an interactive reply whose payload is the row id. Only
    * WhatsApp implements it; callers check for it.

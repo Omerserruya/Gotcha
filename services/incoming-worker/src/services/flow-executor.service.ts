@@ -327,11 +327,12 @@ export async function executeSubFlow(opts: {
   if (opts.resumeNodeId) {
     const paused = nodes.find((n) => n.id === opts.resumeNodeId);
     if (paused?.type === "wait" && !opts.fromTimer) return waitingOnTimer(paused);
-    if (paused?.type === "wait_for_reply") {
+    const buttonsWait = paused?.type === "send_buttons" && hasButtonBranches(paused.id, edges);
+    if (paused?.type === "wait_for_reply" || buttonsWait) {
       // A timer that is not this node's timeout, or a reply after the
       // timeout already fired, does not move it.
-      if (opts.fromTimer && !opts.timeout) return waitingOnTimer(paused);
-      const branch = opts.timeout ? "timeout" : replyBranch(paused, nodes, edges, opts.message, opts.replyPayload);
+      if (opts.fromTimer && !opts.timeout) return waitingOnTimer(paused!);
+      const branch = opts.timeout ? "timeout" : buttonsWait ? buttonBranch(paused!, opts.message, opts.replyPayload) : replyBranch(paused!, nodes, edges, opts.message, opts.replyPayload);
       const out = edges.find((e) => e.source === paused.id && e.sourceHandle === branch);
       resumeTrace = [{ nodeId: paused.id, type: paused.type, action: out ? "resumed" : "no_branch", detail: { branch } }];
       if (!out) {
@@ -1392,12 +1393,28 @@ async function walk(
 
       case "send_buttons": {
         const body = interpolate(String(node.data?.text || ""), ctx.vars);
-        const buttons = (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
-          .slice(0, 3)
-          .map((b: any) => ({ id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), ctx.vars).slice(0, 20) }))
-          .filter((b: any) => b.id && b.title);
-        await sendButtons(body, buttons, ctx);
+        const buttons = stepButtons(node, ctx.vars);
+        // A URL button among them (Omer A7, 2026-12-01): the channel's link buttons; else reply buttons, as before.
+        if (buttons.some((b) => b.type === "url")) await sendLinkButtons(body, buttons, ctx);
+        else await sendButtons(body, buttons.map(({ id, title }) => ({ id, title })), ctx);
         ctx.trace.push({ nodeId: node.id, type: node.type, action: "sent", detail: { buttons: buttons.length } });
+        // A branch per button on the step itself (Omer A5): it waits for the answer here and goes on by the tapped
+        // button (btn:<id>), any other reply (other) or, when timeoutMinutes is set, no reply (timeout). An
+        // automation step whose edges carry none of these goes on at once, as before (send_buttons -> wait_for_reply).
+        if (ctx.flowScope === "sub" && hasButtonBranches(node.id, edges)) {
+          if (!ctx.conversationId) { ctx.trace.push({ nodeId: node.id, type: node.type, action: "skip_noop" }); currentId = null; break; }
+          await park(ctx, node.id, true);
+          const minutes = Number(node.data?.timeoutMinutes);
+          if (minutes > 0) {
+            await flowResumeQueue.add(
+              "resume",
+              { tenantId: ctx.tenantId, conversationId: ctx.conversationId, flowKind: ctx.flowScope, flowId: ctx.flowId, resumeNodeId: node.id, channel: ctx.channel, message: "", timeout: true, ...(ctx.run ? { automationRunId: ctx.run.id } : {}) },
+              { delay: minutes * 60_000, removeOnComplete: true, removeOnFail: 100 },
+            );
+          }
+          ctx.trace.push({ nodeId: node.id, type: node.type, action: "paused_for_reply", detail: { timeoutMinutes: minutes > 0 ? minutes : null } });
+          return { executed: true, halted: true, reason: "wait_for_reply", matchedNodeId: node.id, trace: ctx.trace };
+        }
         currentId = outgoing[0]?.target || null;
         break;
       }
@@ -2388,6 +2405,33 @@ function waitingOnTimer(paused: GraphNode): FlowExecutionResult {
   };
 }
 
+/** A buttons step's buttons as sent: reply buttons, and URL buttons (https only) with their link. */
+export function stepButtons(node: GraphNode, vars: Record<string, unknown>): Array<{ id: string; title: string; type: "reply" | "url"; url?: string }> {
+  return (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
+    .slice(0, 3)
+    .map((b: any) => {
+      const type: "reply" | "url" = b?.type === "url" ? "url" : "reply";
+      const url = type === "url" ? interpolate(String(b?.url ?? ""), vars).trim() : undefined;
+      return { id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), vars).slice(0, 20), type, ...(url !== undefined ? { url } : {}) };
+    })
+    .filter((b: any) => b.id && b.title && (b.type !== "url" || /^https:\/\/\S+$/i.test(b.url)));
+}
+
+/** The step branches by its buttons: one of its edges leaves by a button's, "other" or "timeout" handle. */
+export function hasButtonBranches(nodeId: string, edges: GraphEdge[]): boolean {
+  return edges.some((e) => e.source === nodeId && typeof e.sourceHandle === "string" && (/^btn:/.test(e.sourceHandle) || e.sourceHandle === "other" || e.sourceHandle === "timeout"));
+}
+
+/** Which branch of a buttons step the reply takes: the tapped reply button (by its id, or its title typed), else "other". */
+export function buttonBranch(node: GraphNode, message: string, replyPayload?: string | null): string {
+  const opts: any[] = (Array.isArray(node.data?.buttons) ? node.data.buttons : []).filter((b: any) => b?.type !== "url");
+  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  const byId = replyPayload ? opts.find((o) => norm(o?.id) === norm(replyPayload)) : undefined;
+  const byTitle = !byId && message ? opts.find((o) => norm(o?.title) === norm(message)) : undefined;
+  const hit = byId ?? byTitle;
+  return hit ? `btn:${hit.id}` : "other";
+}
+
 /**
  * Which exit of a Wait-for-reply the customer's reply takes: the tapped
  * button / list row (by payload, or by its visible title when typed), else
@@ -2454,6 +2498,24 @@ async function sendButtons(body: string, buttons: Array<{ id: string; title: str
   let extId: string | null;
   try {
     extId = await adapter.sendInteractiveMessage(sendCtx.credentials, sendCtx.channelAccountExternalId, sendCtx.recipientId, body, buttons);
+  } catch (err: any) {
+    const { sendError } = describeSendError(err, sendCtx.channel as any);
+    await persistOutbound(ctx, body, "interactive", null, { buttons, sendError });
+    throw err;
+  }
+  await persistOutbound(ctx, body, "interactive", extId, { buttons });
+}
+
+async function sendLinkButtons(body: string, buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>, ctx: FlowExecCtx) {
+  const sendCtx = ctx.sendCtx;
+  if (!sendCtx || !body.trim() || !buttons.length) return;
+  const adapter = getOutboundAdapter(sendCtx.channel as any);
+  // The validator keeps URL buttons on the channels that have them; a path that still reaches another fails loudly.
+  if (!adapter?.sendButtonsWithLinks) throw new Error(`send_buttons: ${sendCtx.channel} has no URL buttons`);
+  await refuseOutsideWindow(ctx, sendCtx, body, "interactive", { buttons });
+  let extId: string | null;
+  try {
+    extId = await adapter.sendButtonsWithLinks(sendCtx.credentials, sendCtx.channelAccountExternalId, sendCtx.recipientId, body, buttons);
   } catch (err: any) {
     const { sendError } = describeSendError(err, sendCtx.channel as any);
     await persistOutbound(ctx, body, "interactive", null, { buttons, sendError });
