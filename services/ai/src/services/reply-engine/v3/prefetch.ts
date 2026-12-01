@@ -45,7 +45,9 @@ const KEEP = ["id", "name", "title", "body_html", "descriptionHtml", "variations
   "permalink", "url", "handle", "short_description", "description", "attributes", "variants", "options", "categories", "status", "number", "order_number",
   "date_created", "created_at", "total", "line_items", "shipping", "tracking", "fulfillment_status", "financial_status", "date_paid", "date_completed",
   // The order's own invoice link (2026-12-02, woo-safe-output.ts).
-  "invoice_url"];
+  "invoice_url",
+  // The family the customer named, from the product's own fits list (woocommerce.adapter fitsFamily, 2026-12-01).
+  "fits_note"];
 const strip = (s: string) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 // A product's own text is where shades, undertones and materials are written (2026-11-23, replay: NE'A's shade
 // descriptions sat past the old 400-character cut): descriptions keep 1,500 characters, other strings 400.

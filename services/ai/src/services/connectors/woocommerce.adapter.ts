@@ -18,7 +18,7 @@
  * API: WC REST v3 - /wp-json/wc/v3/
  */
 
-import { withFold } from "../sound-alike";
+import { withFold, soundFold } from "../sound-alike";
 import { AsyncLocalStorage } from "async_hooks";
 import { assertPublicUrl, getRedis } from "@chatcenter/shared";
 import { orderPhoneSearchTerms } from "../../lib/order-phone-search";
@@ -632,7 +632,40 @@ export function fitListMatches(list: any[], query: string, per: number): any[] {
   }).filter((x) => x.specific);
   if (!scored.length) return [];
   const top = Math.max(...scored.map((x) => x.n));
-  return inStockFirst(scored.filter((x) => x.n === top).map((x) => ({ ...x.p, matched_in: "fits_list" }))).slice(0, per);
+  return inStockFirst(scored.filter((x) => x.n === top).map((x) => {
+    const fam = fitsFamily(fitListOf(x.p), query);
+    return { ...x.p, matched_in: "fits_list", ...(fam ? { fits_family: fam.family, fits_variants: fam.variants, fits_note: fitsFamilyNote(fam) } : {}) };
+  })).slice(0, per);
+}
+
+/**
+ * The model family the customer named, when the product's list names that family with its models after it (2026-12-01,
+ * Omer's Smoovee test: the list says "תמי 4 Bubbles, Edge, Edge+, Primo, Family, Shabbat"; "תמי 4" and "תמי 4 רגיל" were
+ * answered as an unknown model, and the measurements asked four times). The family as the list writes it and the
+ * models listed under it. Matched by the family's word (any sound-alike spelling) and its number; null when the list
+ * names it with no models after it, or not at all.
+ */
+/** The family fact as the model reads it beside the product (v3 keeps it: prefetch KEEP). */
+export function fitsFamilyNote(f: { family: string; variants: string }): string {
+  return `The store's list says this product fits the "${f.family}" family (its listed models: ${f.variants}). The customer named that family, so this product fits it; a word like "regular" or "the usual one" beside the family is that family, never an unknown model.`;
+}
+
+export function fitsFamily(fitText: string, query: string): { family: string; variants: string } | null {
+  const text = String(fitText ?? "");
+  const pairRe = /([\p{L}][\p{L}'׳"״]+)\s+(\d{1,4}[a-z]?)(?![\p{L}\p{N}])/giu;
+  const bare = (w: string) => { const x = w.toLowerCase().replace(/['׳"״]/g, ""); return soundFold(/^[א-ת]{4,}$/.test(x) && /^[לבמשהוכ]/.test(x) ? x.slice(1) : x); };
+  const wanted = [...String(query ?? "").matchAll(pairRe)].map((m) => ({ head: bare(m[1]), num: m[2].toLowerCase() }));
+  if (!wanted.length) return null;
+  for (const m of text.matchAll(pairRe)) {
+    const head = bare(m[1]), num = m[2].toLowerCase();
+    if (!wanted.some((w) => w.head === head && w.num === num)) continue;
+    const after = text.slice((m.index ?? 0) + m[0].length).replace(/^[\s:,\-–]+/, "");
+    // The models under the family: up to the next family name (another word + number) or the list's end.
+    const stop = after.search(/[\p{L}][\p{L}'׳"״]+\s+\d{1,4}[a-z]?(?![\p{L}\p{N}])|[.;\n]/u);
+    const variants = (stop >= 0 ? after.slice(0, stop) : after).replace(/[,\s]+$/, "").trim().slice(0, 160);
+    if (variants && /[\p{L}]/u.test(variants)) return { family: `${m[1].replace(/^[ל](?=[א-ת]{3,})/u, "")} ${m[2]}`, variants };
+  }
+  return null;
 }
 
 /** In stock first, keeping each group's order. */
