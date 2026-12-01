@@ -921,6 +921,20 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
   return Boolean(extId);
 }
 
+/**
+ * The generic template's card for a message (title and subtitle, 80 characters each, split at a word): null when the
+ * message is longer than the two hold (it goes as text then, never cut).
+ */
+export function templateCard(body: string): { title: string; subtitle?: string } | null {
+  const t = String(body ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t.length <= 80) return { title: t };
+  const cut = t.lastIndexOf(" ", 80);
+  const at = cut > 20 ? cut : 80;
+  const title = t.slice(0, at).trim(), subtitle = t.slice(at).trim();
+  return subtitle.length <= 80 ? { title, subtitle } : null;
+}
+
 /** Instagram's text-only private reply: the message, then each reply button's title on its own line. */
 export function privateReplyText(body: string, buttons: Array<{ title: string }>): string {
   const titles = buttons.map((b) => String(b.title ?? "").trim()).filter(Boolean);
@@ -934,15 +948,34 @@ async function sendOutboundWithButtons(
   links: Array<{ title: string; url: string }> = [],
 ): Promise<boolean> {
   if (!bodyText.trim()) return false;
+  // Instagram's first message to a commenter (the private reply): a generic template with real buttons (2026-12-01,
+  // probed on prod: Meta drops quick replies there but takes a generic template; a tap arrives as a postback whose
+  // payload is the button id, and the parked flow resumes on it). Postback buttons for the answers, web_url for the
+  // links, three at most. When Meta refuses it (nothing is sent), or the text is longer than the template holds: the
+  // text with the buttons' titles as lines, so a typed title still takes its branch.
+  if (!send.recipientPsid && send.channel === "INSTAGRAM" && (buttons.length || links.length)) {
+    const adapter = getOutboundAdapter(send.channel);
+    const card = templateCard(bodyText);
+    if (card && adapter?.sendPrivateReplyTemplate) {
+      const tplButtons = [
+        ...buttons.map((b) => ({ type: "postback" as const, id: b.id, title: b.title })),
+        ...links.map((l) => ({ type: "web_url" as const, url: l.url, title: l.title })),
+      ].slice(0, 3);
+      const r = await adapter.sendPrivateReplyTemplate(send.credentials, send.channelAccountExternalId, send.commentId, card, tplButtons);
+      if (r) {
+        send.recipientPsid = r.recipientPsid;
+        (send.sent ??= []).push(privateReplyText(bodyText, tplButtons));
+        console.log(`[comment-trigger] Private reply (template, ${tplButtons.length} button(s)) sent (${send.channel}, message=${r.messageId}, psid=${r.recipientPsid || "<none>"})`);
+        return true;
+      }
+      console.warn(`[comment-trigger] Private reply template refused (${send.channel}, comment=${send.commentId}); sending the text with the buttons as lines`);
+    }
+    const withLinksText = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
+    return sendOutbound(send, privateReplyText(withLinksText, buttons));
+  }
   // Links go in the text: a quick reply cannot open a page.
   const withLinks = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
   if (buttons.length === 0) return sendOutbound(send, withLinks);
-  // Instagram's first message to a commenter (the private reply) is text only (Meta: "the text you wish to send";
-  // quick replies on it are dropped). The buttons' titles go in the text, one per line, so a typed title still takes
-  // its branch (buttonBranch reads a typed title).
-  if (!send.recipientPsid && send.channel === "INSTAGRAM") {
-    return sendOutbound(send, privateReplyText(withLinks, buttons));
-  }
   bodyText = withLinks;
 
   const adapter = getOutboundAdapter(send.channel);

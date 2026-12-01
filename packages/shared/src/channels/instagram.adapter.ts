@@ -362,6 +362,45 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendPrivateReplyTemplate(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    commentId: string,
+    card: { title: string; subtitle?: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null> {
+    // The generic template Meta accepts on an Instagram private reply (probed on prod 2026-12-01): title and subtitle
+    // at most 80 characters each, up to three buttons, a button title at most 20.
+    try {
+      const response = await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        {
+          recipient: { comment_id: commentId },
+          message: {
+            attachment: {
+              type: "template",
+              payload: {
+                template_type: "generic",
+                elements: [{
+                  title: card.title.slice(0, 80),
+                  ...(card.subtitle ? { subtitle: card.subtitle.slice(0, 80) } : {}),
+                  buttons: buttons.slice(0, 3).map((b) => (b.type === "web_url"
+                    ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+                    : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
+                }],
+              },
+            },
+          },
+        },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return { messageId: response.data?.message_id || null, recipientPsid: response.data?.recipient_id || null };
+    } catch (err: any) {
+      console.error("Instagram private-reply template error:", err.response?.data || err.message);
+      return null;
+    }
+  },
+
   async sendPrivateReply(
     credentials: ChannelCredentials,
     _accountExternalId: string,

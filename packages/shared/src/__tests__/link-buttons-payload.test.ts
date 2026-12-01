@@ -31,3 +31,20 @@ describe("★ link buttons", () => {
     expect(H.posts[0].body.messaging_type).toBe("RESPONSE");
   });
 });
+
+describe("★ Instagram's private reply with real buttons (2026-12-01, probed on prod: Meta takes a generic template there)", () => {
+  it("recipient comment_id, a generic template, postback (payload = id) and web_url buttons, three at most", async () => {
+    const r = await (InstagramAdapter as any).sendPrivateReplyTemplate(creds, "ig", "cm1", { title: "רוצה את המדריך?" }, [
+      { type: "postback", id: "b1", title: "שלחי לי !" }, { type: "web_url", url: "https://guide.example/x", title: "למדריך" },
+      { type: "postback", id: "b2", title: "two" }, { type: "postback", id: "b3", title: "three" },
+    ]);
+    expect(r).toEqual({ messageId: "mid.1", recipientPsid: null });
+    expect(H.posts[0].body.recipient).toEqual({ comment_id: "cm1" });
+    const el = H.posts[0].body.message.attachment.payload;
+    expect(el.template_type).toBe("generic");
+    expect(el.elements[0].title).toBe("רוצה את המדריך?");
+    expect(el.elements[0].buttons).toEqual([
+      { type: "postback", title: "שלחי לי !", payload: "b1" }, { type: "web_url", url: "https://guide.example/x", title: "למדריך" }, { type: "postback", title: "two", payload: "b2" },
+    ]);
+  });
+});

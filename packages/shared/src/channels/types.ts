@@ -512,6 +512,19 @@ export interface OutboundAdapter {
     text: string,
     quickReplies?: Array<{ id: string; title: string }>
   ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
+  /**
+   * The private reply as a generic template with buttons (2026-12-01, Instagram: Meta drops quick replies on a private
+   * reply but accepts a generic template with postback or web_url buttons; probed on prod, a real tap arrived as a
+   * postback). Up to three buttons; a postback's payload is the button id. Null when Meta refuses it (nothing sent:
+   * the caller falls back to text). Only Instagram implements it.
+   */
+  sendPrivateReplyTemplate?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    commentId: string,
+    card: { title: string; subtitle?: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
   // Public reply - post a child comment under the original comment, visible to
   // everyone on the post. Distinct from sendPrivateReply: there is no PSID,
   // no DM channel opened, no 24-hour window, and the message is public. IG
