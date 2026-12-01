@@ -217,6 +217,9 @@ export const ISSUE_CODES = [
   'unreachable_only_on_first_send',
   // B3 (Backend): a warning, never a refusal - a branch no line leaves.
   'branch_unconnected',
+  // A warning too: no end or route step. On a flow that ends after a message
+  // the route's own sentence read as an error (A6 run, 01.12): said plainly.
+  'no_terminal',
 ] as const;
 
 export const issueSchema = z.looseObject({

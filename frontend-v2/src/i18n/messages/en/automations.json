@@ -113,7 +113,8 @@
     "mixed_button_types": "a buttons step mixes a link button with reply buttons, which WhatsApp doesn’t allow",
     "invalid_button_url": "a link button’s address isn’t a full https:// address",
     "url_buttons_not_supported": "a link button is on a channel or reply that can’t show one",
-    "buttons_next_with_branches": "a buttons step has a plain line beside its branches"
+    "buttons_next_with_branches": "a buttons step has a plain line beside its branches",
+    "no_terminal": "the flow ends after its last step"
   },
   "nodes": {
     "trigger": {
@@ -709,7 +710,9 @@
     "message_from_ad": "someone writes from one of your ads",
     "button_tapped": "a customer taps one of its buttons",
     "comment_received": "someone comments on one of its posts",
-    "ai_handover": "an AI employee hands a conversation to a person"
+    "ai_handover": "an AI employee hands a conversation to a person",
+    "message_received_keyword": "a message with the keyword comes in",
+    "comment_received_keyword": "someone comments with the keyword on one of its posts"
   },
   "forbidden": {
     "title": "You don't have access to automations",

@@ -1087,7 +1087,7 @@ export function Builder({
           <DialogContent
             title={t('builder.turnOn.title')}
             description={t('builder.turnOn.what', {
-              when: t(`when.${trigger.type ?? 'unknown'}` as 'when.webhook'),
+              when: turnOnWhen(trigger, t),
             })}
             data-testid="builder-turn-on"
           >
@@ -1196,6 +1196,20 @@ export function Builder({
 }
 
 type T = ReturnType<typeof useTranslations<'automations'>>;
+
+/**
+ * "Turn it on? From now on, every time ___, this runs." With keywords set, a
+ * message or a comment runs it only when it has one (Supervisor, 01.12): said
+ * so, never "every time a message comes in" for a keyword-only trigger.
+ */
+export function turnOnWhen(trigger: Trigger, t: T): string {
+  const keywords = trigger.config.keywords;
+  const keyed =
+    Array.isArray(keywords) && keywords.some((k) => typeof k === 'string' && k.trim() !== '');
+  if (keyed && trigger.type === 'message_received') return t('when.message_received_keyword');
+  if (keyed && trigger.type === 'comment_received') return t('when.comment_received_keyword');
+  return t(`when.${trigger.type ?? 'unknown'}` as 'when.webhook');
+}
 
 /** A branch's name on the canvas: a button's own title, else the branch in words. */
 export function branchName(
