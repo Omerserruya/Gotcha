@@ -551,8 +551,32 @@ describe("★ comment on a post", () => {
   });
 
   it("★ a step the comment walker cannot run, before the customer replies, is refused", () => {
-    const codes = errs(graph(["hand_to_ai", { aiAgentId: "maya" }])).map((e) => e.code);
+    const codes = errs(graph(["assign", { to: "team" }])).map((e) => e.code);
     expect(codes).toContain("comment_step_unsupported");
+  });
+
+  it("★ 2026-12-01 (Omer): the AI employee may take the DM right after the comment reply", () => {
+    expect(errs(graph(["send_comment_reply", { mode: "text", text: "Thanks!" }], ["hand_to_ai", { aiAgentId: "maya" }]))).toEqual([]);
+  });
+
+  it("★ a buttons step with a branch per button is the wait: after its branch, everything (hand_to_ai, assign)", () => {
+    const g = graph(
+      ["send_comment_reply", { mode: "text", text: "Thanks!" }],
+      ["send_buttons", { text: "talk with us?", buttons: [{ id: "yes", title: "yes!" }] }],
+      ["assign", { to: "team" }],
+    );
+    (g.edges[2] as any).sourceHandle = "btn:yes";
+    expect(errs(g)).toEqual([]);
+  });
+
+  it("★ Meta's one DM before the customer answers: a second DM-sending step before a wait is refused", () => {
+    const two = graph(["send_comment_reply", { mode: "text", replyIn: "dm", dmText: "Hi!" }], ["send_buttons", { text: "talk with us?", buttons: [{ id: "yes", title: "yes!" }] }]);
+    expect(errs(two).map((e) => [e.code, e.nodeId])).toEqual([["second_dm_before_reply", two.nodes[2].id]]);
+    expect(errs(graph(["send_message_text", { text: "a" }], ["send_message_text", { text: "b" }])).map((e) => e.code)).toContain("second_dm_before_reply");
+    // Public, then one DM, then a wait, then more: fine.
+    const ok = graph(["send_comment_reply", { mode: "text", text: "x" }], ["send_message_text", { text: "a" }], ["wait_for_reply", { timeoutMs: 60_000 }], ["send_message_text", { text: "b" }]);
+    (ok.edges[3] as any).sourceHandle = "reply";
+    expect(errs(ok)).toEqual([]);
   });
 
   it("★ a public reply outside a comment automation, or after a wait, is refused", () => {
@@ -573,7 +597,9 @@ describe("★ comment on a post", () => {
     const at = async (after: string) => (await request(app).get(`/api/automations/catalog?automationId=${a.id}&after=${after}`)).body.data;
     const items = (d: any) => Object.fromEntries(d.groups.flatMap((x: any) => x.items.map((i: any) => [i.type, i])));
     const onComment = await at("n0");
-    expect(items(onComment).hand_to_ai).toMatchObject({ available: false, reason: "after_customer_replies" });
+    // The AI employee may take the DM right on the comment (2026-12-01, Omer); a person's queue only after the reply.
+    expect(items(onComment).hand_to_ai).toMatchObject({ available: true });
+    expect(items(onComment).assign).toMatchObject({ available: false, reason: "after_customer_replies" });
     expect(items(onComment).send_comment_reply).toMatchObject({ available: true });
     expect(onComment.variables).toContain("comment.from.username");
     expect(onComment.variables).not.toContain("first_name");

@@ -17,7 +17,7 @@ import {
   visibilityClause, viewerOf,
 } from "@chatcenter/shared";
 import {
-  AutomationInputError, handoverIssues, normalizeTrigger, triggerTakesAccount, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, cartPlanOf, type Via,
+  AutomationInputError, handoverIssues, normalizeTrigger, triggerTakesAccount, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, waitsForReply, cartPlanOf, type Via,
   TRIGGER_TYPES, CHANNELS, type Channel, type TriggerType, type ANode, type AEdge,
 } from "../lib/automation-catalog";
 
@@ -284,7 +284,8 @@ router.get("/catalog", CAN_READ, async (req: Request, res: Response) => {
         afterNodeType = n?.type ?? null;
         firstStep = false;
         // A step added after this one runs on the comment while no Wait for reply came before it.
-        onComment = triggerType === "comment_received" && !!n && n.type !== "wait_for_reply"
+        // After a step that waits for the reply (a branched buttons step too), the customer is in the DM.
+        onComment = triggerType === "comment_received" && !!n && !waitsForReply(n as ANode, arr(f.edges) as AEdge[])
           && beforeFirstWait(arr(f.nodes) as ANode[], arr(f.edges) as AEdge[]).has(n.id);
       } else {
         firstStep = !arr(f.nodes).some((n: any) => n?.type === "automation_trigger") || !triggerType;

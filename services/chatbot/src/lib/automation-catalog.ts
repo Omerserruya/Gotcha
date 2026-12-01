@@ -709,7 +709,26 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
 const COMMENT_WALK_TYPES = new Set([
   TRIGGER_NODE_TYPE, "condition_group", "set_variable", "send_message_text", "send_message_file", "send_message_image",
   "send_message_interactive", "send_buttons", "wait_for_reply", "send_comment_reply",
+  // The AI employee takes the DM, with the comment in view (2026-12-01, Omer): it writes the first DM itself when none
+  // was sent yet, else it answers the customer's next message.
+  "hand_to_ai",
 ]);
+
+/**
+ * The step waits for the customer's reply: Wait for reply, a message that waits, or a buttons step with a branch per
+ * button (A5: it waits on itself; 2026-12-01, Omer's comment flow).
+ */
+export function waitsForReply(n: ANode | undefined, edges: AEdge[]): boolean {
+  if (!n) return false;
+  if (n.type === "wait_for_reply" || (n.type === "send_message_text" && (n as any).data?.waitForReply)) return true;
+  return n.type === "send_buttons" && edges.some((e) => e.source === n.id && typeof e.sourceHandle === "string" && (/^btn:/.test(e.sourceHandle) || e.sourceHandle === "other" || e.sourceHandle === "timeout"));
+}
+
+/** The steps that send the commenter a DM (Meta's private reply first): before their reply, only one may run. */
+function sendsDm(n: ANode): boolean {
+  if (n.type === "send_comment_reply") return ["dm", "both"].includes(String((n as any).data?.replyIn ?? ""));
+  return ["send_message_text", "send_message_file", "send_message_image", "send_message_interactive", "send_buttons"].includes(n.type);
+}
 
 /** Node ids reachable from the trigger without passing a Wait for reply. */
 export function beforeFirstWait(nodes: ANode[], edges: AEdge[]): Set<string> {
@@ -721,8 +740,8 @@ export function beforeFirstWait(nodes: ANode[], edges: AEdge[]): Set<string> {
     if (out.has(id)) continue;
     out.add(id);
     const n = nodes.find((x) => x.id === id);
-    // A message that waits for the reply is a wait too (2026-10-14).
-    if (n?.type === "wait_for_reply" || (n?.type === "send_message_text" && (n as any).data?.waitForReply)) continue;
+    // A message that waits for the reply is a wait too (2026-10-14), and a buttons step with a branch per button.
+    if (waitsForReply(n, edges)) continue;
     for (const e of edges) if (e.source === id) stack.push(e.target);
   }
   return out;
@@ -834,6 +853,25 @@ export function validateAutomation(
     if (n.type === "send_comment_reply" && !(pre && pre.has(n.id))) {
       errors.push({ severity: "error", code: "comment_reply_misplaced", nodeId: n.id, message: "A reply to the comment only works in a Comment on a post automation, before any Wait for reply." });
     }
+  }
+  // Meta: one DM to a commenter (the private reply), then nothing until they answer. A second DM-sending step on a path
+  // before the customer's reply is refused by Meta, so it is refused here.
+  if (pre) {
+    const byId = new Map((nodes ?? []).map((n) => [n.id, n]));
+    const seen = new Set<string>();
+    const walk = (id: string, dmBefore: boolean) => {
+      const key = `${id}|${dmBefore}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const n = byId.get(id);
+      if (!n || !pre.has(id)) return;
+      const dm = sendsDm(n);
+      if (dm && dmBefore) errors.push({ severity: "error", code: "second_dm_before_reply", nodeId: n.id, message: `"${labelOfNode(n.type)}" would be a second private message before the customer answers, and Meta allows only one. Put a Wait for reply (or buttons with a branch per button) before it.` });
+      if (waitsForReply(n, edges ?? [])) return;
+      for (const e of edges ?? []) if (e.source === id) walk(e.target, dmBefore || dm);
+    };
+    const start = (nodes ?? []).find((n) => n.type === TRIGGER_NODE_TYPE);
+    if (start) walk(start.id, false);
   }
 
   // A branch with nothing after it ends the run there, and on a conversation
