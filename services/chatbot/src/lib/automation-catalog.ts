@@ -255,7 +255,7 @@ const NODES: NodeDef[] = [
   { type: "send_buttons", group: "send", label: "Buttons", description: "Up to 3, each a branch", channels: ["WHATSAPP", "INSTAGRAM", "MESSENGER", "WEBCHAT"], outputs: ["next"], synonyms: ["buttons", "quick reply", "options", "menu"], sends: true, needsWindow: true, limits: { maxButtons: LIMITS.buttons, titleMax: LIMITS.buttonTitle } },
   { type: "send_list", group: "send", label: "List", description: "Up to 10 options", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["list", "menu", "options"], sends: true, needsWindow: true, limits: { maxOptions: LIMITS.listOptions, titleMax: LIMITS.listTitle } },
   { type: "ai_generate", group: "send", label: "AI writes a message", description: "One message in your employee's voice, no hand-over", channels: MESSAGING, outputs: ["next"], synonyms: ["ai", "write", "generate", "personal message", "gpt"], sends: true, needsWindow: true },
-  { type: "send_comment_reply", group: "send", label: "Reply to the comment", description: "A public reply under the post, as text or by AI", channels: ["INSTAGRAM", "MESSENGER"], outputs: ["next"], synonyms: ["reply", "comment", "public", "post"], sends: true },
+  { type: "send_comment_reply", group: "send", label: "Reply to the comment", description: "A reply under the post, a private message, or both, as text or by AI", channels: ["INSTAGRAM", "MESSENGER"], outputs: ["next"], synonyms: ["reply", "comment", "public", "post"], sends: true },
   { type: "send_message_template", group: "send", label: "Template", description: "Approved, outside 24 h", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["template", "approved", "24h", "reminder"], sends: true },
   { type: "send_location", group: "send", label: "Location", description: "A branch on the map", channels: ["WHATSAPP"], outputs: ["next"], synonyms: ["location", "map", "address"], sends: true, coming: true },
   { type: "send_rating", group: "send", label: "Rating request", description: "1 to 5, saved to the card", channels: ["WHATSAPP", "INSTAGRAM", "WEBCHAT"], outputs: ["next"], synonyms: ["rating", "review", "feedback", "stars"], sends: true, coming: true },
@@ -540,6 +540,8 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
  * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
  */
 export const HANDOVER_TEXT_MAX = 1000;
+/** The most a comment reply step's instructions to the AI employee may be (the ai service caps it the same). */
+export const COMMENT_INSTRUCTIONS_MAX = 1000;
 /** The step's own hand-over line (2026-11-29, Omer): the shared lib's HANDOVER_MESSAGE_MAX. */
 export const HANDOVER_MESSAGE_MAX = 500;
 export function handoverIssues(h: unknown): Array<{ code: string; message: string; reason?: string }> {
@@ -673,10 +675,23 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
     case "ai_generate":
       if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee who writes it."));
       break;
-    case "send_comment_reply":
-      // The comment walker's own fields: mode "text" (data.text) or "ai" (data.agentId, optional data.fallbackText).
-      if (d.mode === "ai" ? empty(d.agentId) : empty(d.text)) out.push(err("missing_config", d.mode === "ai" ? "Pick the AI employee who writes the reply." : "Write the reply."));
+    case "send_comment_reply": {
+      // The comment walker's own fields (2026-12-01, Omer: where the reply goes and the AI's instructions for it):
+      //   mode "text": data.text (the public reply), data.dmText (the DM); mode "ai": data.agentId, data.instructions
+      //   (at most COMMENT_INSTRUCTIONS_MAX), data.fallbackText; replyIn "public" (absent) | "dm" | "both".
+      const replyIn = d.replyIn ?? "public";
+      if (!["public", "dm", "both"].includes(replyIn)) out.push(err("invalid_reply_in", "Reply in public, in a private message, or both."));
+      if (d.mode === "ai") {
+        if (empty(d.agentId)) out.push(err("agent_required", "Pick the AI employee who writes the reply."));
+        if (d.instructions != null && (typeof d.instructions !== "string" || d.instructions.trim().length > COMMENT_INSTRUCTIONS_MAX)) {
+          out.push(err("instructions_too_long", `The instructions are at most ${COMMENT_INSTRUCTIONS_MAX} characters.`));
+        }
+      } else {
+        if (replyIn !== "dm" && empty(d.text)) out.push(err("text_required", "Write the public reply."));
+        if (replyIn !== "public" && empty(d.dmText)) out.push(err("dm_text_required", "Write the private message."));
+      }
       break;
+    }
     case "create_task": if (empty(d.title)) out.push(err("missing_config", "The task needs a title.")); break;
     case "notify_team": if (empty(d.message)) out.push(err("missing_config", "Write the notification.")); break;
     case "continue_on_whatsapp":

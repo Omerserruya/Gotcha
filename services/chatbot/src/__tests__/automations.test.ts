@@ -589,9 +589,23 @@ describe("★ comment on a post", () => {
   });
 
   it("the public reply needs its text, or its AI employee", () => {
-    expect(errs(graph(["send_comment_reply", { mode: "text" }])).map((e) => e.message).join(" ")).toMatch(/Write the reply/);
+    expect(errs(graph(["send_comment_reply", { mode: "text" }])).map((e) => e.code)).toContain("text_required");
     expect(errs(graph(["send_comment_reply", { mode: "ai" }])).map((e) => e.message).join(" ")).toMatch(/AI employee/);
+    expect(errs(graph(["send_comment_reply", { mode: "ai" }])).map((e) => e.code)).toContain("agent_required");
     expect(errs(graph(["send_comment_reply", { mode: "ai", agentId: "maya" }]))).toEqual([]);
+  });
+
+  it("★ where it goes and the AI's instructions (2026-12-01, Omer): public, DM or both; text needs each text", () => {
+    const codes = (data: any) => errs(graph(["send_comment_reply", data])).map((e) => e.code);
+    expect(codes({ mode: "ai", agentId: "maya", replyIn: "both", instructions: "ענו בקצרה והזמינו לפרטי" })).toEqual([]);
+    expect(codes({ mode: "ai", agentId: "maya", instructions: "א".repeat(1001) })).toContain("instructions_too_long");
+    expect(codes({ mode: "ai", agentId: "maya", replyIn: "story" })).toContain("invalid_reply_in");
+    expect(codes({ mode: "text", replyIn: "dm", dmText: "שלחנו לך פרטים" })).toEqual([]);
+    expect(codes({ mode: "text", replyIn: "dm", text: "x" })).toContain("dm_text_required");
+    expect(codes({ mode: "text", replyIn: "both", text: "x" })).toEqual(["dm_text_required"]);
+    expect(codes({ mode: "text", replyIn: "both", dmText: "y" })).toEqual(["text_required"]);
+    // Absent replyIn is today's public reply.
+    expect(codes({ mode: "text", text: "Sent you a DM!" })).toEqual([]);
   });
 });
 
