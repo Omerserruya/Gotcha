@@ -328,7 +328,9 @@
       "closing": "Closing…",
       "closeFailed": "The conversation wasn’t closed. Try again in a moment.",
       "closesInHours": "The reply window closes in {count, plural, one {# hour} other {# hours}}",
-      "closesInMinutes": "The reply window closes in {count, plural, one {# minute} other {# minutes}}"
+      "closesInMinutes": "The reply window closes in {count, plural, one {# minute} other {# minutes}}",
+      "humanAgent": "More than 24 hours since the customer wrote: you can still reply as a human agent until {until}.",
+      "closedHumanAgent": "This conversation can’t continue: 7 days have passed since the customer’s last message. It’s best to close it."
     },
     "template": {
       "open": "Send a template",

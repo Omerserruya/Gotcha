@@ -293,6 +293,14 @@ export const conversationRowSchema = z.object({
       closesAt: z.string().nullish().catch(null),
       /** A free string here: an unknown mode is "free", never a rejected row. */
       mode: z.string().optional().catch(undefined),
+      /**
+       * ★ Instagram and Messenger past their 24 hours (Backend 0e5dec6a,
+       * behind HUMAN_AGENT_TAG): a person may still reply for 7 days, sent
+       * with Meta's HUMAN_AGENT tag. `closesAt` is then the 7 days' end.
+       */
+      humanAgent: z.boolean().optional().catch(undefined),
+      /** Those 7 days are over: `mode` is "closed" for this reason. */
+      humanAgentExpired: z.boolean().optional().catch(undefined),
     })
     .nullish()
     .catch(null),
@@ -343,11 +351,27 @@ export function replyWindowOf(row: Pick<ConversationRow, 'replyWindow'>): {
   readonly mode: ReplyMode;
   /** When free text stops being allowed; `null` when unknown or not windowed. */
   readonly closesAt: string | null;
+  /**
+   * ★ Why: `humanAgent` - free, as a person only, until `closesAt` (Meta's
+   * 7 days); `humanAgentExpired` - closed because those 7 days are over.
+   * Otherwise neither (the 24 hours, or no window).
+   */
+  readonly reason?: 'humanAgent' | 'humanAgentExpired';
 } {
   const window = row.replyWindow;
   if (!window) return { mode: 'free', closesAt: null };
   const mode = window.mode === 'template_only' || window.mode === 'closed' ? window.mode : 'free';
-  return { mode, closesAt: mode === 'free' ? (window.closesAt ?? null) : null };
+  const reason =
+    mode === 'free' && window.humanAgent === true
+      ? 'humanAgent'
+      : mode === 'closed' && window.humanAgentExpired === true
+        ? 'humanAgentExpired'
+        : undefined;
+  return {
+    mode,
+    closesAt: mode === 'free' ? (window.closesAt ?? null) : null,
+    ...(reason ? { reason } : {}),
+  };
 }
 
 /**
