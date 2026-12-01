@@ -185,9 +185,31 @@ export function contentStems(text: unknown): string[] {
 
 const stemsOf = (text: unknown): Set<string> => new Set(normalize(text).split(" ").filter(Boolean).map(stem));
 
+/**
+ * A word's sound across scripts (2026-11-30, NE'A: "אינפיניטי" never reached "Infinite Lip Balm", by keyword or by
+ * meaning): its consonants in sound classes, vowels and silent letters dropped. Hebrew "אינפיניטי" and Latin
+ * "infinite" are both N-P-N-T. Null for a word with fewer than three consonants (too weak to compare).
+ */
+const HE_SOUND: Record<string, string> = { "ב": "B", "ג": "G", "ד": "D", "ז": "S", "ח": "K", "ט": "T", "כ": "K", "ך": "K", "ל": "L", "מ": "M", "ם": "M", "נ": "N", "ן": "N", "ס": "S", "פ": "P", "ף": "P", "צ": "S", "ץ": "S", "ק": "K", "ר": "R", "ש": "S", "ת": "T" };
+export function soundKey(word: string): string | null {
+  const w = String(word ?? "").toLowerCase();
+  let out = "";
+  if (/^[א-ת]+$/.test(w)) {
+    for (const ch of w) out += HE_SOUND[ch] ?? "";
+  } else if (/^[a-z]+$/.test(w)) {
+    const t = w.replace(/ph/g, "p").replace(/ch|ck|q|c(?=[aou]|$)/g, "k").replace(/sh|c(?=[eiy])/g, "s").replace(/th/g, "t").replace(/x/g, "ks");
+    const L: Record<string, string> = { b: "B", v: "B", w: "B", f: "P", p: "P", g: "G", j: "G", d: "D", t: "T", k: "K", c: "K", s: "S", z: "S", l: "L", m: "M", n: "N", r: "R" };
+    for (const ch of t) out += L[ch] ?? "";
+  } else return null;
+  out = out.replace(/(.)\1+/g, "$1");
+  return out.length >= 3 ? out : null;
+}
+const latinSounds = (text: unknown): Set<string> => new Set(normalize(text).split(" ").filter((x) => /^[a-z]{4,}$/.test(x)).map(soundKey).filter((k): k is string => !!k));
+const hebrewSounds = (words: string[]): string[] => words.filter((x) => /^[א-ת]{4,}$/.test(x)).map(soundKey).filter((k): k is string => !!k);
+
 // ── Rows, cached briefly per process ────────────────────────────────────
 
-interface Loaded { at: number; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string> }> }
+interface Loaded { at: number; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string>; titleSounds: Set<string> }> }
 const rowsCache = new Map<string, Loaded>();
 const rk = (tenantId: string, storeKey: string) => `${tenantId}|${storeKey}`;
 
@@ -201,6 +223,7 @@ async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["row
     categories: Array.isArray(r.categories) ? r.categories : [],
     vec: Array.isArray(r.embedding) && r.embedding.length ? Float32Array.from(r.embedding) : null,
     titleStems: stemsOf(r.title),
+    titleSounds: latinSounds(r.title),
     catStems: stemsOf((r.categories ?? []).join(" ")),
     docStems: stemsOf(r.docText),
   }));
@@ -251,10 +274,13 @@ function meaningRank(rows: Loaded["rows"], qv: Float32Array, k = MEANING_TOP_K):
 /** Rows whose title, categories or doc hold the ask's words; a title word weighs most. */
 function keywordRank(rows: Loaded["rows"], words: string[]): string[] {
   if (!words.length) return [];
+  // A Hebrew word that sounds like a Latin title word is that title word (a transliterated name).
+  const sounds = hebrewSounds(words);
   return rows
     .map((r) => {
       let s = 0;
       for (const w of words) s += r.titleStems.has(w) ? 3 : r.catStems.has(w) ? 2 : r.docStems.has(w) ? 1 : 0;
+      for (const k of sounds) if (r.titleSounds.has(k)) s += 3;
       return { id: r.productId, s };
     })
     .filter((x) => x.s > 0)
@@ -311,6 +337,21 @@ export function fuseRankings(input: {
   }));
 }
 
+/**
+ * Meaning-only additions as close as what the words confirmed (2026-11-30, Teva "מולבנים": the blanched almond and
+ * hazelnut came first, then a kebab spice and a baby shampoo by meaning alone). When some meaning hits are also keyword
+ * hits, a meaning-only hit must score within half the band of the best of them; with none, the band rules.
+ */
+export function keepMeaningNearKeyword(ranked: Array<{ productId: string; score: number }>, keywordIds: Set<string>, categoriesOf: (id: string) => string[] = () => []): string[] {
+  const confirmed = ranked.filter((x) => keywordIds.has(x.productId));
+  if (!confirmed.length) return ranked.map((x) => x.productId);
+  // Near the best word-confirmed hit (half the band below it), and in a category one of them is in: a near score alone
+  // let a spice in beside the nuts.
+  const floor = Math.max(...confirmed.map((x) => x.score)) - BAND / 2;
+  const cats = new Set([...keywordIds].flatMap((id) => categoriesOf(id)));
+  return ranked.filter((x) => keywordIds.has(x.productId) || (x.score >= floor && (!cats.size || categoriesOf(x.productId).some((c) => cats.has(c))))).map((x) => x.productId);
+}
+
 export interface HybridOpts {
   tenantId: string;
   storeKey: string;
@@ -341,7 +382,10 @@ export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | 
   let meaning: string[] = [];
   try {
     const qv = await queryVec(opts.tenantId, q);
-    if (qv) meaning = meaningRank(rows, qv).map((x) => x.productId);
+    if (qv) {
+      const catsOf = new Map(rows.map((r) => [r.productId, (r.categories ?? []).map((c) => normalize(c))]));
+      meaning = keepMeaningNearKeyword(meaningRank(rows, qv), new Set([...opts.keywordIds.map(String), ...indexKw]), (id) => catsOf.get(id) ?? []);
+    }
   } catch (err: any) {
     console.warn(`[product-index] query embedding failed, keyword only: ${err?.message ?? err}`);
   }
@@ -370,6 +414,7 @@ export async function isCategoryAsk(tenantId: string, storeKey: string, query: s
  * the products closest in meaning; in-stock snapshot first, then by meaning.
  * Ids only: the caller reads them live and keeps those in stock.
  */
+const ACCESSORY_CATEGORY = /(?:^|[\s/])(?:ציוד|אביזר|אביזרים|מזון|מזונות|תוספי|תוספים|equipment|accessor\w*|supplies|food|feed)(?=[\s/]|$)/iu;
 export async function categoryCandidates(opts: { tenantId: string; storeKey: string; query: string; limit?: number }): Promise<Array<{ productId: string; via: "category" | "meaning" }>> {
   const limit = Math.max(1, opts.limit ?? 20);
   let rows: Loaded["rows"];
@@ -390,8 +435,22 @@ export async function categoryCandidates(opts: { tenantId: string; storeKey: str
     console.warn(`[product-index] query embedding failed, category words only: ${err?.message ?? err}`);
   }
   const byRow = new Map(rows.map((r) => [r.productId, r]));
+  /**
+   * What is FOR the category, not the category itself (2026-11-30, Amazonas: "which reptiles are in stock" listed a
+   * hammock and tongs before the pythons; all sit in the same category): a title that names the category with the
+   * "for" prefix (ל..., "for ..."), or a product in an equipment, accessories or food category.
+   */
+  const forIt = (id: string): boolean => {
+    const r = byRow.get(id);
+    if (!r) return false;
+    const t = normalize(r.title).split(" ");
+    if (words.some((w) => t.some((x) => /^ל[א-ת]{3,}$/.test(x) && stem(x.slice(1)) === w))) return true;
+    if (/\bfor\b/.test(normalize(r.title)) && words.some((w) => r.titleStems.has(w))) return true;
+    return (r.categories ?? []).some((c) => ACCESSORY_CATEGORY.test(String(c)));
+  };
   const rank = (ids: string[]) => ids.sort((a, b) =>
     (Number(inStockSnap(byRow.get(b)?.stockSnapshot ?? null)) - Number(inStockSnap(byRow.get(a)?.stockSnapshot ?? null))) ||
+    (Number(forIt(a)) - Number(forIt(b))) ||
     ((score.get(b) ?? 0) - (score.get(a) ?? 0)));
   return [
     ...rank(inCat.map((r) => r.productId)).map((productId) => ({ productId, via: "category" as const })),

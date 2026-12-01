@@ -18,7 +18,7 @@ vi.mock("../services/catalog-semantic.service", async (importOriginal) => {
 
 import {
   fuseRankings, hybridProductSearch, syncProductIndex, upsertIndexedProduct, categoryCandidates, isCategoryAsk,
-  _setProductIndexDeps, type IndexDb, type IndexRow,
+  _setProductIndexDeps, type IndexDb, type IndexRow, soundKey, keepMeaningNearKeyword,
 } from "../services/product-index.service";
 import Woo from "../services/connectors/woocommerce.adapter";
 
@@ -97,9 +97,9 @@ describe("fusion ranking", () => {
 describe("hybrid search over the index (fake embeddings)", () => {
   beforeEach(async () => { await syncProductIndex({ tenantId: "t", storeKey: "s", products: CATALOGUE, complete: true }); });
 
-  it("★ transliteration: 'אינפיניטי' finds the product named Infinity, with no keyword hit", async () => {
+  it("★ transliteration: 'אינפיניטי' finds the product named Infinity, with no store keyword hit (by meaning, and since 2026-11-30 by its sound too)", async () => {
     const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "אינפיניטי", keywordIds: [] });
-    expect(r?.[0]).toMatchObject({ productId: "1", via: "meaning" });
+    expect(r?.[0]).toMatchObject({ productId: "1", via: "both" });
   });
   it("★ Hebrew meaning vs Latin names: 'מטפחה חגיגית' finds the festive scarves named Soho and Noting, never the tee", async () => {
     const r = await hybridProductSearch({ tenantId: "t", storeKey: "s", query: "מטפחה חגיגית", keywordIds: [] });
@@ -228,7 +228,8 @@ describe("the switch", () => {
     const s = wooStore(SMALL);
     await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: SMALL, complete: true });
     const out = await s.run({ query: "אינפיניטי" });
-    expect(out.map((p: any) => [p.id, p.matched_in])).toEqual([[1, "related"]]);
+    // Found by its name's sound in the index (2026-11-30), so it is a match, not "related".
+    expect(out.map((p: any) => [p.id, p.matched_in])).toEqual([[1, undefined]]);
     expect(semanticSpy).not.toHaveBeenCalled();
   });
 
@@ -238,5 +239,45 @@ describe("the switch", () => {
     semanticSpy.mockResolvedValueOnce([]);
     await s.run({ query: "Basic Tee" });
     await vi.waitFor(() => expect(db.rows.size).toBe(SMALL.length));
+  });
+});
+
+describe("★ the harness round on real catalogues (2026-11-30)", () => {
+  it("a Hebrew transliteration sounds like the Latin name: NE'A \"אינפיניטי\" is Infinite", () => {
+    expect(soundKey("אינפיניטי")).toBe("NPNT");
+    expect(soundKey("infinite")).toBe("NPNT");
+    expect(soundKey("infinity")).toBe("NPNT");
+    expect(soundKey("soho")).toBeNull();
+    expect(soundKey("אינפיניטי")).not.toBe(soundKey("noting"));
+  });
+  it("finds the Latin-named product by the Hebrew sound with no embedding at all", async () => {
+    const products = [P(11, "Infinite Lip Balm", { categories: [{ name: "Lips" }] }), P(12, "Miss liner", { categories: [{ name: "Eyes" }] })];
+    _setProductIndexDeps({ db, embed: async (_t, inputs) => inputs.map(() => [0, 0, 0]) });
+    await syncProductIndex({ tenantId: "t", storeKey: "n", products, complete: true });
+    const r = await hybridProductSearch({ tenantId: "t", storeKey: "n", query: "אינפיניטי", keywordIds: [] });
+    expect(r?.[0]?.productId).toBe("11");
+    expect(r?.some((x) => x.productId === "12")).toBe(false);
+  });
+  it("a category answer gives the things themselves before what is for them (Amazonas reptiles)", async () => {
+    const products = [
+      P(21, "ערסל גדול לזוחלים", { categories: [{ name: "זוחלים" }, { name: "ציוד לזוחלים" }] }),
+      P(22, "מצע זוחלים 8L", { categories: [{ name: "זוחלים" }, { name: "מצעים" }, { name: "ציוד לזוחלים" }] }),
+      P(23, "פיתון מתכדר + טרריום", { categories: [{ name: "זוחלים" }, { name: "נחשים" }] }),
+      P(24, "איגואנה ירוקה", { categories: [{ name: "זוחלים" }, { name: "לטאות" }] }),
+    ];
+    await syncProductIndex({ tenantId: "t", storeKey: "a", products, complete: true });
+    const r = await categoryCandidates({ tenantId: "t", storeKey: "a", query: "איזה זוחלים יש במלאי" });
+    expect(r.slice(0, 2).map((x) => x.productId).sort()).toEqual(["23", "24"]);
+    expect(r.slice(2).map((x) => x.productId).sort()).toEqual(["21", "22"]);
+  });
+  it("a meaning-only hit weaker than every keyword-confirmed one is dropped (Teva \"מולבנים\")", () => {
+    const ranked = [{ productId: "almond", score: 0.6 }, { productId: "hazel", score: 0.45 }, { productId: "kebab", score: 0.5 }, { productId: "near", score: 0.58 }];
+    // Half the band (0.06) below the best confirmed (0.6): "near" stays, "kebab" goes, the confirmed ones always stay.
+    expect(keepMeaningNearKeyword(ranked, new Set(["almond", "hazel"]))).toEqual(["almond", "hazel", "near"]);
+    expect(keepMeaningNearKeyword(ranked, new Set())).toEqual(["almond", "hazel", "kebab", "near"]);
+    // And in a category a confirmed hit is in: a spice next to the nuts goes even with a near score.
+    const cats: Record<string, string[]> = { almond: ["nuts"], hazel: ["nuts"], kebab: ["spices"], near: ["nuts"] };
+    const close = [{ productId: "almond", score: 0.6 }, { productId: "kebab", score: 0.59 }, { productId: "near", score: 0.58 }];
+    expect(keepMeaningNearKeyword(close, new Set(["almond"]), (id) => cats[id] ?? [])).toEqual(["almond", "near"]);
   });
 });
