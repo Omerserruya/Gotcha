@@ -33,11 +33,14 @@ vi.mock("../services/identity-link.service", () => ({ tryLinkIdentifierFromInbou
 function m(row: any, where: any): boolean {
   if (!where) return true;
   return Object.entries(where).every(([k, v]: [string, any]) => {
+    if (k === "AND" && Array.isArray(v)) return v.every((w) => m(row, w));
     if (v instanceof Date) return +row[k] === +v;
     if (v && typeof v === "object") {
+      if ("path" in v) return (row[k] ?? {})[v.path[0]] === v.equals;
       if ("in" in v) return v.in.includes(row[k]);
       if ("not" in v) return v.not === null ? row[k] != null : row[k] !== v.not;
       if ("gte" in v) return row[k] >= v.gte;
+      if ("gt" in v) return row[k] != null && row[k] > v.gt;
       return true;
     }
     return (row[k] ?? null) === v;
@@ -413,5 +416,46 @@ describe("★ the AI employee takes the DM after the comment steps (2026-12-01, 
     const conv = H.db.conversation![0];
     expect(conv.flowVariables.__commentContext).toMatchObject({ commentText: "price please?", publicReply: expect.any(String) });
     expect(conv.flowVariables.__commentContext.dms.length).toBe(1);
+  });
+});
+
+
+describe("★ prod shani-social (2026-12-01): a playbook comment flow, Buttons then Wait for reply, and the guide link", () => {
+  // The playbook's comment_trigger in a flow (no automation run), an older graph: one edge out of the wait, no handle.
+  const playbook = () => ({
+    id: "f_legacy", tenantId: T, isActive: true, triggerType: null, triggerConfig: null,
+    nodes: [
+      { id: "ct", type: "comment_trigger", data: { channelId: "ca1" } },
+      { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "שלחתי לך הודעה" } },
+      { id: "b", type: "send_buttons", data: { text: "רוצה את המדריך?", buttons: [{ id: "b1", title: "שלחי לי !" }] } },
+      { id: "w", type: "wait_for_reply", data: { timeoutMs: 432000000 } },
+      { id: "link", type: "send_message_text", data: { text: "הנה המדריך: https://guide.example/x" } },
+    ],
+    edges: [e("ct", "pub"), e("pub", "b"), e("b", "w"), { id: "w-link", source: "w", target: "link" }],
+  });
+  it("the walk parks on the wait in the DM conversation: the flow and the node are on it", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_reply"]);
+    expect(H.db.conversation![0]).toMatchObject({ chatbotFlowId: "f_legacy", chatbotNodeId: "w", customerExternalId: "psid-dana" });
+  });
+  it("★ her typed 'שלחי לי' (the title without its '!') resumes it down the wait's one edge: the link is sent", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    const { executeSubFlow } = await import("../services/flow-executor.service");
+    await executeSubFlow({ tenantId: T, conversationId: conv.id, message: "שלחי לי", channel: "instagram", flowId: "f_legacy", resumeNodeId: "w" });
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "הנה המדריך: https://guide.example/x"]]);
+  });
+  it("★ a second comment by her on the same post while it waits sends nothing again", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    H.sent = [];
+    await processCommentTrigger(job({ commentId: "cm2" }));
+    expect(H.sent).toEqual([]);
+    // Another commenter is answered as usual.
+    await processCommentTrigger(job({ commentId: "cm3", fromUserId: "ig-noa", fromUsername: "noa" }));
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_reply"]);
   });
 });

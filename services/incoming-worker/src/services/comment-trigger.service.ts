@@ -79,6 +79,13 @@ export async function processCommentTrigger(job: Job<IncomingCommentJob>): Promi
   const credentials =
     typeof rawCreds === "string" ? decryptCredentials(rawCreds) : ((rawCreds as any) || {});
 
+  // The same commenter on the same post, while a walk for them waits for their DM reply: nothing is sent again.
+  const waiting = await commentWalkWaiting(tenantId, channelAccountId, comment);
+  if (waiting) {
+    console.log(`[comment-trigger] a walk for this commenter on this post is waiting (conversation=${waiting}); not sending the DM again`);
+    return;
+  }
+
   // Automations (trigger comment_received) first. When one ran - or this
   // exact comment already ran one (a Meta retry) - the comment is answered,
   // and the playbook's comment_trigger nodes do not answer it again.
@@ -355,6 +362,26 @@ interface WalkArgs {
  */
 export interface CommentStory { commentText: string; postCaption: string | null; publicReply: string | null; dms: string[] }
 export const COMMENT_CONTEXT_VAR = "__commentContext";
+export const COMMENT_FROM_VAR = "__commentFrom";
+export const COMMENT_POST_VAR = "__commentPost";
+
+/**
+ * A walk for this commenter on this post is already waiting for their DM reply (2026-12-01, prod shani-social: she
+ * commented again while the first walk waited, and the same DM went out twice). Within Meta's 24 h bridge only.
+ */
+export async function commentWalkWaiting(tenantId: string, channelAccountId: string, comment: { fromUserId?: string | null; postId?: string | null }): Promise<string | null> {
+  const from = String(comment.fromUserId ?? "").trim();
+  const post = String(comment.postId ?? "").trim();
+  if (!from || !post) return null;
+  const row = await prisma.conversation.findFirst({
+    where: {
+      tenantId, channelAccountId, chatbotNodeId: { not: null }, status: { not: "CLOSED" as any }, flowExpiresAt: { gt: new Date() },
+      AND: [{ flowVariables: { path: [COMMENT_FROM_VAR], equals: from } }, { flowVariables: { path: [COMMENT_POST_VAR], equals: post } }],
+    } as any,
+    select: { id: true },
+  }).catch(() => null);
+  return row?.id ?? null;
+}
 function storyOf(args: WalkArgs): CommentStory {
   args.send.sent ??= [];
   return (args.story ??= { commentText: String(args.comment.text ?? ""), postCaption: commentPostCaption(args.nodes) || null, publicReply: null, dms: args.send.sent });
@@ -695,6 +722,8 @@ async function promoteToConversation(
   const flowExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   // An automation run claims the conversation for its reply and remembers
   // the owner it found, like a run parked from a DM.
+  // Who commented on which post: a second comment while this waits does not send the DM again (commentWalkWaiting).
+  vars = { ...vars, [COMMENT_FROM_VAR]: String(args.comment.fromUserId ?? ""), [COMMENT_POST_VAR]: String(args.comment.postId ?? "") };
   // How the DM began, for whoever answers it next (the AI employee's turn reads it).
   storyOf(args);
   if (args.story) vars = { ...vars, [COMMENT_CONTEXT_VAR]: args.story };
@@ -793,7 +822,15 @@ export const COMMENT_BRIDGE_WAIT_MAX_MS = 24 * 60 * 60_000 - 10 * 60_000;
 
 /** Park an automation run at Wait for reply, with its timeout timer. */
 async function parkForReply(args: WalkArgs, waitNode: GraphNode, vars: Record<string, any>): Promise<void> {
-  if (!args.run) return;
+  // A playbook comment walk (a comment_trigger node, no automation run) parks too (2026-12-01, prod shani-social: Buttons
+  // then Wait for reply never parked, so the customer's "שלחי לי" resumed nothing and the guide link never went):
+  // the DM conversation holds the flow and the waiting node, and the customer's reply resumes it (incoming.worker:
+  // chatbotFlowId + chatbotNodeId -> executeSubFlow; the main canvas -> executeMainFlow).
+  if (!args.run) {
+    await promoteToConversation(args, waitNode.id, vars);
+    console.log(`[comment-trigger] playbook walk parked on ${waitNode.type} ${waitNode.id} (flow=${args.sourceChatbotFlowId ?? "main"})`);
+    return;
+  }
   await promoteToConversation(args, waitNode.id, vars);
   if (!args.run.conversationId) { args.run.status = "failed"; return; }
   args.run.status = "waiting";

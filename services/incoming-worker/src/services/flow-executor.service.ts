@@ -333,7 +333,15 @@ export async function executeSubFlow(opts: {
       // timeout already fired, does not move it.
       if (opts.fromTimer && !opts.timeout) return waitingOnTimer(paused!);
       const branch = opts.timeout ? "timeout" : buttonsWait ? buttonBranch(paused!, opts.message, opts.replyPayload) : replyBranch(paused!, nodes, edges, opts.message, opts.replyPayload);
-      const out = edges.find((e) => e.source === paused.id && e.sourceHandle === branch);
+      // A Wait for reply whose edge has no handle of that branch (2026-12-01, prod shani-social: an older graph's single
+      // edge out of the wait, and the customer's reply resumed nothing): a tapped button falls back to the reply edge,
+      // and either to the wait's one edge with no handle. Never for a timeout, never for a buttons step's branches.
+      const outs = edges.filter((e) => e.source === paused.id);
+      const bare = outs.filter((e) => !e.sourceHandle || e.sourceHandle === "next");
+      const out = outs.find((e) => e.sourceHandle === branch)
+        ?? (paused.type === "wait_for_reply" && branch !== "timeout"
+          ? outs.find((e) => e.sourceHandle === "reply") ?? (bare.length === 1 ? bare[0] : undefined)
+          : undefined);
       resumeTrace = [{ nodeId: paused.id, type: paused.type, action: out ? "resumed" : "no_branch", detail: { branch } }];
       if (!out) {
         return { executed: true, halted: true, reason: "no_branch", matchedNodeId: paused.id, trace: resumeTrace };
@@ -2418,8 +2426,8 @@ export function stepButtons(node: GraphNode, vars: Record<string, unknown>): Arr
 }
 
 // The buttons step's branches (A5) live in button-branches.ts, shared with the comment walker.
-export { hasButtonBranches, buttonBranch } from "./button-branches";
-import { hasButtonBranches, buttonBranch } from "./button-branches";
+export { hasButtonBranches, buttonBranch, normReplyText } from "./button-branches";
+import { hasButtonBranches, buttonBranch, normReplyText } from "./button-branches";
 
 /**
  * Which exit of a Wait-for-reply the customer's reply takes: the tapped
@@ -2430,7 +2438,7 @@ export function replyBranch(paused: GraphNode, nodes: GraphNode[], edges: GraphE
   const inbound = edges.find((e) => e.target === paused.id);
   const prev = inbound ? nodes.find((n) => n.id === inbound.source) : undefined;
   const opts: any[] = prev?.type === "send_buttons" ? prev.data?.buttons ?? [] : prev?.type === "send_list" ? prev.data?.options ?? [] : [];
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  const norm = normReplyText;
   const byId = replyPayload ? opts.find((o) => norm(o?.id) === norm(replyPayload)) : undefined;
   const byTitle = !byId && message ? opts.find((o) => norm(o?.title) === norm(message)) : undefined;
   const hit = byId ?? byTitle;
