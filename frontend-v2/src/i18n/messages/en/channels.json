@@ -660,6 +660,20 @@
       "rejectedSection": {
         "heading": "Rejected ({count, number})"
       }
+    },
+    "reopen": {
+      "title": "Template that reopens a conversation",
+      "lead": "Sent when you write to a customer more than 24 hours after their last message. Only this number’s approved templates can be chosen.",
+      "label": "Reopen with",
+      "default": "GOTCHA’s default message",
+      "notOffered": "{name} (no longer approved)",
+      "none": "This number has no approved template that can reopen a conversation yet, so GOTCHA’s default is sent.",
+      "saved": "Saved",
+      "problem": {
+        "refused": "This template can’t reopen conversations: it has to be approved and belong to this number.",
+        "forbidden": "Only an admin can change this.",
+        "failed": "That didn’t go through. Try again."
+      }
     }
   },
   "rowSettings": "Settings",

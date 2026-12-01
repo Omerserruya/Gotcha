@@ -7,6 +7,8 @@ import { Link } from '@/i18n/navigation';
 import { PrivateContacts, type ContactNumber } from './PrivateContacts';
 import type { RequiredRead } from './required-templates-actions';
 import { RequiredTemplates } from './RequiredTemplates';
+import { reopenOptions } from './reopen-template';
+import { ReopenTemplatePicker } from './ReopenTemplatePicker';
 import styles from './Channels.module.css';
 
 const CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'] as const;
@@ -65,16 +67,68 @@ async function RequiredSection({ required }: { readonly required: readonly Numbe
  * its category; one opens on 05c. Templates for another channel only are not
  * this panel's.
  */
+/** I4: a WhatsApp number and the template reopening its conversations (`null`: GOTCHA's own). */
+export interface NumberReopen {
+  readonly channelAccountId: string;
+  readonly label: string | null;
+  readonly saved: string | null;
+}
+
+/**
+ * ★ I4 (Omer, 01.12): per number, the template that reopens a conversation
+ * once its 24 hours are over. Only numbers the server says it for: an older
+ * backend sends no field, and draws no picker. Unreadable templates leave
+ * only GOTCHA's own to offer, said as "none yet" would be a false claim, so
+ * the section waits for them.
+ */
+async function ReopenSection({
+  reopen,
+  templates,
+}: {
+  readonly reopen: readonly NumberReopen[];
+  readonly templates: readonly Template[] | null;
+}) {
+  const t = await getTranslations('channels.whatsapp.reopen');
+  if (reopen.length === 0 || templates === null) return null;
+  return (
+    <section className={styles.reqBlock} data-testid="tab-reopen">
+      <h3 className={styles.connectQuestion}>{t('title')}</h3>
+      <p className={styles.tabNote}>{t('lead')}</p>
+      {reopen.map((n) => (
+        <div key={n.channelAccountId}>
+          {reopen.length > 1 && n.label ? (
+            <bdi dir="ltr" className={styles.tabRowName}>
+              {n.label}
+            </bdi>
+          ) : null}
+          <ReopenTemplatePicker
+            channelAccountId={n.channelAccountId}
+            saved={n.saved}
+            options={reopenOptions(templates, n.channelAccountId).map((tpl) => ({
+              id: tpl.id,
+              name: tpl.name,
+            }))}
+            savedName={templates.find((tpl) => tpl.id === n.saved)?.name ?? null}
+          />
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export async function TemplatesTab({
   templates,
   required = [],
+  reopen = [],
 }: {
   readonly templates: readonly Template[] | null;
   readonly required?: readonly NumberRequired[];
+  readonly reopen?: readonly NumberReopen[];
 }) {
   // Called, not nested: each resolves here, so the tab renders as one tree.
   return (
     <>
+      {await ReopenSection({ reopen, templates })}
       {await RequiredSection({ required })}
       {await TemplateList({ templates })}
     </>

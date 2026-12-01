@@ -187,6 +187,13 @@ export const channelSchema = z.object({
    * older backend) or unreadable: no picker, never "inbox" claimed.
    */
   handover: channelHandoverSchema.nullish().catch(null),
+  /**
+   * ★ I4 (Omer, 01.12; Backend): the template that reopens a conversation on
+   * this WhatsApp number once its 24 hours are over. `null` is GOTCHA's own
+   * (`gotcha_reopen`); ABSENT is an older backend, and draws no picker - never
+   * "GOTCHA's default" claimed for a value nobody sent.
+   */
+  reopenTemplateId: z.string().min(1).nullable().optional().catch(undefined),
 });
 
 export const channelsSchema = z.array(channelSchema);
