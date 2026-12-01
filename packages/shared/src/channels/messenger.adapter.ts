@@ -8,7 +8,7 @@ import type {
   NormalizedCommentEvent,
   ChannelCredentials,
 } from "./types";
-import { sharedLocationContent } from "./types";
+import { sharedLocationContent, metaMessagingType, type OutboundSendOptions } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
@@ -221,7 +221,10 @@ export const messengerOutboundAdapter: OutboundAdapter = {
     credentials: ChannelCredentials,
     _accountExternalId: string,
     recipientId: string,
-    text: string
+    text: string,
+    _replyToExternalId?: string,
+    _emailThread?: unknown,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const response = await axios.post(
@@ -229,7 +232,7 @@ export const messengerOutboundAdapter: OutboundAdapter = {
         {
           recipient: { id: recipientId },
           message: { text },
-          messaging_type: "RESPONSE",
+          ...metaMessagingType(send, "RESPONSE"),
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
       );
@@ -279,7 +282,8 @@ export const messengerOutboundAdapter: OutboundAdapter = {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     _fileName?: string,
-    _caption?: string
+    _caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const attachmentType = mediaType === "document" ? "file" : mediaType;
@@ -287,7 +291,7 @@ export const messengerOutboundAdapter: OutboundAdapter = {
         `${FB_API_URL}/me/messages`,
         {
           recipient: { id: recipientId },
-          messaging_type: "RESPONSE",
+          ...metaMessagingType(send, "RESPONSE"),
           message: {
             attachment: {
               type: attachmentType,

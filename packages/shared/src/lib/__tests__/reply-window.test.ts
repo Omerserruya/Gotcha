@@ -53,3 +53,34 @@ describe("sendAllowed", () => {
     expect(sendAllowed(ig, "template")).toMatchObject({ ok: false, code: "REPLY_WINDOW_CLOSED" });
   });
 });
+
+describe("★ the Human Agent window (HUMAN_AGENT_TAG, 2026-12-01)", () => {
+  const now = new Date("2026-12-01T12:00:00Z");
+  const ago = (h: number) => new Date(now.getTime() - h * 3600_000);
+  const on = { HUMAN_AGENT_TAG: "on" } as any;
+  it("a person, 30h, Instagram/Messenger: open through the tag until 7 days", () => {
+    for (const ch of ["INSTAGRAM", "MESSENGER"]) {
+      const w = replyWindowFor(ch, ago(30), now, { human: true, env: on });
+      expect(w).toMatchObject({ open: true, mode: "free", humanAgent: true, closesAt: new Date(ago(30).getTime() + 7 * 24 * 3600_000).toISOString() });
+      expect(sendAllowed(w, "text")).toEqual({ ok: true });
+    }
+  });
+  it("not a person, or the flag off: closed as before", () => {
+    expect(replyWindowFor("INSTAGRAM", ago(30), now, { env: on })).toMatchObject({ open: false, mode: "closed" });
+    expect(replyWindowFor("INSTAGRAM", ago(30), now, { human: true, env: {} as any })).toMatchObject({ open: false, mode: "closed" });
+    expect(replyWindowFor("INSTAGRAM", ago(30), now, { human: true, env: {} as any }).humanAgent).toBeUndefined();
+  });
+  it("a person after 7 days: HUMAN_AGENT_WINDOW_CLOSED", () => {
+    const w = replyWindowFor("MESSENGER", ago(8 * 24), now, { human: true, env: on });
+    expect(w).toMatchObject({ open: false, humanAgentExpired: true });
+    expect(sendAllowed(w, "text")).toMatchObject({ ok: false, code: "HUMAN_AGENT_WINDOW_CLOSED" });
+  });
+  it("WhatsApp is unchanged for a person: template only", () => {
+    const w = replyWindowFor("WHATSAPP", ago(30), now, { human: true, env: on });
+    expect(w).toMatchObject({ open: false, mode: "template_only" });
+    expect(w.humanAgent).toBeUndefined();
+  });
+  it("inside 24h: the plain window, no tag", () => {
+    expect(replyWindowFor("INSTAGRAM", ago(2), now, { human: true, env: on }).humanAgent).toBeUndefined();
+  });
+});

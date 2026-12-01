@@ -1,5 +1,5 @@
 import { Job } from "bullmq";
-import { prisma, createWorker, V3_SEND_JOB, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
+import { prisma, createWorker, V3_SEND_JOB, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed, type OutboundSendOptions } from "@chatcenter/shared";
 import type { ChannelCredentials, ProviderSendError } from "@chatcenter/shared";
 import { recordBroadcastResult } from "./broadcast.worker";
 import { outboundMediaUrl } from "../lib/outbound-media-url";
@@ -110,11 +110,20 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   // and the retry below sent it three more times. A refusal is final: FAILED
   // with a reason, never retried. If the window cannot be read, the send goes
   // ahead and Meta decides, as before.
+  //
+  // A message a person typed in the inbox (job.humanAgent) may go out on Instagram and Messenger 24 hours to 7 days
+  // after the customer's last message with Meta's HUMAN_AGENT tag (HUMAN_AGENT_TAG on). Nothing else is ever tagged.
+  let sendOpts: OutboundSendOptions | undefined;
   if (hasReplyWindow(channel) && recipientExternalId) {
     let verdict: ReturnType<typeof sendAllowed> = { ok: true };
     try {
       const last = await lastInboundAtForRecipient({ tenantId, channel, channelAccountId, customerExternalId: recipientExternalId });
-      verdict = sendAllowed(replyWindowFor(channel, last), messageType);
+      const window = replyWindowFor(channel, last, new Date(), { human: job.data.humanAgent === true });
+      verdict = sendAllowed(window, messageType);
+      if (verdict.ok && window.humanAgent) {
+        sendOpts = { tag: "HUMAN_AGENT" };
+        console.log(`[outgoing] ${channel} human reply after 24h: sent with the HUMAN_AGENT tag message=${messageId}`);
+      }
     } catch (err: any) {
       console.warn(`[outgoing] reply window unreadable, sending anyway: ${err?.message}`);
     }
@@ -158,7 +167,8 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         outboundMediaUrl({ mediaUrl, messageId, tenantId, publicBaseUrl: job.data.publicBaseUrl }),
         messageType as "image" | "video" | "document",
         fileName,
-        body || undefined
+        body || undefined,
+        sendOpts,
       );
     } else {
       externalMessageId = await adapter.sendTextMessage(
@@ -173,6 +183,7 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         // Email only: which thread this answers. Absent means a fresh email,
         // which is what every non-mail adapter reads it as anyway.
         emailThread,
+        sendOpts,
       );
     }
   } catch (err: any) {
