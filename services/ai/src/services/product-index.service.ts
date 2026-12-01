@@ -128,7 +128,8 @@ type Rewrite = (tenantId: string, ask: string, vocabulary: string[]) => Promise<
 const defaultRewrite: Rewrite = async (tenantId, ask, vocabulary) => {
   const resp = await generateResponse({
     tenantId,
-    model: getMicroModel(),
+    // Its own model when set (PRODUCT_QUERY_REWRITE_MODEL): a fast one keeps it inside the product read's wait.
+    model: String(process.env.PRODUCT_QUERY_REWRITE_MODEL ?? "").trim() || getMicroModel(),
     maxTokens: 300,
     reasoningEffort: "minimal",
     responseFormat: { type: "json_object" },
@@ -281,6 +282,14 @@ async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["row
   }));
   rowsCache.set(key, { at: Date.now(), rows });
   return rows;
+}
+
+/** The index's own facts of these products (title, categories, doc text), in the ids' order; never price or stock. */
+export async function indexedFacts(tenantId: string, storeKey: string, ids: string[]): Promise<Array<{ productId: string; title: string; categories: string[]; docText: string }>> {
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(tenantId, storeKey); } catch { return []; }
+  const byId = new Map(rows.map((r) => [r.productId, r]));
+  return ids.map((id) => byId.get(String(id))).filter((r): r is NonNullable<typeof r> => !!r).map((r) => ({ productId: r.productId, title: r.title, categories: r.categories ?? [], docText: r.docText }));
 }
 
 /** How many products the store's index holds (0 = not built yet, or the table is not there). Never throws. */

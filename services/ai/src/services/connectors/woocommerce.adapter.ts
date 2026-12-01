@@ -27,7 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches, indexedFacts } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1222,6 +1222,27 @@ async function wooProductsByIds(auth: string, base: string, storeUrl: string, id
 const wooInStock = (p: any) => p?.stock_status === "instock" || p?.stock_status === "onbackorder";
 
 /**
+ * The index path's shown-products read, inside the turn's budget (2026-12-01, prod replay, Tehila: each of these reads
+ * went to her slow store, 3-5 s, v3's product prefetch was late on every turn and the replies named no product). From
+ * the fresh held catalogue at once when it holds them (wooProductsByIds); a store read only until `deadline`
+ * (PRODUCT_INDEX_LIVE_BUDGET_MS from the search's start, 1800 by default). Late: the products from the index's own
+ * facts, title, categories and text, and never a price or a stock (marked from_index: what was not read now is not
+ * said), while the store read finishes in the background.
+ */
+async function productsWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string }, ids: string[]): Promise<any[]> {
+  if (!ids.length) return [];
+  const read = wooProductsByIds(o.auth, o.base, o.storeUrl, ids, o.lang).catch(() => [] as any[]);
+  const left = Math.max(0, deadline - Date.now());
+  const LATE = Symbol("late");
+  const got = await Promise.race([read, new Promise<typeof LATE>((r) => setTimeout(() => r(LATE), left).unref?.())]);
+  if (got !== LATE) return got;
+  const facts = await indexedFacts(o.tenantId, o.storeKey, ids);
+  console.log(`[woo-search] index live read late (over ${left} ms): ${facts.length} product(s) from the index, no price or stock`);
+  return facts.map((f) => ({ id: /^\d+$/.test(f.productId) ? Number(f.productId) : f.productId, name: f.title, categories: f.categories.map((name) => ({ name })), short_description: f.docText.slice(0, 600), from_index: true }));
+}
+const indexLiveBudgetMs = (): number => { const n = Number(process.env.PRODUCT_INDEX_LIVE_BUDGET_MS); return Number.isFinite(n) && n >= 0 ? n : 1800; };
+
+/**
  * list_products with the store's index (PRODUCT_INDEX_SEARCH on): keyword and meaning every time, fused; a category
  * ask from the index, read live and kept in stock. Null = the store has no index yet (its first build is started in
  * the background) or the ask is not one for it: the caller keeps the old path.
@@ -1230,6 +1251,8 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   const { args, ctx, auth, base, storeUrl, lang } = o;
   const tenantId = String(ctx.tenantId);
   const storeKey = wooIndexStoreKey(storeUrl, lang);
+  const deadline = Date.now() + indexLiveBudgetMs();
+  const within = (ids: string[]) => productsWithin(deadline, { auth, base, storeUrl, lang, tenantId, storeKey }, ids);
   const q = String(args.customer_query || args.query || "").trim();
   const kind = typeof args.kind === "string" && args.kind.trim() ? args.kind.trim() : null;
   if (!q && !kind) return null;
@@ -1245,7 +1268,7 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   if (categoryQuery) {
     const cands = await categoryCandidates({ tenantId, storeKey, query: categoryQuery, limit: Math.min(50, Math.max(per * 2, 20)) });
     if (cands.length) {
-      const live = (await wooProductsByIds(auth, base, storeUrl, cands.map((c) => c.productId), lang)).filter(inPrice);
+      const live = (await within(cands.map((c) => c.productId))).filter(inPrice);
       const stocked = live.filter(wooInStock);
       const out = (stocked.length ? stocked : live).slice(0, per);
       console.log(`[woo-search] index category query=${JSON.stringify(categoryQuery.slice(0, 60))} candidates=${cands.length} live=${live.length} in_stock=${stocked.length} results=${out.length}`);
@@ -1263,12 +1286,12 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   // default off). A hit in a product's copy only does not count (2026-12-01, dev: "כיסוי לכתפיים" found three dresses
   // whose text says "כתפיות", and the tulle top and the cape were never offered).
   const byName = plain.filter((p: any) => !COPY_ONLY_MATCH.has(String(p?.matched_in ?? "")));
-  const rewritten = productRewriteOn() && q && byName.length <= 1 ? withRewrite(await rewriteProducts({ tenantId, storeKey, q, auth, base, storeUrl, lang, args, inPrice }), byName, per) : null;
+  const rewritten = productRewriteOn() && q && byName.length <= 1 ? withRewrite(await rewriteProducts({ tenantId, storeKey, q, args, inPrice, within }), byName, per) : null;
   const ranked = await hybridProductSearch({ tenantId, storeKey, query: q || String(kind), keywordIds: plain.map((p: any) => String(p?.id)), keywordTitles, limit: per });
   if (!ranked?.length) return rewritten ? rewritten(plain) : plain;
   const have = new Map(plain.map((p: any) => [String(p?.id), p]));
   const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
-  if (missing.length) for (const p of await wooProductsByIds(auth, base, storeUrl, missing, lang).catch(() => [] as any[])) have.set(String(p.id), p);
+  if (missing.length) for (const p of await within(missing)) have.set(String(p.id), p);
   // The store's own results stay as it gave them; an added one passes the ask's price and stock, and one found by
   // meaning alone is marked related (offered as a close option, never as the item asked for).
   const plainIds = new Set(plain.map((p: any) => String(p?.id)));
@@ -1284,10 +1307,10 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
 }
 
 /** The products the rewritten terms find, read live, passing the ask's price and stock; each carries its term. */
-async function rewriteProducts(o: { tenantId: string; storeKey: string; q: string; auth: string; base: string; storeUrl: string; lang: string | null; args: any; inPrice: (p: any) => boolean }): Promise<any[]> {
+async function rewriteProducts(o: { tenantId: string; storeKey: string; q: string; args: any; inPrice: (p: any) => boolean; within: (ids: string[]) => Promise<any[]> }): Promise<any[]> {
   const { terms, hits } = await rewrittenMatches({ tenantId: o.tenantId, storeKey: o.storeKey, query: o.q });
   if (!hits.length) { if (terms.length) console.log(`[woo-search] index rewrite query=${JSON.stringify(o.q.slice(0, 60))} terms=${JSON.stringify(terms)} results=0`); return []; }
-  const live = await wooProductsByIds(o.auth, o.base, o.storeUrl, hits.map((h) => h.productId), o.lang).catch(() => [] as any[]);
+  const live = await o.within(hits.map((h) => h.productId));
   const byId = new Map(live.map((p: any) => [String(p?.id), p]));
   const out = hits
     .map((h) => ({ p: byId.get(h.productId), term: h.term }))
@@ -1892,7 +1915,8 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
           const t0 = Date.now();
           try {
             const out = await runInSearchScope(scope, () => WooCommerceAdapter.execute({ toolName, args, credentials, config, ctx } as any));
-            console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}`);
+            // Which reads went to the store (category / search / include / list), so a slow turn says what was live.
+            console.log(`[woo-search] requests local=${scope.local} live=${scope.live} capped=${scope.capped}${scope.live ? ` live_kinds=${JSON.stringify(scope.kinds)}` : ""}`);
             return out;
           } finally {
             const ms = Date.now() - t0;

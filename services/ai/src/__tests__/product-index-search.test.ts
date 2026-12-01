@@ -380,3 +380,35 @@ describe("★ the ask in the store's own words (PRODUCT_QUERY_REWRITE, 2026-12-0
   });
 });
 
+describe("★ the index path never waits on a slow store past its budget (2026-12-01, prod replay, Tehila: every product prefetch late)", () => {
+  const SCARVES = [
+    // Copy the store's own Hebrew search cannot match: only meaning connects "מטפחת חגיגית" to them.
+    P(61, "נוטינג", { categories: [{ name: "Scarves" }], short_description: "A festive silk headscarf" }),
+    P(62, "סוהו", { categories: [{ name: "Scarves" }], short_description: "An evening scarf for a party" }),
+  ];
+  it("a shown-products read later than the budget: the products from the index, with no price or stock", async () => {
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    process.env.PRODUCT_INDEX_LIVE_BUDGET_MS = "50";
+    const s = wooStore(SCARVES);
+    const fast = (globalThis.fetch as any).getMockImplementation();
+    // The store's search answers at once with nothing; reading products by id takes 2 s.
+    (globalThis.fetch as any).mockImplementation(async (url: string) => (/[?&]include=/.test(url) ? new Promise((r) => setTimeout(() => r(fast(url)), 2000)) : fast(url)));
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: SCARVES, complete: true });
+    const t0 = Date.now();
+    const out = await s.run({ query: "מטפחת חגיגית לחתונה", per_page: 6 });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(out.length).toBeGreaterThan(0);
+    expect(out.every((p: any) => p.from_index === true && p.price === undefined && p.stock_status === undefined)).toBe(true);
+    expect(out.map((p: any) => p.name)).toContain("נוטינג");
+    delete process.env.PRODUCT_INDEX_LIVE_BUDGET_MS;
+  });
+  it("inside the budget: the store's live products, as before", async () => {
+    process.env.PRODUCT_INDEX_SEARCH = "on";
+    const s = wooStore(SCARVES);
+    await syncProductIndex({ tenantId: "t", storeKey: s.storeUrl, products: SCARVES, complete: true });
+    const out = await s.run({ query: "מטפחת חגיגית לחתונה", per_page: 6 });
+    expect(out.length).toBeGreaterThan(0);
+    expect(out.every((p: any) => !p.from_index && p.price === "100")).toBe(true);
+  });
+});
+
