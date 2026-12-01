@@ -63,6 +63,13 @@ describe("★ edit at Meta", () => {
     expect(r.body).toEqual({ error: "meta_error", message: "You can edit an approved template once a day.", metaCode: 100, metaSubcode: 2388295 });
     expect(H.templates[0]).toMatchObject({ body: "Your order is ready", status: "APPROVED" });
   });
+  it("in review at Meta: a content edit is refused (409), nothing changes and Meta is not called", async () => {
+    H.templates[0].status = "PENDING_APPROVAL";
+    const r = await request(app).patch("/api/templates/t1").send({ body: "New" });
+    expect([r.status, r.body.error]).toEqual([409, "template_in_review"]);
+    expect(H.templates[0].body).toBe("Your order is ready");
+    expect(H.fetches).toHaveLength(0);
+  });
   it("its name or language cannot change at Meta; a draft is edited here only", async () => {
     expect((await request(app).patch("/api/templates/t1").send({ body: "x", name: "other" })).body.error).toBe("template_locked_field");
     H.templates[0].status = "DRAFT"; H.templates[0].metaTemplateId = null;

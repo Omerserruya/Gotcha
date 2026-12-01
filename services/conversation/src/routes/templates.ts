@@ -681,6 +681,11 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     const atMeta = existing.channel === "WHATSAPP" && !!existing.metaTemplateId && ["APPROVED", "REJECTED"].includes(String(existing.status));
     const CONTENT = ["body", "category", "headerType", "headerContent", "footer", "buttons", "variables"] as const;
     const changes = (k: string) => k in data && JSON.stringify(data[k]) !== JSON.stringify((existing as any)[k]);
+    // In review at Meta: its content cannot change here without leaving Meta's copy behind.
+    if (existing.channel === "WHATSAPP" && existing.metaTemplateId && String(existing.status) === "PENDING_APPROVAL" && CONTENT.some(changes)) {
+      res.status(409).json({ error: "template_in_review", message: "Meta is reviewing this template. Edit it once Meta has approved or rejected it." });
+      return;
+    }
     if (atMeta && CONTENT.some(changes)) {
       if (changes("name") || changes("language")) {
         res.status(422).json({ error: "template_locked_field", message: "A template already at Meta keeps its name and language. Create a new template to change them." });
