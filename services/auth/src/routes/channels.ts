@@ -451,6 +451,21 @@ router.get("/summary", authenticate, resolveTenant, async (req: Request, res: Re
   }
 });
 
+/**
+ * One post as the trigger picker reads it. The old keys stay (caption "", createdAt, source) beside the new ones:
+ * platform, mediaType (IMAGE, VIDEO, CAROUSEL_ALBUM, REEL; a page post PHOTO or TEXT) and timestamp. The id is the
+ * one the comment webhook carries (an IG media id; a page post's "<page>_<post>"), so a stored postIds matches it.
+ */
+export function postItem(channel: "MESSENGER" | "INSTAGRAM", x: any) {
+  if (channel === "MESSENGER") {
+    return { id: String(x?.id ?? ""), platform: "MESSENGER" as const, caption: x?.message || "", mediaType: x?.full_picture ? "PHOTO" : "TEXT", thumbnailUrl: x?.full_picture || null, permalink: x?.permalink_url || null, createdAt: x?.created_time || null, timestamp: x?.created_time || null, source: "page" as const };
+  }
+  const mediaType = x?.media_product_type === "REELS" ? "REEL" : String(x?.media_type || "IMAGE");
+  // A video or reel shows its thumbnail; an image its own media.
+  const thumbnailUrl = x?.media_type === "VIDEO" ? (x?.thumbnail_url || x?.media_url || null) : (x?.media_url || null);
+  return { id: String(x?.id ?? ""), platform: "INSTAGRAM" as const, caption: x?.caption || "", mediaType, thumbnailUrl, permalink: x?.permalink || null, createdAt: x?.timestamp || null, timestamp: x?.timestamp || null, source: "instagram" as const };
+}
+
 // ─── List recent posts for a connected page (Comment Trigger picker) ─────
 //
 // Returns a normalized list of the page's own posts so flow authors can
@@ -478,57 +493,25 @@ router.get("/:id/posts", authenticate, resolveTenant, requirePermission("channel
     if (!accessToken) return res.status(400).json({ error: "Channel is missing an access token" });
 
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-
-    if (account.channel === "MESSENGER") {
-      const pageId = creds.pageId || account.externalId;
-      const url = `${FB_API_URL}/${pageId}/posts`;
-      const resp = await axios.get(url, {
-        params: {
-          fields: "id,message,full_picture,permalink_url,created_time",
-          limit,
-          access_token: accessToken,
-        },
-        timeout: 10_000,
-      });
-      const items = (resp.data?.data || []).map((p: any) => ({
-        id: p.id,
-        caption: p.message || "",
-        thumbnailUrl: p.full_picture || null,
-        permalink: p.permalink_url || null,
-        createdAt: p.created_time || null,
-        source: "page" as const,
-      }));
-      return res.json({ data: items });
+    // The next page (Meta's own cursor, opaque to us) and a lookup of chosen posts by id, for a saved trigger's
+    // picker to show its posts with fresh thumbnails (Meta's CDN links expire). 2026-12-01, A1.
+    const cursor = typeof req.query.cursor === "string" && /^[\w=-]{1,512}$/.test(req.query.cursor) ? req.query.cursor : null;
+    const ids = typeof req.query.ids === "string" ? req.query.ids.split(",").map((x) => x.trim()).filter((x) => /^[\w-]{1,64}$/.test(x)).slice(0, 20) : [];
+    const isIg = account.channel === "INSTAGRAM";
+    const host = isIg && creds.igLogin ? IG_API_URL : FB_API_URL;
+    const fields = isIg ? "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type,media_product_type" : "id,message,full_picture,permalink_url,created_time";
+    const shape = (x: any) => postItem(account.channel as "MESSENGER" | "INSTAGRAM", x);
+    if (ids.length) {
+      const got = await Promise.all(ids.map((id) => axios.get(`${host}/${id}`, { params: { fields, access_token: accessToken }, timeout: 10_000 }).then((r) => r.data).catch(() => null)));
+      return res.json({ data: got.filter(Boolean).map(shape), nextCursor: null });
     }
-
-    // Instagram
-    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com
-    // can parse; legacy Facebook-Login accounts hold a Page token for
-    // graph.facebook.com. The `igLogin` credential flag selects the host, exactly
-    // as the inbound adapter and the health worker do. Sending an IG-user token
-    // to graph.facebook.com fails with "Cannot parse access token".
-    const igUserId = creds.igBusinessId || account.externalId;
-    const url = creds.igLogin
-      ? `${IG_API_URL}/me/media`
-      : `${FB_API_URL}/${igUserId}/media`;
-    const resp = await axios.get(url, {
-      params: {
-        fields: "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type",
-        limit,
-        access_token: accessToken,
-      },
-      timeout: 10_000,
-    });
-    const items = (resp.data?.data || []).map((m: any) => ({
-      id: m.id,
-      caption: m.caption || "",
-      // VIDEO posts use thumbnail_url; IMAGE posts use media_url.
-      thumbnailUrl: m.media_type === "VIDEO" ? (m.thumbnail_url || m.media_url || null) : (m.media_url || null),
-      permalink: m.permalink || null,
-      createdAt: m.timestamp || null,
-      source: "page" as const,
-    }));
-    return res.json({ data: items });
+    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com can parse; legacy Facebook-Login
+    // accounts hold a Page token for graph.facebook.com. The `igLogin` credential flag selects the host, as the
+    // inbound adapter and the health worker do ("Cannot parse access token" otherwise).
+    const url = isIg ? (creds.igLogin ? `${IG_API_URL}/me/media` : `${FB_API_URL}/${creds.igBusinessId || account.externalId}/media`) : `${FB_API_URL}/${creds.pageId || account.externalId}/posts`;
+    const resp = await axios.get(url, { params: { fields, limit, ...(cursor ? { after: cursor } : {}), access_token: accessToken }, timeout: 10_000 });
+    const nextCursor = resp.data?.paging?.next ? (resp.data?.paging?.cursors?.after ?? null) : null;
+    return res.json({ data: (resp.data?.data || []).map(shape), nextCursor });
   } catch (err: any) {
     const detail = err?.response?.data?.error?.message || err?.message;
     console.error(`[channels] GET /${String(req.params.id)}/posts failed:`, detail);
