@@ -48,13 +48,13 @@ describe("category overview: the whole shelf, by sub-category", () => {
     expect(ov).not.toBeNull();
     expect(ov!.anchors).toEqual([REPT]);
     const by = Object.fromEntries(ov!.groups.map((g) => [g.path.at(-1), g]));
-    expect(by[LIZ].items.map((i) => i.title)).toEqual(["חרדון מזוקן", "שממית מנומרת"]);
+    expect(by[LIZ].items.map((i: { title: string }) => i.title)).toEqual(["חרדון מזוקן", "שממית מנומרת"]);
     expect(by[LIZ].total).toBe(3);
     expect(by[LIZ].path).toEqual([EXO, LIZ]);
     expect(by[SNK].items).toHaveLength(2);
     // The spiders are their own group (the model leaves them out of "reptiles"), never mixed into the lizards.
-    expect(by[BUG].items.map((i) => i.title)).toEqual(["טרנטולת GBB"]);
-    expect(by[BED].items.map((i) => i.title)).toEqual(["FOREST BARK 8L", "JUNGLE EARTH 4L"]);
+    expect(by[BUG].items.map((i: { title: string }) => i.title)).toEqual(["טרנטולת GBB"]);
+    expect(by[BED].items.map((i: { title: string }) => i.title)).toEqual(["FOREST BARK 8L", "JUNGLE EARTH 4L"]);
     // A sales shelf is never a group, and nothing outside the category comes in.
     expect(ov!.groups.some((g) => g.path.includes(SALE))).toBe(false);
     expect(ov!.groups.flatMap((g) => g.items).some((i) => i.title === "פילטר לאקווריום")).toBe(false);
