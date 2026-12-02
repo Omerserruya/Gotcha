@@ -414,6 +414,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       imgCaption: "Add a caption (optional)",
       imgRemove: "Remove the image",
       imgAlt: "Image",
+      vidAlt: "Video",
       imgSending: "Sending the image…",
       imgTooBig: "The image is too large. You can send up to {max} MB.",
       imgType: "Hmm… we only take images here (JPG, PNG, WEBP or GIF)",
@@ -506,6 +507,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       imgCaption: "הוסיפו כיתוב (לא חובה)",
       imgRemove: "הסרת התמונה",
       imgAlt: "תמונה",
+      vidAlt: "וידאו",
       imgSending: "שולחים את התמונה…",
       imgTooBig: "התמונה גדולה מדי. אפשר לשלוח עד {max} MB.",
       imgType: "אממ… אנחנו מקבלים כאן רק תמונות (JPG, PNG, WEBP או GIF)",
@@ -588,16 +590,19 @@ window.__gotchaShopifyChatApp = function (boot) {
   // can send the number; without either it never draws the form.
   var WA_MODE = (function () {
     var m = widget.features && widget.features.waHandoffMode;
-    if (m === "phone" || m === "code" || m === "off") return m;
+    // "both" (Omer, 02.12): the number form AND the code link beside it.
+    if (m === "phone" || m === "both" || m === "code" || m === "off") return m;
     return widget.features && widget.features.whatsappHandoff ? "code" : "off";
   })();
   var BUSINESS = String((widget.brand && widget.brand.name) || "").trim();
-  var WA_PHONE = WA_MODE === "phone" && !!BUSINESS && typeof boot.whatsappPhoneHandoff === "function";
+  var WA_PHONE = (WA_MODE === "phone" || WA_MODE === "both") && !!BUSINESS && typeof boot.whatsappPhoneHandoff === "function";
   // A "phone" host that cannot send a number (an older host page, the settings
   // preview) keeps today's link rather than losing WhatsApp altogether.
   var WA_ON =
     WA_PHONE ||
-    ((WA_MODE === "code" || WA_MODE === "phone") && typeof boot.whatsappHandoff === "function");
+    ((WA_MODE === "code" || WA_MODE === "phone" || WA_MODE === "both") && typeof boot.whatsappHandoff === "function");
+  // "both": the form carries the code link too, so the visitor chooses.
+  var WA_BOTH = WA_PHONE && WA_MODE === "both" && typeof boot.whatsappHandoff === "function";
   // ★★ Visitor images (Omer, 02.12; Backend): only when the server says it
   // takes them (`features.visitorImages`, its own size and types) AND the host
   // page can upload. An older server or host shows no button that cannot work.
@@ -614,7 +619,7 @@ window.__gotchaShopifyChatApp = function (boot) {
   var WA_NUDGE = (function () {
     var n = widget.features && widget.features.waNudge;
     var turns = n && Number(n.afterTurns);
-    return WA_ON && LOOK === "gotcha" && turns >= 1 && turns <= 10 ? turns : 0;
+    return WA_ON && LOOK === "gotcha" && turns >= 1 && turns <= 20 ? turns : 0;
   })();
   var BIDI = window.__gotchaBidi;
   var LINKS = window.__gotchaLinks;
@@ -1318,6 +1323,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".img-err{margin:0 0 var(--s2);font-size:12.5px;color:#b91c1c;text-align:start;}",
     ".img-err[hidden]{display:none;}",
     ".pic{display:block;max-width:70%;max-height:240px;border-radius:14px;border:1px solid #e2e8f0;object-fit:cover;background:#f1f5f9;}",
+    ".vid{display:block;width:100%;max-width:280px;max-height:320px;border-radius:14px;background:#0f172a;}",
+    ".wa-other{display:inline-block;margin-top:8px;font-size:13px;}",
     ".row .pic + .bub{margin-top:4px;}",
     ".wa-ho{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;text-align:start;}",
     ".wa-ho .wa-acts{display:flex;gap:8px;flex-wrap:wrap;}",
@@ -2575,6 +2582,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     // (Omer, 29.11): a link a visitor pasted opens too, safely.
     var pic = imageOf(m);
     if (pic) row.appendChild(picture(pic));
+    var vid = videoOf(m);
+    if (vid) row.appendChild(movie(vid));
     if (m.body) row.appendChild(linkedEl("div", "bub", m.body, m.locale));
     return row;
   }
@@ -2587,6 +2596,17 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (!m || !m.mediaUrl) return null;
     var kind = String(m.messageType || "").toLowerCase();
     if (kind && kind !== "image" && kind !== "sticker") return null;
+    return mediaUrlOf(m);
+  }
+
+  /** A video message's url, by the same rules as an image's (02.12). */
+  function videoOf(m) {
+    if (!m || !m.mediaUrl) return null;
+    if (String(m.messageType || "").toLowerCase() !== "video") return null;
+    return mediaUrlOf(m);
+  }
+
+  function mediaUrlOf(m) {
     // Relative paths are the server's own (its stored uploads), read from its origin.
     var url = null;
     try { url = new URL(m.mediaUrl, API || window.location.origin); } catch (e) { url = null; }
@@ -2594,6 +2614,19 @@ window.__gotchaShopifyChatApp = function (boot) {
     var own = false;
     try { own = url.origin === new URL(API).origin; } catch (e) { own = false; }
     return url.protocol === "https:" || own ? url.toString() : null;
+  }
+
+  /**
+   * A video plays where it is, only when tapped: controls, inline on iOS
+   * (never full screen by itself), only its first frame and length fetched
+   * until then, never autoplay and never muted-autoplay.
+   */
+  function movie(url) {
+    var v = document.createElement("video");
+    v.className = "vid";
+    attr(v, { src: url, controls: "", playsinline: "", "webkit-playsinline": "", preload: "metadata", "aria-label": T.vidAlt });
+    v.autoplay = false;
+    return v;
   }
 
   function picture(url) {
@@ -3431,6 +3464,21 @@ window.__gotchaShopifyChatApp = function (boot) {
     acts.appendChild(send);
     acts.appendChild(cancel);
     card.appendChild(acts);
+    if (WA_BOTH) {
+      // The visitor's other way: the code link, carrying what they typed.
+      // openWaLink opens its window inside this click.
+      var other = el("a", "wa-other", T.waOpenLink);
+      attr(other, { href: "#", "data-act": "wa-link" });
+      if (f.busy) attr(other, { "aria-disabled": "true" });
+      on(other, "click", function (e) {
+        e.preventDefault();
+        if (f.busy) return;
+        var text = f.text;
+        S.waForm = null;
+        openWaLink(text);
+      });
+      card.appendChild(other);
+    }
     on(card, "submit", function (e) { e.preventDefault(); sendWaPhone(consent.textContent || ""); });
     return card;
   }

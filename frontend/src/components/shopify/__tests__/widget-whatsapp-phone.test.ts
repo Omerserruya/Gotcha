@@ -24,7 +24,7 @@ const WIDGET_SOURCE = fs.readFileSync(path.resolve(__dirname, "../../../../publi
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 
-async function boot(o: { look?: "gotcha" | "whatsapp"; available?: boolean; withHost?: boolean; socket?: boolean; mode?: string; brand?: string | null; withPhone?: boolean; phoneFails?: any } = {}) {
+async function boot(o: { look?: "gotcha" | "whatsapp"; available?: boolean; withHost?: boolean; socket?: boolean; mode?: string; brand?: string | null; withPhone?: boolean; phoneFails?: any; lang?: "en" | "he" } = {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const shadow = host.attachShadow({ mode: "open" });
@@ -40,14 +40,14 @@ async function boot(o: { look?: "gotcha" | "whatsapp"; available?: boolean; with
   const socketAuth = vi.fn(() => ({ webchatToken: "secret", conversationId: "conv1" }));
   const state: any = {
     api: "https://dev.gotcha.co.il", assets: "https://dev.gotcha.co.il", apiPath: "/api/embedded-chat",
-    context: { pageType: "page", productHandle: null, locale: "en" }, availability: "online",
+    context: { pageType: "page", productHandle: null, locale: o.lang ?? "en" }, availability: "online",
     store: { get: (k: string) => storeData[k] ?? null, set: (k: string, v: string) => { storeData[k] = v; }, del: (k: string) => { delete storeData[k]; } },
     post, get, shadow, setUnread: vi.fn(), onOpened: vi.fn(), onClosed: vi.fn(),
     ...(o.withHost === false ? {} : { whatsappHandoff }),
     ...(o.withPhone === false ? {} : { whatsappPhoneHandoff }),
     ...(o.socket ? { socketAuth, normalize } : {}),
     widget: {
-      appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: "en", direction: "auto", showPoweredBy: true },
+      appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: o.lang ?? "en", direction: "auto", showPoweredBy: true },
       welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
       offline: { active: false, message: "", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
       features: { humanHandoff: true, productMessaging: false, addToCart: false, whatsappHandoff: o.available !== false, ...(o.mode ? { waHandoffMode: o.mode } : {}) },
@@ -199,5 +199,67 @@ describe("★★ the way back to the code link (Backend's shape, 2026-11-22)", (
     expect(opened).toHaveLength(1);
     await flush();
     expect(h.whatsappHandoff).toHaveBeenCalled();
+  });
+});
+
+describe("★★ both (Omer, 02.12): the number form AND the code link, the visitor chooses", () => {
+  it("★★ the button opens the form, with \"Open WhatsApp\" under it; nothing opened yet", async () => {
+    const h = await boot({ mode: "both" });
+    (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    await flush();
+    expect(opened).toHaveLength(0);
+    expect(h.shadow.querySelector(".wa-form input[type=tel]")).toBeTruthy();
+    expect(h.shadow.querySelector(".wa-form [data-act=wa-link]")?.textContent).toBe("Open WhatsApp");
+  });
+
+  it("★★ the link: a window opened inside the click, the code link asked for, the form gone", async () => {
+    const h = await boot({ mode: "both" });
+    (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    await flush();
+    (h.shadow.querySelector(".wa-form [data-act=wa-link]") as HTMLAnchorElement).click();
+    expect(opened).toHaveLength(1);
+    await flush();
+    expect(h.whatsappHandoff).toHaveBeenCalledTimes(1);
+    expect(h.whatsappPhoneHandoff).not.toHaveBeenCalled();
+    expect(h.shadow.querySelector(".wa-form")).toBeNull();
+    expect(opened[0].location.href).toContain("wa.me/972525551234");
+  });
+
+  it("★★ the number: sent through the same phone call as \"phone\"", async () => {
+    const h = await boot({ mode: "both" });
+    (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    await flush();
+    await typeNumber(h, "0525551234");
+    expect(h.whatsappPhoneHandoff).toHaveBeenCalledTimes(1);
+    expect(h.whatsappHandoff).not.toHaveBeenCalled();
+  });
+
+  it("★ in Hebrew the link is \"פתיחת וואטסאפ\"", async () => {
+    const he = await boot({ mode: "both", lang: "he" });
+    (he.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    await flush();
+    expect(he.shadow.querySelector(".wa-form [data-act=wa-link]")?.textContent).toBe("פתיחת וואטסאפ");
+  });
+
+  it("⚠ \"phone\" alone: no link in the form", async () => {
+    const h = await boot({ mode: "phone" });
+    (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    await flush();
+    expect(h.shadow.querySelector(".wa-form [data-act=wa-link]")).toBeNull();
+  });
+
+  it("⚠⚠ both on a host that cannot send a number, or with no business name: the link, as code", async () => {
+    for (const h of [await boot({ mode: "both", withPhone: false }), await boot({ mode: "both", brand: null })]) {
+      (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+      await flush();
+      expect(h.shadow.querySelector(".wa-form")).toBeNull();
+      expect(h.whatsappHandoff).toHaveBeenCalled();
+    }
+  });
+
+  it("⚠ an unknown mode from a newer server is the old flag, never a crash", async () => {
+    const h = await boot({ mode: "carrier-pigeon" });
+    (h.shadow.querySelector("[data-act=whatsapp]") as HTMLButtonElement).click();
+    expect(opened).toHaveLength(1);
   });
 });

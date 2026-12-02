@@ -359,6 +359,63 @@ describe("★★ images in the thread, safely", () => {
   });
 });
 
+describe("★★ videos in the thread (02.12): played only when tapped, by the same rules as images", () => {
+  const msg = (over: Record<string, unknown>) => ({
+    id: "m1", direction: "OUTBOUND", body: "", messageType: "video", author: "Dana", authorKind: "agent",
+    createdAt: "2026-12-02T10:00:00Z", ...over,
+  });
+  const SIGNED = "/api/media/s/v1?exp=1764700000&sig=abc";
+
+  it("★★ from the team: a player with controls, inline, metadata only, never autoplay; the caption under it", async () => {
+    const h = await boot({ messages: [msg({ mediaUrl: SIGNED, body: "How it fits" })] });
+    const v = $(h, "video.vid") as HTMLVideoElement;
+    expect(v.getAttribute("src")).toBe("https://dev.gotcha.co.il" + SIGNED);
+    expect(v.hasAttribute("controls")).toBe(true);
+    expect(v.hasAttribute("playsinline")).toBe(true);
+    expect(v.getAttribute("preload")).toBe("metadata");
+    expect(v.hasAttribute("autoplay")).toBe(false);
+    expect(v.autoplay).toBe(false);
+    expect(v.getAttribute("aria-label")).toBe("Video");
+    expect($(h, "img.pic")).toBeNull();
+    expect($(h, ".row .bub")?.textContent).toBe("How it fits");
+  });
+
+  it("★★ from the visitor (a video sent on WhatsApp, in the same conversation): on the visitor's side", async () => {
+    const h = await boot({ messages: [msg({ direction: "INBOUND", author: null, mediaUrl: SIGNED })] });
+    expect($(h, ".row[data-me='1'] video.vid")).toBeTruthy();
+  });
+
+  it.each([["javascript:alert(1)"], ["data:video/mp4;base64,AAAA"], ["http://elsewhere.example/x.mp4"]])("⚠ %s is never played", async (url) => {
+    const h = await boot({ messages: [msg({ mediaUrl: url })] });
+    expect($(h, "video")).toBeNull();
+  });
+
+  it("★ an image is never drawn as a video, nor a video as an image", async () => {
+    const h = await boot({ messages: [msg({ messageType: "image", mediaUrl: SIGNED })] });
+    expect($(h, "video")).toBeNull();
+    expect($(h, "img.pic")).toBeTruthy();
+  });
+
+  it("★ in Hebrew the player is named \"וידאו\"", async () => {
+    const h = await boot({ language: "he", messages: [msg({ mediaUrl: SIGNED })] });
+    expect($(h, "video.vid")?.getAttribute("aria-label")).toBe("וידאו");
+  });
+
+  it("★★ a pending media row is replaced by its video echo (the same rule as an image: same caption)", async () => {
+    const handlers: Record<string, any> = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+    const h = await boot({ images: IMAGES, socket: true });
+    await choose(h, file("shoe.png", "image/png"));
+    typeText(h, "look");
+    await send(h);
+    const pending = () => Array.from(h.shadow.querySelectorAll(".row[data-me='1'] .mst")).filter((x) => x.textContent === "· · ·").length;
+    expect(pending()).toBe(1);
+    handlers["visitor:message"]({ conversationId: "conv1", message: { id: "e1", direction: "INBOUND", body: "look", messageType: "video", mediaUrl: SIGNED, createdAt: "2026-12-02T10:00:02Z" } });
+    await flush();
+    expect(pending()).toBe(0);
+  });
+});
+
 describe("★★ on a hand-over: continue with a נציג אנושי on WhatsApp (Omer, 02.12)", () => {
   // A hand-over has a conversation: with no messages the widget is on its welcome.
   const asked = [{ id: "m1", direction: "INBOUND", body: "Can I talk to someone?", messageType: "text", createdAt: "2026-12-02T10:00:00Z" }];
@@ -434,6 +491,15 @@ describe("★★ the nudge after a few turns is the server's switch", () => {
     const h = await boot({ nudge: { afterTurns: 1 }, handedOver: true, messages: [visitor("m1")] });
     expect($(h, "[data-act=wa-nudge]")).toBeNull();
     expect($(h, "[data-act=wa-handover]")).toBeTruthy();
+  });
+
+  it("★★ the server's range is 1 to 20 (Backend 02.12): 20 nudges after the twentieth message, 21 never", async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `v${i}`, direction: "INBOUND", body: `q ${i}`, messageType: "text", createdAt: new Date(Date.UTC(2026, 11, 2, 10, 0, i)).toISOString() }));
+    expect($(await boot({ nudge: { afterTurns: 20 }, messages: many(19) }), "[data-act=wa-nudge]")).toBeNull();
+    document.body.innerHTML = "";
+    expect($(await boot({ nudge: { afterTurns: 20 }, messages: many(20) }), "[data-act=wa-nudge]")).toBeTruthy();
+    document.body.innerHTML = "";
+    expect($(await boot({ nudge: { afterTurns: 21 }, messages: many(25) }), "[data-act=wa-nudge]")).toBeNull();
   });
 
   it("★ in Hebrew: the nudge's words", async () => {
