@@ -231,7 +231,8 @@
         "problem": {
           "save": "Saving failed, please try again",
           "refresh": "Refresh failed, please try again"
-        }
+        },
+        "unread": "We couldn't read the videos folder just now."
       }
     },
     "connectedAlready": "Connected",
