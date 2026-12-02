@@ -105,6 +105,8 @@ describe('★★ the WhatsApp number: connected, or typed (Omer, 2026-11-02)', (
       channelAccountId: null,
       phone: '+972541234567',
       phoneHandoff: false,
+      mode: null,
+      nudgeAfterTurns: null,
     });
     expect(
       read({ whatsapp: { enabled: true, channelAccountId: 'wa1' } }).ux.whatsapp.phone,

@@ -12,7 +12,8 @@
  * Save is `submit: false` and stays a draft. Tests mock `serverApi`. On dev
  * the real submit is Omer's to press.
  *
- * `/api/templates/sync` (a read from Meta into our rows) is not called here.
+ * `/api/templates/sync` (a read from Meta into our rows) is called only by
+ * `syncRequiredTemplates`, from the website widget's "Check now" press.
  */
 
 import { z } from 'zod';
@@ -172,4 +173,25 @@ export async function requiredForConnected(
     null;
   if (!channelAccountId) return null;
   return { channelAccountId, read: await loadRequiredTemplates(channelAccountId) };
+}
+
+/**
+ * "Check now" (website widget, waiting for Meta): reads this number's template
+ * statuses from Meta into our rows. A read - nothing is sent for review. The
+ * screen then reads the widget again for the new state.
+ */
+export async function syncRequiredTemplates(channelAccountId: string): Promise<boolean> {
+  try {
+    await serverApi().post({
+      endpoint: templateEndpoints.sync(),
+      body: { channelAccountId },
+      payload: z.unknown(),
+      raw: true,
+    });
+    return true;
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('templates.sync_failed', { status: isApiError(cause) ? cause.status : undefined });
+    return false;
+  }
 }

@@ -1119,6 +1119,60 @@
       "typedUse": "Use this number",
       "typedBad": "That isn't a phone number. Type it with its area code, like 054-123 4567.",
       "typedNumber": "On WhatsApp with"
+    },
+    "continuation": {
+      "mode": {
+        "label": "How do customers continue on WhatsApp?",
+        "button": {
+          "name": "A button that opens WhatsApp",
+          "hint": "The customer moves to WhatsApp with the message ready."
+        },
+        "phone": {
+          "name": "A box to leave a number",
+          "hint": "The business messages the customer from its own number. Needs an approved template and a payment method at Meta."
+        },
+        "both": {
+          "name": "Both",
+          "hint": "The customer chooses: leave a number or open WhatsApp."
+        }
+      },
+      "why": {
+        "connect": "Available once the number is reconnected."
+      },
+      "untilThen": "Until then, customers get the button that opens WhatsApp.",
+      "nudge": {
+        "before": "Offer to continue on WhatsApp after",
+        "after": "messages",
+        "off": "Don’t offer"
+      },
+      "template": {
+        "title": "The WhatsApp message template",
+        "missing": "There’s no template yet. Without one, customers get the button that opens WhatsApp.",
+        "draft": "The template is saved and hasn’t been sent to Meta for approval yet.",
+        "pending": "The template was sent and is waiting for Meta’s approval. It usually takes up to a day, and this updates on its own.",
+        "approved": "The template is approved. Customers can leave a number and get a message from your number.",
+        "rejected": "Meta rejected the template: {reason}. You can fix it and send it again.",
+        "rejectedNoReason": "Meta rejected the template. You can fix it and send it again.",
+        "create": "Create the template",
+        "continue": "Continue editing",
+        "fix": "Fix and send again",
+        "submit": "Send to Meta for approval",
+        "cancel": "Cancel",
+        "checkNow": "Check now",
+        "bodyLabel": "Message text",
+        "buttonLabel": "The button in the message",
+        "hint": "Meta reviews every template before it can be sent. After sending, it can’t be edited until Meta answers."
+      },
+      "payment": {
+        "text": "Meta stopped messages from this number because of a payment problem. Until it’s fixed, customers get the button that opens WhatsApp.",
+        "link": "Payment settings at Meta"
+      },
+      "error": {
+        "notConnected": "The number isn’t connected, so the template was saved as a draft. Once you connect it, you can send it for approval.",
+        "refused": "Meta didn’t accept the template: {reason}",
+        "failed": "We couldn’t send it. Try again.",
+        "body": "The text must be up to {max} characters, and not empty."
+      }
     }
   },
   "widgetRow": {

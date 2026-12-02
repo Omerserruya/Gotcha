@@ -689,6 +689,81 @@
     accent-color: var(--text-primary);
   }
 
+  /* ★ "Continue on WhatsApp": how it continues, its template, and the nudge (02.12). */
+  .continuation {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px 18px;
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  .contGroup,
+  .contTemplate,
+  .contEditor,
+  .contField {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .contTemplate {
+    padding: 12px 14px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 10px;
+    background-color: var(--panel-inset);
+  }
+
+  .contStatus {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .contAlert {
+    margin: 0;
+    font-size: 12px;
+    color: var(--intent-urgent-text);
+  }
+
+  .contAlert a {
+    color: inherit;
+  }
+
+  .contTextarea {
+    padding: 8px 12px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    resize: vertical;
+  }
+
+  .contNudge {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .contNudge select {
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+
+  .kindOption:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
   /* Behaviour */
   /* ★ W9d: the store's coupons, chosen to show on the widget. */
   .deals {

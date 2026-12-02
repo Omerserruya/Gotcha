@@ -1494,9 +1494,15 @@ export const templateEndpoints = {
    * saves the DRAFT; only `submit: true` on a connected number sends it to
    * Meta for review (409 NUMBER_NOT_CONNECTED otherwise, still saved). An
    * approved or pending one answers 409 ALREADY_SUBMITTED: Outreach edits it.
-   * ADMIN (Owner) only. `/api/templates/sync` is deliberately not here.
+   * ADMIN (Owner) only.
    */
   required: () => endpoint('/api/templates/required'),
+  /**
+   * POST `{ channelAccountId }`: reads that number's template statuses from
+   * Meta into our rows (Backend, 02.12). A READ from Meta - nothing is sent
+   * for review. Only the website widget's "Check now" calls it, from a press.
+   */
+  sync: () => endpoint('/api/templates/sync'),
 } as const;
 
 /**

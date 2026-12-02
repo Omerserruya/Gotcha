@@ -56,6 +56,13 @@ const booted = () =>
     features: { whatsappHandoff: boolean; humanHandoff: boolean };
     brand: { name: string; initial: string } | null;
   };
+/* The website widget's WhatsApp template: never reaches Meta from here. */
+const templateActions = vi.hoisted(() => ({
+  loadRequiredTemplates: vi.fn(),
+  saveRequiredTemplate: vi.fn(),
+  syncRequiredTemplates: vi.fn(),
+}));
+vi.mock('@/features/channels/required-templates-actions', () => templateActions);
 const channelActions = vi.hoisted(() => ({ connectWebChat: vi.fn() }));
 vi.mock('@/features/channels/actions', () => channelActions);
 // The existing install (10 / 00g), tested where it lives: here, only that it is the one used.
@@ -75,6 +82,9 @@ import type { ShopifyData } from './load-website-widget';
 import { SAVE_AFTER_MS, WebchatSettings } from './WebchatSettings';
 import { previewWidget } from './WidgetFrame';
 import type * as Frame from './WidgetFrame';
+
+/** A stage B body's WhatsApp block (the stage A body has none). */
+const whatsappOf = (ux: object) => ('whatsapp' in ux ? ux.whatsapp : undefined);
 
 const config: WebchatConfig = webchatSettingsSchema.parse({
   data: {
@@ -402,7 +412,14 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
         handoff: { allowHumanHandoff: true },
         ux: {
           ...config.ux,
-          whatsapp: { enabled: true, channelAccountId: 'wa9', phone: null, phoneHandoff: true },
+          whatsapp: {
+            enabled: true,
+            channelAccountId: 'wa9',
+            phone: null,
+            phoneHandoff: true,
+            mode: null,
+            nudgeAfterTurns: null,
+          },
         },
         ...over,
       },
@@ -439,7 +456,75 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
       channelAccountId: 'wa9',
       phone: null,
       phoneHandoff: true,
+      mode: null,
+      nudgeAfterTurns: null,
     });
+  });
+
+  const READY: readonly HandoffNumber[] = [
+    {
+      channelId: 'wa9',
+      name: 'Lumière',
+      phone: '+972 54 000 0000',
+      available: true,
+      phoneHandoff: {
+        template: 'missing',
+        templateReason: null,
+        paymentBlocked: false,
+        ready: false,
+      },
+    },
+  ];
+
+  it('★★ under the note, once the continuation is on: how it continues and the nudge (Omer, 02.12)', () => {
+    show('behaviour', { initial: stored(), numbers: READY });
+    const block = screen.getByTestId('webchat-continuation');
+    expect(screen.getByTestId('webchat-handover-moved').nextElementSibling).toBe(block);
+    expect(within(block).getByTestId('webchat-cont-mode-phone')).toBeTruthy();
+    expect(within(block).getByTestId('webchat-cont-nudge')).toBeTruthy();
+  });
+
+  it.each([
+    ['stage A', () => show('behaviour', { initial: stored(), numbers: null })],
+    [
+      'the continuation off (Channels turns it on)',
+      () => {
+        const off = stored();
+        show('behaviour', {
+          initial: { ...off, ux: { ...off.ux, whatsapp: { ...off.ux.whatsapp, enabled: false } } },
+          numbers: READY,
+        });
+      },
+    ],
+    [
+      'a WhatsApp widget',
+      () => {
+        const w = stored();
+        show('behaviour', {
+          initial: { ...w, ux: { ...w.ux, kind: 'whatsapp', look: 'whatsapp' } },
+          numbers: READY,
+        });
+      },
+    ],
+  ] as const)('★ %s: not there', (_name, draw) => {
+    draw();
+    expect(screen.queryByTestId('webchat-continuation')).toBeNull();
+  });
+
+  it('★★ a choice is saved: the mode alone, and the nudge', async () => {
+    show('behaviour', { initial: stored(), numbers: READY });
+    fireEvent.click(screen.getByTestId('webchat-cont-mode-both'));
+    fireEvent.change(screen.getByTestId('webchat-cont-nudge-select'), { target: { value: '5' } });
+    await pause();
+    const body = whatsappOf(bodyOfWidget(sentAt(), { stageB: true }).ux);
+    expect(body).toEqual({
+      enabled: true,
+      channelAccountId: 'wa9',
+      phone: null,
+      mode: 'both',
+      nudgeAfterTurns: 5,
+    });
+    expect(templateActions.saveRequiredTemplate).not.toHaveBeenCalled();
   });
 
   it('★ absent stays absent: a save sends no default for it', async () => {
@@ -977,6 +1062,8 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
       channelAccountId: null,
       phone: '054-123 4567',
       phoneHandoff: false,
+      mode: null,
+      nudgeAfterTurns: null,
     });
   });
 
@@ -1012,7 +1099,14 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
         ...config.ux,
         kind: 'whatsapp' as const,
         look: 'whatsapp' as const,
-        whatsapp: { enabled: true, channelAccountId, phone: '+972541234567', phoneHandoff: false },
+        whatsapp: {
+          enabled: true,
+          channelAccountId,
+          phone: '+972541234567',
+          phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
+        },
       },
     });
     const { unmount } = show('appearance', { numbers: NUMBERS, initial: typed(null) });
@@ -1032,7 +1126,14 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
         ...config.ux,
         kind: 'whatsapp' as const,
         look: 'whatsapp' as const,
-        whatsapp: { enabled: true, channelAccountId: 'wa1', phone: null, phoneHandoff: false },
+        whatsapp: {
+          enabled: true,
+          channelAccountId: 'wa1',
+          phone: null,
+          phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
+        },
       },
     };
     show('appearance', { numbers: NUMBERS, initial: wa });
@@ -1049,6 +1150,8 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
       channelAccountId: null,
       phone: '052-123 4567',
       phoneHandoff: false,
+      mode: null,
+      nudgeAfterTurns: null,
     });
   });
 
@@ -1063,6 +1166,8 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
           channelAccountId: null,
           phone: '+972541234567',
           phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
         },
       },
     };
@@ -1094,7 +1199,14 @@ describe('★★ stage B - the look and "Continue on WhatsApp" (website-widget-v
         ...config.ux,
         kind: 'whatsapp' as const,
         look: 'whatsapp' as const,
-        whatsapp: { enabled: true, channelAccountId: 'wa1', phone: null, phoneHandoff: false },
+        whatsapp: {
+          enabled: true,
+          channelAccountId: 'wa1',
+          phone: null,
+          phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
+        },
       },
     };
     const appearance = show('appearance', { numbers: NUMBERS, initial: wa });
@@ -1296,7 +1408,14 @@ describe('★★ W1, measured on dev - asked first both ways, and "Continue on W
       ...config,
       ux: {
         ...config.ux,
-        whatsapp: { enabled: true, channelAccountId: null, phone: null, phoneHandoff: false },
+        whatsapp: {
+          enabled: true,
+          channelAccountId: null,
+          phone: null,
+          phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
+        },
       },
     };
     show('appearance', { numbers: NUMS, initial: off });
@@ -1324,7 +1443,14 @@ describe('★★ W1, measured on dev - asked first both ways, and "Continue on W
         ...config.ux,
         kind: 'whatsapp' as const,
         look: 'whatsapp' as const,
-        whatsapp: { enabled: true, channelAccountId: 'wa1', phone: null, phoneHandoff: false },
+        whatsapp: {
+          enabled: true,
+          channelAccountId: 'wa1',
+          phone: null,
+          phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
+        },
       },
     };
     show('appearance', { numbers: NUMS, initial: wa });

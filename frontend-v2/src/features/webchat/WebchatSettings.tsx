@@ -72,6 +72,7 @@ import {
   type PromotionsRead,
 } from './website-widget-actions';
 import styles from './Webchat.module.css';
+import { WhatsappContinuation } from './WhatsappContinuation';
 import { WidgetAssignmentCard } from './WidgetAssignment';
 import { WidgetFrame } from './WidgetFrame';
 import { WooPlugin } from './WooPlugin';
@@ -329,7 +330,13 @@ export function WebchatSettings({
               answering={answering}
             />
           ) : tab === 'behaviour' ? (
-            <Behaviour config={config} set={set} selling={selling} woo={woo} />
+            <Behaviour
+              config={config}
+              set={set}
+              selling={selling}
+              woo={woo}
+              numbers={handoffNumbers}
+            />
           ) : (
             <Install
               install={install}
@@ -1108,6 +1115,7 @@ function Behaviour({
   set,
   selling,
   woo,
+  numbers = null,
 }: {
   readonly config: WebchatConfig;
   readonly set: Setters;
@@ -1115,6 +1123,8 @@ function Behaviour({
   readonly selling: boolean;
   /** A WooCommerce store is connected to GOTCHA: products, cart and deals are switches (W9). */
   readonly woo: boolean;
+  /** Stage B's WhatsApp numbers; `null` from a stage A service. */
+  readonly numbers?: readonly HandoffNumber[] | null;
 }) {
   const t = useTranslations('channels.webchat.behaviour');
   const popup = config.ux.proactive;
@@ -1159,6 +1169,17 @@ function Behaviour({
         <p className={`${styles.rowHint} ${styles.cardNote}`} data-testid="webchat-handover-moved">
           {t.rich('handoverMoved', { channels: channelsLink })}
         </p>
+      )}
+      {/*
+        ★★ Under it, once Channels turned the continuation on: how it continues
+        and when the AI offers it (Omer, 02.12) - this screen's own settings.
+      */}
+      {config.ux.kind === 'whatsapp' || numbers === null || !config.ux.whatsapp.enabled ? null : (
+        <WhatsappContinuation
+          whatsapp={config.ux.whatsapp}
+          numbers={numbers}
+          onChange={set.whatsapp}
+        />
       )}
       {/*
         ★★ W8 (Omer, 2026-10-14): "Powered by GOTCHA" is always on, in both
@@ -1979,12 +2000,7 @@ function KindChoice({
     setTyping(false);
     setAsking({
       kind: 'whatsapp',
-      whatsapp: {
-        enabled: true,
-        channelAccountId,
-        phone: config.ux.whatsapp.phone,
-        phoneHandoff: config.ux.whatsapp.phoneHandoff,
-      },
+      whatsapp: { ...config.ux.whatsapp, enabled: true, channelAccountId },
     });
   };
   const toTyped = () => {
@@ -1997,7 +2013,15 @@ function KindChoice({
     setAsking({
       kind: 'whatsapp',
       // A typed phone can never send in the business's name (Backend W2).
-      whatsapp: { enabled: true, channelAccountId: null, phone: typed.trim(), phoneHandoff: false },
+      whatsapp: {
+        ...config.ux.whatsapp,
+        enabled: true,
+        channelAccountId: null,
+        phone: typed.trim(),
+        phoneHandoff: false,
+        // A chosen mode is kept by a save that leaves it out: the button, said.
+        mode: config.ux.whatsapp.mode === null ? null : 'button',
+      },
     });
   };
   const choose = (kind: WidgetKind) => {
@@ -2011,6 +2035,8 @@ function KindChoice({
           channelAccountId: null,
           phone: null,
           phoneHandoff: false,
+          mode: null,
+          nudgeAfterTurns: null,
         },
       });
       return;

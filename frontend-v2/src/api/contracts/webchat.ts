@@ -25,6 +25,20 @@ export type WidgetLook = (typeof WIDGET_LOOKS)[number];
  * conversation on WhatsApp (no chat on the site). The look follows it.
  */
 export const WIDGET_KINDS = ['chat', 'whatsapp'] as const;
+
+/** How "Continue on WhatsApp" continues (Backend ecf1d715d). */
+export const WHATSAPP_MODES = ['button', 'phone', 'both'] as const;
+export type WhatsappMode = (typeof WHATSAPP_MODES)[number];
+/** The server's range for the nudge (Backend 381551a32): 1 to 20 messages. */
+export const MAX_NUDGE_TURNS = 20;
+const NO_WHATSAPP = {
+  enabled: false,
+  channelAccountId: null,
+  phone: null,
+  phoneHandoff: false,
+  mode: null,
+  nudgeAfterTurns: null,
+};
 export type WidgetKind = (typeof WIDGET_KINDS)[number];
 export type WebchatLanguage = (typeof WEBCHAT_LANGUAGES)[number];
 
@@ -134,9 +148,30 @@ export const webchatConfigSchema = z.object({
          * typed phone can never send in the business's name.
          */
         phoneHandoff: z.boolean().catch(false).default(false),
+        /**
+         * How the visitor continues (Backend ecf1d715d, Omer 02.12): the
+         * button that opens WhatsApp, the leave-your-number box, or both.
+         * `null`: never chosen - `phoneHandoff` decides, as before. The
+         * server serves "phone"/"both" only when the number is ready at
+         * Meta, and the button until then.
+         */
+        mode: z.enum(WHATSAPP_MODES).nullable().catch(null).default(null),
+        /**
+         * "Offer to continue on WhatsApp after N messages" (Backend
+         * 381551a32): 1 to 20, `null` (absent) is off. The server reads
+         * anything else as off, and so does this.
+         */
+        nudgeAfterTurns: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_NUDGE_TURNS)
+          .nullable()
+          .catch(null)
+          .default(null),
       })
-      .catch({ enabled: false, channelAccountId: null, phone: null, phoneHandoff: false })
-      .default({ enabled: false, channelAccountId: null, phone: null, phoneHandoff: false }),
+      .catch(NO_WHATSAPP)
+      .default(NO_WHATSAPP),
   }),
   /**
    * ★ W9 (Backend 7eb3810a, 2db313bb): products from the connected WooCommerce

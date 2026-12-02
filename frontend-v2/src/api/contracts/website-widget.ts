@@ -61,7 +61,13 @@ export function bodyOfWidget(settings: WidgetSettings, { stageB = false } = {}) 
         enabled: settings.ux.whatsapp.enabled,
         channelAccountId: settings.ux.whatsapp.channelAccountId,
         phone: settings.ux.whatsapp.phone,
-        phoneHandoff: settings.ux.whatsapp.phoneHandoff,
+        // A chosen mode sets phoneHandoff on the server (Backend ecf1d715d),
+        // so it is sent alone; never chosen, phoneHandoff goes back as read.
+        ...(settings.ux.whatsapp.mode === null
+          ? { phoneHandoff: settings.ux.whatsapp.phoneHandoff }
+          : { mode: settings.ux.whatsapp.mode }),
+        // null is off (the server removes the key); as read, it changes nothing.
+        nudgeAfterTurns: settings.ux.whatsapp.nudgeAfterTurns,
       },
     },
   };
