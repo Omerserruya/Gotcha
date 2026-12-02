@@ -3555,8 +3555,13 @@ window.__gotchaShopifyChatApp = function (boot) {
           entry.failed = true;
           entry.error = imageRefusal(err);
           if (err && err.status === 429) S.rateLimited = true;
-          // Shopify answers an expired session 401 (Backend): re-bootstrap, as a text does.
-          if (err && err.status === 401) { store.del("session"); store.del("conversation"); }
+          // An expired session (Backend 02.12): Shopify answers 401, the site 404
+          // { error: "session" }. Start again, as a text does, so the retry can work.
+          var said = (err && (err.data || err.body)) || {};
+          if (err && (err.status === 401 || (err.status === 404 && said.error === "session"))) {
+            store.del("session");
+            store.del("conversation");
+          }
         } else if (err && err.status === 429) {
           S.rateLimited = true;
           entry.failed = true;

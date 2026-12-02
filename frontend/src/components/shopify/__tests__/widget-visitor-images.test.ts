@@ -228,8 +228,9 @@ describe("★★ sending: upload, then the message carries the image", () => {
   });
 
   it.each([
-    [{ status: 413, data: { error: "too_large", max: 2 * MB } }, "The image is too large. You can send up to 2 MB."],
-    [{ status: 415, data: { error: "unsupported_type" } }, "Hmm… we only take images here (JPG, PNG, WEBP or GIF)"],
+    // The hosts' real error shape: the body as `body` (gotcha-site and the Shopify bootstrap).
+    [{ status: 413, body: { error: "too_large", max: 2 * MB } }, "The image is too large. You can send up to 2 MB."],
+    [{ status: 415, body: { error: "unsupported_type" } }, "Hmm… we only take images here (JPG, PNG, WEBP or GIF)"],
   ])("⚠ a refusal the server would repeat (%o): said on the image, nothing sent, no retry", async (failure, words) => {
     const h = await boot({ images: IMAGES, uploadFails: Object.assign(new Error("x"), failure) });
     await choose(h, file("shoe.png", "image/png"));
@@ -265,6 +266,21 @@ describe("★★ sending: upload, then the message carries the image", () => {
     await choose(h, file("shoe.png", "image/png"));
     await send(h);
     expect($(h, "[data-act=retry-image]")?.getAttribute("aria-label")).toBe("שליחה מחדש");
+  });
+
+  it("★★ the site's expired session (404 { error: \"session\" }) on the upload: dropped too, so the retry can work", async () => {
+    const h = await boot({ images: IMAGES, uploadFails: Object.assign(new Error("session"), { status: 404, body: { error: "session" } }) });
+    await choose(h, file("shoe.png", "image/png"));
+    await send(h);
+    expect($(h, "[data-act=retry-image]")).toBeTruthy();
+    expect(h.storeData.session).toBeUndefined();
+  });
+
+  it("★ any other 404 is not a session: the session stays", async () => {
+    const h = await boot({ images: IMAGES, uploadFails: Object.assign(new Error("not_found"), { status: 404, body: { error: "not_found" } }) });
+    await choose(h, file("shoe.png", "image/png"));
+    await send(h);
+    expect(h.storeData.session).toBe("conv1");
   });
 
   it("★ Shopify's expired session (401) on the upload: the retry icon, and the session is dropped to start again", async () => {

@@ -400,6 +400,9 @@ window.__gotchaSiteMount = function (opts) {
           err.status = res.status;
           // A refusal's own data (the phone hand-off's 409 carries the code link).
           err.data = json.data;
+          // And the whole body, as the Shopify bootstrap keeps it: the image
+          // upload's 413 says its `max` and its 404 `error: "session"` at the top.
+          err.body = json;
           throw err;
         }
         return json;
