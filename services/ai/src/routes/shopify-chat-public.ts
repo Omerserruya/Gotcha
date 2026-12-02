@@ -17,6 +17,7 @@
  * and must not leak billing or configuration state.
  */
 
+import { aiRepliesFor } from "../services/visitor-ai-replies";
 import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER } from "../services/visitor-image.service";
 import { Router, Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
@@ -492,6 +493,8 @@ router.post("/conversation", conversationLimiter, async (req: Request, res: Resp
         status: conversation.status,
         handledBy: conversation.handledBy,
         isHandedOver: conversation.isHandedOver,
+        // Whether the bot answers here (2026-12-02, shared visitorAiReplies); absent is true.
+        aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
       },
     });
@@ -731,6 +734,7 @@ router.get("/messages", pollLimiter, async (req: Request, res: Response) => {
         conversationId: conversation.id,
         status: conversation.status,
         isHandedOver: conversation.isHandedOver,
+        aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
       },
     });

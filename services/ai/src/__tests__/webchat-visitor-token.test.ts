@@ -32,7 +32,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
           && (a.where.channelAccountId === undefined || c.channelAccountId === a.where.channelAccountId)) ?? null,
         create: async (a: any) => { const c = { id: `conv_${H.created.length + 1}`, ...a.data }; H.created.push(c); H.conversations.push(c); return c; },
       },
-      message: { findMany: async (a: any) => { H.lastWhere = a?.where; H.messageReads++; return H.rows ?? [{ id: "m1", direction: "OUTBOUND", body: "hi", senderName: "AI", createdAt: new Date(0) }]; } },
+      message: { findFirst: async () => (H.lastInboundAt ? { createdAt: H.lastInboundAt } : null), findMany: async (a: any) => { H.lastWhere = a?.where; H.messageReads++; return H.rows ?? [{ id: "m1", direction: "OUTBOUND", body: "hi", senderName: "AI", createdAt: new Date(0) }]; } },
       user: {
         findMany: async (a: any) =>
           a.where.tenantId === "T" && a.where.email.in.includes("tehila@shop.co.il") ? [{ email: "tehila@shop.co.il", name: "תהילה רוזן" }] : [],
@@ -47,7 +47,7 @@ import router from "../routes/embedded-chat";
 const app = () => { const a = express(); a.use(express.json()); a.use("/api/embedded-chat", router); return a; };
 
 beforeEach(() => {
-  H.queued = []; H.messageReads = 0; H.created = []; H.raw = []; H.rows = null;
+  H.queued = []; H.messageReads = 0; H.created = []; H.raw = []; H.rows = null; H.lastInboundAt = null;
   H.conversations = [
     { id: "conv_web", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_secret_abc", customerName: "Visitor", status: "OPEN" },
     { id: "conv_other", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_other_xyz", customerName: "Other", status: "OPEN" },
@@ -157,15 +157,35 @@ describe("★ the hand-over state, for the widget's typing dots (2026-11-28, Tev
     const r = await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body.data)).toBe(true);
-    expect(r.body.conversation).toEqual({ isHandedOver: true });
+    expect(r.body.conversation).toEqual({ isHandedOver: true, aiReplies: false });
     H.conversations[0].isHandedOver = false;
-    expect((await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation).toEqual({ isHandedOver: false });
+    expect((await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation).toEqual({ isHandedOver: false, aiReplies: true });
   });
   it("/init answers it on a resume, and false on a new chat", async () => {
     H.conversations[0].isHandedOver = true;
     const resumed = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1", sessionToken: "sess_secret_abc" });
-    expect(resumed.body.data).toMatchObject({ sessionId: "conv_web", isHandedOver: true });
+    expect(resumed.body.data).toMatchObject({ sessionId: "conv_web", isHandedOver: true, aiReplies: false });
     const fresh = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1" });
     expect(fresh.body.data.isHandedOver).toBe(false);
+    expect(fresh.body.data.aiReplies).toBe(true);
+  });
+});
+
+describe("★ aiReplies: whether the bot answers here, per conversation (2026-12-02, prod: typing for 15 minutes)", () => {
+  const poll = async () => (await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation.aiReplies;
+  it("routed to nobody: false once her message is past the routing grace; true while the worker decides", async () => {
+    H.lastInboundAt = new Date(Date.now() - 60_000);
+    expect(await poll()).toBe(false);
+    H.lastInboundAt = new Date(Date.now() - 2_000);
+    expect(await poll()).toBe(true);
+  });
+  it("an AI employee or a flow holds it: true; a person: false", async () => {
+    H.lastInboundAt = new Date(Date.now() - 60_000);
+    H.conversations[0].assignedAiAgentId = "emp1";
+    expect(await poll()).toBe(true);
+    H.conversations[0].assignedAiAgentId = null; H.conversations[0].chatbotNodeId = "n1";
+    expect(await poll()).toBe(true);
+    H.conversations[0].chatbotNodeId = null; H.conversations[0].handledBy = "ai_agent"; H.conversations[0].assignedAgentId = "u1";
+    expect(await poll()).toBe(false);
   });
 });

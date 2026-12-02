@@ -19,6 +19,7 @@ import {
   handoffPendingKey, phoneHandoffLimitKeys, type HandoffPending } from "@chatcenter/shared";
 import crypto from "crypto";
 import { sanitizeVisitorName, sanitizeUntrusted } from "../services/prompt-sanitizer.service";
+import { aiRepliesFor } from "../services/visitor-ai-replies";
 import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER, visitorBody } from "../services/visitor-image.service";
 import { visitorMediaUrl } from "@chatcenter/shared";
 import { recordWebchatSeen, hostOf, handoffTarget, mintHandoffRef, connectedWooStore, brandOf, waHandoffModeFor, phoneHandoffTemplate } from "../services/website-widget.service";
@@ -322,6 +323,8 @@ async function visitorConversation(conversationId: string, token: unknown) {
       // rather than by the incoming worker).
       assignedAgentId: true, handledBy: true, isHandedOver: true, departmentId: true, isTest: true, origin: true,
       status: true,
+      // Who answers, for aiReplies (2026-12-02).
+      assignedAiAgentId: true, chatbotNodeId: true, automationRunId: true,
     },
   });
   if (!c || c.channel !== "WEBCHAT" || !c.customerExternalId) return null;
@@ -804,6 +807,8 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
         sessionToken: conversation.customerExternalId,
         // Handed to a person (2026-11-28, Teva): a widget that resumes after the bot's hand-over shows no typing dots.
         isHandedOver: conversation.isHandedOver === true,
+        // Whether the bot answers here (2026-12-02): false, the widget shows no typing dots after her message.
+        aiReplies: await aiRepliesFor(conversation.tenantId, conversation as any),
         // tenantId used to be returned here. A visitor's browser has no
         // use for it and every reason not to hold it.
       },
@@ -992,7 +997,8 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
       })),
       // The conversation's state beside the list (data stays the array older widgets read): handed to a person, the
       // widget stops its typing dots (2026-11-28, Teva: a bot hand-over left them on).
-      conversation: { isHandedOver: (conversation as any).isHandedOver === true },
+      // aiReplies (2026-12-02): whether the bot answers her messages here (shared visitorAiReplies); absent is true.
+      conversation: { isHandedOver: (conversation as any).isHandedOver === true, aiReplies: await aiRepliesFor(conversation.tenantId, conversation as any) },
     });
   } catch (err) {
     console.error("Embedded chat messages error:", (err as Error)?.message);

@@ -822,6 +822,8 @@ export {
   projectVisitorMessage,
   visitorSenderName,
   visitorAuthor,
+  visitorAiReplies,
+  AI_REPLIES_ROUTING_GRACE_MS,
 } from "./lib/shopify-live-chat";
 export type {
   ShopifyMessageType,

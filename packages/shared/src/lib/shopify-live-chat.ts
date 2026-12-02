@@ -1328,3 +1328,27 @@ export function providerRecordsFromShopifySnapshots(
     };
   });
 }
+
+/**
+ * Whether the bot answers the visitor's messages in this conversation, as the widget needs it (2026-12-02, prod
+ * GOTCHA webchat: the widget showed "typing" for 15 minutes on a conversation no bot would ever answer, because it
+ * assumed a reply unless handed over). Who answers is decided per conversation (the routing flow, on the first
+ * message, then the row), never by the channel; the old response_mode column is read by nothing.
+ *
+ *   false  a person or the team holds it (handed over, assigned, handledBy "human"), or nothing holds it and her
+ *          latest message is older than the routing grace (routed to nobody or to a department)
+ *   true   an AI employee, a flow or an automation holds it; or she has not written yet; or her latest message is
+ *          still within the grace (the worker is deciding: an AI employee is assigned before it writes)
+ */
+export const AI_REPLIES_ROUTING_GRACE_MS = 15_000;
+const BOT_HOLDERS = new Set(["ai_agent", "awaiting_approval", "bot", "chatbot", "flow", "automation"]);
+export function visitorAiReplies(
+  c: { handledBy?: string | null; isHandedOver?: boolean | null; assignedAgentId?: string | null; assignedAiAgentId?: string | null; chatbotNodeId?: string | null; automationRunId?: string | null },
+  latestVisitorMessageAt: Date | null,
+  now: number = Date.now(),
+): boolean {
+  if (c.isHandedOver || c.assignedAgentId || c.handledBy === "human") return false;
+  if (BOT_HOLDERS.has(String(c.handledBy ?? "")) || c.assignedAiAgentId || c.chatbotNodeId || c.automationRunId) return true;
+  if (!latestVisitorMessageAt) return true;
+  return now - latestVisitorMessageAt.getTime() < AI_REPLIES_ROUTING_GRACE_MS;
+}
