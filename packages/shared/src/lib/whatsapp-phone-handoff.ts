@@ -21,7 +21,8 @@ export const PHONE_HANDOFF_TEMPLATE_NAME = "website_chat_handoff";
 /** metadata.source of the template message row. */
 export const PHONE_HANDOFF_SOURCE = "website_phone_handoff";
 
-export type WaHandoffMode = "phone" | "code" | "off";
+/** "both" (2026-12-02): the business chose the link and "leave your number" side by side, and the number is ready. */
+export type WaHandoffMode = "phone" | "code" | "both" | "off";
 
 /** Pure. `codeAvailable`: the existing "Continue on WhatsApp" link can show at all. */
 export function waHandoffMode(s: {
@@ -30,9 +31,14 @@ export function waHandoffMode(s: {
   numberConnected: boolean;
   templateApproved: boolean;
   paymentBlocked: boolean;
+  /** The business's choice (ux.whatsapp.mode); absent: phoneHandoffOn decides, as before. */
+  choice?: "button" | "phone" | "both" | null;
 }): WaHandoffMode {
   if (!s.codeAvailable) return "off";
-  return s.phoneHandoffOn && s.numberConnected && s.templateApproved && !s.paymentBlocked ? "phone" : "code";
+  if (s.choice === "button") return "code";
+  const on = s.choice ? true : s.phoneHandoffOn;
+  const ready = on && s.numberConnected && s.templateApproved && !s.paymentBlocked;
+  return !ready ? "code" : s.choice === "both" ? "both" : "phone";
 }
 
 // ─── The code in the template's button ──────────────────────

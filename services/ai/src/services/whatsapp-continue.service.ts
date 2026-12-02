@@ -83,7 +83,8 @@ export async function continueOnWhatsapp(args: {
   const ref = await conversationRef(conv, target.channelAccountId);
   if (!ref) return { outcome: "try_again" };
   const link: ContinueResult = { outcome: "link", url: waMeUrl(target.digits, handoffMessage(ref, locale)), ref };
-  if (args.mode === "code" || mode !== "phone") return link;
+  // "both" offers the number form beside the link: a number sent there is a phone hand-over too.
+  if (args.mode === "code" || (mode !== "phone" && mode !== "both")) return link;
 
   const digits = waMeDigits(normalizeWhatsappPhone(args.phone ?? ""));
   if (!digits) return { outcome: "invalid_phone" };
@@ -137,7 +138,7 @@ export async function continueOnWhatsapp(args: {
  * Whether the tenant's website chat can continue on WhatsApp at all, for the employee's setting: "phone" (the
  * template send), "code" (the link only), or not (why).
  */
-export async function continueAvailability(tenantId: string): Promise<{ ok: boolean; mode: "phone" | "code" | "off"; why?: "no_whatsapp_number" | "no_website_chat" }> {
+export async function continueAvailability(tenantId: string): Promise<{ ok: boolean; mode: "phone" | "code" | "both" | "off"; why?: "no_whatsapp_number" | "no_website_chat" }> {
   const web = await prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any, isActive: true }, select: { credentials: true }, orderBy: { createdAt: "asc" } }).catch(() => null);
   if (!web) return { ok: false, mode: "off", why: "no_website_chat" };
   const { mode } = await waHandoffModeFor(tenantId, normalizeWebchatConfig(web.credentials).ux).catch(() => ({ mode: "off" as const }));

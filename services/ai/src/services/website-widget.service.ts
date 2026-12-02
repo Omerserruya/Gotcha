@@ -228,7 +228,10 @@ export async function phoneHandoffState(tenantId: string, channelAccountId: stri
 export async function waHandoffModeFor(tenantId: string, ux: ShopifyChatUx, now = new Date()): Promise<{ mode: WaHandoffMode; target: { channelAccountId: string | null; digits: string } | null }> {
   const target = await handoffTarget(tenantId, ux);
   if (!target) return { mode: "off", target };
-  if (!target.channelAccountId || !ux.whatsapp.phoneHandoff || ux.kind === "whatsapp") return { mode: "code", target };
+  // The business's choice (2026-12-02): "button" is the link always; "phone"/"both" switch "leave your number" on.
+  const choice = ux.whatsapp.mode ?? null;
+  const phoneOn = choice ? choice !== "button" : ux.whatsapp.phoneHandoff;
+  if (!target.channelAccountId || !phoneOn || ux.kind === "whatsapp") return { mode: "code", target };
   // handoffTarget names a channel only while it is connected and has a number.
   const state = await phoneHandoffState(tenantId, target.channelAccountId, true, now).catch(() => null);
   const mode = waHandoffMode({
@@ -237,6 +240,7 @@ export async function waHandoffModeFor(tenantId: string, ux: ShopifyChatUx, now 
     numberConnected: true,
     templateApproved: state?.template === "approved",
     paymentBlocked: state?.paymentBlocked ?? false,
+    choice,
   });
   return { mode, target };
 }
