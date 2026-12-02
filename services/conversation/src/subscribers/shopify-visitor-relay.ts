@@ -21,6 +21,8 @@ import {
   visitorSenderName,
   visitorAuthor,
 } from "@chatcenter/shared";
+// Deep import: the pure rule, because this service's tests mock the barrel.
+import { visitorMediaUrl } from "@chatcenter/shared/src/lib/media-url";
 import { getIO } from "../lib/socket";
 // Deep import: the pure rule, because this service's tests mock the barrel.
 import { projectWooCommerce } from "@chatcenter/shared/src/lib/woo-commerce-cards";
@@ -96,12 +98,15 @@ export async function relayToVisitor(event: ServiceEvent): Promise<void> {
       message: {
         id: message.id,
         direction: message.direction,
-        body: message.body ?? "",
+        body: message.mediaUrl && String(message.body ?? "").trim() === "[Image]" ? "" : message.body ?? "",
         // A person's first name only, never their email (visitorSenderName).
         senderName: visitorSenderName(message.senderName),
         ...visitorAuthor({ direction: message.direction, senderName: message.senderName }, staff?.name),
         createdAt: message.createdAt ?? new Date().toISOString(),
         commerce,
+        // An image, both ways (2026-12-02): its type, and a short-lived signed link the visitor can open.
+        messageType: message.messageType ?? "text",
+        ...(message.mediaUrl ? { mediaUrl: visitorMediaUrl({ id: message.id, mediaUrl: message.mediaUrl }, event.tenantId) ?? undefined } : {}),
       },
     });
     return;
@@ -131,6 +136,7 @@ export async function relayToVisitor(event: ServiceEvent): Promise<void> {
       assistantName: channel.assistantName,
       shopDomain: channel.shopDomain,
       channelAccountId: conversation.channelAccountId,
+      tenantId: event.tenantId,
     },
   );
   if (!view) return;

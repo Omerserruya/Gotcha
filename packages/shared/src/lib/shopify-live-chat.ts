@@ -1,3 +1,4 @@
+import { visitorMediaUrl } from "./media-url";
 /**
  * Shopify Live Chat - shared domain module.
  *
@@ -1017,6 +1018,8 @@ export interface VisitorMessageView {
    * a Hebrew conversation render correctly.
    */
   locale?: string;
+  /** An image's link, relative to the API origin: a short-lived signed path (visitorMediaUrl). */
+  mediaUrl?: string;
   createdAt: string;
   commerce: {
     addToCartEnabled: boolean;
@@ -1028,6 +1031,8 @@ export interface VisitorProjectionContext {
   assistantName: string;
   shopDomain: string;
   channelAccountId: string;
+  /** The conversation's tenant: signs a stored image's visitor link (visitorMediaUrl). Without it no image link goes out. */
+  tenantId?: string;
 }
 
 /**
@@ -1064,6 +1069,7 @@ export function projectVisitorMessage(
   const body = message.body ?? "";
   if (!body && !message.mediaUrl && !commerce) return null;
 
+  const mediaUrl = message.mediaUrl ? visitorMediaUrl({ id: message.id, mediaUrl: message.mediaUrl }, ctx.tenantId) : null;
   const direction = message.direction === "INBOUND" ? "INBOUND" : "OUTBOUND";
   const isAgent = direction === "OUTBOUND" && meta.source !== "ai_bot";
 
@@ -1078,7 +1084,8 @@ export function projectVisitorMessage(
   return {
     id: message.id,
     direction,
-    body,
+    // An image with no caption keeps the placeholder every channel stores ("[Image]"): not text for the shopper.
+    body: mediaUrl && body.trim() === "[Image]" ? "" : body,
     messageType,
     ...(declaredLocale ? { locale: declaredLocale } : {}),
     author:
@@ -1091,6 +1098,8 @@ export function projectVisitorMessage(
     createdAt:
       typeof message.createdAt === "string" ? message.createdAt : message.createdAt.toISOString(),
     commerce,
+    // An image's link for the shopper: a short-lived signed path (2026-12-02, widget images), never the stored one.
+    ...(mediaUrl ? { mediaUrl } : {}),
   };
 }
 
