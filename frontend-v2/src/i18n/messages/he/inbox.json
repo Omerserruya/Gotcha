@@ -107,7 +107,8 @@
     "day": {
       "today": "היום",
       "yesterday": "אתמול"
-    }
+    },
+    "videoGone": "הסרטון כבר לא זמין"
   },
   "queue": {
     "daysAgo": "{days, plural, =1 {אתמול} other {לפני # ימים}}",

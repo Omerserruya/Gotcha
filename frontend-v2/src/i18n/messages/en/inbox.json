@@ -107,7 +107,8 @@
     "day": {
       "today": "Today",
       "yesterday": "Yesterday"
-    }
+    },
+    "videoGone": "This video is no longer available"
   },
   "queue": {
     "daysAgo": "{days, plural, =1 {Yesterday} other {# days ago}}",
