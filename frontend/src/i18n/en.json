@@ -128,6 +128,7 @@
     "addCaption": "Add a caption...",
     "downloadFile": "Download file",
     "mediaUnavailable": "Attachment could not be downloaded",
+    "videoUnavailable": "This video is no longer available",
     "transferSubtitle": "Transfer this conversation to an agent or department",
     "suggestion": {
       "aiRecommendation": "AI Recommendation",
