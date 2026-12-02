@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client/api-error';
 
 const post = vi.hoisted(() => vi.fn());
+const get = vi.hoisted(() => vi.fn());
 const del = vi.hoisted(() => vi.fn());
-vi.mock('@/api/client/browser-api', () => ({ browserApi: { post, get: vi.fn(), delete: del } }));
+vi.mock('@/api/client/browser-api', () => ({ browserApi: { post, get, delete: del } }));
 
-import { disconnectSource, FOLDER, learnDrive, learnSpaces } from './sources';
+import { disconnectSource, FOLDER, learnDrive, learnSpaces, readDriveVideos } from './sources';
 
 beforeEach(() => {
   post.mockReset();
@@ -67,5 +68,25 @@ describe('★★ disconnecting a knowledge source at the wire', () => {
     expect(await disconnectSource('int1')).toEqual({ ok: false, reason: 'forbidden' });
     del.mockRejectedValueOnce(new ApiError({ kind: 'server', status: 500 }));
     expect(await disconnectSource('int1')).toEqual({ ok: false, reason: 'failed' });
+  });
+});
+
+describe('★ the videos folder on a server that has not shipped it (11-19: not released is not unread)', () => {
+  it('404 is absent, any other failure is unread', async () => {
+    get.mockRejectedValueOnce(new ApiError({ kind: 'not_found', status: 404 }));
+    expect(await readDriveVideos('int1')).toBe('absent');
+    get.mockRejectedValueOnce(new ApiError({ kind: 'server', status: 502 }));
+    expect(await readDriveVideos('int1')).toBeNull();
+    get.mockResolvedValueOnce({
+      folderId: null,
+      folderName: null,
+      syncedAt: null,
+      error: null,
+      files: [],
+    });
+    expect(await readDriveVideos('int1')).toMatchObject({ folderId: null });
+    expect((get.mock.calls[0]![0] as { endpoint: { path: string } }).endpoint.path).toBe(
+      '/api/knowledge/integrations/int1/drive/videos',
+    );
   });
 });

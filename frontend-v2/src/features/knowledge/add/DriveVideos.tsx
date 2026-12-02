@@ -27,7 +27,7 @@ const WHATSAPP_VIDEO_BYTES = 16 * 1024 * 1024;
  */
 export function DriveVideos({ intId }: { readonly intId: string }) {
   const t = useTranslations('knowledge.addSheet.sources.videos');
-  const [view, setView] = useState<Videos | null | 'loading'>('loading');
+  const [view, setView] = useState<Videos | 'absent' | null | 'loading'>('loading');
   const [picking, setPicking] = useState(false);
   const [path, setPath] = useState<readonly DriveFile[]>([]);
   const [folders, setFolders] = useState<readonly DriveFile[] | null | 'loading'>('loading');
@@ -74,7 +74,18 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
       else setProblem('refresh');
     });
 
-  if (view === 'loading') return null;
+  // The server has no videos route yet: offer nothing that cannot work.
+  if (view === 'loading' || view === 'absent') return null;
+  if (view === null) {
+    return (
+      <div data-testid={`drive-videos-${intId}`}>
+        <p className={styles.sourceSection}>{t('title')}</p>
+        <p className={styles.problem} data-testid="drive-videos-unread">
+          {t('unread')}
+        </p>
+      </div>
+    );
+  }
   const files = view?.files ?? [];
   const matched = files.filter((f) => f.productId !== null).length;
 
@@ -102,13 +113,19 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
           ) : (
             <ul className={styles.sourceList} data-testid="drive-videos-files">
               {files.map((f) => (
-                <li key={f.fileId} data-testid={`drive-video-${f.fileId}`} data-matched={f.productId ? '1' : '0'}>
+                <li
+                  key={f.fileId}
+                  data-testid={`drive-video-${f.fileId}`}
+                  data-matched={f.productId ? '1' : '0'}
+                >
                   <bdi>{f.name}</bdi>
                   <span className={styles.sourceMeta}>
                     {f.productId ? (
                       <>
                         {t('sentFor')} <bdi>{f.productTitle}</bdi>
-                        {f.size !== null && f.size > WHATSAPP_VIDEO_BYTES ? ` ${t('bigLink')}` : null}
+                        {f.size !== null && f.size > WHATSAPP_VIDEO_BYTES
+                          ? ` ${t('bigLink')}`
+                          : null}
                       </>
                     ) : f.why === 'several' ? (
                       t('several')
@@ -149,7 +166,12 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
             </button>
           ) : null}
           {folders === 'loading' ? (
-            <SkeletonRows label={t('loading')} rows={3} height={36} testid="drive-videos-skeleton" />
+            <SkeletonRows
+              label={t('loading')}
+              rows={3}
+              height={36}
+              testid="drive-videos-skeleton"
+            />
           ) : folders === null ? (
             <p className={styles.problem}>{t('foldersUnread')}</p>
           ) : folders.length === 0 ? (
@@ -184,7 +206,12 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
             >
               {t('use')}
             </button>
-            <button type="button" className={styles.sourceBtn} disabled={isPending} onClick={() => setPicking(false)}>
+            <button
+              type="button"
+              className={styles.sourceBtn}
+              disabled={isPending}
+              onClick={() => setPicking(false)}
+            >
               {t('cancel')}
             </button>
           </div>
@@ -206,10 +233,22 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
           </button>
           {view?.folderId ? (
             <>
-              <button type="button" className={styles.sourceBtn} disabled={isPending} data-testid="drive-videos-refresh" onClick={refresh}>
+              <button
+                type="button"
+                className={styles.sourceBtn}
+                disabled={isPending}
+                data-testid="drive-videos-refresh"
+                onClick={refresh}
+              >
                 {t('refresh')}
               </button>
-              <button type="button" className={styles.sourceBtn} disabled={isPending} data-testid="drive-videos-remove" onClick={() => save(null)}>
+              <button
+                type="button"
+                className={styles.sourceBtn}
+                disabled={isPending}
+                data-testid="drive-videos-remove"
+                onClick={() => save(null)}
+              >
                 {t('remove')}
               </button>
             </>

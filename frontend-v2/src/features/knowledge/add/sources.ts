@@ -178,11 +178,18 @@ const videosSchema = z.object({
 });
 export type DriveVideos = z.infer<typeof videosSchema>;
 
-/** The videos folder and what in it matched a product; null when it could not be read. */
-export function readDriveVideos(intId: string): Promise<DriveVideos | null> {
+/**
+ * The videos folder and what in it matched a product. `'absent'`: the server has no such route yet (404, a frontend
+ * released before ai 63cfd734b) - not released is not unread, so nothing is offered. `null`: a real failure.
+ */
+export function readDriveVideos(intId: string): Promise<DriveVideos | 'absent' | null> {
   return browserApi
     .get({ endpoint: knowledgeEndpoints.driveVideos(intId), payload: videosSchema })
-    .catch(quiet('drive_videos'));
+    .catch((cause: unknown) =>
+      isApiError(cause) && cause.kind === 'not_found'
+        ? ('absent' as const)
+        : quiet('drive_videos')(cause),
+    );
 }
 
 /** Sets (or, with null, removes) the videos folder; the answer is the folder listed and matched. */
