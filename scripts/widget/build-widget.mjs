@@ -105,9 +105,18 @@ const nextLiquid = liquidSource.replace(
 // the last few names of each kind; only files beyond them are dropped.
 const KEEP_PREVIOUS = 11;
 const prior = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, "utf8")) : {};
+// Bundles a known cached bootstrap still names, kept whatever the rotation
+// says (2026-12-02: each release pushed fd5d86cae08b out of the last N and
+// the build had to be hand-restored three times in one day).
+const PINNED = {
+  // cached bootstrap 3695cc8212d0 still loads it (2026-11-08)
+  chat: ["gotcha-shopify-chat.fd5d86cae08b.js"],
+  site: [],
+};
 const keepList = (kind, current) => {
   const before = [prior[kind], ...((prior.previous && prior.previous[kind]) || [])].filter((n) => typeof n === "string" && n && n !== current);
-  return [...new Set(before)].slice(0, KEEP_PREVIOUS);
+  const recent = [...new Set(before)].slice(0, KEEP_PREVIOUS);
+  return [...recent, ...PINNED[kind].filter((n) => n !== current && !recent.includes(n))];
 };
 const previous = { chat: keepList("chat", chatName), site: keepList("site", siteName) };
 

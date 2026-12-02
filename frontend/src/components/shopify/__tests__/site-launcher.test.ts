@@ -267,6 +267,63 @@ describe("★★ a conversation with a person reads as one (gotcha-site.js, Omer
   });
 });
 
+describe("★★ whether a bot answers reaches the chat (gotcha-site.js, Backend ai 72b121289, 02.12)", () => {
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  const answer = (body: unknown) => vi.fn(async (..._args: unknown[]) => ({ ok: true, status: 200, json: async () => body }));
+  const opened = (init: unknown, read: unknown) =>
+    vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => init })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => read });
+
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it.each([false, true])("★★ a poll passes the server's aiReplies: %s", async (value) => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer({ data: [], conversation: { isHandedOver: false, aiReplies: value } });
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.aiReplies).toBe(value);
+  });
+
+  it.each([
+    ["an older answer (no aiReplies)", { data: [], conversation: { isHandedOver: false } }],
+    ["not a boolean", { data: [], conversation: { aiReplies: "no" } }],
+  ])("★ %s passes nothing, so the chat keeps what it had", async (_name, body) => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(body);
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.aiReplies).toBeUndefined();
+  });
+
+  it("★★ opening: the read's word wins over /init's (it is the newer)", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened(
+      { data: { sessionId: "sess_1", sessionToken: "tok_1", aiReplies: true } },
+      { data: [], conversation: { aiReplies: false } },
+    );
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBe(false);
+  });
+
+  it("★ opening: /init's word when the read has none", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened({ data: { sessionId: "sess_1", sessionToken: "tok_1", aiReplies: false } }, { data: [] });
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBe(false);
+  });
+
+  it("★ opening against an older server: nothing passed", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened({ data: { sessionId: "sess_1", sessionToken: "tok_1" } }, { data: [] });
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBeUndefined();
+  });
+});
+
 describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => {
   const phone = (on: boolean) => {
     (window as any).matchMedia = vi.fn().mockImplementation((q: string) => ({

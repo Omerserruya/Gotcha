@@ -658,6 +658,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     pending: [], // optimistic sends awaiting their server echo
     conversationId: store.get("conversation"),
     awaitingReply: false,
+    // Whether a bot answers this conversation (Backend 02.12, ai 72b121289):
+    // false while a person or team holds it, or nobody was routed. Absent = true.
+    aiReplies: true,
     handedOver: false,
     ended: false,
     rateLimited: false,
@@ -1964,6 +1967,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         socket.on("visitor:conversation", function (payload) {
           if (!payload || payload.conversationId !== S.conversationId) return;
           if (payload.isHandedOver) markHandedOver();
+          setAiReplies(payload.aiReplies);
           if (payload.status === "CLOSED") S.ended = true;
           render();
         });
@@ -2012,6 +2016,29 @@ window.__gotchaShopifyChatApp = function (boot) {
     S.awaitingReply = false;
   }
 
+  // The server's word on whether a bot answers; only a boolean counts (absent =
+  // as before). Returns true when it changed what is drawn.
+  function setAiReplies(value) {
+    if (typeof value !== "boolean" || value === S.aiReplies) return false;
+    S.aiReplies = value;
+    if (!value && S.awaitingReply) { S.awaitingReply = false; return true; }
+    return false;
+  }
+
+  // The dots, with an end: whatever the server misses, "typing" never outlives
+  // TYPING_CAP_MS without a reply.
+  var TYPING_CAP_MS = 90000;
+  var AI_GRACE_REREAD_MS = 17000;
+  var typingTimer = null;
+  function startAwaiting() {
+    S.awaitingReply = true;
+    if (typingTimer) clearTimeout(typingTimer);
+    typingTimer = setTimeout(function () {
+      typingTimer = null;
+      if (S.awaitingReply) { S.awaitingReply = false; render(); }
+    }, TYPING_CAP_MS);
+  }
+
   function catchUp() {
     if (!token()) return Promise.resolve();
     var q = S.lastCursor ? "?after=" + encodeURIComponent(S.lastCursor) : "";
@@ -2025,6 +2052,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         // A poll that finds the conversation with a person stops the dots even
         // when it brings no new message (ingest renders only for new ones).
         if (data.isHandedOver && (!S.handedOver || S.awaitingReply)) { markHandedOver(); render(); }
+        if (setAiReplies(data.aiReplies)) render();
         if (data.status === "CLOSED") S.ended = true;
         ingest(data.messages || []);
       })
@@ -3277,6 +3305,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       S.conversationId = data.conversationId;
       if (S.conversationId) store.set("conversation", S.conversationId);
       S.handedOver = !!data.isHandedOver;
+      setAiReplies(data.aiReplies);
       S.ended = data.status === "CLOSED";
       ingest(data.messages || []);
       connectRealtime();
@@ -3348,6 +3377,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     S.conversationId = null;
     S.awaitingReply = false;
     S.handedOver = false;
+    S.aiReplies = true;
     S.ended = false;
     S.error = null;
     S.rateLimited = false;
@@ -3505,7 +3535,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     // The dots and "typing" stand for the bot composing a reply. Once the
     // conversation is with a person the bot does not answer, so they would
     // promise a reply nobody is writing (Omer, 28.11).
-    S.awaitingReply = !S.handedOver;
+    // Nor when nobody's bot answers this conversation: the dots would promise a
+    // reply for ever (GOTCHA's own widget showed them for 15 minutes, 02.12).
+    if (!S.handedOver && S.aiReplies) startAwaiting();
+    else S.awaitingReply = false;
     S.rateLimited = false;
     textarea.value = "";
     autoGrow();
@@ -3547,6 +3580,9 @@ window.__gotchaShopifyChatApp = function (boot) {
         // the shopper staring at a typing indicator forever.
         setTimeout(catchUp, 1500);
         setTimeout(catchUp, 6000);
+        // A conversation nobody holds turns aiReplies false only once the
+        // visitor's message is 15s old (Backend's grace for routing): one more read.
+        setTimeout(catchUp, AI_GRACE_REREAD_MS);
       })
       .catch(function (err) {
         S.awaitingReply = false;
@@ -3750,6 +3786,7 @@ window.__gotchaShopifyChatApp = function (boot) {
           S.conversationId = data.conversationId || S.conversationId;
           if (S.conversationId) store.set("conversation", S.conversationId);
           S.handedOver = !!data.isHandedOver;
+          setAiReplies(data.aiReplies);
           S.ended = data.status === "CLOSED";
           S.phase = (data.messages || []).length ? "active" : "welcome";
           ingest(data.messages || []);

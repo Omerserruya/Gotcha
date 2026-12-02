@@ -466,6 +466,10 @@ window.__gotchaSiteMount = function (opts) {
         // ({ data: [...], conversation: { isHandedOver } }). Only an explicit
         // true is "with a person"; an older answer reads as today.
         messages.handedOver = !!(res && res.conversation && res.conversation.isHandedOver === true);
+        // Whether a bot answers this conversation (Backend ai 72b121289); passed
+        // on only when the server says it, so an older answer changes nothing.
+        var ai = res && res.conversation && res.conversation.aiReplies;
+        if (typeof ai === "boolean") messages.aiReplies = ai;
         return messages;
       })
       .catch(function () { return []; });
@@ -497,6 +501,8 @@ window.__gotchaSiteMount = function (opts) {
               conversationId: d.sessionId,
               status: "OPEN",
               isHandedOver: d.isHandedOver === true || messages.handedOver === true,
+              // The read's word is the newer one; /init's when the read had none.
+              aiReplies: typeof messages.aiReplies === "boolean" ? messages.aiReplies : typeof d.aiReplies === "boolean" ? d.aiReplies : undefined,
               messages: messages,
             },
           };
@@ -564,7 +570,7 @@ window.__gotchaSiteMount = function (opts) {
       return Promise.resolve({ data: { messages: [] } });
     }
     return loadMessages(conversationId).then(function (messages) {
-      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, messages: messages } };
+      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, aiReplies: messages.aiReplies, messages: messages } };
     });
   }
 
