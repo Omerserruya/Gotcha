@@ -2061,8 +2061,13 @@ window.__gotchaShopifyChatApp = function (boot) {
         var idx = -1;
         for (var i = 0; i < S.pending.length; i++) {
           var pi = S.pending[i];
-          // An image's row is its upload's url; a text's, its words.
-          if (pi.file ? pi.mediaUrl && pi.mediaUrl === m.mediaUrl : pi.body.trim() === String(m.body || "").trim()) { idx = i; break; }
+          // A text's row is its words. An image's is an image message with the
+          // same caption: the echo carries the server's own signed link
+          // (/api/media/s/..., Backend 02.12), never the /upload url, so the
+          // url alone would leave the row waiting for ever beside its message.
+          var sameWords = pi.body.trim() === String(m.body || "").trim();
+          var isImage = !!m.mediaUrl || String(m.messageType || "").toLowerCase() === "image";
+          if (pi.file ? pi.mediaUrl && isImage && (pi.mediaUrl === m.mediaUrl || sameWords) : !isImage && sameWords) { idx = i; break; }
         }
         if (idx >= 0) S.pending.splice(idx, 1);
       } else {
@@ -3550,6 +3555,8 @@ window.__gotchaShopifyChatApp = function (boot) {
           entry.failed = true;
           entry.error = imageRefusal(err);
           if (err && err.status === 429) S.rateLimited = true;
+          // Shopify answers an expired session 401 (Backend): re-bootstrap, as a text does.
+          if (err && err.status === 401) { store.del("session"); store.del("conversation"); }
         } else if (err && err.status === 429) {
           S.rateLimited = true;
           entry.failed = true;

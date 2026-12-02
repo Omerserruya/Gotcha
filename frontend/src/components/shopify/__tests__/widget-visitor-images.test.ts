@@ -79,7 +79,7 @@ async function boot(o: Opts = {}) {
   const app = (window as any).__gotchaShopifyChatApp(state);
   app.open();
   await flush();
-  return { app, shadow, post, upload, whatsappHandoff };
+  return { app, shadow, post, upload, whatsappHandoff, storeData };
 }
 
 let opened: any[] = [];
@@ -267,6 +267,14 @@ describe("★★ sending: upload, then the message carries the image", () => {
     expect($(h, "[data-act=retry-image]")?.getAttribute("aria-label")).toBe("שליחה מחדש");
   });
 
+  it("★ Shopify's expired session (401) on the upload: the retry icon, and the session is dropped to start again", async () => {
+    const h = await boot({ images: IMAGES, uploadFails: Object.assign(new Error("session_expired"), { status: 401 }) });
+    await choose(h, file("shoe.png", "image/png"));
+    await send(h);
+    expect($(h, "[data-act=retry-image]")).toBeTruthy();
+    expect(h.storeData.session).toBeUndefined();
+  });
+
   it("★ the Shopify host's body shape (`body`, not `data`) reads the same", async () => {
     const h = await boot({ images: IMAGES, uploadFails: Object.assign(new Error("too_large"), { status: 413, body: { error: "too_large", max: 4 * MB } }) });
     await choose(h, file("shoe.png", "image/png"));
@@ -276,7 +284,7 @@ describe("★★ sending: upload, then the message carries the image", () => {
 });
 
 describe("★★ the sent image's own echo replaces its pending row, nothing else does", () => {
-  it("★★ a different message arriving keeps the image pending; its echo (same url) replaces it", async () => {
+  it("★★ a different message keeps the image pending; its echo (the server's signed link, same caption) replaces it", async () => {
     const handlers: Record<string, any> = {};
     (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
     const h = await boot({ images: IMAGES, socket: true, messages: [{ id: "m0", direction: "OUTBOUND", body: "Hi!", messageType: "text", createdAt: "2026-12-02T09:59:00Z" }] });
@@ -287,10 +295,16 @@ describe("★★ the sent image's own echo replaces its pending row, nothing els
     handlers["visitor:message"]({ conversationId: "conv1", message: { id: "m8", direction: "INBOUND", body: "", messageType: "text", createdAt: "2026-12-02T10:00:01Z" } });
     await flush();
     expect(pending()).toBe(1);
-    handlers["visitor:message"]({ conversationId: "conv1", message: { id: "m9", direction: "INBOUND", body: "", messageType: "image", mediaUrl: "https://dev.gotcha.co.il/api/uploads/abc.png", createdAt: "2026-12-02T10:00:02Z" } });
+    // Another image with other words is not this one.
+    handlers["visitor:message"]({ conversationId: "conv1", message: { id: "m8b", direction: "INBOUND", body: "a different photo", messageType: "image", mediaUrl: "/api/media/s/m8b?exp=1&sig=x", createdAt: "2026-12-02T10:00:01Z" } });
+    await flush();
+    expect(pending()).toBe(1);
+    // Backend 02.12: the echo is a RELATIVE signed path, never the /upload url.
+    handlers["visitor:message"]({ conversationId: "conv1", message: { id: "m9", direction: "INBOUND", body: "", messageType: "image", mediaUrl: "/api/media/s/m9?exp=1764700000&sig=abc", createdAt: "2026-12-02T10:00:02Z" } });
     await flush();
     expect(pending()).toBe(0);
-    expect(h.shadow.querySelector(".row[data-me='1'] img.pic")?.getAttribute("src")).toBe("https://dev.gotcha.co.il/api/uploads/abc.png");
+    const pics = Array.from(h.shadow.querySelectorAll(".row[data-me='1'] img.pic")).map((x) => x.getAttribute("src"));
+    expect(pics).toContain("https://dev.gotcha.co.il/api/media/s/m9?exp=1764700000&sig=abc");
   });
 });
 
