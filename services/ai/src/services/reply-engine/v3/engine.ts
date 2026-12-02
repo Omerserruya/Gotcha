@@ -25,6 +25,7 @@ import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE,
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
+import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -622,7 +623,7 @@ export function withoutStyleSentences(reply: string, failed: any[]): string {
 /** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
 export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
   // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff) return true;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld) return true;
   const r = String(h ?? "").trim();
   if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
@@ -848,7 +849,7 @@ const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|ow
  * picking the fit, not an edge (an outside rule's own hand-over). */
 export function resolvableHandoff(handoff: string | null, trace: Record<string, any> = {}): boolean {
   if (!handoff) return false;
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound) return false;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound || trace.ownerPriceHeld) return false;
   const h = String(handoff).trim();
   // A missing_fact the business is not bound by (a country of origin, which shade is which) is resolved first:
   // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
@@ -1828,6 +1829,26 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     }
   }
   mark("verify");
+
+  // An owner rule that holds prices back (2026-12-02, Alea: "לא לתת מחירים של התקנה בלי לבדוק איתי לפני", and the
+  // knowledge's "התקנה 400 ש״ח + מע״מ" went out three times, its claim verified against the source). Held in code
+  // (owner-price.ts): the sentences with that price go, and a person gives it (owner_rule).
+  if (out && !skipModel && out.reply) {
+    const bans = ownerPriceBans(ownerRules);
+    const storeSourced = (sentence: string) => (out!.claims ?? []).some((c: any) => {
+      const kind = sources.get(String(c?.sourceId ?? ""))?.kind;
+      const nums = String(c?.value ?? "").match(/\d+/g) ?? [];
+      return (kind === "product" || kind === "order") && nums.length > 0 && nums.every((n) => sentence.includes(n));
+    });
+    const held = heldPrice(out.reply, incoming, bans, storeSourced);
+    if (held) {
+      const words = held.cut.split(/\s+/).filter(Boolean).length;
+      const reply = words >= 3 && !/[?？]\s*$/.test(held.cut) ? held.cut : "";
+      out = { ...out, reply, claims: (out.claims ?? []).filter((c: any) => reply && reply.includes(String(c?.value ?? "").slice(0, 25))), handoff: heldPriceReason(held) };
+      handoffWhy = null;
+      (trace as any).ownerPriceHeld = { source: held.ban.source, topics: held.ban.topics, held: held.held, kept: !!reply };
+    }
+  }
 
   // A delivery question the courier cannot close (2026-11-30, replay of Teva's turn: "the order is completed, and the
   // courier has no record of it" went out with no hand-over, a dead end): what was found stands, and a person acts.

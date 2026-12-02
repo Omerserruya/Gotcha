@@ -3567,3 +3567,47 @@ describe("★ an invoice of her order: the source chain before the model (Teva, 
     expect((r.trace as any).invoice).toMatchObject({ source: "yaadpay.get_order_invoice", found: true });
   });
 });
+
+describe("★ an owner rule that holds prices back is held in code (2026-12-02, Alea: \"התקנה 400 ש״ח + מע״מ\" went out three times)", () => {
+  const KN = "### Source 1: מחירון שירותים\nהתקנה 400 ש״ח + מע״מ. משלוח עד הבית 60 ש״ח.";
+  it("the price of the named topic does not go out: an owner_rule hand-over, the rest of the reply stays", async () => {
+    H.agent = { customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] };
+    const d = deps([respond({ reply: "בשמחה! אנחנו מגיעים לכל הארץ. התקנה 400 ש״ח + מע״מ.", claims: [{ kind: "price", value: "400", sourceId: "K1" }] })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "כמה עולה התקנה?" }, d);
+    expect(String(r.reply ?? "")).not.toMatch(/400/);
+    expect((r.trace as any).ownerPriceHeld).toMatchObject({ source: "rule", topics: ["תקנ"], kept: true });
+    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner_rule: a price of/);
+    H.agent = {};
+  });
+  it("a price of another topic still goes out under a topic rule", async () => {
+    H.agent = { customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] };
+    const d = deps([respond({ reply: "משלוח עד הבית 60 ש״ח.", claims: [{ kind: "price", value: "60", sourceId: "K1" }] })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "כמה עולה משלוח?" }, d);
+    expect(String(r.reply ?? "")).toMatch(/60/);
+    expect((r.trace as any).ownerPriceHeld).toBeUndefined();
+    H.agent = {};
+  });
+});
+
+describe("owner-price: which rules hold prices, and which prices", () => {
+  it("reads a ban, its topic, a never topic and a hand-over rule about quotes", async () => {
+    const { ownerPriceBans } = await import("../services/reply-engine/v3/owner-price");
+    expect(ownerPriceBans({ rules: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"], handover: [], never: [] })).toEqual([{ topics: ["תקנ"], source: "rule", rule: "לא לתת מחירים של התקנה בלי לבדוק איתי לפני" }]);
+    expect(ownerPriceBans({ rules: ["אסור למסור מחירים ללקוחות"], handover: [], never: [] })[0].topics).toEqual([]);
+    expect(ownerPriceBans({ rules: ["don't quote prices before I approve"], handover: [], never: [] })).toHaveLength(1);
+    expect(ownerPriceBans({ rules: ["תמיד לציין מחיר משלוח"], handover: [], never: [] })).toEqual([]);
+    expect(ownerPriceBans({ rules: ["לדבר בלשון נקבה"], handover: [], never: [] })).toEqual([]);
+    // About inventing a price, not giving one: the grounding rules hold it, nothing is banned.
+    for (const r of ["לא להמציא מחירים", "לא לתת מחיר שלא מופיע באתר", "never guess a price", "מחירים רק לפי המחירון באתר, לא לנחש"]) expect(ownerPriceBans({ rules: [r], handover: [], never: [] }), r).toEqual([]);
+    expect(ownerPriceBans({ rules: [], handover: ["לקוח מבקש הצעת מחיר"], never: ["מחירי סיטונאות"] }).map((b) => [b.source, b.number ?? null])).toEqual([["never", null], ["handover", 1]]);
+  });
+  it("a hand-over rule about quotes holds a knowledge price, never the store's list price", async () => {
+    const { ownerPriceBans, heldPrice, heldPriceReason } = await import("../services/reply-engine/v3/owner-price");
+    const bans = ownerPriceBans({ rules: [], handover: ["הצעת מחיר"], never: [] });
+    const h = heldPrice("התקנה 400 ש״ח + מע״מ.", "כמה עולה?", bans)!;
+    expect(h.held).toEqual(["400 ש״ח"]);
+    expect(heldPriceReason(h)).toMatch(/^owner rule 1: /);
+    expect(heldPrice("השולחן עולה ₪1,290.", "כמה עולה השולחן?", bans, () => true)).toBeNull();
+    expect(heldPrice("אין מחיר כאן.", "מה?", bans)).toBeNull();
+  });
+});
