@@ -26,6 +26,7 @@ import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
+import { COMMITMENT_REASON } from "./commitments";
 import { contentRules, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -1766,6 +1767,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
+    // For the replay's count (2026-12-02): the draft promised a time, a visit, a hold or a call-back nothing backs.
+    const unbacked = v.failed.map((f: any) => COMMITMENT_REASON.exec(String(f.reason ?? ""))?.[1]).find(Boolean);
+    if (unbacked) (trace as any).commitment = { match: unbacked, backed: false };
     const firstOut = out;
     const firstV = v;
     lastV = v;

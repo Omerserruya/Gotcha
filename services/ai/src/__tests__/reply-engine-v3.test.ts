@@ -3776,3 +3776,29 @@ describe("★ the business's video of the product asked about (2026-12-02, Omer,
     expect((r.structuredMessages ?? []).some((m: any) => m.messageType === "video")).toBe(false);
   });
 });
+
+describe("★ a commitment no tool or knowledge backs (2026-12-02, Omer: 'tomorrow at 15:00 works' with no calendar)", () => {
+  const ASK = "אפשר להביא אליכם את זה מחר בסביבות 15:00?";
+  it("★ the drop-off confirmed with nothing behind it: asked again, and the coordination hand-over goes out", async () => {
+    const d = deps([
+      respond({ reply: "כן, מחר ב-15:00 מסתדר. נתראה!" }),
+      respond({ reply: "מישהו מהצוות יחזור אלייך לתאם את ההגעה.", handoff: "needs_human_action: coordinate a drop-off" }, "r2"),
+    ]);
+    const r = await runV3Turn(say(ASK), d);
+    expect(String(r.reply ?? "")).not.toMatch(/מסתדר|נתראה/);
+    expect((r.trace as any).reasked).toBe(true);
+    expect(JSON.stringify((r.trace as any).firstDraft)).toMatch(/commitment/);
+    expect((r.trace as any).commitment).toMatchObject({ backed: false });
+    expect(r.trace.outcome).toBe("handoff");
+    expect(String((d.generate.mock.calls[1] as any)[0].messages.at(-1).content)).toMatch(/do not confirm or promise a time/);
+  });
+  it("said again after the re-ask: the promise is cut, and with nothing left the turn hands over", async () => {
+    const d = deps([
+      respond({ reply: "כן, מחר ב-15:00 מסתדר." }),
+      respond({ reply: "כן, מחר ב-15:00 מסתדר." }, "r2"),
+    ]);
+    const r = await runV3Turn(say(ASK), d);
+    expect(String(r.reply ?? "")).not.toMatch(/מסתדר/);
+    expect(String((r.trace as any).handoffWhy ?? r.handoff ?? "")).toMatch(/commitment|claims did not check out/);
+  });
+});

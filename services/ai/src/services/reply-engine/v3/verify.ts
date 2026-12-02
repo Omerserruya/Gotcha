@@ -5,6 +5,7 @@
  */
 import { promoNotInSources, PROMO_REASON } from "./promos";
 import { wordsAddedToName } from "./cards";
+import { commitmentsIn, commitmentBacked, commitmentReason, commitmentIn, COMMITMENT_REASON } from "./commitments";
 
 export type V3ClaimKind = "price" | "stock" | "status" | "material" | "size" | "action" | "fact";
 export interface V3Claim { kind: V3ClaimKind; value: string; sourceId: string }
@@ -222,6 +223,9 @@ export function statesUndeclared(reason: string, sentence: string): boolean {
   if (dt) return [...datesIn(sentence, true)].some((k) => k.replace("-", ".") === dt[1]) || String(sentence ?? "").toLowerCase().includes(dt[1].toLowerCase());
   const pr = PROMO_REASON.exec(String(reason ?? ""));
   if (pr) return String(sentence ?? "").toLowerCase().includes(pr[1].toLowerCase()) || (pr[1].length > 3 && String(sentence ?? "").replace(/\s+/g, "").includes(pr[1].replace(/\s+/g, "")));
+  const cm = COMMITMENT_REASON.exec(String(reason ?? ""));
+  // The check already found her asking to come (or the match would not be there): a plain yes with a time counts here.
+  if (cm) return !!commitmentIn(sentence, "להגיע") || String(sentence ?? "").includes(cm[1].slice(0, 40));
   const l = LINK_REASON.exec(String(reason ?? ""));
   if (l) return (String(sentence ?? "").match(LINK) ?? []).some((x) => linkKey(x) === l[1]);
   const m = /^the reply states an? (\w+) it did not declare/.exec(String(reason ?? ""));
@@ -357,6 +361,13 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   const reply = String(i.reply ?? "");
   const actionOk = (i.claims ?? []).some((c) => c.kind === "action" && !checkClaim(c, i.sources));
   if (DONE_ACTION.test(reply) && !actionOk && !i.handoff) failed.push({ reason: "the reply says something was done, and no tool did it" });
+  // A time, a visit, a hold or a call-back promised with nothing of this turn behind it (2026-12-02, Omer: "tomorrow at
+  // 15:00 works" with no calendar tool and nothing in the knowledge). A hand-over does not excuse it: the line still
+  // promises.
+  const checkedClaims = (i.claims ?? []).filter((c) => !checkClaim(c, i.sources));
+  for (const c of commitmentsIn(reply, i.customerSaid ?? "")) {
+    if (!commitmentBacked(c.sentence, i.sources, checkedClaims)) { failed.push({ reason: commitmentReason(c.match) }); break; }
+  }
   // A material the business's own data contradicts fails whatever was declared (2026-11-23, prod replay: "משטח הבמבוק
   // עשוי מעץ" went out though the product says "בסיס : פרספקס").
   const evidence = [...i.sources.values()].filter((x) => x.kind === "product" || x.kind === "knowledge").map((x) => x.text).join("\n");
