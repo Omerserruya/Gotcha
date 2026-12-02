@@ -302,7 +302,12 @@ async function withHandoff(tenantId: string, config: WebchatConfig, offline = fa
     brand,
     promotions: promotions.map(({ id: _id, ...p }) => ({ ...p, currency: promotionCurrency })),
     // visitorImages (2026-12-02): the widget shows its attach button only when this is here.
-    features: { ...base.features, whatsappHandoff: !!target, waHandoffMode, visitorImages: visitorImagesFeature() },
+    // waNudge (2026-12-02): offer WhatsApp once after N visitor messages; only where the button itself shows, and only
+    // when the business set it (absent is off).
+    features: {
+      ...base.features, whatsappHandoff: !!target, waHandoffMode, visitorImages: visitorImagesFeature(),
+      ...(target && waHandoffMode !== "off" && config.ux.whatsapp.nudgeAfterTurns ? { waNudge: { afterTurns: config.ux.whatsapp.nudgeAfterTurns } } : {}),
+    },
     ...(target ? { whatsapp: { label: handoffButtonLabel(lang) } } : {}),
   };
 }
