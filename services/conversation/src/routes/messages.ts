@@ -400,14 +400,22 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     if (!found) { res.status(404).json({ error: "Conversation not found" }); return; }
     const conversation = await ensureChannelAccount(found);
     if (!conversation.channelAccount) { res.status(400).json({ error: "Channel not configured" }); return; }
+    const channel = conversation.channel || "WHATSAPP";
+    // Browser-delivered channels (2026-12-02, Omer: an agent's image into the website chat was refused with
+    // "Channel not configured"): a webchat account's credentials are the widget's config, with no access token,
+    // and there is no provider to call. As in the text route, the row IS the delivery: written SENT, it reaches
+    // the visitor over the visitor socket (signed link) and on her next read. No reply window, no queue.
+    const browserDelivered = channel === "WEBCHAT" || channel === "SHOPIFY_LIVE_CHAT";
 
-    const rawCreds = conversation.channelAccount.credentials;
-    const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
-    if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
+    if (!browserDelivered) {
+      const rawCreds = conversation.channelAccount.credentials;
+      const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
+      if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
 
-    // The window first: a refused send stores no file and no row (B7).
-    const refused = await replyWindowRefusal(conversation as any);
-    if (refused) { res.status(refused.status).json(refused.body); return; }
+      // The window first: a refused send stores no file and no row (B7).
+      const refused = await replyWindowRefusal(conversation as any);
+      if (refused) { res.status(refused.status).json(refused.body); return; }
+    }
 
     // Parse multipart form data manually using built-in approach
     const contentType = req.headers["content-type"] || "";
@@ -458,7 +466,6 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     fs.writeFileSync(filePath, fileBuffer);
 
     const mediaUrl = `${UPLOADS_BASE_URL}/${savedName}`;
-    const channel = conversation.channel || "WHATSAPP";
 
     // The job carries the STORED path, never a public /api/uploads link: the
     // outgoing worker signs a short-lived /api/media/s link at send time
@@ -468,6 +475,28 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
 
     // A person sent it: the AI stops here until it is returned (human_replied).
     await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
+
+    if (browserDelivered) {
+      const reopen = reopenOnSend(conversation, req.user as any);
+      if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
+      // create() emits message:new to the inbox and on the bus; the visitor relay signs the media for the widget.
+      const message = await messageService.create({
+        tenantId: req.tenantId!,
+        conversationId,
+        direction: "OUTBOUND",
+        body: caption || "",
+        messageType,
+        channel,
+        senderName: req.user!.email,
+        mediaUrl,
+        fileName: originalName,
+        metadata: { media: uploadMediaFacts(mimeType, (fileBuffer as Buffer).length, originalName) },
+        status: "SENT",
+      });
+      await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date(), updatedAt: new Date() } });
+      res.status(201).json({ data: message });
+      return;
+    }
 
     const message = await messageService.create({
       tenantId: req.tenantId!,
