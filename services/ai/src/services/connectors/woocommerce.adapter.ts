@@ -27,7 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches, indexedFacts } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1054,6 +1054,73 @@ export async function loadWooCatalogue(credentials: Record<string, any>, config:
     .map((p: any) => ({ id: String(p.id), name: String(p.name), permalink: typeof p.permalink === "string" ? p.permalink : null, slug: typeof p.slug === "string" ? p.slug : null }));
 }
 
+/** A connection's store base, auth and catalogue language, or null (the read-only helpers below). */
+function storeOf(credentials: Record<string, any>, config: Record<string, any>, lang: string | null): { auth: string; base: string; storeUrl: string; lang: string | null } | null {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  return { auth: `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`, base: `${storeUrl}/wp-json/wc/v3`, storeUrl, lang: productLanguage({}, config) ? lang : null };
+}
+/** The ids read live within `ms`, or null when the store is late (the caller then says what the index holds). */
+async function liveByIds(st: { auth: string; base: string; storeUrl: string; lang: string | null }, ids: string[], ms: number): Promise<Map<string, any> | null> {
+  if (!ids.length) return new Map();
+  const LATE = Symbol("late");
+  const got = await Promise.race([wooProductsByIds(st.auth, st.base, st.storeUrl, ids, st.lang).catch(() => null), new Promise<typeof LATE>((r) => setTimeout(() => r(LATE), ms).unref?.())]);
+  if (got === LATE || !Array.isArray(got)) return null;
+  return new Map(got.map((p: any) => [String(p?.id), p]));
+}
+const stockWord = (s: unknown) => (s === "instock" || s === "onbackorder" ? "in stock" : "out of stock");
+const priceText = (v: unknown) => (v != null && String(v) !== "" && Number(v) > 0 ? ` - ${String(v)}` : "");
+
+/**
+ * "Which X are in stock" (2026-12-02, Amazonas): every product of the category the ask names, from the store's index,
+ * grouped by its sub-category, as one context block; price and stock read live by id within `liveMs` (Omer: a stock
+ * statement comes only from the catalogue), else the index's last sync, said so. Null when there is no index or the
+ * ask names no category. Read-only.
+ */
+export async function wooCategoryOverview(tenantId: string, credentials: Record<string, any>, config: Record<string, any>, query: string, lang: string | null, liveMs: number): Promise<{ title: string; text: string; ids: string[]; live: boolean } | null> {
+  const st = storeOf(credentials, config, lang);
+  if (!st) return null;
+  const storeKey = wooIndexStoreKey(st.storeUrl, st.lang);
+  const ov = await categoryOverview({ tenantId, storeKey, query, perGroup: 12 }).catch(() => null);
+  if (!ov || !ov.groups.length) return null;
+  const ids = [...new Set(ov.groups.flatMap((g) => g.items.map((i) => i.productId)))].slice(0, 100);
+  const live = await liveByIds(st, ids, liveMs);
+  const lines = ov.groups.map((g) => {
+    const items = g.items
+      .map((i) => { const p = live?.get(i.productId); return { title: String(p?.name ?? i.title), price: p ? p.price : i.price, stock: p ? p.stock_status : i.stock }; })
+      .filter((i) => stockWord(i.stock) === "in stock");
+    return `- ${g.path.join(" > ")} (${items.length} in stock of ${g.total}): ${items.length ? items.map((i) => `${i.title}${priceText(i.price)}`).join("; ") : "none in stock"}`;
+  });
+  const title = `In stock now, the store's category "${ov.anchors.join(" / ")}" by its sub-categories (${live ? "read from the store now" : "the catalogue as last synced"})`;
+  return { title, text: lines.join("\n"), ids, live: !!live };
+}
+
+/**
+ * What is in stock on the same shelf as products the turn found out of stock (2026-12-02, Amazonas: the snake bedding
+ * was sold out and three reptile substrates in stock beside it were never offered). Read live within `liveMs`; null
+ * when nothing is found or the store is late.
+ */
+export async function wooInStockSiblings(tenantId: string, credentials: Record<string, any>, config: Record<string, any>, productIds: string[], lang: string | null, liveMs: number): Promise<{ title: string; text: string; ids: string[] } | null> {
+  const st = storeOf(credentials, config, lang);
+  if (!st || !productIds.length) return null;
+  const storeKey = wooIndexStoreKey(st.storeUrl, st.lang);
+  const found = (await Promise.all(productIds.slice(0, 2).map((id) => inStockSiblings({ tenantId, storeKey, productId: id, limit: 6 }).catch(() => [])))).flat();
+  const seen = new Set<string>(productIds.map(String));
+  const sib = found.filter((x) => !seen.has(x.productId) && seen.add(x.productId));
+  if (!sib.length) return null;
+  const live = await liveByIds(st, sib.map((x) => x.productId), liveMs);
+  if (!live) return null;
+  const rows = sib.map((x) => ({ x, p: live.get(x.productId) })).filter((r) => r.p && stockWord(r.p.stock_status) === "in stock");
+  if (!rows.length) return null;
+  return {
+    title: `In stock now on the same shelf ("${rows[0].x.category}") as the out-of-stock product`,
+    text: rows.map((r) => `- ${String(r.p.name)}${priceText(r.p.price)} (in stock)`).join("\n"),
+    ids: rows.map((r) => r.x.productId),
+  };
+}
+
 /**
  * The store's own category names in one language, from the same cache the category search reads (fresh 6h, stale up
  * to 24h): what a customer's word is matched against when no fixed product word is in the message (reply-engine v3,
@@ -1240,7 +1307,9 @@ async function productsWithin(deadline: number, o: { auth: string; base: string;
   console.log(`[woo-search] index live read late (over ${left} ms): ${facts.length} product(s) from the index, no price or stock`);
   return facts.map((f) => ({ id: /^\d+$/.test(f.productId) ? Number(f.productId) : f.productId, name: f.title, categories: f.categories.map((name) => ({ name })), short_description: f.docText.slice(0, 600), from_index: true }));
 }
-const indexLiveBudgetMs = (): number => { const n = Number(process.env.PRODUCT_INDEX_LIVE_BUDGET_MS); return Number.isFinite(n) && n >= 0 ? n : 1800; };
+// 6 s (2026-12-02, Omer: the bot waits for the catalogue; at 1.8 s Amazonas' slow store answered late and the products
+// went out with no price or stock).
+const indexLiveBudgetMs = (): number => { const n = Number(process.env.PRODUCT_INDEX_LIVE_BUDGET_MS); return Number.isFinite(n) && n >= 0 ? n : 6000; };
 
 /**
  * list_products with the store's index (PRODUCT_INDEX_SEARCH on): keyword and meaning every time, fused; a category

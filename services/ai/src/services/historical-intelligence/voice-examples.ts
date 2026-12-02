@@ -242,11 +242,14 @@ const ASKS_FOR_FACTS = /(?<![\u0590-\u05FF])(?:כמה|מחיר|המחיר|עול
  * (Alea proof, 2026-11-24: the voice said "usually 5 words" and the bot's median stayed 16, because anything with a
  * digit, a list or a product was exempt and the limit was 15.)
  */
-export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string; floor?: number } = {}): boolean {
+export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string; floor?: number; listAsk?: boolean } = {}): boolean {
   if (!medianWords || medianWords <= 0 || ctx.handedOff) return false;
   const text = String(reply ?? "");
   const n = text.split(/\s+/).filter(Boolean).length;
   if (n <= tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
+  // "Which X are in stock" answered from the store's shelf (2026-12-02, Amazonas: her people write 4 words; the answer
+  // is a list of kinds and names): up to 4 times the limit.
+  if (ctx.listAsk && n <= 4 * tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   const carriesFacts = /\d/.test(text) || /\n\s*(?:[-•*]|\d+[.)])\s/.test(text) || (ctx.candidateCount ?? 0) > 0 || !!ctx.listAppended;
   // Facts on a facts question, up to 1.5 times the limit (2026-12-01, Smoovee replay: 26 to 38 words with a digit went
   // out as "facts" against her people's 5); never for a how or why question, whose answer is an explanation.

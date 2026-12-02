@@ -39,8 +39,8 @@ import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOO
 import { productQuestionLine } from "../engine";
 import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
-import { TASK_BUDGET, prefetchTimeoutMs, v3Models, type TaskType } from "./flags";
-import { keywordCues, embeddingCues, smallTalk, taskType, type Cues } from "./cues";
+import { TASK_BUDGET, prefetchTimeoutMs, productWaitMs, v3Models, type TaskType } from "./flags";
+import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cues } from "./cues";
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
@@ -52,7 +52,7 @@ import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
-import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText } from "../../connectors/woocommerce.adapter";
+import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
 import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
 import { BANNER_SOURCE_TYPE } from "../../site-banners.service";
 import { businessLanguage } from "../../business-language";
@@ -150,6 +150,10 @@ export interface V3Deps {
   coreMap?: (tenantId: string) => Promise<PartSystem[]>;
   /** The tool names a connected integration offers. Optional: the default reads the adapter registry. */
   toolsOf?: (slug: string) => string[];
+  /** A category ask's whole shelf, by sub-category, from the store's index (price and stock live within ms). Optional. */
+  overview?: (tenantId: string, query: string, locale: string, ms: number) => Promise<{ title: string; text: string; ids: string[]; live: boolean } | null>;
+  /** What is in stock on the shelf of products found out of stock. Optional. */
+  siblings?: (tenantId: string, productIds: string[], locale: string, ms: number) => Promise<{ title: string; text: string; ids: string[] } | null>;
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
@@ -194,6 +198,16 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     if (!conn?.credentials) return null;
     const zones = await wooShippingRates(conn.credentials, conn.config ?? {}).catch(() => null);
     return zones ? shippingRatesText(zones) : null;
+  },
+  overview: async (tenantId, query, locale, ms) => {
+    const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
+    if (!conn?.credentials) return null;
+    return wooCategoryOverview(tenantId, conn.credentials, conn.config ?? {}, query, locale, ms);
+  },
+  siblings: async (tenantId, ids, locale, ms) => {
+    const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
+    if (!conn?.credentials) return null;
+    return wooInStockSiblings(tenantId, conn.credentials, conn.config ?? {}, ids, locale, ms);
   },
   readCatalogue: async (tenantId, turn, locale) => {
     if ((turn as any)?.provider !== "woocommerce") return null;
@@ -855,6 +869,21 @@ export function resolveInstruction(why: string, partLeft = false): string {
     "saying it still has to be checked or that someone will get back. Set handoff only with one of its allowed codes, when that is really true.";
 }
 
+/** An ask about the business itself: its hours, being open, its address or how to get there, a visit, its phone. */
+export const BUSINESS_FACTS_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נפתחים|נסגר|סגורים|סגור|כתובת|מיקום|איפה\s+(?:אתם|נמצאים|החנות|העסק)|להגיע|לבוא|לקפוץ|לבקר|ביקור|חנות\s+פיזית|טלפון)(?![\u0590-\u05FF])|\b(?:hours|open|opening|closed?|address|located|location|visit|come (?:by|over|to the (?:shop|store))|phone)\b/iu;
+/** The words the business's contact facts are written in, searched beside the customer's own. */
+export const BUSINESS_FACTS_QUERY = "שעות פעילות כתובת יצירת קשר טלפון opening hours address contact";
+/** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
+export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>): Promise<string> {
+  const safe = (x: string) => Promise.resolve().then(() => search(x)).then((v) => String(v ?? ""), () => "");
+  const [mine, facts] = await Promise.all([safe(q), safe(BUSINESS_FACTS_QUERY)]);
+  const split = (t: string) => String(t ?? "").split(/^(?=### Source \d+: )/m).filter((x) => /^### Source \d+: /.test(x));
+  const title = (x: string) => x.slice(0, x.indexOf("\n") < 0 ? x.length : x.indexOf("\n")).replace(/^### Source \d+: /, "").replace(/\s*\(weak match[^)]*\)\s*$/, "").trim();
+  const seen = new Set<string>();
+  const out = [...split(facts).slice(0, 2), ...split(mine)].filter((x) => { const k = title(x); if (seen.has(k)) return false; seen.add(k); return true; });
+  return out.length ? out.join("") : mine;
+}
+
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
@@ -957,7 +986,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // and the answer the catalogue text gives, "סמובי אלכסה מתאימה לתמי 4", was never read): it answers or follows up
   // the conversation, so the knowledge and the store are read for it.
   // Only when it has no cue of its own: a short question ("מה שעות הפעילות?") keeps its own cues and budget.
-  const shortFollowUp = !answersBot && !kw0.knowledge && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && /[\p{L}\p{N}]/u.test(incoming);
+  // A bare "?" or "מצאת?" asks again (2026-12-02, Amazonas: its question mark cued the knowledge alone, so it was not a
+  // follow-up, nothing was searched, and the reply was "בשמחה!"): a question mark alone is no cue of its own.
+  const bareAgain = String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 2 && !KNOWLEDGE_CUE.test(incoming);
+  const shortFollowUp = !answersBot && (!kw0.knowledge || bareAgain) && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && (/[\p{L}\p{N}]/u.test(incoming) || bareAgain && /\?/.test(incoming));
   const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || !!storePlatform, why: [...kw0.why, "short_follow_up"] } : kw0;
   // A word of the store's own (2026-11-25, live-build replay, Tehila: "מה לגבי סוליקה בנדנה גינס?" cued no product, no
   // search ran, and it was handed over; "בנדנה" is her category): when no fixed product word is in the message, the
@@ -1038,7 +1070,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // toward that product's title (2026-11-29, replay: "קריסטל או פטאל" searched with the shimmer's title found the
   // shimmer again). With no product read of its own, the focus title still goes with the words.
   const focusRead = !!focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce";
-  const query = (aboutFocus && focusTitle ? focusTitle : focusRead ? searchText : [searchText, focus].filter(Boolean).join(" ")).slice(0, 400);
+  // A short follow-up searches with what it follows (2026-12-02, Amazonas: "מצאת?" after "snake bedding" searched the
+  // store for "מצאת" and the reply sent her to the site's search box).
+  const productText = shortFollowUp ? standaloneQuery(searchText, history as any[], input.replay?.asOf ? new Date(input.replay.asOf).getTime() : d.now(), true) : searchText;
+  const query = (aboutFocus && focusTitle ? focusTitle : focusRead ? productText : [productText, focus].filter(Boolean).join(" ")).slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
@@ -1082,8 +1117,52 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // than the replay's clock, so no follow-up was ever folded there; live, the two are the same).
   const turnAt = input.replay?.asOf ? new Date(input.replay.asOf).getTime() : d.now();
   const knowledgeQuery = standaloneQuery(searchText, history as any[], turnAt, shortFollowUp);
-  const firstDeps: PrefetchDeps = knowledgeQuery !== searchText && !aboutFocus ? { ...pdeps, knowledge: (q) => pdeps.knowledge(q === query ? query.replace(searchText, knowledgeQuery).slice(0, 400) : q) } : pdeps;
-  const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps });
+  const firstDeps0: PrefetchDeps = knowledgeQuery !== searchText && !aboutFocus ? { ...pdeps, knowledge: (q) => pdeps.knowledge(q === query ? query.replace(searchText, knowledgeQuery).slice(0, 400) : q) } : pdeps;
+  // The business's own facts on an hours, address or visit ask (2026-12-02, Amazonas: "מה שעות הפתיחה?" was handed over
+  // as missing and "אפשר לבוא לראות את החיות בחנות?" asked which day, with the hours in "על העסק ויצירת קשר"; a search for
+  // her words ranked 370 imported Q&As above it): the same knowledge search for the business's contact facts too, its
+  // best two sources first.
+  const firstDeps: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge) } : firstDeps0;
+  // A category ask's whole shelf (2026-12-02, Amazonas: "איזה זוחלים יש כרגע במלאי?" was answered from the category's
+  // newest six, a tarantula and a hermit crab among them, or from the knowledge when the slow store was late, and
+  // differently every time): every product of the category the ask names, grouped by sub-category, from the store's
+  // index; price and stock read live by id. Beside the prefetch; null for an ask that names no category.
+  const wantShelf = !skipModel && router === "main" && storePlatform === "woocommerce" && cues.products && !aboutFocus && !!d.overview;
+  const overviewP = wantShelf
+    ? Promise.race([
+      d.overview!(input.tenantId, searchText, locale, Math.max(1000, productWaitMs() - 1500)).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), productWaitMs())),
+    ])
+    : Promise.resolve(null);
+  // A product ask waits for the store (2026-12-02, Omer: "שיחכה לתשובה"): never an answer from the knowledge alone
+  // because the product read was late.
+  const pf = await prefetch({ cues, query, timeoutMs: prefetchTimeoutMs(), deps: firstDeps, ...(cues.products ? { productTimeoutMs: productWaitMs() } : {}) });
+  const shelf = await overviewP;
+  const shelfTrace: Record<string, unknown> = {};
+  if (shelf?.text) {
+    pf.blocks.unshift({ id: "C1", title: shelf.title.slice(0, 200), text: shelf.text.slice(0, 4000) });
+    pf.sources.set("C1", { id: "C1", kind: "product", text: shelf.text });
+    shelfTrace.shelf = { live: shelf.live, items: shelf.ids.length };
+  }
+  // Out of stock, and nothing found in stock (2026-12-02, Amazonas: the snake bedding was sold out; three reptile
+  // substrates in stock on its own shelf were never offered): what is in stock on that product's shelf.
+  if (!skipModel && router === "main" && storePlatform === "woocommerce" && d.siblings && !shelf) {
+    const stockOfBlock = (id: string) => { try { return String(JSON.parse(pf.sources.get(id)?.text ?? "{}")?.stock_status ?? ""); } catch { return ""; } };
+    const prods = pf.blocks.filter((b) => /^P\d+$/.test(b.id));
+    // The best match is out of stock (the search's first; the others may be anything that shares a word).
+    const outIds = prods.slice(0, 2).filter((b) => stockOfBlock(b.id) === "outofstock").map((b) => { try { return String(JSON.parse(pf.sources.get(b.id)!.text).id ?? ""); } catch { return ""; } }).filter((x) => /^\d+$/.test(x));
+    if (outIds.length && prods[0] && stockOfBlock(prods[0].id) === "outofstock") {
+      const sib = await Promise.race([
+        d.siblings(input.tenantId, outIds, locale, Math.max(1000, productWaitMs() - 2000)).catch(() => null),
+        new Promise<null>((r) => setTimeout(() => r(null), productWaitMs())),
+      ]);
+      if (sib?.text) {
+        pf.blocks.push({ id: "C2", title: sib.title.slice(0, 200), text: sib.text.slice(0, 3000) });
+        pf.sources.set("C2", { id: "C2", kind: "product", text: sib.text });
+        shelfTrace.siblings = sib.ids.length;
+      }
+    }
+  }
   mark("prefetch");
   live();
 
@@ -1264,6 +1343,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
+  Object.assign(trace as any, shelfTrace);
   // How many inbound rows this turn took (a message split across rows, a burst).
   (trace as any).inboundCount = (picked as any[]).length || 1;
   if (aboutFocus) (trace as any).focusAsk = true;
@@ -1589,7 +1669,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
       // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR })) {
+      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text })) {
         st.push(lengthReason(Number(voiceMedian), voiceExamples));
         (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
       }
@@ -1993,10 +2073,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
     reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
   }
-  if (handoff && input.closedHours) {
-    const when = (locale === "he" ? input.closedHours.nextOpeningText?.he : input.closedHours.nextOpeningText?.en) ?? null;
-    if (when) reply = `${reply} ${locale === "he" ? `נציג יהיה זמין ${when}.` : `A person is available ${when}.`}`;
-  }
+  // No availability sentence here (2026-12-02, prod Amazonas 96013: "נציג יהיה זמין היום בשעה 10:00." and then the
+  // owner's "נציג אנושי יחזור אליך בשעות פעילות"): the hand-over path (escalateToHuman) adds the one line, the owner's
+  // own copy first, the next opening time otherwise.
   // The last gate, on the text as it will go out, after every transform (2026-11-24, replay 12: a question that beat the
   // hand-over, the answer that dropped it and the strip beside the line all skipped the team and push-back checks).
   // A team, transfer, push-back or unbacked done sentence is dropped; with nothing real left, the line goes alone with

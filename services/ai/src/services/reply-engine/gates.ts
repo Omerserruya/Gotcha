@@ -96,7 +96,7 @@ const NO_INFO = /אין (?:לי|לנו)(?: כאן)? (?:מידע|פרטים|פי�
 // a strong complaint, a damaged item, a late order. Not for a tool that failed,
 // a discount, instalments or care details: those are answered after a lookup. What
 // is truly not there after the lookup is the hand-over too (Omer 2026-11-23).
-const ASKS_FOR_PERSON = /(?<![\u0590-\u05FF])(?:נציג|נציגה|נציגים|בן אדם|בנאדם|אדם אמיתי|מישהו אמיתי|אנושי|אנושית|לדבר עם (?:מישהו|מישהי|מנהל|מנהלת|אחראי)|תעבירו אותי|להעביר אותי|מנהל|מנהלת)(?![\u0590-\u05FF])|\b(?:human|real person|representative|agent|someone real|talk to (?:a|someone)|manager|speak to)\b/iu;
+const ASKS_FOR_PERSON = /(?<![\u0590-\u05FF])(?:[ולה]{0,2}(?:נציג|נציגה|נציגים)|בן אדם|בנאדם|אדם אמיתי|מישהו אמיתי|אנושי|אנושית|לדבר עם (?:מישהו|מישהי|מנהל|מנהלת|אחראי)|תעבירו אותי|תעביר אותי|תעבירי אותי|להעביר אותי|מנהל|מנהלת)(?![\u0590-\u05FF])|\b(?:human|real person|representative|agent|someone real|talk to (?:a|someone)|manager|speak to)\b/iu;
 // Damage, prod replay 2026-11-16: "לא מחוברים", "מפורק", "חסר" (a missing part) and
 // "הגיע הרוס" were missed, so a damaged delivery was argued out of its handoff
 // three times and became team questions. "חסר במלאי" is stock, not damage.
@@ -125,7 +125,20 @@ export function knowledgeHazard(incoming: string, knowledge: string): boolean {
   return warnings.some((w) => mine.filter((m) => w.includes(m)).length >= 2);
 }
 /** For v3's checks before the model (2026-11-23): she asks for a person; a damaged or broken item. */
-export const asksForPerson = (t: string) => ASKS_FOR_PERSON.test(String(t ?? ""));
+/**
+ * Words about a person that ask for none (2026-12-02, prod Amazonas f4e2e: "אתה נציג אנושי? ) אל תעביר אותי לנציג
+ * אנושי(" was handed over before the model): she asks whether the bot is a person ("אתה נציג?", "are you human?"), or
+ * says NOT to transfer her ("אל תעביר אותי לנציג", "לא צריך נציג", "don't transfer me"). Cut out before the check.
+ */
+const PERSON_NOT_ASKED = new RegExp([
+  // Is it a person: "אתה/את/זה (נציג|בן אדם|אנושי|בוט...)", "האם אני מדבר עם (נציג|בוט)".
+  "(?<![\\u0590-\\u05FF])(?:האם\\s+)?(?:אתה|את|אתם|זה|זו)\\s+(?:[\\u0590-\\u05FF]+\\s+){0,1}?(?:נציג|נציגה|בן\\s+אדם|בנאדם|אדם|אנושי|אנושית|אמיתי|אמיתית|בוט|רובוט|מחשב)(?:\\s+(?:אנושי|אנושית|אמיתי|אמיתית))?",
+  "(?<![\\u0590-\\u05FF])(?:אני\\s+)?מדבר(?:ת)?\\s+עם\\s+(?:נציג|נציגה|בן\\s+אדם|בוט|רובוט)(?:\\s+(?:אנושי|אנושית|אמיתי|אמיתית))?\\s*\\?",
+  // Not to: "אל/לא/בלי/אין צורך ... (תעביר|להעביר|נציג)".
+  "(?<![\\u0590-\\u05FF])(?:אל|לא|בלי|אין\\s+צורך|לא\\s+צריך|לא\\s+צריכה|לא\\s+רוצה)\\s+(?:[\\u0590-\\u05FF\"'׳״]+\\s+){0,4}?(?:תעביר|תעבירי|תעבירו|להעביר|מעביר|נציג|נציגה|אנושי|בן\\s+אדם)[^.!?\\n()]{0,30}",
+  "\\b(?:are you (?:a |an )?(?:human|real|person|bot|robot|ai)\\b[^.!?\\n]*|(?:do not|don'?t|no need to|never) (?:transfer|pass|connect|hand)[^.!?\\n]*|(?:no|without) (?:human|agent|representative)\\b[^.!?\\n]*)",
+].join("|"), "giu");
+export const asksForPerson = (t: string) => ASKS_FOR_PERSON.test(String(t ?? "").replace(PERSON_NOT_ASKED, " "));
 /**
  * Damage only: the item itself is broken, torn, missing a part or does not work. Not lateness or non-arrival ("עדיין
  * לא קיבלתי", "לא הגיע", "איחור") and not a complaint's tone: those are in STRONG_CASE for the hand-over gates, and

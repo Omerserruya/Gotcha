@@ -2866,10 +2866,11 @@ describe("★ A: a wider search before handing over for something not found (202
     expect((r.trace as any).followUpQuery).toBe("מה הכתובת של החנות ומתי נפתח?");
   });
   it("★ looked for her words only, then a hand-over for what was not found: one wider search, and the answer from it", async () => {
-    const knowledge = vi.fn().mockResolvedValueOnce("כתובת: רחוב הרצל 1.").mockResolvedValueOnce("שעות פעילות: ראשון עד חמישי.");
+    // An hours ask also searches the business's contact facts (2026-12-02): her words and the facts first, then the wider one.
+    const knowledge = vi.fn().mockResolvedValueOnce("כתובת: רחוב הרצל 1.").mockResolvedValueOnce("כתובת: רחוב הרצל 1.").mockResolvedValueOnce("שעות פעילות: ראשון עד חמישי.");
     const d = deps([respond({ reply: "", handoff: "missing_fact: opening hours not listed" }), respond({ reply: "פתוחים ראשון עד חמישי." }, "r2")], { knowledge });
     const r = await runV3Turn(hoursTurn(), d);
-    expect(knowledge).toHaveBeenCalledTimes(2);
+    expect(knowledge).toHaveBeenCalledTimes(3);
     expect(String((d.generate.mock.calls[1] as any)[0].messages.at(-1).content)).toMatch(/wider search[\s\S]*ראשון עד חמישי/);
     expect((r.trace as any).lookedBeforeHandoff).toMatchObject({ knowledge: true, wider: true, found: 1, query: expect.stringContaining("ומתי נפתח?") });
     expect(r.handoff).toBeNull();
@@ -2887,7 +2888,8 @@ describe("★ A: a wider search before handing over for something not found (202
     const knowledge = vi.fn(async () => "כתובת: רחוב הרצל 1.");
     const d = deps([respond({ reply: "", handoff: "person_requested: wants a person" })], { knowledge });
     const r = await runV3Turn(hoursTurn(), d);
-    expect(knowledge).toHaveBeenCalledTimes(1);
+    // Her words and the business's contact facts (an hours ask), and no wider search.
+    expect(knowledge).toHaveBeenCalledTimes(2);
     expect((r.trace as any).lookedBeforeHandoff).toBeUndefined();
   });
 });
