@@ -17,6 +17,7 @@
  * and must not leak billing or configuration state.
  */
 
+import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER } from "../services/visitor-image.service";
 import { Router, Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
 import crypto from "crypto";
@@ -340,7 +341,7 @@ router.post("/bootstrap", bootstrapLimiter, async (req: Request, res: Response) 
           // The business's wordmark on the bubble and pop-up (design 7).
           brand: await brandOf(channel.tenantId).catch(() => null),
           // The store chat offers the wa.me link only (W2: "leave your number" is the web chat's).
-          features: { ...widget.features, whatsappHandoff: !!waTarget, waHandoffMode: waTarget ? "code" : "off" },
+          features: { ...widget.features, whatsappHandoff: !!waTarget, waHandoffMode: waTarget ? "code" : "off", visitorImages: visitorImagesFeature() },
         },
       },
     });
@@ -589,8 +590,15 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
   if (!ctx) return;
   try {
     const { session, channel } = ctx;
-    const raw = (req.body as any)?.body;
-    if (typeof raw !== "string" || !raw.trim()) {
+    // An image (2026-12-02): { mediaUrl, messageType: "image" } from POST /upload, with an optional caption as body.
+    const mediaUrl = (req.body as any)?.mediaUrl;
+    const withImage = mediaUrl != null && mediaUrl !== "";
+    if (withImage && (req.body as any)?.messageType !== "image") {
+      res.status(400).json({ error: "messageType must be image" });
+      return;
+    }
+    const raw = typeof (req.body as any)?.body === "string" ? (req.body as any).body : withImage ? "" : (req.body as any)?.body;
+    if (typeof raw !== "string" || (!raw.trim() && !withImage)) {
       res.status(400).json({ error: "empty_message" });
       return;
     }
@@ -600,13 +608,19 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
       res.status(413).json({ error: "message_too_large" });
       return;
     }
-    const body = sanitizeUntrusted(raw, { wrap: false, maxLength: MAX_VISITOR_MESSAGE_CHARS });
-    if (!body.trim()) {
+    const body = raw ? sanitizeUntrusted(raw, { wrap: false, maxLength: MAX_VISITOR_MESSAGE_CHARS }) : "";
+    if (!body.trim() && !withImage) {
       res.status(400).json({ error: "empty_message" });
       return;
     }
 
     const conversation = await findOrCreateConversation(session, channel, true);
+    // Only an image this same conversation uploaded: never an outside link or another chat's file.
+    const image = withImage ? await visitorImageFor(conversation.id, mediaUrl) : null;
+    if (withImage && !image) {
+      res.status(400).json({ error: "media_not_yours" });
+      return;
+    }
     const context = normalizeStorefrontContext((req.body as any)?.context);
 
     // Client-supplied id makes the send idempotent: a retry after a flaky
@@ -627,9 +641,10 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
           senderId: session.visitorId,
           senderDisplayName: conversation.customerName ?? "Shopper",
           timestamp: new Date().toISOString(),
-          contentType: "text",
-          body,
-          messageType: "text",
+          contentType: image ? "image" : "text",
+          body: image ? body.trim() || IMAGE_PLACEHOLDER : body,
+          messageType: image ? "image" : "text",
+          ...(image ? { mediaUrl: String(mediaUrl), mimeType: image.mimeType } : {}),
           metadata: { storefront: context },
         },
       },
@@ -646,7 +661,7 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
     });
 
     // The language the shopper wrote in, for the widget to switch to (W10).
-    res.json({ data: { accepted: true, conversationId: conversation.id, clientId, locale: visitorLocaleOf(body) } });
+    res.json({ data: { accepted: true, conversationId: conversation.id, clientId, locale: body.trim() ? visitorLocaleOf(body) : null } });
   } catch (err) {
     console.error("[shopify-chat] message error:", (err as Error)?.message);
     res.status(500).json({ error: "unavailable" });
@@ -657,6 +672,32 @@ function normalizeClientId(raw: unknown): string {
   if (typeof raw === "string" && /^[A-Za-z0-9_-]{6,48}$/.test(raw)) return raw;
   return crypto.randomBytes(8).toString("hex");
 }
+
+// ─── POST /upload - a shopper's image (2026-12-02) ───────────
+//
+// multipart `file`, the session as X-Visitor-Token (or sessionToken), like every route here. JPEG, PNG, WebP or GIF
+// (from the bytes), at most visitorImages.maxBytes; metadata removed and stored under a random name by the
+// conversation service (visitor-image.service.ts). The url then goes with POST /message { mediaUrl, messageType:
+// "image" }, and only this conversation may send it. 413 too_large { max }, 415 unsupported_type, 401 session_expired.
+
+router.post("/upload", messageLimiter, async (req: Request, res: Response) => {
+  const ctx = await requireVisitor(req, res);
+  if (!ctx) return;
+  try {
+    if (!String(req.headers["content-type"] ?? "").startsWith("multipart/form-data")) { res.status(400).json({ error: "multipart_required" }); return; }
+    const { file, truncated } = await readUpload(req);
+    if (truncated) { res.status(413).json({ error: "too_large", max: visitorImagesFeature().maxBytes }); return; }
+    if (!file || !file.length) { res.status(400).json({ error: "no_file" }); return; }
+    const conversation = await findOrCreateConversation(ctx.session, ctx.channel, true);
+    const stored = await storeVisitorImage(file);
+    if (!stored.ok) { res.status(stored.status).json({ error: stored.error, ...(stored.max ? { max: stored.max } : {}) }); return; }
+    await rememberVisitorImage(conversation.id, stored);
+    res.json({ data: { url: stored.url, mediaId: stored.url.split("/").pop(), mimeType: stored.mimeType, byteSize: stored.byteSize } });
+  } catch (err) {
+    console.error("[shopify-chat] upload error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
 
 // ─── GET /messages - poll / reconnect ────────────────────────
 
@@ -735,6 +776,8 @@ async function loadVisibleMessages(
     assistantName: channel.config.welcome.assistantName,
     shopDomain: channel.config.shopDomain ?? "",
     channelAccountId: channel.id,
+    // Signs an image's visitor link (2026-12-02).
+    tenantId,
   };
   return rows
     .map((m) => projectVisitorMessage(m, projectionContext))

@@ -19,6 +19,8 @@ import {
   handoffPendingKey, phoneHandoffLimitKeys, type HandoffPending } from "@chatcenter/shared";
 import crypto from "crypto";
 import { sanitizeVisitorName, sanitizeUntrusted } from "../services/prompt-sanitizer.service";
+import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER, visitorBody } from "../services/visitor-image.service";
+import { visitorMediaUrl } from "@chatcenter/shared";
 import { recordWebchatSeen, hostOf, handoffTarget, mintHandoffRef, connectedWooStore, brandOf, waHandoffModeFor, phoneHandoffTemplate } from "../services/website-widget.service";
 import { answeringEmployee } from "../services/widget-assignment.service";
 import { continueOnWhatsapp, conversationRef, overLimit } from "../services/whatsapp-continue.service";
@@ -299,7 +301,8 @@ async function withHandoff(tenantId: string, config: WebchatConfig, offline = fa
     nameSource: employeeName ? "employee" : "custom",
     brand,
     promotions: promotions.map(({ id: _id, ...p }) => ({ ...p, currency: promotionCurrency })),
-    features: { ...base.features, whatsappHandoff: !!target, waHandoffMode },
+    // visitorImages (2026-12-02): the widget shows its attach button only when this is here.
+    features: { ...base.features, whatsappHandoff: !!target, waHandoffMode, visitorImages: visitorImagesFeature() },
     ...(target ? { whatsapp: { label: handoffButtonLabel(lang) } } : {}),
   };
 }
@@ -807,12 +810,45 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
 });
 
 // POST /api/embedded-chat/message - Send a message (public)
+/**
+ * POST /upload (multipart: file, sessionId, sessionToken) -> { url, mediaId, mimeType, byteSize } (2026-12-02)
+ * A visitor's image: JPEG, PNG, WebP or GIF (read from the bytes), at most visitorImages.maxBytes, its metadata
+ * removed and stored under a random name by the conversation service (visitor-image.service.ts). The url is then sent
+ * with POST /message { mediaUrl, messageType: "image" }, and only this conversation may send it.
+ * 413 too_large { max }, 415 unsupported_type, 404 session, 429 (the message limiter).
+ */
+router.post("/upload", messageLimiter, async (req: Request, res: Response) => {
+  try {
+    if (!String(req.headers["content-type"] ?? "").startsWith("multipart/form-data")) { res.status(400).json({ error: "multipart_required" }); return; }
+    const { file, truncated, fields } = await readUpload(req);
+    if (truncated) { res.status(413).json({ error: "too_large", max: visitorImagesFeature().maxBytes }); return; }
+    const conversation = await visitorConversationOrCreate(String(fields.sessionId ?? ""), fields.sessionToken, req);
+    if (!conversation) { res.status(404).json({ error: "session" }); return; }
+    if (!file || !file.length) { res.status(400).json({ error: "no_file" }); return; }
+    const stored = await storeVisitorImage(file);
+    if (!stored.ok) { res.status(stored.status).json({ error: stored.error, ...(stored.max ? { max: stored.max } : {}) }); return; }
+    await rememberVisitorImage(conversation.id, stored);
+    res.json({ data: { url: stored.url, mediaId: stored.url.split("/").pop(), mimeType: stored.mimeType, byteSize: stored.byteSize } });
+  } catch (err) {
+    console.error("Embedded chat upload error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
+
 router.post("/message", messageLimiter, async (req: Request, res: Response) => {
   try {
-    const { sessionId, visitorId, body, sessionToken } = req.body;
+    const { sessionId, visitorId, sessionToken } = req.body;
+    // An image (2026-12-02): { mediaUrl, messageType: "image" } from POST /upload, with an optional caption as body.
+    const mediaUrl = req.body?.mediaUrl;
+    const withImage = mediaUrl != null && mediaUrl !== "";
+    const body = typeof req.body?.body === "string" ? req.body.body : withImage ? "" : req.body?.body;
 
-    if (!sessionId || typeof sessionId !== "string" || !body || typeof body !== "string") {
+    if (!sessionId || typeof sessionId !== "string" || typeof body !== "string" || (!body && !withImage)) {
       res.status(400).json({ error: "sessionId and body are required" });
+      return;
+    }
+    if (withImage && req.body?.messageType !== "image") {
+      res.status(400).json({ error: "messageType must be image" });
       return;
     }
 
@@ -824,8 +860,8 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
       res.status(413).json({ error: "Message too large" });
       return;
     }
-    const safeBody = sanitizeUntrusted(body, { wrap: false, maxLength: MAX_BODY_LENGTH });
-    if (!safeBody.trim()) {
+    const safeBody = body ? sanitizeUntrusted(body, { wrap: false, maxLength: MAX_BODY_LENGTH }) : "";
+    if (!safeBody.trim() && !withImage) {
       res.status(400).json({ error: "body is empty after normalisation" });
       return;
     }
@@ -833,6 +869,12 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
     const conversation = await visitorConversationOrCreate(sessionId, sessionToken, req);
     if (!conversation) {
       res.status(404).json({ error: "Session not found" });
+      return;
+    }
+    // Only an image this same conversation uploaded: never an outside link or another chat's file.
+    const image = withImage ? await visitorImageFor(conversation.id, mediaUrl) : null;
+    if (withImage && !image) {
+      res.status(400).json({ error: "media_not_yours" });
       return;
     }
     // Closed for silence by the bot-idle rule ("write again and we'll carry on
@@ -857,9 +899,10 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
           senderId: conversation.customerExternalId || visitorId || "visitor",
           senderDisplayName: conversation.customerName || "Visitor",
           timestamp: new Date().toISOString(),
-          contentType: "text",
-          body: safeBody,
-          messageType: "text",
+          contentType: image ? "image" : "text",
+          body: image ? safeBody.trim() || IMAGE_PLACEHOLDER : safeBody,
+          messageType: image ? "image" : "text",
+          ...(image ? { mediaUrl: String(mediaUrl), mimeType: image.mimeType } : {}),
           // The page the visitor wrote from (W9: the product they are looking
           // at on a store's site). Lookup keys only, re-resolved before use.
           ...(req.body?.context ? { metadata: { storefront: normalizeStorefrontContext(req.body.context) } } : {}),
@@ -871,7 +914,7 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
     // The language the visitor wrote in (null when too short to tell): the
     // widget switches its strings to it and asks POST /texts for the
     // merchant's texts in it (W10).
-    res.json({ data: { messageId: externalMessageId, locale: visitorLocaleOf(safeBody) } });
+    res.json({ data: { messageId: externalMessageId, locale: safeBody.trim() ? visitorLocaleOf(safeBody) : null } });
   } catch (err) {
     console.error("Embedded chat message error:", (err as Error)?.message);
     res.status(500).json({ error: "Failed to send message" });
@@ -909,6 +952,8 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
         senderName: true,
         createdAt: true,
         metadata: true,
+        messageType: true,
+        mediaUrl: true,
       },
     });
 
@@ -931,8 +976,10 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
       : [];
     const staffName = new Map(staff.map((u) => [u.email, u.name]));
     res.json({
-      data: messages.map(({ metadata, senderName, ...m }) => ({
+      data: messages.map(({ metadata, senderName, mediaUrl, ...m }) => ({
         ...m,
+        // An image, both ways (2026-12-02): a short-lived signed path for this message, never the stored one.
+        ...(mediaUrl ? { mediaUrl: visitorMediaUrl({ id: m.id, mediaUrl }, conversation.tenantId) ?? undefined, body: visitorBody(m.body, true) } : {}),
         // A person's first name only, never their email.
         senderName: visitorSenderName(senderName),
         ...visitorAuthor({ direction: m.direction, senderName }, staffName.get(senderName ?? "")),
