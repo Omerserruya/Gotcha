@@ -1131,7 +1131,8 @@ export function cleanSearchArgs<T extends Record<string, any>>(args: T, incoming
   if (ea.audience && !AUDIENCE_WORDS.test(String(incoming ?? ""))) delete ea.audience;
   const whole = String(incoming ?? "").trim();
   if (typeof ea.query === "string" && (ea.query.trim() === whole || ea.query.length > 60)) {
-    const words = (ea.query.match(/[\p{L}\p{N}'׳-]{2,}/gu) ?? []).filter((w: string) => !SEARCH_FILLER.has(w.toLowerCase()));
+    // A size is one word (2026-12-02, Amazonas: "טרריום של 45×45×60" searched "עולה טרריום 45 45" and lost the 60).
+    const words = (ea.query.match(/\d+(?:[.,]\d+)?(?:\s*[×xX*]\s*\d+(?:[.,]\d+)?)+|[\p{L}\p{N}'׳-]{2,}/gu) ?? []).map((w: string) => w.replace(/\s+/g, "").replace(/^[והבלמש](?=[A-Za-z])/, "")).filter((w: string) => !SEARCH_FILLER.has(w.toLowerCase()));
     ea.query = words.slice(0, 4).join(" ") || ea.query;
   }
   return ea;
@@ -1142,7 +1143,7 @@ const AUDIENCE_WORDS = /(?<![\u0590-\u05FF])[ו]?(?:לגבר|לגברים|לבע
 const SEARCH_FILLER = new Set(["היי", "הי", "שלום", "אהלן", "אני", "מחפשת", "מחפש", "מחפשים", "רוצה", "רוצים", "צריכה", "צריך", "יש", "לכם", "לך", "את", "של", "על", "עם", "זה", "אם", "בבקשה", "תודה",
   // Question words name no product (2026-11-25, Tehila: "מה לגבי סוליקה בנדנה גינס?" searched "מה לגבי סוליקה בנדנה" and
   // lost "גינס" to the four-word cap).
-  "מה", "לגבי", "האם", "איזה", "איזו", "אילו", "כמה", "גם", "עוד", "קצת", "בעצם", "what", "about", "is", "there", "any",
+  "מה", "לגבי", "האם", "איזה", "איזו", "אילו", "כמה", "עולה", "עולים", "גם", "עוד", "קצת", "בעצם", "what", "about", "is", "there", "any",
   "hi", "hello", "i", "am", "looking", "for", "want", "need", "do", "you", "have", "please", "the", "a"]);
 /** A how-to or video ask, for the link fallback. */
 const HOWTO_LINK_ASK = /(?<![\u0590-\u05FF])[וה]?(?:סרטון|סרטונים|הדרכה|מדריך|קישור|לינק)(?![\u0590-\u05FF])|\b(?:video|tutorial|guide|link)\b/iu;

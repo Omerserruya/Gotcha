@@ -110,7 +110,9 @@ export function itemsOf(out: any): any[] {
   return r && typeof r === "object" && out?.ok !== false ? [r] : [];
 }
 
-export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number; deps: PrefetchDeps }): Promise<PrefetchResult> {
+export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number; deps: PrefetchDeps;
+  /** The product read's and the focus read's own bound (flags.productWaitMs); the general bound when absent. */
+  productTimeoutMs?: number }): Promise<PrefetchResult> {
   const blocks: ContextBlock[] = [];
   const sources = new Map<string, V3Source>();
   const ms: Record<string, number> = {};
@@ -119,7 +121,7 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
   const kHeads: PrefetchResult["knowledge"] = [];
   const timed = async <T,>(k: string, run: () => Promise<T>) => {
     const t0 = Date.now();
-    const r = await withTimeout(run().catch(() => LATE as any), i.timeoutMs);
+    const r = await withTimeout(run().catch(() => LATE as any), (k === "products" || k === "focus") && i.productTimeoutMs ? Math.max(i.timeoutMs, i.productTimeoutMs) : i.timeoutMs);
     ms[k] = Date.now() - t0;
     if (r === LATE) { late.push(k); return null; }
     return r as T;

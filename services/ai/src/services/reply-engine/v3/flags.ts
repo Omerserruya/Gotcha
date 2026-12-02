@@ -31,3 +31,13 @@ export function v3Models(fallbackMain: string, env: NodeJS.ProcessEnv = process.
     micro: String(env.ENGINE_V3_MICRO_MODEL || "").trim() || "gpt-5-nano",
   };
 }
+
+/**
+ * How long a product, stock or category ask waits for the store (2026-12-02, Omer: "שיחכה לתשובה": a slower correct
+ * answer beats a fast guess; Amazonas' store answers in 1.7-2.7 s and the 2.5 s bound left the list out). The product
+ * read and the product in focus wait this long; the knowledge keeps the general bound.
+ */
+export function productWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.ENGINE_V3_PRODUCT_WAIT_MS);
+  return Number.isFinite(n) && n >= 500 && n <= 15000 ? n : 8000;
+}

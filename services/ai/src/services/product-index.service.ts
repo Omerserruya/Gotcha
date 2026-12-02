@@ -530,6 +530,101 @@ export async function categoryCandidates(opts: { tenantId: string; storeKey: str
   ].slice(0, limit);
 }
 
+// ── A category ask's overview ───────────────────────────────────────────
+
+export interface OverviewItem { productId: string; title: string; price: string | null; stock: string | null }
+export interface OverviewGroup { path: string[]; total: number; items: OverviewItem[] }
+export interface CategoryOverview { anchors: string[]; groups: OverviewGroup[] }
+
+/**
+ * The most specific category of a product inside a set of products: among its categories whose products all sit in
+ * `within`, the one nested in the most of its other categories (a sub-category of a sub-category), the larger one on a
+ * tie (a sales or "popular" shelf is small and seldom nested). Null when none is inside `within`.
+ */
+function innermost(cats: string[], members: Map<string, Set<string>>, within: Set<string>, skip: Set<string>): string | null {
+  const inside = (c: string) => { const m = members.get(c); return !!m && m.size > 0 && [...m].every((id) => within.has(id)); };
+  const strictlyIn = (a: string, b: string) => { const A = members.get(a)!, B = members.get(b)!; return A.size < B.size && [...A].every((id) => B.has(id)); };
+  let best: { c: string; depth: number; size: number } | null = null;
+  for (const c of cats) {
+    if (skip.has(c) || !inside(c)) continue;
+    const depth = cats.filter((d) => d !== c && members.has(d) && strictlyIn(c, d)).length;
+    const size = members.get(c)!.size;
+    if (!best || depth > best.depth || (depth === best.depth && size > best.size)) best = { c, depth, size };
+  }
+  return best?.c ?? null;
+}
+/** The categories that hold a product's group, widest first, for its path ("חיות אקזוטיות > לטאות"). */
+function groupPath(cats: string[], group: string, members: Map<string, Set<string>>, skip: Set<string>): string[] {
+  const G = members.get(group)!;
+  const holds = cats.filter((c) => c !== group && !skip.has(c) && members.has(c) && [...G].every((id) => members.get(c)!.has(id)) && members.get(c)!.size > G.size);
+  return [...holds.sort((a, b) => members.get(b)!.size - members.get(a)!.size), group];
+}
+
+/**
+ * "Which X are in stock" over the WHOLE category, from the index alone (2026-12-02, Amazonas: "איזה זוחלים יש כרגע
+ * במלאי?" read the category's newest six live, a tarantula and a hermit crab among them, or nothing when the slow store
+ * was late, and the answer changed every time). Every product of the category the ask names, grouped by its own
+ * sub-category, so the model sees the shelf's structure (lizards, snakes, tortoises, spiders, equipment) and lists
+ * only what really is the kind asked. Ids, titles and the index's snapshots: the caller reads price and stock live
+ * when the store answers in time. Null when the ask names no category, or the category holds fewer than 3 products.
+ */
+export async function categoryOverview(opts: { tenantId: string; storeKey: string; query: string; perGroup?: number }): Promise<CategoryOverview | null> {
+  const words = contentStems(opts.query);
+  if (!words.length || words.length > 3) return null;
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return null; }
+  if (!rows.length) return null;
+  const members = new Map<string, Set<string>>();
+  for (const r of rows) for (const c of r.categories ?? []) { if (!members.has(c)) members.set(c, new Set()); members.get(c)!.add(r.productId); }
+  const catWords = new Map([...members.keys()].map((c) => [c, stemsOf(c)]));
+  // Every word of the ask is a category word (else it names a product, not a shelf).
+  if (!words.every((w) => [...catWords.values()].some((s) => s.has(w)))) return null;
+  const all = [...members.keys()].filter((c) => words.every((w) => catWords.get(c)!.has(w)));
+  const named = all.length ? all : [...members.keys()].filter((c) => words.some((w) => catWords.get(c)!.has(w)));
+  // The widest of them: a shelf inside another named one ("ציוד לזוחלים" inside "זוחלים") is a group, not an anchor.
+  const inside = (a: string, b: string) => { const A = members.get(a)!, B = members.get(b)!; return A.size <= B.size && a !== b && [...A].every((id) => B.has(id)) && (A.size < B.size || a > b); };
+  const anchors = named.filter((a) => !named.some((b) => inside(a, b)));
+  const within = new Set<string>(anchors.flatMap((c) => [...members.get(c)!]));
+  if (within.size < 3) return null;
+  const skip = new Set(anchors);
+  const byGroup = new Map<string, { path: string[]; rows: Loaded["rows"] }>();
+  for (const r of rows) {
+    if (!within.has(r.productId)) continue;
+    const cats = r.categories ?? [];
+    const g = innermost(cats, members, within, skip);
+    const key = g ?? anchors.find((a) => cats.includes(a)) ?? anchors[0];
+    if (!byGroup.has(key)) byGroup.set(key, { path: g ? groupPath(cats, g, members, skip) : [key], rows: [] });
+    byGroup.get(key)!.rows.push(r);
+  }
+  const per = Math.max(1, opts.perGroup ?? 12);
+  const groups = [...byGroup.values()].map((g) => ({
+    path: g.path,
+    total: g.rows.length,
+    items: g.rows.filter((r) => inStockSnap(r.stockSnapshot ?? null)).slice(0, per).map((r) => ({ productId: r.productId, title: r.title, price: r.priceSnapshot ?? null, stock: r.stockSnapshot ?? null })),
+  })).sort((a, b) => b.items.length - a.items.length || b.total - a.total);
+  return { anchors, groups };
+}
+
+/**
+ * The products in stock on the same shelf as one that is not (2026-12-02, Amazonas: the snake bedding was out of
+ * stock, and three reptile substrates in stock on its own shelf were never offered). Its innermost category's other
+ * products, in-stock snapshot only; the caller reads them live. [] when it has no category or none is in stock.
+ */
+export async function inStockSiblings(opts: { tenantId: string; storeKey: string; productId: string; limit?: number }): Promise<Array<{ productId: string; title: string; category: string }>> {
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return []; }
+  const me = rows.find((r) => r.productId === String(opts.productId));
+  if (!me || !(me.categories ?? []).length) return [];
+  const members = new Map<string, Set<string>>();
+  for (const r of rows) for (const c of r.categories ?? []) { if (!members.has(c)) members.set(c, new Set()); members.get(c)!.add(r.productId); }
+  const everyone = new Set(rows.map((r) => r.productId));
+  const shelf = innermost(me.categories, members, everyone, new Set());
+  if (!shelf) return [];
+  const ids = members.get(shelf)!;
+  return rows.filter((r) => ids.has(r.productId) && r.productId !== me.productId && inStockSnap(r.stockSnapshot ?? null))
+    .slice(0, Math.max(1, opts.limit ?? 6)).map((r) => ({ productId: r.productId, title: r.title, category: shelf }));
+}
+
 // ── Query rewrite ───────────────────────────────────────────────────────
 
 /** The store's own words: every category name, then the words of its titles (no digits, no stop words), deduped. */
