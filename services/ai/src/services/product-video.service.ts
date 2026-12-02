@@ -14,7 +14,9 @@
  *             manifest holds where each cached file is and the tenant's cache size (cap: VIDEO_CACHE_CAP_BYTES).
  */
 import { prisma } from "@chatcenter/shared";
-import { listFolderVideos, type DriveIntegration, type DriveVideo } from "./google-drive.service";
+// Types only at load: google-drive.service pulls the file parser (pdf-parse), which the reply engine must not load on
+// every turn's import; the Drive listing is imported when a video folder is read.
+import type { DriveIntegration, DriveVideo } from "./google-drive.service";
 
 export interface VideoCacheEntry { fileId: string; md5: string | null; upload: string; bytes: number; lastSentAt: string }
 export interface VideoFile {
@@ -118,7 +120,7 @@ const prismaDb: Db = {
     const seen = new Set<string>();
     return rows.filter((r) => !seen.has(r.productId) && seen.add(r.productId));
   },
-  list: (integration, folderId) => listFolderVideos(integration, folderId),
+  list: async (integration, folderId) => (await import("./google-drive.service")).listFolderVideos(integration, folderId),
 };
 let db: Db = prismaDb;
 /** Test seam. Call with no argument to restore. */
