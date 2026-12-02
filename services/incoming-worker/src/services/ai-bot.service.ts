@@ -30,6 +30,8 @@ import { v3QueueEnabled } from "@chatcenter/shared/src/lib/v3-turn";
  */
 
 import axios from "axios";
+import path from "path";
+import { deliverProductVideo, aiVideoClient } from "./product-video-delivery";
 import {
   prisma,
   getOutboundAdapter,
@@ -626,6 +628,28 @@ export async function processAIBot(
   // content was already resolved and validated by the AI service - the
   // worker only owns the write and the realtime fan-out.
   for (const extra of result.structuredMessages ?? []) {
+    // The business's video of the product (2026-12-02): cached on the uploads volume, sent per the channel's limits.
+    if (extra.messageType === "video") {
+      const video = (extra.metadata as any)?.video;
+      if (video?.fileId && video?.productId) {
+        await deliverProductVideo(
+          { tenantId, conversationId, channel: sendContext.channel, credentials: sendContext.credentials, accountId: sendContext.channelAccountExternalId, recipientId: sendContext.recipientId, video, caption: String(extra.body ?? "") },
+          {
+            ai: aiVideoClient(AI_SERVICE_URL, INTERNAL_SERVICE_KEY, axios),
+            uploadsDir: process.env.UPLOADS_DIR || path.resolve(process.cwd(), "uploads"),
+            createMessage: (data) => prisma.message.create({ data: data as any }),
+            updateMessage: async (id, data) => { await prisma.message.update({ where: { id }, data: data as any }); },
+            publish: async (message) => {
+              await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: message.createdAt } });
+              await publishEvent({ event: "message:new", tenantId, data: { message, conversationId, channel: sendContext.channel } });
+            },
+            adapter: getOutboundAdapter(sendContext.channel) as any,
+            publicBaseUrl: process.env.PUBLIC_URL || null,
+          },
+        );
+      }
+      continue;
+    }
     try {
       const structured = await prisma.message.create({
         data: {
