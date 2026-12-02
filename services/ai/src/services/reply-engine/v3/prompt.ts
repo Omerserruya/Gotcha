@@ -16,7 +16,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.5";
+export const V3_PROMPT_VERSION = "reply-engine-v3.6";
 
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
@@ -83,6 +83,9 @@ Rules:
 - A broken or damaged item: answer from the policy, add "בינתיים מומלץ להפסיק להשתמש בזה.", and hand over
   (needs_human_action). Never say it is a defect, and never promise a refund, a replacement or a repair.
 - A late order: read its status first (a tool); only if it is really stuck: handoff.
+- An invoice or a receipt of her order: the code reads her order and its invoice for you (a block "The invoice of the
+  customer's order" or "The customer's invoice"): do what it says. A sentence in the knowledge about how invoices are
+  usually sent does not answer a customer who asks for hers or says she did not get a proper one.
 - A photo from the customer: look at it. Identify what you can (a product, a model, its size or base) and use it as the
   customer's own detail: search for what fits it. Say only what the photo clearly shows; if it is unclear, ask one
   question. A photo of damage or a fault: describe what you see without judging it, never say it is a defect and never

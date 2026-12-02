@@ -1020,6 +1020,11 @@ export async function executeAdapterTool(opts: {
    * Set only by server code (the onboarding employee test), never from args.
    */
   actingFor?: { userId: string; reason: string };
+  /**
+   * The provider's answer as it came, for server code that reads fields a model must not see (the Hyp adapter reads
+   * its payment id from a WooCommerce order's meta). Set only by server code, never from args.
+   */
+  keepRaw?: boolean;
 }): Promise<
   | { ok: true; result: unknown }
   // `failure` says WHICH KIND of not-ok this is, set at each return site where
@@ -1359,6 +1364,12 @@ export async function executeAdapterTool(opts: {
     if (slug === "shopify") {
       const { redactPrivateShopifyData } = await import("./shopify-safe-output");
       result = redactPrivateShopifyData(result);
+    }
+    // A WooCommerce order's meta (payment token, card digits, the payment query string with the buyer's name) and its
+    // private fields never become prompt; its invoice link is kept as invoice_url (2026-12-02, woo-safe-output.ts).
+    if (slug === "woocommerce" && !opts.keepRaw) {
+      const { redactPrivateWooData } = await import("./woo-safe-output");
+      result = redactPrivateWooData(result);
     }
     // The store answered: a firewall note from an earlier call no longer holds.
     if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId);

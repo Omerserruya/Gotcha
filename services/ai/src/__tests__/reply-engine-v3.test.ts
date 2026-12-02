@@ -3511,3 +3511,57 @@ describe("★ Smoovee replay round (2026-12-01): hedges on the final reply, dash
     expect(tooLongForVoice(w(16), 5, { incoming: "איך המעצור עוזר בלישה? כמה הוא עולה?", floor: VOICE_LENGTH_FLOOR })).toBe(true);
   });
 });
+
+describe("★ an invoice of her order: the source chain before the model (Teva, conversation of 27.11, 5 turns)", () => {
+  const LINK = "https://pay.hyp.co.il/p3/?action=PrintHesh&type=EZCOUNT&signature=abc123";
+  const T1 = "היי, לא שלחתם חשבונית מס קבלה אלא מסמך אחר שאיננו רשמי. נא לשלוח לי חשבונית, [שם] 058-0000000";
+  const order = { id: 9101, number: "9101", status: "completed", total: "212.00", invoice_url: LINK, line_items: [] };
+  const coreMap = vi.fn(async () => [{ part: "ecommerce", slug: "woocommerce", source: "inferred", reason: "", reasonCode: "inferred_default" }, { part: "payments", slug: null, source: "unmapped", reason: "", reasonCode: "none_chosen" }, { part: "shipping", slug: "baldar", source: "inferred", reason: "", reasonCode: "inferred_default" }]);
+  const adapterWith = (o: any) => vi.fn(async (c: any) => (/list_customer_orders|get_order/.test(c.toolFunctionName) ? { ok: true, result: /list/.test(c.toolFunctionName) ? [o] : o } : { ok: true, result: [] }));
+  it("T1: her latest order is read in her scope and the link on it is sent; no hand-over", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "baldar" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972580000000" };
+    const adapter = adapterWith(order);
+    const d = deps([respond({ reply: `הנה החשבונית של הזמנה 9101: ${LINK}`, claims: [] })], { adapter, coreMap, toolsOf: () => [], knowledge: vi.fn(async () => "החשבונית נשלחת במייל לאחר המשלוח."), images: vi.fn(async () => []) });
+    const r = await runV3Turn(say(T1), d);
+    const read = (adapter.mock.calls as any[]).find((c) => c[0].toolFunctionName === "woocommerce.list_customer_orders");
+    expect(read?.[0].accessScope).toBe("customer");
+    expect((r.trace as any).invoice).toMatchObject({ source: "order", found: true });
+    const first = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(first).toContain("The invoice of the customer's order 9101");
+    expect(first).toContain("Which system serves each part");
+    expect(r.reply).toContain("pay.hyp.co.il");
+    expect(r.reply).not.toContain(HAND);
+    expect(r.reply).not.toContain("להפסיק להשתמש");
+  });
+  it("T4 \"מסמך לא תקין\": no stop-use line; a reply without the link is asked again once and the link goes", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972580000000" };
+    H.history = [
+      { direction: "INBOUND", body: T1, createdAt: new Date(Date.now() - 60_000) },
+      { direction: "OUTBOUND", body: "החשבונית נשלחת במייל לאחר המשלוח.", createdAt: new Date(Date.now() - 50_000) },
+      { direction: "INBOUND", body: "מסמך לא תקין", createdAt: new Date() },
+    ];
+    const adapter = adapterWith(order);
+    const d = deps([
+      respond({ reply: "מצטערים על זה. נטפל בבירור החשבונית.", claims: [], handoff: "needs_human_action: invoice" }),
+      respond({ reply: `מצטערים על זה. זו החשבונית של הזמנה 9101: ${LINK}`, claims: [] }, "r2"),
+    ], { adapter, coreMap, toolsOf: () => [], knowledge: vi.fn(async () => "החשבונית נשלחת במייל לאחר המשלוח."), images: vi.fn(async () => []) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מסמך לא תקין" }, d);
+    expect((r.trace as any).invoice).toMatchObject({ found: true });
+    expect((r.trace as any).invoiceAskedAgain).toBe(true);
+    expect(r.reply).toContain("pay.hyp.co.il");
+    expect(r.reply).not.toContain("להפסיק להשתמש");
+    expect(r.reply).not.toContain(HAND);
+  });
+  it("no link on the order: the connected invoice system is called by the order's id", async () => {
+    H.stores = [{ integration: { slug: "woocommerce" } }, { integration: { slug: "yaadpay" } }];
+    H.conv = { channel: "WHATSAPP", customerExternalId: "972580000000" };
+    const adapter = vi.fn(async (c: any) => (c.toolFunctionName === "yaadpay.get_order_invoice" ? { ok: true, result: { found: true, invoice_url: "https://pay.hyp.co.il/p/?signed=1" } } : /orders|get_order/.test(c.toolFunctionName) ? { ok: true, result: [{ ...order, invoice_url: undefined }] } : { ok: true, result: [] }));
+    const d = deps([respond({ reply: "החשבונית: https://pay.hyp.co.il/p/?signed=1", claims: [] })], { adapter, coreMap, toolsOf: (s: string) => (s === "yaadpay" ? ["yaadpay.get_order_invoice"] : []), knowledge: vi.fn(async () => ""), images: vi.fn(async () => []) });
+    const r = await runV3Turn(say("אפשר חשבונית על ההזמנה שלי?"), d);
+    const call = (adapter.mock.calls as any[]).find((c) => c[0].toolFunctionName === "yaadpay.get_order_invoice");
+    expect(call?.[0]).toMatchObject({ args: { order_id: "9101" }, accessScope: "customer" });
+    expect((r.trace as any).invoice).toMatchObject({ source: "yaadpay.get_order_invoice", found: true });
+  });
+});

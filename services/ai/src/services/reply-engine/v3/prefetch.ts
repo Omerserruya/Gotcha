@@ -43,13 +43,15 @@ export const LATE = Symbol("late");
 // sale window Woo gives; they were dropped here, so no sale date ever reached the model.
 const KEEP = ["id", "name", "title", "body_html", "descriptionHtml", "variations", "product_variations", "default_attributes", "price", "regular_price", "sale_price", "on_sale", "date_on_sale_from", "date_on_sale_to", "currency", "stock_status", "stock_quantity", "inventory_quantity", "availableForSale",
   "permalink", "url", "handle", "short_description", "description", "attributes", "variants", "options", "categories", "status", "number", "order_number",
-  "date_created", "created_at", "total", "line_items", "shipping", "tracking", "fulfillment_status", "financial_status", "date_paid", "date_completed"];
+  "date_created", "created_at", "total", "line_items", "shipping", "tracking", "fulfillment_status", "financial_status", "date_paid", "date_completed",
+  // The order's own invoice link (2026-12-02, woo-safe-output.ts).
+  "invoice_url"];
 const strip = (s: string) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 // A product's own text is where shades, undertones and materials are written (2026-11-23, replay: NE'A's shade
 // descriptions sat past the old 400-character cut): descriptions keep 1,500 characters, other strings 400.
 const LONG_TEXT = new Set(["description", "short_description", "body_html", "descriptionHtml"]);
 /** A link's keys: kept whole, and decoded, so the model copies the letters, never a run of %-escapes. */
-const LINK_KEYS = new Set(["permalink", "url"]);
+const LINK_KEYS = new Set(["permalink", "url", "invoice_url"]);
 /**
  * A link as a reader writes it (2026-11-28, prod replay, chanivainberger: a Hebrew permalink is six characters an
  * escape per letter, past the 400-character cut; the model copied a link cut mid-escape, "%d7a7", and the claim

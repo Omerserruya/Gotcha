@@ -23,7 +23,9 @@ import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
 import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
-import { executeAdapterTool } from "../../connectors/integration-framework";
+import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
+import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
+import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
 import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
@@ -144,12 +146,18 @@ export interface V3Deps {
   shippingRates?: (tenantId: string, platform: "woocommerce" | "shopify") => Promise<string | null>;
   /** The store's catalogue read now, when this process holds none (bounded by the caller). */
   readCatalogue: (tenantId: string, turn: CardTurn, locale: string) => Promise<ShownProduct[] | null>;
+  /** Which system serves each part of the business (part-systems.ts). Optional: the default reads it. */
+  coreMap?: (tenantId: string) => Promise<PartSystem[]>;
+  /** The tool names a connected integration offers. Optional: the default reads the adapter registry. */
+  toolsOf?: (slug: string) => string[];
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
   embed: (inputs) => generateEmbeddings({ tenantId, inputs, feature: "reply_engine_v3_cues" }),
   knowledge: (t, q, a) => defaultKnowledge(t, q, a),
   adapter: executeAdapterTool,
+  coreMap: (t) => getBusinessCoreMap(t),
+  toolsOf: (slug) => { try { return (getAdapter(slug)?.tools() ?? []).map((x) => x.name); } catch { return []; } },
   runTools: runToolRound,
   now: () => Date.now(),
   markSideEffect: async (turnId, kind) => { const f = (shared as any).markV3SideEffect; if (typeof f === "function") await f(turnId, kind); },
@@ -691,6 +699,16 @@ export function courierLeavesHerStuck(contents: string[], when?: { orderDate?: D
   if (waiting && when?.orderDate && workdaysBetween(when.orderDate, new Date(when.now ?? Date.now())) > WAITING_STUCK_WORKDAYS) return "went_wrong";
   return null;
 }
+/** At most this long for the business core map (part-systems.ts) beside the turn. */
+export const V3_CORE_MAP_MS = Number(process.env.V3_CORE_MAP_MS ?? 800);
+/** The reply carries this link (its host and path; the link may be decoded or re-encoded on the way). */
+export function replySendsLink(reply: string, url: string): boolean {
+  try {
+    const u = new URL(url);
+    const r = String(reply ?? "");
+    return r.includes(url) || (r.includes(u.host) && r.includes(u.pathname));
+  } catch { return false; }
+}
 /** The order number in her message: 5 to 12 digits standing alone (not a phone, not a price, not a date). */
 export function orderNumberIn(text: string): string | null {
   const t = String(text ?? "");
@@ -869,7 +887,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => r.reverse())
       : loadRecentHistory<any>(input.tenantId, input.conversationId, 40),
     getCompanyContext(input.tenantId).catch(() => null),
-    prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce", ...COURIER_SLUGS] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
+    prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: [...new Set(["shopify", "woocommerce", ...Object.keys(ROLE_CAPABILITIES)])] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
     prisma.approvalRequest.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, status: "PENDING" }, select: { id: true, tool: true, summary: true }, take: 5 }).catch(() => [] as any[]),
     Promise.resolve((prisma as any).businessPolicy?.findUnique?.({ where: { tenantId: input.tenantId }, select: { data: true } })).catch(() => null),
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
@@ -902,6 +920,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // With no words of the customer's anywhere (a sticker, "[Unknown message]"): the business's language (2026-11-26).
   const businessLang = await Promise.resolve().then(() => (d.businessLanguage ?? businessLanguage)(input.tenantId)).catch(() => "en" as const);
   const locale = conversationLocale([...inboundAll, incoming], (history as any[]).filter((m) => m.direction === "OUTBOUND").map((m) => String(m.body ?? "")), businessLang);
+  // Which system serves each part (2026-12-02, Omer's source chain): read beside the turn, never blocking it.
+  // Bounded: late or failed, no map (the courier and invoice reads then go by what is connected).
+  const coreMapP: Promise<PartSystem[]> = Promise.race([
+    (d.coreMap ? d.coreMap(input.tenantId) : Promise.resolve([] as PartSystem[])).catch(() => [] as PartSystem[]),
+    new Promise<PartSystem[]>((r) => setTimeout(() => r([]), V3_CORE_MAP_MS)),
+  ]);
+  const connectedSlugs: string[] = (stores as any[]).map((r) => String(r.integration?.slug ?? "")).filter(Boolean);
   const storePlatform: "shopify" | "woocommerce" | null = (stores as any[]).some((r) => r.integration?.slug === "shopify") ? "shopify"
     : (stores as any[]).some((r) => r.integration?.slug === "woocommerce") ? "woocommerce" : null;
 
@@ -983,8 +1008,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   }
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
+  // An invoice of her order (2026-12-02, Teva): her orders are read, and the invoice chain runs (invoice.ts).
+  const invoiceTurn = !skipModel && storePlatform === "woocommerce" && invoiceAsk(incoming, inboundAll.slice(-5));
+  const cues1 = invoiceTurn && !cues0.orders ? { ...cues0, orders: true, why: [...cues0.why, "orders:invoice"] } : cues0;
   const cues = skipModel ? { knowledge: false, products: false, orders: false, why: [`edge:${edge.action}`] }
-    : discovery.noCards ? { ...cues0, products: false } : cues0;
+    : discovery.noCards ? { ...cues1, products: false } : cues1;
   const type = taskType(incoming, cues);
   const budget = TASK_BUDGET[type];
   // The model's share of the turn: counted from when the context is ready.
@@ -1163,7 +1191,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
   // A courier the business connected, and a delivery that did not arrive (2026-11-30, Teva/Baldar): the order and the
   // courier are looked up before anything is said, and a hand-over only when neither finds it.
-  const courier = (stores as any[]).map((r) => r.integration?.slug).find((x) => COURIER_SLUGS.includes(x)) ?? null;
+  // The system the business elected for shipping first, then any other connected courier (Omer's source chain).
+  const coreMap = await coreMapP;
+  const shippingSlug = coreMap.find((m) => m.part === "shipping")?.slug ?? null;
+  const courier = (shippingSlug && COURIER_SLUGS.includes(shippingSlug) && connectedSlugs.includes(shippingSlug) ? shippingSlug : null)
+    ?? connectedSlugs.find((x) => COURIER_SLUGS.includes(x)) ?? null;
   const deliveryNote = courier && DELIVERY_ASK.test(incoming) ? courierNote(courier, String(conversation.channel).toUpperCase() === "WHATSAPP" ? String(conversation.customerExternalId ?? "") : "") : null;
   // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
   const ownerList = ownerQuestionList(ownerRules.rules);
@@ -1352,6 +1384,31 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.splice(messages.length - 1, 0, { role: "system", content: `## The courier's deliveries for order ${courierRef} (read now; source C1 for your claims)\n${content.slice(0, 3000)}` });
     (trace as any).courierPrefetch = { ok, ms: d.now() - t0 };
   }
+  // The invoice of her order, by the source chain (invoice.ts): the link on the order, then the connected systems that
+  // serve invoices (the elected payments system first), then a person. Read in her scope: the guard decides it is hers.
+  let invoice: InvoiceChainResult | null = null;
+  if (invoiceTurn) {
+    const t0i = d.now();
+    const scoped = (toolFunctionName: string, args: Record<string, unknown>) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName, args });
+    const tools = invoiceToolsInOrder(connectedSlugs, d.toolsOf ?? (() => []), coreMap);
+    invoice = await invoiceChain({
+      orderNumber: orderNumberIn(incoming) ?? inboundAll.slice(-5).map((m) => orderNumberIn(m)).filter(Boolean).at(-1) ?? null,
+      tools,
+      deps: {
+        readOrder: (n) => scoped("woocommerce.get_order", { order_id: n }),
+        listOrders: () => scoped("woocommerce.list_customer_orders", {}),
+        callTool: (tool, args) => scoped(tool, args),
+      },
+    });
+    if (invoice.url) sources.set("I1", { id: "I1", kind: "tool", text: `invoice of order ${invoice.orderNumber ?? ""} ok ${JSON.stringify({ order_number: invoice.orderNumber, invoice_url: invoice.url })}`, action: false, ok: true });
+    messages.splice(messages.length - 1, 0, { role: "system", content: invoiceNote(invoice) });
+    (trace as any).invoice = { source: invoice.source, found: !!invoice.url, reason: invoice.reason ?? null, tried: invoice.tried, ms: d.now() - t0i };
+  }
+  // Which system serves each part (Omer's source chain), on a turn about an order, a delivery or an invoice: a fact of a
+  // part is read from its system first, then another connected system that serves the part; an unmapped part is not
+  // guessed (renderBusinessCoreBlock states it).
+  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote) ? renderBusinessCoreBlock(coreMap) : "";
+  if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
@@ -1491,6 +1548,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
     // engine cannot write it; the hand-over stands, and the trace says so.
     if (out?.handoff && ownerRuleNotMet(out.handoff)) (trace as any).ownerRuleNotMetAgain = true;
+  }
+
+  // Her invoice was found and the reply does not send it (handed over, or "it is sent by mail"): asked again, once, to
+  // send the link (2026-12-02, Teva; the model answered from a knowledge sentence about how invoices are sent).
+  if (out && !skipModel && invoice?.url && !replySendsLink(out.reply, invoice.url)) {
+    (trace as any).invoiceAskedAgain = true;
+    messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+    messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent: the customer asked for her invoice, and source I1 has the invoice link of her order ${invoice.orderNumber ?? ""}. Send her that link in the reply (claims cite I1), with no hand-over.` });
+    const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+    const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+    if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+      respondId = r2?.toolCalls?.[0]?.id ?? respondId;
+    }
   }
 
   // The verifier, for the resolve round after the gates (2026-11-27).

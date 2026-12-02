@@ -28,7 +28,7 @@ async function main() {
   const tenantId = String(process.argv[2] ?? "").trim();
   if (!/^[a-z0-9]{20,32}$/i.test(tenantId)) { console.log("usage: woo-order-invoice-fields.ts <tenantId>"); process.exit(2); }
   await withCrossTenantAccess(async () => {
-    const list = await executeAdapterTool({ tenantId, toolFunctionName: "woocommerce.list_orders", args: { status: "completed", per_page: 1 }, accessScope: "internal" });
+    const list = await executeAdapterTool({ tenantId, toolFunctionName: "woocommerce.list_orders", args: { status: "completed", per_page: 1 }, accessScope: "internal", keepRaw: true });
     // The error's code only (a store's error body is never printed).
     if (!(list as any)?.ok) { console.log(`order read: not ok (${/^[a-z_]+?_?\d{3}|^[a-z_]+/i.exec(String((list as any)?.reason ?? (list as any)?.error ?? "unknown"))?.[0] ?? "unknown"})`); return; }
     const order = itemsOf(list)[0];

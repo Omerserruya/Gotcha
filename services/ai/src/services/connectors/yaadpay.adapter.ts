@@ -101,6 +101,8 @@ export const YaadPayAdapter: ProviderAdapter & { __fetch?: FetchLike; __readOrde
       tenantId: ctx.tenantId, conversationId: ctx.conversationId, contactId: (ctx as any).contactId,
       toolFunctionName: "woocommerce.get_order", args: { order_id: orderId },
       accessScope: ctx.conversationId ? "customer" : "internal",
+      // Its payment id is in the order's meta, which a model never sees (woo-safe-output.ts): the raw order, here only.
+      keepRaw: true,
     } as any);
     if (!got?.ok) {
       const denied = /access_denied|not.*(?:yours|the customer)|identity/i.test(String(got?.reason ?? ""));
