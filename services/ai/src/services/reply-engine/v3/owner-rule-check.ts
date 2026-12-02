@@ -12,6 +12,14 @@
  *   broken, otherwise -> the sentences go and the rest is sent
  *   the judge fails or is late -> the reply goes as it was (marked in the trace): a judge error never blocks a turn
  *
+ * Which rules it reads (2026-12-02, prod replay of 150 turns: 13 extra hand-overs, the judge read "always start with a
+ * friendly good morning", "answer in up to three lines", "search right away" and "never invent" as prohibitions): only
+ * the rules that forbid or condition CONTENT or an ACTION (contentRules): every never-say topic and hand-over rule, and
+ * an owner rule with a negation or a check-first condition that is not about style, format, tone, length, address,
+ * searching or inventing. The rest belong to the prompt and are never cut on.
+ * Who decides that a person gives it is the code, from the rule's own words (a hand-over rule, or a check-first rule),
+ * never the judge. Too little left is never a hand-over by itself: one re-ask states the rule (engine).
+ *
  * Generic: no tenant's words in code. owner-price.ts stays as the deterministic first line for prices.
  * OWNER_RULE_CHECK=off turns this off.
  */
@@ -37,14 +45,36 @@ export function numberedRules(o: OwnerRules | null | undefined): NumberedRule[] 
   ].filter((r) => String(r.text ?? "").trim());
 }
 
+const H = "(?<![\\u0590-\\u05FF\\w])";
+const E = "(?![\\u0590-\\u05FF\\w])";
+/** A negation: the rule forbids something. */
+const NEGATION = new RegExp(`${H}[ו]?(?:לא|אין|אסור|אל|אף\\s+פעם|בשום\\s+אופן|לעולם\\s+לא)${E}|\\b(?:no|not|never|don'?t|do\\s+not|must\\s+not|without)\\b`, "iu");
+/** A condition that a person or the owner checks first: the rule allows something only after it. */
+export const CHECK_FIRST = new RegExp(`(?:לבדוק|לברר|לתאם|לאשר|לשאול)\\s+(?:איתי|אתי|עמי|עם\\s+(?:הבעלים|המנהל|הצוות|נציג|בעל\\s+העסק))|בלי\\s+(?:לבדוק|אישור|לאשר)|ללא\\s+(?:בדיקה|אישור)|(?:רק|אך\\s+ורק)\\s+(?:אחרי|לאחר|באישור|עם\\s+אישור)|באישור\\s+(?:שלי|הבעלים|מנהל)|\\b(?:check\\s+with\\s+(?:me|the\\s+owner|a\\s+person|the\\s+team)|without\\s+(?:checking|approval|my\\s+ok)|only\\s+(?:after|with)\\s+(?:approval|my|checking))\\b`, "iu");
+/** A rule about how to write or how to work, not what may be said: style, format, tone, greeting, length, address, searching, inventing. */
+const STYLE = new RegExp(`${H}[והבלמש]{0,2}(?:שורה|שורות|פתיח|פתיחים|פתיחה|ברכה|ברכות|בוקר\\s+טוב|ערב\\s+טוב|צהריים\\s+טובים|שלום|אימוג'?י|אימוג׳י|סמיילי|טון|ידידות(?:י|ית)?|נימוס|מנומס|קצר|קצרה|קצרות|ארוך|ארוכה|אורך|מילים|משפטים|נקודות|רשימה|פורמט|לשון|נקבה|זכר|רשמי|גוף\\s+שני|לחפש|חיפוש|חפש|תחפש|להמציא|לנחש|ממציא|תמציא|תנחש|כוכביות|הדגשה|סימני\\s+קריאה)${E}|\\b(?:tone|greeting|greet|emoji|format|formal|lines?|sentences?|words?|bullet|short|length|style|search|look\\s+up|invent|guess|make\\s+up)\\b`, "iu");
+
+/**
+ * The rules the judge reads: every never-say topic (N) and hand-over rule (H), and the owner rules (R) that forbid or
+ * condition content or an action. A positive rule ("always", "when she asks, search"), a rule about style or inventing,
+ * is the prompt's, and is not sent.
+ */
+export function contentRules(o: OwnerRules | null | undefined): NumberedRule[] {
+  return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text)));
+}
+
+/** A person gives it: a hand-over rule, or a rule whose own words make it the owner's to check first. Never the judge's say. */
+export const personDecides = (r: NumberedRule) => r.source === "handover" || CHECK_FIRST.test(r.text);
+
 export const RULE_CHECK_SYSTEM = [
   "You check ONE draft reply of a business's customer-service assistant against the business owner's rules, before it is sent.",
   "The owner's rules beat the knowledge base, the store's catalogue and tool results: a rule that forbids saying or doing something, or allows it only after a condition (check with the owner first, only for some customers, only in some cases), is BROKEN when the draft says or does that thing, even when the knowledge or the catalogue has it.",
   "Match the rule's meaning, not its words: a rule about price quotes covers a reply that says what something costs; a rule about delivery promises covers a reply that names a delivery day; a rule about a topic covers any sentence that gives that topic's facts.",
   "NOT broken: a rule about inventing, guessing or changing facts, by a fact the context gives; a rule, by asking the customer a question, by declining, or by saying a person from the team will check or continue; a hand-over rule (H), by a draft that hands over or says a person will continue; a rule whose condition is not met in this conversation.",
   "A hand-over rule (H) is broken only when its situation is happening now and the draft answers it itself instead of saying a person will continue.",
-  "Answer JSON only: {\"broken\":[{\"rule\":\"R1\",\"sentences\":[\"<each sentence of the draft that breaks it, copied exactly>\"],\"needs_person\":true}]}.",
-  "needs_person is true when the rule says the owner or a person decides or must check first, or it is a hand-over rule; false when the rule only forbids saying something.",
+  "Only CONTENT or an ACTION can break a rule: a price, a discount, a promise, a stock or delivery claim, a topic the owner keeps for himself. How the draft is written (its greeting, tone, length, format, address) never breaks a rule here, and a draft that greets, asks a question or answers briefly breaks nothing.",
+  "When unsure, it is not broken.",
+  "Answer JSON only: {\"broken\":[{\"rule\":\"R1\",\"sentences\":[\"<each sentence of the draft that breaks it, copied exactly>\"]}]}.",
   "Nothing broken: {\"broken\":[]}.",
 ].join("\n");
 
@@ -78,7 +108,8 @@ export function readRuleCheck(raw: unknown, rules: NumberedRule[], reply: string
     const rule = byId.get(String(b?.rule ?? "").trim().toUpperCase());
     if (!rule) continue;
     const sentences = (Array.isArray(b?.sentences) ? b.sentences : []).map((s: unknown) => norm(String(s ?? ""))).filter((s: string) => s.length >= 2 && draft.includes(s));
-    broken.push({ rule, sentences, needsPerson: b?.needs_person === true || rule.source === "handover" });
+    // Who gives it is the rule's own words (personDecides), never the judge's.
+    broken.push({ rule, sentences, needsPerson: personDecides(rule) });
   }
   return { broken };
 }
@@ -115,14 +146,24 @@ const sentencesOf = (t: string) => String(t ?? "").match(/(?:https?:\/\/\S+|[^.!
 export interface RuleOutcome {
   reply: string;
   handoff: string | null;
+  /** Nothing usable is left and no person decides: the engine asks once more with the rule stated. */
+  reask: boolean;
   /** For the trace. */
   held: { rules: string[]; sentences: number; kept: boolean; person: boolean };
 }
 
+/** The owner_rule hand-over reason for a broken rule (a hand-over rule cited by its number). */
+export function ruleHandoff(b: BrokenRule): string {
+  return b.rule.source === "handover"
+    ? `owner rule ${b.rule.n}: ${b.rule.text.slice(0, 120)}`
+    : `owner_rule: the reply would break the owner's rule (${b.rule.text.slice(0, 120)})`;
+}
+
 /**
  * What the turn sends once a rule is broken. The broken sentences go (a sentence of the draft that holds one of the
- * judge's quotes; none quoted: the whole draft). A person decides, or fewer than 3 words or a lone question are left:
- * an owner_rule hand-over, with what is left kept beside it.
+ * judge's quotes; none quoted: the whole draft). A person decides (personDecides): an owner_rule hand-over, with what is
+ * left kept beside it. Otherwise what is left is sent; fewer than 3 words or a lone question left: reask (never a
+ * hand-over by itself).
  */
 export function applyBrokenRules(reply: string, broken: BrokenRule[]): RuleOutcome | null {
   if (!broken.length) return null;
@@ -132,16 +173,14 @@ export function applyBrokenRules(reply: string, broken: BrokenRule[]): RuleOutco
   const kept = quotes.length ? pieces.filter((s) => !hit(s)).join("").replace(/\s+/g, " ").trim() : "";
   const words = kept.split(/\s+/).filter(Boolean).length;
   const enough = words >= 3 && !/[?？]\s*$/.test(kept);
-  const person = broken.some((b) => b.needsPerson);
-  const first = broken.find((b) => b.rule.source === "handover") ?? broken[0];
-  const handoff = person || !enough
-    ? first.rule.source === "handover"
-      ? `owner rule ${first.rule.n}: ${first.rule.text.slice(0, 120)}`
-      : `owner_rule: the reply would break the owner's rule (${first.rule.text.slice(0, 120)})`
-    : null;
-  return {
-    reply: enough ? kept : "",
-    handoff,
-    held: { rules: broken.map((b) => b.rule.id), sentences: quotes.length, kept: enough, person },
-  };
+  const deciding = broken.find((b) => b.needsPerson);
+  const held = { rules: broken.map((b) => b.rule.id), sentences: quotes.length, kept: enough, person: !!deciding };
+  if (deciding) return { reply: enough ? kept : "", handoff: ruleHandoff(deciding), reask: false, held };
+  return { reply: enough ? kept : "", handoff: null, reask: !enough, held };
+}
+
+/** The re-ask's note: the rule, and what must go (the model writes the reply again without it). */
+export function reaskNote(broken: BrokenRule[]): string {
+  const lines = broken.map((b) => `- the owner's rule "${b.rule.text.slice(0, 200)}"${b.sentences.length ? `: leave out ${b.sentences.map((x) => `"${x.slice(0, 120)}"`).join(", ")}` : ""}`);
+  return `Not sent: the reply breaks the business owner's rule, and the owner's rules beat the knowledge and the catalogue.\n${lines.join("\n")}\nWrite the reply again without that: answer the rest of what the customer asked, or ask her what she needs. Do not hand over for this rule.`;
 }

@@ -26,7 +26,7 @@ import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
-import { numberedRules, judgeWith, applyBrokenRules, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
+import { contentRules, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -1319,7 +1319,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name))), ...(waOffer ? [CONTINUE_ON_WHATSAPP_TOOL] : [])];
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
-    ownerFirst: renderOwnerFirst(ownerRules),
+    ownerFirst: renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
@@ -1869,7 +1869,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // should be the other way around"). One judge call reads the rules by their meaning (owner-rule-check.ts): the
   // sentences that break one go; a person decides, or too little is left: an owner_rule hand-over. The judge failing
   // or late: the reply goes as it was, marked. Every verdict is in the trace (ownerRuleCheck).
-  const ruleList = numberedRules(ownerRules);
+  const ruleList = contentRules(ownerRules);
   if (out && !skipModel && out.reply && router === "main" && ruleList.length && !(trace as any).ownerPriceHeld && ownerRuleCheckOn()
     && String(out.reply).split(/\s+/).filter(Boolean).length >= 3) {
     const judge: RuleCheck | null = d.ruleCheck
@@ -1877,20 +1877,51 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (judge) {
       const s0 = d.now();
       const verdict = await judge({ rules: ruleList, incoming, reply: out.reply, locale }).catch(() => null);
-      const ms = d.now() - s0;
-      if (!verdict) (trace as any).ownerRuleCheck = { ok: false, ms };
-      else {
+      const rec: any = { ok: !!verdict, ms: d.now() - s0 };
+      (trace as any).ownerRuleCheck = rec;
+      if (verdict) {
+        rec.broken = verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) }));
         const applied = applyBrokenRules(out.reply, verdict.broken);
-        (trace as any).ownerRuleCheck = {
-          ok: true, ms,
-          broken: verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) })),
-          outcome: !applied ? "sent" : applied.handoff ? (applied.reply ? "cut_handover" : "handover") : "cut_sent",
-        };
-        if (applied) {
+        rec.outcome = !applied ? "sent" : applied.handoff ? (applied.reply ? "cut_handover" : "handover") : applied.reask ? "reask" : "cut_sent";
+        if (applied && !applied.reask) {
           const reply = applied.reply;
           out = { ...out, reply, claims: (out.claims ?? []).filter((c: any) => reply && reply.includes(String(c?.value ?? "").slice(0, 25))), handoff: applied.handoff ?? out.handoff };
           if (applied.handoff) handoffWhy = null;
           (trace as any).ownerRuleHeld = applied.held;
+        } else if (applied?.reask) {
+          // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
+          // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
+          // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any } | null = null;
+          if (d.now() < deadline + 3000) {
+            messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+            messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
+            const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+            const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card };
+          }
+          const claimsOk = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => !checkDraft || checkDraft(o).ok;
+          let sent = false;
+          if (second && claimsOk(second)) {
+            const v2 = await judge({ rules: ruleList, incoming, reply: second.reply, locale }).catch(() => null);
+            const again = v2 ? applyBrokenRules(second.reply, v2.broken) : null;
+            rec.second = { ok: !!v2, broken: (v2?.broken ?? []).map((b) => b.rule.id) };
+            // A clean second draft, or a judge that failed on it (fail-open, as on the first): sent.
+            if (!again) { out = second; sent = true; rec.outcome = v2 ? "reask_sent" : "reask_sent_unjudged"; }
+            else if (again && !again.reask) {
+              out = { ...second, reply: again.reply, claims: (second.claims ?? []).filter((c: any) => again.reply && again.reply.includes(String(c?.value ?? "").slice(0, 25))), handoff: again.handoff ?? second.handoff };
+              if (again.handoff) handoffWhy = null;
+              sent = true; rec.outcome = again.handoff ? "reask_handover" : "reask_cut_sent";
+              (trace as any).ownerRuleHeld = again.held;
+            }
+          }
+          if (!sent) {
+            out = { ...out, reply: "", claims: [], handoff: ruleHandoff(verdict.broken[0]) };
+            handoffWhy = null;
+            rec.outcome = "handover";
+            rec.lastResort = second ? "still_broken" : "no_reask";
+            (trace as any).ownerRuleHeld = { rules: verdict.broken.map((b) => b.rule.id), sentences: 0, kept: false, person: false };
+          }
         }
       }
     }

@@ -39,6 +39,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
+import { personDecides } from "../services/reply-engine/v3/owner-rule-check";
 import { runV3Turn, STORE_DECIDES, withoutCardTalk, isFragment, withoutNotKnown, passesOn, wrongScript, withoutStrayLetter, ownerRuleNotMet, variantAnswered, selfPromise, repeatsPrevious, resolvableHandoff, resolveInstruction, commitsOnClaim, maskPhones, bindingMissingFact, styleOnlyFailure, maskPersonal, allowedHandoffReason, standaloneQuery, factHandoff, V3_FOLLOW_UP_MS, SHIPPING_ASK, SHIPPING_NOTE, repeatsRecent, SHARED_MEDIA_NOTE, shippingFollowUp, asksAgain, namedAcrossScripts } from "../services/reply-engine/v3/engine";
 import { v3Enabled } from "../services/reply-engine/v3/flags";
 import { keywordCues, taskType, smallTalk, CUE_PHRASES, embeddingCues, resetCueCache } from "../services/reply-engine/v3/cues";
@@ -3614,8 +3615,9 @@ describe("owner-price: which rules hold prices, and which prices", () => {
 
 describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, Omer: \"the knowledge wins over the rules, and it should be the other way around\")", () => {
   const KN = "### Source 1: מידע\nהתקנה 400 ש״ח + מע״מ. משלוח תוך 3 ימי עסקים. אחריות לשנה. מבצע: 10% הנחה למזמינים היום.";
+  // The seam answers as the real reader does: the rule's own words decide whether a person gives it (personDecides).
   const judgeSays = (broken: Array<{ id: string; sentences: string[]; person?: boolean }>) => vi.fn(async (i: any) => ({
-    broken: broken.map((b) => ({ rule: i.rules.find((r: any) => r.id === b.id), sentences: b.sentences, needsPerson: !!b.person })),
+    broken: broken.filter((b) => i.rules.some((r: any) => r.id === b.id)).map((b) => { const rule = i.rules.find((r: any) => r.id === b.id); return { rule, sentences: b.sentences, needsPerson: personDecides(rule) }; }),
   }));
   const run = async (rules: any, reply: string, incoming: string, judge: any, claims: any[] = []) => {
     H.agent = rules;
@@ -3653,12 +3655,47 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     expect((r.trace as any).handoffWhy ?? null).toBeNull();
   });
 
-  it("a delivery promise the owner forbids, and nothing left: an owner_rule hand-over", async () => {
-    const judge = judgeSays([{ id: "R1", sentences: ["המשלוח יוצא תוך שלושה ימי עסקים."] }]);
-    const r = await run({ customGuardrails: ["לא להבטיח ללקוח זמני משלוח"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה מגיע?", judge);
+  it("a delivery promise the owner forbids, and nothing left: ONE re-ask with the rule stated, never a hand-over by itself", async () => {
+    H.agent = { customGuardrails: ["לא להבטיח ללקוח זמני משלוח"] };
+    const judge = vi.fn(async (i: any) => (/שלושה ימי עסקים/.test(i.reply) ? { broken: [{ rule: i.rules[0], sentences: ["המשלוח יוצא תוך שלושה ימי עסקים."], needsPerson: false }] } : { broken: [] }));
+    const d = deps([
+      respond({ reply: "המשלוח יוצא תוך שלושה ימי עסקים." }),
+      respond({ reply: "מה מספר ההזמנה שלך?" }, "r2"),
+    ], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judge });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מתי זה מגיע?" }, d);
+    H.agent = {};
     expect(String(r.reply ?? "")).not.toContain("שלושה ימי עסקים");
-    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner_rule: /);
-    expect((r.trace as any).ownerRuleCheck.outcome).toBe("handover");
+    expect((r.trace as any).handoffWhy ?? null).toBeNull();
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ outcome: "reask_sent", second: { ok: true, broken: [] } });
+    expect(judge).toHaveBeenCalledTimes(2);
+    const note = JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1));
+    expect(note).toContain("לא להבטיח ללקוח זמני משלוח");
+  });
+
+  it("the re-ask still breaks the rule with nothing left: the last-resort hand-over, marked", async () => {
+    H.agent = { customGuardrails: ["לא להבטיח ללקוח זמני משלוח"] };
+    const judge = vi.fn(async (i: any) => ({ broken: [{ rule: i.rules[0], sentences: [i.reply.trim()], needsPerson: false }] }));
+    const d = deps([
+      respond({ reply: "המשלוח יוצא תוך שלושה ימי עסקים." }),
+      respond({ reply: "המשלוח יוצא תוך שלושה ימי עסקים." }, "r2"),
+    ], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judge });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מתי זה מגיע?" }, d);
+    H.agent = {};
+    expect(String(r.reply ?? "")).not.toContain("שלושה ימי עסקים");
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ outcome: "handover", lastResort: "still_broken" });
+  });
+
+  it("style, format, greeting, search and invent rules never reach the judge (2026-12-02, prod replay: 13 extra hand-overs)", async () => {
+    const judge = judgeSays([]);
+    await run({ customGuardrails: ["תמיד להתחיל שיחה בצורה ידידותית עם בוקר טוב", "עני בשורה עד שלוש, בלי פתיחים", "כשלקוח שואל אם יש מוצר, לחפש מיד", "לא להמציא ולא לנחש מידע"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", judge);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it("a cut that leaves an answer is sent; the judge's say on who decides is ignored (the rule's words decide)", async () => {
+    const judge = judgeSays([{ id: "R1", sentences: ["ויש היום 10% הנחה למזמינים."], person: true }]);
+    const r = await run({ customGuardrails: ["אסור להציע הנחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים. ויש היום 10% הנחה למזמינים.", "מתי זה יגיע?", judge);
+    expect((r.trace as any).ownerRuleCheck.outcome).toBe("cut_sent");
+    expect((r.trace as any).handoffWhy ?? null).toBeNull();
   });
 
   it("a stock claim the owner checks first: a person decides, the rest kept beside the hand-over", async () => {

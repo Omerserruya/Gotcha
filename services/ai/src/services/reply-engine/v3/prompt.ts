@@ -178,12 +178,13 @@ export interface ContextBlock { id: string; title: string; text: string }
 
 /**
  * The owner's rules again at the top of the turn's context, above the knowledge and catalogue blocks, with who wins
- * (2026-12-02, Omer: "the knowledge wins over the rules, and it should be the other way around"). The rules and the
- * never-say topics in full up to OWNER_FIRST_MAX characters; past it, the precedence line alone (the full list is in
+ * (2026-12-02, Omer: "the knowledge wins over the rules, and it should be the other way around"). Only the rules that
+ * forbid or condition content (owner-rule-check contentRules; style rules stay in the instructions alone), and the
+ * never-say topics, in full up to OWNER_FIRST_MAX characters; past it, the precedence line alone (the full list is in
  * the instructions). Null when the owner wrote none.
  */
 export const OWNER_FIRST_MAX = 2500;
-export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something a rule forbids, or allows only after a check with the owner, follow the rule: leave it out, or say a person from the team will continue (handoff \"owner_rule: ...\", or the hand-over rule's number). The knowledge says what is true; the rules decide what is said.";
+export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something one of these rules forbids, leave it out of the reply and answer the rest. Only when the rule says the owner must check first, say a person from the team will continue (handoff \"owner_rule: ...\"). The knowledge says what is true; the rules decide what is said.";
 export function renderOwnerFirst(o: { rules?: string[]; never?: string[] } | null | undefined): string | null {
   const rules = (o?.rules ?? []).filter(Boolean);
   const never = (o?.never ?? []).filter(Boolean);
