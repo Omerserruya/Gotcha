@@ -55,9 +55,9 @@
   // bootstrap can only ever load the exact bundle it was built against -
   // a hand-typed ?v= let four commits change the bundle without changing
   // its URL, and every cache kept serving the old one.
-  var CHAT_BUNDLE = "gotcha-shopify-chat.b926a72960c4.js";
+  var CHAT_BUNDLE = "gotcha-shopify-chat.50759126658f.js";
   // The shared WhatsApp widget (the WhatsApp kind), stamped the same way.
-  var SITE_BUNDLE = "gotcha-site.95dd53fa2557.js";
+  var SITE_BUNDLE = "gotcha-site.5fead8740fb2.js";
 
   // The App Proxy subpath on the MERCHANT's domain. Must match `subpath`
   // and `prefix` in shopify.app.toml, or the request 404s and every
@@ -128,6 +128,40 @@
     });
   }
 
+  /**
+   * Visitor images (02.12): multipart to /api/shopify-chat/upload with the
+   * visitor's token in the header, as the other routes take it. Errors keep
+   * the status and the body (413 carries `max`).
+   */
+  function upload(file, token) {
+    var form = new FormData();
+    form.append("file", file);
+    var headers = {};
+    if (token) headers["X-Visitor-Token"] = token;
+    return fetch(API + "/api/shopify-chat/upload", {
+      method: "POST",
+      headers: headers,
+      body: form,
+      credentials: "omit",
+      mode: "cors",
+    }).then(function (res) {
+      return res
+        .json()
+        .catch(function () {
+          return {};
+        })
+        .then(function (json) {
+          if (!res.ok) {
+            var err = new Error(json.error || "request_failed");
+            err.status = res.status;
+            err.body = json;
+            throw err;
+          }
+          return json;
+        });
+    });
+  }
+
   // ── Host element ────────────────────────────────────────────────
   //
   // One fixed-position host, one closed-ish shadow root. `all: initial`
@@ -147,6 +181,7 @@
     context: context,
     store: store,
     post: post,
+    upload: upload,
     shadow: shadow,
     host: host,
     session: null,

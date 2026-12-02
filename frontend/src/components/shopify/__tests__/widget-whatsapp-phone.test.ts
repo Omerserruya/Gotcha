@@ -88,7 +88,7 @@ describe("★★ phone mode: the business's number writes to the visitor", () =>
     expect(opened).toHaveLength(0);
     expect(h.whatsappHandoff).not.toHaveBeenCalled();
     const form = h.shadow.querySelector(".wa-form") as HTMLElement;
-    expect(form.textContent).toContain("Continue on WhatsApp? Leave your number");
+    expect(form.textContent).toContain("Leave your number and we'll get back to you on WhatsApp");
     expect(form.querySelector("input")?.getAttribute("type")).toBe("tel");
     expect(form.querySelector(".wa-consent")?.textContent).toBe(
       "By sending, you agree to receive a WhatsApp message from Aviv Boutique about this conversation.",

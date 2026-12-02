@@ -1,11 +1,12 @@
 {
-  "chat": "gotcha-shopify-chat.b926a72960c4.js",
-  "chatHash": "b926a72960c4",
-  "site": "gotcha-site.95dd53fa2557.js",
-  "siteHash": "95dd53fa2557",
-  "bootstrapHash": "5144183c386f",
+  "chat": "gotcha-shopify-chat.50759126658f.js",
+  "chatHash": "50759126658f",
+  "site": "gotcha-site.5fead8740fb2.js",
+  "siteHash": "5fead8740fb2",
+  "bootstrapHash": "474162e2aebe",
   "previous": {
     "chat": [
+      "gotcha-shopify-chat.b926a72960c4.js",
       "gotcha-shopify-chat.697a45724d9f.js",
       "gotcha-shopify-chat.280134ee5a0e.js",
       "gotcha-shopify-chat.fb06b240ce21.js",
@@ -17,6 +18,7 @@
       "gotcha-shopify-chat.fd5d86cae08b.js"
     ],
     "site": [
+      "gotcha-site.95dd53fa2557.js",
       "gotcha-site.3c76a388abb3.js",
       "gotcha-site.57e0dc000763.js",
       "gotcha-site.d25011152d92.js",

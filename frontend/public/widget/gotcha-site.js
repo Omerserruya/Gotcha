@@ -443,6 +443,8 @@ window.__gotchaSiteMount = function (opts) {
         createdAt: m.createdAt || m.timestamp || new Date().toISOString(),
         // Product cards (W9b): the same shape as the storefront's.
         commerce: m.commerce || (m.metadata && m.metadata.commerce) || null,
+        // An image either way (visitor images, 02.12): the bundle checks the url.
+        mediaUrl: typeof m.mediaUrl === "string" ? m.mediaUrl : null,
       };
     });
   }
@@ -522,6 +524,9 @@ window.__gotchaSiteMount = function (opts) {
         sessionToken: store.get("token"),
         visitorId: visitorId(),
         body: body && body.body,
+        // A visitor's image: the url /upload gave for this conversation.
+        mediaUrl: (body && body.mediaUrl) || undefined,
+        messageType: (body && body.messageType) || undefined,
         // The page this message was written on (read now: a site can change
         // page without reloading the widget).
         context: pageContext(),
@@ -730,7 +735,18 @@ window.__gotchaSiteMount = function (opts) {
           sessionToken: store.get("token"),
           locale: opts && opts.locale,
           text: opts && opts.text,
+          // "handover": the in-chat button after a hand-over (02.12).
+          reason: (opts && opts.reason) || undefined,
         }).then(function (res) { return (res && res.data) || {}; });
+      },
+      // Visitor images (02.12): multipart to /upload with this visitor's proof.
+      // Errors keep the route's status and body (413 carries `max`).
+      upload: function (file) {
+        var form = new FormData();
+        form.append("file", file);
+        form.append("sessionId", store.get("conversation") || "");
+        form.append("sessionToken", store.get("token") || "");
+        return request(API_PATH + "/upload", { method: "POST", body: form, credentials: "omit" });
       },
       // "phone" mode (2026-11-22): the visitor's number; the business's own
       // number writes to them in this same conversation. Errors keep the

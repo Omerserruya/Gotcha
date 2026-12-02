@@ -103,7 +103,7 @@ const nextLiquid = liquidSource.replace(
 // can hold an older bootstrap for hours, and it names the bundle it was built
 // with. Deleting that file 404s the chat on live stores. The manifest keeps
 // the last few names of each kind; only files beyond them are dropped.
-const KEEP_PREVIOUS = 9;
+const KEEP_PREVIOUS = 10;
 const prior = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, "utf8")) : {};
 const keepList = (kind, current) => {
   const before = [prior[kind], ...((prior.previous && prior.previous[kind]) || [])].filter((n) => typeof n === "string" && n && n !== current);

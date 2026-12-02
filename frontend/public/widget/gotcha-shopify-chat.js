@@ -395,7 +395,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "Type a message",
       waOpening: "Continuing on WhatsApp",
       waOpenLink: "Open WhatsApp",
-      waPhoneAsk: "Continue on WhatsApp? Leave your number",
+      waPhoneAsk: "Leave your number and we'll get back to you on WhatsApp",
       waPhoneLabel: "WhatsApp number",
       waPhoneConsent: "By sending, you agree to receive a WhatsApp message from {business} about this conversation.",
       waPhoneSend: "Send",
@@ -405,6 +405,19 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPhoneInvalid: "That number doesn't look right. Check it and try again.",
       waPhoneRateLimited: "Several requests were sent in a row. Try again in a few minutes.",
       waPhoneFailed: "We couldn't send the message. Try again in a moment.",
+      waHandoverLine: "You can continue this conversation with a human agent on WhatsApp.",
+      waHandoverBtn: "Continue with an agent on WhatsApp",
+      waNudgeLine: "Prefer WhatsApp? You can continue the conversation there.",
+      waNudgeGo: "Continue on WhatsApp",
+      waNudgeNo: "No thanks",
+      imgAttach: "Attach an image",
+      imgCaption: "Add a caption (optional)",
+      imgRemove: "Remove the image",
+      imgAlt: "Image",
+      imgSending: "Sending the image…",
+      imgTooBig: "The image is too large. You can send up to {max} MB.",
+      imgType: "Hmm… we only take images here (JPG, PNG, WEBP or GIF)",
+      imgRetry: "Send again",
       mute: "Mute chat sounds",
       unmute: "Unmute chat sounds",
       placeholder: "Ask us anything",
@@ -474,7 +487,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "הקלידו הודעה",
       waOpening: "ממשיכים בוואטסאפ",
       waOpenLink: "פתיחת וואטסאפ",
-      waPhoneAsk: "נמשיך בוואטסאפ? השאירו מספר",
+      waPhoneAsk: "השאירו מספר ונחזור אליכם בוואטסאפ",
       waPhoneLabel: "מספר וואטסאפ",
       waPhoneConsent: "בשליחה אתם מסכימים לקבל מ‑{business} הודעה בוואטסאפ על השיחה הזו.",
       waPhoneSend: "שליחה",
@@ -484,6 +497,19 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPhoneInvalid: "המספר לא נראה תקין. בדקו ונסו שוב.",
       waPhoneRateLimited: "נשלחו כמה בקשות ברצף. נסו שוב בעוד כמה דקות.",
       waPhoneFailed: "לא הצלחנו לשלוח את ההודעה. נסו שוב בעוד רגע.",
+      waHandoverLine: "אפשר להמשיך את השיחה עם נציג אנושי בוואטסאפ.",
+      waHandoverBtn: "להמשך עם נציג בוואטסאפ",
+      waNudgeLine: "נוח לכם יותר בוואטסאפ? אפשר להמשיך שם את השיחה.",
+      waNudgeGo: "המשך בוואטסאפ",
+      waNudgeNo: "לא תודה",
+      imgAttach: "צירוף תמונה",
+      imgCaption: "הוסיפו כיתוב (לא חובה)",
+      imgRemove: "הסרת התמונה",
+      imgAlt: "תמונה",
+      imgSending: "שולחים את התמונה…",
+      imgTooBig: "התמונה גדולה מדי. אפשר לשלוח עד {max} MB.",
+      imgType: "אממ… אנחנו מקבלים כאן רק תמונות (JPG, PNG, WEBP או GIF)",
+      imgRetry: "שליחה מחדש",
       mute: "השתקת צלילי הצ׳אט",
       unmute: "ביטול השתקה",
       placeholder: "אפשר לשאול אותנו הכל",
@@ -572,6 +598,24 @@ window.__gotchaShopifyChatApp = function (boot) {
   var WA_ON =
     WA_PHONE ||
     ((WA_MODE === "code" || WA_MODE === "phone") && typeof boot.whatsappHandoff === "function");
+  // ★★ Visitor images (Omer, 02.12; Backend): only when the server says it
+  // takes them (`features.visitorImages`, its own size and types) AND the host
+  // page can upload. An older server or host shows no button that cannot work.
+  // The WhatsApp look sends everything to WhatsApp, so it has none.
+  var IMG = (function () {
+    var v = widget.features && widget.features.visitorImages;
+    if (!v || typeof boot.upload !== "function" || (LOOK === "whatsapp" && WA_ON)) return null;
+    var max = Number(v.maxBytes);
+    var types = Array.isArray(v.types) ? v.types.filter(function (t) { return /^image\/[a-z0-9.+-]+$/i.test(String(t)); }) : [];
+    if (!(max > 0) || !types.length) return null;
+    return { maxBytes: max, types: types };
+  })();
+  // The nudge to WhatsApp after a few turns: the server's switch, off when absent.
+  var WA_NUDGE = (function () {
+    var n = widget.features && widget.features.waNudge;
+    var turns = n && Number(n.afterTurns);
+    return WA_ON && LOOK === "gotcha" && turns >= 1 && turns <= 10 ? turns : 0;
+  })();
   var BIDI = window.__gotchaBidi;
   var LINKS = window.__gotchaLinks;
 
@@ -623,6 +667,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     unread: 0,
     waLink: null, // the WhatsApp link after a handoff, kept in the chat
     waForm: null, // leave-your-number: { text, phone, busy, error, sent }
+    draft: null, // the image about to be sent: { file, preview } (visitor images)
+    imgError: null, // why the chosen image cannot go, said under the composer
+    nudgeOff: false, // the WhatsApp nudge was answered (either way)
     docked: false,
   };
 
@@ -1254,6 +1301,25 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(15,23,42,.18);}",
     ".wa svg{width:18px;height:18px;fill:currentColor;}",
     ".wa:focus-visible{outline:2px solid #25D366;outline-offset:3px;}",
+    ".att{width:38px;height:38px;flex:0 0 auto;border-radius:10px;border:1px solid #e4e9f0;background:#fff;color:#475569;cursor:pointer;display:flex;align-items:center;justify-content:center;}",
+    ".att:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".att svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".att{font-size:0;}",
+    ".rty{margin:4px 2px 0;width:32px;height:32px;border-radius:50%;border:1px solid #cbd5e1;background:#fff;color:#b91c1c;cursor:pointer;display:flex;align-items:center;justify-content:center;}",
+    ".rty svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}",
+    ".rty:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".drf{display:flex;align-items:center;gap:8px;margin:0 0 var(--s2);}",
+    ".drf[hidden]{display:none;}",
+    ".drf img{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;}",
+    ".drf button{font:inherit;font-size:12.5px;border:0;background:none;color:#475569;text-decoration:underline;cursor:pointer;padding:4px;}",
+    ".img-err{margin:0 0 var(--s2);font-size:12.5px;color:#b91c1c;text-align:start;}",
+    ".img-err[hidden]{display:none;}",
+    ".pic{display:block;max-width:70%;max-height:240px;border-radius:14px;border:1px solid #e2e8f0;object-fit:cover;background:#f1f5f9;}",
+    ".row .pic + .bub{margin-top:4px;}",
+    ".wa-ho{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;text-align:start;}",
+    ".wa-ho .wa-acts{display:flex;gap:8px;flex-wrap:wrap;}",
+    ".wa-ho .wa-acts button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;}",
+    ".wa-ho .wa-acts button.go{background:#008069;border-color:#008069;color:#fff;font-weight:600;}",
     ".wa-note{align-self:center;margin:var(--s2) 0;font-size:12.5px;color:#475569;text-align:center;}",
     ".wa-note a{color:#008069;font-weight:600;}",
     ".wa-form{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;}",
@@ -1662,6 +1728,26 @@ window.__gotchaShopifyChatApp = function (boot) {
     dir === "rtl"
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M14 6l6 6-6 6"/></svg>';
+  var attachBtn = null;
+  var fileInput = null;
+  var draftBox = el("div", "drf");
+  draftBox.hidden = true;
+  var imgErr = el("p", "img-err");
+  attr(imgErr, { role: "alert" });
+  imgErr.hidden = true;
+  if (IMG) {
+    fileInput = document.createElement("input");
+    // `image/*` and no `capture` (Omer, 02.12): iOS and Android then offer the
+    // camera or the photos. The server's own types are checked on choosing.
+    attr(fileInput, { type: "file", accept: "image/*", hidden: "", tabindex: "-1", "aria-hidden": "true" });
+    attachBtn = el("button", "att");
+    attr(attachBtn, { type: "button", "aria-label": T.imgAttach, title: T.imgAttach, "data-act": "attach" });
+    attachBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    on(attachBtn, "click", function () { fileInput.value = ""; fileInput.click(); });
+    on(fileInput, "change", function () { chooseImage(fileInput.files && fileInput.files[0]); });
+    composer.appendChild(fileInput);
+    composer.appendChild(attachBtn);
+  }
   composer.appendChild(textarea);
   composer.appendChild(sendBtn);
 
@@ -1682,6 +1768,8 @@ window.__gotchaShopifyChatApp = function (boot) {
   subRow.appendChild(humanBtn);
   subRow.appendChild(poweredBy);
 
+  footer.appendChild(draftBox);
+  footer.appendChild(imgErr);
   footer.appendChild(composer);
   footer.appendChild(subRow);
 
@@ -1972,7 +2060,9 @@ window.__gotchaShopifyChatApp = function (boot) {
       if (m.direction === "INBOUND") {
         var idx = -1;
         for (var i = 0; i < S.pending.length; i++) {
-          if (S.pending[i].body.trim() === String(m.body || "").trim()) { idx = i; break; }
+          var pi = S.pending[i];
+          // An image's row is its upload's url; a text's, its words.
+          if (pi.file ? pi.mediaUrl && pi.mediaUrl === m.mediaUrl : pi.body.trim() === String(m.body || "").trim()) { idx = i; break; }
         }
         if (idx >= 0) S.pending.splice(idx, 1);
       } else {
@@ -2398,6 +2488,11 @@ window.__gotchaShopifyChatApp = function (boot) {
     // visitor who closed WhatsApp and wants it back).
     if (S.waLink) list.appendChild(waNote(S.waLink));
     if (S.waForm) list.appendChild(S.waForm.sent ? waSentNote() : waForm());
+    // ★★ Handed over, and the account continues on WhatsApp: said in the
+    // chat, one tap away (Omer, 02.12). Gone once the link or form is out.
+    else if (!S.waLink && WA_ON && LOOK === "gotcha" && S.handedOver && !S.ended) list.appendChild(waHandoverCard());
+    // The nudge after a few turns, once, until answered; never after a hand-over.
+    else if (!S.waLink && WA_NUDGE && !S.handedOver && !S.nudgeOff && !S.ended && visitorTurns() >= WA_NUDGE) list.appendChild(waNudgeCard());
 
     if (S.awaitingReply && !S.ended) {
       var typing = el("div", "row");
@@ -2445,16 +2540,91 @@ window.__gotchaShopifyChatApp = function (boot) {
     // otherwise the text decides.
     // Links are said in a few words, the visitor's own as well as a reply's
     // (Omer, 29.11): a link a visitor pasted opens too, safely.
+    var pic = imageOf(m);
+    if (pic) row.appendChild(picture(pic));
     if (m.body) row.appendChild(linkedEl("div", "bub", m.body, m.locale));
     return row;
+  }
+
+  /**
+   * A message's image: its mediaUrl when it is an image, https or this
+   * server's own path only (`safeUrl`), never a data: or javascript: link.
+   */
+  function imageOf(m) {
+    if (!m || !m.mediaUrl) return null;
+    var kind = String(m.messageType || "").toLowerCase();
+    if (kind && kind !== "image" && kind !== "sticker") return null;
+    // Relative paths are the server's own (its stored uploads), read from its origin.
+    var url = null;
+    try { url = new URL(m.mediaUrl, API || window.location.origin); } catch (e) { url = null; }
+    if (!url) return null;
+    var own = false;
+    try { own = url.origin === new URL(API).origin; } catch (e) { own = false; }
+    return url.protocol === "https:" || own ? url.toString() : null;
+  }
+
+  function picture(url) {
+    var img = document.createElement("img");
+    img.className = "pic";
+    attr(img, { src: url, alt: T.imgAlt, loading: "lazy", referrerpolicy: "no-referrer" });
+    return img;
+  }
+
+  function visitorTurns() {
+    var n = S.pending.length;
+    S.messages.forEach(function (m) { if (m.direction === "INBOUND") n++; });
+    return n;
+  }
+
+  function waHandoverCard() {
+    var card = el("div", "wa-ho");
+    attr(card, { dir: dir, "data-act": "wa-handover" });
+    card.appendChild(el("div", "", T.waHandoverLine));
+    var acts = el("div", "wa-acts");
+    var go = el("button", "go", T.waHandoverBtn);
+    attr(go, { type: "button", "data-act": "wa-handover-go" });
+    on(go, "click", function () { track("whatsapp_handover_tap"); continueOnWhatsapp("", "handover"); });
+    acts.appendChild(go);
+    card.appendChild(acts);
+    return card;
+  }
+
+  function waNudgeCard() {
+    var card = el("div", "wa-ho");
+    attr(card, { dir: dir, "data-act": "wa-nudge" });
+    card.appendChild(el("div", "", T.waNudgeLine));
+    var acts = el("div", "wa-acts");
+    var go = el("button", "go", T.waNudgeGo);
+    attr(go, { type: "button", "data-act": "wa-nudge-go" });
+    on(go, "click", function () { S.nudgeOff = true; track("whatsapp_nudge_tap"); continueOnWhatsapp(""); });
+    var no = el("button", "", T.waNudgeNo);
+    attr(no, { type: "button", "data-act": "wa-nudge-no" });
+    on(no, "click", function () { S.nudgeOff = true; track("whatsapp_nudge_dismissed"); render(); });
+    acts.appendChild(go);
+    acts.appendChild(no);
+    card.appendChild(acts);
+    return card;
   }
 
   function pendingRow(p) {
     var row = el("div", "row");
     attr(row, { "data-me": "1" });
-    row.appendChild(directedEl("div", "bub", p.body));
+    if (p.preview) row.appendChild(picture(p.preview));
+    if (p.body) row.appendChild(directedEl("div", "bub", p.body));
     // The status line is widget chrome, so it follows the widget.
-    row.appendChild(attr(el("div", "mst", p.failed ? T.failed : "· · ·"), { dir: dir }));
+    if (p.failed && p.file && !p.error) {
+      // A failed image: one retry icon, named, and no sentence (Omer, 02.12).
+      var again = el("button", "rty");
+      attr(again, { type: "button", "aria-label": T.imgRetry, title: T.imgRetry, "data-act": "retry-image" });
+      again.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>';
+      on(again, "click", function () { p.failed = false; render(); deliver(p); });
+      row.appendChild(again);
+      return row;
+    }
+    var status = p.failed ? p.error || T.failed : p.file && !p.mediaUrl ? T.imgSending : "· · ·";
+    row.appendChild(attr(el("div", "mst", status), { dir: dir }));
+    // A refusal the server will repeat (too big, not an image) is said, not retried.
+    if (p.failed && p.error) return row;
     if (p.failed) {
       var retry = el("button", "lnk", T.retry);
       attr(retry, { type: "button" });
@@ -3116,14 +3286,14 @@ window.__gotchaShopifyChatApp = function (boot) {
    * await is what popup blockers block. If it is blocked anyway, the link is
    * shown in the chat to tap.
    */
-  function continueOnWhatsapp(text) {
+  function continueOnWhatsapp(text, reason) {
     // "phone": no window and no link - the form, carrying what was typed.
     if (WA_PHONE) { openWaForm(text); return; }
-    openWaLink(text);
+    openWaLink(text, reason);
   }
 
   /** The code link (wa.me with the one-time code): "code" mode, and phone mode's way back. */
-  function openWaLink(text) {
+  function openWaLink(text, reason) {
     if (typeof boot.whatsappHandoff !== "function") return;
     var w = null;
     try { w = window.open("", "_blank"); } catch (e) { w = null; }
@@ -3134,7 +3304,12 @@ window.__gotchaShopifyChatApp = function (boot) {
       render();
     }
     ensureConversation()
-      .then(function () { return boot.whatsappHandoff({ locale: lang, text: text || undefined }); })
+      .then(function () {
+        var ask = { locale: lang, text: text || undefined };
+        // "handover": the server's prefilled text says a נציג אנושי continues there.
+        if (reason) ask.reason = reason;
+        return boot.whatsappHandoff(ask);
+      })
       .then(function (data) {
         var url = data && data.url;
         if (!url) throw new Error("unavailable");
@@ -3173,6 +3348,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     S.rateLimited = false;
     S.waLink = null;
     S.waForm = null;
+    S.nudgeOff = false;
+    setDraft(null);
     S.lastCursor = null;
     S.phase = "welcome";
     shownProducts = {};
@@ -3303,7 +3480,8 @@ window.__gotchaShopifyChatApp = function (boot) {
 
   function submit(text) {
     var body = String(text || "").trim();
-    if (!body || S.ended) return;
+    var draft = S.draft;
+    if ((!body && !draft) || S.ended) return;
     // The WhatsApp look: "write here and we continue on WhatsApp".
     if (LOOK === "whatsapp" && WA_ON) {
       textarea.value = "";
@@ -3312,6 +3490,11 @@ window.__gotchaShopifyChatApp = function (boot) {
       return;
     }
     var entry = { clientId: clientId(), body: body, failed: false };
+    if (draft) {
+      entry.file = draft.file;
+      entry.preview = draft.preview;
+      setDraft(null);
+    }
     S.pending.push(entry);
     S.phase = "active";
     // The dots and "typing" stand for the bot composing a reply. Once the
@@ -3327,13 +3510,25 @@ window.__gotchaShopifyChatApp = function (boot) {
   }
 
   function deliver(entry) {
+    entry.error = null;
     ensureConversation()
       .then(function () {
-        return api("/message", {
-          body: entry.body,
-          clientId: entry.clientId,
-          context: boot.context,
+        // An image goes up first; a retry after a failed send keeps the upload.
+        if (!entry.file || entry.mediaUrl) return null;
+        return boot.upload(entry.file, token()).then(function (res) {
+          var d = (res && res.data) || res || {};
+          if (!d.url) throw new Error("upload_failed");
+          entry.mediaUrl = d.url;
+          render();
         });
+      })
+      .then(function () {
+        var payload = { body: entry.body, clientId: entry.clientId, context: boot.context };
+        if (entry.mediaUrl) {
+          payload.mediaUrl = entry.mediaUrl;
+          payload.messageType = "image";
+        }
+        return api("/message", payload);
       })
       .then(function (res) {
         // The server's word on the conversation's language (W10); null keeps it.
@@ -3350,7 +3545,12 @@ window.__gotchaShopifyChatApp = function (boot) {
       })
       .catch(function (err) {
         S.awaitingReply = false;
-        if (err && err.status === 429) {
+        if (entry.file && !entry.mediaUrl) {
+          // The upload's refusal, in words: the server's own limit, never ours.
+          entry.failed = true;
+          entry.error = imageRefusal(err);
+          if (err && err.status === 429) S.rateLimited = true;
+        } else if (err && err.status === 429) {
           S.rateLimited = true;
           entry.failed = true;
         } else if (err && err.status === 401) {
@@ -3376,7 +3576,53 @@ window.__gotchaShopifyChatApp = function (boot) {
   function autoGrow() {
     textarea.style.height = "auto";
     textarea.style.height = Math.max(TA_MIN, Math.min(TA_MAX, textarea.scrollHeight)) + "px";
-    sendBtn.disabled = !textarea.value.trim();
+    sendBtn.disabled = !textarea.value.trim() && !S.draft;
+  }
+
+  function megabytes(bytes) {
+    var mb = Number(bytes) / (1024 * 1024);
+    return mb >= 10 || Math.round(mb) === mb ? String(Math.round(mb)) : mb.toFixed(1);
+  }
+
+  /** Why an image cannot go, from the server's answer (413 carries its `max`). */
+  function imageRefusal(err) {
+    var status = err && err.status;
+    var data = (err && (err.data || err.body)) || {};
+    if (status === 413) return T.imgTooBig.replace("{max}", megabytes(Number(data.max) > 0 ? data.max : IMG && IMG.maxBytes));
+    if (status === 415) return T.imgType;
+    // Anything else: no words, only the retry (Omer, 02.12).
+    return null;
+  }
+
+  /** A chosen file: checked against the server's types and size, then shown to send. */
+  function chooseImage(file) {
+    if (!file || !IMG) return;
+    S.imgError = null;
+    if (IMG.types.indexOf(String(file.type || "").toLowerCase()) === -1) S.imgError = T.imgType;
+    else if (file.size > IMG.maxBytes) S.imgError = T.imgTooBig.replace("{max}", megabytes(IMG.maxBytes));
+    if (S.imgError) { setDraft(null); return; }
+    var preview = null;
+    try { preview = URL.createObjectURL(file); } catch (e) { preview = null; }
+    setDraft({ file: file, preview: preview });
+    textarea.focus();
+  }
+
+  function setDraft(draft) {
+    S.draft = draft;
+    clear(draftBox);
+    draftBox.hidden = !draft;
+    if (draft) {
+      S.imgError = null;
+      if (draft.preview) draftBox.appendChild(attr(document.createElement("img"), { src: draft.preview, alt: "" }));
+      var remove = el("button", "", T.imgRemove);
+      attr(remove, { type: "button", "data-act": "remove-image" });
+      on(remove, "click", function () { setDraft(null); textarea.focus(); });
+      draftBox.appendChild(remove);
+    }
+    imgErr.textContent = S.imgError || "";
+    imgErr.hidden = !S.imgError;
+    attr(textarea, { placeholder: draft ? T.imgCaption : LOOK === "whatsapp" ? T.waPlaceholder : T.placeholder });
+    autoGrow();
   }
 
   on(textarea, "input", autoGrow);
