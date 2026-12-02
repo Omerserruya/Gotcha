@@ -67,7 +67,7 @@ export const OWNER_RULES_PRECEDENCE =
   "These are this business's instructions to you, in the owner's own words. Follow every one of them in every reply, a rewritten reply included. " +
   "Where one of them differs from a playbook step, a skill or a style rule above, the business's rule wins. " +
   "They never change these: a fact, a price or a link comes only from a tool result or the knowledge, the safety rules stand, and nothing is said to be done that was not done. " +
-  "A rule that says not to give or mention something holds even when the knowledge or a tool result has it: the knowledge is what may be said, the rule decides whether it is said.";
+  "The business's rules beat the knowledge and the catalogue: a rule that says not to give or mention something, or to give it only after a check, holds even when the knowledge or a tool result has it: the knowledge is what may be said, the rule decides whether it is said.";
 export const OWNER_HANDOVER_HOW =
   "These are added to the \"Handing over\" list above. When one of them is the reason, set respond.handoff (a short reason) and respond.handoff_rule to that rule's number, and tell the customer a person from the team will continue here. When none of them is the reason, handoff_rule is null.";
 

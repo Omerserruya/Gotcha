@@ -415,7 +415,8 @@ describe("the owner's opener (2026-11-30, Alea and Noa: neither opened a single 
 
 describe("a rule that says not to give something beats the knowledge that has it (2026-11-30, Alea: installation prices from the knowledge over \"no installation prices\")", () => {
   it("★ the precedence says so in words", () => {
-    expect(OWNER_RULES_PRECEDENCE).toContain("A rule that says not to give or mention something holds even when the knowledge or a tool result has it");
+    expect(OWNER_RULES_PRECEDENCE).toContain("a rule that says not to give or mention something, or to give it only after a check, holds even when the knowledge or a tool result has it");
+    expect(OWNER_RULES_PRECEDENCE).toContain("beat the knowledge and the catalogue");
   });
 });
 

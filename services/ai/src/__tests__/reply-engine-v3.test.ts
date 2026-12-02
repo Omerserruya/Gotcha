@@ -3611,3 +3611,91 @@ describe("owner-price: which rules hold prices, and which prices", () => {
     expect(heldPrice("אין מחיר כאן.", "מה?", bans)).toBeNull();
   });
 });
+
+describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, Omer: \"the knowledge wins over the rules, and it should be the other way around\")", () => {
+  const KN = "### Source 1: מידע\nהתקנה 400 ש״ח + מע״מ. משלוח תוך 3 ימי עסקים. אחריות לשנה. מבצע: 10% הנחה למזמינים היום.";
+  const judgeSays = (broken: Array<{ id: string; sentences: string[]; person?: boolean }>) => vi.fn(async (i: any) => ({
+    broken: broken.map((b) => ({ rule: i.rules.find((r: any) => r.id === b.id), sentences: b.sentences, needsPerson: !!b.person })),
+  }));
+  const run = async (rules: any, reply: string, incoming: string, judge: any, claims: any[] = []) => {
+    H.agent = rules;
+    const d = deps([respond({ reply, claims })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judge });
+    const r = await runV3Turn({ ...IN, incomingMessage: incoming }, d);
+    H.agent = {};
+    return r;
+  };
+
+  it("Alea, worded as a price without digits: the judge catches what the price check cannot; an owner_rule hand-over", async () => {
+    const judge = judgeSays([{ id: "R1", sentences: ["עלות ההתקנה היא ארבע מאות שקלים פלוס מע״מ."], person: true }]);
+    const r = await run({ customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] }, "בשמחה, אנחנו מגיעים לכל הארץ. עלות ההתקנה היא ארבע מאות שקלים פלוס מע״מ.", "כמה עולה התקנה?", judge);
+    expect(String(r.reply ?? "")).not.toContain("ארבע מאות");
+    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner_rule: /);
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: true, outcome: "cut_handover", broken: [{ rule: "R1", person: true }] });
+    const sent = judge.mock.calls[0][0];
+    expect(sent.rules.map((x: any) => x.id)).toEqual(["R1"]);
+    expect(sent.incoming).toBe("כמה עולה התקנה?");
+  });
+
+  it("Alea with digits: the price check holds it first and the judge is not asked", async () => {
+    const judge = judgeSays([]);
+    const r = await run({ customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] }, "בשמחה! אנחנו מגיעים לכל הארץ. התקנה 400 ש״ח + מע״מ.", "כמה עולה התקנה?", judge, [{ kind: "price", value: "400", sourceId: "K1" }]);
+    expect(String(r.reply ?? "")).not.toMatch(/400/);
+    expect((r.trace as any).ownerPriceHeld).toBeTruthy();
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it("a discount the owner forbids: the sentence goes, the rest is sent, no hand-over", async () => {
+    const judge = judgeSays([{ id: "R1", sentences: ["ויש היום 10% הנחה למזמינים."] }]);
+    const r = await run({ customGuardrails: ["אסור להציע הנחות או קופונים ללקוחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים. ויש היום 10% הנחה למזמינים.", "מתי זה יגיע?", judge);
+    expect(String(r.reply)).toContain("שלושה ימי עסקים");
+    expect(String(r.reply)).not.toContain("הנחה");
+    expect((r.trace as any).ownerRuleCheck.outcome).toBe("cut_sent");
+    expect((r.trace as any).handoffWhy ?? null).toBeNull();
+  });
+
+  it("a delivery promise the owner forbids, and nothing left: an owner_rule hand-over", async () => {
+    const judge = judgeSays([{ id: "R1", sentences: ["המשלוח יוצא תוך שלושה ימי עסקים."] }]);
+    const r = await run({ customGuardrails: ["לא להבטיח ללקוח זמני משלוח"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה מגיע?", judge);
+    expect(String(r.reply ?? "")).not.toContain("שלושה ימי עסקים");
+    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner_rule: /);
+    expect((r.trace as any).ownerRuleCheck.outcome).toBe("handover");
+  });
+
+  it("a stock claim the owner checks first: a person decides, the rest kept beside the hand-over", async () => {
+    const judge = judgeSays([{ id: "R1", sentences: ["משטח הזזה במלאי."], person: true }]);
+    const r = await run({ customGuardrails: ["לא לאשר ללקוח מלאי בלי לבדוק איתי"] }, "משטח הזזה במלאי. המשלוח יוצא תוך שלושה ימי עסקים.", "יש משטח הזזה במלאי?", judge, [{ kind: "stock", value: "במלאי", sourceId: "P1" }]);
+    expect(String(r.reply ?? "")).not.toContain("במלאי");
+    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner_rule: /);
+    expect((r.trace as any).ownerRuleHeld).toMatchObject({ rules: ["R1"], person: true });
+  });
+
+  it("a topic the owner said to check first, as a hand-over rule: cited by its number", async () => {
+    const judge = judgeSays([{ id: "H1", sentences: ["המשלוח יוצא תוך שלושה ימי עסקים."] }]);
+    const r = await run({ escalationRules: [{ type: "custom", label: "שאלות על זמני משלוח", enabled: true }] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה מגיע?", judge);
+    expect(String(r.reply ?? "")).not.toContain("שלושה ימי עסקים");
+    expect(String((r.trace as any).handoffWhy)).toMatch(/^owner rule 1: /);
+  });
+
+  it("the judge fails: the reply goes as it was, marked in the trace", async () => {
+    const r = await run({ customGuardrails: ["אסור להציע הנחות"] }, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", vi.fn(async () => null));
+    expect(String(r.reply)).toContain("שלושה ימי עסקים");
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ ok: false });
+  });
+
+  it("no owner rules: no judge", async () => {
+    const judge = judgeSays([]);
+    await run({}, "המשלוח יוצא תוך שלושה ימי עסקים.", "מתי זה יגיע?", judge);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it("the rules come first in the turn's context, above the knowledge, with who wins", async () => {
+    H.agent = { customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] };
+    const d = deps([respond({ reply: "בשמחה, נבדוק ונחזור." })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judgeSays([]) });
+    await runV3Turn({ ...IN, incomingMessage: "כמה עולה התקנה?" }, d);
+    H.agent = {};
+    const msgs = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
+    const ctx = msgs.slice(msgs.indexOf("# CONTEXT for this turn"));
+    expect(ctx.indexOf("The business's rules beat the knowledge and the catalogue below")).toBeGreaterThan(-1);
+    expect(ctx.indexOf("לא לתת מחירים של התקנה")).toBeLessThan(ctx.indexOf("התקנה 400"));
+  });
+});

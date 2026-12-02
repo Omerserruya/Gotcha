@@ -176,9 +176,28 @@ export function buildV3MicroPrefix(i: { businessName: string; agentName: string;
 
 export interface ContextBlock { id: string; title: string; text: string }
 
+/**
+ * The owner's rules again at the top of the turn's context, above the knowledge and catalogue blocks, with who wins
+ * (2026-12-02, Omer: "the knowledge wins over the rules, and it should be the other way around"). The rules and the
+ * never-say topics in full up to OWNER_FIRST_MAX characters; past it, the precedence line alone (the full list is in
+ * the instructions). Null when the owner wrote none.
+ */
+export const OWNER_FIRST_MAX = 2500;
+export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something a rule forbids, or allows only after a check with the owner, follow the rule: leave it out, or say a person from the team will continue (handoff \"owner_rule: ...\", or the hand-over rule's number). The knowledge says what is true; the rules decide what is said.";
+export function renderOwnerFirst(o: { rules?: string[]; never?: string[] } | null | undefined): string | null {
+  const rules = (o?.rules ?? []).filter(Boolean);
+  const never = (o?.never ?? []).filter(Boolean);
+  if (!rules.length && !never.length) return null;
+  const list = [...rules.map((r) => `- ${r}`), ...never.map((r) => `- never say or bring up: ${r}`)].join("\n");
+  return `## The business's rules come first\n${OWNER_FIRST_PRECEDENCE}${list.length <= OWNER_FIRST_MAX ? `\n${list}` : ""}`;
+}
+
 /** The turn's context: the card first, then every prefetched block with its id. */
-export function renderTurnContext(i: { card: string; memory: string; blocks: ContextBlock[]; now: string; budgetNote?: string }): string {
-  const parts = [`# CONTEXT for this turn (${i.now})`, `## Conversation card\n${i.card || "(new conversation)"}`];
+export function renderTurnContext(i: { card: string; memory: string; blocks: ContextBlock[]; now: string; budgetNote?: string; ownerFirst?: string | null }): string {
+  const parts = [`# CONTEXT for this turn (${i.now})`];
+  // The owner's rules before every block (2026-12-02, Omer: the rules beat the knowledge, not the other way around).
+  if (i.ownerFirst) parts.push(i.ownerFirst);
+  parts.push(`## Conversation card\n${i.card || "(new conversation)"}`);
   if (i.memory) parts.push(`## What we know about this customer from earlier conversations\n${i.memory}`);
   for (const b of i.blocks) parts.push(`## [${b.id}] ${b.title}\n${b.text}`);
   if (!i.blocks.length) parts.push("(nothing else was fetched for this message)");

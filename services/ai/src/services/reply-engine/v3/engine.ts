@@ -26,6 +26,7 @@ import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
+import { numberedRules, judgeWith, applyBrokenRules, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -43,7 +44,7 @@ import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, productWaitMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cues } from "./cues";
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
-import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
+import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { STORE_CODE_FACT } from "../prompt";
@@ -112,6 +113,8 @@ export interface V3TurnResult {
 
 export interface V3Deps {
   generate: typeof generateResponse;
+  /** The owner-rule judge (owner-rule-check.ts); a seam for tests. Absent: the judge runs on `generate` only when that is the real one. */
+  ruleCheck?: RuleCheck;
   /** Item E seams for tests. */
   whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
@@ -623,7 +626,7 @@ export function withoutStyleSentences(reply: string, failed: any[]): string {
 /** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
 export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
   // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld) return true;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld) return true;
   const r = String(h ?? "").trim();
   if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
@@ -849,7 +852,7 @@ const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|ow
  * picking the fit, not an edge (an outside rule's own hand-over). */
 export function resolvableHandoff(handoff: string | null, trace: Record<string, any> = {}): boolean {
   if (!handoff) return false;
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound || trace.ownerPriceHeld) return false;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound || trace.ownerPriceHeld || trace.ownerRuleHeld) return false;
   const h = String(handoff).trim();
   // A missing_fact the business is not bound by (a country of origin, which shade is which) is resolved first:
   // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
@@ -1305,6 +1308,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name))), ...(waOffer ? [CONTINUE_ON_WHATSAPP_TOOL] : [])];
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
+    ownerFirst: renderOwnerFirst(ownerRules),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
     budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
@@ -1847,6 +1851,37 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       out = { ...out, reply, claims: (out.claims ?? []).filter((c: any) => reply && reply.includes(String(c?.value ?? "").slice(0, 25))), handoff: heldPriceReason(held) };
       handoffWhy = null;
       (trace as any).ownerPriceHeld = { source: held.ban.source, topics: held.ban.topics, held: held.held, kept: !!reply };
+    }
+  }
+
+  // Any owner rule beats the knowledge and the catalogue (2026-12-02, Omer: "the knowledge wins over the rules, and it
+  // should be the other way around"). One judge call reads the rules by their meaning (owner-rule-check.ts): the
+  // sentences that break one go; a person decides, or too little is left: an owner_rule hand-over. The judge failing
+  // or late: the reply goes as it was, marked. Every verdict is in the trace (ownerRuleCheck).
+  const ruleList = numberedRules(ownerRules);
+  if (out && !skipModel && out.reply && router === "main" && ruleList.length && !(trace as any).ownerPriceHeld && ownerRuleCheckOn()
+    && String(out.reply).split(/\s+/).filter(Boolean).length >= 3) {
+    const judge: RuleCheck | null = d.ruleCheck
+      ?? (d.generate === generateResponse ? judgeWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null);
+    if (judge) {
+      const s0 = d.now();
+      const verdict = await judge({ rules: ruleList, incoming, reply: out.reply, locale }).catch(() => null);
+      const ms = d.now() - s0;
+      if (!verdict) (trace as any).ownerRuleCheck = { ok: false, ms };
+      else {
+        const applied = applyBrokenRules(out.reply, verdict.broken);
+        (trace as any).ownerRuleCheck = {
+          ok: true, ms,
+          broken: verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) })),
+          outcome: !applied ? "sent" : applied.handoff ? (applied.reply ? "cut_handover" : "handover") : "cut_sent",
+        };
+        if (applied) {
+          const reply = applied.reply;
+          out = { ...out, reply, claims: (out.claims ?? []).filter((c: any) => reply && reply.includes(String(c?.value ?? "").slice(0, 25))), handoff: applied.handoff ?? out.handoff };
+          if (applied.handoff) handoffWhy = null;
+          (trace as any).ownerRuleHeld = applied.held;
+        }
+      }
     }
   }
 
