@@ -97,7 +97,10 @@ export async function invoiceChain(i: { orderNumber: string | null; tools: strin
 }
 
 /** What the model reads about it (a system block; source I1 when there is a link). */
-export function invoiceNote(r: InvoiceChainResult): string {
+export function invoiceNote(r: InvoiceChainResult, alreadySent = false): string {
+  // The link already went to her in this conversation and she still says the document is wrong: a person checks it
+  // (sending the same link again is no answer, and "it does not open" is not what she said).
+  if (r.url && alreadySent) return `## The invoice of the customer's order ${r.orderNumber ?? ""} (read now; source I1 for your claims)\ninvoice_url: ${r.url}\nThis link was already sent to her in this conversation. If she says the document is still not right, do not send it again and do not guess what is wrong with it: hand over (needs_human_action: the invoice of order ${r.orderNumber ?? ""}). If she asks for the link again, send it.`;
   if (r.url) return `## The invoice of the customer's order ${r.orderNumber ?? ""} (read now; source I1 for your claims)\ninvoice_url: ${r.url}\nThe customer asked for her invoice: send her this link in the reply, in a short sentence. It is her own order's document. Do not say how invoices are usually sent, and do not hand over.`;
   if (r.reason === "not_hers") return "## The customer's invoice\nThe order number she gave is not hers as far as the store knows. Do not show anything about it. Ask her for the number of an order of her own, or hand over (needs_human_action).";
   if (r.reason === "no_order") return "## The customer's invoice\nNo order of hers was found by the identity of this chat. Ask her for her order number (one question). Do not say how invoices are usually sent.";

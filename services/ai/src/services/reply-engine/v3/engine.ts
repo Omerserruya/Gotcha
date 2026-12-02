@@ -1401,8 +1401,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       },
     });
     if (invoice.url) sources.set("I1", { id: "I1", kind: "tool", text: `invoice of order ${invoice.orderNumber ?? ""} ok ${JSON.stringify({ order_number: invoice.orderNumber, invoice_url: invoice.url })}`, action: false, ok: true });
-    messages.splice(messages.length - 1, 0, { role: "system", content: invoiceNote(invoice) });
-    (trace as any).invoice = { source: invoice.source, found: !!invoice.url, reason: invoice.reason ?? null, tried: invoice.tried, ms: d.now() - t0i };
+    const sentBefore = !!invoice.url && (history as any[]).some((m) => m.direction === "OUTBOUND" && replySendsLink(String(m.body ?? ""), invoice!.url!));
+    (invoice as any).sentBefore = sentBefore;
+    messages.splice(messages.length - 1, 0, { role: "system", content: invoiceNote(invoice, sentBefore) });
+    (trace as any).invoice = { source: invoice.source, found: !!invoice.url, reason: invoice.reason ?? null, tried: invoice.tried, sentBefore, ms: d.now() - t0i };
   }
   // Which system serves each part (Omer's source chain), on a turn about an order, a delivery or an invoice: a fact of a
   // part is read from its system first, then another connected system that serves the part; an unmapped part is not
@@ -1552,7 +1554,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
 
   // Her invoice was found and the reply does not send it (handed over, or "it is sent by mail"): asked again, once, to
   // send the link (2026-12-02, Teva; the model answered from a knowledge sentence about how invoices are sent).
-  if (out && !skipModel && invoice?.url && !replySendsLink(out.reply, invoice.url)) {
+  if (out && !skipModel && invoice?.url && !(invoice as any).sentBefore && !replySendsLink(out.reply, invoice.url)) {
     (trace as any).invoiceAskedAgain = true;
     messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `Not sent: the customer asked for her invoice, and source I1 has the invoice link of her order ${invoice.orderNumber ?? ""}. Send her that link in the reply (claims cite I1), with no hand-over.` });
