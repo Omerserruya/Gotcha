@@ -6,7 +6,13 @@ import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bodyOfConfig, webchatSettingsSchema, type WebchatConfig } from '@/api/contracts/webchat';
+import {
+  bodyOfConfig,
+  MAX_STARTER_CHARS,
+  MAX_STARTERS,
+  webchatSettingsSchema,
+  type WebchatConfig,
+} from '@/api/contracts/webchat';
 import {
   bodyOfWidget,
   widgetInstallSchema,
@@ -370,6 +376,47 @@ describe('★★ no Save button: a change is saved after a pause, the last one w
       'Where is my order?',
       'Can I exchange?',
     ]);
+  });
+
+  it('★★ four opening questions (Omer, 02.12): a fourth field, saved with the others', async () => {
+    show('conversation');
+    expect(screen.getAllByTestId(/^webchat-question-\d$/)).toHaveLength(MAX_STARTERS);
+    fireEvent.change(screen.getByTestId('webchat-question-3'), {
+      target: { value: 'מה שעות הפתיחה?' },
+    });
+    await pause();
+    expect(bodyOfWidget(sentAt()).ux.welcome.suggestedQuestions).toEqual([
+      'Where is my order?',
+      'מה שעות הפתיחה?',
+    ]);
+  });
+
+  it('★★ four stored are four shown, and a save that does not touch them keeps all four', async () => {
+    const four = [
+      'איזה זוחל מתאים למתחילים?',
+      'יש לכם ערכת גידול מלאה עם טרריום?',
+      'אפשר לבוא לראות את החיות בחנות?',
+      'מה שעות הפתיחה?',
+    ];
+    show('conversation', {
+      initial: {
+        ...config,
+        ux: { ...config.ux, welcome: { ...config.ux.welcome, suggestedQuestions: four } },
+      },
+    });
+    expect(
+      screen
+        .getAllByTestId(/^webchat-question-\d$/)
+        .map((el) => (el.querySelector('input') ?? (el as HTMLInputElement)).value),
+    ).toEqual(four);
+  });
+
+  it('★ each question is cut where the server cuts it', () => {
+    show('conversation');
+    const field = screen.getByTestId('webchat-question-0');
+    expect((field.querySelector('input') ?? field).getAttribute('maxlength')).toBe(
+      String(MAX_STARTER_CHARS),
+    );
   });
 
   it("★ the body is the web chat body without the account name, plus the widget's commerce (W9)", () => {

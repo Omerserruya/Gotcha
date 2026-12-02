@@ -847,7 +847,7 @@
       "popup": "Pop-up message",
       "questions": "Opening questions",
       "question": "Opening question {n}",
-      "questionsHint": "Your three most common questions. One tap and the customer gets an answer",
+      "questionsHint": "Your most common questions. One tap and the customer gets an answer",
       "employee": "Assigned AI employee",
       "required": "Required",
       "employeeHint": "What it knows, how it sounds and when it hands over are set on the employee in Studio",

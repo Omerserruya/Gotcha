@@ -25,6 +25,8 @@ import {
   LAUNCHER_PLACE,
   MAX_PROMOTION_COUPONS,
   POPUP_DELAYS,
+  MAX_STARTERS,
+  MAX_STARTER_CHARS,
   WEBCHAT_TABS,
   WEBCHAT_LANGUAGES,
   fullHex,
@@ -949,7 +951,10 @@ function Conversation({
   const t = useTranslations('channels.webchat.conversation');
   // The employee the header would name: the automation-first read, else the playbook's.
   const employeeName = answering?.employee?.name ?? assigned?.name ?? null;
-  const questions = [0, 1, 2].map((i) => config.ux.welcome.suggestedQuestions[i] ?? '');
+  const questions = Array.from(
+    { length: MAX_STARTERS },
+    (_, i) => config.ux.welcome.suggestedQuestions[i] ?? '',
+  );
   return (
     <>
       <section className={styles.card}>
@@ -1025,7 +1030,7 @@ function Conversation({
                   next[i] = value;
                   set.questions(next);
                 }}
-                max={120}
+                max={MAX_STARTER_CHARS}
                 testid={`webchat-question-${i}`}
               />
             ))}

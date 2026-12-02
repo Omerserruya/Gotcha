@@ -10,6 +10,14 @@ import { z } from 'zod';
  * current)`), so a field this screen does not draw is never reset by it.
  */
 /** 13g-13j, one page with a tab each (`?tab=`). */
+/**
+ * The opening questions the widget shows (Omer, 02.12: four for The Amazonas):
+ * the server keeps at most this many, each cut at MAX_STARTER_CHARS
+ * (packages/shared normalizeWelcome: `.slice(0, 4)`, `text(q, 80)`).
+ */
+export const MAX_STARTERS = 4;
+export const MAX_STARTER_CHARS = 80;
+
 export const WEBCHAT_TABS = ['appearance', 'conversation', 'behaviour', 'install'] as const;
 export type WebchatTab = (typeof WEBCHAT_TABS)[number];
 
