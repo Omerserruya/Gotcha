@@ -184,6 +184,8 @@ export interface ContextBlock { id: string; title: string; text: string }
  * the instructions). Null when the owner wrote none.
  */
 export const OWNER_FIRST_MAX = 2500;
+/** OWNER_FIRST_CONTEXT=off: no rules block in the turn's context (the rules stay in the instructions). */
+export const ownerFirstOn = (env: NodeJS.ProcessEnv = process.env) => String(env.OWNER_FIRST_CONTEXT ?? "").trim().toLowerCase() !== "off";
 export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something one of these rules forbids, leave it out of the reply and answer the rest. Only when the rule says the owner must check first, say a person from the team will continue (handoff \"owner_rule: ...\"). The knowledge says what is true; the rules decide what is said.";
 export function renderOwnerFirst(o: { rules?: string[]; never?: string[] } | null | undefined): string | null {
   const rules = (o?.rules ?? []).filter(Boolean);
@@ -196,10 +198,12 @@ export function renderOwnerFirst(o: { rules?: string[]; never?: string[] } | nul
 /** The turn's context: the card first, then every prefetched block with its id. */
 export function renderTurnContext(i: { card: string; memory: string; blocks: ContextBlock[]; now: string; budgetNote?: string; ownerFirst?: string | null }): string {
   const parts = [`# CONTEXT for this turn (${i.now})`];
-  // The owner's rules before every block (2026-12-02, Omer: the rules beat the knowledge, not the other way around).
-  if (i.ownerFirst) parts.push(i.ownerFirst);
   parts.push(`## Conversation card\n${i.card || "(new conversation)"}`);
   if (i.memory) parts.push(`## What we know about this customer from earlier conversations\n${i.memory}`);
+  // The owner's rules before the knowledge and catalogue blocks (2026-12-02, Omer: the rules beat the knowledge, not the
+  // other way around); after the card, which keeps its place at the top (a replay of f48b2ba6 with the rules above the
+  // card: drafts asked again for what the card already held).
+  if (i.ownerFirst) parts.push(i.ownerFirst);
   for (const b of i.blocks) parts.push(`## [${b.id}] ${b.title}\n${b.text}`);
   if (!i.blocks.length) parts.push("(nothing else was fetched for this message)");
   if (i.budgetNote) parts.push(i.budgetNote);

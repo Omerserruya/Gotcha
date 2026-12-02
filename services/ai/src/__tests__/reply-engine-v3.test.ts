@@ -3734,6 +3734,18 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     const ctx = msgs.slice(msgs.indexOf("# CONTEXT for this turn"));
     expect(ctx.indexOf("The business's rules beat the knowledge and the catalogue below")).toBeGreaterThan(-1);
     expect(ctx.indexOf("לא לתת מחירים של התקנה")).toBeLessThan(ctx.indexOf("התקנה 400"));
+    // The card keeps its place at the top: the rules come after it.
+    expect(ctx.indexOf("## Conversation card")).toBeLessThan(ctx.indexOf("## The business's rules come first"));
+  });
+
+  it("OWNER_FIRST_CONTEXT=off: no rules block in the context", async () => {
+    process.env.OWNER_FIRST_CONTEXT = "off";
+    H.agent = { customGuardrails: ["לא לתת מחירים של התקנה בלי לבדוק איתי לפני"] };
+    const d = deps([respond({ reply: "בשמחה, נבדוק ונחזור." })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judgeSays([]) });
+    await runV3Turn({ ...IN, incomingMessage: "כמה עולה התקנה?" }, d);
+    H.agent = {}; delete process.env.OWNER_FIRST_CONTEXT;
+    const msgs = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
+    expect(msgs).not.toContain("## The business's rules come first");
   });
 });
 
