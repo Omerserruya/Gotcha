@@ -6,6 +6,7 @@ import aiAssistRoutes from "./routes/ai-assist";
 import knowledgeRoutes from "./routes/knowledge";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
+import productVideosInternalRoutes from "./routes/product-videos-internal";
 import systemChatRoutes from "./routes/system-chat";
 import toolRoutes from "./routes/tools";
 import integrationRoutes from "./routes/integrations";
@@ -131,6 +132,7 @@ app.use("/api/ai-assist", aiAssistRoutes);
 app.use("/api/knowledge-bases", knowledgeRoutes);
 app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
+app.use("/api/internal/videos", productVideosInternalRoutes);
 app.use("/api/system-chat", systemChatRoutes);
 app.use("/api/tools", toolRoutes);
 // CRM OAuth (Zoho) must mount BEFORE integrationRoutes - the latter applies
