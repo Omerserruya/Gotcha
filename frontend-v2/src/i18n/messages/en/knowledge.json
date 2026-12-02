@@ -206,6 +206,32 @@
           "forbidden": "Only an admin can disconnect a knowledge source.",
           "failed": "{name} wasn't disconnected. Try again."
         }
+      },
+      "videos": {
+        "title": "Product videos",
+        "explain": "One Google Drive folder, each video named exactly as the product is named on your site. When a customer asks about that product, the bot sends the video.",
+        "choose": "Choose folder",
+        "change": "Change folder",
+        "refresh": "Refresh",
+        "remove": "Remove folder",
+        "use": "Use this folder",
+        "cancel": "Cancel",
+        "root": "My Drive",
+        "loading": "Loading folders",
+        "noFolders": "No folders here",
+        "foldersUnread": "Could not open the folder",
+        "matched": "{matched} of {total} videos match a product",
+        "sentFor": "Sent when a customer asks about:",
+        "none": "No product has this name.",
+        "closest": "Closest name on the site:",
+        "several": "More than one product has this name. Rename the file to the product's full name.",
+        "bigLink": "Over 16MB: sent as a link on WhatsApp.",
+        "empty": "No videos in this folder",
+        "readFailed": "The last read of the folder failed. The list below is the last one read.",
+        "problem": {
+          "save": "Saving failed, please try again",
+          "refresh": "Refresh failed, please try again"
+        }
       }
     },
     "connectedAlready": "Connected",

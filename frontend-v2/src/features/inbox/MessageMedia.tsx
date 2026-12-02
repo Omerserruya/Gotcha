@@ -12,6 +12,7 @@ import {
   safeMediaUrl,
   transcriptOf,
 } from './media';
+import { InboxVideo } from './InboxVideo';
 import { PhotoLink } from './PhotoLink';
 import { VoicePlayer } from './VoicePlayer';
 import styles from './Inbox.module.css';
@@ -26,6 +27,7 @@ import styles from './Inbox.module.css';
 type T = (
   key:
     | 'mediaUnavailable'
+    | 'videoGone'
     | 'openPhoto'
     | 'closePhoto'
     | 'file'
@@ -171,17 +173,7 @@ export function MessageMedia({ message, t }: { readonly message: InboxMessage; r
       />
     );
   }
-  if (kind === 'video') {
-    return (
-      <video
-        className={styles.video}
-        src={url}
-        controls
-        preload="metadata"
-        data-testid={`video-${message.id}`}
-      />
-    );
-  }
+  if (kind === 'video') return <InboxVideo src={url} id={message.id} gone={t('videoGone')} />;
   if (kind === 'audio') {
     return (
       <>

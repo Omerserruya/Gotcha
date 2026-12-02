@@ -1696,6 +1696,15 @@ export const knowledgeEndpoints = {
   /** What is kept in sync, with its state. */
   driveSources: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/drive/sources', { intId }),
+  /**
+   * The videos folder (ai 63cfd734b): GET what is matched, PUT `{ folderId, folderName }` (null removes it) - both
+   * answer `{ data: { folderId, folderName, syncedAt, error, cacheBytes, files } }`.
+   */
+  driveVideos: (intId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos', { intId }),
+  /** POST: lists and matches the videos folder again. Same answer as driveVideos. */
+  driveVideosSync: (intId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos/sync', { intId }),
   confluenceSpaces: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/confluence/spaces', { intId }),
   /** `{ spaceKeys }` - learns those spaces' pages. */

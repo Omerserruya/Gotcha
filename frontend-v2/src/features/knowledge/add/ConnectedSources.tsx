@@ -18,6 +18,7 @@ import {
   type DriveSource,
   type KnowledgeIntegration,
 } from './sources';
+import { DriveVideos } from './DriveVideos';
 import styles from './AddKnowledge.module.css';
 import { SkeletonRows } from '@/design-system/primitives/skeleton/Skeleton';
 
@@ -343,6 +344,7 @@ function DriveSourceCard({
           </div>
         </>
       )}
+      <DriveVideos intId={integration.id} />
       <SourceDisconnect
         integration={integration}
         name={integration.displayName ?? t('driveName')}
