@@ -194,6 +194,9 @@ describe("the shared code", () => {
     for (let i = 0; i < 200; i++) expect(newHandoffRef((n) => crypto.randomBytes(n))).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
     expect(findHandoffRef("Hi, continuing our chat from the website (k7Q2MX)")).toBe("K7Q2MX");
     expect(findHandoffRef("היי, ממשיכים את השיחה מהאתר (K7Q2MX)")).toBe("K7Q2MX");
+    // Omer's wording (2026-12-02): the code is still read after it.
+    expect(findHandoffRef(handoffMessage("K7Q2MX", "he"))).toBe("K7Q2MX");
+    expect(handoffMessage("K7Q2MX", "he")).toBe("היי, אני ממשיך כאן את השיחה מהאתר (K7Q2MX)");
     expect(findHandoffRef("hello (K7Q2M)")).toBeNull();
     expect(findHandoffRef("no code")).toBeNull();
     expect(waMeDigits("+972 52-555-1234")).toBe("972525551234");

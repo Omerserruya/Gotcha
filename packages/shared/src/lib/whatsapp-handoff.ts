@@ -53,10 +53,10 @@ export function newHandoffRef(random: (n: number) => Uint8Array): string {
   return out;
 }
 
-/** The pre-filled WhatsApp message (supervisor's default wording, 2026-10-07). */
+/** The pre-filled WhatsApp message (Hebrew: Omer's wording, 2026-12-02; the code after it, as before). */
 export function handoffMessage(ref: string, locale: "he" | "en"): string {
   return locale === "he"
-    ? `היי, ממשיכים את השיחה מהאתר (${ref})`
+    ? `היי, אני ממשיך כאן את השיחה מהאתר (${ref})`
     : `Hi, continuing our chat from the website (${ref})`;
 }
 
