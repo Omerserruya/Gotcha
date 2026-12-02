@@ -3699,3 +3699,31 @@ describe("★ any owner rule beats the knowledge and the catalogue (2026-12-02, 
     expect(ctx.indexOf("לא לתת מחירים של התקנה")).toBeLessThan(ctx.indexOf("התקנה 400"));
   });
 });
+
+describe("★ the business's video of the product asked about (2026-12-02, Omer, The Amazonas: videos per animal)", () => {
+  const VID = { fileId: "f_abcdef", name: "משטח הזזה.mp4", size: 5_000_000, mimeType: "video/mp4", md5: "m1", productId: "7", productTitle: "משטח הזזה" };
+  it("★ one product answered, with a matched video: a video message after the reply", async () => {
+    const video = vi.fn(async () => VID);
+    const d = deps([respond({ reply: "משטח הזזה עולה 149 ₪.", claims: [{ kind: "price", value: "149", sourceId: "P1" }] })], { video });
+    const r = await runV3Turn(say("כמה עולה משטח הזזה?"), d);
+    expect(video).toHaveBeenCalledWith("t1", "c1", "7");
+    const v = (r.structuredMessages ?? []).find((m: any) => m.messageType === "video");
+    expect(v).toMatchObject({ messageType: "video", body: "משטח הזזה", metadata: { video: { fileId: "f_abcdef", productId: "7" } } });
+    expect((r.trace as any).video).toMatchObject({ fileId: "f_abcdef", outcome: "attached" });
+  });
+  it("★ no video for a hand-over, or when the dep finds none", async () => {
+    const none = vi.fn(async () => null);
+    const r1 = await runV3Turn(say("כמה עולה משטח הזזה?"), deps([respond({ reply: "משטח הזזה עולה 149 ₪.", claims: [{ kind: "price", value: "149", sourceId: "P1" }] })], { video: none }));
+    expect((r1.structuredMessages ?? []).some((m: any) => m.messageType === "video")).toBe(false);
+    const video = vi.fn(async () => VID);
+    const r2 = await runV3Turn(say("אני רוצה לדבר עם נציג"), deps([respond({ reply: "", handoff: "person_requested: wants a person" })], { video }));
+    expect((r2.structuredMessages ?? []).some((m: any) => m.messageType === "video")).toBe(false);
+  });
+  it("★ two products in the answer: no video (it is about ONE product)", async () => {
+    const two = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: [{ id: 7, name: "משטח הזזה", price: "149", stock_status: "instock" }, { id: 8, name: "משטח גלגלים", price: "199", stock_status: "instock" }] } : { ok: true, result: [] }));
+    const video = vi.fn(async () => VID);
+    const r = await runV3Turn(say("יש לכם משטחים?"), deps([respond({ reply: "יש משטח הזזה ב־149 ₪ ומשטח גלגלים ב־199 ₪.", claims: [{ kind: "price", value: "149", sourceId: "P1" }, { kind: "price", value: "199", sourceId: "P2" }] })], { adapter: two, video }));
+    expect(video).not.toHaveBeenCalled();
+    expect((r.structuredMessages ?? []).some((m: any) => m.messageType === "video")).toBe(false);
+  });
+});

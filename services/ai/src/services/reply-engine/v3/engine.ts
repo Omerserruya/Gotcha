@@ -54,6 +54,7 @@ import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
+import { videoForProduct } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
 import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
 import { BANNER_SOURCE_TYPE } from "../../site-banners.service";
@@ -158,6 +159,9 @@ export interface V3Deps {
   overview?: (tenantId: string, query: string, locale: string, ms: number) => Promise<{ title: string; text: string; ids: string[]; live: boolean } | null>;
   /** What is in stock on the shelf of products found out of stock. Optional. */
   siblings?: (tenantId: string, productIds: string[], locale: string, ms: number) => Promise<{ title: string; text: string; ids: string[] } | null>;
+  /** The business's video of one product (its Drive videos folder, matched by name), unless this conversation already
+   * got it. Optional: no dep, no video. */
+  video?: (tenantId: string, conversationId: string, productId: string) => Promise<{ fileId: string; name: string; size: number | null; mimeType: string; md5: string | null; productId: string; productTitle: string | null } | null>;
 }
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
@@ -212,6 +216,13 @@ const defaultDeps = (tenantId: string): V3Deps => ({
     const conn: any = await loadConnection({ tenantId, slug: "woocommerce" } as any).catch(() => null);
     if (!conn?.credentials) return null;
     return wooInStockSiblings(tenantId, conn.credentials, conn.config ?? {}, ids, locale, ms);
+  },
+  video: async (tenantId, conversationId, productId) => {
+    const v = await videoForProduct(tenantId, productId);
+    if (!v?.productId) return null;
+    // Once per product a conversation.
+    const sent = await (prisma as any).message.findFirst({ where: { tenantId, conversationId, messageType: "video", metadata: { path: ["video", "productId"], equals: v.productId } }, select: { id: true } }).catch(() => null);
+    return sent ? null : { fileId: v.fileId, name: v.name, size: v.size, mimeType: v.mimeType, md5: v.md5, productId: v.productId, productTitle: v.productTitle };
   },
   readCatalogue: async (tenantId, turn, locale) => {
     if ((turn as any)?.provider !== "woocommerce") return null;
@@ -2290,6 +2301,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Not "cards": v2's trace.cards is its list of PRODUCT_n keys, and the replay report reads both.
   (trace as any).productCards = { staged: structuredMessages.length, why: staged.why, titles: structuredMessages.map((m) => String(m.body ?? "").slice(0, 120)), ...(cardPick ?? {}) };
 
+  // The business's video of the ONE product this answer is about (2026-12-02, Omer, The Amazonas: a video per animal in
+  // one Drive folder, named as on the site): after the text and the card. Bounded; late or failed, no video.
+  if (d.video && answered && shown.length === 1 && /^\d+$|^gid:|^[A-Za-z0-9_-]{1,64}$/.test(String(shown[0]?.ref ?? ""))) {
+    const v = await Promise.race([
+      d.video(input.tenantId, input.conversationId, String(shown[0].ref)).catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 1500)),
+    ]);
+    if (v) {
+      structuredMessages.push({ messageType: "video", body: v.productTitle ?? shown[0].title ?? "", metadata: { source: "ai_bot", video: v } });
+      (trace as any).video = { fileId: v.fileId, productId: v.productId, outcome: "attached" };
+    }
+  }
   if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
