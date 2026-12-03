@@ -1223,6 +1223,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".btn-t:hover{background:" + brand + "0b;}",
     ".btn-t:disabled{color:#94a3b8;cursor:default;background:transparent;}",
     ".acts-sim{margin-top:-6px;}",
+    ".sim-retry{background:#fff;color:#b91c1c;border-color:#fecaca;font-weight:500;white-space:normal;line-height:1.35;}",
+    ".sim-retry:hover{background:#fef2f2;}",
     ".btn:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".cart-ok{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#15803d;padding:0 12px 12px;}",
     ".cart-err{font-size:12.5px;color:#b91c1c;padding:0 12px 12px;}",
@@ -1377,7 +1379,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='whatsapp'] .sug{display:none!important;}",
     ".panel[data-look='whatsapp'] .x{color:#fff;}",
     ".panel[data-look='whatsapp'] .x::before{background:transparent;}",
-    ".panel[data-look='whatsapp'] .bd{background:#EFEAE2;padding-top:var(--s4)!important;}",
+    ".panel[data-look='whatsapp']{--pbg:248,246,242;background:rgb(var(--pbg));}",
+    ".panel[data-look='whatsapp'] .bd{background:transparent;padding-top:var(--s4)!important;}",
     ".panel[data-look='whatsapp'] .wel{padding-top:0!important;}",
     ".panel[data-look='whatsapp'] .wel-h{display:inline-block;background:#fff;color:#111b21;font-size:14.5px;font-weight:400;",
     "  padding:8px 12px;border-radius:8px;box-shadow:0 1px .5px rgba(11,20,26,.13);margin:0;}",
@@ -1385,7 +1388,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='whatsapp'] .row[data-me='0'] .bub{background:#fff;color:#111b21;}",
     ".panel[data-look='whatsapp'] .row[data-me='1'] .bub{background:#D9FDD3;color:#111b21;}",
     ".panel[data-look='whatsapp'] .ta{border-radius:22px;border-color:transparent;background:#fff;}",
-    ".panel[data-look='whatsapp'] .ft{background:#EFEAE2;}",
+    ".panel[data-look='whatsapp'] .ft{background:transparent;}",
     ".panel[data-look='whatsapp'] .snd{border-radius:50%;background:#00a884;color:#fff;}",
     // On a desktop the WhatsApp panel hugs the conversation, as WhatsApp's own
     // web widget does, and grows (then scrolls) with it.
@@ -1408,11 +1411,11 @@ window.__gotchaShopifyChatApp = function (boot) {
     "    box-shadow:0 0 0 1px rgba(43,38,34,.08),0 2px 4px rgba(43,38,34,.04),0 28px 64px -12px rgba(43,38,34,.30);}",
     "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));min-height:0;max-height:none;}",
     "}",
-    ".panel[data-look='gotcha']{background:#FBF8F3;color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
+    ".panel[data-look='gotcha']{--pbg:253,252,250;background:rgb(var(--pbg));color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
     // Header (the conversation): a 38px avatar with the initial and the dot,
     // the name and who answers, then the tools.
     ".panel[data-look='gotcha'] .hd{min-height:62px;max-height:none;gap:11px;padding-block:12px;padding-inline:18px var(--tools, 56px);",
-    "  border-bottom:1px solid #EEE7DC;background:#FBF8F3;}",
+    "  border-bottom:1px solid #EEE7DC;background:rgb(var(--pbg));}",
     ".panel[data-look='gotcha'] .hd-av{position:relative;width:38px;height:38px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";",
     "  display:flex;align-items:center;justify-content:center;overflow:visible;",
     "  font:500 22px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;}",
@@ -1420,7 +1423,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .hd-av[data-logo]{background:#fff;box-shadow:0 0 0 1px #EEE7DC;}",
     ".panel[data-look='gotcha'] .hd-av img{max-width:26px;max-height:26px;object-fit:contain;}",
     ".panel[data-look='gotcha'] .hd-dot{position:absolute;bottom:0;left:0;width:11px;height:11px;box-sizing:border-box;border-radius:50%;",
-    "  background:#5FA578;border:2px solid #FBF8F3;}",
+    "  background:#5FA578;border:2px solid rgb(var(--pbg));}",
     ".panel[data-look='gotcha'] .hd-nm{font-size:15.5px;font-weight:600;line-height:1.2;letter-spacing:-.005em;color:#2B2622;}",
     ".panel[data-look='gotcha'] .hd-st{font-size:12.5px;color:#8A7A6C;margin-top:2px;}",
     ".panel[data-look='gotcha'] .hd-st .dot{display:none;}",
@@ -1445,7 +1448,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .cv{position:relative;height:168px;flex:none;overflow:hidden;background:#F1ECE8;}",
     ".panel[data-look='gotcha'] .cv-m{display:block;width:100%;height:100%;object-fit:cover;}",
     ".panel[data-look='gotcha'] .cv-fd{position:absolute;left:0;right:0;bottom:0;height:96px;pointer-events:none;",
-    "  background:linear-gradient(180deg,rgba(251,248,243,0) 0%,rgba(251,248,243,.85) 62%,#FBF8F3 100%);}",
+    "  background:linear-gradient(180deg,rgba(var(--pbg),0) 0%,rgba(var(--pbg),.85) 62%,rgb(var(--pbg)) 100%);}",
     ".panel[data-look='gotcha'] .disc{position:relative;z-index:2;width:100px;height:100px;margin:-56px auto 0;border-radius:50%;background:#fff;",
     "  box-shadow:0 0 0 1px rgba(43,38,34,.05),0 14px 34px rgba(43,38,34,.14);",
     "  display:flex;align-items:center;justify-content:center;color:#2B2622;flex:none;}",
@@ -1486,7 +1489,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .typ i{background:#A99C8E;}",
     ".panel[data-look='gotcha'] .who{color:#A99C8E;}",
     // The composer: a white pill, a round send in the main colour once there is something to send.
-    ".panel[data-look='gotcha'] .ft{border-top:1px solid #EEE7DC;padding:12px 14px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:#FBF8F3;}",
+    ".panel[data-look='gotcha'] .ft{border-top:1px solid #EEE7DC;padding:12px 14px 6px;padding-bottom:calc(6px + env(safe-area-inset-bottom));background:rgb(var(--pbg));}",
     ".panel[data-look='gotcha'] .cmp{align-items:center;gap:6px;background:#fff;border:1px solid #E6DDD0;border-radius:99px;",
     "  padding-block:5px;padding-inline:18px 5px;}",
     ".panel[data-look='gotcha'] .ta{border:0;background:transparent;border-radius:0;padding:10px 0;min-height:40px;font-size:16px;color:#2B2622;}",
@@ -1528,6 +1531,17 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .opts[data-need='1'] .opt-l{color:#2B2622;}",
     ".panel[data-look='gotcha'] .chip[aria-pressed='true']{color:" + inkOn(brand) + ";}",
     "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .hd-dot::after,.panel[data-look='gotcha'] .disc-on::after{animation:none;opacity:0}.panel[data-look='gotcha'] .q,.panel[data-look='gotcha'] .tl{transition:none}}",
+    // Glass (Omer, 03.12). The welcome stays opaque so the cover dissolves
+    // into one solid colour; a conversation lets the page show through,
+    // blurred. Last in the sheet, so it wins over both looks' own grounds.
+    ".panel[data-look]:not([data-view='welcome']){background:rgba(var(--pbg),.86);border:1px solid rgba(255,255,255,.6);",
+    "  -webkit-backdrop-filter:blur(28px) saturate(150%);backdrop-filter:blur(28px) saturate(150%);}",
+    ".panel[data-look='gotcha']:not([data-view='welcome']) .hd,.panel[data-look]:not([data-view='welcome']) .ft{background:transparent;}",
+    ".panel[data-look='gotcha']:not([data-view='welcome']) .cmp{background:rgba(255,255,255,.8);}",
+    // No backdrop-filter, no glass: a see-through panel without the blur
+    // puts the page's text under the conversation's.
+    "@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){",
+    "  .panel[data-look]:not([data-view='welcome']){background:rgb(var(--pbg));}}",
   ].join("\n"); }
 
   var styleNode = document.createElement("style");
@@ -3002,14 +3016,17 @@ window.__gotchaShopifyChatApp = function (boot) {
         // with new cards, and a search under way must still read as one.
         var sim = similarState(product);
         var simRow = el("div", "acts acts-sim");
-        var simBtn = el("button", "btn btn-t", T.similarItems);
-        attr(simBtn, { type: "button", "data-act": "similar" });
+        // After a failure the row holds ONE button that says what went wrong
+        // and asks again (Omer, 03.12: a real button, not a line of text).
+        var simBtn = sim.error
+          ? el("button", "btn sim-retry", sim.error)
+          : el("button", "btn btn-t", T.similarItems);
+        attr(simBtn, { type: "button", "data-act": sim.error ? "similar-retry" : "similar" });
         if (sim.busy) attr(simBtn, { "aria-busy": "true" });
         simBtn.disabled = sim.busy;
         on(simBtn, "click", function () { findSimilar(product); });
         simRow.appendChild(simBtn);
         card.appendChild(simRow);
-        if (sim.error) card.appendChild(el("div", "cart-err", sim.error));
       }
 
       if (vState.done) {

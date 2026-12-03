@@ -1,9 +1,9 @@
 {
-  "chat": "gotcha-shopify-chat.7a7cdc08848d.js",
-  "chatHash": "7a7cdc08848d",
+  "chat": "gotcha-shopify-chat.72bcc7bdd3ca.js",
+  "chatHash": "72bcc7bdd3ca",
   "site": "gotcha-site.9699ee20124f.js",
   "siteHash": "9699ee20124f",
-  "bootstrapHash": "ab8123b513c6",
+  "bootstrapHash": "bcc1566ccf22",
   "previous": {
     "chat": [
       "gotcha-shopify-chat.0309ee782e5d.js",
