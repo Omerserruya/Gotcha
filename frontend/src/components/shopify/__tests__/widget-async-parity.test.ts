@@ -58,6 +58,7 @@ interface Opts {
   similar?: unknown;
   /** The /products/similar answer: a value resolves, a function decides. */
   similarAnswer?: (body: any) => Promise<unknown>;
+  look?: "gotcha" | "whatsapp";
 }
 
 async function boot(o: Opts = {}) {
@@ -83,7 +84,7 @@ async function boot(o: Opts = {}) {
       welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
       offline: { active: false, message: "", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
       features: { humanHandoff: true, productMessaging: true, addToCart: true, ...(o.similar === undefined ? {} : { similarItems: o.similar }) },
-      ux: { look: "gotcha" },
+      ux: { look: o.look ?? "gotcha" },
       brand: { name: "Amazonas", initial: "A" },
     },
   };
@@ -437,27 +438,44 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(btns(h)[0].disabled).toBe(false);
   });
 
-  it("★★ any other failure: a line under the card, the button again, and a retry clears the line", async () => {
+  const retry = (h: { shadow: ShadowRoot }) => all(h, "[data-act=similar-retry]") as HTMLButtonElement[];
+
+  it("★★ any other failure: ONE real button on the card says so, and pressing it asks again", async () => {
     let n = 0;
+    const d = deferred();
     const h = await boot({
       similar: true, messages: [first],
-      similarAnswer: async () => { if (++n === 1) throw Object.assign(new Error("x"), { status: 500, body: { error: "unavailable" } }); return { data: { message: found } }; },
+      similarAnswer: () => { if (++n === 1) return Promise.reject(Object.assign(new Error("x"), { status: 500, body: { error: "unavailable" } })); return d.p; },
     });
     btns(h)[0].click();
     await flush();
-    expect(h.shadow.querySelector(".card .cart-err")!.textContent).toBe("Couldn\u2019t load similar items. Try again.");
-    expect(h.shadow.querySelector(".typ")).toBeNull();
-    btns(h)[0].click();
-    await flush();
+    const r = retry(h);
+    expect(r).toHaveLength(1);
+    expect(r[0].tagName).toBe("BUTTON");
+    expect(r[0].getAttribute("type")).toBe("button");
+    expect(r[0].disabled).toBe(false);
+    expect(r[0].textContent).toBe("Couldn\u2019t load similar items. Try again.");
+    expect(r[0].closest(".card")).toBeTruthy();
+    // The failure replaces the plain button: never two buttons for one act.
+    expect(btns(h)).toHaveLength(0);
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
+    expect(h.shadow.querySelector(".typ")).toBeNull();
+    r[0].click();
+    await flush();
+    expect(n).toBe(2);
+    expect(retry(h)).toHaveLength(0);
+    expect(btns(h)[0].disabled).toBe(true);
+    d.resolve({ data: { message: found } });
+    await flush();
+    expect(retry(h)).toHaveLength(0);
     expect(all(h, ".car")).toHaveLength(1);
   });
 
-  it("★ the failure line in Hebrew", async () => {
+  it("★ the retry button in Hebrew", async () => {
     const h = await boot({ language: "he", similar: true, messages: [first], similarAnswer: fail(500, {}) });
     btns(h)[0].click();
     await flush();
-    expect(h.shadow.querySelector(".cart-err")!.textContent).toBe("לא הצלחנו לטעון פריטים דומים. נסו שוב.");
+    expect(retry(h).map((b) => b.textContent)).toEqual(["לא הצלחנו לטעון פריטים דומים. נסו שוב."]);
   });
 });
 
@@ -535,9 +553,86 @@ describe("★★ the new class names are this work's alone", () => {
     ["qr-b", [".qr-b{"]],
     ["btn-t", [".btn-t{", ".btn-t:hover{", ".btn-t:disabled{"]],
     ["acts-sim", [".acts-sim{"]],
+    ["sim-retry", [".sim-retry{", ".sim-retry:hover{"]],
   ])("★ .%s: only its own rules", async (cls, own) => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
     const rules = rulesNaming(h, cls).map((r) => r.slice(0, r.indexOf("{") + 1).replace(/\s+/g, " "));
     expect(rules).toEqual(own);
+  });
+});
+
+/** The stylesheet's rules, whole, by exact selector text. */
+function rulesFor(h: { shadow: ShadowRoot }, selector: string): string[] {
+  const css = Array.from(h.shadow.querySelectorAll("style")).map((n) => n.textContent ?? "").join("\n");
+  return (css.match(/[^{}]+\{[^{}]*\}/g) ?? []).map((r) => r.trim().replace(/\s+/g, " ")).filter((r) => r.slice(0, r.indexOf("{")).trim() === selector);
+}
+const css = (h: { shadow: ShadowRoot }) => Array.from(h.shadow.querySelectorAll("style")).map((n) => n.textContent ?? "").join("\n");
+
+describe("★★ 5. the glossy panel (Omer, 03.12)", () => {
+  const CONV = ".panel[data-look]:not([data-view='welcome'])";
+
+  it.each([
+    ["gotcha", "253,252,250"],
+    ["whatsapp", "248,246,242"],
+  ] as const)("★★ %s: the panel colour, about 55%% toward white, held once in --pbg and drawn opaque", async (look, pbg) => {
+    const h = await boot({ look });
+    const own = rulesFor(h, `.panel[data-look='${look}']`).join(" ");
+    expect(own).toContain(`--pbg:${pbg};`);
+    expect(own).toContain("background:rgb(var(--pbg));");
+    expect(h.shadow.querySelector(".panel")!.getAttribute("data-look")).toBe(look);
+  });
+
+  it("★★ the welcome is opaque, and the cover fades into the panel's own colour", async () => {
+    const h = await boot();
+    expect(h.shadow.querySelector(".panel")!.getAttribute("data-view")).toBe("welcome");
+    expect(rulesFor(h, ".panel[data-look='gotcha'] .cv-fd").join(" ")).toContain(
+      "background:linear-gradient(180deg,rgba(var(--pbg),0) 0%,rgba(var(--pbg),.85) 62%,rgb(var(--pbg)) 100%);",
+    );
+    // The glass names only the conversation: no rule makes the welcome see-through.
+    expect(css(h)).not.toMatch(/(?<!:not\(\[)data-view='welcome'\][^{,]*\{[^}]*rgba\(var\(--pbg\),\.86\)/);
+  });
+
+  it("★★ a conversation: .86 of the panel colour, blur(28px) saturate(150%), the 1px light border", async () => {
+    const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
+    expect(h.shadow.querySelector(".panel")!.getAttribute("data-view")).not.toBe("welcome");
+    const glass = rulesFor(h, CONV);
+    expect(glass).toHaveLength(2); // the glass, and the solid fallback inside @supports
+    expect(glass[0]).toContain("background:rgba(var(--pbg),.86);");
+    expect(glass[0]).toContain("border:1px solid rgba(255,255,255,.6);");
+    expect(glass[0]).toContain("-webkit-backdrop-filter:blur(28px) saturate(150%);");
+    expect(glass[0]).toContain(";backdrop-filter:blur(28px) saturate(150%);");
+  });
+
+  it("★★ header and footer let the glass through; the field is white at .8", async () => {
+    const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
+    expect(rulesFor(h, ".panel[data-look='gotcha']:not([data-view='welcome']) .hd,.panel[data-look]:not([data-view='welcome']) .ft")).toEqual([
+      ".panel[data-look='gotcha']:not([data-view='welcome']) .hd,.panel[data-look]:not([data-view='welcome']) .ft{background:transparent;}",
+    ]);
+    expect(rulesFor(h, ".panel[data-look='gotcha']:not([data-view='welcome']) .cmp")).toEqual([
+      ".panel[data-look='gotcha']:not([data-view='welcome']) .cmp{background:rgba(255,255,255,.8);}",
+    ]);
+  });
+
+  it("★★ no backdrop-filter: the conversation falls back to the solid panel colour", async () => {
+    const h = await boot();
+    const sheet = css(h);
+    const at = sheet.indexOf("@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){");
+    expect(at).toBeGreaterThan(-1);
+    expect(sheet.slice(at).replace(/\s+/g, " ")).toMatch(/^@supports not \(\(backdrop-filter:blur\(1px\)\) or \(-webkit-backdrop-filter:blur\(1px\)\)\)\{ \.panel\[data-look\]:not\(\[data-view='welcome'\]\)\{background:rgb\(var\(--pbg\)\);\}\}/);
+  });
+
+  it("★ the glass comes after both looks' own grounds, so it wins on order", async () => {
+    const h = await boot();
+    const sheet = css(h);
+    const glassAt = sheet.indexOf(CONV + "{background:rgba(var(--pbg),.86)");
+    for (const ground of [".panel[data-look='gotcha'] .ft{", ".panel[data-look='gotcha'] .hd{", ".panel[data-look='whatsapp'] .ft{", ".panel[data-look='gotcha'] .cmp{"]) {
+      expect(sheet.indexOf(ground)).toBeGreaterThan(-1);
+      expect(sheet.indexOf(ground)).toBeLessThan(glassAt);
+    }
+  });
+
+  it("★ no ground is still the old cream or wallpaper", async () => {
+    const h = await boot();
+    expect(css(h)).not.toMatch(/background:#FBF8F3|251,248,243|#EFEAE2/);
   });
 });
