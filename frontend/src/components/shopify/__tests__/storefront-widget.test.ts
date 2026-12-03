@@ -905,7 +905,8 @@ describe("product card", () => {
   it("shows the sale badge and struck-through original price", async () => {
     const { shadow } = await cardHarness();
     expect(shadow.querySelector(".pr-was")).toBeTruthy();
-    expect(shadow.querySelector(".tag-sale")!.textContent).toBe("-20%");
+    // On the picture's corner since 03.12 (widget-async-parity.test.ts).
+    expect(shadow.querySelector(".disc")!.textContent).toBe("20% off");
   });
 
   // Smoovee 2026-11-14 21:26: the store prices by rules at render time, its
@@ -924,7 +925,7 @@ describe("product card", () => {
     expect(site.getAttribute("href")).toBe(`https://${SHOP}/products/cloud-pro`);
     expect(shadow.querySelector(".card-pr .pr")).toBeNull();
     expect(shadow.querySelector(".pr-was")).toBeNull();
-    expect(shadow.querySelector(".tag-sale")).toBeNull();
+    expect(shadow.querySelector(".disc")).toBeNull();
     expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\$|120/);
   });
 
@@ -2287,6 +2288,6 @@ describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-1
     pick(shadow, "Bamboo");
     expect(priceText(shadow)).toContain("154.05");
     expect(shadow.querySelector(".pr-was")!.textContent).toContain("237");
-    expect(priceText(shadow)).toContain("-35%");
+    expect(shadow.querySelector(".disc")!.textContent).toBe("35% off");
   });
 });

@@ -455,6 +455,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       keepShopping: "Keep shopping",
       soldOut: "Sold out",
       priceOnSite: "Current price on the site",
+      discount: "{n}% off",
       unavailable: "Unavailable",
       notPublished: "Not published",
       chooseOption: "Choose an option",
@@ -544,6 +545,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       keepShopping: "להמשיך לגלוש",
       soldOut: "אזל מהמלאי",
       priceOnSite: "למחיר העדכני באתר",
+      discount: "{n}% הנחה",
       unavailable: "לא זמין",
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
@@ -1164,6 +1166,12 @@ window.__gotchaShopifyChatApp = function (boot) {
     // Product cards
     ".card{border:1px solid #e6eaf0;border-radius:16px;overflow:hidden;background:#fff;max-width:86%;}",
     ".card-top{display:flex;gap:12px;padding:12px;}",
+    ".card-mw{position:relative;flex:0 0 auto;align-self:flex-start;line-height:0;}",
+    // On the picture's leading corner, the way the card reads; its words in
+    // the widget's direction ("20% הנחה" reads number first in both).
+    ".disc{position:absolute;top:6px;inset-inline-start:6px;max-width:calc(100% - 12px);box-sizing:border-box;" +
+      "font-size:11px;font-weight:650;line-height:1.35;padding:2px 7px;border-radius:999px;" +
+      "background:#b91c1c;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}",
     ".card-im{width:78px;height:78px;border-radius:11px;object-fit:cover;background:#f1f5f9;flex:0 0 auto;}",
     ".card-in{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px;}",
     ".card-ti{font-weight:620;font-size:14.5px;line-height:1.3;text-align:start;}",
@@ -1172,7 +1180,6 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".pr-was{font-size:12.5px;color:#94a3b8;text-decoration:line-through;}",
     ".pr-site{font-size:13px;font-weight:600;color:" + (brand || "#0f172a") + ";text-decoration:underline;text-underline-offset:2px;}",
     ".tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;}",
-    ".tag-sale{background:#fee2e2;color:#b91c1c;}",
     ".tag-out{background:#f1f5f9;color:#64748b;}",
     ".tag-dr{background:#fef3c7;color:#92400e;}",
     ".why{font-size:12.5px;color:#475569;padding:0 12px 10px;text-align:start;}",
@@ -1219,6 +1226,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);min-width:150px;scroll-snap-align:start;}",
     ".car-tr .card{max-width:100%;}",
     ".car-tr .card-top{flex-direction:column;gap:9px;padding:10px;}",
+    ".car-tr .card-mw{width:100%;}",
     ".car-tr .card-im{width:100%;height:112px;}",
     // A carousel item is a shortlist entry, not a product page. Two lines
     // of reasoning is enough to choose between three shoes; more turns
@@ -2753,6 +2761,9 @@ window.__gotchaShopifyChatApp = function (boot) {
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
+      // The picture and its corner: the discount pill sits on it (Omer, 03.12).
+      var media = el("div", "card-mw");
+      top.appendChild(media);
       var imgUrl = safeUrl(product.imageUrl);
       if (imgUrl) {
         var img = document.createElement("img");
@@ -2764,10 +2775,13 @@ window.__gotchaShopifyChatApp = function (boot) {
         // a merchant's own auditing tools will look for.
         img.setAttribute("loading", "lazy");
         img.setAttribute("decoding", "async");
-        on(img, "error", function () { img.remove(); });
-        top.appendChild(img);
+        on(img, "error", function () {
+          // A badge needs its corner: a broken picture leaves the plain tile.
+          if (img.parentNode) img.parentNode.replaceChild(el("div", "card-im"), img);
+        });
+        media.appendChild(img);
       } else {
-        top.appendChild(el("div", "card-im"));
+        media.appendChild(el("div", "card-im"));
       }
 
       var info = el("div", "card-in");
@@ -2796,8 +2810,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       }
       if (price != null && wasPrice && Number(wasPrice) > Number(price)) {
         priceRow.appendChild(ltrAtom("pr-was", money(wasPrice, product.currency)));
-        priceRow.appendChild(ltrAtom("tag tag-sale", "-" +
-          Math.round((1 - Number(price) / Number(wasPrice)) * 100) + "%"));
+        var off = discountPercent(price, wasPrice);
+        if (off) media.appendChild(el("span", "disc", T.discount.replace("{n}", String(off))));
       }
       info.appendChild(priceRow);
 
@@ -2986,6 +3000,20 @@ window.__gotchaShopifyChatApp = function (boot) {
       if (variants[i].available && !variants[i].requiresSellingPlan) return variants[i].variantId;
     }
     return null;
+  }
+
+  /**
+   * The discount on a card's corner (Omer, 03.12): whole percent, rounded
+   * down, and none under MIN_DISCOUNT - "2% off" is noise, not a sale.
+   * The epsilon keeps 120 of 150 at 20, not the float's 19.999.
+   */
+  var MIN_DISCOUNT = 5;
+  function discountPercent(price, wasPrice) {
+    var now = Number(price);
+    var was = Number(wasPrice);
+    if (!isFinite(now) || !isFinite(was) || was <= 0 || now < 0 || now >= was) return 0;
+    var off = Math.floor(((was - now) / was) * 100 + 1e-9);
+    return off >= MIN_DISCOUNT ? off : 0;
   }
 
   function findVariant(product, variantId) {

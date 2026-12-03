@@ -428,9 +428,10 @@ describe("product cards in RTL", () => {
     const atoms = Array.from(priceRow.querySelectorAll("bdi"));
     expect(atoms.length).toBeGreaterThanOrEqual(2);
     for (const a of atoms) expect(a.getAttribute("dir")).toBe("ltr");
-    // The discount badge is a negative number; a migrated minus sign
-    // would turn a 20% discount into a 20% rise.
-    expect(atoms.some((a) => a.textContent === "-20%")).toBe(true);
+    // The discount is no longer a signed number in this row (03.12): it is
+    // the picture's pill, words and all, so no minus sign can migrate.
+    expect(priceRow.textContent).not.toContain("%");
+    expect(h.shadow.querySelector(".card-mw .disc")!.textContent).toMatch(/^20% (off|הנחה)$/);
   });
 
   it("a sold-out product is still marked in an RTL card", async () => {
