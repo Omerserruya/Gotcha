@@ -27,7 +27,7 @@ import { executeAdapterTool, getAdapter } from "../../connectors/integration-fra
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
-import { contentRules, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
+import { contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -117,6 +117,8 @@ export interface V3Deps {
   generate: typeof generateResponse;
   /** The owner-rule judge (owner-rule-check.ts); a seam for tests. Absent: the judge runs on `generate` only when that is the real one. */
   ruleCheck?: RuleCheck;
+  /** The check of a hand-over the model makes in an owner hand-over rule's name (owner-rule-check.ts). */
+  handoverCheck?: HandoverCheck;
   /** Item E seams for tests. */
   whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
@@ -862,6 +864,10 @@ export function standaloneQuery(incoming: string, history: Array<{ direction?: s
 const ALLOWED_HANDOFF = /^(?:person_requested|needs_human_action|missing_fact|owner[_ ]rule)\b|^owner rule \d/i;
 /** Whether a hand-over should first get a resolve round: not an allowed reason, not a damaged item, not the business
  * picking the fit, not an edge (an outside rule's own hand-over). */
+/** A product fact the store's catalogue holds: its price or stock. */
+const PRODUCT_FACT = /price|cost|₪|מחיר|עלות|כמה\s+עול|stock|in stock|available|availability|מלאי|זמין/i;
+/** A product tool the model called this turn (a search, a list, one product, its variations). */
+export const productToolCalled = (tools: unknown) => Array.isArray(tools) && tools.some((t: any) => /(?:^|\.)(?:search_products|list_products|get_product|list_product_variations|search_catalog|products?_search)\b/i.test(String(t?.tool ?? "")));
 export function resolvableHandoff(handoff: string | null, trace: Record<string, any> = {}): boolean {
   if (!handoff) return false;
   if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound || trace.ownerPriceHeld || trace.ownerRuleHeld) return false;
@@ -870,7 +876,12 @@ export function resolvableHandoff(handoff: string | null, trace: Record<string, 
   // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
   // A shipping cost on a store is never missing: the checkout shows it (SH2), so the turn gets its round (2026-11-29,
   // prod replay of NE'A: "the price below ₪399 is not stated" was handed over with the checkout fact unused).
-  if (/^missing_fact\b/i.test(h) && trace.shippingAsk && /משלוח|shipping|delivery/i.test(h)) return true;
+  if (/^missing_fact\b/i.test(h) && trace.shippingAsk && /משלוח|לשלוח|שולח|shipping|ship|deliver/i.test(h)) return true;
+  // A product's price or stock "missing" on a store the model never searched with a tool this turn (2026-12-03, b8ad
+  // replay, Amazonas: "the price of scoops is not in the context or the search", after the knowledge search alone): the
+  // round runs, and its instruction says to search the store again with other words. The prefetch's one literal search
+  // is not a look.
+  if (/^missing_fact\b/i.test(h) && trace.storeProducts && !productToolCalled(trace.tools) && PRODUCT_FACT.test(h)) return true;
   if (/^missing_fact\b/i.test(h)) return !bindingMissingFact(h);
   return !ALLOWED_HANDOFF.test(h);
 }
@@ -1681,6 +1692,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
+      // A gendered address on a neutral business is fixed in code, never a re-ask (2026-12-03, b8ad replay, Smoovee:
+      // "תרצי" was one of three reasons and the turn was handed over): the neutral form (gates neutralSecondPerson),
+      // kept only when it leaves no gendered address behind.
+      if (locale === "he" && !feminine && o.reply && styleOf(o.reply).some((x) => x.startsWith("style: gendered address"))) {
+        const fixed = neutralSecondPerson(o.reply);
+        if (fixed !== o.reply && !styleOf(fixed).some((x) => x.startsWith("style: gendered address"))) {
+          o.reply = fixed;
+          (trace as any).addressFixed = ((trace as any).addressFixed ?? 0) + 1;
+        }
+      }
       const r = verifyTurn({ reply: o.reply, claims, sources, handoff: !!o.handoff, customerSaid: [...inboundAll.slice(-6), incoming].join("\n"), customerImage, knownLinks: heldLinks });
       const st = [...styleOf(o.reply), ...asksCollectedAgain(o.reply, (state.facts ?? {}) as any)];
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
@@ -1873,6 +1894,33 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // should be the other way around"). One judge call reads the rules by their meaning (owner-rule-check.ts): the
   // sentences that break one go; a person decides, or too little is left: an owner_rule hand-over. The judge failing
   // or late: the reply goes as it was, marked. Every verdict is in the trace (ownerRuleCheck).
+  // The model's hand-over in an owner hand-over rule's name (2026-12-03, b8ad replay, Smoovee: "owner rule 1: a device
+  // with no measurements" for an order of a product by name): one check that the rule's situation is happening; when
+  // it is not, ONE re-ask says so, and the answer goes when it checks out. Otherwise the hand-over stands.
+  const citedRule = out?.handoff && !skipModel && router === "main" && ownerRuleCheckOn() ? citedHandoverRule(out.handoff, numberedRules(ownerRules)) : null;
+  if (out && citedRule && d.now() < deadline + 3000) {
+    const hc: HandoverCheck | null = d.handoverCheck
+      ?? (d.generate === generateResponse ? handoverCheckWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null);
+    if (hc) {
+      const s0 = d.now();
+      const applies = await hc({ rule: citedRule, incoming, lastReply: lastBotLine, locale }).catch(() => null);
+      const hrec: any = { rule: citedRule.id, applies, ms: d.now() - s0 };
+      (trace as any).ownerHandoverCheck = hrec;
+      if (applies === false) {
+        messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+        messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: handoverNotMetNote(citedRule) });
+        const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+        const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card } : null;
+        const sameRule = second?.handoff ? citedHandoverRule(second.handoff, numberedRules(ownerRules))?.n === citedRule.n : false;
+        if (second && !sameRule && (!checkDraft || checkDraft(second).ok)) {
+          out = second;
+          handoffWhy = null;
+          hrec.outcome = second.handoff ? "reask_other_handover" : "reask_answered";
+        } else hrec.outcome = second ? (sameRule ? "same_rule" : "reask_failed_check") : "no_reask";
+      }
+    }
+  }
   const ruleList = contentRules(ownerRules);
   if (out && !skipModel && out.reply && router === "main" && ruleList.length && !(trace as any).ownerPriceHeld && ownerRuleCheckOn()
     && String(out.reply).split(/\s+/).filter(Boolean).length >= 3) {
@@ -1918,6 +1966,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
               sent = true; rec.outcome = again.handoff ? "reask_handover" : "reask_cut_sent";
               (trace as any).ownerRuleHeld = again.held;
             }
+          }
+          // Every broken rule says not to hand over for it (forbidsHandover): a hand-over would break it. The draft the
+          // claim check passed goes (the second when it checks out, else the first), marked (2026-12-03, b8ad replay).
+          if (!sent && verdict.broken.every((b) => forbidsHandover(b.rule))) {
+            const keep = second && claimsOk(second) ? second : out;
+            out = keep;
+            sent = true;
+            rec.outcome = keep === second ? "reask_sent_rule_forbids_handover" : "sent_rule_forbids_handover";
           }
           if (!sent) {
             out = { ...out, reply: "", claims: [], handoff: ruleHandoff(verdict.broken[0]) };
@@ -2109,6 +2165,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // the same gates decide again. Otherwise the hand-over stands as it was.
   // Or the model's own hand-over dropped beside a partial answer: what it handed over for is still unanswered (2026-11-27,
   // prod Smoovee: Tami 4 answered, the Dabo half handed over in the same reply).
+  // A store whose products a tool can search (resolvableHandoff: a price or stock "missing" before any search).
+  if (storePlatform) (trace as any).storeProducts = true;
   const dropped = (trace as any).handoffDroppedForAnswer as string | undefined;
   const leftOpen = !handoff && !!dropped && resolvableHandoff(dropped, trace as any);
   const resolvable = resolvableHandoff(handoff, trace as any) || leftOpen;

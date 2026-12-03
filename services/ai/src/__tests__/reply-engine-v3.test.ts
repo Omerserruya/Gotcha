@@ -2136,8 +2136,9 @@ describe("★ the c8c00fd3 replay (2026-11-27)", () => {
       respond({ reply: "יש קמח תורמוס מתוק ב-29 ₪. תרצה להזמין?", claims: [{ kind: "price", value: "29", sourceId: "P1" }] }, "r2"),
     ], { adapter: lupine });
     const r = await runV3Turn(say("יש לכם קמח תורמוס?"), d);
-    expect(r.reply).toBe("יש קמח תורמוס מתוק ב-29 ₪.");
-    expect((r.trace as any).resolveStyleCut).toBe(true);
+    // Since 2026-12-03 (b8ad replay) a gendered address is made neutral in code, not cut: the question stays.
+    expect(r.reply).toBe("יש קמח תורמוס מתוק ב-29 ₪. תרצו להזמין?");
+    expect((r.trace as any).addressFixed).toBeGreaterThanOrEqual(1);
   });
   it("why a hand-over had no round: an allowed reason says so", async () => {
     const d = deps([respond({ reply: "", handoff: "person_requested: wants a call" })], { knowledge: vi.fn(async () => "") });
@@ -2786,7 +2787,9 @@ describe("★ Teva / Amazonas P0 (2026-11-29), B: style alone never hands over",
     expect(r.handoff).toBeNull();
     expect(r.reply).not.toMatch(/תרצה/);
     expect(r.reply).toMatch(/אגוזים טבעיים בלי מלח/);
-    expect((r.trace as any).styleOnlySent).toBe("fixed");
+    // Since 2026-12-03 the first draft is made neutral before it is checked: no re-ask at all.
+    expect((r.trace as any).addressFixed).toBeGreaterThanOrEqual(1);
+    expect(d.generate).toHaveBeenCalledTimes(1);
   });
   it("a source id leaked in both drafts is never sent this way: the hand-over stands", async () => {
     const d = deps([respond({ reply: "לפי P1 יש אגוזים." }), respond({ reply: "לפי P1 יש אגוזים." })]);
@@ -3800,5 +3803,57 @@ describe("★ a commitment no tool or knowledge backs (2026-12-02, Omer: 'tomorr
     const r = await runV3Turn(say(ASK), d);
     expect(String(r.reply ?? "")).not.toMatch(/מסתדר/);
     expect(String((r.trace as any).handoffWhy ?? r.handoff ?? "")).toMatch(/commitment|claims did not check out/);
+  });
+});
+
+describe("★ the b8ad replay (2026-12-03): a rule that says not to hand over, a hand-over rule cited wrongly, a gendered address, a price never searched", () => {
+  const KN = "### Source 1: מידע\nמשלוח תוך 3 ימי עסקים.";
+  const SIZE_RULE = "כשלקוח שואל איזה מוצר מתאים, מחפשים בחנות ומציגים כרטיס מוצר. לא מנחשים מידות מהזיכרון, ולא מעבירים לנציג רק כי הלקוח שלח מידות.";
+  it("the judge says it is still broken, but the rule itself forbids a hand-over: the checked draft goes, marked", async () => {
+    H.agent = { customGuardrails: [SIZE_RULE] };
+    const judge = vi.fn(async (i: any) => ({ broken: [{ rule: i.rules[0], sentences: [i.reply.trim()], needsPerson: false }] }));
+    const d = deps([respond({ reply: "כדי להתאים משטח, מה הרוחב של הבסיס?" }), respond({ reply: "ומה העומק של הבסיס בסנטימטרים?" }, "r2")], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), ruleCheck: judge });
+    const r = await runV3Turn({ ...IN, incomingMessage: "56 סמ" }, d);
+    H.agent = {};
+    expect(r.trace.outcome).toBe("answered");
+    expect(r.reply).toBe("ומה העומק של הבסיס בסנטימטרים?");
+    expect((r.trace as any).ownerRuleCheck).toMatchObject({ outcome: "reask_sent_rule_forbids_handover" });
+  });
+  it("the model hands over in a hand-over rule's name that is not happening: ONE re-ask, and the answer goes", async () => {
+    H.agent = { escalationRules: [{ label: "הלקוח שואל על מכשיר בלי מידות מדויקות. מעבירים לנציג.", enabled: true }] };
+    const handoverCheck = vi.fn(async () => false);
+    const d = deps([
+      respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: הלקוח שואל על מכשיר בלי מידות מדויקות" }),
+      respond({ reply: "אפשר להזמין 3 יחידות ישירות באתר, בעמוד המוצר." }, "r2"),
+    ], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), handoverCheck, ruleCheck: vi.fn(async () => ({ broken: [] })) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מוצר א 3 יחידות" }, d);
+    H.agent = {};
+    expect(handoverCheck).toHaveBeenCalledTimes(1);
+    expect((handoverCheck.mock.calls[0] as any)[0].rule.id).toBe("H1");
+    expect(r.trace.outcome).toBe("answered");
+    expect((r.trace as any).ownerHandoverCheck).toMatchObject({ rule: "H1", applies: false, outcome: "reask_answered" });
+    const note = JSON.stringify((d.generate.mock.calls[1] as any)[0].messages.at(-1));
+    expect(note).toContain("Do not hand over for that rule");
+  });
+  it("the rule applies, or the check fails: the hand-over stands, with no re-ask", async () => {
+    for (const verdict of [true, null]) {
+      H.agent = { escalationRules: [{ label: "הלקוח שואל על מכשיר בלי מידות מדויקות. מעבירים לנציג.", enabled: true }] };
+      const handoverCheck = vi.fn(async () => verdict);
+      const d = deps([respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: מכשיר בלי מידות" })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), handoverCheck });
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש לי מיקסר, מה מתאים?" }, d);
+      H.agent = {};
+      expect(r.trace.outcome).toBe("handoff");
+      expect(d.generate).toHaveBeenCalledTimes(1);
+    }
+  });
+  it("a gendered address on a neutral business is made neutral in code, not re-asked", async () => {
+    H.conv = { channel: "WHATSAPP" };
+    const d = deps([respond({ reply: "המשלוח יוצא תוך שלושה ימי עסקים. תרצי שאשלח קישור?" })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מתי זה יגיע?" }, d);
+    expect(r.trace.outcome).toBe("answered");
+    expect(String(r.reply)).toContain("תרצו");
+    expect(String(r.reply)).not.toContain("תרצי");
+    expect((r.trace as any).addressFixed).toBeGreaterThanOrEqual(1);
+    expect(d.generate).toHaveBeenCalledTimes(1);
   });
 });
