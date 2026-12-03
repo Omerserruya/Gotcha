@@ -832,6 +832,7 @@ export {
   isRenderableCommercePayload,
   projectVisitorMessage,
   visitorSenderName,
+  visitorQuickReplies,
   visitorAuthor,
 } from "./lib/shopify-live-chat";
 export type {

@@ -260,3 +260,15 @@ describe("★ web chat: WooCommerce cards ride the push exactly as the poll proj
     expect(H.emit.mock.calls.at(-1)![1].message).toMatchObject({ body: "Product 41 - 100 ILS", commerce: null });
   });
 });
+
+describe("★ quick replies ride the push as the poll gives them (2026-12-03, async parity)", () => {
+  beforeEach(() => { H.conversation.current = { channelAccountId: "ca_web" }; H.integration.current = null; });
+  it("web chat: the bot's options go, re-checked; no metadata; none, no field", async () => {
+    await relayToVisitor(event({ data: { channel: "WEBCHAT" }, message: { channel: "WEBCHAT", direction: "OUTBOUND", messageType: "text", body: "איזה סגנון?", metadata: { source: "ai_bot", quickReplies: ["סניקרס", " מגפיים ", 4] } } }) as any);
+    const sent = H.emit.mock.calls.at(-1)![1].message;
+    expect(sent.quickReplies).toEqual(["סניקרס", "מגפיים"]);
+    expect(sent).not.toHaveProperty("metadata");
+    await relayToVisitor(event({ data: { channel: "WEBCHAT" }, message: { channel: "WEBCHAT", direction: "OUTBOUND", messageType: "text", body: "שלום", metadata: { source: "agent", quickReplies: ["א", "ב"] } } }) as any);
+    expect(H.emit.mock.calls.at(-1)![1].message).not.toHaveProperty("quickReplies");
+  });
+});

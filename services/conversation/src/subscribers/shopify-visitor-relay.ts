@@ -17,6 +17,7 @@ import {
   prisma,
   readShopifyLiveChatConfig,
   projectVisitorMessage,
+  visitorQuickReplies,
   type ServiceEvent,
   visitorSenderName,
   visitorAuthor,
@@ -107,6 +108,8 @@ export async function relayToVisitor(event: ServiceEvent): Promise<void> {
         // An image, both ways (2026-12-02): its type, and a short-lived signed link the visitor can open.
         messageType: message.messageType ?? "text",
         ...(message.mediaUrl ? { mediaUrl: visitorMediaUrl({ id: message.id, mediaUrl: message.mediaUrl }, event.tenantId) ?? undefined } : {}),
+        // Options to tap after the bot's narrowing question, as the poll gives them (shared visitorQuickReplies).
+        ...visitorQuickReplies(String(message.direction ?? ""), message.metadata),
       },
     });
     return;
