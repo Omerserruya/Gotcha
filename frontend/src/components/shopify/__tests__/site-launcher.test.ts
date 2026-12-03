@@ -395,3 +395,35 @@ describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => 
     expect([h.style.right, h.style.bottom]).toEqual(["30px", "70px"]);
   });
 });
+
+describe("★★ a bot message's quick replies reach the bundle (gotcha-site.js, 03.12)", () => {
+  /*
+   * The adapter rebuilds every message from named fields, so a field it does
+   * not name never reaches the chat: the chips would never draw on the web
+   * chat. Backend stores them in metadata and surfaces them beside it.
+   */
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it("★★ beside the message or in its metadata; null when there are none", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [
+      { id: "a", direction: "OUTBOUND", body: "Which size?", quickReplies: ["S", "M"] },
+      { id: "b", direction: "OUTBOUND", body: "Anything else?", metadata: { quickReplies: ["Yes", "No"] } },
+      { id: "c", direction: "OUTBOUND", body: "Hi" },
+      { id: "d", direction: "OUTBOUND", body: "Odd", quickReplies: "S,M" },
+    ] }) }));
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.messages.map((m: any) => m.quickReplies)).toEqual([["S", "M"], ["Yes", "No"], null, null]);
+  });
+
+  it("★ a pushed message goes through the same reader", () => {
+    mountSite(widget());
+    const [m] = adapter().normalize([{ id: "a", direction: "OUTBOUND", body: "x", metadata: { quickReplies: ["Show me"] } }]);
+    expect(m.quickReplies).toEqual(["Show me"]);
+  });
+});

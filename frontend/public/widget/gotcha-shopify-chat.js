@@ -1117,6 +1117,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sug-b:active{background:" + brand + "16;}",
     ".sug-b:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     "@media (prefers-reduced-motion: reduce){.sug-b{transition:none}}",
+    // Quick replies under the latest bot message: the same chips, in a row
+    // that wraps from the bot's own side.
+    ".qr{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;}",
+    ".qr-b{min-height:34px;padding:7px 12px;max-width:100%;overflow-wrap:anywhere;}",
     // §5 More than three questions collapses behind a quiet toggle rather
     // than turning the welcome screen into a list.
     // Follows the copy's alignment rather than picking its own, and stays
@@ -2531,6 +2535,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       list.appendChild(messageRow(m, m.author === previousAuthor));
       previousAuthor = m.author;
     });
+    var chips = quickRepliesRow();
+    if (chips) list.appendChild(chips);
     S.pending.forEach(function (p) { list.appendChild(pendingRow(p)); });
     // After a handoff: the link stays in the chat (a blocked window, or a
     // visitor who closed WhatsApp and wants it back).
@@ -2558,6 +2564,51 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     clear(body).appendChild(list);
     scrollToEnd();
+  }
+
+  /**
+   * ★★ Quick replies (Omer, 03.12; Backend's contract): a bot message may
+   * carry `quickReplies: string[]`. Its chips show under the LATEST message
+   * only, and only while the visitor has sent nothing after it; a tap sends
+   * the chip's words as the visitor's own message, and the chips are gone
+   * (its pending row, then its echo, is "sent something after it").
+   * The welcome questions' look (.sug-b). Whatever else arrives draws nothing.
+   */
+  var MAX_QUICK_REPLIES = 6;
+  var MAX_QUICK_REPLY_CHARS = 40;
+  function quickRepliesOf(m) {
+    if (!m || m.direction !== "OUTBOUND") return [];
+    // Backend stores them in the message's metadata and surfaces them beside it.
+    var raw = Array.isArray(m.quickReplies) ? m.quickReplies
+      : m.metadata && Array.isArray(m.metadata.quickReplies) ? m.metadata.quickReplies : null;
+    if (!raw) return [];
+    var out = [];
+    raw.forEach(function (q) {
+      if (typeof q !== "string") return;
+      var t = q.trim();
+      if (t && t.length <= MAX_QUICK_REPLY_CHARS && out.length < MAX_QUICK_REPLIES) out.push(t);
+    });
+    return out;
+  }
+
+  function quickRepliesRow() {
+    if (S.ended || S.pending.length || !S.messages.length) return null;
+    var last = S.messages[S.messages.length - 1];
+    var options = quickRepliesOf(last);
+    if (!options.length) return null;
+    var row = el("div", "qr");
+    attr(row, { dir: dir });
+    options.forEach(function (q) {
+      // Each chip reads in its own language, as the welcome questions do.
+      var b = directedEl("button", "sug-b qr-b", q);
+      attr(b, { type: "button" });
+      on(b, "click", function () {
+        track("quick_reply_clicked");
+        submit(q);
+      });
+      row.appendChild(b);
+    });
+    return row;
   }
 
   function messageRow(m, sameAuthorAsPrevious) {

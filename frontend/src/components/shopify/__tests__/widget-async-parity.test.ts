@@ -3,6 +3,9 @@
  *
  *   1. A discount pill on a product card's picture: "{n}% הנחה", whole percent
  *      rounded down, none under 5%.
+ *   2. Quick replies: a bot message's `quickReplies: string[]` (Backend's
+ *      contract, 03.12) as chips under the LATEST message only, while the
+ *      visitor has sent nothing after it; a tap sends the words and the chips go.
  *
  * The harness is widget-visitor-images.test.ts's, with product messages.
  * ⚠ Every host call is a mock: nothing is sent.
@@ -44,6 +47,9 @@ const productMessage = (products: unknown[], id = "p1") => ({
 interface Opts {
   language?: "en" | "he";
   messages?: unknown[];
+  /** Pushed messages through a stubbed socket (handlers["visitor:message"]). */
+  socket?: boolean;
+  status?: string;
 }
 
 async function boot(o: Opts = {}) {
@@ -53,7 +59,7 @@ async function boot(o: Opts = {}) {
   const storeData: Record<string, string> = { session: "conv1", conversation: "conv1", token: "secret" };
   const post = vi.fn(async (p: string, _body?: unknown) =>
     p.endsWith("/conversation")
-      ? { data: { conversationId: "conv1", status: "OPEN", isHandedOver: false, messages: o.messages ?? [] } }
+      ? { data: { conversationId: "conv1", status: o.status ?? "OPEN", isHandedOver: false, messages: o.messages ?? [] } }
       : { data: {} },
   );
   const get = vi.fn(async () => ({ data: { conversationId: "conv1", isHandedOver: false, messages: o.messages ?? [] } }));
@@ -63,6 +69,7 @@ async function boot(o: Opts = {}) {
     context: { pageType: "page", productHandle: null, locale: lang }, availability: "online",
     store: { get: (k: string) => storeData[k] ?? null, set: (k: string, v: string) => { storeData[k] = v; }, del: (k: string) => { delete storeData[k]; } },
     post, get, shadow, setUnread: vi.fn(), onOpened: vi.fn(), onClosed: vi.fn(),
+    ...(o.socket ? { socketAuth: () => ({ webchatToken: "secret", conversationId: "conv1" }), normalize: (list: any[]) => list } : {}),
     widget: {
       appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: lang, direction: "auto", showPoweredBy: true },
       welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
@@ -160,5 +167,124 @@ describe("★★ 1. the discount pill on the picture's corner", () => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
     expect(h.shadow.querySelector(".tag-sale")).toBeNull();
     expect(h.shadow.querySelector(".card-pr")!.textContent).not.toContain("%");
+  });
+});
+
+describe("★★ 2. quick replies under the latest bot message", () => {
+  let handlers: Record<string, any>;
+  beforeEach(() => {
+    handlers = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+  });
+  const bot = (id: string, at: string, extra: Record<string, unknown> = {}) => ({
+    id, direction: "OUTBOUND", body: "Which size?", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: at, ...extra,
+  });
+  const visitor = (id: string, at: string, body: string) => ({ id, direction: "INBOUND", body, messageType: "text", createdAt: at });
+  const chips = (h: { shadow: ShadowRoot }) => all(h, ".qr button").map((b) => b.textContent);
+  const push = async (m: unknown) => { handlers["visitor:message"]({ conversationId: "conv1", message: m }); await flush(); };
+  const sent = (post: ReturnType<typeof vi.fn>) => post.mock.calls.filter((c) => String(c[0]).endsWith("/message")).map((c) => (c[1] as any).body);
+
+  it("★★ chips under the latest bot message, in the server's order, with the welcome questions' look", async () => {
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M", "L"] })] });
+    expect(chips(h)).toEqual(["S", "M", "L"]);
+    for (const b of all(h, ".qr button")) {
+      expect(b.classList.contains("sug-b")).toBe(true);
+      expect(b.getAttribute("type")).toBe("button");
+    }
+    // Below the bubble it belongs to, in the same list.
+    const list = h.shadow.querySelector(".msgs")!;
+    expect(list.lastElementChild!.className).toBe("qr");
+  });
+
+  it("★★ a tap sends the chip's words as the visitor's message, and every chip is gone at once", async () => {
+    const h = await boot({ socket: true, messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["Size M", "Size L"] })] });
+    (all(h, ".qr button")[1]).click();
+    await flush();
+    expect(sent(h.post)).toEqual(["Size L"]);
+    expect(chips(h)).toEqual([]);
+    // Its echo comes back: still none; the bot's next options are its own.
+    await push(visitor("v1", "2026-12-03T10:00:05Z", "Size L"));
+    expect(chips(h)).toEqual([]);
+    await push(bot("b2", "2026-12-03T10:00:09Z", { quickReplies: ["Yes", "No"] }));
+    expect(chips(h)).toEqual(["Yes", "No"]);
+  });
+
+  it("★★ once the visitor has written after it, an older message's chips never come back", async () => {
+    const h = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }),
+      visitor("v1", "2026-12-03T10:00:05Z", "Actually, do you ship to Eilat?"),
+    ] });
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★★ only the LATEST message: a later bot message without options hides the earlier one's", async () => {
+    const h = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }),
+      bot("b2", "2026-12-03T10:00:02Z"),
+    ] });
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★★ typing your own answer hides them too (the visitor sent something after it)", async () => {
+    const h = await boot({ socket: true, messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] })] });
+    const ta = h.shadow.querySelector("textarea") as HTMLTextAreaElement;
+    ta.value = "XL please";
+    ta.dispatchEvent(new Event("input"));
+    (h.shadow.querySelector("form.cmp") as HTMLFormElement).dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★★ a pushed message (the proactive follow-up too) brings its chips live", async () => {
+    const h = await boot({ socket: true, messages: [bot("b1", "2026-12-03T10:00:00Z")] });
+    expect(chips(h)).toEqual([]);
+    await push(bot("b2", "2026-12-03T10:05:00Z", { quickReplies: ["Show me", "No thanks"] }));
+    expect(chips(h)).toEqual(["Show me", "No thanks"]);
+  });
+
+  it("★ the field from the message's metadata reads the same", async () => {
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { metadata: { quickReplies: ["Yes", "No"] } })] });
+    expect(chips(h)).toEqual(["Yes", "No"]);
+  });
+
+  it("★ guarded: trimmed, empty and over-40 dropped, non-strings dropped, at most 6", async () => {
+    const long = "x".repeat(41);
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", {
+      quickReplies: ["  a  ", "", "   ", long, 7, null, { label: "obj" }, "b", "c", "d", "e", "f", "g", "x".repeat(40)],
+    })] });
+    expect(chips(h)).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+
+  it.each([
+    ["not an array", "S,M,L"],
+    ["an object", { S: "S" }],
+    ["absent", undefined],
+  ])("★ %s: no chips, and nothing else changes", async (_n, quickReplies) => {
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies })] });
+    expect(h.shadow.querySelector(".qr")).toBeNull();
+    expect(all(h, ".bub").map((b) => b.textContent)).toEqual(["Which size?"]);
+  });
+
+  it("★ a visitor's message never draws chips, whatever it carries", async () => {
+    const h = await boot({ messages: [{ ...visitor("v1", "2026-12-03T10:00:00Z", "hi"), quickReplies: ["S"] }] });
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★ an ended conversation: no chips", async () => {
+    const h = await boot({ status: "CLOSED", messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] })] });
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★ each chip reads in its own language: a Hebrew chip is rtl in an English widget", async () => {
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["מידה M", "Size L"] })] });
+    const [he, en] = all(h, ".qr button");
+    expect(he.getAttribute("dir")).toBe("rtl");
+    expect(en.getAttribute("dir")).not.toBe("rtl");
+  });
+
+  it("★ the chip's words are text, never markup", async () => {
+    const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["<img src=x onerror=alert(1)>"] })] });
+    expect(h.shadow.querySelector(".qr img")).toBeNull();
+    expect(chips(h)).toEqual(["<img src=x onerror=alert(1)>"]);
   });
 });

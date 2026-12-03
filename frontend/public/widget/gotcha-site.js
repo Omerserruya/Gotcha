@@ -448,6 +448,10 @@ window.__gotchaSiteMount = function (opts) {
         commerce: m.commerce || (m.metadata && m.metadata.commerce) || null,
         // An image either way (visitor images, 02.12): the bundle checks the url.
         mediaUrl: typeof m.mediaUrl === "string" ? m.mediaUrl : null,
+        // A bot message's quick replies (03.12): the bundle checks each one.
+        quickReplies: Array.isArray(m.quickReplies)
+          ? m.quickReplies
+          : m.metadata && Array.isArray(m.metadata.quickReplies) ? m.metadata.quickReplies : null,
       };
     });
   }
