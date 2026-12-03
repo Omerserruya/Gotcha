@@ -918,7 +918,10 @@ window.__gotchaShopifyChatApp = function (boot) {
 
   var radius = Math.max(0, Math.min(28, Number(appearance.cornerRadius) || 20));
   var brand = appearance.primaryColor;
-  var onBrand = appearance.contrastColor;
+  // Text ON the main colour: the ink that reads there (inkOn), never the
+  // stored contrastColor. Settings never writes that, so it stayed #ffffff
+  // and a pale brand drew white on beige in the WhatsApp look (03.12).
+  var onBrand = inkOn(brand);
   var side = appearance.launcherPosition === "left" ? "left" : "right";
 
   // A function, not a constant: the direction it lays out in changes when
@@ -1153,7 +1156,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  padding:var(--s1) var(--s2);margin:0;font:inherit;font-size:12.5px;font-weight:500;color:#64748b;",
     "  cursor:pointer;border-radius:8px;}",
     ".wel[data-align='center'] .sug-more{align-self:center;}",
-    ".sug-more:hover{color:" + brand + ";}",
+    ".sug-more:hover{color:" + brandAsText(brand) + ";}",
     ".sug-more:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;border-radius:6px;}",
 
     // Messages
@@ -1314,7 +1317,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".sub{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);margin-top:var(--s1);}",
     ".lnk{background:none;border:0;padding:0;font:inherit;font-size:11.5px;color:#64748b;cursor:pointer;",
     "  text-decoration:none;border-bottom:1px solid #cbd5e1;line-height:1.25;}",
-    ".lnk:hover{color:" + brand + ";border-bottom-color:" + brand + ";}",
+    ".lnk:hover{color:" + brandAsText(brand) + ";border-bottom-color:" + brandAsText(brand) + ";}",
     ".lnk:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".pw{font-size:10.5px;color:#a3aec0;line-height:1.25;}",
     ".banner{font-size:12.5px;padding:8px 14px;text-align:center;}",
