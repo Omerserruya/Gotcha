@@ -59,7 +59,7 @@ router.post("/reply", async (req: Request, res: Response) => {
 
 // POST /api/ai-bot/v3/turn (reply engine v3, the brain; the v3 turn pipeline in incoming-worker calls it)
 //   body: { tenantId, conversationId, aiAgentId, inboundIds[], turnId, closedHours?, pipelineMs? }
-//   returns: { reply, claims, handoff, actions, card, structuredMessages, auditId, sideEffect, trace }
+//   returns: { reply, claims, handoff, actions, card, structuredMessages, quickReplies?, auditId, sideEffect, trace }
 //   The caller hanging up before the reply aborts the turn (until its first side effect); then 499.
 router.post("/v3/turn", async (req: Request, res: Response) => {
   const { tenantId, conversationId, aiAgentId, inboundIds, turnId, closedHours, pipelineMs } = req.body || {};

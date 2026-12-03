@@ -6,6 +6,7 @@
 import { createHash } from "crypto";
 import { buildStablePrefix, PLATFORM_RULES, type PrefixInput } from "../prompt";
 import { OWNER_HANDOVER_HOW } from "../owner-rules";
+import { QUICK_REPLIES_DESCRIPTION } from "./quick-replies";
 
 /**
  * The owner's hand-over rules in v3's own terms (2026-11-24: Smoovee's rule, written for v2's schema, told v3 to set
@@ -16,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.8";
+export const V3_PROMPT_VERSION = "reply-engine-v3.9";
 
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
@@ -145,6 +146,7 @@ export const V3_RESPOND_TOOL = {
           },
         },
         handoff: { type: ["string", "null"], description: "null when you answered. Else a reason starting with person_requested:, needs_human_action:, missing_fact: or owner_rule:." },
+        quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         card: {
           type: "object",
           additionalProperties: false,

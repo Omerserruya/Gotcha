@@ -27,6 +27,7 @@ import { executeAdapterTool, getAdapter } from "../../connectors/integration-fra
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
+import { groundedQuickReplies } from "./quick-replies";
 import { contentRules, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -104,6 +105,8 @@ export interface V3TurnResult {
   handoff: { reason: string } | null;
   actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
+  /** Options to tap after a narrowing question (web chat only, the store's own words): quick-replies.ts. */
+  quickReplies?: string[];
   auditId: string | null;
   card: ReturnType<typeof nextCard> | null;
   /** True once anything outside the reply happened (an approval request, an action, a hand-over): do not cancel. */
@@ -1039,10 +1042,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const inPlay = ((state.offeredItems ?? []) as any[]).length > 0 || !!replyFocus;
   const askCandidate = inPlay && FOLLOW_UP_ASK.test(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 5;
   let aboutFocus = false;
+  // The store's own category names, when read: quick replies may be one of them (quick-replies.ts).
+  let storeNamesSeen: string[] | null = null;
   if ((!kw1.products || askCandidate) && !skipModel && !discovery.noCards && storePlatform && d.storeNames && !smallTalk(incoming)) {
     const pt = await productTurnP;
     const names = pt ? await Promise.race([d.storeNames(input.tenantId, pt, locale).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), V3_STORE_NAMES_MS))]) : null;
     const storeWord = !!names && namesStoreWord(incoming, names);
+    storeNamesSeen = names;
     if (storeWord && !kw1.products) kw2 = { ...kw1, products: true, why: [...kw1.why, "products:store_word"] };
     // Unread names (late, failed): not known to be about the focus; the literal search stands.
     if (askCandidate && names && !storeWord) { aboutFocus = true; kw2 = { ...kw2, products: true, why: [...kw2.why, "products:focus_ask"] }; }
@@ -1508,7 +1514,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // guessed (renderBusinessCoreBlock states it).
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown } | null = null;
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
   if (edge.action === "handoff") { out = { reply: edge.lead ? edge.lead[locale] : "", claims: [], handoff: edge.why }; (trace as any).edge = edge.why; }
@@ -1531,7 +1537,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -1625,7 +1631,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -1641,7 +1647,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -1658,7 +1664,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -1792,7 +1798,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies };
         v = check(second);
         lastV = v; lastSecond = second;
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
@@ -1896,13 +1902,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
           // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
           // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
-          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any } | null = null;
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown } | null = null;
           if (d.now() < deadline + 3000) {
             messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
             messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
             const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
             const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card };
+            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies };
           }
           const claimsOk = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => !checkDraft || checkDraft(o).ok;
           let sent = false;
@@ -2124,7 +2130,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card } : null;
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies } : null;
     let cv = draft ? checkDraft(draft) : null;
     // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
     // the sentences that hold it go, and what is left is checked again.
@@ -2349,6 +2355,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     }
   }
   if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
+  // Quick replies after a narrowing question (quick-replies.ts): the store's own words of this turn, web chat only.
+  const qr = groundedQuickReplies({ proposed: out?.quickReplies, reply, handoff, channel: conversation?.channel, sources: sources.values(), storeNames: storeNamesSeen });
+  const quickReplies = qr.options;
+  if (qr.why !== "none_proposed") (trace as any).quickReplies = { why: qr.why, n: quickReplies.length };
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
     reply,
@@ -2358,6 +2368,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     modelUsed: trace.calls.at(-1)?.model ?? models.main,
     totalTokens: trace.tokens.input + trace.tokens.output,
     ...(structuredMessages.length ? { structuredMessages } : {}),
+    ...(quickReplies.length ? { quickReplies } : {}),
   };
   // The customer's own names (the conversation's, each word of it), never kept in a hand-over reason.
   const personNames = [conversation?.customerName, ...String(conversation?.customerName ?? "").split(/\s+/)].map((x) => String(x ?? "").trim()).filter((x) => x.length >= 2);
@@ -2366,7 +2377,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // No customer's phone number in the audit (2026-11-27): masked in the hand-over reasons the model writes.
     metadata: { turnId: input.turnId ?? null, inboundIds: input.inboundIds ?? [], ms: d.now() - t0, reply, escalation: result.escalation ? { ...result.escalation, reason: maskPersonal(result.escalation.reason, personNames) } : null, trace: maskTracePhones(trace, personNames) },
   });
-  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, auditId: row?.id ?? null };
+  return { reply, claims: out?.claims ?? [], handoff: handoff ? { reason: handoff } : null, actions, card, sideEffect, trace, result, structuredMessages, ...(quickReplies.length ? { quickReplies } : {}), auditId: row?.id ?? null };
 }
 
 /** The audit row of a v3 turn (the shape replay and the dashboards read: engine, stageMs, calls, tokens, claims). */

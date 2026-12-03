@@ -1025,6 +1025,8 @@ export interface VisitorMessageView {
     addToCartEnabled: boolean;
     products: Array<Record<string, unknown>>;
   } | null;
+  /** Options to tap after the bot's narrowing question (web chat): the widget sends one as the visitor's message. */
+  quickReplies?: string[];
 }
 
 export interface VisitorProjectionContext {
@@ -1100,7 +1102,30 @@ export function projectVisitorMessage(
     commerce,
     // An image's link for the shopper: a short-lived signed path (2026-12-02, widget images), never the stored one.
     ...(mediaUrl ? { mediaUrl } : {}),
+    ...visitorQuickReplies(direction, meta),
   };
+}
+
+/**
+ * The quick replies a visitor may see on a message (2026-12-03, async parity): only on the bot's own outbound message,
+ * as stored by the reply engine (metadata.quickReplies), re-checked here: strings, one line, 1 to 40 characters, no
+ * repeats, at most 5. Nothing else of the metadata goes out. Absent: no field at all.
+ */
+export const VISITOR_QUICK_REPLIES_MAX = 5;
+export function visitorQuickReplies(direction: string, metadata: unknown): { quickReplies?: string[] } {
+  const meta = (metadata ?? {}) as Record<string, any>;
+  if (direction !== "OUTBOUND" || meta.source !== "ai_bot" || !Array.isArray(meta.quickReplies)) return {};
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of meta.quickReplies) {
+    if (typeof x !== "string") continue;
+    const t = x.replace(/\s+/g, " ").trim();
+    if (!t || t.length > 40 || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    out.push(t);
+    if (out.length >= VISITOR_QUICK_REPLIES_MAX) break;
+  }
+  return out.length ? { quickReplies: out } : {};
 }
 
 /**

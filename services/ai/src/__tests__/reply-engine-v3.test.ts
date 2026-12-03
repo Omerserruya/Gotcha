@@ -3802,3 +3802,26 @@ describe("★ a commitment no tool or knowledge backs (2026-12-02, Omer: 'tomorr
     expect(String((r.trace as any).handoffWhy ?? r.handoff ?? "")).toMatch(/commitment|claims did not check out/);
   });
 });
+
+describe("quick replies (2026-12-03, web chat async parity)", () => {
+  const ASKQ = "איזה משטח יש לכם?";
+  const REPLYQ = "איזה סוג מעניין אותך: משטח הזזה או משטח פרספקס?";
+  it("on a web chat, options from this turn's catalogue go on the result; the trace says why", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps([respond({ reply: REPLYQ, quick_replies: ["משטח הזזה", "פרספקס"] })]);
+    const r = await runV3Turn(say(ASKQ), d);
+    expect((r.trace as any).quickReplies).toMatchObject({ why: "sent", n: 2 });
+    expect(r.quickReplies).toEqual(["משטח הזזה", "פרספקס"]);
+    expect(r.result.quickReplies).toEqual(["משטח הזזה", "פרספקס"]);
+  });
+  it("on WhatsApp none, and an invented option drops them all", async () => {
+    H.conv = { channel: "WHATSAPP" };
+    let r = await runV3Turn(say(ASKQ), deps([respond({ reply: REPLYQ, quick_replies: ["משטח הזזה", "פרספקס"] })]));
+    expect(r.quickReplies).toBeUndefined();
+    expect((r.trace as any).quickReplies).toMatchObject({ why: "channel" });
+    H.conv = { channel: "WEBCHAT" };
+    r = await runV3Turn(say(ASKQ), deps([respond({ reply: REPLYQ, quick_replies: ["משטח הזזה", "משטח זהב"] })]));
+    expect(r.quickReplies).toBeUndefined();
+    expect((r.trace as any).quickReplies).toMatchObject({ why: "not_store_words" });
+  });
+});

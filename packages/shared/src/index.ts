@@ -821,6 +821,7 @@ export {
   isRenderableCommercePayload,
   projectVisitorMessage,
   visitorSenderName,
+  visitorQuickReplies,
   visitorAuthor,
   visitorAiReplies,
   AI_REPLIES_ROUTING_GRACE_MS,

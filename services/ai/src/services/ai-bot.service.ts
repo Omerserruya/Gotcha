@@ -421,6 +421,8 @@ export interface AIBotReplyResult {
     body: string;
     metadata: Record<string, unknown>;
   }>;
+  /** Options to tap after a narrowing question (web chat only; reply engine v3 quick-replies.ts). */
+  quickReplies?: string[];
   /**
    * Knowledge sources that actually fed this turn. Populated for every turn
    * (it is one array push per retrieved chunk) and consumed by the sandbox

@@ -14,7 +14,7 @@ import {
   evaluateBusinessHours, readDurableSetting, normalizeStorefrontContext,
   visitorLocaleOf, widgetTextsOf, isWidgetLocale, projectWooCommerce, wooCartLine,
   HANDOFF_TTL_SECONDS, handoffRefKey, handoffConversationKey, newHandoffRef, handoffMessage, plainHandoffMessage, handoffButtonLabel, waMeUrl,
-  type HandoffRecord, type WebchatConfig, visitorSenderName, visitorAuthor, assignSoleMemberOnHandoff,
+  type HandoffRecord, type WebchatConfig, visitorSenderName, visitorQuickReplies, visitorAuthor, assignSoleMemberOnHandoff,
   outgoingMessageQueue, normalizeWhatsappPhone, waMeDigits, PHONE_HANDOFF_SOURCE, handoffButtonPayload,
   handoffPendingKey, phoneHandoffLimitKeys, type HandoffPending } from "@chatcenter/shared";
 import crypto from "crypto";
@@ -994,6 +994,8 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
         senderName: visitorSenderName(senderName),
         ...visitorAuthor({ direction: m.direction, senderName }, staffName.get(senderName ?? "")),
         commerce: projectWooCommerce(metadata, { storeUrl: store?.storeUrl ?? null, channelAccountId: conversation.channelAccountId ?? "" }),
+        // Options to tap after the bot's narrowing question (shared visitorQuickReplies): absent when none.
+        ...visitorQuickReplies(m.direction, metadata),
       })),
       // The conversation's state beside the list (data stays the array older widgets read): handed to a person, the
       // widget stops its typing dots (2026-11-28, Teva: a bot hand-over left them on).
