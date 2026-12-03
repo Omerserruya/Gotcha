@@ -8,13 +8,15 @@
  * Generic: no store's words.
  */
 import { prisma, publishEvent, type ProductSnapshot } from "@chatcenter/shared";
-import { similarProductIds, SIMILAR_MAX } from "./product-index.service";
-import { similarCards } from "./woo-chat-turn.service";
-import { connectedWooStore } from "./website-widget.service";
-import { wooIndexStoreKey } from "./connectors/woocommerce.adapter";
-import { getProductSnapshots } from "./shopify-catalog.service";
+import type { similarProductIds } from "./product-index.service";
+import type { similarCards } from "./woo-chat-turn.service";
+import type { connectedWooStore } from "./website-widget.service";
+import type { getProductSnapshots } from "./shopify-catalog.service";
 import { buildProductMessageRecord, type ProductMessageRecord } from "./shopify-commerce-message.service";
-import { tagBotReply } from "./commerce-measure/egress";
+
+/** As the product index keys a Woo store (woocommerce.adapter wooIndexStoreKey), without loading the connectors. */
+const wooIndexStoreKey = (storeUrl: string, lang: string | null) => { const url = String(storeUrl ?? "").replace(/\/$/, ""); return lang ? `${url}|${lang}` : url; };
+const SIMILAR_MAX = 6;
 
 export type SimilarOutcome =
   | { status: "invalid_product" }
@@ -40,6 +42,7 @@ interface Deps {
 /** The carousel goes into the conversation as the bot's message: the inbox sees it, the visitor's socket gets it. */
 async function appendBotMessage(tenantId: string, conversationId: string, channel: "WEBCHAT" | "SHOPIFY_LIVE_CHAT", record: ProductMessageRecord): Promise<any> {
   // The cards' store links carry our tracking, like every bot reply (commerce-measure/egress.ts).
+  const { tagBotReply } = await import("./commerce-measure/egress");
   const [r] = (await tagBotReply(tenantId, conversationId, { reply: null, structuredMessages: [{ body: record.body, messageType: record.messageType, metadata: record.metadata }] })).structuredMessages!;
   const message = await prisma.message.create({
     data: { tenantId, conversationId, channel: channel as any, direction: "OUTBOUND", body: r.body, messageType: r.messageType, senderName: "AI Bot", status: "SENT", metadata: r.metadata as any },
@@ -49,10 +52,19 @@ async function appendBotMessage(tenantId: string, conversationId: string, channe
   return message;
 }
 
-let deps: Deps = { similar: similarProductIds, wooStore: connectedWooStore, wooCards: similarCards, shopifySnapshots: getProductSnapshots, append: appendBotMessage };
+// Read at call time, never at import: a test that mocks one of these modules partly still loads this one.
+// Loaded on first use: the chat routes import this file, and the store modules pull in every connector.
+const real = (): Deps => ({
+  similar: async (o) => (await import("./product-index.service")).similarProductIds(o),
+  wooStore: async (t) => (await import("./website-widget.service")).connectedWooStore(t),
+  wooCards: async (...a) => (await import("./woo-chat-turn.service")).similarCards(...a),
+  shopifySnapshots: async (...a) => (await import("./shopify-catalog.service")).getProductSnapshots(...a),
+  append: appendBotMessage,
+});
+let deps: Deps = real();
 /** Test seam. No argument: restore. */
 export function _setSimilarDeps(d?: Partial<Deps>): void {
-  deps = { similar: similarProductIds, wooStore: connectedWooStore, wooCards: similarCards, shopifySnapshots: getProductSnapshots, append: appendBotMessage, ...(d ?? {}) };
+  deps = { ...real(), ...(d ?? {}) };
 }
 
 /** The website widget (a WooCommerce store): the index is per store and language. */
