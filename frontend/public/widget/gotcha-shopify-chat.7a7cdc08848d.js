@@ -3090,12 +3090,13 @@ window.__gotchaShopifyChatApp = function (boot) {
    * (`features.similarItems`), so an older server never shows it.
    */
   var similar = {}; // productId -> { busy, error, none }
+  var similarOff = false;
   function similarState(product) {
     var key = String(product.productId);
     return similar[key] || (similar[key] = { busy: false, error: null, none: false });
   }
   function offerSimilar(product) {
-    return features.similarItems === true && features.productMessaging !== false &&
+    return features.similarItems === true && features.productMessaging !== false && !similarOff &&
       !!product && product.productId != null && !similarState(product).none;
   }
 
@@ -3133,6 +3134,10 @@ window.__gotchaShopifyChatApp = function (boot) {
         } else if (code === "product_not_found" || code === "invalid_product") {
           // Nothing to find from this one, now or on a second try.
           sim.none = true;
+        } else if (code === "product_messaging_disabled") {
+          // The merchant turned product cards off since this page opened:
+          // no card offers it again (Backend eb76810da's 403).
+          similarOff = true;
         } else {
           sim.error = T.similarFailed;
         }
