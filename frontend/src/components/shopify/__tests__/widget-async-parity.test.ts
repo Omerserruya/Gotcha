@@ -8,6 +8,8 @@
  *      visitor has sent nothing after it; a tap sends the words and the chips go.
  *   3. "Similar items" on every product card: POST {base}/products/similar,
  *      whose answer is a product message folded into the thread as a carousel.
+ *   4. Backend's proactive follow-up: an ordinary OUTBOUND bot message, drawn
+ *      as one. No special UI; nothing here reads a field of its own.
  *
  * The harness is widget-visitor-images.test.ts's, with product messages.
  * ⚠ Every host call is a mock: nothing is sent.
@@ -88,7 +90,7 @@ async function boot(o: Opts = {}) {
   const app = (window as any).__gotchaShopifyChatApp(state);
   app.open();
   await flush();
-  return { app, shadow, post };
+  return { app, shadow, post, setUnread: state.setUnread as ReturnType<typeof vi.fn> };
 }
 
 beforeEach(() => {
@@ -434,5 +436,65 @@ describe("★★ 3. similar items, from every product card", () => {
     btns(h)[0].click();
     await flush();
     expect(h.shadow.querySelector(".cart-err")!.textContent).toBe("לא הצלחנו לטעון פריטים דומים. נסו שוב.");
+  });
+});
+
+describe("★★ 4. the proactive follow-up is a bot message like any other", () => {
+  let handlers: Record<string, any>;
+  beforeEach(() => {
+    handlers = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+  });
+  const earlier = [
+    { id: "b1", direction: "OUTBOUND", body: "Hi! How can I help?", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: "2026-12-03T10:00:00Z" },
+    { id: "v1", direction: "INBOUND", body: "Do you have it in blue?", messageType: "text", createdAt: "2026-12-03T10:00:05Z" },
+  ];
+  // Backend's follow-up, with metadata it may carry and the widget never reads.
+  const followUp = (extra: Record<string, unknown> = {}) => ({
+    id: "f1", direction: "OUTBOUND", body: "Still looking for the blue one? It is back in stock.", messageType: "text",
+    author: "Store Assistant", authorKind: "ai", createdAt: "2026-12-03T10:20:00Z",
+    metadata: { proactive: true, kind: "follow_up" }, ...extra,
+  });
+  const push = async (m: unknown) => { handlers["visitor:message"]({ conversationId: "conv1", message: m }); await flush(); };
+  const rows = (h: { shadow: ShadowRoot }) => all(h, ".msgs > .row");
+
+  it("★★ pushed live: a bubble on the bot's side, the same markup as the bot's other replies", async () => {
+    const h = await boot({ socket: true, messages: earlier });
+    await push(followUp());
+    const last = rows(h).at(-1)!;
+    expect(last.getAttribute("data-me")).toBe("0");
+    expect(last.querySelector(".bub")!.textContent).toBe("Still looking for the blue one? It is back in stock.");
+    // Nothing of its own: the same classes and children a bot reply gets.
+    const first = rows(h)[0];
+    expect(last.className).toBe(first.className);
+    expect(Array.from(last.children).map((c) => c.className)).toEqual(Array.from(first.children).map((c) => c.className));
+  });
+
+  it("★ it lands at its time, after the conversation it follows", async () => {
+    const h = await boot({ socket: true, messages: earlier });
+    await push(followUp());
+    expect(all(h, ".bub").map((b) => b.textContent)).toEqual([
+      "Hi! How can I help?", "Do you have it in blue?", "Still looking for the blue one? It is back in stock.",
+    ]);
+  });
+
+  it("★★ with the panel closed, it counts as unread, like any reply", async () => {
+    const h = await boot({ socket: true, messages: earlier });
+    h.app.close();
+    await flush();
+    h.setUnread.mockClear();
+    await push(followUp());
+    expect(h.setUnread).toHaveBeenLastCalledWith(1);
+  });
+
+  it("★ from history (a visitor who comes back) it reads the same", async () => {
+    const h = await boot({ messages: [...earlier, followUp()] });
+    expect(all(h, ".bub").at(-1)!.textContent).toBe("Still looking for the blue one? It is back in stock.");
+  });
+
+  it("★ when it has real options, its chips (item 2)", async () => {
+    const h = await boot({ socket: true, messages: earlier });
+    await push(followUp({ quickReplies: ["Show me", "No thanks"] }));
+    expect(all(h, ".qr button").map((b) => b.textContent)).toEqual(["Show me", "No thanks"]);
   });
 });
