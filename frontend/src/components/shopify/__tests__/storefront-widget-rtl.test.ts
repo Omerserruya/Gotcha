@@ -431,7 +431,7 @@ describe("product cards in RTL", () => {
     // The discount is no longer a signed number in this row (03.12): it is
     // the picture's pill, words and all, so no minus sign can migrate.
     expect(priceRow.textContent).not.toContain("%");
-    expect(h.shadow.querySelector(".card-mw .disc")!.textContent).toMatch(/^20% (off|הנחה)$/);
+    expect(h.shadow.querySelector(".card-mw .card-off")!.textContent).toMatch(/^20% (off|הנחה)$/);
   });
 
   it("a sold-out product is still marked in an RTL card", async () => {

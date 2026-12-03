@@ -101,16 +101,23 @@ beforeEach(() => {
 });
 
 const all = (h: { shadow: ShadowRoot }, sel: string) => Array.from(h.shadow.querySelectorAll(sel)) as HTMLElement[];
-const badges = (h: { shadow: ShadowRoot }) => all(h, ".disc").map((b) => b.textContent);
+/** The stylesheet's rules whose selector names a class, whole. */
+function rulesNaming(h: { shadow: ShadowRoot }, cls: string): string[] {
+  const css = Array.from(h.shadow.querySelectorAll("style")).map((n) => n.textContent ?? "").join("\n");
+  const named = new RegExp("\\." + cls + "(?![\\w-])");
+  return (css.match(/[^{}]+\{[^{}]*\}/g) ?? []).map((r) => r.trim()).filter((r) => named.test(r.slice(0, r.indexOf("{"))));
+}
+
+const badges = (h: { shadow: ShadowRoot }) => all(h, ".card-off").map((b) => b.textContent);
 
 describe("★★ 1. the discount pill on the picture's corner", () => {
   it("★★ compareAtPrice over price: \"20% off\" ON the picture, beside the image, not in the price row", async () => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
     expect(badges(h)).toEqual(["20% off"]);
-    const pill = h.shadow.querySelector(".disc")!;
+    const pill = h.shadow.querySelector(".card-off")!;
     expect(pill.parentElement!.className).toBe("card-mw");
     expect(pill.parentElement!.querySelector("img.card-im")).toBeTruthy();
-    expect(h.shadow.querySelector(".card-pr .disc")).toBeNull();
+    expect(h.shadow.querySelector(".card-pr .card-off")).toBeNull();
     // The struck-through price stays where it was.
     expect(h.shadow.querySelector(".card-pr .pr-was")!.textContent).toContain("150");
   });
@@ -165,10 +172,12 @@ describe("★★ 1. the discount pill on the picture's corner", () => {
     expect(badges(h)).toEqual(["20% off"]);
   });
 
-  it("★ RTL and LTR: the pill holds the leading corner by a logical property, never left or right", () => {
-    const css = WIDGET_SOURCE.match(/"\.disc\{[^"]*"\s*\+\s*"[^"]*"/)![0];
-    expect(css).toContain("inset-inline-start:6px");
-    expect(css).not.toMatch(/(^|[{;])(left|right):/);
+  it("★ RTL and LTR: the pill holds the leading corner by a logical property, never left or right", async () => {
+    const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
+    const pill = rulesNaming(h, "card-off");
+    expect(pill).toHaveLength(1);
+    expect(pill[0]).toContain("inset-inline-start:6px");
+    expect(pill[0]).not.toMatch(/[{;](left|right):/);
   });
 
   it("★ the old \"-20%\" tag in the price row is gone (one statement of the discount)", async () => {
@@ -496,5 +505,26 @@ describe("★★ 4. the proactive follow-up is a bot message like any other", ()
     const h = await boot({ socket: true, messages: earlier });
     await push(followUp({ quickReplies: ["Show me", "No thanks"] }));
     expect(all(h, ".qr button").map((b) => b.textContent)).toEqual(["Show me", "No thanks"]);
+  });
+});
+
+describe("★★ the new class names are this work's alone", () => {
+  /*
+   * ".disc" was the first name for the pill, and the gotcha look already
+   * styles ".disc" as the brand's 100px welcome circle: in Chromium the pill
+   * drew as a white disc over the card (03.12). jsdom applies no CSS, so it
+   * passed every test. Every rule that names a new class is one of ours.
+   */
+  it.each([
+    ["card-off", [".card-off{"]],
+    ["card-mw", [".card-mw{", ".car-tr .card-mw{"]],
+    ["qr", [".qr{"]],
+    ["qr-b", [".qr-b{"]],
+    ["btn-t", [".btn-t{", ".btn-t:hover{", ".btn-t:disabled{"]],
+    ["acts-sim", [".acts-sim{"]],
+  ])("★ .%s: only its own rules", async (cls, own) => {
+    const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
+    const rules = rulesNaming(h, cls).map((r) => r.slice(0, r.indexOf("{") + 1).replace(/\s+/g, " "));
+    expect(rules).toEqual(own);
   });
 });
