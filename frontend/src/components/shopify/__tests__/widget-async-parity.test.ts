@@ -414,6 +414,19 @@ describe("★★ 3. similar items, from every product card", () => {
     expect(h.shadow.querySelector(".cart-err")).toBeNull();
   });
 
+  it("★ 403 product_messaging_disabled (switched off since the page opened): no card offers it again", async () => {
+    const h = await boot({
+      similar: true,
+      messages: [first, { ...found, id: "s0", createdAt: "2026-12-03T10:00:01Z" }],
+      similarAnswer: fail(403, { error: "product_messaging_disabled" }),
+    });
+    expect(btns(h)).toHaveLength(3);
+    btns(h)[0].click();
+    await flush();
+    expect(btns(h)).toHaveLength(0);
+    expect(h.shadow.querySelector(".cart-err")).toBeNull();
+  });
+
   it("★ 429: the \"too quickly\" banner; the button is back for later", async () => {
     const h = await boot({ similar: true, messages: [first], similarAnswer: fail(429, { error: "rate_limited" }) });
     btns(h)[0].click();
