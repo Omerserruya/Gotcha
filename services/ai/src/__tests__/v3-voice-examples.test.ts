@@ -145,11 +145,12 @@ describe("★ length is style, never a hand-over (2026-11-26, replay of 3470dd85
     expect((r.trace as any).lengthAccepted).toBe(true);
     expect(r.trace.outcome).not.toBe("handoff");
   });
-  it("too long, then a shorter draft that fails on something else (gendered address): the first draft, never a hand-over", async () => {
+  it("too long, then a shorter draft with a gendered address: since 2026-12-03 it is made neutral in code and goes; never a hand-over", async () => {
     const d = deps([respond({ reply: LONG }), respond({ reply: "היי! מה צריך?" })], { knowledge: vi.fn(async () => "") });
     const r = await runV3Turn(turn("יש מבצעים או הטבות למועדון?"), d);
-    expect(r.reply).toBe(LONG.replace(/^היי! /, ""));
-    expect((r.trace as any).lengthAccepted).toBe(true);
+    expect(r.handoff).toBeNull();
+    expect(String(r.reply)).not.toMatch(/צריך\?/);
+    expect((r.trace as any).addressFixed).toBeGreaterThanOrEqual(1);
   });
   it("too long, then short: the short one, as before", async () => {
     const d = deps([respond({ reply: LONG }), respond({ reply: "היי! אפשר להצטרף למועדון באתר ולקבל הטבות." })], { knowledge: vi.fn(async () => "") });
