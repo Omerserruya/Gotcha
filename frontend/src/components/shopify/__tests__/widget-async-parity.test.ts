@@ -177,7 +177,7 @@ describe("★★ 1. the discount pill on the picture's corner", () => {
     const h = await boot({ messages: [productMessage([priced("120.00", "150.00")])] });
     const pill = rulesNaming(h, "card-off");
     expect(pill).toHaveLength(1);
-    expect(pill[0]).toContain("inset-inline-start:6px");
+    expect(pill[0]).toContain("inset-inline-start:4px");
     expect(pill[0]).not.toMatch(/[{;](left|right):/);
   });
 

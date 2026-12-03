@@ -1177,8 +1177,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".card-mw{position:relative;flex:0 0 auto;align-self:flex-start;line-height:0;}",
     // On the picture's leading corner, the way the card reads; its words in
     // the widget's direction ("20% הנחה" reads number first in both).
-    ".card-off{position:absolute;top:6px;inset-inline-start:6px;max-width:calc(100% - 12px);box-sizing:border-box;" +
-      "font-size:11px;font-weight:650;line-height:1.35;padding:2px 7px;border-radius:999px;" +
+    ".card-off{position:absolute;top:4px;inset-inline-start:4px;max-width:calc(100% - 8px);box-sizing:border-box;" +
+      "font-size:11px;font-weight:650;line-height:1.35;padding:2px 6px;border-radius:999px;" +
       "background:#b91c1c;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}",
     ".card-im{width:78px;height:78px;border-radius:11px;object-fit:cover;background:#f1f5f9;flex:0 0 auto;}",
     ".card-in{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px;}",
