@@ -280,7 +280,7 @@ export function withoutStrayLetter(reply: string, locale: "he" | "en"): string {
     : s.replace(/(^|[\s"'(\[])[\u0590-\u05FF](?=[A-Za-z]{2,})/g, "$1");
 }
 /** A hand-over reason that cites an owner rule ("owner rule 1: ...", as V3_OWNER_HANDOVER_HOW asks). */
-const OWNER_RULE_CITED = /\bowner\s+rule\s*\d|כלל\s+(?:של\s+)?(?:הבעלים|העסק)\s*\d?/iu;
+const OWNER_RULE_CITED = /\bowner[_\s]+rule:?\s*\d|כלל\s+(?:של\s+)?(?:הבעלים|העסק)\s*\d?/iu;
 /** The reason says the rule's condition does not hold (yet): "not met", "not yet", "לא נשלחו", "עדיין לא", "כעת נשלח דגם בלבד". */
 const CONDITION_NOT_MET = /\b(?:not|isn['’]t|wasn['’]t|hasn['’]t|haven['’]t|aren['’]t)\s+(?:yet\s+)?(?:been\s+)?(?:met|satisfied|fulfilled|the\s+case|given|sent|provided)\b|\bnot\s+yet\b|(?<![\u0590-\u05FF])(?:לא\s+(?:מתקיים|מתקיימ(?:ת|ים|ות)|התקיים|התקיימ(?:ה|ו)|נשלח(?:ה|ו)?|ניתנ(?:ה|ו)|ניתן|סופק(?:ה|ו)?)|עדיין\s+לא|טרם|(?:כעת|עכשיו|רק)\s+נשלח(?:ה|ו)?[^;.\n]{0,40}בלבד)(?![\u0590-\u05FF])/iu;
 export function ownerRuleNotMet(reason: string | null | undefined): boolean {

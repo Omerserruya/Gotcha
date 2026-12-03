@@ -245,7 +245,9 @@ export function readHandoverCheck(raw: unknown): boolean | null {
 
 /** The owner hand-over rule a hand-over reason cites ("owner rule 1: ..."), or null. */
 export function citedHandoverRule(reason: string | null | undefined, rules: NumberedRule[]): NumberedRule | null {
-  const m = /^owner rule (\d+)\b/i.exec(String(reason ?? "").trim());
+  // "owner rule 1: ..." as the hand-over how asks, and "owner_rule 1: ..." as the respond schema's prefix reads (2026-12-03,
+  // replay of e996f2445: "owner_rule 1: tagging a story is not in the tools" was never checked).
+  const m = /^owner[_\s]rule:?\s*(\d+)\b/i.exec(String(reason ?? "").trim());
   if (!m) return null;
   const n = Number(m[1]);
   return rules.find((r) => r.source === "handover" && r.n === n) ?? null;

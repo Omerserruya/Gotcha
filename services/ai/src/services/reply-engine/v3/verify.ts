@@ -118,7 +118,38 @@ export function dateNotInSources(reply: string, sources: Map<string, V3Source>):
 }
 const DATE_REASON = /^the reply states a date no source of this turn gives \("(.+?)"\)/;
 
+/**
+ * Phone numbers as whole numbers (2026-12-03, replay of e996f2445: the business's WhatsApp line written as 972... and
+ * its phone with other dashes failed as "not in the source"). Digits with spaces, dashes, dots or brackets between, 9 to
+ * 13 of them, keyed in the local form: a leading +972/972 becomes 0.
+ */
+const PHONE = /(?<![\d])(?:\+?\d[\d\s\-.()]{7,18}\d)(?![\d])/g;
+export function phonesIn(s: string): string[] {
+  const out: string[] = [];
+  for (const m of String(s ?? "").match(PHONE) ?? []) {
+    let d = m.replace(/\D/g, "");
+    if (d.length < 9 || d.length > 13) continue;
+    if (/^972/.test(d)) d = "0" + d.slice(3);
+    if (!/^0/.test(d)) continue;
+    out.push(d);
+  }
+  return out;
+}
+const phoneKeys = (s: string) => {
+  // A wa.me / tel: link holds the number too.
+  const fromLinks = [...String(s ?? "").matchAll(/(?:wa\.me\/|tel:|phone=)\+?(\d{9,13})/gi)].map((m) => m[1]);
+  return new Set([...phonesIn(s), ...phonesIn(fromLinks.join(" "))]);
+};
+
 function valueIn(value: string, source: string): boolean {
+  // Every phone of the value is a phone of the source; then the value is checked without them.
+  const ph = phonesIn(value);
+  if (ph.length) {
+    const have = phoneKeys(source);
+    if (!ph.every((p) => have.has(p))) return false;
+    value = String(value).replace(PHONE, (m) => (phonesIn(m).length ? " " : m));
+    if (!words(value).some((w) => /\p{L}/u.test(w)) && !numbers(value).length) return true;
+  }
   const l = linksIn(value, source);
   if (!l.ok) return false;
   if (l.rest !== value) {

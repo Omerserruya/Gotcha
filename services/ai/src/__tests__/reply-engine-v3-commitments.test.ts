@@ -113,6 +113,8 @@ describe("the b8ad replay (2026-12-03): what the resolve round may take", async 
     expect(citedHandoverRule("owner rule 1: לקוח כועס", rules)?.id).toBe("H1");
     expect(citedHandoverRule("owner rule 4: x", rules)).toBeNull();
     expect(citedHandoverRule("owner_rule: x", rules)).toBeNull();
+    expect(citedHandoverRule("owner_rule 1: tagging a story is not in the tools", rules)?.id).toBe("H1");
+    expect(citedHandoverRule("owner_rule: 1 x", rules)?.id).toBe("H1");
     expect(readHandoverCheck("{\"applies\":false}")).toBe(false);
     expect(readHandoverCheck("nope")).toBeNull();
     expect(RULE_CHECK_SYSTEM).toMatch(/what TO do .* is never broken by a draft that does not do it/);
@@ -169,5 +171,24 @@ describe("dev 2026-12-03, Demo 2: a conversation-flow rule is never 'a person de
     const out = applyBrokenRules("RENA משלבת תחרה עם גזרת בת ים צמודה, ו-LIBI היא מיני צמודה.", [{ rule, sentences: ["RENA משלבת תחרה עם גזרת בת ים צמודה, ו-LIBI היא מיני צמודה."], needsPerson: personDecides(rule) }]);
     expect(out?.handoff).toBeNull();
     expect(out?.reask).toBe(true);
+  });
+});
+
+describe("the e996f2445 replay (2026-12-03): a phone number is one number", async () => {
+  const { checkClaim, phonesIn } = await import("../services/reply-engine/v3/verify");
+  const K = src({ T1: { text: "דרכי קשר: WhatsApp - 052-123-4567 (תמיכה מהירה). טלפון - 03-555-1234 (שיחות, שעות פעילות 9:00-21:00)." } });
+  it("the same phone in another form is in the source", () => {
+    expect(phonesIn("+972 52-123-4567")).toEqual(["0521234567"]);
+    expect(phonesIn("9721234")).toEqual([]);
+    expect(checkClaim({ kind: "fact", value: "WhatsApp - 972521234567 (תמיכה מהירה); טלפון - 035551234 (שעות פעילות 9:00-21:00)", sourceId: "T1" } as any, K)).toBeNull();
+    expect(checkClaim({ kind: "fact", value: "WhatsApp 052 1234567", sourceId: "T1" } as any, K)).toBeNull();
+  });
+  it("a phone the source does not hold still fails", () => {
+    expect(checkClaim({ kind: "fact", value: "WhatsApp - 052-999-4567", sourceId: "T1" } as any, K)).toMatch(/is not in T1/);
+    expect(checkClaim({ kind: "fact", value: "טלפון 03-555-1234, פתוח עד 23:00", sourceId: "T1" } as any, K)).toMatch(/is not in T1/);
+  });
+  it("a wa.me link in the source holds its number", () => {
+    const L = src({ T1: { text: "כתבו לנו: https://wa.me/972521234567" } });
+    expect(checkClaim({ kind: "fact", value: "כתבו לנו 052-123-4567", sourceId: "T1" } as any, L)).toBeNull();
   });
 });
