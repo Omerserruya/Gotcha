@@ -6,6 +6,8 @@
  *   2. Quick replies: a bot message's `quickReplies: string[]` (Backend's
  *      contract, 03.12) as chips under the LATEST message only, while the
  *      visitor has sent nothing after it; a tap sends the words and the chips go.
+ *   3. "Similar items" on every product card: POST {base}/products/similar,
+ *      whose answer is a product message folded into the thread as a carousel.
  *
  * The harness is widget-visitor-images.test.ts's, with product messages.
  * ⚠ Every host call is a mock: nothing is sent.
@@ -50,6 +52,10 @@ interface Opts {
   /** Pushed messages through a stubbed socket (handlers["visitor:message"]). */
   socket?: boolean;
   status?: string;
+  /** features.similarItems as the server sends it. */
+  similar?: unknown;
+  /** The /products/similar answer: a value resolves, a function decides. */
+  similarAnswer?: (body: any) => Promise<unknown>;
 }
 
 async function boot(o: Opts = {}) {
@@ -57,11 +63,11 @@ async function boot(o: Opts = {}) {
   document.body.appendChild(host);
   const shadow = host.attachShadow({ mode: "open" });
   const storeData: Record<string, string> = { session: "conv1", conversation: "conv1", token: "secret" };
-  const post = vi.fn(async (p: string, _body?: unknown) =>
-    p.endsWith("/conversation")
-      ? { data: { conversationId: "conv1", status: o.status ?? "OPEN", isHandedOver: false, messages: o.messages ?? [] } }
-      : { data: {} },
-  );
+  const post = vi.fn(async (p: string, body?: unknown) => {
+    if (p.endsWith("/conversation")) return { data: { conversationId: "conv1", status: o.status ?? "OPEN", isHandedOver: false, messages: o.messages ?? [] } };
+    if (p.endsWith("/products/similar") && o.similarAnswer) return o.similarAnswer(body);
+    return { data: {} };
+  });
   const get = vi.fn(async () => ({ data: { conversationId: "conv1", isHandedOver: false, messages: o.messages ?? [] } }));
   const lang = o.language ?? "en";
   const state: any = {
@@ -74,7 +80,7 @@ async function boot(o: Opts = {}) {
       appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: lang, direction: "auto", showPoweredBy: true },
       welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
       offline: { active: false, message: "", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
-      features: { humanHandoff: true, productMessaging: true, addToCart: true },
+      features: { humanHandoff: true, productMessaging: true, addToCart: true, ...(o.similar === undefined ? {} : { similarItems: o.similar }) },
       ux: { look: "gotcha" },
       brand: { name: "Amazonas", initial: "A" },
     },
@@ -286,5 +292,147 @@ describe("★★ 2. quick replies under the latest bot message", () => {
     const h = await boot({ messages: [bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["<img src=x onerror=alert(1)>"] })] });
     expect(h.shadow.querySelector(".qr img")).toBeNull();
     expect(chips(h)).toEqual(["<img src=x onerror=alert(1)>"]);
+  });
+});
+
+describe("★★ 3. similar items, from every product card", () => {
+  let handlers: Record<string, any>;
+  beforeEach(() => {
+    handlers = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+  });
+  const first = { ...productMessage([priced("120.00", "150.00")]), createdAt: "2026-12-03T10:00:00Z" };
+  const found = {
+    id: "s1", direction: "OUTBOUND", body: "", messageType: "shopify_product", author: "Store Assistant", authorKind: "ai",
+    createdAt: "2026-12-03T10:00:05Z",
+    commerce: { addToCartEnabled: true, products: [priced("80.00", null, { productId: "201", title: "Trail" }), priced("90.00", null, { productId: "202", title: "Road" })] },
+  };
+  const btns = (h: { shadow: ShadowRoot }) => all(h, "[data-act=similar]") as HTMLButtonElement[];
+  const calls = (post: ReturnType<typeof vi.fn>) => post.mock.calls.filter((c) => String(c[0]).endsWith("/products/similar"));
+  const fail = (status: number, body: unknown) => async () => { throw Object.assign(new Error("request_failed"), { status, body }); };
+  const deferred = () => { let resolve!: (v: unknown) => void; const p = new Promise((r) => (resolve = r)); return { p, resolve }; };
+
+  it.each([
+    ["absent (an older server)", undefined],
+    ["false", false],
+    ["a truthy non-true", "true"],
+  ])("★★ features.similarItems %s: no button anywhere", async (_n, similar) => {
+    const h = await boot({ similar, messages: [first] });
+    expect(all(h, ".card")).toHaveLength(1);
+    expect(btns(h)).toHaveLength(0);
+  });
+
+  it("★★ on: \"Similar items\" on the card, in its own row under the card's buttons", async () => {
+    const h = await boot({ similar: true, messages: [first] });
+    const [b] = btns(h);
+    expect(b.textContent).toBe("Similar items");
+    expect(b.getAttribute("type")).toBe("button");
+    const row = b.parentElement!;
+    expect(row.className).toBe("acts acts-sim");
+    expect(row.previousElementSibling!.className).toBe("acts");
+  });
+
+  it("★★ Hebrew: \"פריטים דומים\"", async () => {
+    const h = await boot({ language: "he", similar: true, messages: [first] });
+    expect(btns(h).map((b) => b.textContent)).toEqual(["פריטים דומים"]);
+  });
+
+  it("★ every card of a carousel has one, and each asks for its own product", async () => {
+    const h = await boot({ similar: true, messages: [found], similarAnswer: async () => ({ data: { message: null } }) });
+    expect(all(h, ".car .card")).toHaveLength(2);
+    expect(btns(h)).toHaveLength(2);
+    btns(h)[1].click();
+    await flush();
+    expect(calls(h.post).map((c) => c[1])).toEqual([{ productId: "202" }]);
+  });
+
+  it("★★ a tap asks for THIS product; the dots while it looks; the answer lands as a carousel message", async () => {
+    const d = deferred();
+    const h = await boot({ similar: true, messages: [first], similarAnswer: () => d.p });
+    btns(h)[0].click();
+    await flush();
+    expect(calls(h.post).map((c) => c[1])).toEqual([{ productId: "111" }]);
+    expect(btns(h)[0].disabled).toBe(true);
+    expect(btns(h)[0].getAttribute("aria-busy")).toBe("true");
+    expect(h.shadow.querySelector(".typ")).toBeTruthy();
+    // A second tap while it looks asks nothing more.
+    btns(h)[0].click();
+    await flush();
+    expect(calls(h.post)).toHaveLength(1);
+    d.resolve({ data: { message: found } });
+    await flush();
+    expect(h.shadow.querySelector(".typ")).toBeNull();
+    expect(all(h, ".car .card .card-ti").map((t) => t.textContent)).toEqual(["Trail", "Road"]);
+    expect(btns(h)[0].disabled).toBe(false);
+  });
+
+  it("★★ the socket brings the same message first: it is drawn once", async () => {
+    const d = deferred();
+    const h = await boot({ socket: true, similar: true, messages: [first], similarAnswer: () => d.p });
+    btns(h)[0].click();
+    await flush();
+    handlers["visitor:message"]({ conversationId: "conv1", message: found });
+    await flush();
+    d.resolve({ data: { message: found } });
+    await flush();
+    expect(all(h, ".car")).toHaveLength(1);
+  });
+
+  it("★★ nothing similar: the button goes for THAT product, and stays on the others", async () => {
+    const h = await boot({
+      similar: true,
+      messages: [first, { ...found, id: "s0", createdAt: "2026-12-03T10:00:01Z" }],
+      similarAnswer: async () => ({ data: { message: null, products: [] } }),
+    });
+    expect(btns(h)).toHaveLength(3);
+    btns(h)[0].click();
+    await flush();
+    expect(btns(h)).toHaveLength(2);
+    expect(h.shadow.querySelector(".cart-err")).toBeNull();
+    expect(h.shadow.querySelector(".typ")).toBeNull();
+  });
+
+  it.each([
+    ["404 product_not_found", 404, { error: "product_not_found" }],
+    ["400 invalid_product, as {code}", 400, { error: { code: "invalid_product" } }],
+  ])("★ %s: no second try offered", async (_n, status, body) => {
+    const h = await boot({ similar: true, messages: [first], similarAnswer: fail(status, body) });
+    btns(h)[0].click();
+    await flush();
+    expect(btns(h)).toHaveLength(0);
+    expect(h.shadow.querySelector(".cart-err")).toBeNull();
+  });
+
+  it("★ 429: the \"too quickly\" banner; the button is back for later", async () => {
+    const h = await boot({ similar: true, messages: [first], similarAnswer: fail(429, { error: "rate_limited" }) });
+    btns(h)[0].click();
+    await flush();
+    const banner = h.shadow.querySelector(".ban, [data-kind]") as HTMLElement;
+    expect(banner.getAttribute("data-kind")).toBe("warn");
+    expect(banner.textContent).toBe("You are sending messages very quickly. Please wait a moment.");
+    expect(btns(h)[0].disabled).toBe(false);
+  });
+
+  it("★★ any other failure: a line under the card, the button again, and a retry clears the line", async () => {
+    let n = 0;
+    const h = await boot({
+      similar: true, messages: [first],
+      similarAnswer: async () => { if (++n === 1) throw Object.assign(new Error("x"), { status: 500, body: { error: "unavailable" } }); return { data: { message: found } }; },
+    });
+    btns(h)[0].click();
+    await flush();
+    expect(h.shadow.querySelector(".card .cart-err")!.textContent).toBe("Couldn\u2019t load similar items. Try again.");
+    expect(h.shadow.querySelector(".typ")).toBeNull();
+    btns(h)[0].click();
+    await flush();
+    expect(h.shadow.querySelector(".cart-err")).toBeNull();
+    expect(all(h, ".car")).toHaveLength(1);
+  });
+
+  it("★ the failure line in Hebrew", async () => {
+    const h = await boot({ language: "he", similar: true, messages: [first], similarAnswer: fail(500, {}) });
+    btns(h)[0].click();
+    await flush();
+    expect(h.shadow.querySelector(".cart-err")!.textContent).toBe("לא הצלחנו לטעון פריטים דומים. נסו שוב.");
   });
 });

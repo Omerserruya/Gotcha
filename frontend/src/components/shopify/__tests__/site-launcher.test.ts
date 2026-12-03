@@ -427,3 +427,50 @@ describe("★★ a bot message's quick replies reach the bundle (gotcha-site.js,
     expect(m.quickReplies).toEqual(["Show me"]);
   });
 });
+
+describe("★★ similar items reach the server (gotcha-site.js, 03.12)", () => {
+  /*
+   * The adapter answers any path it does not name with { data: {} }, which the
+   * bundle would read as "nothing similar" and hide the button: it must ask
+   * the server, with the visitor's own session, and read the message it gets.
+   */
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  const answer = (status: number, body: unknown) =>
+    vi.fn(async (..._args: unknown[]) => ({ ok: status < 400, status, json: async () => body }));
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it("★★ posts the session, the token and the product; the message comes back in the bundle's shape", async () => {
+    mountSite(widget());
+    const fetchMock = answer(200, { data: { message: {
+      id: "s1", direction: "OUTBOUND", body: "", senderDisplayName: "Noa", timestamp: "2026-12-03T10:00:05Z",
+      metadata: { commerce: { addToCartEnabled: false, products: [{ productId: "201" }] } },
+    } } });
+    (globalThis as any).fetch = fetchMock;
+    const res = await adapter().post("/api/embedded-chat/products/similar", { productId: "111" });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://dev.gotcha.co.il/api/embedded-chat/products/similar");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ sessionId: "sess_1", sessionToken: "tok_1", productId: "111" });
+    expect(res.data.message).toMatchObject({
+      id: "s1", author: "Noa", createdAt: "2026-12-03T10:00:05Z",
+      commerce: { addToCartEnabled: false, products: [{ productId: "201" }] },
+    });
+  });
+
+  it("★ nothing similar reads as null", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(200, { data: { message: null, products: [] } });
+    const res = await adapter().post("/api/embedded-chat/products/similar", { productId: "111" });
+    expect(res).toEqual({ data: { message: null, products: [] } });
+  });
+
+  it("★ a refusal rejects with its status and body, never a quiet empty answer", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(404, { error: "product_not_found" });
+    await expect(adapter().post("/api/embedded-chat/products/similar", { productId: "x" })).rejects.toMatchObject({ status: 404, body: { error: "product_not_found" } });
+  });
+});

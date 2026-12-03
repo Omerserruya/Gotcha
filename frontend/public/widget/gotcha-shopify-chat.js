@@ -456,6 +456,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       soldOut: "Sold out",
       priceOnSite: "Current price on the site",
       discount: "{n}% off",
+      similarItems: "Similar items",
+      similarFailed: "Couldn’t load similar items. Try again.",
       unavailable: "Unavailable",
       notPublished: "Not published",
       chooseOption: "Choose an option",
@@ -546,6 +548,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       soldOut: "אזל מהמלאי",
       priceOnSite: "למחיר העדכני באתר",
       discount: "{n}% הנחה",
+      similarItems: "פריטים דומים",
+      similarFailed: "לא הצלחנו לטעון פריטים דומים. נסו שוב.",
       unavailable: "לא זמין",
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
@@ -1214,6 +1218,11 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".btn-p:disabled{background:#fff;color:#94a3b8;border-color:#e2e8f0;cursor:not-allowed;}",
     ".btn-s{background:#fff;color:#0f172a;border-color:#e2e8f0;}",
     ".btn-s:hover{border-color:#cbd5e1;}",
+    // The third, quietest button: words in the accent, no box, its own row.
+    ".btn-t{background:transparent;color:" + brand + ";border-color:transparent;padding:5px 8px;font-weight:600;}",
+    ".btn-t:hover{background:" + brand + "0b;}",
+    ".btn-t:disabled{color:#94a3b8;cursor:default;background:transparent;}",
+    ".acts-sim{margin-top:-6px;}",
     ".btn:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
     ".cart-ok{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#15803d;padding:0 12px 12px;}",
     ".cart-err{font-size:12.5px;color:#b91c1c;padding:0 12px 12px;}",
@@ -2986,6 +2995,23 @@ window.__gotchaShopifyChatApp = function (boot) {
       acts.appendChild(view);
       card.appendChild(acts);
 
+      // ★★ "Similar items" under the card's buttons (Omer, 03.12): the server
+      // finds them and posts them into the conversation as a carousel.
+      if (offerSimilar(product)) {
+        // Kept by product, not by card: every new message repaints the list
+        // with new cards, and a search under way must still read as one.
+        var sim = similarState(product);
+        var simRow = el("div", "acts acts-sim");
+        var simBtn = el("button", "btn btn-t", T.similarItems);
+        attr(simBtn, { type: "button", "data-act": "similar" });
+        if (sim.busy) attr(simBtn, { "aria-busy": "true" });
+        simBtn.disabled = sim.busy;
+        on(simBtn, "click", function () { findSimilar(product); });
+        simRow.appendChild(simBtn);
+        card.appendChild(simRow);
+        if (sim.error) card.appendChild(el("div", "cart-err", sim.error));
+      }
+
       if (vState.done) {
         var ok = el("div", "cart-ok");
         ok.appendChild(el("span", null, "✓ " + T.added));
@@ -3051,6 +3077,67 @@ window.__gotchaShopifyChatApp = function (boot) {
       if (variants[i].available && !variants[i].requiresSellingPlan) return variants[i].variantId;
     }
     return null;
+  }
+
+  /**
+   * ★★ Similar items (Omer, 03.12; Backend's contract): POST
+   * {base}/products/similar {productId}. With matches the server appends a
+   * product message (today's `commerce` shape), pushes it on the socket and
+   * answers { data: { message } }; it is folded in here too, so it shows at
+   * once whichever arrives first. Nothing similar ({ message: null }), or a
+   * product the store's index does not hold: the button goes for that
+   * product. Offered only when the server says the route exists
+   * (`features.similarItems`), so an older server never shows it.
+   */
+  var similar = {}; // productId -> { busy, error, none }
+  function similarState(product) {
+    var key = String(product.productId);
+    return similar[key] || (similar[key] = { busy: false, error: null, none: false });
+  }
+  function offerSimilar(product) {
+    return features.similarItems === true && features.productMessaging !== false &&
+      !!product && product.productId != null && !similarState(product).none;
+  }
+
+  function findSimilar(product) {
+    var sim = similarState(product);
+    // No "already looking" check here: the render below swaps the card for
+    // one whose button is disabled, so a second tap has nothing to land on.
+    sim.busy = true;
+    sim.error = null;
+    track("similar_items_clicked", { productId: product.productId });
+    // The dots: the store is looking, the way it does before a reply.
+    // Ours to clear only if we started them: a reply already awaited keeps its dots.
+    var dots = !S.awaitingReply;
+    if (dots) startAwaiting();
+    render();
+    api("/products/similar", { productId: product.productId })
+      .then(function (res) {
+        var d = (res && res.data) || {};
+        sim.busy = false;
+        if (dots) S.awaitingReply = false;
+        if (d.message && d.message.id) {
+          ingest(typeof boot.normalize === "function" ? boot.normalize([d.message]) : [d.message], true);
+        } else {
+          sim.none = true;
+        }
+        render();
+      })
+      .catch(function (err) {
+        sim.busy = false;
+        if (dots) S.awaitingReply = false;
+        var body = err && err.body;
+        var code = body && (typeof body.error === "string" ? body.error : body.error && body.error.code);
+        if (err && err.status === 429) {
+          S.rateLimited = true;
+        } else if (code === "product_not_found" || code === "invalid_product") {
+          // Nothing to find from this one, now or on a second try.
+          sim.none = true;
+        } else {
+          sim.error = T.similarFailed;
+        }
+        render();
+      });
   }
 
   /**

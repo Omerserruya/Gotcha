@@ -526,6 +526,19 @@ window.__gotchaSiteMount = function (opts) {
       });
     }
 
+    // Similar items (03.12): the server posts them into the conversation as a
+    // product message and answers with it, read here like any other message.
+    if (path === "/products/similar") {
+      return post(API_PATH + "/products/similar", {
+        sessionId: store.get("conversation"),
+        sessionToken: store.get("token"),
+        productId: body && body.productId,
+      }).then(function (res) {
+        var d = (res && res.data) || {};
+        return { data: { message: d.message ? normalizeMessages([d.message])[0] : null, products: d.products || [] } };
+      });
+    }
+
     // The merchant's texts in the visitor's language (W10).
     if (path === "/texts") {
       return post(API_PATH + "/texts", { widgetId: WIDGET_ID, locale: body && body.locale });
