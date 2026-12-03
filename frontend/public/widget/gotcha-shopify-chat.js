@@ -853,6 +853,22 @@ window.__gotchaShopifyChatApp = function (boot) {
    * used for it: Settings never writes it, so it stays #ffffff on a pale
    * colour.
    */
+  /**
+   * The main colour as TEXT on the light panel, when it reads there (WCAG
+   * 4.5:1 against the panel); else design 7's ink. A pale brand (Urban
+   * Supply's beige, dev 03.12) drew "פריטים דומים" nearly invisible.
+   */
+  function brandAsText(hex) {
+    var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
+    if (!m) return "#2B2622";
+    var lum = function (r, g, b) {
+      var c = [r, g, b].map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    var l = lum(parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16));
+    return (lum(253, 252, 250) + 0.05) / (l + 0.05) >= 4.5 ? "#" + m[1] + m[2] + m[3] : "#2B2622";
+  }
+
   function inkOn(hex) {
     var m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
     if (!m) return "#FBF8F3";
@@ -1219,7 +1235,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".btn-s{background:#fff;color:#0f172a;border-color:#e2e8f0;}",
     ".btn-s:hover{border-color:#cbd5e1;}",
     // The third, quietest button: words in the accent, no box, its own row.
-    ".btn-t{background:transparent;color:" + brand + ";border-color:transparent;padding:5px 8px;font-weight:600;}",
+    ".btn-t{background:transparent;color:" + brandAsText(brand) + ";border-color:transparent;padding:5px 8px;font-weight:600;}",
     ".btn-t:hover{background:" + brand + "0b;}",
     ".btn-t:disabled{color:#94a3b8;cursor:default;background:transparent;}",
     ".acts-sim{margin-top:-6px;}",
@@ -2616,8 +2632,12 @@ window.__gotchaShopifyChatApp = function (boot) {
 
   function quickRepliesRow() {
     if (S.ended || S.pending.length || !S.messages.length) return null;
-    var last = S.messages[S.messages.length - 1];
-    var options = quickRepliesOf(last);
+    // The server writes one reply as its text and then its cards, two
+    // messages (seen on dev, 03.12): the chips ride on the text, so a card
+    // message after it must not hide them. Anything else after it does.
+    var i = S.messages.length - 1;
+    while (i > 0 && isCardMessage(S.messages[i])) i--;
+    var options = quickRepliesOf(S.messages[i]);
     if (!options.length) return null;
     var row = el("div", "qr");
     attr(row, { dir: dir });
@@ -2632,6 +2652,11 @@ window.__gotchaShopifyChatApp = function (boot) {
       row.appendChild(b);
     });
     return row;
+  }
+
+  /** A bot message that is only product cards (a reply's carousel). */
+  function isCardMessage(m) {
+    return !!(m && m.direction === "OUTBOUND" && m.commerce && m.commerce.products && m.commerce.products.length);
   }
 
   function messageRow(m, sameAuthorAsPrevious) {

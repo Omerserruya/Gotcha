@@ -59,6 +59,7 @@ interface Opts {
   /** The /products/similar answer: a value resolves, a function decides. */
   similarAnswer?: (body: any) => Promise<unknown>;
   look?: "gotcha" | "whatsapp";
+  primary?: string;
 }
 
 async function boot(o: Opts = {}) {
@@ -80,7 +81,7 @@ async function boot(o: Opts = {}) {
     post, get, shadow, setUnread: vi.fn(), onOpened: vi.fn(), onClosed: vi.fn(),
     ...(o.socket ? { socketAuth: () => ({ webchatToken: "secret", conversationId: "conv1" }), normalize: (list: any[]) => list } : {}),
     widget: {
-      appearance: { primaryColor: "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: lang, direction: "auto", showPoweredBy: true },
+      appearance: { primaryColor: o.primary ?? "#111827", contrastColor: "#ffffff", logoUrl: null, avatarUrl: null, launcherIcon: "chat", launcherPosition: "right", cornerRadius: 20, language: lang, direction: "auto", showPoweredBy: true },
       welcome: { headline: "Hi there", subline: "", assistantName: "Store Assistant", suggestedQuestions: [] },
       offline: { active: false, message: "", behavior: "ai", formFields: [], consentRequired: false, consentText: "" },
       features: { humanHandoff: true, productMessaging: true, addToCart: true, ...(o.similar === undefined ? {} : { similarItems: o.similar }) },
@@ -225,6 +226,57 @@ describe("★★ 2. quick replies under the latest bot message", () => {
     expect(chips(h)).toEqual([]);
     await push(bot("b2", "2026-12-03T10:00:09Z", { quickReplies: ["Yes", "No"] }));
     expect(chips(h)).toEqual(["Yes", "No"]);
+  });
+
+  // Dev, 03.12: the server wrote the reply's text (with the chips) and then
+  // its carousel as a second message; the carousel hid the chips.
+  const cards = (id: string, at: string) => ({ ...productMessage([priced("120.00", "150.00")], id), createdAt: at });
+
+  it("★★ a reply's text then its cards: the chips still show, under the cards", async () => {
+    const h = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["Merino Crew Knit", "Chunky Cardigan"] }),
+      cards("c1", "2026-12-03T10:00:01Z"),
+    ] });
+    expect(chips(h)).toEqual(["Merino Crew Knit", "Chunky Cardigan"]);
+    expect(h.shadow.querySelector(".msgs")!.lastElementChild!.className).toBe("qr");
+  });
+
+  it("★★ the cards arrive after the text on the socket: the chips stay", async () => {
+    const h = await boot({ socket: true, messages: [visitor("v0", "2026-12-03T09:59:00Z", "Warm sweater?")] });
+    await push(bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }));
+    expect(chips(h)).toEqual(["S", "M"]);
+    await push(cards("c1", "2026-12-03T10:00:01Z"));
+    expect(chips(h)).toEqual(["S", "M"]);
+  });
+
+  it("★ a later bot TEXT without options does hide them; so does the visitor writing", async () => {
+    const a = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }),
+      cards("c1", "2026-12-03T10:00:01Z"),
+      bot("b2", "2026-12-03T10:00:02Z"),
+    ] });
+    expect(chips(a)).toEqual([]);
+    document.body.innerHTML = "";
+    const b = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }),
+      cards("c1", "2026-12-03T10:00:01Z"),
+      visitor("v1", "2026-12-03T10:00:03Z", "M"),
+    ] });
+    expect(chips(b)).toEqual([]);
+  });
+
+  it("★ guard: only the BOT's cards are looked past; a visitor message is never skipped, whatever it carries", async () => {
+    // No visitor message carries cards today; this holds the rule if one ever does.
+    const h = await boot({ messages: [
+      bot("b1", "2026-12-03T10:00:00Z", { quickReplies: ["S", "M"] }),
+      { ...cards("v1", "2026-12-03T10:00:01Z"), direction: "INBOUND" },
+    ] });
+    expect(chips(h)).toEqual([]);
+  });
+
+  it("★ only cards, no text with options: no chips", async () => {
+    const h = await boot({ messages: [cards("c1", "2026-12-03T10:00:01Z"), cards("c2", "2026-12-03T10:00:02Z")] });
+    expect(chips(h)).toEqual([]);
   });
 
   it("★★ once the visitor has written after it, an older message's chips never come back", async () => {
@@ -634,5 +686,35 @@ describe("★★ 5. the glossy panel (Omer, 03.12)", () => {
   it("★ no ground is still the old cream or wallpaper", async () => {
     const h = await boot();
     expect(css(h)).not.toMatch(/background:#FBF8F3|251,248,243|#EFEAE2/);
+  });
+});
+
+describe("★★ 6. \"פריטים דומים\" reads on a pale brand (dev, 03.12)", () => {
+  const simColour = (h: { shadow: ShadowRoot }) => (rulesNaming(h, "btn-t").find((r) => r.startsWith(".btn-t{")) ?? "").match(/color:([^;]+);/)![1];
+
+  it("★★ a pale main colour (Urban Supply's beige) is drawn in the ink instead", async () => {
+    const h = await boot({ primary: "#D9CFC1" });
+    expect(simColour(h)).toBe("#2B2622");
+  });
+
+  it("★★ a main colour that reads on the panel stays the main colour", async () => {
+    for (const c of ["#111827", "#B91C1C", "#1D4ED8"]) {
+      document.body.innerHTML = "";
+      const h = await boot({ primary: c });
+      expect(simColour(h)).toBe(c);
+    }
+  });
+
+  it("★ the line sits at 4.5:1 on the panel: #747474 (4.56) reads, #757575 (4.49) does not", async () => {
+    const a = await boot({ primary: "#747474" });
+    expect(simColour(a)).toBe("#747474");
+    document.body.innerHTML = "";
+    const b = await boot({ primary: "#757575" });
+    expect(simColour(b)).toBe("#2B2622");
+  });
+
+  it("★ no usable colour: the ink", async () => {
+    const h = await boot({ primary: "teal" });
+    expect(simColour(h)).toBe("#2B2622");
   });
 });
