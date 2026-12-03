@@ -713,8 +713,36 @@ describe("★★ 6. \"פריטים דומים\" reads on a pale brand (dev, 03.1
     expect(simColour(b)).toBe("#2B2622");
   });
 
+  it("★★ every text in the main colour follows the same line: the more-questions and link hovers", async () => {
+    const h = await boot({ primary: "#D9CFC1" });
+    expect(rulesFor(h, ".sug-more:hover")).toEqual([".sug-more:hover{color:#2B2622;}"]);
+    expect(rulesFor(h, ".lnk:hover")).toEqual([".lnk:hover{color:#2B2622;border-bottom-color:#2B2622;}"]);
+    document.body.innerHTML = "";
+    const d = await boot({ primary: "#1D4ED8" });
+    expect(rulesFor(d, ".sug-more:hover")).toEqual([".sug-more:hover{color:#1D4ED8;}"]);
+  });
+
   it("★ no usable colour: the ink", async () => {
     const h = await boot({ primary: "teal" });
     expect(simColour(h)).toBe("#2B2622");
+  });
+});
+
+describe("★★ 7. text ON the main colour takes the ink that reads there, never the stored white", () => {
+  const rule = (h: { shadow: ShadowRoot }, selector: string) => rulesFor(h, selector).join(" ");
+
+  it.each([
+    ["pale (Urban Supply's beige)", "#D9CFC1", "#2B2622"],
+    ["dark", "#111827", "#FBF8F3"],
+  ])("★★ WhatsApp look, %s main colour: add to cart and the chosen size", async (_n, primary, ink) => {
+    const h = await boot({ look: "whatsapp", primary });
+    // The harness stores contrastColor #ffffff, as Settings leaves it.
+    expect(rule(h, ".btn-p")).toContain(`background:${primary};color:${ink};`);
+    expect(rule(h, ".chip[aria-pressed='true']")).toContain(`background:${primary};color:${ink};`);
+  });
+
+  it("★ the gotcha look already did: unchanged", async () => {
+    const h = await boot({ primary: "#D9CFC1" });
+    expect(rule(h, ".panel[data-look='gotcha'] .btn-p")).toContain("background:#D9CFC1;color:#2B2622;");
   });
 });
