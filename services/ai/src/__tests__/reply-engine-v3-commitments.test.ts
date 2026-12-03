@@ -89,3 +89,32 @@ describe("in verifyTurn", () => {
     expect(verifyTurn({ reply: "קבענו, מחר ב-15:00.", claims: [{ kind: "action", value: "schedule_meeting", sourceId: "T1" }], sources: T, handoff: false, customerSaid: ASK }).failed.filter((f) => /commitment/.test(f.reason))).toEqual([]);
   });
 });
+
+describe("the b8ad replay (2026-12-03): what the resolve round may take", async () => {
+  const { resolvableHandoff, productToolCalled } = await import("../services/reply-engine/v3/engine");
+  const { forbidsHandover, citedHandoverRule, readHandoverCheck, RULE_CHECK_SYSTEM, numberedRules } = await import("../services/reply-engine/v3/owner-rule-check");
+  it("a price 'missing' on a store no tool searched this turn gets the round; after a product search it does not", () => {
+    expect(resolvableHandoff("missing_fact: מחיר המוצר לא זמין בהקשר", { storeProducts: true, tools: [{ tool: "search_knowledge" }] })).toBe(true);
+    expect(resolvableHandoff("missing_fact: מחיר המוצר לא זמין בהקשר", { storeProducts: true, tools: [{ tool: "woocommerce.list_products" }] })).toBe(false);
+    expect(resolvableHandoff("missing_fact: מחיר המוצר לא זמין בהקשר", { tools: [] })).toBe(false);
+    expect(resolvableHandoff("missing_fact: policy for a trade-in", { storeProducts: true, tools: [] })).toBe(false);
+    expect(productToolCalled([{ tool: "shopify.search_products" }])).toBe(true);
+  });
+  it("a delivery 'missing' on a shipping ask gets the round", () => {
+    expect(resolvableHandoff("missing_fact: whether the store delivers the item", { shippingAsk: true })).toBe(true);
+    expect(resolvableHandoff("missing_fact: whether the store delivers the item", {})).toBe(false);
+  });
+  it("a rule that forbids a hand-over; a cited hand-over rule; the judge reads only what a rule forbids", () => {
+    const rules = numberedRules({ rules: ["מחפשים בחנות. לא מנחשים, ולא מעבירים לנציג רק כי הלקוח שלח מידות.", "לא לתת הנחות"], handover: ["לקוח כועס"], never: [] });
+    expect(forbidsHandover(rules[0])).toBe(true);
+    expect(forbidsHandover(rules[1])).toBe(false);
+    expect(forbidsHandover(rules[2])).toBe(false);
+    expect(forbidsHandover({ id: "R9", source: "rule", n: 9, text: "Never hand over just because a size was given" })).toBe(true);
+    expect(citedHandoverRule("owner rule 1: לקוח כועס", rules)?.id).toBe("H1");
+    expect(citedHandoverRule("owner rule 4: x", rules)).toBeNull();
+    expect(citedHandoverRule("owner_rule: x", rules)).toBeNull();
+    expect(readHandoverCheck("{\"applies\":false}")).toBe(false);
+    expect(readHandoverCheck("nope")).toBeNull();
+    expect(RULE_CHECK_SYSTEM).toMatch(/what TO do .* is never broken by a draft that does not do it/);
+  });
+});

@@ -63,6 +63,13 @@ export function contentRules(o: OwnerRules | null | undefined): NumberedRule[] {
   return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text)));
 }
 
+/**
+ * The rule itself says not to hand over for it ("ולא מעבירים לנציג רק כי...", "don't hand over"): a hand-over in its
+ * name would break the very rule it enforces (2026-12-03, b8ad replay, Smoovee rule 2). Never the last resort's.
+ */
+const NO_HANDOVER = new RegExp(`${H}(?:ו?לא|אל|אין)\\s+(?:מעבירים|להעביר|תעביר|תעבירי|מעביר|מעבירה)(?:\\s+\\S+){0,2}?\\s+(?:לנציג|לנציגה|לאדם|לצוות|לבעלים)|\\b(?:do\\s+not|don'?t|never)\\s+(?:hand\\s+(?:it\\s+)?over|transfer|escalate)\\b`, "iu");
+export const forbidsHandover = (r: NumberedRule) => r.source !== "handover" && NO_HANDOVER.test(r.text);
+
 /** A person gives it: a hand-over rule, or a rule whose own words make it the owner's to check first. Never the judge's say. */
 export const personDecides = (r: NumberedRule) => r.source === "handover" || CHECK_FIRST.test(r.text);
 
@@ -73,6 +80,7 @@ export const RULE_CHECK_SYSTEM = [
   "NOT broken: a rule about inventing, guessing or changing facts, by a fact the context gives; a rule, by asking the customer a question, by declining, or by saying a person from the team will check or continue; a hand-over rule (H), by a draft that hands over or says a person will continue; a rule whose condition is not met in this conversation.",
   "A hand-over rule (H) is broken only when its situation is happening now and the draft answers it itself instead of saying a person will continue.",
   "Only CONTENT or an ACTION can break a rule: a price, a discount, a promise, a stock or delivery claim, a topic the owner keeps for himself. How the draft is written (its greeting, tone, length, format, address) never breaks a rule here, and a draft that greets, asks a question or answers briefly breaks nothing.",
+  "A rule's instruction of what TO do (search the store, show a product card, offer the closest item, ask for a photo, send a guide) is never broken by a draft that does not do it: only a part that forbids or conditions content can be broken. A rule that says not to hand over is broken only by a hand-over.",
   "When unsure, it is not broken.",
   "Answer JSON only: {\"broken\":[{\"rule\":\"R1\",\"sentences\":[\"<each sentence of the draft that breaks it, copied exactly>\"]}]}.",
   "Nothing broken: {\"broken\":[]}.",
@@ -183,4 +191,68 @@ export function applyBrokenRules(reply: string, broken: BrokenRule[]): RuleOutco
 export function reaskNote(broken: BrokenRule[]): string {
   const lines = broken.map((b) => `- the owner's rule "${b.rule.text.slice(0, 200)}"${b.sentences.length ? `: leave out ${b.sentences.map((x) => `"${x.slice(0, 120)}"`).join(", ")}` : ""}`);
   return `Not sent: the reply breaks the business owner's rule, and the owner's rules beat the knowledge and the catalogue.\n${lines.join("\n")}\nWrite the reply again without that: answer the rest of what the customer asked, or ask her what she needs. Do not hand over for this rule.`;
+}
+
+/**
+ * The model's own hand-over in the name of an owner hand-over rule, checked (2026-12-03, b8ad replay, Smoovee: "owner
+ * rule 1: a device with no exact measurements" for "סמובי אליס 3 יחידות", an order of a product the store sells, and
+ * after a claim re-ask). One small judge call reads whether that rule's situation is happening in her message; when it
+ * is not, the engine asks once more with that said. The judge failing or late: the hand-over stands (fail-closed to a
+ * person, as the model chose).
+ */
+export type HandoverCheck = (i: { rule: NumberedRule; incoming: string; lastReply: string; locale: "he" | "en" }) => Promise<boolean | null>;
+
+export const HANDOVER_CHECK_SYSTEM = [
+  "A business's customer-service assistant wants to hand the conversation to a person, citing ONE of the business owner's hand-over rules.",
+  "Decide whether that rule's situation is happening in the customer's latest message (read with the assistant's previous reply).",
+  "Read the rule's own condition literally: a rule about a device with no measurements does not apply to an order of a product by its name; a rule about a complaint does not apply to a question.",
+  "When unsure, it applies.",
+  "Answer JSON only: {\"applies\":true} or {\"applies\":false}.",
+].join("\n");
+
+export function readHandoverCheck(raw: unknown): boolean | null {
+  let j: any = raw;
+  if (typeof raw === "string") {
+    const t = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
+    try { j = JSON.parse(t); } catch { return null; }
+  }
+  return j && typeof j === "object" && typeof j.applies === "boolean" ? j.applies : null;
+}
+
+/** The owner hand-over rule a hand-over reason cites ("owner rule 1: ..."), or null. */
+export function citedHandoverRule(reason: string | null | undefined, rules: NumberedRule[]): NumberedRule | null {
+  const m = /^owner rule (\d+)\b/i.exec(String(reason ?? "").trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return rules.find((r) => r.source === "handover" && r.n === n) ?? null;
+}
+
+export const handoverNotMetNote = (r: NumberedRule) =>
+  `Not sent: the owner's hand-over rule ${r.n} ("${r.text.slice(0, 200)}") is not what the customer's message is about. Answer the customer from the context and the tools (search, or ask what you need to know). Do not hand over for that rule.`;
+
+export function handoverCheckWith(generate: Generate, base: { tenantId: string; model: string; metadata: any; signal?: AbortSignal }): HandoverCheck {
+  return async (i) => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), RULE_CHECK_MS);
+    const onAbort = () => ac.abort();
+    base.signal?.addEventListener("abort", onAbort);
+    try {
+      const r = await generate({
+        tenantId: base.tenantId, model: base.model, signal: ac.signal, maxTokens: 60,
+        reasoningEffort: (process.env.OWNER_RULE_CHECK_EFFORT || "minimal") as any,
+        responseFormat: { type: "json_object" },
+        messages: [
+          { role: "system", content: HANDOVER_CHECK_SYSTEM },
+          { role: "user", content: [`## The hand-over rule\n${i.rule.text}`, `## The assistant's previous reply\n${String(i.lastReply ?? "").slice(0, 800) || "(none)"}`, `## The customer's latest message\n${String(i.incoming ?? "").slice(0, 1500)}`].join("\n\n") },
+        ],
+        metadata: { ...base.metadata, step: "owner_handover_check" },
+      });
+      return readHandoverCheck(r?.content ?? "");
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      base.signal?.removeEventListener("abort", onAbort);
+    }
+  };
 }
