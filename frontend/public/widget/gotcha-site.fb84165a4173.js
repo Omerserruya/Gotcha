@@ -1,6 +1,9 @@
 /**
  * GOTCHA website chat - everything the code snippet draws.
  *
+ * Build stamp 2026-12-03b: a new hash only. The edge cached a 404 for
+ * the previous name (9699ee20124f) before it was deployed.
+ *
  * Loaded by chatcenter-widget.js through widget-manifest.json under a
  * content-hashed name (gotcha-site.<hash>.js), so a CDN or a browser that
  * pinned the loader under its fixed name still picks up a new bubble,

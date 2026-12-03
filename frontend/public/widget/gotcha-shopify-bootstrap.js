@@ -57,7 +57,7 @@
   // its URL, and every cache kept serving the old one.
   var CHAT_BUNDLE = "gotcha-shopify-chat.6bdb665deeb6.js";
   // The shared WhatsApp widget (the WhatsApp kind), stamped the same way.
-  var SITE_BUNDLE = "gotcha-site.9699ee20124f.js";
+  var SITE_BUNDLE = "gotcha-site.fb84165a4173.js";
 
   // The App Proxy subpath on the MERCHANT's domain. Must match `subpath`
   // and `prefix` in shopify.app.toml, or the request 404s and every
