@@ -34,6 +34,7 @@ import { emitInboundMessage } from "@chatcenter/shared/src/lib/notifications/inb
 import { reopenBotClosed } from "@chatcenter/shared/src/lib/bot-idle";
 import { isOptedOutOn } from "@chatcenter/shared/src/lib/marketing-optout";
 import { offerCrossSellAfterCart } from "../services/woo-chat-turn.service";
+import { similarForWebchat, similarResponse } from "../services/similar-items.service";
 import { recordCartAdd, recordCartFailure, wooLinePrice } from "../services/commerce-measure/cart";
 import { tagLinkForConversation } from "../services/commerce-measure/egress";
 import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin } from "../services/webchat-draft.service";
@@ -120,6 +121,15 @@ const messageLimiter = rateLimit({
     return `msg:${sid}:${req.ip}`;
   },
   message: { error: "Too many messages. Please slow down." },
+});
+
+const similarLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: envInt("AI_WIDGET_SIMILAR_RPM", 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `similar:${String((req.body as any)?.sessionId ?? "")}:${req.ip}`,
+  message: { error: "rate_limited" },
 });
 
 const pollLimiter = rateLimit({
@@ -307,6 +317,8 @@ async function withHandoff(tenantId: string, config: WebchatConfig, offline = fa
     // when the business set it (absent is off).
     features: {
       ...base.features, whatsappHandoff: !!target, waHandoffMode, visitorImages: visitorImagesFeature(),
+      // similarItems (2026-12-03): "similar items" on a card (POST /products/similar); only a server with the route says so.
+      similarItems: !!base.features.productMessaging,
       ...(target && waHandoffMode !== "off" && config.ux.whatsapp.nudgeAfterTurns ? { waNudge: { afterTurns: config.ux.whatsapp.nudgeAfterTurns } } : {}),
     },
     ...(target ? { whatsapp: { label: handoffButtonLabel(lang) } } : {}),
@@ -671,6 +683,47 @@ router.post("/cart/validate", messageLimiter, async (req: Request, res: Response
     }).catch(() => undefined);
   } catch (err) {
     console.error("Embedded chat cart validate error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
+
+/**
+ * POST /products/similar { sessionId, sessionToken, productId } (2026-12-03, async parity)
+ *   -> { data: { message } } | { data: { message: null, products: [] } }
+ * Up to 6 products like the card's, in stock now, appended to the conversation as the bot's carousel and pushed on
+ * the socket (similar-items.service). 400 invalid_product, 401 session, 403 product messaging off or no store,
+ * 404 product_not_found, 429 per visitor (10 a minute).
+ */
+router.post("/products/similar", similarLimiter, async (req: Request, res: Response) => {
+  try {
+    const conv = await withCrossTenantAccess(() => visitorConversation(String(req.body?.sessionId ?? ""), req.body?.sessionToken));
+    if (!conv || !conv.channelAccountId) { res.status(401).json({ error: "session_expired" }); return; }
+    const account = await withCrossTenantAccess(() => prisma.channelAccount.findFirst({
+      where: { id: conv.channelAccountId!, tenantId: conv.tenantId, channel: "WEBCHAT" },
+      select: { credentials: true },
+    }));
+    if (!account) { res.status(401).json({ error: "session_expired" }); return; }
+    const config = normalizeWebchatConfig(account.credentials);
+    if (!config.commerce.productMessagingEnabled) { res.status(403).json({ error: "product_messaging_disabled" }); return; }
+    const lastInbound = await withCrossTenantAccess(() => prisma.message.findFirst({
+      where: { tenantId: conv.tenantId, conversationId: conv.id, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, select: { body: true },
+    })).catch(() => null);
+    const language = config.appearance.language;
+    const lang = visitorLocaleOf(lastInbound?.body) ?? (language === "auto" ? null : language);
+    const r = await withCrossTenantAccess(() => similarForWebchat({
+      tenantId: conv.tenantId, conversationId: conv.id, channelAccountId: conv.channelAccountId!, productId: req.body?.productId,
+      addToCartEnabled: config.commerce.addToCartEnabled, lang,
+    }));
+    const store = r.status === "sent" ? await withCrossTenantAccess(() => connectedWooStore(conv.tenantId)).catch(() => null) : null;
+    const out = similarResponse(r, (m) => ({
+      id: m.id, direction: m.direction, body: m.body, createdAt: m.createdAt, messageType: m.messageType,
+      senderName: visitorSenderName(m.senderName),
+      ...visitorAuthor({ direction: m.direction, senderName: m.senderName }, undefined),
+      commerce: projectWooCommerce(m.metadata, { storeUrl: store?.storeUrl ?? null, channelAccountId: conv.channelAccountId ?? "" }),
+    }));
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error("Embedded chat similar error:", (err as Error)?.message);
     res.status(500).json({ error: "unavailable" });
   }
 });

@@ -61,6 +61,7 @@ import {
   type ShopifyLiveChatChannel,
 } from "../services/shopify-live-chat.service";
 import { validateCartLine } from "../services/shopify-catalog.service";
+import { similarForShopify, similarResponse } from "../services/similar-items.service";
 import { handoffTarget, mintHandoffRef, brandOf } from "../services/website-widget.service";
 import { translateWidgetTexts } from "../services/widget-text-translation.service";
 import { tryEmit } from "../services/notifications-emit";
@@ -109,6 +110,7 @@ const channelKey = (req: Request) =>
 const bootstrapLimiter = limiter("bootstrap", 20, channelKey);
 const conversationLimiter = limiter("conversation", 20, visitorKey);
 const messageLimiter = limiter("message", 20, visitorKey);
+const similarLimiter = limiter("similar", 10, visitorKey);
 const pollLimiter = limiter("poll", 60, visitorKey);
 const cartLimiter = limiter("cart", 30, visitorKey);
 const eventLimiter = limiter("events", 60, visitorKey);
@@ -397,6 +399,8 @@ function publicWidgetConfig(
       humanHandoff: routing.allowHumanHandoff,
       productMessaging: productMessagingEnabled,
       addToCart: productMessagingEnabled && commerce.addToCartEnabled,
+      // "Similar items" on a card (POST /products/similar): only a server that has the route says so.
+      similarItems: productMessagingEnabled,
     },
     // Launcher / hero / teaser / sounds / behaviour. Presentation only -
     // publicUxConfig is the boundary that keeps identifiers out of it.
@@ -787,6 +791,49 @@ async function loadVisibleMessages(
     .map((m) => projectVisitorMessage(m, projectionContext))
     .filter((m): m is NonNullable<typeof m> => m !== null);
 }
+
+// ─── POST /products/similar ──────────────────────────────────
+//
+// Similar items from a card (2026-12-03, async parity): { productId } with the
+// visitor token. Up to 6 products like it, in stock now, appended to the
+// conversation as the bot's carousel and pushed on the socket; returns the
+// message as the poll projects it. Nothing like it: { message: null, products: [] }.
+// 400 invalid_product, 401 session, 403 product messaging off, 404 product_not_found,
+// 429 per visitor (10 a minute).
+router.post("/products/similar", similarLimiter, async (req: Request, res: Response) => {
+  const ctx = await requireVisitor(req, res);
+  if (!ctx) return;
+  try {
+    const { session, channel } = ctx;
+    if (!channel.config.commerce.productMessagingEnabled || !channel.config.shopDomain) {
+      res.status(403).json({ error: "product_messaging_disabled" });
+      return;
+    }
+    const conversation = await prisma.conversation.findFirst({
+      where: { tenantId: session.tenantId, channel: "SHOPIFY_LIVE_CHAT" as any, customerExternalId: session.visitorId, status: { not: "CLOSED" } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (!conversation) {
+      res.status(401).json({ error: "no_conversation" });
+      return;
+    }
+    const r = await similarForShopify({
+      tenantId: session.tenantId,
+      conversationId: conversation.id,
+      channelAccountId: channel.id,
+      shopDomain: channel.config.shopDomain,
+      productId: (req.body as any)?.productId,
+      addToCartEnabled: channel.config.commerce.addToCartEnabled,
+      allowUnpublished: channel.config.commerce.allowUnpublishedProducts,
+    });
+    const out = similarResponse(r, (m) => projectVisitorMessage(m, { assistantName: channel.config.welcome.assistantName, shopDomain: channel.config.shopDomain ?? "", channelAccountId: channel.id, tenantId: session.tenantId }));
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error("[shopify-chat] similar error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
 
 // ─── POST /cart/validate ─────────────────────────────────────
 

@@ -806,6 +806,30 @@ export async function crossSellCards(
   return built.record;
 }
 
+/**
+ * The cards of products like one on a card (2026-12-03, similar items): read live from the store, only the ones in
+ * stock now, never the product itself. Null when none is left.
+ */
+export async function similarCards(
+  tenantId: string,
+  where: { storeUrl: string; channelAccountId: string; addToCartEnabled: boolean },
+  anchorId: string,
+  ids: string[],
+): Promise<ProductMessageRecord | null> {
+  const want = ids.filter((id) => /^\d{1,12}$/.test(id) && id !== anchorId);
+  if (!want.length) return null;
+  const built = await buildWooCards(tenantId, { storeUrl: where.storeUrl, channelAccountId: where.channelAccountId, shown: [], carouselSize: want.length }, where.addToCartEnabled, want.map((productId) => ({ productId })));
+  if ("reason" in built) return null;
+  const cards = built.cards.filter((c) => c.available && String(c.productId) !== anchorId);
+  if (!cards.length) return null;
+  const payload = { ...(built.record.metadata as any).commerce, products: cards };
+  return {
+    messageType: cards.length > 1 ? WOO_MESSAGE_TYPES.PRODUCT_CAROUSEL : WOO_MESSAGE_TYPES.PRODUCT,
+    body: summarizeWooCards(cards),
+    metadata: { source: "ai_bot", commerce: payload, similarTo: anchorId },
+  };
+}
+
 /** The product page the customer's latest message was written on (its store id), if any. */
 export async function pageProductId(tenantId: string, conversationId: string): Promise<string | null> {
   const row = await prisma.message.findFirst({

@@ -625,6 +625,34 @@ export async function inStockSiblings(opts: { tenantId: string; storeKey: string
     .slice(0, Math.max(1, opts.limit ?? 6)).map((r) => ({ productId: r.productId, title: r.title, category: shelf }));
 }
 
+/**
+ * Products like this one (2026-12-03, Omer, async parity: "similar items" on a web chat product card): in stock by the
+ * index's snapshot, never the product itself, ranked by the meaning of their doc text (cosine of the embeddings) with
+ * a lift for sharing one of its categories; a product that shares no category must still be close in meaning
+ * (MIN_SCORE). found=false: the product is not in this store's index. The live read of price and stock is the
+ * caller's (the cards read the store).
+ */
+export const SIMILAR_MAX = 6;
+const SAME_CATEGORY_LIFT = 0.2;
+export async function similarProductIds(opts: { tenantId: string; storeKey: string; productId: string; limit?: number }): Promise<{ found: boolean; ids: string[] }> {
+  let rows: Loaded["rows"];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return { found: false, ids: [] }; }
+  const me = rows.find((r) => r.productId === String(opts.productId));
+  if (!me) return { found: false, ids: [] };
+  const mine = new Set(me.categories ?? []);
+  const limit = Math.min(SIMILAR_MAX, Math.max(1, opts.limit ?? SIMILAR_MAX));
+  const scored = rows
+    .filter((r) => r.productId !== me.productId && inStockSnap(r.stockSnapshot ?? null))
+    .map((r) => {
+      const meaning = me.vec && r.vec ? cosine(me.vec, r.vec) : 0;
+      const shares = (r.categories ?? []).some((c) => mine.has(c));
+      return { id: r.productId, shares, meaning, score: meaning + (shares ? SAME_CATEGORY_LIFT : 0) };
+    })
+    .filter((x) => x.shares || x.meaning >= MIN_SCORE)
+    .sort((a, b) => b.score - a.score);
+  return { found: true, ids: scored.slice(0, limit).map((x) => x.id) };
+}
+
 // ── Query rewrite ───────────────────────────────────────────────────────
 
 /** The store's own words: every category name, then the words of its titles (no digits, no stop words), deduped. */
