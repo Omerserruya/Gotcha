@@ -135,6 +135,7 @@ function unwrap(callId: string, tool: string, exec: ExecutionResult): AgentToolD
 }
 
 const TIMEOUT = Symbol("timeout");
+export const KNOWLEDGE_SLOW_NOTE = "The knowledge search did not answer in time: nothing was found or ruled out. Search it once more with fewer words, or answer from the store's product search. Not a reason to hand over, and never say a fact is missing because of it.";
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMEOUT> {
   let timer: NodeJS.Timeout;
   return Promise.race([
@@ -289,7 +290,10 @@ async function runOne(env: RunnerEnv, call: ModelToolCall): Promise<ToolRunRecor
     // Its outcome and hits on the turn audit (2026-11-23: every search read "executed" with no count, so a miss and
     // a found-but-passed answer could not be told apart).
     const hits = (text.match(/^### Source \d+:/gm) ?? []).length;
-    return { ...rec("allow", text || "No document matched. Do not guess the answer. If the product or order tools cannot answer it either, hand over: set handoff."), outcome: out === TIMEOUT ? "timeout" as const : hits ? "ok" as const : "empty" as const, resultCount: hits };
+    // A search that did not answer in time is no "not found" (2026-12-03, replay of 311162152: a 3 s timeout became a
+    // missing_fact hand-over): search once more with fewer words, or answer from the store's own product search.
+    if (out === TIMEOUT) return { ...rec("allow", KNOWLEDGE_SLOW_NOTE), outcome: "timeout" as const, resultCount: 0 };
+    return { ...rec("allow", text || "No document matched. Do not guess the answer. If the product or order tools cannot answer it either, hand over: set handoff."), outcome: hits ? "ok" as const : "empty" as const, resultCount: hits };
   }
 
   // ── Gate 2 + execution ──

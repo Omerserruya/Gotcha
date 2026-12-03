@@ -54,7 +54,7 @@ import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, ty
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
-import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson } from "../gates";
+import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoForProduct } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
@@ -831,7 +831,7 @@ export function lengthReason(medianWords: number, examples: string[] = []): stri
   return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
 }
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
-  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search/.test(String(f.reason ?? "")));
+  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search|the card already holds|says again what you already told the customer|says the team or a person will check/.test(String(f.reason ?? "")));
 }
 /** A missing fact the business would be bound by: a price, a policy, a date or time, stock, an order, a commitment. */
 const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
@@ -885,6 +885,9 @@ export function resolvableHandoff(handoff: string | null, trace: Record<string, 
   // round runs, and its instruction says to search the store again with other words. The prefetch's one literal search
   // is not a look.
   if (/^missing_fact\b/i.test(h) && trace.storeProducts && !productToolCalled(trace.tools) && PRODUCT_FACT.test(h)) return true;
+  // A knowledge search that timed out this turn found nothing and ruled nothing out (2026-12-03, replay of 311162152):
+  // a missing fact after it gets the round.
+  if (/^missing_fact\b/i.test(h) && Array.isArray(trace.tools) && trace.tools.some((t: any) => t?.tool === "search_knowledge" && t?.outcome === "timeout")) return true;
   if (/^missing_fact\b/i.test(h)) return !bindingMissingFact(h);
   return !ALLOWED_HANDOFF.test(h);
 }
@@ -1853,17 +1856,30 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (!out && router === "main" && styleV && styleOnlyFailure(styleV)) {
         const lastV = styleV;
         const lastDraft = firstWasStyleOnly ? firstOut : lastSecond ?? firstOut;
-        const pieces = (lastDraft.reply.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+        // "The team or a person will check" (2026-12-03, replay of 311162152): those sentences go, the rest is the draft.
+        const teamSaid = (lastV.failed as any[]).some((f) => /says the team or a person will check/.test(String(f.reason ?? "")));
+        const draftText = teamSaid ? dropSentencesBy(withoutTeamClaims(lastDraft.reply), PUSH_BACK).trim() : lastDraft.reply;
+        const pieces = (draftText.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
         const quoted = (lastV.failed as any[]).map((f) => /\("(.+)"\)$/.exec(String(f.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
-        const kept = pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))).join(" ").trim();
+        // Said again (the loop guard of 2026-11-29: never the same point a third time) and a detail the card holds asked
+        // again: those sentences go; what is new is sent; nothing new left is still the hand-over.
+        const repeatSaid = (lastV.failed as any[]).some((f) => /says again what you already told the customer/.test(String(f.reason ?? "")));
+        const heldAsked = (lastV.failed as any[]).some((f) => /^the card already holds/.test(String(f.reason ?? "")));
+        const facts = (state.facts ?? {}) as any;
+        const kept = pieces.filter((x) => !quoted.some((q) => x.includes(q.slice(0, 25)))
+          && !(repeatSaid && repeatsRecent(x, recentBotLines))
+          && !(heldAsked && asksCollectedAgain(x, facts).length > 0)).join(" ").trim();
         // What is left once the failing sentences go; on small talk the fixed short line; otherwise the hand-over stands.
-        const cutText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) || String(incoming ?? "").trim().split(/\s+/).length <= 6 ? smallTalkLine(incoming, locale) : null;
+        // A short message that is not small talk ("56 סמ", 2026-12-03 replay) gets its own draft, never the greeting line.
+        const cutText = kept && kept !== lastDraft.reply && kept.split(/\s+/).filter(Boolean).length >= 2 ? kept : smallTalk(incoming) ? smallTalkLine(incoming, locale) : null;
         // Too little left on a real question (2026-11-29, prod Teva: "תרצה" twice, then the hand-over line, "it answers
         // once, then hands over"): the second draft goes with the code's own neutral address. A leak of a source id or
         // a reply in another script is never sent this way.
         const unsendable = (lastV.failed as any[]).some((f) => /^style: (?:source leak|foreign script)/.test(String(f.reason ?? "")));
-        const fixedDraft = !cutText && !unsendable ? neutralSecondPerson(lastDraft.reply).trim() : "";
-        const text = cutText ?? (fixedDraft && fixedDraft.split(/\s+/).filter(Boolean).length >= 2 ? fixedDraft : null);
+        const cutOnly = teamSaid || repeatSaid || heldAsked;
+        const fixedDraft = !cutText && !unsendable && !cutOnly ? neutralSecondPerson(draftText).trim() : "";
+        const text = cutText ?? (fixedDraft && fixedDraft.split(/\s+/).filter(Boolean).length >= 2 ? fixedDraft : null)
+          ?? (String(incoming ?? "").trim().split(/\s+/).length <= 6 && !cutOnly ? smallTalkLine(incoming, locale) : null);
         if (text) {
           out = { reply: text, claims: [], handoff: null, card: lastDraft.card };
           (trace as any).styleOnlySent = text === kept ? "cut" : text === fixedDraft ? "fixed" : "template";

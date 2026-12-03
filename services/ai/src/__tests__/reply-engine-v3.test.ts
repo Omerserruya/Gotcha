@@ -3880,3 +3880,35 @@ describe("★ the b8ad replay (2026-12-03): a rule that says not to hand over, a
     expect(d.generate).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("★ the replay of 311162152 (2026-12-03): style or repeat findings after the re-ask never hand over; a knowledge timeout is no missing fact", () => {
+  it("the card's detail asked again twice: the draft goes, never the hand-over, and a short message is not answered with the greeting line", async () => {
+    const { styleOnlyFailure } = await import("../services/reply-engine/v3/engine");
+    expect(styleOnlyFailure({ failed: [{ reason: "the card already holds רוחב=56: do not ask for it again, use it" }] })).toBe(true);
+    expect(styleOnlyFailure({ failed: [{ reason: "the reply says again what you already told the customer: do not repeat it." }] })).toBe(true);
+    expect(styleOnlyFailure({ failed: [{ reason: "the reply says the team or a person will check, has it, or will get back: never say that" }] })).toBe(true);
+    expect(styleOnlyFailure({ failed: [{ reason: "the reply states a price no source of this turn gives" }] })).toBe(false);
+  });
+  it("the team will check, twice: those sentences go and the rest is sent", async () => {
+    H.conv = { channel: "WHATSAPP" };
+    const TEAM = "משלוח יוצא תוך 3 ימי עסקים. נציג יחזור אלייך עם פרטים נוספים.";
+    const d = deps([respond({ reply: TEAM }), respond({ reply: TEAM }, "r2")], { knowledge: vi.fn(async () => "### Source 1: מידע\nמשלוח תוך 3 ימי עסקים.") });
+    const r = await runV3Turn({ ...IN, incomingMessage: "מתי זה יגיע אליי הביתה?" }, d);
+    expect(r.trace.outcome).toBe("answered");
+    expect(String(r.reply)).toContain("3 ימי עסקים");
+    expect(String(r.reply)).not.toMatch(/נציג/);
+  });
+  it("a missing fact after a knowledge search that timed out gets the resolve round", async () => {
+    const { resolvableHandoff } = await import("../services/reply-engine/v3/engine");
+    expect(resolvableHandoff("missing_fact: the price of the supplement", { tools: [{ tool: "search_knowledge", outcome: "timeout" }] })).toBe(true);
+    expect(resolvableHandoff("missing_fact: the price of the supplement", { tools: [{ tool: "search_knowledge", outcome: "ok" }] })).toBe(false);
+  });
+  it("the knowledge search's timeout says nothing was ruled out, never 'hand over'", async () => {
+    const { runToolRound, newTurnTools, KNOWLEDGE_SLOW_NOTE } = await import("../services/reply-engine/tools");
+    const env: any = { tenantId: "t1", aiAgentId: "a1", skills: [], turn: newTurnTools(), toolTimeoutMs: 20, deps: { knowledge: () => new Promise((r) => setTimeout(() => r("### Source 1: x\ny"), 200)) } };
+    const [rec] = await runToolRound(env, [{ id: "k1", type: "function", function: { name: "search_knowledge", arguments: JSON.stringify({ query: "מגנזיום" }) } } as any]);
+    expect(rec.outcome).toBe("timeout");
+    expect(rec.content).toBe(KNOWLEDGE_SLOW_NOTE);
+    expect(rec.content).not.toMatch(/hand over: set handoff/);
+  });
+});
