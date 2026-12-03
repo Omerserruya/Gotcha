@@ -97,6 +97,8 @@ export interface V3BrainResult {
   trace?: unknown;
   /** Product cards (a web chat or Shopify chat answer about products): sent after the reply, as v2 sends them. */
   structuredMessages?: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
+  /** Options to tap after a narrowing question (web chat only; the engine checked them): stored on the reply's row. */
+  quickReplies?: string[];
 }
 
 export class V3BrainAborted extends Error {
@@ -376,6 +378,9 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
         // The product cards ride on the reply's outbox row: the outbox writes them only after it sent the text,
         // behind the same ownership gate (v3-outbox.ts). A stopped, cancelled or superseded reply sends none.
         ...(result.structuredMessages?.length ? { v3Cards: result.structuredMessages } : {}),
+        // Quick replies (2026-12-03, web chat): the widget draws them under this message; the visitor projection
+        // re-checks them (shared visitorQuickReplies).
+        ...(Array.isArray(result.quickReplies) && result.quickReplies.length ? { quickReplies: result.quickReplies.filter((x) => typeof x === "string").slice(0, 5) } : {}),
       },
     });
     await setTurnStage(turnId, "done");
