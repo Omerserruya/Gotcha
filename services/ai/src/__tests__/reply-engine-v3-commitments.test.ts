@@ -143,3 +143,31 @@ describe("prod 2026-12-03, GOTCHA's own widget: an honesty-only rule is the clai
     expect(contentRules({ rules: [t], handover: [], never: [] } as any).map((r) => r.id)).toEqual(["R1"]);
   });
 });
+
+describe("dev 2026-12-03, Demo 2: a conversation-flow rule is never 'a person decides'", async () => {
+  const { CHECK_FIRST, personDecides, applyBrokenRules } = await import("../services/reply-engine/v3/owner-rule-check");
+  it.each([
+    "פתיחת שיחה: קודם להתרגש ולהתעניין בכלה, ולהציג שמלות רק אחרי שהיא מספרת מתי החתונה ואיזה סגנון",
+    "רק לאחר שהכלה סיפרה מתי החתונה, להציע מידות",
+    "Show products only after she tells you the occasion",
+  ])("an order of the conversation, not the owner's check: %s", (t) => {
+    expect(CHECK_FIRST.test(t)).toBe(false);
+    expect(personDecides({ id: "R2", source: "rule", n: 2, text: t })).toBe(false);
+  });
+  it.each([
+    "מחיר מיוחד רק אחרי שאבדוק",
+    "הנחה רק לאחר אישור שלי",
+    "התאמה אישית רק אחרי שהבעלים מאשר",
+    "לא לתת הנחה בלי אישור שלי",
+    "Discounts only after I check",
+    "Custom orders only with approval",
+  ])("the owner or a person checks first, still a person's: %s", (t) => {
+    expect(personDecides({ id: "R1", source: "rule", n: 1, text: t })).toBe(true);
+  });
+  it("broken with nothing usable left: the re-ask, never a hand-over", () => {
+    const rule = { id: "R2", source: "rule" as const, n: 2, text: "פתיחת שיחה: קודם להתרגש, ולהציג שמלות רק אחרי שהיא מספרת מתי החתונה" };
+    const out = applyBrokenRules("RENA משלבת תחרה עם גזרת בת ים צמודה, ו-LIBI היא מיני צמודה.", [{ rule, sentences: ["RENA משלבת תחרה עם גזרת בת ים צמודה, ו-LIBI היא מיני צמודה."], needsPerson: personDecides(rule) }]);
+    expect(out?.handoff).toBeNull();
+    expect(out?.reask).toBe(true);
+  });
+});
