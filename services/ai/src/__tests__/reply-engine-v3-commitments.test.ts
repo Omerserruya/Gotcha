@@ -118,3 +118,28 @@ describe("the b8ad replay (2026-12-03): what the resolve round may take", async 
     expect(RULE_CHECK_SYSTEM).toMatch(/what TO do .* is never broken by a draft that does not do it/);
   });
 });
+
+describe("prod 2026-12-03, GOTCHA's own widget: an honesty-only rule is the claims check's, never the judge's", async () => {
+  const { contentRules, honestyOnly } = await import("../services/reply-engine/v3/owner-rule-check");
+  it.each([
+    "תענה רק מה שאתה יודע ! לא לשקר",
+    "לא לשקר",
+    "תמיד לענות רק על מה שכתוב",
+    "אסור להטעות את הלקוח",
+    "Never lie to the customer",
+    "Answer only what you know. Don't make things up.",
+    "Be honest",
+  ])("honesty only, not read by the judge: %s", (t) => {
+    expect(honestyOnly(t)).toBe(true);
+    expect(contentRules({ rules: [t], handover: [], never: [] } as any)).toEqual([]);
+  });
+  it.each([
+    "לא לשקר לגבי זמני משלוח, לעולם לא להבטיח תאריך",
+    "לא לתת הנחות",
+    "Never quote a price for custom orders",
+    "אל תגיד שיש משלוח חינם",
+  ])("a rule with a topic is still read: %s", (t) => {
+    expect(honestyOnly(t)).toBe(false);
+    expect(contentRules({ rules: [t], handover: [], never: [] } as any).map((r) => r.id)).toEqual(["R1"]);
+  });
+});

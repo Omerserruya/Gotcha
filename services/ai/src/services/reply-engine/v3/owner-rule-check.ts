@@ -60,7 +60,31 @@ const STYLE = new RegExp(`${H}[והבלמש]{0,2}(?:שורה|שורות|פתיח
  * is the prompt's, and is not sent.
  */
 export function contentRules(o: OwnerRules | null | undefined): NumberedRule[] {
-  return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text)));
+  return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text) && !honestyOnly(r.text)));
+}
+
+/**
+ * A rule whose only content is honesty or grounding (2026-12-03, prod, GOTCHA's own widget: "תענה רק מה שאתה יודע ! לא
+ * לשקר" made the judge, which reads no sources, call grounded sentences lies, and both turns handed over). Whether a
+ * sentence is true is the claims check's, against this turn's sources; the judge never reads such a rule. A rule that
+ * also names a topic ("don't lie about delivery times, never promise a date") keeps that topic and is read.
+ */
+const HONESTY = new RegExp(
+  `${H}[ו]?(?:לא|אל|אסור|אף\\s+פעם)\\s+(?:ל|ת)?(?:שקר|שקרים|לשקר|תשקר|תשקרי|משקר|משקרים|להטעות|תטעה|לרמות|תרמה|להמציא\\s+עובדות|לבדות|תבדה)${E}`
+  + `|${H}[ו]?(?:תענה|תעני|לענות|עונים|תגיד|תגידי|לומר|להגיד|תכתוב|לכתוב)?\\s*(?:רק|אך\\s+ורק)\\s+(?:את\\s+)?(?:מה|על\\s+מה)\\s+(?:ש)?(?:אתה|את|אתם|אנחנו)?\\s*(?:יודע|יודעת|יודעים|בטוח|בטוחה|בטוחים|ידוע|כתוב|מופיע)(?:\\s+(?:בוודאות|בטוח|בידע|במידע|בחנות|באתר))?${E}`
+  + `|${H}[ו]?(?:תהיה|תהיי|להיות)?\\s*(?:כן|כנה|אמין|אמינה|אמת|אמיתי|אמיתית|ישר|ישרה)${E}`
+  + `|\\b(?:(?:do\\s+not|don'?t|never|no)\\s+(?:lie|lying|lies|mislead|deceive|make\\s+(?:things|stuff|facts)\\s+up|invent\\s+facts|fabricate)|(?:answer|say|reply\\s+with|tell)\\s+only\\s+what\\s+you\\s+(?:know|are\\s+sure\\s+of)|only\\s+what\\s+you\\s+know|be\\s+(?:honest|truthful|accurate)|tell\\s+the\\s+truth|always\\s+(?:be\\s+)?(?:honest|truthful))\\b`,
+  "giu",
+);
+/** Words that are not a topic once the honesty part is gone ("!", "תמיד", "please", "the customer"). */
+const FILLER = new RegExp(`^(?:ו?(?:תמיד|רק|גם|בבקשה|אף|פעם|לעולם|ללקוח|ללקוחה|ללקוחות|לקוח|לקוחה|לקוחות|הלקוח|הלקוחה|הלקוחות|עם|את|על|של|זה|כל|ה|ו|ש|אל|לא|אין|ממש|חשוב|מאוד|להם|לו|לה))$|^(?:always|please|the|to|a|an|customer|customers|and|or|very|important|never|just|only|you|with)$`, "iu");
+export function honestyOnly(text: string): boolean {
+  const t = String(text ?? "");
+  HONESTY.lastIndex = 0;
+  if (!HONESTY.test(t)) return false;
+  HONESTY.lastIndex = 0;
+  const left = t.replace(HONESTY, " ").split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2 && !FILLER.test(w));
+  return left.length === 0;
 }
 
 /**
