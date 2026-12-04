@@ -184,6 +184,30 @@ function checkAgainst(c: V3Claim, s: V3Source): string | null {
 /** A done-action in the reply's own words. Allowed only with a verified action claim or a real hand-over. */
 export const DONE_ACTION = /(?<![֐-׿])(?:עשיתי|ביטלתי|העברתי|שלחתי|עדכנתי|החזרתי|ביצעתי|זיכיתי|החלפתי|רשמתי|הזמנתי|ביטלנו|העברנו|שלחנו|עדכנו|החזרנו|ביצענו|זיכינו|רשמנו)(?![֐-׿])|\bI(?:'ve| have)? (?:cancelled|canceled|refunded|sent|updated|changed|forwarded|passed)\b/iu;
 /** A price in the text: a number beside a currency. */
+const BUDGET = /(?<![\u0590-\u05FF])[ובל]?(?:ה)?(?:תקציב|תקציבך|תקציבה)|\bbudget\b/iu;
+/** The customer's figures, "10 אלף" and "10K" as 10000 too. */
+function customerFigures(text: string): Set<string> {
+  const out = new Set<string>();
+  const t = String(text ?? "").replace(/(\d),(\d{3})/g, "$1$2");
+  for (const m of t.matchAll(/(\d+(?:\.\d+)?)\s*(אלף|אלפים|k\b|K\b)?/giu)) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) continue;
+    out.add(String(n));
+    if (m[2]) out.add(String(n * 1000));
+  }
+  return out;
+}
+/** Numbers in the reply's budget sentences that the customer wrote herself: hers, said back. */
+export function budgetFiguresSaidBack(reply: string, customerSaid: string | undefined): string[] {
+  const hers = customerFigures(customerSaid ?? "");
+  if (!hers.size) return [];
+  const out: string[] = [];
+  for (const sentence of String(reply ?? "").split(/(?<=[.!?])\s+|\n+/u)) {
+    if (!BUDGET.test(sentence)) continue;
+    for (const n of customerFigures(sentence)) if (hers.has(n)) out.push(n);
+  }
+  return out;
+}
 const PRICE_IN_TEXT = /(?:₪\s*\d|\d[\d,.]*\s*(?:₪|ש"ח|ש״ח|שח|nis|ils|\$|usd|eur|€))/iu;
 
 /**
@@ -402,6 +426,10 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
     const have = new Set([...i.sources.values()].filter((x) => x.kind !== "tool" || !x.action).flatMap((x) => numbers(x.text)));
     // Her image's figures, said back as hers.
     for (const c of i.claims ?? []) if (figureIsFromHerImage(c, reply, i.customerImage)) for (const n of numbers(String(c.value ?? ""))) have.add(n);
+    // Her own budget said back to her (2026-12-04, dev Medina c4dfb820 turn 4: "התקציב שלי עד 10 אלף", the draft said
+    // "בתקציב של עד 10,000 ש״ח" and was cut to a bare question): a figure she wrote, in a sentence about her budget, is
+    // hers. Never a product's price she suggested ("300?" "כן, 300 ש״ח" still needs a source).
+    for (const n of budgetFiguresSaidBack(reply, i.customerSaid)) have.add(n);
     if (!said.length || !said.every((n) => have.has(n))) failed.push({ reason: "the reply states a price it did not declare as a claim with its source" });
   }
   // Every other sensitive fact found in the text in code (2026-11-23, prod replay: 124 of 150 turns declared no
