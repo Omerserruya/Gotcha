@@ -72,3 +72,9 @@ describe("★ an offer to search is no answer (dev rerun, c860855f turn 3)", () 
   it.each(["כן, יש טופ וגופייה. אפשר לחפש לך אחד מהם בשחור?", "רוצה שאבדוק אם יש במידה M?", "Want me to check the sizes?"])("%s", (r) => expect(offersSearch(r)).toBe(true));
   it.each(["חיפשתי ויש בשחור במידה M.", "באיזה צבע לחפש?", "רוצה לראות עוד דגמים?"])("not: %s", (r) => expect(offersSearch(r)).toBe(false));
 });
+
+import { variantUnread } from "../services/reply-engine/v3/engine";
+describe("★ a colour called missing with no variations read (dev rerun of c5b7daf76, Strongful cb20e368 turn 3)", () => {
+  it.each(["לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים של Oasis.", "אין לי מידע על המידות של הגופייה.", "The colour black is not listed in the information for these tops."])("%s", (r) => expect(variantUnread(r)).toBe(true));
+  it.each(["יש בשחור במידה M.", "המשלוח לא מופיע באתר.", "אין מידע על זמני המשלוח.", "יש קמח תורמוס במשקל, לבן מתוק לא מופיע.", "בנדנה בצבע ג׳ינס לא מופיעה, יש בפוקסיה."])("not: %s", (r) => expect(variantUnread(r)).toBe(false));
+});

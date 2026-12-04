@@ -303,7 +303,10 @@ export function handoverCheckWith(generate: Generate, base: { tenantId: string; 
 const CONTACT_WORD = /(?<![֐-׿])(?:ו|ה|ב|ל)?(?:שם|טלפון|מספר\s+טלפון|פלאפון|נייד|פרטי\s+(?:ה)?קשר|פרטים)(?![֐-׿])|\b(?:name|phone|number|contact\s+details)\b/iu;
 const TO_PERSON = /(?<![֐-׿])(?:ו)?(?:להעביר|תעביר|תעבירי|העבר|העבירי|מעבירים)\s+(?:\S+\s+){0,3}?(?:ל|אל\s+)(?:ה)?(?:נציג|נציגה|נציגים|צוות|בעלים|מנהל|מנהלת|אדם)|\b(?:hand\s+(?:it\s+)?over|transfer|pass)\b[^.]{0,40}\b(?:human|person|agent|team|representative)\b/iu;
 export function contactHandoverRule(rules: NumberedRule[]): NumberedRule | null {
-  return rules.find((r) => CONTACT_WORD.test(r.text) && TO_PERSON.test(r.text)) ?? null;
+  // The rule that names both the name and the phone first (Medina's rule 16 over rule 4's "להעביר").
+  const hits = rules.filter((r) => CONTACT_WORD.test(r.text) && TO_PERSON.test(r.text));
+  const both = (t: string) => /(?<![\u0590-\u05FF])(?:ו|ה)?שם(?![\u0590-\u05FF])|\bname\b/iu.test(t) && /טלפון|פלאפון|נייד|\bphone\b/iu.test(t);
+  return hits.find((r) => both(r.text)) ?? hits[0] ?? null;
 }
 /** The bot's previous message asked for her name or phone. */
 export function askedForContact(lastBotLine: string): boolean {

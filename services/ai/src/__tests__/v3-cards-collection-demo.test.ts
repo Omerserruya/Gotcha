@@ -56,3 +56,11 @@ describe("★ bare collections after her product ask (dev rerun of 45e6f2351, St
     expect(pk("ה-Lisse רך, ה-Brush נושם.", "ליומיום", ["היי"])).toEqual([]);
   });
 });
+
+describe("★ a bare collection, her words even: the plainest title (dev rerun of c5b7daf76, Strongful cb20e368 turn 1)", () => {
+  it("'ה-Brush ... גם Oasis' for 'מחפשת טייץ לפילאטיס בשחור': the full-length leggings, not the shorts", () => {
+    const n = pick("לפילאטיס בשחור, ה-Astra קליל, רך ומחטב. גם Oasis מתאים לפילאטיס, עם בד גמיש ונושם.", "מחפשת טייץ לפילאטיס בשחור");
+    expect(n).toContain("Oasis טייץ קלאסי");
+    expect(n).not.toContain("Oasis טייץ קצר קלאסי");
+  });
+});

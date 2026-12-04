@@ -3987,6 +3987,22 @@ describe("★ the owner's hand-over on her contact details (dev rerun of c5b7daf
     expect((r.handoff as any)?.reason).toMatch(/^owner rule 1:/);
     expect((r.handoff as any)?.reason).not.toMatch(/\d{7,}/);
   });
+  it("the replay's runs: the model hands over itself beside a question; the hand-over is kept, not dropped for the question", async () => {
+    H.agent = { customGuardrails: [R5, R16] };
+    H.history = [
+      { direction: "OUTBOUND", body: "וואו, ראשון בצהריים בתל אביב נשמע כיף 🤍 מה השם שלך ומספר הטלפון שלך?", createdAt: new Date(Date.now() - 10000) },
+      { direction: "INBOUND", body: "נועם כהן 0501234567", createdAt: new Date() },
+    ];
+    const d = deps([toolCall("link_customer_identifier", { phone: "0501234567" }), respond({ reply: "תודה נועם! יש עוד משהו שתרצי לשאול?", handoff: "פגישה: ראשון בצהריים, תל אביב" })], { ruleCheck: clean });
+    const r = await runV3Turn({ ...IN, incomingMessage: "נועם כהן 0501234567" }, d);
+    expect((r.handoff as any)?.reason).toMatch(/ראשון בצהריים/);
+    expect((r as any).trace?.contactHandover).toMatchObject({ rule: "R1", asked: true, gave: true, outcome: "model_handover_kept" });
+    H.agent = {}; H.history = [];
+  });
+  it("the trace says which condition failed", async () => {
+    const { r } = await turn([R16], "איזה סגנון את אוהבת?", "נועם 0501234567", [respond({ reply: "תודה! איזה סגנון את אוהבת?" })]);
+    expect((r as any).trace?.contactHandover).toMatchObject({ asked: false, outcome: "not_asked" });
+  });
   it("not asked for her details, or no rule ties them to a person: answered as before", async () => {
     const a = await turn([R16], "איזה סגנון את אוהבת?", "נועם 0501234567", [respond({ reply: "תודה! איזה סגנון את אוהבת?" })]);
     expect(a.r.handoff).toBeNull();
