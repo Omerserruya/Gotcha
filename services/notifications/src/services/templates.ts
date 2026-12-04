@@ -260,6 +260,15 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
 
   "conversation.escalated": (e) => {
     const reason = safe(e.data.reason, "");
+    // Order verification could not deliver a code (2026-12-04): the customer was NOT told of any hand-over,
+    // so the alert says what to do.
+    if (reason === "order_verification_undeliverable") {
+      return {
+        en: { title: "An order verification code could not be sent", body: "A customer asked for order details, and the verification code could not be delivered. Reply to them in the conversation." },
+        he: { title: "לא ניתן היה לשלוח קוד אימות להזמנה", body: "לקוח ביקש פרטים על הזמנה, ולא ניתן היה לשלוח לו קוד אימות. אפשר לענות לו בשיחה." },
+        link: convLink(e),
+      };
+    }
     return {
       en: { title: "Conversation escalated", body: `A conversation was escalated to a human. Reason: ${reason || "human handoff requested"}.` },
       he: { title: "שיחה הועברה לנציג", body: `שיחה הועברה לנציג אנושי.${reason ? ` סיבה: ${reason}.` : ""}` },

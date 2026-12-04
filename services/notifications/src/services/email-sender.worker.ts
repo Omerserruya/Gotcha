@@ -113,7 +113,8 @@ async function logSend(data: EmailJobData, status: "sent" | "failed", error?: st
         type: data.eventType,
         recipient: data.to,
         subject: data.subject,
-        body: data.body,
+        // A body that must not be stored (a verification code) is logged as its stand-in.
+        body: data.logBody ?? data.body,
         status,
         error,
         metadata: { eventId: data.eventId, userId: data.userId, priority: data.priority },
@@ -123,6 +124,18 @@ async function logSend(data: EmailJobData, status: "sent" | "failed", error?: st
   } catch (err: any) {
     console.warn("[notifications.email] logSend failed:", err?.message);
   }
+}
+
+/**
+ * The From header: the configured address, under the job's display name when it
+ * has one (an order's code comes from the store's name). The address itself is
+ * never the job's to choose.
+ */
+export function fromHeader(configured: string | undefined, fromName?: string): string | { name: string; address: string } | undefined {
+  const name = String(fromName ?? "").replace(/[\r\n"<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  if (!configured || !name) return configured;
+  const m = /<([^>]+)>/.exec(configured);
+  return { name, address: (m ? m[1] : configured).trim() };
 }
 
 export function startNotificationsEmailWorker(): Worker<EmailJobData> {
@@ -152,7 +165,7 @@ export function startNotificationsEmailWorker(): Worker<EmailJobData> {
       const transporter = getTransporter();
       try {
         await transporter.sendMail({
-          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          from: fromHeader(process.env.SMTP_FROM || process.env.SMTP_USER, d.fromName),
           to: d.to,
           subject: d.subject,
           // text/plain gets the consent line too: a client that renders only
