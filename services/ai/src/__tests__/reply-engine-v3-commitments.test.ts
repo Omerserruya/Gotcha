@@ -192,3 +192,17 @@ describe("the e996f2445 replay (2026-12-03): a phone number is one number", asyn
     expect(checkClaim({ kind: "fact", value: "כתבו לנו 052-123-4567", sourceId: "T1" } as any, L)).toBeNull();
   });
 });
+
+describe("dev 2026-12-03, GOTCHA Demo: a rule about how a name is written is never read by the judge", async () => {
+  const { contentRules } = await import("../services/reply-engine/v3/owner-rule-check");
+  it.each([
+    "כשממליצים או אומרים שיש פריט: לכתוב תמיד את שם המוצר המלא בדיוק כמו בחנות, לא רק את שם הבד",
+    "לא לקצר: שם המוצר המלא תמיד",
+    "Always write the full product name, never just the fabric",
+  ])("a name-writing rule: %s", (t) => {
+    expect(contentRules({ rules: [t], handover: [], never: [] } as any)).toEqual([]);
+  });
+  it.each(["לא לכתוב מחירים בצ'אט", "לא לציין את שם הספק", "Never name a competitor"])("a content rule is still read: %s", (t) => {
+    expect(contentRules({ rules: [t], handover: [], never: [] } as any).map((r) => r.id)).toEqual(["R1"]);
+  });
+});
