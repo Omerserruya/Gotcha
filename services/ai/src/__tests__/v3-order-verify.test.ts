@@ -15,7 +15,7 @@ vi.mock("@chatcenter/shared", async (orig) => ({
   ...((await orig()) as any),
   prisma: {
     conversation: { findFirst: vi.fn(async () => ({ id: "c1", tenantId: "t1", channel: "WEBCHAT", customerExternalId: "visitor_9f2", aiAgentId: "a1", ...H.conv })) },
-    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {}, customGuardrails: null, interactiveMessages: H.im })) },
+    aIAgent: { findUnique: vi.fn(async () => ({ id: "a1", tenantId: "t1", name: "Noa", role: "sales", model: null, style: {}, customGuardrails: null, interactiveMessages: H.im, escalationMessage: (H as any).esc ?? null })) },
     message: { findMany: vi.fn(async () => H.history) },
     tenantIntegration: { findMany: vi.fn(async () => H.stores) },
     approvalRequest: { findMany: vi.fn(async () => []) },
@@ -91,6 +91,13 @@ describe("★ before the code, nothing of the order (website chat, setting on)",
   it("past the hourly cap: line 4, handed over openly", async () => {
     const r = await runV3Turn(say("הזמנה 12345"), deps([], gate({ start: vi.fn(async () => "capped") })));
     expect(r.reply).toBe(ORDER_VERIFY_LINES.capped.he);
+    expect(r.handoff).toEqual({ reason: "order_verification_capped" });
+  });
+  it("past the cap with the agent's own hand-over line: line 4's first half, then the agent's line", async () => {
+    (H as any).esc = "אני מעבירה את השיחה לנציגה מהסטודיו, שתמשיך מכאן.";
+    const r = await runV3Turn(say("הזמנה 12345"), deps([], gate({ start: vi.fn(async () => "capped") })));
+    (H as any).esc = null;
+    expect(r.reply).toBe(`${ORDER_VERIFY_LINES.cappedLead.he} אני מעבירה את השיחה לנציגה מהסטודיו, שתמשיך מכאן.`);
     expect(r.handoff).toEqual({ reason: "order_verification_capped" });
   });
 });

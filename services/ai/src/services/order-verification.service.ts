@@ -113,6 +113,8 @@ export const ORDER_VERIFY_LINES = {
   spent: { he: "הקוד כבר לא בתוקף. לשלוח קוד חדש?", en: "That code is no longer valid. Shall we send a new one?" },
   /** 4: hands over openly (the cap counts every request, so it tells nothing about the order). */
   capped: { he: "לא ניתן לשלוח קוד נוסף כרגע, ולכן הפנייה הועברה לנציג אנושי.", en: "We can't send another code right now, so your request has been passed to a human agent." },
+  /** 4, first half: before the agent's own hand-over line, when the agent has one (Supervisor, 2026-12-04). */
+  cappedLead: { he: "לא ניתן לשלוח קוד נוסף כרגע.", en: "We can't send another code right now." },
   /** 6: before the answer about the order. */
   verified: { he: "תודה, האימות הצליח.", en: "Thanks, you're verified." },
 } as const;

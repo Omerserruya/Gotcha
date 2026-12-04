@@ -2489,7 +2489,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The verification lines go out exactly as written; line 6 comes before the answer about the order.
   if (edge.action === "reply") reply = edge.lead[locale];
   // The cap's line already says it is handed over: it is the hand-over's customer line as written.
-  if (orderGate.kind === "handoff" && handoff) reply = ORDER_VERIFY_LINES.capped[locale];
+  // The cap: line 4 whole, or its first half and the agent's own hand-over line when the agent has one.
+  if (orderGate.kind === "handoff" && handoff) reply = line !== HANDOFF_LINE[locale] ? `${ORDER_VERIFY_LINES.cappedLead[locale]} ${line}` : ORDER_VERIFY_LINES.capped[locale];
   if (verifiedOrder && reply && !handoff) reply = `${ORDER_VERIFY_LINES.verified[locale]} ${reply}`;
   if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
   // Quick replies after a narrowing question (quick-replies.ts): the store's own words of this turn, web chat only.
