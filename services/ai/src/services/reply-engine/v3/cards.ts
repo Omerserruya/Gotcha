@@ -513,10 +513,13 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
       // Her own words rank them ("טייץ מתרחב": the flared one of the collection before its other leggings); a draw keeps the turn's order.
       const herWords = tok([incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
       const score = (j: number) => tok(pool[j].title).filter((t) => herWords.some((w) => same(w, t.w))).length;
-      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => score(b) - score(a));
+      // A draw goes to the plainest title, the fewest words (2026-12-04, dev rerun of c5b7daf76, Strongful cb20e368 turn 1:
+      // "Oasis" for "טייץ לפילאטיס בשחור" carded "Oasis טייץ קצר קלאסי" before "Oasis טייץ קלאסי"); then the turn's order.
+      const words = (j: number) => tok(pool[j].title).length;
+      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => score(b) - score(a) || words(a) - words(b));
       const norm = (t: string) => String(t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
       const pos = String(reply).toLowerCase().indexOf(c);
-      if (ks.length && !ks.slice(1).some((j) => norm(pool[j].title) === norm(pool[ks[0]].title))) hits.push({ p: pool[ks[0]], pos: pos >= 0 ? pos : 0 });
+      if (ks.length && ks.filter((j) => norm(pool[j].title) === norm(pool[ks[0]].title)).length === 1) hits.push({ p: pool[ks[0]], pos: pos >= 0 ? pos : 0 });
     }
     return hits;
   }

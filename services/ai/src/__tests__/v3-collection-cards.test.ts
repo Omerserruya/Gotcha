@@ -16,8 +16,9 @@ const pick = (reply: string, incoming: string, focus: any = null) =>
   pickCards({ reply, shown: POOL, claims: [], sources: new Map(), hosts: [], catalogue: [], focus, incoming } as any).refs.map((r) => r.productId);
 
 describe("collection + kind", () => {
-  it("three collections named for a leggings ask: the first leggings of each, in the reply's order", () => {
-    expect(pick("לפילאטיס בשחור הייתי ממליצה על Astra, Brush או Lisse, כולן בבד נושם.", "מחפשת טייץ לפילאטיס בשחור")).toEqual(["1", "5", "8"]);
+  // Her words even: the plainest title of each (2026-12-04, Strongful cb20e368: the shorts went before the full length).
+  it("three collections named for a leggings ask: the plainest leggings of each, in the reply's order", () => {
+    expect(pick("לפילאטיס בשחור הייתי ממליצה על Astra, Brush או Lisse, כולן בבד נושם.", "מחפשת טייץ לפילאטיס בשחור")).toEqual(["2", "5", "8"]);
   });
   it("the kind in the collection's own clause wins", () => {
     expect(pick("יש את הגופייה של Brush, ולטייץ הייתי הולכת על Lisse.", "מה מתאים לי?")).toEqual(["7", "8"]);
@@ -42,7 +43,7 @@ describe("collection + kind", () => {
 
 describe("collection + kind: a true tie", () => {
   it("two listings under the very same name: no card", () => {
-    const dup = [...POOL.slice(0, 4), P("1b", "Astra טייץ v עם פס סיליקון"), ...POOL.slice(4)];
+    const dup = [...POOL.slice(0, 4), P("2b", "Astra טייץ סיליקון"), ...POOL.slice(4)];
     expect(namedByCollection("לפילאטיס הייתי ממליצה על Astra.", "מחפשת טייץ", dup, null)).toEqual([]);
   });
 });

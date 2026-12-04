@@ -347,6 +347,12 @@ const CHECKING_NOW = /^(?:(?:רגע|שנייה|שניה|אני|עכשיו)[,.]?\
  * "אפשר לחפש לך אחד מהם בשחור?"): the store is searched now, not after a yes.
  */
 const OFFERS_SEARCH = /(?<![\u0590-\u05FF])(?:אפשר|רוצה|רוצים|תרצי|תרצה|תרצו|שאני|ש)\s*(?:ש)?(?:לחפש|אחפש|נחפש|לבדוק|אבדוק|נבדוק)(?![\u0590-\u05FF])[^?？.!\n]*[?？]|\b(?:shall|should|can|may)\s+i\s+(?:search|look|check)\b[^?]*\?|\bwant\s+me\s+to\s+(?:search|look|check)\b[^?]*\?/iu;
+/**
+ * A colour or size called missing from the information (2026-12-04, dev rerun of c5b7daf76, Strongful cb20e368 turn 3:
+ * "לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים" with no variations read): read them first.
+ */
+const VARIANT_UNREAD = /(?:צבע|גוון|מידה|מידות|שחור|לבן|בצבע|במידה)[^.!?\n]{0,60}(?:לא\s+(?:מופיע|מופיעה|מופיעים|מצוין|מצוינת|רשום|רשומה)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים)|אין\s+(?:לי\s+)?מידע)|(?:אין\s+(?:לי\s+)?מידע|לא\s+(?:מופיע|מצוין)\s+(?:ב|ל)?(?:מידע|פרטים|נתונים))[^.!?\n]{0,60}(?:צבע|גוון|מידה|מידות|שחור|לבן)|\b(?:colou?r|size)\b[^.!?]{0,60}\b(?:not\s+(?:listed|shown|mentioned)\s+in\s+the\s+(?:info|information|details)|no\s+information)\b/iu;
+export const variantUnread = (reply: string) => VARIANT_UNREAD.test(String(reply ?? ""));
 export const offersSearch = (reply: string) => OFFERS_SEARCH.test(String(reply ?? ""));
 export function selfPromise(reply: string): boolean {
   if (SELF_PROMISE.test(String(reply ?? ""))) return true;
@@ -1802,6 +1808,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Soft, like the given detail: one re-ask, then the draft goes.
       const shows = !o.handoff && namedInReply(o.reply, pf.shown).length === 0 ? promisesProducts(o.reply, pf.shown.map((x) => x.title)) : null;
       if (shows) st.push(`the reply says "${shows.slice(0, 40)}" but names none of the products: name the ones you mean by their names from the context, or do not say "here are"`);
+      if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
       if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
@@ -1862,7 +1869,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
-    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products|asks whether to search or check)/.test(String(f.reason ?? "")));
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products|asks whether to search or check|a colour or size is not in the information)/.test(String(f.reason ?? "")));
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
@@ -2086,24 +2093,33 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The owner tied a hand-over to her contact details, the reply asked for them and she gave them (2026-12-04, dev
   // rerun of c5b7daf76, Medina cc3aadbd turn 8, c68ef30d turn 5: no hand-over, a summary written to her instead):
   // one re-ask to hand over with a summary; still none, the turn hands over with the draft as the summary.
-  const contactRule = out && !skipModel && !out.handoff && router === "main" && askedForContact(lastBotLine) && givesContact(incoming)
-    ? contactHandoverRule(numberedRules(ownerRules)) : null;
+  // Every condition in the trace, so a turn that did not hand over says which one failed (2026-12-04, Supervisor's 3x
+  // replay of c50b5b371: no trace of the check on any run).
+  const contactRule = out && !skipModel && router === "main" ? contactHandoverRule(numberedRules(ownerRules)) : null;
   if (out && contactRule) {
-    const rec: any = { rule: contactRule.id };
-    let second: { reply: string; claims: V3Claim[]; handoff: string | null } | null = null;
-    if (d.now() < deadline + 3000) {
-      messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
-      messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `She has just given the contact details you asked for, and the business's rule (${contactRule.text.slice(0, 200)}) says to hand the conversation to a person now. Thank her in one short sentence and set handoff to a summary for the person: what she is looking for and what she asked for, with the details she gave. Do not ask her anything.` });
-      const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
-      const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-      if (a2 && typeof a2.reply === "string") second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null };
+    const rec: any = { rule: contactRule.id, asked: askedForContact(lastBotLine), gave: givesContact(incoming), model: out.handoff ? String(out.handoff).slice(0, 80) : null };
+    if (!rec.asked || !rec.gave) rec.outcome = !rec.asked ? "not_asked" : "no_contact";
+    else if (out.handoff) {
+      // The model handed over itself: decided in code now, so the later gates that drop a model's hand-over beside an
+      // answer or a question keep it (the replay's runs where the model did hand over and nothing was sent).
+      handoffWhy = String(out.handoff);
+      rec.outcome = "model_handover_kept";
+    } else {
+      let second: { reply: string; claims: V3Claim[]; handoff: string | null } | null = null;
+      if (d.now() < deadline + 3000) {
+        messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+        messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `She has just given the contact details you asked for, and the business's rule (${contactRule.text.slice(0, 200)}) says to hand the conversation to a person now. Thank her in one short sentence and set handoff to a summary for the person: what she is looking for and what she asked for, with the details she gave. Do not ask her anything.` });
+        const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+        const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+        if (a2 && typeof a2.reply === "string") second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null };
+      } else rec.late = true;
+      if (second?.handoff) { out = { ...out, ...second }; rec.outcome = "reask_handover"; }
+      else {
+        out = { ...out, reply: "", claims: [], handoff: `owner rule ${contactRule.n}: she gave the contact details the rule asks for. ${String(out.reply ?? "").replace(/\d{7,}/g, "#").slice(0, 300)}` };
+        rec.outcome = second ? "handover_after_reask" : "handover";
+      }
+      handoffWhy = String(out.handoff);
     }
-    if (second?.handoff) { out = { ...out, ...second }; rec.outcome = "reask_handover"; }
-    else {
-      out = { ...out, reply: "", claims: [], handoff: `owner rule ${contactRule.n}: she gave the contact details the rule asks for. ${String(out.reply ?? "").replace(/\d{7,}/g, "#").slice(0, 300)}` };
-      rec.outcome = second ? "handover_after_reask" : "handover";
-    }
-    handoffWhy = null;
     (trace as any).contactHandover = rec;
   }
 
