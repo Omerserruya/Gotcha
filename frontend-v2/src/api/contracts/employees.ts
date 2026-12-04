@@ -295,6 +295,17 @@ export type Employee = z.infer<typeof employeeSchema>;
  * tells the two apart, so neither defaults to the other. A run left
  * "running" for 10 minutes the server already reads as failed `timed_out`.
  */
+/**
+ * Order verification from the employee's own read (`GET /api/ai-agents/:id`,
+ * Backend 929aa4ce3): the list route does not carry either field, so the
+ * profile page reads them here and lays them over the listed employee.
+ */
+export const orderVerificationReadSchema = employeeSchema.pick({
+  orderVerification: true,
+  orderVerificationAvailable: true,
+});
+export type OrderVerificationRead = z.infer<typeof orderVerificationReadSchema>;
+
 export const readinessRunStatusSchema = z.object({
   readinessStatus: z.enum(['running', 'done', 'failed']).nullable().optional().catch(undefined),
   readinessStartedAt: z.string().nullable().optional().catch(null),
