@@ -29,6 +29,8 @@ import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
+import { cutLosesNewest, asksForGiven } from "./newest-ask";
+import { agentHandoffLine } from "./handoff-line";
 import { contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -1530,6 +1532,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown } | null = null;
+  // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
+  const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
   if (edge.action === "handoff") { out = { reply: edge.lead ? edge.lead[locale] : "", claims: [], handoff: edge.why }; (trace as any).edge = edge.why; }
@@ -1737,6 +1741,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
       if (commitsOnClaim(o.reply) && !records.some((r) => WRITE_TOOL(r.tool) && r.outcome === "ok")) st.push("the reply confirms a defect or promises a refund, a replacement or a repair: never decide that; describe what is seen, collect the order number, and hand over with needs_human_action");
+      // A detail the customer already gave is never asked again (newest-ask.ts asksForGiven; Medina cb3c1f64 turn 8).
+      const givenAsked = !o.handoff ? asksForGiven(o.reply, (state.facts ?? {}) as Record<string, unknown>) : null;
+      if (givenAsked) st.push(`the reply asks for ${givenAsked.key}, and the customer already gave it in this conversation ("${givenAsked.value.slice(0, 60)}"): use it, never ask for it again; ask only for what is still missing`);
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
@@ -1794,7 +1801,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       return cand;
     };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
-    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply is far longer than this business writes/.test(String(f.reason ?? "")));
+    // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
+    // still asks goes out as it is, never a hand-over for it.
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it)/.test(String(f.reason ?? "")));
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
@@ -1803,6 +1812,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (unbacked) (trace as any).commitment = { match: unbacked, backed: false };
     const firstOut = out;
     const firstV = v;
+    modelDrafts.push(out.reply);
     lastV = v;
     // Only style-type reasons failed (a slash form, a promise for later, a dead choice; no claim): the draft invents
     // nothing, so it is asked again even when the turn is late, never handed over on its first try (2026-11-25, replay
@@ -1824,6 +1834,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
         const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies };
+        modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
@@ -2038,7 +2049,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The backstop: a held reply that still shows becomes the discovery question.
   if (out && discovery.hold && heldReplyLeaks(out.reply, records.some((r) => HELD_TOOL.test(r.tool)))) { out = { ...out, reply: productQuestionLine(locale), claims: [] }; (trace as any).discoveryLeakReplaced = true; }
   // ── The reply, the hand-over, the card ──
-  const line = HANDOFF_LINE[locale];
+  // The agent's own hand-over line when set in this language (handoff-line.ts), else the platform's.
+  const line = agentHandoffLine((config as any).escalationMessage, locale, HANDOFF_LINE);
   let handoff: string | null = null;
   let reply: string | null = null;
   const sideBefore = sideEffect;
@@ -2173,6 +2185,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       (trace as any).notStatedHandoff = true;
     }
   }
+  // The newest message is answered first (newest-ask.ts; 2026-12-04, Strongful ca100be1 turn 3: the draft said the
+  // Glilot hours are not stated AND gave the exchange half left over from the turn before; the cuts took the hours
+  // sentence and the leftover went out as the whole answer). A cut that took every sentence about the newest message
+  // leaves it unanswered: nothing known answers it, so a hand-over, with no leftover in its place.
+  // Only a draft the sent reply was CUT from (each sent sentence is inside it): a rewrite is judged by the checks.
+  const split = (t: string) => (t.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+  const bare = (t: string) => t.replace(/[.!?]+$/, "").trim();
+  const sentNow = reply;
+  const cutFrom = sentNow ? modelDrafts.find((dr) => dr !== sentNow && split(sentNow).every((x) => dr.includes(bare(x)))) : undefined;
+  if (!handoff && out && !skipModel && reply && cutFrom && router === "main") {
+    if (cutLosesNewest(split(cutFrom), split(reply), incoming)) {
+      (trace as any).cutLostNewest = true;
+      handoff = "missing_fact: what the customer just asked is not stated (only a leftover from an earlier message remained)";
+      sideEffect = true;
+      out = { ...out, reply: "", handoff };
+      reply = null;
+    }
+  }
+
   // A customer's real text never ends in silence (2026-11-24, prod Smoovee ...e39853 turn eea915d9: "תמי 4", the model's
   // respond had an empty reply and no hand-over, 133 tokens of claims and card, and nothing was sent). An empty answer on
   // the main route is a real hand-over with the approved line. Small talk (the micro route) and the edges stay as they are.

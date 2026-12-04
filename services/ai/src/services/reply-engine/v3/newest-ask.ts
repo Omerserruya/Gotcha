@@ -1,0 +1,78 @@
+/**
+ * The customer's newest message is answered first (2026-12-04, Supervisor's dev demo, Strongful ca100be1 turn 3:
+ * "מה שעות הפתיחה בגלילות?" got only the exchange half left over from turn 2. The draft said the hours are not stated
+ * AND gave the exchange; the not-stated cut removed the hours sentence and sent the leftover as the whole answer).
+ *
+ * A sentence is "about" the newest message when it shares a content word with it (Hebrew prefixes ו/ה/ב/ל/מ/ש/כ
+ * stripped, short and function words ignored). Lexical and deliberately simple: used only to stop a cut from leaving
+ * an answer to something else in place of the answer to what was just asked.
+ */
+
+const STOP = new Set([
+  "מה", "איך", "כמה", "מתי", "איפה", "למה", "האם", "יש", "אין", "את", "של", "על", "עם", "גם", "אבל", "או", "זה", "זו", "זאת",
+  "אני", "אתם", "אתן", "אתה", "לי", "לך", "לכם", "שלי", "שלך", "שלכם", "אפשר", "רוצה", "רציתי", "תודה", "בבקשה", "היי", "שלום",
+  "עוד", "כל", "רק", "שלנו", "לנו", "אותו", "אותה", "אותם", "כן", "לא", "הוא", "היא", "הם", "הן", "שם", "פה", "כאן", "אצלכם", "אצלך", "מאוד", "יותר", "פחות",
+  "the", "and", "for", "you", "your", "what", "how", "when", "where", "which", "can", "does", "is", "are", "do", "have", "with",
+  "about", "please", "thanks", "there", "this", "that",
+]);
+
+function stem(w: string): string {
+  let s = w.toLowerCase().replace(/["'״׳]/g, "");
+  // Hebrew: up to two one-letter prefixes (ו, ה, ב, ל, מ, ש, כ), keeping at least three letters.
+  for (let i = 0; i < 2 && /^[והבלמשכ][֐-׿]{3,}$/u.test(s); i++) s = s.slice(1);
+  // Final forms and a plural or feminine ending, so "שעות"/"שעה", "פתיחה"/"פתיחת" meet.
+  s = s.replace(/ך$/u, "כ").replace(/ם$/u, "מ").replace(/ן$/u, "נ").replace(/ף$/u, "פ").replace(/ץ$/u, "צ");
+  if (/^[֐-׿]{4,}$/u.test(s)) s = s.replace(/(?:ות|ימ|ה|ת)$/u, ""); // after the final forms, "ים" is "ימ"
+  if (/^[a-z]{5,}$/.test(s)) s = s.replace(/(?:ing|es|s)$/, "");
+  return s;
+}
+
+export function contentStems(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of String(text ?? "").split(/[^\p{L}\p{N}"'״׳]+/u)) {
+    if (!w || STOP.has(w.toLowerCase())) continue;
+    const s = stem(w);
+    if (s.length >= 3 && !STOP.has(s)) out.add(s);
+  }
+  return out;
+}
+
+/** The sentence shares a content word with the newest message. */
+export function aboutIncoming(sentence: string, incoming: string): boolean {
+  const want = contentStems(incoming);
+  if (!want.size) return false;
+  for (const s of contentStems(sentence)) if (want.has(s)) return true;
+  return false;
+}
+
+/**
+ * A cut that drops the only sentences about the newest message, leaving sentences about something else: the newest
+ * ask would go unanswered while the reply looks like an answer.
+ */
+export function cutLosesNewest(before: string[], after: string[], incoming: string): boolean {
+  if (!contentStems(incoming).size) return false;
+  const dropped = before.filter((s) => !after.includes(s));
+  return dropped.some((s) => aboutIncoming(s, incoming)) && !after.some((s) => aboutIncoming(s, incoming));
+}
+
+/**
+ * The reply asks for a detail the conversation card already holds (2026-12-04, Supervisor's dev demo, Medina cb3c1f64
+ * turn 8: "מה תאריך החתונה המשוער שלך?" with "מועד החתונה=ספטמבר הבא" on the card since turn 2). A question sentence that
+ * shares a content word with a collected detail's name, does not already carry its value (a confirmation), and does
+ * not ask for another one ("עוד", "נוסף", "another"). Returns the detail, for a re-ask that names it.
+ */
+export function asksForGiven(reply: string, facts: Record<string, unknown> | null | undefined): { key: string; value: string } | null {
+  const questions = String(reply ?? "").match(/[^.!?？\n]*[?？]/gu) ?? [];
+  if (!questions.length) return null;
+  const given = Object.entries(facts ?? {}).filter(([k, v]) => k && !k.startsWith("_") && String(v ?? "").trim());
+  for (const q of questions) {
+    if (/(?<![֐-׿])(?:עוד|נוסף|נוספת|נוספים|נוספות|אחר|אחרת|אחרים)(?![֐-׿])|\b(?:another|else|other|more)\b/iu.test(q)) continue;
+    const qs = contentStems(q);
+    for (const [k, v] of given) {
+      const value = String(v);
+      if (contentStems(value).size && [...contentStems(value)].every((s) => qs.has(s))) continue;
+      if ([...contentStems(k)].some((s) => qs.has(s))) return { key: k, value };
+    }
+  }
+  return null;
+}
