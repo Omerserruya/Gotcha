@@ -393,6 +393,8 @@ type PickInput = {
   reply: string; shown: ShownProduct[]; claims: V3Claim[]; sources: Map<string, V3Source>; hosts: ReadonlySet<string>; catalogue?: ShownProduct[] | null;
   /** The product in focus, read this turn (prefetch's focus product), and the customer's message. */
   focus?: ShownProduct | null; incoming?: string;
+  /** Her earlier messages, newest last: the product type she asked for ("מחפשת טייץ מתרחב") still names the kind. */
+  earlier?: string[];
 };
 export function cardRefs(i: PickInput): CardRef[] {
   return pickCards(i).refs;
@@ -441,7 +443,7 @@ export function pickCards(i: PickInput): CardPick {
   if (!at.length) for (const x of namedByHead(reply, pool)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   // A collection and a kind of product (2026-12-03, dev Strongful: titles start with a collection, "Lisse טייץ V",
   // "Lisse טופ כיווצים", and "Astra, Brush או Lisse" or "יש טופ מאותו בד" named none): namedByCollection.
-  if (!at.length) for (const x of namedByCollection(reply, String(i.incoming ?? ""), pool, i.focus ?? null)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  if (!at.length) for (const x of namedByCollection(reply, String(i.incoming ?? ""), pool, i.focus ?? null, (i.earlier ?? []).slice(-4))) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
   // cites it: its card again, so the price and the way to it stay beside the answer (2026-11-28, prod, Teva).
   let focusKept = false;
@@ -473,7 +475,7 @@ export function pickCards(i: PickInput): CardPick {
  *     product of that kind, only when exactly one other product of the collection has it.
  * A kind is compared without a final ה/ת ("הגופייה" is "גופיית"), and with one Hebrew prefix letter.
  */
-export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null): Array<{ p: ShownProduct; pos: number }> {
+export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
   const heads = pool.map((p) => headOf(p.title));
   const firstDf = new Map<string, number>();
   for (const h of heads) if (h[0] && h.length >= 2) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
@@ -501,11 +503,17 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
     const askKinds = kindsIn(incoming);
     for (const { c } of said) {
       const clause = clauses.find((cl) => tok(cl.text).some((t) => same(t.w, c)));
-      const kinds = (clause ? kindsIn(clause.text) : []).concat(replyKinds, askKinds).map((x) => x.kind);
+      // Then her earlier messages, newest first (2026-12-04, dev rerun of 45e6f2351, Strongful ca2b6763 turn 2: "Lisse,
+      // Brush, Astra" after "מחפשת טייץ מתרחב" one message back got no card).
+      const earlierKinds = [...earlier].reverse().flatMap((m) => kindsIn(m));
+      const kinds = (clause ? kindsIn(clause.text) : []).concat(replyKinds, askKinds, earlierKinds).map((x) => x.kind);
       const kind = kinds.find((kd) => pool.some((_, k) => heads[k][0] === c && kindOf(k) === kd));
       if (!kind) continue;
       // The first of that kind in the turn's order; two listings under the very same name are a true tie, and a tie names none.
-      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind);
+      // Her own words rank them ("טייץ מתרחב": the flared one of the collection before its other leggings); a draw keeps the turn's order.
+      const herWords = tok([incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
+      const score = (j: number) => tok(pool[j].title).filter((t) => herWords.some((w) => same(w, t.w))).length;
+      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => score(b) - score(a));
       const norm = (t: string) => String(t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
       const pos = String(reply).toLowerCase().indexOf(c);
       if (ks.length && !ks.slice(1).some((j) => norm(pool[j].title) === norm(pool[ks[0]].title))) hits.push({ p: pool[ks[0]], pos: pos >= 0 ? pos : 0 });

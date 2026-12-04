@@ -43,3 +43,16 @@ describe("★ the dev rerun's cards (b7e017f0e)", () => {
     expect(pick("יש לנו גם טייץ מתרחב.")).toEqual(["Oasis טייץ מתרחב"]);
   });
 });
+
+describe("★ bare collections after her product ask (dev rerun of 45e6f2351, Strongful ca2b6763 turn 2)", () => {
+  const P = ["Lisse טייץ V", "Lisse טייץ מתרחב V", "Lisse חזיית ספורט", "Brush טייץ קלאסי", "Brush טייץ מתרחב", "Brush גופייה",
+    "Astra טייץ v עם פס סיליקון", "Astra טייץ מתרחב עם V אחורי", "Astra גופייה קלאסית"].map((title, k) => ({ ref: String(2000 + k), title }));
+  const pk = (reply: string, incoming: string, earlier: string[]) => pickCards({ reply, shown: P, catalogue: null, sources: new Map(), claims: [], hosts: new Set(), incoming, earlier, focus: null } as any).named;
+  it("'Lisse ... Brush ... Astra' after 'מחפשת טייץ מתרחב': each collection's flared leggings", () => {
+    expect(pk("ליומיום ולפילאטיס יתאימו במיוחד ה-Lisse הרך והאלסטי, או ה-Brush הנושם ומנדף הזיעה. ה-Astra גם ורסטילי, רך ואוסף ומחטב 🤍", "ליומיום ולפילאטיס", ["מחפשת טייץ מתרחב"]))
+      .toEqual(["Lisse טייץ מתרחב V", "Brush טייץ מתרחב", "Astra טייץ מתרחב עם V אחורי"]);
+  });
+  it("no product type anywhere in her messages: no card for a bare collection", () => {
+    expect(pk("ה-Lisse רך, ה-Brush נושם.", "ליומיום", ["היי"])).toEqual([]);
+  });
+});

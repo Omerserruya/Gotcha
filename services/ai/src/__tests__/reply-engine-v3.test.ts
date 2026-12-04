@@ -311,6 +311,16 @@ describe("★ discovery first in v3 (2026-11-23, the Medina rerun)", () => {
     expect(d.adapter.mock.calls.filter((c: any) => /list_products/.test(c[0].toolFunctionName))).toHaveLength(0);
     expect(r.reply).toMatch(/איזה סגנון/);
   });
+  it.each([
+    [["היי, אני מתחתנת!", "בספטמבר הבא", "אוהבת תחרה ומחוך"]],
+    [["היי, אני מתחתנת!", "בספטמבר הבא", "אוהבת תחרה ומחוך", "אפשר לראות שמלות?"]],
+    [["היי, אני מתחתנת!", "אוהבת שמלות בת ים"]],
+  ])("★ opens once a style, a preference or an ask to see is given (dev rerun of 45e6f2351, Medina cbb8a32b, c0d818f5): %j", async (msgs) => {
+    H.style = { discoveryFirst: true };
+    const d = deps([respond({ reply: "יש כמה דגמים." })]);
+    await runV3Turn(sayAll(msgs as string[]), d);
+    expect((d.generate.mock.calls[0] as any)[0].tools.map((t: any) => t.function.name)).toContain("woocommerce.list_products");
+  });
   it("off: the product tool is offered as before", async () => {
     const d = deps([respond({ reply: "יש לנו כמה שמלות." })]);
     await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), d);

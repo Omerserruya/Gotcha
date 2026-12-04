@@ -916,6 +916,8 @@ export function resolveInstruction(why: string, partLeft = false): string {
 /** An ask about the business itself: its hours, being open, its address or how to get there, a visit, its phone. */
 export const BUSINESS_FACTS_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נפתחים|נסגר|סגורים|סגור|כתובת|מיקום|איפה\s+(?:אתם|נמצאים|החנות|העסק)|להגיע|לבוא|לקפוץ|לבקר|ביקור|חנות\s+פיזית|טלפון)(?![\u0590-\u05FF])|\b(?:hours|open|opening|closed?|address|located|location|visit|come (?:by|over|to the (?:shop|store))|phone)\b/iu;
 /** The words the business's contact facts are written in, searched beside the customer's own. */
+/** Her need or an ask to see: a preference verb, or a see/show word. */
+export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
 export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|XXS|XS|S|M|L|XL|XXL)\b/u;
 export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
@@ -1015,8 +1017,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // No product asked yet, with discovery first on (2026-12-04, dev rerun, Medina ccf5d0f0 turn 2: "בספטמבר הבא" after
   // "אני מתחתנת!" fetched gowns on the short follow-up and the reply named three before any style was given): nothing
   // of the store is fetched, offered or carded until she asks or her need is understood. v3 only.
+  // Only BEFORE any need is given (2026-12-04, dev rerun of 45e6f2351, Medina cbb8a32b turns 3-4: "אוהבת תחרה ומחוך" and
+  // "אפשר לראות שמלות?" were held too, no tool ran, and the reply said there were no dresses to show): a style or an
+  // attribute, a preference ("אוהבת", "מחפשת") or an ask to see ("לראות", "תראי") in any of her messages opens it.
   const discovery0 = discoveryState(config.style, incoming, inboundAll.slice(-12));
-  const discovery = discovery0.why === "no_product_ask" ? { ...discovery0, noCards: true } : discovery0;
+  const needGiven = [...inboundAll.slice(-12), incoming].some((m) => attributeGiven(String(m ?? "")) || NEED_OR_SEE.test(String(m ?? "")));
+  const discovery = discovery0.why === "no_product_ask" && !needGiven ? { ...discovery0, noCards: true } : discovery0;
   // Micro only for a greeting or a thanks with nothing open (2026-11-24, replay 10: a "כן" to the bot's question about
   // volume discounts went to the small model, which promised the team): a yes, a no, a number, or any short reply
   // after the bot asked something, or while the card holds an open question, is the main model's, and its cues are
@@ -1361,7 +1367,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const surface = await surfaceP;
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
-  const lookups = discovery.hold || discovery.why === "no_product_ask" ? withoutHeldTools(lookups0) : lookups0;
+  const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
   // workspace able to (a connected number; the template for the phone send, else the link).
@@ -2450,7 +2456,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         new Promise<null>((r) => setTimeout(() => r(null), V3_CATALOGUE_READ_MS)),
       ]);
     }
-    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming });
+    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()) });
     // What it chose from: the search hits and the held catalogue, and the products it named.
     cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`), ...(pick.focusKept ? { focusKept: true } : {}) };
     const pool = new Map<string, ShownProduct>();
