@@ -31,7 +31,7 @@
     "schedule_followup": "לשלוח הודעה מאוחר יותר, כששיחה נדמה",
     "schedule_followup_template": "לשלוח תבנית וואטסאפ מאושרת מאוחר יותר, אחרי שחלון 24 השעות נסגר",
     "close_conversation": "לסמן שיחה כהסתיימה",
-    "escalate_to_human": "להעביר שיחה לאדם",
+    "escalate_to_human": "להעביר שיחה לנציג אנושי",
     "update_contact": "לשנות פרטי לקוח ב‑CRM שלכם",
     "update_crm": "לשנות כל שדה ברשומה ב‑CRM שלכם",
     "create_ticket": "לפתוח פנייה בתמיכה",
