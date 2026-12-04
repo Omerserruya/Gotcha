@@ -28,6 +28,7 @@ import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "..
 import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
+import { promiseAndHandover } from "./person-promise";
 import { contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
@@ -1950,8 +1951,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ?? (d.generate === generateResponse ? judgeWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null);
     if (judge) {
       const s0 = d.now();
-      const verdict = await judge({ rules: ruleList, incoming, reply: out.reply, locale }).catch(() => null);
+      let judgeError: string | null = null;
+      const verdict = await judge({ rules: ruleList, incoming, reply: out.reply, locale }).catch((e: any) => { judgeError = e?.name === "CallTimeout" || /timeout|abort/i.test(String(e?.message ?? "")) ? "late" : "error"; return null; });
       const rec: any = { ok: !!verdict, ms: d.now() - s0 };
+      // A judge that failed or was late let the reply go as it was: counted, so the summary shows how often.
+      if (!verdict) { rec.why = judgeError ?? "no_verdict"; (trace as any).checksFailed = [...((trace as any).checksFailed ?? []), `owner_rule_check:${rec.why}`]; }
       (trace as any).ownerRuleCheck = rec;
       if (verdict) {
         rec.broken = verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) }));
@@ -2433,6 +2437,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const qr = groundedQuickReplies({ proposed: out?.quickReplies, reply, handoff, channel: conversation?.channel, sources: sources.values(), storeNames: storeNamesSeen });
   const quickReplies = qr.options;
   if (qr.why !== "none_proposed") (trace as any).quickReplies = { why: qr.why, n: quickReplies.length };
+  // A promise of a person is a hand-over, and a hand-over says a person takes it (person-promise.ts; 2026-12-04, P0:
+  // "נציגת הסטודיו תמשיך איתך" went as an answer and nobody was told). Last, so no rewrite after it can undo it.
+  {
+    const pa = promiseAndHandover(reply, handoff, line);
+    if (pa.changed) {
+      reply = pa.reply; handoff = pa.handoff;
+      (trace as any).personPromise = pa.changed;
+      trace.handoffWhy = handoff;
+      trace.outcome = handoff ? "handoff" : reply ? "answered" : "silent";
+    }
+  }
   const approval = turnTools.approvals[0];
   const result: AIBotReplyResult = {
     reply,
