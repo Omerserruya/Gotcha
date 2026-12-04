@@ -93,15 +93,21 @@ export function asksForGiven(reply: string, facts: Record<string, unknown> | nul
  * product names ("שמלות" beside "שמלת כלה COCO"). Null when it names a product (the caller checks that) or says none.
  */
 const SHOW_HE = /(?<![֐-׿])(?:הנה|הינה)((?:\s+[֐-׿"'״׳A-Za-z0-9-]+){1,3})/gu;
+const INFO_PLURAL = new Set(["פרטים", "שעות", "הוראות", "תנאים", "דרכים", "שלבים", "כתובות", "טיפים", "הסברים", "קישורים", "תשובות", "שאלות", "מועדים", "תאריכים", "ימים", "אפשרויותיך", "מחירים", "עלויות", "זמנים", "סניפים", "חנויות"]);
 const GENERIC_PLURAL = new Set(["דגמים", "מוצרים", "פריטים", "אפשרויות", "סגנונות", "צבעים", "מידות"]);
 export function promisesProducts(reply: string, titles: string[]): string | null {
   const titleWords = titles.flatMap((t) => String(t ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length >= 3);
   for (const m of String(reply ?? "").matchAll(SHOW_HE)) {
     const words = m[1].trim().split(/\s+/).map((w) => w.replace(/^[ה]/u, ""));
+    // The broad plural reads only the first word after "הנה" that is not a filler ("עוד", "כמה", "את").
+    const firstContent = words.find((w) => !/^(?:עוד|כמה|את|לך|לכם|גם|שוב|כאן|פה|מספר)$/u.test(w)) ?? "";
     for (const w of words.slice(0, 3)) {
       if (GENERIC_PLURAL.has(w)) return m[0].trim();
       const pl = /^([֐-׿]{2,})(?:ות|ים)$/u.exec(w);
       if (pl && titleWords.some((t) => t.startsWith(pl[1]))) return m[0].trim();
+      // Any plural noun shown "here" that is not information (2026-12-05, live rerun of 4a1bcae81, Medina c16e62a7
+      // turn 4: "הנה עוד שמלות עם תחרה ומחוך, כולל דגם עם צווארון גבוה" beside titles that are names only, "LIEL").
+      if (pl && w.length >= 4 && !INFO_PLURAL.has(w) && w === firstContent) return m[0].trim();
     }
   }
   const en = /\bhere (?:are|is) (?:some|a few|more|several|our)\b[^.!?]*/i.exec(String(reply ?? ""));

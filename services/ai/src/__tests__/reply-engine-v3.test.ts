@@ -4010,3 +4010,23 @@ describe("★ the owner's hand-over on her contact details (dev rerun of c5b7daf
     expect(b.r.handoff).toBeNull();
   });
 });
+
+describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
+  it("Medina c16e62a7 turn 4: 'הנה עוד שמלות...' named none and no card came: the 'here are' sentence goes, the rest stays", async () => {
+    const draft = "הנה עוד שמלות עם תחרה ומחוך, כולל דגם עם צווארון גבוה ודגם סטרפלס. אפשר לתאם מדידה בסטודיו כדי לראות אותן מקרוב?";
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")]);
+    const r = await runV3Turn(say("אפשר לראות שמלות?"), d);
+    expect(d.generate.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(r.reply).not.toMatch(/הנה/);
+    expect(r.reply).toMatch(/אפשר לתאם מדידה/);
+    expect((r.trace as any).showsNoCardCut).toBeTruthy();
+  });
+  it("Strongful c3409338 turn 3: 'יש בחום?' after two flared leggings, answered naming neither: one re-ask to say which", async () => {
+    H.state = { ...H.state, offeredItems: [{ ref: "1300", title: "Lisse טייץ מתרחב V", at: "t1" }, { ref: "1428", title: "Astra טייץ מתרחב עם V אחורי", at: "t1" }] };
+    const d = deps([respond({ reply: "כן, יש את הטייץ המתרחב בצבע חום במידות XS עד XL 🤍" }), respond({ reply: "כן, ה-Astra טייץ מתרחב עם V אחורי יש בצבע חום במידות XS עד XL 🤍" }, "r2")]);
+    const r = await runV3Turn(say("יש בחום?"), d);
+    const note = JSON.stringify((d.generate.mock.calls[1] as any)?.[0]?.messages ?? []);
+    expect(note).toMatch(/say which of them by its name/);
+    expect(r.reply).toMatch(/Astra/);
+  });
+});
