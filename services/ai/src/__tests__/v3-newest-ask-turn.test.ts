@@ -64,10 +64,26 @@ describe("★ the engine: the newest message is answered", () => {
     // As on dev: the draft used a banned phrase, the style re-ask came back no better and the first was kept.
     const draft = "שעות הפתיחה בגלילות לא מופיעות במידע שיש לי. אפשר להחליף דרך פורטל ההחלפות באתר, וההחלפה הראשונה בחינם.";
     const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")]);
-    const r = await runV3Turn(say("מה שעות הפתיחה בגלילות?"), d);
+    // Turn 3 of a real conversation: an earlier ask and a bot reply came before.
+    H.history = [
+      { direction: "INBOUND", body: "איך מחליפים מידה?", createdAt: new Date(Date.now() - 20000) },
+      { direction: "OUTBOUND", body: "אפשר להחליף דרך פורטל ההחלפות באתר.", createdAt: new Date(Date.now() - 10000) },
+      { direction: "INBOUND", body: "מה שעות הפתיחה בגלילות?", createdAt: new Date() },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה שעות הפתיחה בגלילות?" }, d);
     expect((r.trace as any).cutLostNewest).toBe(true);
     expect(r.reply ?? "").not.toMatch(/פורטל ההחלפות/);
     expect(r.handoff).not.toBeNull();
+  });
+});
+
+describe("★ no leftover on a first message (Supervisor's 3x replay of d8d0bb758, c58080fe turn 1)", () => {
+  it("the same cut on the conversation's first message: no 'leftover' hand-over", async () => {
+    const draft = "שעות הפתיחה בגלילות לא מופיעות במידע שיש לי. אפשר להחליף דרך פורטל ההחלפות באתר, וההחלפה הראשונה בחינם.";
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2")]);
+    const r = await runV3Turn(say("מה שעות הפתיחה בגלילות?"), d);
+    expect((r.trace as any).cutLostNewest).toBeUndefined();
+    expect(String((r.trace as any).handoffWhy ?? "")).not.toMatch(/leftover/);
   });
 });
 

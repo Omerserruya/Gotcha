@@ -31,3 +31,20 @@ describe("askedForContact / givesContact", () => {
     expect(givesContact("התקציב 15000")).toBe(false);
   });
 });
+
+import { missedStepOnly } from "../services/reply-engine/v3/owner-rule-check";
+describe("★ a missed step of a flow rule is no person's (Supervisor's 3x replay of d8d0bb758, ccf5d0f0 turn 6)", () => {
+  const R7 = "כשכלה רוצה לקבוע פגישה: לתת את שעות הפעילות (ראשון עד חמישי 9:00 עד 17:30) ואת שני הסטודיואים, ולשאול באיזה יום ושעה ובאיזה סטודיו נוח לה. אחרי שענתה, לבקש שם וטלפון ולהעביר את השיחה לנציגה אנושית עם סיכום. לא לאשר מועד בעצמך.";
+  const b = (sentences: string[], text = R7, source: any = "rule") => ({ rule: { id: "R7", source, n: 7, text }, sentences, needsPerson: false }) as any;
+  it("the hours left out, the day asked: a missed step", () => {
+    expect(missedStepOnly(b(["כדי לתאם מדידה, באיזה יום ושעה ובאיזה סטודיו נוח לך?"]))).toBe(true);
+    expect(missedStepOnly(b([]))).toBe(true);
+  });
+  it("a date confirmed by the bot: the rule's 'don't', not a missed step", () => {
+    expect(missedStepOnly(b(["מאשרת לך את המועד ביום ראשון ב-12:00."]))).toBe(false);
+  });
+  it("a hand-over rule or a check-first rule: never", () => {
+    expect(missedStepOnly(b([], R7, "handover"))).toBe(false);
+    expect(missedStepOnly(b([], "לא לתת מחירים של התקנה בלי לבדוק איתי לפני"))).toBe(false);
+  });
+});
