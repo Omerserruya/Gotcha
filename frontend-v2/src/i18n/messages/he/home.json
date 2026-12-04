@@ -247,7 +247,7 @@
       },
       "conflicts": {
         "title": "{count, plural, one {שני מקורות עדיין חלוקים לגבי {fields}} other {מקורות חלוקים לגבי # דברים}}",
-        "body": "{count, plural, one {עד שתבחר, GOTCHA מעבירה כל שאלה בנושא לנציג אנושי.} other {{fields} - עד שתבחר, GOTCHA מעבירה את השאלות האלה לנציג אנושי.}}",
+        "body": "{count, plural, one {עד שתבחרו, GOTCHA מעבירה כל שאלה בנושא לנציג אנושי.} other {{fields} - עד שתבחרו, GOTCHA מעבירה את השאלות האלה לנציג אנושי.}}",
         "action": "לפתור"
       },
       "demandOne": {
