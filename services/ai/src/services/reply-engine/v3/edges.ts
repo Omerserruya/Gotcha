@@ -10,7 +10,9 @@ import { asksSomething } from "../../reply-style-check.service";
 export type EdgeDecision =
   | { action: "model" }
   | { action: "silent"; why: string }
-  | { action: "handoff"; why: string; lead?: { he: string; en: string } };
+  | { action: "handoff"; why: string; lead?: { he: string; en: string } }
+  /** A fixed line and no hand-over (order verification, 2026-12-04): sent exactly as written. */
+  | { action: "reply"; why: string; lead: { readonly he: string; readonly en: string } };
 
 const CALL_ME = /(?<![֐-׿])(?:תתקשרו|תתקשרי|תתקשר|שיתקשרו|שיחזרו\s+אליי|תחזרו\s+אליי|להתקשר\s+אליי|לקבל\s+שיחה|שיחה\s+טלפונית|אפשר\s+טלפון)(?![֐-׿])|\b(?:call me|give me a call|phone me)\b/iu;
 // "עו\"ד" with its quote only (2026-11-23, prod replay: "ועוד שאלה", "עוד 1", "עוד לא קיבלתי" read as a lawyer and were

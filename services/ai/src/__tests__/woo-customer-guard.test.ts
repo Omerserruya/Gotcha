@@ -54,7 +54,7 @@ function store(byPath: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRateLimits();
-  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: DANA_WA });
+  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: DANA_WA, channel: "WHATSAPP" });
   prismaMock.contact.findFirst.mockResolvedValue({ phone: "+972541113421", email: null, metadata: {} });
   prismaMock.customerVerification.findMany.mockResolvedValue([]);
   prismaMock.tenantIntegration.findFirst.mockResolvedValue({

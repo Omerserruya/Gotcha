@@ -50,6 +50,11 @@ import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, F
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, V3_RESPOND_TOOL, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
+import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
+import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallenge, orderGranted } from "../../order-verification.service";
+
+/** The live order verification effects. */
+const liveOrderGateDeps: OrderGateDeps = { latest: latestOrderChallenge, confirm: confirmOrderCode, start: (a) => startOrderVerification(a), granted: orderGranted };
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
@@ -125,6 +130,8 @@ export interface V3Deps {
   handoverCheck?: HandoverCheck;
   /** Item E seams for tests. */
   whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
+  /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
+  orderGate?: OrderGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
@@ -745,16 +752,8 @@ export function replySendsLink(reply: string, url: string): boolean {
     return r.includes(url) || (r.includes(u.host) && r.includes(u.pathname));
   } catch { return false; }
 }
-/** The order number in her message: 5 to 12 digits standing alone (not a phone, not a price, not a date). */
-export function orderNumberIn(text: string): string | null {
-  const t = String(text ?? "");
-  for (const m of t.matchAll(/(?<![\d.,:/\-+₪$])(\d{5,12})(?![\d.,:/\-%₪$])/g)) {
-    const n = m[1];
-    if (/^0(?:5\d|[23489])\d{6,7}$/.test(n) || /^972\d{8,9}$/.test(n)) continue;
-    return n;
-  }
-  return null;
-}
+import { orderNumberIn } from "./engine-order-ref";
+export { orderNumberIn };
 /** A claim about what the courier shows (its tracking, its records, its status). */
 export const COURIER_CLAIM = /(?:במעקב(?:\s+(?:ה)?משלוחים)?|אצל\s+(?:חברת\s+)?(?:ה)?שליח(?:ויות|ים)?|בחברת\s+(?:ה)?שליחויות|(?:חברת\s+)?(?:ה)?שליחויות\s+(?:לא\s+)?(?:מציג|מראה|רואה|מופיע)|יצא(?:ה)?\s+למשלוח|נמצא(?:ת)?\s+במחסן|עדיין\s+במחסן|בדרך\s+אלי(?:ך|כם)|נאסף|נאספה|נמסר(?:ה)?\s+ל(?:שליח|חברת))|\b(?:the courier(?:'s)? (?:shows|has no|tracking|record)|out for delivery|in (?:the )?warehouse|picked up by the courier)\b/iu;
 
@@ -996,7 +995,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // ── Cues and the budget ──
   // The edge cases decided in code, before any model call (the doc's "מקרי קצה").
   const lastInboundRow = (history as any[]).filter((m) => m.direction === "INBOUND").at(-1) ?? null;
-  const edge: EdgeDecision = beforeModel({ incoming, conversation, lastInbound: lastInboundRow });
+  const edge0: EdgeDecision = beforeModel({ incoming, conversation, lastInbound: lastInboundRow });
+  // Order verification by code (2026-12-04): on a channel that proves no identity, an order number opens a
+  // challenge and gets the one neutral line; a code typed back is checked. Decided before the model, so nothing of
+  // the order reaches it or the reply until the code is right. A failure here leaves the model and the guard as
+  // before (the guard still refuses another customer's order).
+  const lastOutRow = String((history as any[]).filter((m) => m.direction === "OUTBOUND").at(-1)?.body ?? "");
+  const orderGate: OrderGate = edge0.action !== "model" || lane !== "live" ? { kind: "none", why: lane !== "live" ? "replay" : "edge" }
+    : await orderVerifyGate({
+      tenantId: input.tenantId, conversationId: input.conversationId, channel: conversation.channel,
+      enabled: readOrderVerification(config.interactiveMessages).enabled, storePlatform, incoming, lastOut: lastOutRow,
+      locale: locale === "he" ? "he" : "en", channelSenderId: conversation.customerExternalId ?? null,
+    }, d.orderGate ?? liveOrderGateDeps).catch((err: any) => ({ kind: "none" as const, why: `error: ${String(err?.message ?? err).slice(0, 80)}` }));
+  const edge: EdgeDecision = orderGate.kind === "reply" ? { action: "reply", why: orderGate.why, lead: ORDER_VERIFY_LINES[orderGate.line] }
+    : orderGate.kind === "handoff" ? { action: "handoff", why: orderGate.why, lead: ORDER_VERIFY_LINES.capped }
+    : edge0;
+  const verifiedOrder = orderGate.kind === "verified" ? orderGate.scope : null;
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
   const discovery = discoveryState(config.style, incoming, inboundAll.slice(-12));
@@ -1527,12 +1541,16 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Which system serves each part (Omer's source chain), on a turn about an order, a delivery or an invoice: a fact of a
   // part is read from its system first, then another connected system that serves the part; an unmapped part is not
   // guessed (renderBusinessCoreBlock states it).
-  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote) ? renderBusinessCoreBlock(coreMap) : "";
+  // The code was right: the order it opens is the customer's now (the guard reads the grant); answer about it.
+  if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the store's order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
+  const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
   let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown } | null = null;
   let handoffWhy: string | null = null;
   let respondId: string | null = null;
   if (edge.action === "handoff") { out = { reply: edge.lead ? edge.lead[locale] : "", claims: [], handoff: edge.why }; (trace as any).edge = edge.why; }
+  if (edge.action === "reply") { out = { reply: edge.lead[locale], claims: [], handoff: null }; (trace as any).edge = edge.why; }
+  if (orderGate.kind !== "none" || (orderGate.why && !["off", "channel_proves_identity", "no_store", "no_order_ref", "edge", "replay"].includes(orderGate.why))) (trace as any).orderVerify = orderGate.kind === "verified" ? { kind: "verified" } : { kind: orderGate.kind, why: (orderGate as any).why ?? null };
   if (edge.action === "silent") (trace as any).edge = edge.why;
   (trace as any).edgeAction = edge.action;
   for (let round = 0; !out && !skipModel; round++) {
@@ -2432,6 +2450,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       (trace as any).video = { fileId: v.fileId, productId: v.productId, outcome: "attached" };
     }
   }
+  // The verification lines go out exactly as written; line 6 comes before the answer about the order.
+  if (edge.action === "reply") reply = edge.lead[locale];
+  // The cap's line already says it is handed over: it is the hand-over's customer line as written.
+  if (orderGate.kind === "handoff" && handoff) reply = ORDER_VERIFY_LINES.capped[locale];
+  if (verifiedOrder && reply && !handoff) reply = `${ORDER_VERIFY_LINES.verified[locale]} ${reply}`;
   if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
   // Quick replies after a narrowing question (quick-replies.ts): the store's own words of this turn, web chat only.
   const qr = groundedQuickReplies({ proposed: out?.quickReplies, reply, handoff, channel: conversation?.channel, sources: sources.values(), storeNames: storeNamesSeen });
