@@ -49,8 +49,17 @@ export function aboutIncoming(sentence: string, incoming: string): boolean {
  * A cut that drops the only sentences about the newest message, leaving sentences about something else: the newest
  * ask would go unanswered while the reply looks like an answer.
  */
+/** The newest message asks something: a question mark, or a question word or request opening one of its sentences. */
+export function asksSomething(incoming: string): boolean {
+  const t = String(incoming ?? "");
+  if (/[?？]/.test(t)) return true;
+  return t.split(/[.!\n]+/).some((x) => /^\s*(?:ו?(?:מה|מי|איך|כמה|מתי|איפה|היכן|למה|מדוע|האם|יש\s+לכם|אפשר|אפשרי|ניתן|תוכלו|תוכלי|תוכל|מעניין\s+אותי)|what|how|when|where|why|which|who|is\s+there|are\s+there|do\s+you|can\s+i|could\s+you)(?![\u0590-\u05FF\w])/iu.test(x));
+}
+
 export function cutLosesNewest(before: string[], after: string[], incoming: string): boolean {
-  if (!contentStems(incoming).size) return false;
+  // Only a message that asks something can lose its answer (2026-12-04, dev rerun, Medina ccf5d0f0 turn 8: a name and a
+  // phone carried "only a leftover remained").
+  if (!asksSomething(incoming) || !contentStems(incoming).size) return false;
   const dropped = before.filter((s) => !after.includes(s));
   return dropped.some((s) => aboutIncoming(s, incoming)) && !after.some((s) => aboutIncoming(s, incoming));
 }

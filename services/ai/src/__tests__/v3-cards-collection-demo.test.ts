@@ -29,3 +29,17 @@ describe("★ the demo's cards", () => {
     expect(pick("ה-Astra טייץ סיליקון הכי מחטב.")).toEqual(["Astra טייץ סיליקון"]);
   });
 });
+
+describe("★ the dev rerun's cards (b7e017f0e)", () => {
+  it("cc92079b turn 3: 'יש לכם Astra טייץ?' ... 'טייץ עם פס סיליקון ... וטייץ מתרחב': both Astra leggings", () => {
+    const n = pick("כן, יש כמה דגמי Astra שמתאימים לאימוני כוח, כולל טייץ עם פס סיליקון שמונע החלקה וטייץ מתרחב. הם מופיעים כאן לבחירה 🤍", "יש לכם Astra טייץ?");
+    expect(n).toEqual(["Astra טייץ v עם פס סיליקון", "Astra טייץ מתרחב עם V אחורי"]);
+  });
+  it("c860855f turn 3: 'חזיית ספורט מאותו בד Astra, וגם גופייה קלאסית': the Astra bra and the Astra tank", () => {
+    const n = pick("כן, יש טופ וחזיית ספורט מאותו בד Astra, וגם גופייה קלאסית.", "יש טופ מתאים לסט?");
+    expect(n).toEqual(["Astra חזיית ספורט תומכת עם כתפיות דקות", "Astra גופייה קלאסית"]);
+  });
+  it("no collection named anywhere: the one product whose words are all said, as before", () => {
+    expect(pick("יש לנו גם טייץ מתרחב.")).toEqual(["Oasis טייץ מתרחב"]);
+  });
+});
