@@ -291,3 +291,25 @@ export function handoverCheckWith(generate: Generate, base: { tenantId: string; 
     }
   };
 }
+
+/**
+ * A hand-over the owner tied to her contact details (2026-12-04, dev rerun of c5b7daf76, Medina cc3aadbd turn 8 and
+ * c68ef30d turn 5: "after the name and phone are received, hand over to a person with a summary"; she gave both, the
+ * judge passed a summary written to her, and no one was handed the conversation). The owner's own rule (a general
+ * rule or a hand-over rule) that names the name or the phone AND a hand-over to a person.
+ */
+const CONTACT_WORD = /(?<![֐-׿])(?:ו|ה|ב|ל)?(?:שם|טלפון|מספר\s+טלפון|פלאפון|נייד|פרטי\s+(?:ה)?קשר|פרטים)(?![֐-׿])|\b(?:name|phone|number|contact\s+details)\b/iu;
+const TO_PERSON = /(?<![֐-׿])(?:ו)?(?:להעביר|תעביר|תעבירי|העבר|העבירי|מעבירים)\s+(?:\S+\s+){0,3}?(?:ל|אל\s+)(?:ה)?(?:נציג|נציגה|נציגים|צוות|בעלים|מנהל|מנהלת|אדם)|\b(?:hand\s+(?:it\s+)?over|transfer|pass)\b[^.]{0,40}\b(?:human|person|agent|team|representative)\b/iu;
+export function contactHandoverRule(rules: NumberedRule[]): NumberedRule | null {
+  return rules.find((r) => CONTACT_WORD.test(r.text) && TO_PERSON.test(r.text)) ?? null;
+}
+/** The bot's previous message asked for her name or phone. */
+export function askedForContact(lastBotLine: string): boolean {
+  const t = String(lastBotLine ?? "");
+  return /[?？]/.test(t) && /(?<![֐-׿])(?:ה)?(?:שם|טלפון|מספר\s+(?:ה)?טלפון|פלאפון|נייד)(?![֐-׿])|\b(?:your\s+name|phone\s+number|your\s+number)\b/iu.test(t);
+}
+/** Her message carries a phone number (seven digits or more, separators allowed) or an email. */
+export function givesContact(incoming: string): boolean {
+  const t = String(incoming ?? "");
+  return /(?:\+?\d[\d\s-]{6,}\d)/.test(t) && (t.replace(/\D/g, "").length >= 7) || /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(t);
+}

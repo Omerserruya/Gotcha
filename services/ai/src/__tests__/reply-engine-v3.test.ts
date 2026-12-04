@@ -3957,3 +3957,40 @@ describe("★ the replay of 311162152 (2026-12-03): style or repeat findings aft
     expect(rec.content).not.toMatch(/hand over: set handoff/);
   });
 });
+
+describe("★ the owner's hand-over on her contact details (dev rerun of c5b7daf76, Medina cc3aadbd turn 8, c68ef30d turn 5)", () => {
+  const R16 = "אחרי שהתקבלו שם וטלפון לקביעת פגישה או לשיחה עם הצוות, להודות בחום ולהעביר לנציג אנושי עם סיכום (סגנון, מועד החתונה, סטודיו ומועד מועדף). לא לשאול שוב פרטים שהכלה כבר מסרה.";
+  const R5 = "תקציב מתחת ל-15,000 ₪: לא לסרב ולא לאכזב. להציע בחום שיחת טלפון עם הצוות שלנו כדי למצוא יחד את הפתרון המתאים, לבקש שם ומספר טלפון, ולהעביר לנציגה אנושית עם סיכום שכולל את התקציב.";
+  const clean = vi.fn(async () => ({ broken: [] }));
+  const turn = async (rules: string[], asked: string, incoming: string, drafts: any[]) => {
+    H.agent = { customGuardrails: rules };
+    H.history = [{ direction: "OUTBOUND", body: asked, createdAt: new Date() }, { direction: "INBOUND", body: incoming, createdAt: new Date() }];
+    const d = deps(drafts, { ruleCheck: clean });
+    const r = await runV3Turn({ ...IN, incomingMessage: incoming }, d);
+    H.agent = {}; H.history = [];
+    return { r, d };
+  };
+  it("cc3aadbd turn 8: a summary written to her and no hand-over; the re-ask hands over", async () => {
+    const { r, d } = await turn([R16], "וואו, ראשון בצהריים בתל אביב נשמע כיף 🤍 מה השם שלך ומספר הטלפון שלך?", "נועם כהן 0501234567", [
+      respond({ reply: "ביקשת יום ראשון בצהריים בתל אביב, והשמלה שמעניינת אותך היא DANIELLA. החתונה בספטמבר הבא." }),
+      respond({ reply: "תודה רבה נועם 🤍", handoff: "פגישה: ראשון בצהריים, תל אביב; DANIELLA; חתונה בספטמבר הבא" }),
+    ]);
+    expect((r.handoff as any)?.reason).toMatch(/DANIELLA/);
+    expect(r.reply).toMatch(/^תודה רבה נועם/);
+    expect(d.generate.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+  it("c68ef30d turn 5: the re-ask still hands nothing over; the turn hands over anyway", async () => {
+    const { r } = await turn([R5], "בתקציב מתחת ל־15,000 ₪ הכי כדאי שנחבר אותך לשיחה עם הצוות. מה השם שלך ומספר הטלפון שלך?", "שני אברהם 0521234567", [
+      respond({ reply: "נשמח לעזור לך למצוא את השמלה ליום המיוחד באוגוסט!" }),
+      respond({ reply: "נשמח לעזור לך!" }),
+    ]);
+    expect((r.handoff as any)?.reason).toMatch(/^owner rule 1:/);
+    expect((r.handoff as any)?.reason).not.toMatch(/\d{7,}/);
+  });
+  it("not asked for her details, or no rule ties them to a person: answered as before", async () => {
+    const a = await turn([R16], "איזה סגנון את אוהבת?", "נועם 0501234567", [respond({ reply: "תודה! איזה סגנון את אוהבת?" })]);
+    expect(a.r.handoff).toBeNull();
+    const b = await turn(["לפנות לכלה בלשון נקבה."], "מה השם שלך ומספר הטלפון שלך?", "נועם 0501234567", [respond({ reply: "תודה נועם!" })]);
+    expect(b.r.handoff).toBeNull();
+  });
+});
