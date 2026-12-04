@@ -70,13 +70,18 @@ const LATIN_WORD = /[A-Za-z]{2,}/;
  * whole conversation does, ours included (prod replay 2: a Hebrew chat whose last
  * messages were photos and a number got an English fallback).
  */
+// An email address or a link is in Latin letters whatever language she writes in (2026-12-05, prod replay of 3ddf8819b,
+// Smoovee: an order number twice, a phone, then her email; the Hebrew conversation was read as English and handed over
+// as "not in the customer's language").
+const NOT_WORDS = /[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|\bwww\.\S+/gi;
+const latinWords = (t: string) => LATIN_WORD.test(String(t ?? "").replace(NOT_WORDS, " "));
 export function conversationLocale(inbound: string[], outbound: string[] = [], fallback: "he" | "en" = "en"): "he" | "en" {
   const words = inbound.filter((m) => !MEDIA_ONLY.test(String(m ?? ""))).slice(-4).join(" ");
   if (HEB.test(words)) return "he";
-  if (LATIN_WORD.test(words.replace(/\bok\b/gi, ""))) return "en";
+  if (latinWords(words.replace(/\bok\b/gi, ""))) return "en";
   // No words anywhere: the business's own language (the caller's), not English by default.
   if ([...inbound, ...outbound].some((m) => HEB.test(String(m ?? "")))) return "he";
-  return [...inbound, ...outbound].some((m) => !MEDIA_ONLY.test(String(m ?? "")) && LATIN_WORD.test(String(m ?? ""))) ? "en" : fallback;
+  return [...inbound, ...outbound].some((m) => !MEDIA_ONLY.test(String(m ?? "")) && latinWords(String(m ?? ""))) ? "en" : fallback;
 }
 
 /**

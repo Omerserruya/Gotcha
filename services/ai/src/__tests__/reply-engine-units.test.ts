@@ -3166,3 +3166,10 @@ describe("★ the engine's own store searches get at least 3 s (2026-11-23, prod
     expect(src).not.toMatch(/Math\.max\(1500, Math\.min\(env\.toolTimeoutMs/);
   });
 });
+
+describe("★ an email or a link is not a language (prod replay of 3ddf8819b, Smoovee: order numbers, then her email)", () => {
+  it("Hebrew further back, then numbers and an email: Hebrew", () => expect(conversationLocale(["שלום", "98911", "98911", "12345", "someone@example.com"])).toBe("he"));
+  it("a link among numbers: Hebrew from the conversation", () => expect(conversationLocale(["שלום", "1234", "5678", "https://example.com/p/1"])).toBe("he"));
+  it("English words beside an email stay English", () => expect(conversationLocale(["hi", "my email is someone@example.com"])).toBe("en"));
+  it("only an email, nothing else anywhere: the fallback", () => expect(conversationLocale(["someone@example.com"], [], "he")).toBe("he"));
+});
