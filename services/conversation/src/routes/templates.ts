@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboardingOrActiveTenant, requireRole, decryptCredentials, assertPublicUrl, metaGraphBaseUrl, resolveVoicePublicUrl, AppOriginError, resolvePrimaryWhatsAppAccount } from "@chatcenter/shared";
 import { REMOVAL_LINE, hasRemovalLine } from "@chatcenter/shared/src/lib/marketing-optout";
 import { normalizeWebchatConfig } from "@chatcenter/shared/src/lib/webchat-widget";
-import { REQUIRED_TEMPLATES, REQUIRED_ROLES, draftFields, stateOf, languagesFor, requiredRolesFor, type RequiredRole, type TemplateLanguage } from "../lib/required-templates";
+import { REQUIRED_TEMPLATES, REQUIRED_ROLES, ORDER_CODE_EXPIRY_MINUTES, draftFields, stateOf, languagesFor, requiredRolesFor, type RequiredRole, type TemplateLanguage } from "../lib/required-templates";
 
 const router = Router();
 
@@ -198,7 +198,21 @@ function buildExample(
   return { body_text_named_params: namedParams };
 }
 
+/**
+ * An AUTHENTICATION template's components (2026-12-04, order_code): Meta writes the text itself, so
+ * there is no body text, only the security line, the expiry footer and the one-time-password button.
+ */
+export function authenticationComponents(template: any): any[] {
+  const btn = (Array.isArray(template.buttons) ? template.buttons : []).find((b: any) => String(b?.type ?? "").toUpperCase() === "OTP");
+  return [
+    { type: "BODY", add_security_recommendation: true },
+    { type: "FOOTER", code_expiration_minutes: ORDER_CODE_EXPIRY_MINUTES },
+    { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", ...(btn?.text ? { text: String(btn.text).slice(0, 25) } : {}) }] },
+  ];
+}
+
 function buildMetaComponents(template: any, mediaHeaderHandle?: string | null) {
+  if (String(template.category ?? "").toUpperCase() === "AUTHENTICATION") return authenticationComponents(template);
   const components: any[] = [];
   const declaredVars = Array.isArray(template.variables) ? template.variables : [];
 
@@ -340,6 +354,24 @@ async function handoffTemplateExists(tenantId: string, channelAccountId: string)
   return !!row;
 }
 
+/**
+ * Is order verification on for any of the workspace's AI employees (2026-12-04)? It is kept in
+ * AIAgent.interactiveMessages.orderVerification.enabled (the ai service writes it).
+ */
+export async function orderVerificationOn(tenantId: string): Promise<boolean> {
+  const agents = await prisma.aIAgent.findMany({ where: { tenantId }, select: { interactiveMessages: true } });
+  return agents.some((a: any) => (a.interactiveMessages as any)?.orderVerification?.enabled === true);
+}
+
+/** The workspace already has an order_code template on this number or unbound, in any state (no dead end). */
+async function orderCodeTemplateExists(tenantId: string, channelAccountId: string): Promise<boolean> {
+  const row = await prisma.messageTemplate.findFirst({
+    where: { tenantId, channel: "WHATSAPP" as any, name: REQUIRED_TEMPLATES.order_code.name, OR: [{ channelAccountId }, { channelAccountId: null }] },
+    select: { id: true },
+  });
+  return !!row;
+}
+
 /** The public voice address, or null when it is not configured (production without VOICE_PUBLIC_URL). */
 function voiceOrigin(): string | null {
   try { return resolveVoicePublicUrl(); } catch (e) { if (e instanceof AppOriginError) return null; throw e; }
@@ -368,6 +400,8 @@ router.get("/required", authenticate, resolveTenant, requireOnboardingOrActiveTe
     const roles = requiredRolesFor({
       voiceMissedCall: await voiceMissedCallInUse(tenantId),
       websitePhoneHandoff: (await websitePhoneHandoffOn(tenantId, account.id)) || (await handoffTemplateExists(tenantId, account.id)),
+      // order_code while order verification is on, and on a number that already has it in any state.
+      orderVerification: (await orderVerificationOn(tenantId)) || (await orderCodeTemplateExists(tenantId, account.id)),
     });
     const origin = voiceOrigin();
     const names = roles.map((r) => REQUIRED_TEMPLATES[r].name);
@@ -388,6 +422,8 @@ router.get("/required", authenticate, resolveTenant, requireOnboardingOrActiveTe
           name: REQUIRED_TEMPLATES[role].name,
           language,
           category: REQUIRED_TEMPLATES[role].category,
+          // Meta fixes its text (authentication): shown, not editable.
+          editable: REQUIRED_TEMPLATES[role].category !== "AUTHENTICATION",
           state: stateOf(t),
           templateId: t?.id ?? null,
           reason: t?.rejectionReason ?? null,
