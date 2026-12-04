@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
-import { contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
+import { contactHandoverRule, askedForContact, givesContact, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -2062,6 +2062,30 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         }
       }
     }
+  }
+
+  // The owner tied a hand-over to her contact details, the reply asked for them and she gave them (2026-12-04, dev
+  // rerun of c5b7daf76, Medina cc3aadbd turn 8, c68ef30d turn 5: no hand-over, a summary written to her instead):
+  // one re-ask to hand over with a summary; still none, the turn hands over with the draft as the summary.
+  const contactRule = out && !skipModel && !out.handoff && router === "main" && askedForContact(lastBotLine) && givesContact(incoming)
+    ? contactHandoverRule(numberedRules(ownerRules)) : null;
+  if (out && contactRule) {
+    const rec: any = { rule: contactRule.id };
+    let second: { reply: string; claims: V3Claim[]; handoff: string | null } | null = null;
+    if (d.now() < deadline + 3000) {
+      messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
+      messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `She has just given the contact details you asked for, and the business's rule (${contactRule.text.slice(0, 200)}) says to hand the conversation to a person now. Thank her in one short sentence and set handoff to a summary for the person: what she is looking for and what she asked for, with the details she gave. Do not ask her anything.` });
+      const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
+      const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
+      if (a2 && typeof a2.reply === "string") second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null };
+    }
+    if (second?.handoff) { out = { ...out, ...second }; rec.outcome = "reask_handover"; }
+    else {
+      out = { ...out, reply: "", claims: [], handoff: `owner rule ${contactRule.n}: she gave the contact details the rule asks for. ${String(out.reply ?? "").replace(/\d{7,}/g, "#").slice(0, 300)}` };
+      rec.outcome = second ? "handover_after_reask" : "handover";
+    }
+    handoffWhy = null;
+    (trace as any).contactHandover = rec;
   }
 
   // A delivery question the courier cannot close (2026-11-30, replay of Teva's turn: "the order is completed, and the
