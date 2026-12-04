@@ -51,10 +51,11 @@ import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, rende
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
-import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallenge, orderGranted } from "../../order-verification.service";
+import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
 
 /** The live order verification effects. */
-const liveOrderGateDeps: OrderGateDeps = { latest: latestOrderChallenge, confirm: confirmOrderCode, start: (a) => startOrderVerification(a), granted: orderGranted };
+// Calls, not references: a test that mocks @chatcenter/shared without these exports still loads the engine.
+const liveOrderGateDeps: OrderGateDeps = { latest: (...a) => latestOrderChallengeFor(...a), confirm: (...a) => confirmOrderCode(...a), start: (a) => startOrderVerification(a), granted: (...a) => orderGranted(...a) };
 import { STORE_CODE_FACT } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";

@@ -11,7 +11,7 @@
  * The lines are fixed wording (order-verification.service ORDER_VERIFY_LINES).
  */
 import { PHONE_PROVING_CHANNELS, orderGrantScope } from "../../connectors/customer-access-guard";
-import { ORDER_VERIFY_LINES, startOrderVerification, confirmOrderCode, latestOrderChallenge, type OrderProvider } from "../../order-verification.service";
+import { ORDER_VERIFY_LINES, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, type OrderProvider } from "../../order-verification.service";
 import { orderNumberIn } from "./engine-order-ref";
 
 export type OrderGate =
@@ -21,7 +21,7 @@ export type OrderGate =
   | { kind: "verified"; scope: string };
 
 export interface OrderGateDeps {
-  latest: typeof latestOrderChallenge;
+  latest: typeof latestOrderChallengeFor;
   confirm: typeof confirmOrderCode;
   start: typeof startOrderVerification;
   granted: (tenantId: string, conversationId: string, scope: string) => Promise<boolean>;

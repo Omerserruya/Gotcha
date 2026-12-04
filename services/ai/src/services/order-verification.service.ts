@@ -228,7 +228,11 @@ export async function confirmOrderCode(tenantId: string, conversationId: string,
   return r.verified === false && (r.remainingAttempts ?? 0) > 0 ? "wrong" : "spent";
 }
 
-export { latestOrderChallenge };
+/** The conversation's order challenge of the last hour (shared). A call, not a re-export: a module that mocks
+ *  @chatcenter/shared without it still loads this one. */
+export function latestOrderChallengeFor(...a: Parameters<typeof latestOrderChallenge>): ReturnType<typeof latestOrderChallenge> {
+  return latestOrderChallenge(...a);
+}
 
 /** This conversation holds a live grant for exactly this order (scope "order:provider:ref"). */
 export async function orderGranted(tenantId: string, conversationId: string, scope: string): Promise<boolean> {
