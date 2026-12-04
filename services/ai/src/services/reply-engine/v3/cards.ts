@@ -76,7 +76,9 @@ const nameWords = (title: string): string[] =>
 const says = (reply: string, w: string) => new RegExp(`(?<![${H}\\p{L}])(?:[והבלמשכ])?${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![${H}\\p{L}])`, "iu").test(reply);
 
 /** A clause that sets a product aside ("לא מגיע ל...", "בניגוד לאלכסה", "במקום", "unlike X"): never a card from it. */
-const SETS_ASIDE = new RegExp(`(?<![${H}])(?:[וש]?לא|אין|בניגוד|במקום|לעומת|פחות|unlike|instead|rather|not)(?![${H}\\p{L}])`, "iu");
+// "במקום" sets aside only before what it replaces ("במקום הטייץ"); at a clause's end it is "in place" (2026-12-05, live
+// rerun of 4a1bcae81, Strongful c11e6efa turn 3: "...ועוזר לשמור על הטייץ במקום" lost the leggings it named).
+const SETS_ASIDE = new RegExp(`(?<![${H}])(?:[וש]?לא|אין|בניגוד|במקום(?=\\s+[${H}\\p{L}])|לעומת|פחות|unlike|instead|rather|not)(?![${H}\\p{L}])`, "iu");
 /** The words a product is referred to by ("משטח אלכסה", "הדגם אדם"). */
 const REF_NOUNS = new Set(["דגם", "דגמים", "מוצר", "מוצרים", "סט", "מארז", "ערכה", "model", "product"]);
 const PREFIX = "והבלמשכ";
@@ -229,9 +231,18 @@ export function namedByPair(reply: string, pool: ShownProduct[], incoming = ""):
     if (SETS_ASIDE.test(m[0])) continue;
     const ts = tok(m[0]);
     for (let i = 0; i + 1 < ts.length; i++) {
-      const firsts = [ts[i].w, PREFIX.includes(ts[i].w[0]) && ts[i].w.length > 2 ? ts[i].w.slice(1) : null].filter((x): x is string => !!x);
+      // Each word as said, without one prefix letter, and without a plural or construct ending (2026-12-05, live
+      // rerun of 4a1bcae81, Strongful c11e6efa turn 3: "דגם ה-V עם פסי הסיליקון" for "Astra טייץ v עם פס סיליקון").
+      const forms = (w: string) => {
+        const out = new Set<string>([w]);
+        const base = [w, PREFIX.includes(w[0]) && w.length > 2 ? w.slice(1) : null].filter((x): x is string => !!x);
+        for (const b of base) { out.add(b); const m = /^(\p{L}{2,}?)(?:ים|ות|י)$/u.exec(b); if (m && /[\u0590-\u05FF]/.test(b)) out.add(m[1]); }
+        return [...out];
+      };
+      const firsts = forms(ts[i].w);
+      const seconds = forms(ts[i + 1].w);
       for (const f of firsts) {
-        const own = owners.get(`${f} ${ts[i + 1].w}`);
+        const own = seconds.map((sw) => owners.get(`${f} ${sw}`)).find((x) => !!x);
         const k = own ? narrow(own, m[0]) : null;
         if (k !== null) { hits.push({ p: pool[k], pos: (m.index ?? 0) + ts[i].at }); break; }
       }
@@ -426,8 +437,15 @@ export function pickCards(i: PickInput): CardPick {
     at.push({ pos, ref: { productId: p.ref }, key: `id:${p.ref}` });
   }
   const byWord = namedByWord(reply, pool, String(i.incoming ?? ""));
-  for (const x of byWord) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
-  for (const x of namedByPair(reply, pool, String(i.incoming ?? ""))) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  const byPair = namedByPair(reply, pool, String(i.incoming ?? ""));
+  // A word hit whose every title word lies in a fuller title a pair named in the same clause is that product's words
+  // (2026-12-05, live rerun of 4a1bcae81, c11e6efa turn 3: "פסי הסיליקון" also named "Astra טייץ סיליקון").
+  const clauseAt = (pos: number) => [...reply.matchAll(/[^,.;:!?\n]+/g)].findIndex((m) => pos >= (m.index ?? 0) && pos < (m.index ?? 0) + m[0].length);
+  const wordsOf = (t: string) => new Set(tok(String(t ?? "").split(/\s[-–—]\s/)[0]).map((x) => x.w));
+  const insidePair = (x: { p: ShownProduct; pos: number }) => byPair.some((q) => q.p.ref !== x.p.ref && clauseAt(q.pos) === clauseAt(x.pos)
+    && [...wordsOf(x.p.title)].every((w) => wordsOf(q.p.title).has(w)));
+  for (const x of byWord) if (!insidePair(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  for (const x of byPair) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
@@ -475,6 +493,8 @@ export function pickCards(i: PickInput): CardPick {
  *     product of that kind, only when exactly one other product of the collection has it.
  * A kind is compared without a final ה/ת ("הגופייה" is "גופיית"), and with one Hebrew prefix letter.
  */
+/** A title or an ask for the short variant of a garment. */
+const SHORT_VARIANT = /(?<![\u0590-\u05FF])(?:ו|ה|ב|ל)?(?:קצר|קצרה|קצרים|קצרות|שורט|שורטס|ביקר|בייקר|טייץ\s+ברך)(?![\u0590-\u05FF])|\b(?:shorts?|biker|bike\s+shorts)\b/iu;
 export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
   const heads = pool.map((p) => headOf(p.title));
   const firstDf = new Map<string, number>();
@@ -516,7 +536,11 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
       // A draw goes to the plainest title, the fewest words (2026-12-04, dev rerun of c5b7daf76, Strongful cb20e368 turn 1:
       // "Oasis" for "טייץ לפילאטיס בשחור" carded "Oasis טייץ קצר קלאסי" before "Oasis טייץ קלאסי"); then the turn's order.
       const words = (j: number) => tok(pool[j].title).length;
-      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => score(b) - score(a) || words(a) - words(b));
+      // A short variant ("קצר", "שורט", "ביקר", "shorts") only when she asked for one (2026-12-05, live rerun of 4a1bcae81,
+      // Strongful ccd27658 and c11e6efa turn 1: "Astra" carded "Astra טייץ קצר" for "טייץ לפילאטיס" two builds running).
+      const shortAsked = SHORT_VARIANT.test([incoming, ...earlier].join(" "));
+      const isShort = (j: number) => !shortAsked && SHORT_VARIANT.test(pool[j].title) ? 1 : 0;
+      const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => isShort(a) - isShort(b) || score(b) - score(a) || words(a) - words(b));
       const norm = (t: string) => String(t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
       const pos = String(reply).toLowerCase().indexOf(c);
       if (ks.length && ks.filter((j) => norm(pool[j].title) === norm(pool[ks[0]].title)).length === 1) hits.push({ p: pool[ks[0]], pos: pos >= 0 ? pos : 0 });

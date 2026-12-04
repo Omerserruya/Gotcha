@@ -64,3 +64,25 @@ describe("★ a bare collection, her words even: the plainest title (dev rerun o
     expect(n).not.toContain("Oasis טייץ קצר קלאסי");
   });
 });
+
+describe("★ the live rerun of 4a1bcae81: cards", () => {
+  // The turn's order puts the shorts first, as the store's search did.
+  const P2 = ["Astra טייץ קצר", "Astra טייץ סיליקון", "Astra טייץ v עם פס סיליקון", "Astra טייץ מתרחב עם V אחורי", "Astra גופייה קלאסית", "Brush טייץ כיווצים", "Brush טייץ קצר כיווצים"]
+    .map((title, k) => ({ ref: String(3000 + k), title }));
+  const pk = (reply: string, incoming: string, earlier: string[] = []) => pickCards({ reply, shown: P2, catalogue: null, sources: new Map(), claims: [], hosts: new Set(), incoming, earlier, focus: null } as any).named;
+  it("ccd27658 turn 1: 'Astra' for 'מחפשת טייץ לפילאטיס בשחור' is full length, not the shorts", () => {
+    const n = pk("לפילאטיס Astra מתאים במיוחד: בד קליל, רך ומחטב.", "מחפשת טייץ לפילאטיס בשחור");
+    expect(n).toHaveLength(1);
+    expect(n[0]).not.toMatch(/קצר/);
+  });
+  it("she asks for shorts: the shorts", () => {
+    expect(pk("לפילאטיס Astra מתאים במיוחד.", "מחפשת טייץ קצר לפילאטיס")).toEqual(["Astra טייץ קצר"]);
+  });
+  it("c11e6efa turn 3: 'דגם ה-V עם פסי הסיליקון ... במקום, והטייץ המתרחב עם V אחורי': both, and not the plain silicone", () => {
+    const n = pick("כן, יש כמה דגמי טייץ Astra. לאימוני כוח, דגם ה-V עם פסי הסיליקון מחטב ועוזר לשמור על הטייץ במקום, והטייץ המתרחב עם V אחורי עשוי בד רך, אוסף ומחטב.", "יש לכם Astra טייץ?");
+    expect(n).toEqual(["Astra טייץ v עם פס סיליקון", "Astra טייץ מתרחב עם V אחורי"]);
+  });
+  it("'במקום' before what it replaces still sets the clause aside", () => {
+    expect(pick("במקום Oasis טייץ קלאסי, הייתי לוקחת Astra טייץ סיליקון.", "")).toEqual(["Astra טייץ סיליקון"]);
+  });
+});

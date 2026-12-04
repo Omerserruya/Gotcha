@@ -78,3 +78,9 @@ describe("★ a colour called missing with no variations read (dev rerun of c5b7
   it.each(["לגבי הצבע השחור, הוא לא מופיע במידע שמצאתי עבור החלקים העליונים של Oasis.", "אין לי מידע על המידות של הגופייה.", "The colour black is not listed in the information for these tops."])("%s", (r) => expect(variantUnread(r)).toBe(true));
   it.each(["יש בשחור במידה M.", "המשלוח לא מופיע באתר.", "אין מידע על זמני המשלוח.", "יש קמח תורמוס במשקל, לבן מתוק לא מופיע.", "בנדנה בצבע ג׳ינס לא מופיעה, יש בפוקסיה."])("not: %s", (r) => expect(variantUnread(r)).toBe(false));
 });
+
+describe("★ 'here are' with names-only titles (live rerun of 4a1bcae81, Medina c16e62a7 turn 4)", () => {
+  const titles = ["LIEL", "COCO", "DANIELLA"];
+  it("the dresses shown 'here' with no name", () => expect(promisesProducts("הנה עוד שמלות עם תחרה ומחוך, כולל דגם עם צווארון גבוה ודגם סטרפלס.", titles)).toBeTruthy());
+  it.each(["הנה הפרטים לתיאום:", "הנה שעות הפעילות של הסטודיו.", "הנה כמה סניפים קרובים."])("not information: %s", (r) => expect(promisesProducts(r, titles)).toBeNull());
+});

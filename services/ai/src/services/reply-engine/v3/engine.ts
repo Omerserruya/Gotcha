@@ -925,7 +925,7 @@ export const BUSINESS_FACTS_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:ש�
 /** Her need or an ask to see: a preference verb, or a see/show word. */
 export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
-export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|XXS|XS|S|M|L|XL|XXL)\b/u;
+export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים|שחור|שחורה|לבן|לבנה|חום|חומה|אדום|אדומה|כחול|כחולה|ירוק|ירוקה|ורוד|ורודה|אפור|אפורה|סגול|סגולה|צהוב|צהובה|כתום|כתומה|בז׳|בז'|נוד|זית|בורדו|מוקה|תכלת|קרם)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|black|white|brown|red|blue|green|pink|grey|gray|beige|navy|XXS|XS|S|M|L|XL|XXL)\b/u;
 export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
 /** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
 export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>, factsSearch?: (q: string) => Promise<string>): Promise<string> {
@@ -1129,6 +1129,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The products the last reply showed: the shown items with the latest time.
   const offeredNow = ((state.offeredItems ?? []) as any[]);
   const lastAt = offeredNow.length ? String(offeredNow.at(-1)?.at ?? "") : "";
+  const lastReplyItems: ShownProduct[] = lastAt ? offeredNow.filter((o) => String(o?.at ?? "") === lastAt && o?.ref && o?.title).map((o) => ({ ref: String(o.ref), title: String(o.title) }) as ShownProduct) : [];
   const lastReplyShown = lastAt ? offeredNow.filter((o) => String(o?.at ?? "") === lastAt).map((o) => String(o?.ref ?? "")).filter((r) => /^\d+$/.test(r)) : [];
   // A turn with no words (a sticker, "[Unknown message]") after a real question (2026-11-26, replay: Teva's nuts turn
   // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
@@ -1790,6 +1791,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const shows = !o.handoff && namedInReply(o.reply, pf.shown).length === 0 ? promisesProducts(o.reply, pf.shown.map((x) => x.title)) : null;
       if (shows) st.push(`the reply says "${shows.slice(0, 40)}" but names none of the products: name the ones you mean by their names from the context, or do not say "here are"`);
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
+      // A size or colour ask after a reply that showed several products, answered naming none of them (2026-12-05, live
+      // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
+      // which one, by its name, so its card can follow.
+      if (!o.handoff && VARIANT_ASK.test(incoming) && lastReplyItems.length >= 2 && namedInReply(o.reply, lastReplyItems).length === 0) st.push(`the customer asks about a size or colour after you showed several products (${lastReplyItems.map((x) => x.title).slice(0, 3).join(" | ")}): say which of them by its name in the answer`);
       if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
@@ -1850,7 +1855,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
-    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products|asks whether to search or check|a colour or size is not in the information)/.test(String(f.reason ?? "")));
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products|asks whether to search or check|a colour or size is not in the information|say which of them by its name)/.test(String(f.reason ?? "")));
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
@@ -2508,6 +2513,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const inPlay = pick.refs.map((r) => (r.productId ? pool.get(r.productId) : undefined)).filter((p): p is ShownProduct => !!p?.title);
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
+  // "Here are" products and no card came (2026-12-05, live rerun of 4a1bcae81, Medina c16e62a7 turn 4: "הנה עוד שמלות
+  // עם תחרה ומחוך, כולל דגם עם צווארון גבוה..." went with nothing shown): the "here are" sentence goes when the rest
+  // still says something; never a line pointing at cards that are not there.
+  if (reply && !handoff && !skipModel && router === "main" && !("refs" in cardChoice && cardChoice.refs.length)) {
+    const shows = promisesProducts(reply, []);
+    if (shows) {
+      const parts = reply.match(/[^.!?\n]+[.!?]*\s*/g) ?? [reply];
+      const rest = parts.filter((x) => !x.includes(shows)).join("").trim();
+      if (rest.split(/\s+/).filter(Boolean).length >= 3) { reply = rest; out = out ? { ...out, reply: rest } : out; (trace as any).showsNoCardCut = shows.slice(0, 40); }
+      else (trace as any).showsNoCard = shows.slice(0, 40);
+    }
+  }
   const namedNow = reply ? namedInReply(reply, pf.shown) : [];
   // None named and exactly ONE product in what the model saw, answered (not handed over, not "not stated" or "not
   // there"): the answer is about it, so it is in play (the Supervisor, 2026-11-28, Teva: the model saw only the lupin
