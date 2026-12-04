@@ -76,3 +76,25 @@ export function asksForGiven(reply: string, facts: Record<string, unknown> | nul
   }
   return null;
 }
+
+/**
+ * "Here are" products with none named (2026-12-04, Supervisor's dev demo, Medina turn 4: "הנה עוד שמלות עם תחרה
+ * ומחוך..." and no card, because no product was named). "הנה"/"here are" followed, within two words, by a plural
+ * product word: a generic one (דגמים, מוצרים, פריטים, אפשרויות) or a plural whose stem starts a word of the turn's
+ * product names ("שמלות" beside "שמלת כלה COCO"). Null when it names a product (the caller checks that) or says none.
+ */
+const SHOW_HE = /(?<![֐-׿])(?:הנה|הינה)((?:\s+[֐-׿"'״׳A-Za-z0-9-]+){1,3})/gu;
+const GENERIC_PLURAL = new Set(["דגמים", "מוצרים", "פריטים", "אפשרויות", "סגנונות", "צבעים", "מידות"]);
+export function promisesProducts(reply: string, titles: string[]): string | null {
+  const titleWords = titles.flatMap((t) => String(t ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length >= 3);
+  for (const m of String(reply ?? "").matchAll(SHOW_HE)) {
+    const words = m[1].trim().split(/\s+/).map((w) => w.replace(/^[ה]/u, ""));
+    for (const w of words.slice(0, 3)) {
+      if (GENERIC_PLURAL.has(w)) return m[0].trim();
+      const pl = /^([֐-׿]{2,})(?:ות|ים)$/u.exec(w);
+      if (pl && titleWords.some((t) => t.startsWith(pl[1]))) return m[0].trim();
+    }
+  }
+  const en = /\bhere (?:are|is) (?:some|a few|more|several|our)\b[^.!?]*/i.exec(String(reply ?? ""));
+  return en ? en[0] : null;
+}

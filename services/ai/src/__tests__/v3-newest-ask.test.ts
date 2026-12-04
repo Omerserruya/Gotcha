@@ -40,3 +40,16 @@ describe("★ a detail already given is not asked again", () => {
     expect(asksForGiven("מה מספר הטלפון שלך?", {})).toBeNull();
   });
 });
+
+import { promisesProducts } from "../services/reply-engine/v3/newest-ask";
+describe("★ 'here are' products with none named (Medina turn 4)", () => {
+  const titles = ["שמלת כלה COCO", "שמלת כלה DANIELLA"];
+  it("'הנה עוד שמלות' beside dress titles", () => {
+    expect(promisesProducts("וואו, בטח! הנה עוד שמלות עם תחרה ומחוך, כולל דגם נסיכה רומנטי.", titles)).toMatch(/^הנה עוד שמלות/);
+  });
+  it("a generic plural: 'הנה כמה דגמים'", () => expect(promisesProducts("הנה כמה דגמים שיכולים להתאים.", [])).not.toBeNull());
+  it("not products: 'הנה הפרטים', 'הנה הקישור'", () => {
+    expect(promisesProducts("הנה הפרטים של ההזמנה שלך.", titles)).toBeNull();
+    expect(promisesProducts("הנה הקישור לפורטל ההחלפות.", titles)).toBeNull();
+  });
+});

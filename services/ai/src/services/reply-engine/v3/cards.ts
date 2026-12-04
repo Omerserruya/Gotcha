@@ -128,14 +128,18 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
   for (const p of pool) for (const w of new Set(tok(p.title).map((x) => x.w).filter(letters))) titleDf.set(w, (titleDf.get(w) ?? 0) + 1);
   const storeNouns = new Set([...titleDf.keys()].filter((w) => n >= 4 && (titleDf.get(w) ?? 0) / n >= 0.6 && !brand.has(w)));
   const clauses = [...String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)].map((m) => ({ text: m[0], at: m.index ?? 0 })).filter((c) => !SETS_ASIDE.test(c.text));
-  const hits: Array<{ p: ShownProduct; word: string; pos: number; score: number }> = [];
+  // Collections: a first word that starts two names or more ("Astra טייץ ...", "Oasis חזיית ..."), as namedByCollection.
+  const startDf = new Map<string, number>();
+  for (const h of heads) if (h[0] && h.length >= 2) startDf.set(h[0], (startDf.get(h[0]) ?? 0) + 1);
+  const collections = new Set([...startDf.keys()].filter((w) => (startDf.get(w) ?? 0) >= 2 && !GENERIC.has(w)));
+  const hits: Array<{ p: ShownProduct; word: string; pos: number; score: number; clause: number; words: string[] }> = [];
   pool.forEach((p, k) => {
     const head = heads[k];
     const model = cores[k].filter((w) => !qualifier.has(w) && !GENERIC.has(w) && !storeNouns.has(w));
     const quals = cores[k].filter((w) => qualifier.has(w));
     if (!model.length) return;
     if (!head.some((w) => brand.has(w)) && head.length < 2) return;
-    for (const c of clauses) {
+    for (const [ci, c] of clauses.entries()) {
       const ts = tok(c.text);
       const at = (w: string) => ts.findIndex((t) => same(t.w, w));
       const idx = model.map(at);
@@ -151,10 +155,26 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
       const said = new Set(cores[k].filter((w) => at(w) >= 0)).size;
       const score = (whole ? 100 : 0) + said * 10 + (quals.length ? 0 : 1);
       const pos = c.at + ts[Math.min(...idx)].at;
-      hits.push({ p, word: model.join(" "), pos, score });
+      // The clause names another collection and not this one's (2026-12-04, Supervisor's dev demo, Strongful c14a4e3f
+      // turn 3: "חזיית ספורט תומכת מבד Astra" carded "Oasis חזיית ספורט תומכת"): the named collection's product that
+      // has these same words is the one, when exactly one does; else none.
+      const own = head[0];
+      const others = collections.has(own) && at(own) < 0 ? [...collections].filter((x) => x !== own && at(x) >= 0) : [];
+      if (others.length) {
+        const subs = pool.map((_, j) => j).filter((j) => others.includes(heads[j][0]) && model.every((w) => heads[j].some((h) => same(h, w) || h === w)));
+        if (subs.length === 1) hits.push({ p: pool[subs[0]], word: model.join(" "), pos, score, clause: ci, words: model });
+        break;
+      }
+      hits.push({ p, word: model.join(" "), pos, score, clause: ci, words: model });
       break;
     }
   });
+  // Named only by words inside a fuller name said in the same clause (2026-12-04, Supervisor's dev demo, Strongful
+  // c352c094 turn 3: "ה-Astra טייץ V עם פס סיליקון" also carded "Astra טייץ סיליקון" by its one word "סיליקון").
+  const inside = (h: (typeof hits)[number]) => hits.some((o) => o !== h && o.p.ref !== h.p.ref && o.clause === h.clause && o.score > h.score
+    && h.words.every((w) => headOf(o.p.title).some((x) => same(x, w) || x === w)));
+  const kept = hits.filter((h) => !inside(h));
+  hits.length = 0; hits.push(...kept);
   // One product per model at one place: the best score; a true tie names none.
   const out: Array<{ p: ShownProduct; word: string; pos: number }> = [];
   const byPlace = new Map<string, typeof hits>();
@@ -165,6 +185,36 @@ export function namedByWord(reply: string, pool: ShownProduct[]): Array<{ p: Sho
     if (lead.length === 1) out.push({ p: lead[0].p, word: lead[0].word, pos: lead[0].pos });
   }
   return out;
+}
+
+/**
+ * A pair of words that follow each other in exactly one product's name, said together in a clause (2026-12-04,
+ * Supervisor's dev demo, Strongful c352c094 turn 3: "גזרת פלייר עם V אחורי" is "Astra טייץ מתרחב עם V אחורי", the only
+ * name with "V אחורי"). One word of the pair has three letters or more and is not a joining or generic word.
+ */
+export function namedByPair(reply: string, pool: ShownProduct[]): Array<{ p: ShownProduct; pos: number }> {
+  const strong = (w: string) => /\p{L}{3,}/u.test(w) && !GENERIC.has(w) && !JOINING.has(w);
+  const pairsOf = (title: string) => {
+    const ws = tok(String(title ?? "").split(/\s[-–—]\s/)[0]).map((x) => x.w);
+    const out = new Set<string>();
+    for (let i = 0; i + 1 < ws.length; i++) if (strong(ws[i]) || strong(ws[i + 1])) out.add(`${ws[i]} ${ws[i + 1]}`);
+    return out;
+  };
+  const owners = new Map<string, number[]>();
+  pool.forEach((p, k) => { for (const pr of pairsOf(p.title)) owners.set(pr, [...(owners.get(pr) ?? []), k]); });
+  const hits: Array<{ p: ShownProduct; pos: number }> = [];
+  for (const m of String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)) {
+    if (SETS_ASIDE.test(m[0])) continue;
+    const ts = tok(m[0]);
+    for (let i = 0; i + 1 < ts.length; i++) {
+      const firsts = [ts[i].w, PREFIX.includes(ts[i].w[0]) && ts[i].w.length > 2 ? ts[i].w.slice(1) : null].filter((x): x is string => !!x);
+      for (const f of firsts) {
+        const own = owners.get(`${f} ${ts[i + 1].w}`);
+        if (own && own.length === 1) { hits.push({ p: pool[own[0]], pos: (m.index ?? 0) + ts[i].at }); break; }
+      }
+    }
+  }
+  return hits;
 }
 
 /**
@@ -269,6 +319,7 @@ export function namedInReply(reply: string, pool: ShownProduct[]): ShownProduct[
     hits.push({ p, pos: r.indexOf(t) >= 0 ? r.indexOf(t) : r.indexOf(t.split(/\s+/).slice(0, 3).join(" ")) });
   }
   for (const x of namedByWord(r, pool)) hits.push({ p: x.p, pos: x.pos });
+  for (const x of namedByPair(r, pool)) hits.push(x);
   if (!hits.length) for (const x of namedByHead(r, pool)) hits.push(x);
   hits.sort((a, b) => a.pos - b.pos);
   const seen = new Set<string>();
@@ -351,6 +402,7 @@ export function pickCards(i: PickInput): CardPick {
   }
   const byWord = namedByWord(reply, pool);
   for (const x of byWord) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  for (const x of namedByPair(reply, pool)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
