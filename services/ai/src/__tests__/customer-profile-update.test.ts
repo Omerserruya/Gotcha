@@ -39,6 +39,8 @@ function identity(over: Partial<RequesterIdentity> = {}): RequesterIdentity {
     customerIds: new Set(),
     conversationId: "conv_1",
     channelSenderId: "972545680665",
+    // A WhatsApp sender: the channel proved the phone (an IG/Messenger id is no phone, 2026-12-04).
+    senderIsPhone: true,
     ...over,
   };
 }
@@ -55,6 +57,10 @@ describe("ownership is derived, never accepted", () => {
 
   it("falls back to the FULL authenticated sender, never a truncated suffix", () => {
     expect(deriveSelfSelector(identity())).toEqual({ phone: "+972545680665" });
+  });
+
+  it("an Instagram or Messenger sender id is never a phone to look up by", () => {
+    expect(deriveSelfSelector(identity({ phoneSuffixes: new Set(), channelSenderId: "1784012345678901", senderIsPhone: false }))).toBeNull();
   });
 
   it("refuses to derive anything when the channel proved nothing", () => {
