@@ -116,5 +116,27 @@
       "no_number": "No connected WhatsApp number can reach WhatsApp for this. Connect one in Channels.",
       "unreachable": "WhatsApp didn’t answer, so nothing changed. Try again in a moment."
     }
+  },
+  "metaReason": {
+    "code": {
+      "ABUSIVE_CONTENT": "Meta flagged the content as abusive.",
+      "INCORRECT_CATEGORY": "The category doesn’t match the template’s content.",
+      "INVALID_FORMAT": "The template’s format isn’t valid, for example its variables or buttons.",
+      "PROMOTIONAL": "The content is promotional, which this kind of template can’t be.",
+      "SCAM": "Meta flagged the template as a possible scam.",
+      "TAG_CONTENT_MISMATCH": "The content doesn’t match the template’s type.",
+      "NONE": "Meta didn’t give a reason."
+    },
+    "state": {
+      "PAUSED": "Meta paused the template.",
+      "DISABLED": "Meta disabled the template.",
+      "FLAGGED": "Meta flagged the template for review."
+    },
+    "suggested": "Meta suggests the category {category}.",
+    "category": {
+      "MARKETING": "Marketing",
+      "UTILITY": "Utility",
+      "AUTHENTICATION": "Authentication"
+    }
   }
 }

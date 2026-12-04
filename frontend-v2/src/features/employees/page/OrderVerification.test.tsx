@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { employeeSchema } from '@/api/contracts/employees';
 import employees from '@/i18n/messages/en/employees.json';
 import heEmployees from '@/i18n/messages/he/employees.json';
+import templates from '@/i18n/messages/en/templates.json';
+import heTemplates from '@/i18n/messages/he/templates.json';
 
 /* ★ Nothing here reaches a server: both actions are spies. A submit is a real Meta write. */
 const actions = vi.hoisted(() => ({
@@ -50,7 +52,11 @@ const show = (
   render(
     <NextIntlClientProvider
       locale={locale}
-      messages={{ employees: locale === 'en' ? employees : heEmployees }}
+      messages={
+        locale === 'en'
+          ? { employees, templates }
+          : { employees: heEmployees, templates: heTemplates }
+      }
     >
       <OrderVerification
         enabled={props.enabled ?? true}
@@ -123,11 +129,21 @@ describe('★★ how the code goes out, per template state', () => {
     },
   );
 
-  it('rejected: Meta’s reason in Meta’s words', () => {
-    show({ available: available(number('rejected', { templateReason: 'INVALID_FORMAT' })) });
+  it('rejected: Meta’s reason in words, never the raw code', () => {
+    show({ available: available(number('rejected', { templateReason: 'INCORRECT_CATEGORY' })) });
     expect(screen.getByTestId('profile-order-verify-reason')).toHaveTextContent(
-      'Meta’s reason: INVALID_FORMAT',
+      'Meta’s reason: The category doesn’t match the template’s content.',
     );
+    expect(screen.getByTestId('profile-order-verify-reason')).not.toHaveTextContent(
+      'INCORRECT_CATEGORY',
+    );
+  });
+
+  it('rejected, Hebrew, a code no list knows: kept as written, isolated left to right', () => {
+    show({ available: available(number('rejected', { templateReason: 'NEW_META_CODE' })) }, 'he');
+    const raw = screen.getByTestId('profile-order-verify-reason').querySelector('bdi');
+    expect(raw).toHaveAttribute('dir', 'ltr');
+    expect(raw).toHaveTextContent('NEW_META_CODE');
   });
 
   it('no WhatsApp number: email only, and the way to connect one', () => {

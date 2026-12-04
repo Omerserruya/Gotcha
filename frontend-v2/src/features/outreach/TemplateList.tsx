@@ -10,6 +10,7 @@ import {
   type TemplateGroup,
   type TemplateStance,
 } from '@/api/contracts/templates';
+import { metaReasonText } from '@/features/channels/meta-reason';
 import { Link } from '@/i18n/navigation';
 
 import { DeleteTemplate } from './DeleteTemplate';
@@ -374,7 +375,12 @@ export async function RejectedCard({ groups }: { readonly groups: readonly Templ
       <p className={styles.tplRejectedTitle}>{t('rejected.title', { name: rejected.name })}</p>
       <p className={styles.tplRejectedBody} data-testid={`reason-${rejected.primary.id}`}>
         {rejected.primary.rejectionReason
-          ? t('rejectedBecause', { reason: rejected.primary.rejectionReason })
+          ? t('rejectedBecause', {
+              // Meta's code in words; its own text isolated LTR (meta-reason.ts).
+              reason: metaReasonText(rejected.primary.rejectionReason, (key, values) =>
+                t(`metaReason.${key}` as 'metaReason.suggested', values as never),
+              ),
+            })
           : t('rejected.noReason')}
       </p>
       <div className={styles.tplActions}>

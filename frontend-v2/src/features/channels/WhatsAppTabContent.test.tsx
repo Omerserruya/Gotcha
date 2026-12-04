@@ -116,7 +116,8 @@ describe('★★ 13b · Templates', () => {
       expect(screen.getByTestId('tab-required')).toHaveTextContent('Required templates');
       expect(screen.getByTestId('required-state-reopen-en')).toHaveTextContent('Rejected');
       expect(screen.getByTestId('required-reason-reopen-en')).toHaveTextContent(
-        "Meta's reason: [PAUSED] Low quality",
+        // The bracketed Meta state in words; Meta's own text after it, as written.
+        "Meta's reason: Meta paused the template. Low quality",
       );
       expect(screen.getByTestId('required-body-reopen-en')).toHaveValue('Hi {{1}}');
       expect(screen.getByTestId('required-outreach-followup-en')).toHaveAttribute(

@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requiredTemplatesSchema } from '@/api/contracts/required-templates';
 import en from '@/i18n/messages/en/channels.json';
 import he from '@/i18n/messages/he/channels.json';
+import templatesEn from '@/i18n/messages/en/templates.json';
+import templatesHe from '@/i18n/messages/he/templates.json';
 
 /* ★ Nothing here reaches a server: both actions are spies. A submit is a real Meta write. */
 const actions = vi.hoisted(() => ({
@@ -58,7 +60,14 @@ const data = (over: Record<string, unknown> = {}) =>
 
 const show = (initial = data(), locale: 'en' | 'he' = 'en') =>
   render(
-    <NextIntlClientProvider locale={locale} messages={{ channels: locale === 'en' ? en : he }}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={
+        locale === 'en'
+          ? { channels: en, templates: templatesEn }
+          : { channels: he, templates: templatesHe }
+      }
+    >
       <RequiredTemplates initial={initial} />
     </NextIntlClientProvider>,
   );
@@ -133,7 +142,7 @@ describe('★★ each role: its purpose, its text, its state', () => {
   it('a rejected one: Meta’s reason, its text to fix', () => {
     show(data({ items: [item({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
     expect(screen.getByTestId('required-reason-reopen-en')).toHaveTextContent(
-      "Meta's reason: INVALID_FORMAT",
+      "Meta's reason: The template’s format isn’t valid, for example its variables or buttons.",
     );
     expect(screen.getByTestId('required-body-reopen-en')).toBeEnabled();
   });
@@ -429,7 +438,9 @@ describe('★★ order_code (03.12): Meta writes its text - shown, never edited,
   it('★ Send, after the confirm, sends it with no body and no button; the editable one keeps its text', async () => {
     actions.saveRequiredTemplate.mockResolvedValue({ ok: true, submitted: true });
     show(data({ items: [item(), orderCode({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
-    expect(screen.getByTestId('required-reason-order_code-en')).toHaveTextContent('INVALID_FORMAT');
+    expect(screen.getByTestId('required-reason-order_code-en')).toHaveTextContent(
+      'The template’s format isn’t valid',
+    );
     await userEvent.click(screen.getByTestId('required-submit'));
     expect(actions.saveRequiredTemplate).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId('required-confirm-yes'));

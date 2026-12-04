@@ -5,7 +5,7 @@ import { useState, useTransition } from 'react';
 
 import type { Employee } from '@/api/contracts/employees';
 import { isTemplateLanguage, stateOfItem } from '@/api/contracts/required-templates';
-import { UserText } from '@/design-system/primitives/text/UserText';
+import { MetaReason } from '@/features/channels/MetaReason';
 import {
   loadRequiredTemplates,
   saveRequiredTemplate,
@@ -139,7 +139,7 @@ export function OrderVerification({
               </p>
               {shown === 'rejected' && whatsapp.templateReason ? (
                 <p className={styles.quiet} data-testid="profile-order-verify-reason">
-                  {t('reason')} <UserText>{whatsapp.templateReason}</UserText>
+                  {t('reason')} <MetaReason reason={whatsapp.templateReason} />
                 </p>
               ) : null}
               {shown !== 'approved' ? (

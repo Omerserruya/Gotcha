@@ -24,6 +24,7 @@ import {
   type RequiredSaveResult,
 } from './required-templates-actions';
 import styles from './Channels.module.css';
+import { MetaReason } from './MetaReason';
 
 type Outcome =
   | { readonly kind: 'saved' | 'submitted' }
@@ -263,7 +264,7 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
                     className={styles.reqReason}
                     data-testid={`required-reason-${item.role}-${item.language}`}
                   >
-                    {t('reason')} <UserText>{item.reason}</UserText>
+                    {t('reason')} <MetaReason reason={item.reason} />
                   </span>
                 ) : null}
                 {outcome ? (

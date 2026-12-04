@@ -116,5 +116,27 @@
       "no_number": "אין מספר WhatsApp מחובר שיכול להגיע ל‑WhatsApp בשביל זה. חברו מספר בערוצים.",
       "unreachable": "WhatsApp לא ענתה, אז שום דבר לא השתנה. נסו שוב עוד רגע."
     }
+  },
+  "metaReason": {
+    "code": {
+      "ABUSIVE_CONTENT": "Meta סימנה את התוכן כפוגעני.",
+      "INCORRECT_CATEGORY": "הקטגוריה לא מתאימה לתוכן של התבנית.",
+      "INVALID_FORMAT": "המבנה של התבנית לא תקין, למשל המשתנים או הכפתורים.",
+      "PROMOTIONAL": "התוכן שיווקי, ותבנית מהסוג הזה לא יכולה להיות שיווקית.",
+      "SCAM": "Meta סימנה את התבנית כחשד להונאה.",
+      "TAG_CONTENT_MISMATCH": "התוכן לא מתאים לסוג התבנית.",
+      "NONE": "Meta לא ציינה סיבה."
+    },
+    "state": {
+      "PAUSED": "Meta השהתה את התבנית.",
+      "DISABLED": "Meta השביתה את התבנית.",
+      "FLAGGED": "Meta סימנה את התבנית לבדיקה."
+    },
+    "suggested": "Meta מציעה את הקטגוריה {category}.",
+    "category": {
+      "MARKETING": "שיווק",
+      "UTILITY": "שירות",
+      "AUTHENTICATION": "אימות"
+    }
   }
 }

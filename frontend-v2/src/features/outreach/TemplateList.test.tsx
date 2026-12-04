@@ -239,6 +239,25 @@ describe('★ the rejection, and what is worth knowing', () => {
     expect(card).toHaveTextContent('Promotional content in a utility template');
   });
 
+  it('★ Meta’s code in words, never the raw code; an unknown one isolated LTR', async () => {
+    const card = async (rejectionReason: string) => {
+      const { unmount } = render(
+        await RejectedCard({
+          groups: templateGroups([
+            template({ id: 't4', name: 'Restock', status: 'REJECTED', rejectionReason }),
+          ]),
+        }),
+      );
+      const text = screen.getByTestId('template-rejected').textContent ?? '';
+      unmount();
+      return text;
+    };
+    const known = await card('INCORRECT_CATEGORY');
+    expect(known).toContain('The category doesn’t match the template’s content.');
+    expect(known).not.toContain('INCORRECT_CATEGORY');
+    expect(await card('NEW_META_CODE')).toContain('\u2066NEW_META_CODE\u2069');
+  });
+
   it('⚠ nothing rejected: no card - a pink card announcing nothing would alarm', async () => {
     const { container } = render(
       <>{await RejectedCard({ groups: templateGroups([template()]) })}</>,
