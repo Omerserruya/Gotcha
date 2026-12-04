@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
-import { contactHandoverRule, askedForContact, givesContact, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
+import { contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -2053,11 +2053,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           }
           // Every broken rule says not to hand over for it (forbidsHandover): a hand-over would break it. The draft the
           // claim check passed goes (the second when it checks out, else the first), marked (2026-12-03, b8ad replay).
-          if (!sent && verdict.broken.every((b) => forbidsHandover(b.rule))) {
+          if (!sent && verdict.broken.every((b) => forbidsHandover(b.rule) || missedStepOnly(b))) {
             const keep = second && claimsOk(second) ? second : out;
             out = keep;
             sent = true;
-            rec.outcome = keep === second ? "reask_sent_rule_forbids_handover" : "sent_rule_forbids_handover";
+            const stepOnly = !verdict.broken.every((b) => forbidsHandover(b.rule));
+            rec.outcome = keep === second ? (stepOnly ? "reask_sent_missed_step" : "reask_sent_rule_forbids_handover") : (stepOnly ? "sent_missed_step" : "sent_rule_forbids_handover");
           }
           if (!sent) {
             out = { ...out, reply: "", claims: [], handoff: ruleHandoff(verdict.broken[0]) };
@@ -2274,7 +2275,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const bare = (t: string) => t.replace(/[.!?]+$/, "").trim();
   const sentNow = reply;
   const cutFrom = sentNow ? modelDrafts.find((dr) => dr !== sentNow && split(sentNow).every((x) => dr.includes(bare(x)))) : undefined;
-  if (!handoff && out && !skipModel && reply && cutFrom && router === "main") {
+  // A leftover needs something earlier (2026-12-04, Supervisor's 3x replay of d8d0bb758, c58080fe turn 1: "only a
+  // leftover from an earlier message remained" on the first message): an earlier customer message and a bot reply.
+  const earlierAsk = inboundAll.some((m) => String(m ?? "").trim() && String(m ?? "").trim() !== String(incoming ?? "").trim() && !String(incoming ?? "").includes(String(m ?? "").trim()));
+  if (!handoff && out && !skipModel && reply && cutFrom && router === "main" && earlierAsk && botLines.length > 0) {
     if (cutLosesNewest(split(cutFrom), split(reply), incoming)) {
       (trace as any).cutLostNewest = true;
       handoff = "missing_fact: what the customer just asked is not stated (only a leftover from an earlier message remained)";

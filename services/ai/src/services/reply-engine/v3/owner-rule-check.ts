@@ -1,3 +1,4 @@
+import { contentStems } from "./newest-ask";
 /**
  * The owner's rules beat the knowledge and the catalogue, checked on the draft (2026-12-02, Omer: "the knowledge wins
  * over the rules, and it should be the other way around"; Alea: the employee's rule "לא לתת מחירים של התקנה בלי לבדוק
@@ -317,4 +318,21 @@ export function askedForContact(lastBotLine: string): boolean {
 export function givesContact(incoming: string): boolean {
   const t = String(incoming ?? "");
   return /(?:\+?\d[\d\s-]{6,}\d)/.test(t) && (t.replace(/\D/g, "").length >= 7) || /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(t);
+}
+
+/**
+ * A missed step, not a forbidden thing said (2026-12-04, Supervisor's 3x replay of d8d0bb758, Medina ccf5d0f0 turn 6:
+ * "כשכלה רוצה לקבוע פגישה: לתת את שעות הפעילות ... ולשאול באיזה יום ושעה ... לא לאשר מועד בעצמך" was judged broken
+ * after the repeat check cut the hours already given; the re-ask broke it again and the last resort handed over). The
+ * rule's "don't" clauses are what a person guards; when no sentence the judge quoted touches one (no quote at all, or
+ * no content word shared), a step was left out: the checked draft goes, never a person.
+ */
+export function missedStepOnly(b: BrokenRule): boolean {
+  if (b.rule.source !== "rule" || CHECK_FIRST.test(b.rule.text)) return false;
+  const clauses = b.rule.text.split(/[.,;:!?\n]+/).filter((c) => NEGATION.test(c));
+  if (!clauses.length || !b.sentences.length) return true;
+  const guarded = clauses.flatMap((c) => [...contentStems(c)]);
+  // Prefix stripping is uneven ("משלוח" -> "לוח", "המשלוח" -> "שלוח"): a stem that ends the other counts.
+  const meet = (a: string, b2: string) => a === b2 || (a.length >= 3 && b2.length >= 3 && (a.endsWith(b2) || b2.endsWith(a)));
+  return !b.sentences.some((q) => [...contentStems(q)].some((w) => guarded.some((g) => meet(w, g))));
 }
