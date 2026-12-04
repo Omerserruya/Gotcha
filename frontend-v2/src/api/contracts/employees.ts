@@ -184,6 +184,39 @@ export const employeeSchema = z.object({
     .nullable()
     .catch(null)
     .default(null),
+  /**
+   * Order verification by code (Omer, 03.12; Backend 929aa4ce3): on channels
+   * that prove no identity, a code to the phone or email stored on the order
+   * before the order is shown. `null`: a service that does not send it - the
+   * section is not drawn and nothing is saved.
+   */
+  orderVerification: z
+    .object({ enabled: z.boolean().catch(false) })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /**
+   * What carries the code: the WhatsApp number's order_code template (`null`:
+   * no WhatsApp number connected), and email always. `null` here: not said.
+   */
+  orderVerificationAvailable: z
+    .object({
+      whatsapp: z
+        .object({
+          channelAccountId: z.string(),
+          /** The required-templates states; anything else reads as `unknown`. */
+          template: z.string().catch('unknown'),
+          templateReason: z.string().nullable().catch(null).default(null),
+          ready: z.boolean().catch(false),
+        })
+        .nullable()
+        .catch(null)
+        .default(null),
+      email: z.boolean().catch(true).default(true),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
   /** `{ role, responsibility, … }` - the responsibility is 07's subline. */
   identity: z
     .object({ responsibility: z.string().nullable().catch(null).default(null) })

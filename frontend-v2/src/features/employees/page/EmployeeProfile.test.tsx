@@ -30,6 +30,13 @@ vi.mock('../actions', () => ({
 }));
 
 vi.mock('./tool-level-actions', () => ({ setEmployeeToolLevel: vi.fn() }));
+// Order verification's send to Meta: never from here (OrderVerification.test covers it).
+vi.mock('@/features/channels/required-templates-actions', () => ({
+  loadRequiredTemplates: vi.fn(),
+  saveRequiredTemplate: () => {
+    throw new Error('write');
+  },
+}));
 
 import { EmployeeProfile } from './EmployeeProfile';
 
@@ -577,5 +584,53 @@ describe('★★ "פנייה ללקוח": how the employee addresses the custome
     expect(screen.queryByTestId('profile-address')).toBeNull();
     profile({});
     expect(screen.queryAllByTestId('profile-address')).toHaveLength(0);
+  });
+});
+
+describe('★★ order verification (03.12): beside what it may use, saved with the one Save', () => {
+  const on = {
+    orderVerification: { enabled: false },
+    orderVerificationAvailable: { whatsapp: null, email: true },
+  };
+
+  it('a service without the setting: not drawn, and nothing about it is sent', async () => {
+    profile();
+    expect(screen.queryByTestId('profile-order-verify')).toBeNull();
+    await userEvent.type(screen.getByTestId('profile-responsibility'), ' too');
+    const body = (await saved()) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('orderVerification');
+  });
+
+  it('right after Tools', () => {
+    profile(on);
+    const list = screen.getByTestId('employee-profile');
+    const parts = [...list.querySelectorAll(':scope > section')].map((s) =>
+      s.getAttribute('data-testid'),
+    );
+    expect(parts.indexOf('profile-order-verify-section')).toBe(parts.indexOf('profile-tools') + 1);
+  });
+
+  it('★ switched on: one change, named in the confirm, and the PATCH carries only it', async () => {
+    profile(on);
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    expect(screen.getByTestId('profile-changes')).toHaveTextContent('1');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(screen.getByTestId('profile-confirm-changes')).toHaveTextContent(
+      'Whether it sends a code before showing an order',
+    );
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toStrictEqual({ orderVerification: { enabled: true } });
+  });
+
+  it('switched on and back: no change, Save stays off', async () => {
+    profile(on);
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+  });
+
+  it('on as stored: how the code goes out is shown, read from the agent', () => {
+    profile({ ...on, orderVerification: { enabled: true } });
+    expect(screen.getByTestId('profile-order-verify-no-whatsapp')).toBeInTheDocument();
   });
 });

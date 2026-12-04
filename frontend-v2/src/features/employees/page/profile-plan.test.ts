@@ -67,6 +67,7 @@ describe('★ the draft starts as stored; nothing is a change until it differs',
         limits: null,
         whatsapp: null,
         address: null,
+        orderVerification: null,
       }),
     ).toEqual(['responsibility', 'tone', 'disclosesAi', 'handover']);
     expect(d.disclosesAi).toBe(true);
@@ -166,6 +167,7 @@ describe('★ nothing writes what the page does not edit', () => {
       'disclosesAi',
       'limits',
       'name',
+      'orderVerification',
       'responsibility',
       'rules',
       'tone',
@@ -183,6 +185,7 @@ describe('★ nothing writes what the page does not edit', () => {
         limits: ['Never promise a date'],
         whatsapp: null,
         address: null,
+        orderVerification: null,
       },
       [],
     );
@@ -286,6 +289,33 @@ describe('★ continue on WhatsApp in the draft (Omer, 2026-11-27)', () => {
     ).toEqual({
       enabled: true,
       when: 'visitor_asks',
+    });
+  });
+});
+
+describe('★★ order verification in the draft (Omer, 03.12; Backend 929aa4ce3)', () => {
+  it('a service without it: null, never a change, never sent', () => {
+    const e = employee();
+    expect(e.orderVerification).toBeNull();
+    expect(draftOf(e).orderVerification).toBeNull();
+    expect(changesIn(e, { ...draftOf(e), orderVerification: true })).toEqual([]);
+    expect(editPatch(e, { ...draftOf(e), orderVerification: true })).toEqual({});
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])('stored %s, drafted %s: one change, its own field', (stored, drafted) => {
+    const e = employee({ orderVerification: { enabled: stored } });
+    expect(draftOf(e).orderVerification).toBe(stored);
+    const d = { ...draftOf(e), orderVerification: drafted };
+    expect(changesIn(e, d)).toEqual(['orderVerification']);
+    expect(editPatch(e, d)).toStrictEqual({ orderVerification: { enabled: drafted } });
+  });
+
+  it('a malformed value reads as off, not as a failed read', () => {
+    expect(employee({ orderVerification: { enabled: 'yes' } }).orderVerification).toEqual({
+      enabled: false,
     });
   });
 });

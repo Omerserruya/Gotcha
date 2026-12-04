@@ -32,6 +32,7 @@ import {
 } from './profile-plan';
 import { EmployeeLimits } from './EmployeeLimits';
 import { HandoverRules } from './HandoverRules';
+import { OrderVerification } from './OrderVerification';
 import styles from './EmployeePage.module.css';
 import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
 
@@ -43,6 +44,7 @@ import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
  *   Responsible for     `identity.responsibility`
  *   How it answers      tone; the language line (a rule, never a choice);
  *                       "Says it's AI when asked" as a real switch
+ *   Order verification  a code before an order is shown (03.12)
  *   Limits              what it may do (the business's, read here) and the
  *                       business systems it may use (its own, switched here)
  *   Handoff to a person the conditions, added, reworded, switched, removed -
@@ -340,6 +342,18 @@ export function EmployeeProfile({
               <p className={styles.note}>{t('systems.later')}</p>
             </div>
           </section>
+
+          {/*
+            Order verification by code (Omer, 03.12), beside what it may read:
+            not drawn when the service does not send the setting.
+          */}
+          {draft.orderVerification !== null ? (
+            <OrderVerification
+              enabled={draft.orderVerification}
+              available={employee.orderVerificationAvailable}
+              onChange={(orderVerification) => set({ orderVerification })}
+            />
+          ) : null}
 
           {/* ★★ E4 (2026-10-14): its own rules, in the owner's words - see EmployeeLimits. */}
           <section className={styles.section} data-testid="profile-limits">

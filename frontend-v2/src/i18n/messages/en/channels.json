@@ -549,6 +549,10 @@
         "website_handoff": {
           "title": "Continue from the website",
           "purpose": "A message to a customer who left their number in the website chat"
+        },
+        "order_code": {
+          "title": "Order verification code",
+          "purpose": "The code a customer gets at the phone on an order before seeing it"
         }
       },
       "state": {
@@ -593,7 +597,9 @@
         "bad_body": "The text needs 1 to {max} characters.",
         "not_found": "This number isn't connected here anymore.",
         "failed": "It wasn't saved. Try again in a moment."
-      }
+      },
+      "fixed": "Meta writes the text of a verification template itself; it can’t be changed.",
+      "codeToken": "{token} is the code the customer gets."
     },
     "topics": {
       "progress": "{done, number} of {total, number} topics approved",

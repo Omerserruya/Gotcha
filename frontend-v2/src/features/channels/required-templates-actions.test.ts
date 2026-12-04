@@ -110,6 +110,7 @@ describe('★★ the read', () => {
             reason: 'INVALID_FORMAT',
             body: 'היי {{1}}',
             buttons: ['להמשך השיחה'],
+            editable: true,
           },
         ],
       },

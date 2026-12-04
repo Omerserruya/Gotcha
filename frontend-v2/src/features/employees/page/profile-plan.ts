@@ -74,6 +74,11 @@ export type ProfileDraft = {
    * read - then not drawn and never sent.
    */
   readonly address: CustomerAddress | null;
+  /**
+   * Order verification by code (Backend 929aa4ce3): `null` when the service
+   * does not send it - then not drawn and never sent.
+   */
+  readonly orderVerification: boolean | null;
 };
 
 /** The service's top-level field when it sends one, else read from `style`; `null`: neither. */
@@ -110,7 +115,8 @@ export type ProfileField =
   | 'access'
   | 'limits'
   | 'whatsapp'
-  | 'address';
+  | 'address'
+  | 'orderVerification';
 
 /** `access`: the employee's allowlist as read (`GET /:id/integration-access`), or `null`. */
 export function draftOf(employee: Employee, access: readonly string[] | null = null): ProfileDraft {
@@ -131,6 +137,7 @@ export function draftOf(employee: Employee, access: readonly string[] | null = n
             rule: employee.whatsappContinue.rule ?? '',
           },
     address: addressOf(employee),
+    orderVerification: employee.orderVerification?.enabled ?? null,
   };
 }
 
@@ -232,6 +239,13 @@ export function changesIn(
   if (draft.address !== stored.address) {
     changed.push('address');
   }
+  if (
+    draft.orderVerification !== null &&
+    stored.orderVerification !== null &&
+    draft.orderVerification !== stored.orderVerification
+  ) {
+    changed.push('orderVerification');
+  }
   return changed;
 }
 
@@ -262,6 +276,9 @@ export function editPatch(
       } else if (draft.address && employee.style) {
         patch.style = styleBody(employee.style, draft.address);
       }
+    } else if (field === 'orderVerification') {
+      // Its own field: the route merges it into interactiveMessages.
+      patch.orderVerification = { enabled: draft.orderVerification === true };
     } else if (field === 'limits') {
       // The whole list: a rule left out is removed; `[]` clears them.
       patch.customGuardrails = (draft.limits ?? []).map((rule) => rule.trim());

@@ -7,6 +7,7 @@ import {
   BODY_MAX,
   TEMPLATE_LANGUAGES,
   isEditable,
+  isSubmittable,
   isTemplateLanguage,
   roleOfItem,
   stateOfItem,
@@ -32,6 +33,8 @@ type Outcome =
     };
 
 const keyOf = (item: RequiredItem) => `${item.role}:${item.language}`;
+/** Meta writes this one's text (an AUTHENTICATION template): shown, never edited. */
+const fixedText = (item: RequiredItem) => !item.editable || item.category === 'AUTHENTICATION';
 const VARIABLE = /\{\{\s*1\s*\}\}/;
 
 /** Outreach · Templates, on this template when its id is known. */
@@ -98,6 +101,8 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
   }
 
   const editable = data.items.filter(isEditable);
+  /* Every one Save and Send act on: the editable ones, and those whose text Meta fixes. */
+  const submittable = data.items.filter(isSubmittable);
   const textOf = (item: RequiredItem) => drafts[keyOf(item)] ?? item.body;
   const invalid = editable.some((i) => !textOf(i).trim() || textOf(i).length > BODY_MAX);
   const busy = isPending || running !== null;
@@ -108,15 +113,18 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
     setRunning(submit ? 'submit' : 'save');
     startTransition(async () => {
       const next: Record<string, Outcome> = {};
-      for (const item of editable) {
+      for (const item of submittable) {
         const role = roleOfItem(item);
         if (!role) continue;
+        // A text Meta fixes is sent as nothing: the server writes Meta's shape.
+        const words = isEditable(item)
+          ? { body: textOf(item), button: item.buttons[0] ?? null }
+          : {};
         const result = await saveRequiredTemplate({
           channelAccountId: data.channelAccountId,
           role,
           language: item.language,
-          body: textOf(item),
-          button: item.buttons[0] ?? null,
+          ...words,
           submit,
         });
         if (result.ok) {
@@ -232,8 +240,18 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
                 ) : (
                   <UserText className={styles.reqBody}>{item.body}</UserText>
                 )}
+                {fixedText(item) ? (
+                  <span
+                    className={styles.tabRowMeta}
+                    data-testid={`required-fixed-${item.role}-${item.language}`}
+                  >
+                    {t('fixed')}
+                  </span>
+                ) : null}
                 {VARIABLE.test(text) ? (
-                  <span className={styles.tabRowMeta}>{t('variable', { token: '{{1}}' })}</span>
+                  <span className={styles.tabRowMeta}>
+                    {t(role === 'order_code' ? 'codeToken' : 'variable', { token: '{{1}}' })}
+                  </span>
                 ) : null}
                 {item.buttons[0] ? (
                   <span className={styles.tabRowMeta}>
@@ -287,7 +305,7 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
         </p>
       ) : null}
 
-      {editable.length > 0 ? (
+      {submittable.length > 0 ? (
         confirming ? (
           <div className={styles.rowConfirm} role="alertdialog" data-testid="required-confirm">
             <span>{t('confirm')}</span>

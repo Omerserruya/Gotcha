@@ -439,7 +439,8 @@
       "access": "The business systems it may use",
       "limits": "Its rules",
       "whatsapp": "Whether it offers to continue on WhatsApp",
-      "address": "Addressing customers"
+      "address": "Addressing customers",
+      "orderVerification": "Whether it sends a code before showing an order"
     },
     "saveProblem": {
       "limits": {
@@ -482,6 +483,36 @@
       "option": {
         "neutral": "Neutral",
         "feminine": "Feminine"
+      }
+    },
+    "orderVerify": {
+      "title": "Order verification",
+      "lead": "Website chat, Instagram, Messenger and email don’t prove who the customer is. With this on, a customer who asks about an order gets a code at the phone or email saved on that order, and sees the order only after typing it in. WhatsApp is unchanged.",
+      "on": "Sends a code before showing an order",
+      "off": "Doesn’t share order details on these channels",
+      "how": "How the code is sent",
+      "whatsapp": {
+        "missing": "On WhatsApp: the code template needs Meta’s approval. Meta writes its text itself.",
+        "pending": "On WhatsApp: the template is waiting for Meta’s approval.",
+        "approved": "On WhatsApp: the template is approved. The code goes to the phone on the order, and by email when the order has no phone.",
+        "rejected": "On WhatsApp: Meta rejected the template."
+      },
+      "reason": "Meta’s reason:",
+      "emailUntil": "Until the template is approved, codes go by email only, to the address saved on the order.",
+      "noWhatsapp": "No WhatsApp number is connected, so codes go by email only, to the address saved on the order. <channels>Connect a number</channels>",
+      "neither": "When an order has neither a phone nor an email, your team gets a notification and the customer doesn’t see the order.",
+      "submit": "Send to Meta for approval",
+      "resubmit": "Send to Meta again",
+      "confirm": "Send the code template to Meta for approval? Meta writes the text itself, and the submission can’t be taken back.",
+      "confirmYes": "Send to Meta",
+      "confirmNo": "Cancel",
+      "sending": "Sending…",
+      "outcome": {
+        "submitted": "Sent to Meta for review.",
+        "refused": "Meta didn’t accept the template. Try again, or check it in <templates>the number’s templates</templates>.",
+        "not_connected": "The number isn’t connected yet, so this can’t be sent now. Once it is, you can send it from here.",
+        "forbidden": "Only an Owner can send templates to Meta.",
+        "failed": "It wasn’t sent. Try again in a moment."
       }
     }
   },

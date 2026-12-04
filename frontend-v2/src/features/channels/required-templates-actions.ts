@@ -67,9 +67,10 @@ export interface RequiredSave {
   readonly channelAccountId: string;
   readonly role: RequiredRole;
   readonly language: string;
-  readonly body: string;
-  /** The quick-reply button's text, as read; `null` for none. */
-  readonly button: string | null;
+  /** Left out for a template whose text Meta fixes (order_code): nothing is sent. */
+  readonly body?: string;
+  /** The quick-reply button's text, as read; `null` for none; left out with `body`. */
+  readonly button?: string | null;
   /** ★ true sends it to Meta. Only the screen's confirmed submit passes it. */
   readonly submit: boolean;
 }
