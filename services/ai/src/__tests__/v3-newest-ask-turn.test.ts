@@ -115,3 +115,15 @@ describe("★ the engine: her budget said back is no undeclared price", () => {
     expect(r.reply).toContain("בתקציב של עד 10,000");
   });
 });
+
+describe("★ the engine: 'here are' with no product named", () => {
+  it("one soft re-ask: a second draft that still names none goes out, never a hand-over", async () => {
+    const draft = "בטח! הנה כמה דגמים עם תחרה ומחוך שיכולים להתאים לך 🤍";
+    const d = deps([respond({ reply: draft }), respond({ reply: draft }, "r2"), respond({ reply: "x" }, "r3")]);
+    const r = await runV3Turn(say("אפשר לראות שמלות?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(draft);
+    expect((d.generate as any).mock.calls.length).toBe(2);
+    expect(JSON.stringify((d.generate as any).mock.calls[1])).toContain("names none of the products");
+  });
+});

@@ -1,0 +1,31 @@
+/**
+ * The cards for the Supervisor's dev demo turns (2026-12-04), on the store's real Astra/Oasis titles: the named
+ * collection's product, never another's (c14a4e3f turn 3); no card for a word inside a fuller name, and the one name
+ * a unique word pair says (c352c094 turn 3).
+ */
+import { describe, it, expect } from "vitest";
+import { pickCards } from "../services/reply-engine/v3/cards";
+
+const T = ["Astra טייץ v עם פס סיליקון", "Astra טייץ סיליקון", "Astra טייץ מתרחב עם V אחורי", "Astra חזיית ספורט תומכת עם כתפיות דקות",
+  "Astra גופייה קלאסית", "Astra טייץ קצר", "Oasis טייץ קלאסי", "Oasis טייץ מתרחב", "Oasis חזיית משולשים", "Oasis חזיית ספורט תומכת",
+  "Oasis גופיית מעטפת", "Oasis טייץ קצר קלאסי", "Oasis ג׳קט", "Oasis אוברול קרוס"];
+const pool = T.map((title, k) => ({ ref: String(1000 + k), title }));
+const pick = (reply: string, incoming = "") => pickCards({ reply, shown: pool, catalogue: null, sources: new Map(), claims: [], hosts: new Set(), incoming, focus: null } as any).named;
+
+describe("★ the demo's cards", () => {
+  it("c14a4e3f turn 3: 'חזיית ספורט תומכת מבד Astra' is the Astra bra, never the Oasis one", () => {
+    const n = pick("כן, יש גם גופייה קלאסית וגם חזיית ספורט תומכת מבד Astra, שתיהן בשחור ומתאימות להשלים את הטייץ לסט 🤍", "יש טופ מתאים לסט?");
+    expect(n).toContain("Astra חזיית ספורט תומכת עם כתפיות דקות");
+    expect(n).not.toContain("Oasis חזיית ספורט תומכת");
+  });
+  it("c352c094 turn 3: no card for 'סיליקון' inside the fuller name; 'V אחורי' is the flared one", () => {
+    const n = pick("כן, יש כמה דגמי טייץ Astra. לאימוני כוח, ה-Astra טייץ V עם פס סיליקון אוסף ומחטב, והפסים עוזרים לשמור אותו במקום באימון. יש גם גזרת פלייר עם V אחורי, מבד רך ואוסף.");
+    expect(n).toEqual(["Astra טייץ v עם פס סיליקון", "Astra טייץ מתרחב עם V אחורי"]);
+  });
+  it("the Oasis bra named with its own collection stays the Oasis bra", () => {
+    expect(pick("ל-Oasis יש חזיית ספורט תומכת לאימונים עצימים.")).toEqual(["Oasis חזיית ספורט תומכת"]);
+  });
+  it("'טייץ סיליקון' alone, with no fuller name beside it, is still that product", () => {
+    expect(pick("ה-Astra טייץ סיליקון הכי מחטב.")).toEqual(["Astra טייץ סיליקון"]);
+  });
+});

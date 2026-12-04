@@ -29,7 +29,7 @@ import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
-import { cutLosesNewest, asksForGiven } from "./newest-ask";
+import { cutLosesNewest, asksForGiven, promisesProducts } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
 import { contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -1744,6 +1744,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A detail the customer already gave is never asked again (newest-ask.ts asksForGiven; Medina cb3c1f64 turn 8).
       const givenAsked = !o.handoff ? asksForGiven(o.reply, (state.facts ?? {}) as Record<string, unknown>) : null;
       if (givenAsked) st.push(`the reply asks for ${givenAsked.key}, and the customer already gave it in this conversation ("${givenAsked.value.slice(0, 60)}"): use it, never ask for it again; ask only for what is still missing`);
+      // "Here are" products with none named: no card can follow (newest-ask.ts promisesProducts; Medina turn 4).
+      // Soft, like the given detail: one re-ask, then the draft goes.
+      const shows = !o.handoff && namedInReply(o.reply, pf.shown).length === 0 ? promisesProducts(o.reply, pf.shown.map((x) => x.title)) : null;
+      if (shows) st.push(`the reply says "${shows.slice(0, 40)}" but names none of the products: name the ones you mean by their names from the context, or do not say "here are"`);
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
@@ -1803,7 +1807,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
-    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it)/.test(String(f.reason ?? "")));
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products)/.test(String(f.reason ?? "")));
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
