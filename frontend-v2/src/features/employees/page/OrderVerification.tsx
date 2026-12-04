@@ -149,32 +149,35 @@ export function OrderVerification({
               ) : null}
               {canSend ? (
                 confirming ? (
+                  /* The question on its own line, the buttons under it: a phone keeps both readable. */
                   <div
-                    className={styles.confirmActions}
+                    className={styles.block}
                     role="alertdialog"
                     aria-labelledby="profile-order-verify-confirm"
                     data-testid="profile-order-verify-confirm"
                   >
-                    <span id="profile-order-verify-confirm" className={styles.quiet}>
+                    <p id="profile-order-verify-confirm" className={styles.quiet}>
                       {t('confirm')}
+                    </p>
+                    <span className={styles.confirmActions}>
+                      <button
+                        type="button"
+                        className={styles.confirmKeep}
+                        onClick={() => setConfirming(false)}
+                        data-testid="profile-order-verify-confirm-no"
+                      >
+                        {t('confirmNo')}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.confirmSave}
+                        disabled={sending}
+                        onClick={send}
+                        data-testid="profile-order-verify-confirm-yes"
+                      >
+                        {t('confirmYes')}
+                      </button>
                     </span>
-                    <button
-                      type="button"
-                      className={styles.confirmKeep}
-                      onClick={() => setConfirming(false)}
-                      data-testid="profile-order-verify-confirm-no"
-                    >
-                      {t('confirmNo')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.confirmSave}
-                      disabled={sending}
-                      onClick={send}
-                      data-testid="profile-order-verify-confirm-yes"
-                    >
-                      {t('confirmYes')}
-                    </button>
                   </div>
                 ) : (
                   <span className={styles.confirmActions}>
