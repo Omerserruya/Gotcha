@@ -60,8 +60,19 @@ const STYLE = new RegExp(`${H}[והבלמש]{0,2}(?:שורה|שורות|פתיח
  * is the prompt's, and is not sent.
  */
 export function contentRules(o: OwnerRules | null | undefined): NumberedRule[] {
-  return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text) && !honestyOnly(r.text)));
+  return numberedRules(o).filter((r) => r.source !== "rule" || ((NEGATION.test(r.text) || CHECK_FIRST.test(r.text)) && !STYLE.test(r.text) && !NAME_FORMAT.test(r.text) && !honestyOnly(r.text)));
 }
+
+/**
+ * A rule about how a product's name is written (2026-12-03, dev, a demo's rule "when recommending or saying an item
+ * exists: always write the product's full name exactly as in the store"): a writing rule, the prompt's, like style.
+ * The judge read "Astra או Oasis" as breaking it, and after the re-ask the turn went to a person with its claims
+ * verified. Cards follow a named collection in code (cards.ts namedByCollection).
+ */
+const NAME_FORMAT = new RegExp(
+  `${H}(?:לכתוב|לרשום|לציין|לנסח|לומר|להגיד)\\s+(?:\\S+\\s+){0,2}?(?:את\\s+)?(?:ה)?שם\\s+(?:ה)?(?:מוצר|פריט|דגם)|${H}(?:ה)?שם\\s+(?:ה)?(?:מוצר|פריט|דגם)\\s+(?:ה)?(?:מלא|המלא|המדויק|מדויק)|\\b(?:write|use|give|say|spell)\\s+(?:\\w+\\s+){0,2}?(?:the\\s+)?(?:full|exact|complete)\\s+(?:product\\s+)?names?\\b`,
+  "iu",
+);
 
 /**
  * A rule whose only content is honesty or grounding (2026-12-03, prod, GOTCHA's own widget: "תענה רק מה שאתה יודע ! לא
