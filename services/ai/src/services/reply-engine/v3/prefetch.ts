@@ -150,7 +150,8 @@ export async function prefetch(i: { cues: Cues; query: string; timeoutMs: number
     });
   }
   // The product in focus first, then the search's (the same product once).
-  const focusItems = itemsOf(fp).slice(0, 1);
+  // Up to three: a size or colour ask after a reply that showed several products reads each (engine.ts focusProduct).
+  const focusItems = itemsOf(fp).slice(0, 3);
   const seenIds = new Set(focusItems.map((p: any) => String(p?.id ?? "")));
   [...focusItems, ...itemsOf(pr).filter((p: any) => !seenIds.has(String(p?.id ?? "")))].slice(0, 8).forEach((p: any, n: number) => {
     const id = `P${n + 1}`;

@@ -302,6 +302,15 @@ describe("★ discovery first in v3 (2026-11-23, the Medina rerun)", () => {
     const r = await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), deps([respond({ reply: "כאן למטה שתי אפשרויות: שמלת נסיכה ושמלת בת ים." })]));
     expect(r.reply).toBe("כדי למצוא את המתאים: מה הכי חשוב לך, ולאיזה שימוש?");
   });
+  it("★ no product asked yet (dev rerun, Medina ccf5d0f0 turn 2: 'בספטמבר הבא' after 'אני מתחתנת!'): nothing of the store is fetched or offered", async () => {
+    H.style = { discoveryFirst: true };
+    const d = deps([respond({ reply: "איזה כיף 🤍 איזה סגנון שמלה את אוהבת?" })]);
+    const r = await runV3Turn(sayAll(["היי, אני מתחתנת!", "בספטמבר הבא"]), d);
+    const p: any = (d.generate.mock.calls[0] as any)[0];
+    expect(p.tools.map((t: any) => t.function.name)).not.toContain("woocommerce.list_products");
+    expect(d.adapter.mock.calls.filter((c: any) => /list_products/.test(c[0].toolFunctionName))).toHaveLength(0);
+    expect(r.reply).toMatch(/איזה סגנון/);
+  });
   it("off: the product tool is offered as before", async () => {
     const d = deps([respond({ reply: "יש לנו כמה שמלות." })]);
     await runV3Turn(sayAll(["אני מחפשת שמלת כלה", "באוגוסט"]), d);
@@ -2551,6 +2560,32 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(ctx).toMatch(/שימר כסוף קריר/);
     expect(ctx).toMatch(/ורוד פנינה חמים/);
     expect(r.handoff).toBeNull();
+  });
+  it("★ a size ask after a reply that showed two products: both are read with their variations (dev rerun, Strongful c860855f turn 2)", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    const A = { id: 1428, name: "Astra טייץ v עם פס סיליקון", type: "variable", price: "189", variations: [1429], attributes: [{ name: "מידה", options: ["S", "M"] }] };
+    const L = { id: 1300, name: "Lisse טייץ V", type: "variable", price: "199", variations: [1301], attributes: [{ name: "מידה", options: ["S", "L"] }] };
+    const VA = [{ id: 1429, attributes: [{ name: "מידה", option: "M" }], price: "189", stock_status: "instock", description: "<p>Astra M שחור</p>" }];
+    const VL = [{ id: 1301, attributes: [{ name: "מידה", option: "L" }], price: "199", stock_status: "instock", description: "<p>Lisse L שחור</p>" }];
+    H.state = { ...H.state, facts: { "_v3.focus": L.name }, offeredItems: [{ ref: "1428", title: A.name, at: "t1" }, { ref: "1300", title: L.name, at: "t1" }] };
+    const d = deps([respond({ reply: "כן, Astra טייץ v עם פס סיליקון יש במידה M." })]);
+    d.adapter = vi.fn(async (o: any) => o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: String(o.args.product_id) === "1428" ? A : L }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: String(o.args.product_id) === "1428" ? VA : VL } : { ok: true, result: [] });
+    await runV3Turn(say("יש במידה M?"), d);
+    const read = d.adapter.mock.calls.filter((c: any) => c[0].toolFunctionName === "woocommerce.list_product_variations").map((c: any) => String(c[0].args.product_id)).sort();
+    expect(read).toEqual(["1300", "1428"]);
+    const ctx = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => String(m.content)).join("\n");
+    expect(ctx).toMatch(/Astra M שחור/);
+    expect(ctx).toMatch(/Lisse L שחור/);
+  });
+  it("a question that is not about a size or colour reads the focus product alone", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.state = { ...H.state, facts: { "_v3.focus": HIGHLIGHT.name }, offeredItems: [{ ref: "6100", title: "סומק", at: "t1" }, { ref: "6202", title: HIGHLIGHT.name, at: "t1" }] };
+    const d = deps([respond({ reply: "קריסטל הוא שימר כסוף קריר." })]);
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: HIGHLIGHT }
+      : o.toolFunctionName === "woocommerce.list_product_variations" ? { ok: true, result: VARIATIONS } : { ok: true, result: [] }));
+    await runV3Turn(say("מה ההבדל בין קריסטל לפטאל"), d);
+    expect(d.adapter.mock.calls.filter((c: any) => c[0].toolFunctionName === "woocommerce.get_product").map((c: any) => String(c[0].args.product_id))).toEqual(["6202"]);
   });
   it("a product with no variations is read once; a failed variations read leaves the product as it was", async () => {
     const { withVariations, variableProductId } = await import("../services/reply-engine/v3/prefetch");

@@ -38,7 +38,7 @@ import { styleAddressChoice } from "../../reply-style-check.service";
 import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
 import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
-import { runToolRound, newTurnTools, defaultKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
+import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
@@ -172,10 +172,12 @@ export interface V3Deps {
    * got it. Optional: no dep, no video. */
   video?: (tenantId: string, conversationId: string, productId: string) => Promise<{ fileId: string; name: string; size: number | null; mimeType: string; md5: string | null; productId: string; productTitle: string | null } | null>;
 }
+/** The live knowledge search; a test that passes its own knowledge never gets the live facts search. */
+const defaultKnowledgeDep = (t: string, q: string, a: string) => defaultKnowledge(t, q, a);
 const defaultDeps = (tenantId: string): V3Deps => ({
   generate: generateResponse,
   embed: (inputs) => generateEmbeddings({ tenantId, inputs, feature: "reply_engine_v3_cues" }),
-  knowledge: (t, q, a) => defaultKnowledge(t, q, a),
+  knowledge: defaultKnowledgeDep,
   adapter: executeAdapterTool,
   coreMap: (t) => getBusinessCoreMap(t),
   toolsOf: (slug) => { try { return (getAdapter(slug)?.tools() ?? []).map((x) => x.name); } catch { return []; } },
@@ -332,6 +334,12 @@ const CHECKING_NOW = /^(?:(?:רגע|שנייה|שניה|אני|עכשיו)[,.]?\
  * Each clause on its own, not only the sentence's start (2026-11-29, prod Teva: "היי, בודק אם יש לנו לדר בקטלוג." went
  * out and nothing came after; the greeting in front hid the check). A sentence that asks something is never one.
  */
+/**
+ * A question that offers to search or check instead of doing it (2026-12-04, dev rerun, Strongful c860855f turn 3:
+ * "אפשר לחפש לך אחד מהם בשחור?"): the store is searched now, not after a yes.
+ */
+const OFFERS_SEARCH = /(?<![\u0590-\u05FF])(?:אפשר|רוצה|רוצים|תרצי|תרצה|תרצו|שאני|ש)\s*(?:ש)?(?:לחפש|אחפש|נחפש|לבדוק|אבדוק|נבדוק)(?![\u0590-\u05FF])[^?？.!\n]*[?？]|\b(?:shall|should|can|may)\s+i\s+(?:search|look|check)\b[^?]*\?|\bwant\s+me\s+to\s+(?:search|look|check)\b[^?]*\?/iu;
+export const offersSearch = (reply: string) => OFFERS_SEARCH.test(String(reply ?? ""));
 export function selfPromise(reply: string): boolean {
   if (SELF_PROMISE.test(String(reply ?? ""))) return true;
   return (String(reply ?? "").match(/[^.!?？\n]+[.!?？]*/g) ?? []).some((x) => !/[?？]/.test(x) && x.split(/[,،;:]\s*/).some((c) => CHECKING_NOW.test(c.trim())));
@@ -908,15 +916,18 @@ export function resolveInstruction(why: string, partLeft = false): string {
 /** An ask about the business itself: its hours, being open, its address or how to get there, a visit, its phone. */
 export const BUSINESS_FACTS_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נפתחים|נסגר|סגורים|סגור|כתובת|מיקום|איפה\s+(?:אתם|נמצאים|החנות|העסק)|להגיע|לבוא|לקפוץ|לבקר|ביקור|חנות\s+פיזית|טלפון)(?![\u0590-\u05FF])|\b(?:hours|open|opening|closed?|address|located|location|visit|come (?:by|over|to the (?:shop|store))|phone)\b/iu;
 /** The words the business's contact facts are written in, searched beside the customer's own. */
-export const BUSINESS_FACTS_QUERY = "שעות פעילות כתובת יצירת קשר טלפון opening hours address contact";
+/** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
+export const VARIANT_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת|צבע|צבעים|בצבע|גוון|גוונים)(?![\u0590-\u05FF])|\b(?:size|sizes|colou?rs?|XXS|XS|S|M|L|XL|XXL)\b/u;
+export const BUSINESS_FACTS_QUERY = "סניפים שעות פתיחה שעות פעילות כתובת יצירת קשר טלפון opening hours branches address contact";
 /** Her search and the business-facts search, merged: the facts' best two sources first, each source once (by title). */
-export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>): Promise<string> {
-  const safe = (x: string) => Promise.resolve().then(() => search(x)).then((v) => String(v ?? ""), () => "");
-  const [mine, facts] = await Promise.all([safe(q), safe(BUSINESS_FACTS_QUERY)]);
+export async function withBusinessFacts(q: string, search: (q: string) => Promise<string>, factsSearch?: (q: string) => Promise<string>): Promise<string> {
+  const safe = (f: (q: string) => Promise<string>, x: string) => Promise.resolve().then(() => f(x)).then((v) => String(v ?? ""), () => "");
+  const [mine, facts] = await Promise.all([safe(search, q), safe(factsSearch ?? search, BUSINESS_FACTS_QUERY)]);
   const split = (t: string) => String(t ?? "").split(/^(?=### Source \d+: )/m).filter((x) => /^### Source \d+: /.test(x));
   const title = (x: string) => x.slice(0, x.indexOf("\n") < 0 ? x.length : x.indexOf("\n")).replace(/^### Source \d+: /, "").replace(/\s*\(weak match[^)]*\)\s*$/, "").trim();
   const seen = new Set<string>();
-  const out = [...split(facts).slice(0, 2), ...split(mine)].filter((x) => { const k = title(x); if (seen.has(k)) return false; seen.add(k); return true; });
+  // Three from the dedicated facts search (one per document already), two from a plain search.
+  const out = [...split(facts).slice(0, factsSearch ? 3 : 2), ...split(mine)].filter((x) => { const k = title(x); if (seen.has(k)) return false; seen.add(k); return true; });
   return out.length ? out.join("") : mine;
 }
 
@@ -1001,7 +1012,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const edge: EdgeDecision = beforeModel({ incoming, conversation, lastInbound: lastInboundRow });
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
-  const discovery = discoveryState(config.style, incoming, inboundAll.slice(-12));
+  // No product asked yet, with discovery first on (2026-12-04, dev rerun, Medina ccf5d0f0 turn 2: "בספטמבר הבא" after
+  // "אני מתחתנת!" fetched gowns on the short follow-up and the reply named three before any style was given): nothing
+  // of the store is fetched, offered or carded until she asks or her need is understood. v3 only.
+  const discovery0 = discoveryState(config.style, incoming, inboundAll.slice(-12));
+  const discovery = discovery0.why === "no_product_ask" ? { ...discovery0, noCards: true } : discovery0;
   // Micro only for a greeting or a thanks with nothing open (2026-11-24, replay 10: a "כן" to the bot's question about
   // volume discounts went to the small model, which promised the team): a yes, a no, a number, or any short reply
   // after the bot asked something, or while the card holds an open question, is the main model's, and its cues are
@@ -1099,6 +1114,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A focus title no longer among the shown products falls back to the last shown, never to none.
   const focusRef = replyFocus ? String(replyFocus.ref) : (focus ? String(((state.offeredItems ?? []) as any[]).filter((o) => String(o?.title ?? "") === focus).at(-1)?.ref ?? "") : "") || String(lastShown?.ref ?? "");
   const focusTitle = replyFocus ? String(replyFocus.title) : focus || String(lastShown?.title ?? "");
+  // The products the last reply showed: the shown items with the latest time.
+  const offeredNow = ((state.offeredItems ?? []) as any[]);
+  const lastAt = offeredNow.length ? String(offeredNow.at(-1)?.at ?? "") : "";
+  const lastReplyShown = lastAt ? offeredNow.filter((o) => String(o?.at ?? "") === lastAt).map((o) => String(o?.ref ?? "")).filter((r) => /^\d+$/.test(r)) : [];
   // A turn with no words (a sticker, "[Unknown message]") after a real question (2026-11-26, replay: Teva's nuts turn
   // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
   // customer's latest worded message instead.
@@ -1125,16 +1144,25 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const call = (toolFunctionName: string, args: any) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName, args });
         // Side by side, not one after the other (2026-11-29, replay of 08953455: p50 rose 0.7 s): a simple product's
         // variations read answers empty and is dropped.
-        const [one, varsRead]: any[] = await Promise.all([
-          call("woocommerce.get_product", { product_id: focusRef, lang: locale }),
-          call("woocommerce.list_product_variations", { product_id: focusRef, per_page: FOCUS_VARIATIONS_MAX, lang: locale }).catch(() => null),
-        ]);
-        const vid = variableProductId(one);
-        if (!vid) return one;
-        const vars = varsRead;
-        const p = itemsOf(one)[0];
-        const withV = withVariations(p, vars);
-        return withV === p ? one : { ok: true, result: withV };
+        const readOne = async (ref: string) => {
+          const [one, varsRead]: any[] = await Promise.all([
+            call("woocommerce.get_product", { product_id: ref, lang: locale }),
+            call("woocommerce.list_product_variations", { product_id: ref, per_page: FOCUS_VARIATIONS_MAX, lang: locale }).catch(() => null),
+          ]);
+          const vid = variableProductId(one);
+          if (!vid) return one;
+          const p = itemsOf(one)[0];
+          const withV = withVariations(p, varsRead);
+          return withV === p ? one : { ok: true, result: withV };
+        };
+        // A size or colour ask after a reply that showed several products (2026-12-04, dev rerun, Strongful c860855f
+        // turn 2: "יש במידה M?" after two leggings; only the last one's variations were read, the model's own read
+        // failed, and the reply sent her to the product page): every product of that reply, the focus first, up to three.
+        const others = VARIANT_ASK.test(incoming) ? lastReplyShown.filter((r) => r !== focusRef).slice(0, 2) : [];
+        if (!others.length) return readOne(focusRef);
+        const all = await Promise.all([focusRef, ...others].map((r) => readOne(r).catch(() => null)));
+        const items = all.flatMap((x) => itemsOf(x));
+        return items.length ? { ok: true, result: items } : all[0];
       }
       : null,
     orders: storePlatform ? () => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
@@ -1161,7 +1189,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // as missing and "אפשר לבוא לראות את החיות בחנות?" asked which day, with the hours in "על העסק ויצירת קשר"; a search for
   // her words ranked 370 imported Q&As above it): the same knowledge search for the business's contact facts too, its
   // best two sources first.
-  const firstDeps: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge) } : firstDeps0;
+  const factsSearch = d.knowledge === defaultKnowledgeDep ? (q: string) => businessFactsKnowledge(input.tenantId, q, config.id) : undefined;
+  const firstDeps: PrefetchDeps = BUSINESS_FACTS_ASK.test(incoming) ? { ...firstDeps0, knowledge: (q) => withBusinessFacts(q, firstDeps0.knowledge, factsSearch) } : firstDeps0;
   // A category ask's whole shelf (2026-12-02, Amazonas: "איזה זוחלים יש כרגע במלאי?" was answered from the category's
   // newest six, a tarantula and a hermit crab among them, or from the knowledge when the slow store was late, and
   // differently every time): every product of the category the ask names, grouped by sub-category, from the store's
@@ -1332,7 +1361,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const surface = await surfaceP;
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
-  const lookups = discovery.hold ? withoutHeldTools(lookups0) : lookups0;
+  const lookups = discovery.hold || discovery.why === "no_product_ask" ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
   // workspace able to (a connected number; the template for the phone send, else the link).
@@ -1748,6 +1777,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Soft, like the given detail: one re-ask, then the draft goes.
       const shows = !o.handoff && namedInReply(o.reply, pf.shown).length === 0 ? promisesProducts(o.reply, pf.shown.map((x) => x.title)) : null;
       if (shows) st.push(`the reply says "${shows.slice(0, 40)}" but names none of the products: name the ones you mean by their names from the context, or do not say "here are"`);
+      if (!o.handoff && offersSearch(o.reply)) st.push("the reply asks whether to search or check: do not ask, search now with the product search tool and answer with what it finds");
       if (!o.handoff && selfPromise(o.reply)) st.push("the reply promises to search, check or come back later; there is no later: search now with the tools, answer from the context, or set handoff");
       if (!o.handoff && DEAD_CHOICE.test(o.reply) && !namesAnOption(o.reply)) st.push("the reply asks which option fits but names none: name the closest options from the context (their names), or ask what the customer needs");
       // A first reply from a business that greets first (the voice's Opening line), opening without a greeting.
@@ -1807,7 +1837,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
-    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products)/.test(String(f.reason ?? "")));
+    const onlyLength = (vv: { ok: boolean; failed: any[] }) => !vv.ok && vv.failed.length > 0 && vv.failed.every((f: any) => !f.claim && /^the reply (?:is far longer than this business writes|asks for .+, and the customer already gave it|says ".+" but names none of the products|asks whether to search or check)/.test(String(f.reason ?? "")));
     checkDraft = check as any;
     let v = check(out);
     trace.claims = { declared: out.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };

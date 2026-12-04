@@ -53,3 +53,22 @@ describe("★ 'here are' products with none named (Medina turn 4)", () => {
     expect(promisesProducts("הנה הקישור לפורטל ההחלפות.", titles)).toBeNull();
   });
 });
+
+import { asksSomething } from "../services/reply-engine/v3/newest-ask";
+describe("★ the leftover guard is for a message that asks (dev rerun, Medina ccf5d0f0 turn 8)", () => {
+  it("a name and a phone ask nothing: no guard", () => {
+    expect(asksSomething("נועם כהן 0541112222")).toBe(false);
+    expect(cutLosesNewest(["נועם, תודה על הפרטים.", "החתונה בספטמבר."], ["החתונה בספטמבר."], "נועם כהן 0541112222")).toBe(false);
+  });
+  it("questions, with or without a mark", () => {
+    expect(asksSomething("מה שעות הפתיחה בגלילות")).toBe(true);
+    expect(asksSomething("יש לכם במידה M")).toBe(true);
+    expect(asksSomething("ספטמבר הבא")).toBe(false);
+  });
+});
+
+import { offersSearch } from "../services/reply-engine/v3/engine";
+describe("★ an offer to search is no answer (dev rerun, c860855f turn 3)", () => {
+  it.each(["כן, יש טופ וגופייה. אפשר לחפש לך אחד מהם בשחור?", "רוצה שאבדוק אם יש במידה M?", "Want me to check the sizes?"])("%s", (r) => expect(offersSearch(r)).toBe(true));
+  it.each(["חיפשתי ויש בשחור במידה M.", "באיזה צבע לחפש?", "רוצה לראות עוד דגמים?"])("not: %s", (r) => expect(offersSearch(r)).toBe(false));
+});

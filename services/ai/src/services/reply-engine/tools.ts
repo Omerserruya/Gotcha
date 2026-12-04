@@ -233,6 +233,33 @@ export async function defaultKnowledge(tenantId: string, query: string, aiAgentI
   return buildKnowledgeContext(chunks, { dropWhenAllWeak: true, conflicts: "team" }) || "";
 }
 
+/** A legal document (privacy policy, terms of use, regulations, accessibility statement): never the business's contact facts. */
+export const LEGAL_DOC = /מדיניות\s+(?:ה)?פרטיות|תנאי\s+(?:ה)?שימוש|תקנון|הצהרת\s+נגישות|privacy|terms\s+(?:of|and)|cookie/iu;
+/**
+ * The business's contact facts: hours, branches, address (2026-12-04, Supervisor's dev rerun, Strongful cdaaccfa turn 3:
+ * "מה שעות הפתיחה בגלילות?" was handed over as missing; the hours are in "שירות לקוחות, סניפים, מועדון וגיפטקארד", and
+ * the store's long privacy policy and terms of use filled every one of the five places, for her words and for the facts
+ * query alike). Twelve candidates each way, the legal documents left out, the best three kept.
+ */
+export async function businessFactsKnowledge(tenantId: string, query: string, aiAgentId: string, deps: { vector?: typeof retrieveRelevantChunks; lexical?: typeof lexicalKnowledge } = {}): Promise<string> {
+  const vec = deps.vector ?? retrieveRelevantChunks;
+  const lex = deps.lexical ?? lexicalKnowledge;
+  const [vector, lexical] = await Promise.all([vec(tenantId, query, 20, aiAgentId), lex(tenantId, query, 20, aiAgentId).catch(() => [])]);
+  const notLegal = (c: any) => !LEGAL_DOC.test(String(c?.documentTitle ?? ""));
+  const merged = mergeKnowledge(vector.filter(notLegal), lexical.filter(notLegal), 20);
+  // One chunk per document, three documents; within a document, a chunk with a clock time ("09:30") first: the hours
+  // sit in one chunk of a long page.
+  const clock = (c: any) => /(?<!\d)\d{1,2}:\d{2}(?!\d)/.test(String(c?.content ?? ""));
+  const byDoc = new Map<string, any>();
+  for (const c of merged as any[]) {
+    const k = String(c.documentId ?? c.documentTitle);
+    const had = byDoc.get(k);
+    if (!had || (!clock(had) && clock(c))) byDoc.set(k, c);
+  }
+  const picked = [...byDoc.values()].slice(0, 3);
+  return buildKnowledgeContext(picked, { dropWhenAllWeak: false, conflicts: "team" }) || "";
+}
+
 /** At most this many products in one of the model's list calls, the prefetch's own scale (it reads six). */
 export const MODEL_LIST_MAX = 20;
 const tool0 = (call: ModelToolCall) => String(call?.function?.name ?? "");
