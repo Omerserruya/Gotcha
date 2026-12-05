@@ -2015,7 +2015,8 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--text-secondary);
+    /* On the plan's dark card (PlanHero): the card's own secondary text. */
+    color: var(--frame-text-secondary);
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
@@ -2029,7 +2030,7 @@
 
   .cancelAsk p {
     margin: 0;
-    color: var(--text-body);
+    color: var(--frame-text-body);
   }
 
   .cancelActions {
@@ -2041,10 +2042,10 @@
   .cancelActions button {
     padding-block: 7px;
     padding-inline: var(--space-12);
-    border: var(--border-width-thin) solid var(--border-default);
+    border: var(--border-width-thin) solid var(--frame-text-secondary);
     border-radius: 10px;
     background: none;
-    color: var(--text-body);
+    color: var(--frame-text);
     font: inherit;
     cursor: pointer;
   }
@@ -2053,6 +2054,17 @@
   .cancelProblem {
     margin: 0;
     font-size: var(--font-size-label);
+  }
+
+  .cancelDone {
+    color: var(--frame-text-body);
+  }
+
+  /* Keep is the safe choice: filled, as the card's own main action. */
+  .cancelActions .cancelKeep {
+    border-color: var(--frame-text);
+    background-color: var(--frame-text);
+    color: var(--text-primary);
   }
 
   .cancelProblem {

@@ -140,7 +140,9 @@ function Today({
       <dt>{t('mode')}</dt>
       <dd>
         {mode ? tList(`mode.${mode}`) : current.mode}
-        {current.planName && mode !== 'NONE' ? ` · ${current.planName}` : ''}
+        {current.planName && mode !== 'NONE' && current.planName !== current.mode
+          ? ` · ${current.planName}`
+          : ''}
       </dd>
       <dt>{t('credits')}</dt>
       <dd>

@@ -73,6 +73,19 @@ export function TenantsTable({
             <span className={styles.colName} role="columnheader">
               {t('columns.organization')}
             </span>
+            {/* Billing first after the name (Omer 05.12): what is set one tenant at a time is in view. */}
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.mode')}
+            </span>
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.credits')}
+            </span>
+            <span className={styles.colCard} role="columnheader">
+              {t('columns.card')}
+            </span>
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.firstCharge')}
+            </span>
             <span className={styles.colCount} role="columnheader">
               {t('columns.users')}
             </span>
@@ -87,18 +100,6 @@ export function TenantsTable({
             </span>
             <span className={styles.colBadge} role="columnheader">
               {t('columns.status')}
-            </span>
-            <span className={styles.colBilling} role="columnheader">
-              {t('columns.mode')}
-            </span>
-            <span className={styles.colBilling} role="columnheader">
-              {t('columns.credits')}
-            </span>
-            <span className={styles.colCard} role="columnheader">
-              {t('columns.card')}
-            </span>
-            <span className={styles.colBilling} role="columnheader">
-              {t('columns.firstCharge')}
             </span>
           </div>
           {tenants.map((tenant) => {
@@ -124,6 +125,7 @@ export function TenantsTable({
                     </span>
                   </Link>
                 </span>
+                <BillingCells billing={tenant.billing} />
                 <span className={styles.colCount} role="cell">
                   {cell(tenant._count.users)}
                 </span>
@@ -143,7 +145,6 @@ export function TenantsTable({
                     billing={billing}
                   />
                 </span>
-                <BillingCells billing={tenant.billing} />
               </div>
             );
           })}
@@ -195,7 +196,7 @@ function BillingCells({ billing }: { readonly billing: TenantBilling | null }) {
     <>
       <span className={styles.colBilling} role="cell" data-testid="tenant-mode">
         <span>{mode ? t(`mode.${mode}`) : billing.mode}</span>
-        {billing.planName && mode !== 'NONE' ? (
+        {billing.planName && mode !== 'NONE' && billing.planName !== billing.mode ? (
           <span className={styles.slug}>{billing.planName}</span>
         ) : null}
       </span>

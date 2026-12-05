@@ -68,7 +68,7 @@ describe('★★ the tenants table', () => {
       within(row)
         .getAllByRole('cell')
         .map((c) => c.textContent),
-    ).toEqual(['Org aorg-a', '4', '2', '1', 'Paid plan', 'Active', '-', '-', '-', '-']);
+    ).toEqual(['Org aorg-a', '-', '-', '-', '-', '4', '2', '1', 'Paid plan', 'Active']);
   });
 
   it('★ the name opens the tenant’s own page', () => {
@@ -198,7 +198,7 @@ describe('★★ the billing columns (PLAN.md 3.7)', () => {
       ],
     });
     const cell = (id: string, key: string) => within(rowOf(id)).getByTestId(`tenant-${key}`);
-    expect(cell('a', 'mode')).toHaveTextContent('POC');
+    expect(cell('a', 'mode')).toHaveTextContent(/^POC$/);
     expect(cell('a', 'credits')).toHaveTextContent('100,000 a month99,786 left');
     expect(cell('a', 'card')).toHaveTextContent('No');
     expect(cell('a', 'firstCharge')).toHaveTextContent('Not set');

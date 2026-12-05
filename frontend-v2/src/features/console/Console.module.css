@@ -87,7 +87,11 @@
   }
 
   .tableWide {
-    min-inline-size: 72rem;
+    min-inline-size: max-content;
+  }
+
+  .tableWide .colName {
+    min-inline-size: 12rem;
   }
 
   .colBilling {

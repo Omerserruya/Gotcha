@@ -56,6 +56,7 @@ export function CancelPlan({
             <span className={styles.cancelActions}>
               <button
                 type="button"
+                className={styles.cancelKeep}
                 onClick={() => setConfirming(false)}
                 data-testid="cancel-plan-no"
               >
