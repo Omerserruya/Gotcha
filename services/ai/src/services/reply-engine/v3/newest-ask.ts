@@ -113,3 +113,15 @@ export function promisesProducts(reply: string, titles: string[]): string | null
   const en = /\bhere (?:are|is) (?:some|a few|more|several|our)\b[^.!?]*/i.exec(String(reply ?? ""));
   return en ? en[0] : null;
 }
+
+/**
+ * She asks to see products (2026-12-05, dev 3x replay of 99914b2db, Medina cc3aadbd turn 4: "אפשר לראות שמלות?"
+ * answered "בטח! אחרי שתסתכלי, אפשר לתאם פגישה" with forty dresses read and none named, so no card could follow).
+ * "Can I see", "show me", "do you have pictures": a request to be shown products, not a question about one.
+ */
+const SEE_ASK_HE = /(?:^|[^\u0590-\u05FF])(?:(?:אפשר|אפשרי|ניתן|רוצה|רציתי|אשמח|בא\s+לי)\s+(?:גם\s+|עוד\s+)?(?:לראות|לקבל\s+תמונ)|(?:ת|ה)רא(?:י|ה|ו)\s+לי|(?:ל)?הראות\s+לי|יש\s+(?:לכם\s+|לך\s+)?(?:תמונות|תמונה))(?![\u0590-\u05FF])/u;
+const SEE_ASK_EN = /\b(?:show\s+me|can\s+i\s+see|could\s+i\s+see|let\s+me\s+see|(?:any|some)\s+(?:pictures|photos))\b/i;
+export function asksToSee(text: string): boolean {
+  const t = String(text ?? "");
+  return SEE_ASK_HE.test(t) || SEE_ASK_EN.test(t);
+}

@@ -41,7 +41,8 @@ describe("★ a detail already given is not asked again", () => {
   });
 });
 
-import { promisesProducts } from "../services/reply-engine/v3/newest-ask";
+import { promisesProducts, asksToSee } from "../services/reply-engine/v3/newest-ask";
+import { productsFromRecords } from "../services/reply-engine/v3/engine";
 describe("★ 'here are' products with none named (Medina turn 4)", () => {
   const titles = ["שמלת כלה COCO", "שמלת כלה DANIELLA"];
   it("'הנה עוד שמלות' beside dress titles", () => {
@@ -83,4 +84,25 @@ describe("★ 'here are' with names-only titles (live rerun of 4a1bcae81, Medina
   const titles = ["LIEL", "COCO", "DANIELLA"];
   it("the dresses shown 'here' with no name", () => expect(promisesProducts("הנה עוד שמלות עם תחרה ומחוך, כולל דגם עם צווארון גבוה ודגם סטרפלס.", titles)).toBeTruthy());
   it.each(["הנה הפרטים לתיאום:", "הנה שעות הפעילות של הסטודיו.", "הנה כמה סניפים קרובים."])("not information: %s", (r) => expect(promisesProducts(r, titles)).toBeNull());
+});
+
+describe("asksToSee (2026-12-05, dev 3x replay of 99914b2db)", () => {
+  it("a request to be shown products", () => {
+    for (const t of ["אפשר לראות שמלות?", "תראי לי טייצים שחורים", "אפשר גם לראות עוד?", "יש לכם תמונות?", "רוצה לראות דגמים", "show me some dresses", "can I see the black ones?"]) expect(asksToSee(t), t).toBe(true);
+  });
+  it("not a question about one, an order or the hours", () => {
+    for (const t of ["כמה זה עולה?", "מתי אתם פתוחים?", "איפה ההזמנה שלי?", "יש במידה M?", "ראיתי את זה באתר", "what time do you open?"]) expect(asksToSee(t), t).toBe(false);
+  });
+});
+
+describe("productsFromRecords", () => {
+  it("the products a product read returned, by id and name; other tools and failed reads give none", () => {
+    const recs = [
+      { tool: "woocommerce.list_products", outcome: "ok", content: JSON.stringify({ ok: true, result: [{ id: 1137, name: "COCO", permalink: "https://x/coco" }, { id: 2, title: "AVY" }] }) },
+      { tool: "woocommerce.get_order", outcome: "ok", content: JSON.stringify({ ok: true, result: [{ id: 9, name: "order" }] }) },
+      { tool: "shopify.search_products", outcome: "error", content: "{}" },
+      { tool: "woocommerce.list_products", outcome: "ok", content: "not json" },
+    ];
+    expect(productsFromRecords(recs)).toEqual([{ ref: "1137", title: "COCO", url: "https://x/coco", handle: null }, { ref: "2", title: "AVY", url: null, handle: null }]);
+  });
 });
