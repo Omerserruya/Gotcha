@@ -16,7 +16,7 @@ vi.mock('./actions', () => ({}));
 vi.mock('./coupon-actions', () => ({}));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
-import { CreateTenant, slugify } from './CreateTenant';
+import { CreateTenant, dayAfter, daysUntil, slugify } from './CreateTenant';
 
 const plans = provisionablePlansSchema.parse([
   {
@@ -29,8 +29,31 @@ const plans = provisionablePlansSchema.parse([
       { key: 'chat_50', dailyVolume: 50, additionalCredits: 0, additionalPrice: '100' },
     ],
     voiceOptions: [],
+    billingInterval: 'MONTHLY',
+    includedCredits: 1250,
+  },
+  {
+    id: 'pv2',
+    key: 'growth_annual',
+    name: 'Growth, annual',
+    chatVolumeEnabled: false,
+    voiceVolumeEnabled: false,
+    chatOptions: [],
+    voiceOptions: [],
+    billingInterval: 'ANNUAL',
+    includedCredits: 1250,
   },
 ]);
+/** The asks for a plain selection: the default trial, no discount. */
+const asked = (more: object = {}) => ({
+  planVersionId: 'pv1',
+  chatVolumeOptionKey: null,
+  voiceVolumeOptionKey: null,
+  trialDays: 14,
+  discount: null,
+  ...more,
+});
+const today = new Date().toISOString().slice(0, 10);
 const quote = {
   planName: 'Growth',
   basePrice: '499',
@@ -46,7 +69,7 @@ const quote = {
 const show = (props: Partial<Parameters<typeof CreateTenant>[0]> = {}) =>
   render(
     <NextIntlClientProvider locale="en" messages={{ console: consoleEn }}>
-      <CreateTenant plans={plans} domains={['ai', 'conversation']} {...props} />
+      <CreateTenant plans={plans} {...props} />
     </NextIntlClientProvider>,
   );
 const type = (label: string, value: string) =>
@@ -86,19 +109,13 @@ describe('★★ creating a tenant', () => {
     await act(async () => {
       fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
     });
-    expect(create.quoteProvisioning).toHaveBeenLastCalledWith({
-      planVersionId: 'pv1',
-      chatVolumeOptionKey: null,
-      voiceVolumeOptionKey: null,
-    });
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(asked());
     await act(async () => {
       fireEvent.change(screen.getByTestId('create-chat'), { target: { value: 'chat_50' } });
     });
-    expect(create.quoteProvisioning).toHaveBeenLastCalledWith({
-      planVersionId: 'pv1',
-      chatVolumeOptionKey: 'chat_50',
-      voiceVolumeOptionKey: null,
-    });
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({ chatVolumeOptionKey: 'chat_50' }),
+    );
     expect(screen.getByTestId('create-quote')).toHaveTextContent('599');
     expect(screen.getByTestId('create-not-chargeable')).toBeInTheDocument();
     expect(screen.getByTestId('create-submit-open')).toBeEnabled();
@@ -147,7 +164,10 @@ describe('★★ creating a tenant', () => {
     });
     fireEvent.click(screen.getByTestId('create-submit-open'));
     expect(screen.getByRole('group', { name: 'Create tenant' })).toHaveTextContent(
-      'dana@acme.co is emailed a setup link and a payment link.',
+      'Create Acme Ltd on Growth, with a 14-day trial?',
+    );
+    expect(screen.getByRole('group', { name: 'Create tenant' })).toHaveTextContent(
+      'dana@acme.co is emailed a setup link.',
     );
     await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
     expect(create.createTenant).toHaveBeenCalledWith({
@@ -161,11 +181,11 @@ describe('★★ creating a tenant', () => {
         planVersionId: 'pv1',
         chatVolumeOptionKey: null,
         voiceVolumeOptionKey: null,
+        trialDays: 14,
+        discount: null,
       },
     });
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Acme Ltd was created and is pending payment.',
-    );
+    expect(screen.getByRole('status')).toHaveTextContent('Acme Ltd was created.');
   });
 
   it('★★ created but billing incomplete: repair, never create again', async () => {
@@ -185,29 +205,129 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("don't create it again");
   });
 
-  it('★★ POC: credits, a future expiry and at least one area; sent as the end of that day', async () => {
+  it('★★ no POC: a plan is always chosen, and nothing creates without one', () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    fillWho();
+    expect(screen.queryByTestId('mode-POC')).toBeNull();
+    expect(screen.queryByText('POC')).toBeNull();
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
+  it('★★ monthly or annual: each period lists its own plans, and a switch drops the other', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    const options = () =>
+      [...screen.getByTestId('create-plan').querySelectorAll('option')].map((o) => o.value);
+    expect(screen.getByTestId('interval-MONTHLY')).toHaveAttribute('aria-checked', 'true');
+    expect(options()).toEqual(['', 'pv1']);
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    fireEvent.click(screen.getByTestId('interval-ANNUAL'));
+    expect(options()).toEqual(['', 'pv2']);
+    expect(screen.getByTestId('create-plan')).toHaveValue('');
+  });
+
+  it('★★ credits: the plan’s own, prefilled; sent as an override only when changed', async () => {
     create.createTenant.mockResolvedValue({ ok: true, tenantId: 't9' });
     show();
     fireEvent.click(screen.getByTestId('create-open'));
     fillWho();
-    fireEvent.click(screen.getByTestId('mode-POC'));
-    type('Credit budget', '5000');
-    type('Expires on', '2099-12-31');
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    expect(screen.getByTestId('create-credits')).toHaveValue('1250');
+    type('Credits a month', '0');
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'ai' }));
-    expect(screen.getByTestId('create-submit-open')).toBeEnabled();
-    type('Expires on', '2001-01-01');
-    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
-    type('Expires on', '2099-12-31');
+    type('Credits a month', '2000');
     fireEvent.click(screen.getByTestId('create-submit-open'));
     await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
-    expect(create.createTenant.mock.calls[0]![0].billing).toEqual({
-      mode: 'POC',
-      pocCredits: 5000,
-      pocExpiresAt: '2099-12-31T23:59:59.000Z',
-      pocFeatureAreas: ['ai'],
+    expect(create.createTenant.mock.calls[0]![0].billing.includedCreditsOverride).toBe(2000);
+  });
+
+  it('★★ the trial: 14 days by default, and its days and first charge move each other', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
     });
-    expect(create.quoteProvisioning).not.toHaveBeenCalled();
+    expect(screen.getByTestId('create-trial-days')).toHaveValue('14');
+    expect(screen.getByTestId('create-first-charge')).toHaveValue(dayAfter(today, 14));
+    await act(async () => type('Trial days', '30'));
+    expect(screen.getByTestId('create-first-charge')).toHaveValue(dayAfter(today, 30));
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(asked({ trialDays: 30 }));
+    await act(async () => type('First charge', dayAfter(today, 7)));
+    expect(screen.getByTestId('create-trial-days')).toHaveValue('7');
+    expect(screen.getByTestId('create-trial-line')).toHaveTextContent(
+      'The organization needs to add a card by',
+    );
+    await act(async () => type('Trial days', '0'));
+    expect(screen.getByTestId('create-trial-line')).toHaveTextContent(
+      'No trial: the first charge is today.',
+    );
+    await act(async () => type('Trial days', '91'));
+    expect(screen.queryByTestId('create-trial-line')).toBeNull();
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
+  it('dayAfter and daysUntil are each other’s inverse', () => {
+    expect(dayAfter('2026-12-05', 14)).toBe('2026-12-19');
+    expect(daysUntil('2026-12-05', '2026-12-19')).toBe(14);
+    expect(dayAfter('2026-12-25', 14)).toBe('2027-01-08');
+  });
+
+  it('★★ a discount is asked of the server, and the line says what they pay and until when', async () => {
+    create.quoteProvisioning.mockImplementation(async (selection: { discount: unknown }) => ({
+      ok: true,
+      quote: selection.discount
+        ? {
+            ...quote,
+            discountedAmount: '479.20',
+            discountEndsAt: '2027-03-19',
+            firstChargeAt: null,
+          }
+        : { ...quote, discountedAmount: null, discountEndsAt: null, firstChargeAt: null },
+    }));
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    expect(screen.getByTestId('create-pays')).toHaveTextContent('They pay ₪599.00 a month.');
+    fireEvent.click(screen.getByTestId('discount-PERCENT'));
+    await act(async () => type('Percent off', '20'));
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({ discount: { type: 'PERCENT', value: 20, durationMonths: 3 } }),
+    );
+    expect(screen.getByTestId('create-pays')).toHaveTextContent(
+      'They pay ₪479.20 a month until March 19, 2027, then ₪599.00.',
+    );
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-discount-duration'), {
+        target: { value: 'forever' },
+      });
+    });
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({ discount: { type: 'PERCENT', value: 20, durationMonths: null } }),
+    );
+    await act(async () => type('Percent off', '150'));
+    expect(screen.getByText('A whole number from 1 to 100.')).toBeInTheDocument();
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
+  it('★ a discount the server has not priced draws no line - never a figure the screen made up', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    fireEvent.click(screen.getByTestId('discount-FIXED'));
+    await act(async () => type('Amount off', '100'));
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({ discount: { type: 'FIXED', value: 100, durationMonths: 3 } }),
+    );
+    expect(screen.queryByTestId('create-pays')).toBeNull();
   });
 
   it('★★ the workspace language: Hebrew unless chosen, and English is sent as "en"', async () => {
@@ -232,7 +352,7 @@ describe('★★ creating a tenant', () => {
   it('the language in Hebrew: its label, and each language named in itself', () => {
     render(
       <NextIntlClientProvider locale="he" messages={{ console: consoleHe }}>
-        <CreateTenant plans={plans} domains={[]} />
+        <CreateTenant plans={plans} />
       </NextIntlClientProvider>,
     );
     fireEvent.click(screen.getByTestId('create-open'));
@@ -242,12 +362,10 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByTestId('locale-en')).toHaveAttribute('lang', 'en');
   });
 
-  it('plans or areas unread: said, not an empty picker', () => {
-    show({ plans: undefined, domains: undefined });
+  it('plans unread: said, not an empty picker', () => {
+    show({ plans: undefined });
     fireEvent.click(screen.getByTestId('create-open'));
     expect(screen.getByTestId('create-plans-unread')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('mode-POC'));
-    expect(screen.getByTestId('create-domains-unread')).toBeInTheDocument();
   });
 
   it('★★ a rejected quote action reads as failed - never "quoting" forever', async () => {
@@ -269,10 +387,9 @@ describe('★★ creating a tenant', () => {
     show();
     fireEvent.click(screen.getByTestId('create-open'));
     fillWho();
-    fireEvent.click(screen.getByTestId('mode-POC'));
-    type('Credit budget', '5000');
-    type('Expires on', '2099-12-31');
-    fireEvent.click(screen.getByRole('button', { name: 'ai' }));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
     fireEvent.click(screen.getByTestId('create-submit-open'));
     await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
     expect(screen.getByRole('alert')).toHaveTextContent(consoleEn.confirm.unconfirmed);

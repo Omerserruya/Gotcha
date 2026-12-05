@@ -309,9 +309,6 @@
     "slugInvalid": "2 to 50 lowercase letters, digits or dashes.",
     "adminName": "Admin's name",
     "adminEmail": "Admin's email",
-    "billingType": "Billing",
-    "paid": "Paid plan",
-    "poc": "POC",
     "plansUnread": "The plans couldn't be read. Reload the page to try again.",
     "plan": "Plan",
     "choosePlan": "Choose a plan",
@@ -330,35 +327,20 @@
       "total": "Recurring total",
       "per": "{amount} {interval, select, year {a year} other {a month}}",
       "credits": "Included credits",
-      "after": "After creating",
-      "pendingPayment": "Pending payment. The plan activates only once payment is confirmed.",
       "notChargeable": "Payments in this plan's currency can't be taken yet. The tenant is created pending payment."
     },
-    "credits": "Credit budget",
+    "credits": "Credits a month",
     "creditsInvalid": "A whole number from 1 to 1,000,000.",
-    "expires": "Expires on",
-    "expiresPast": "The expiry has to be in the future.",
-    "domainsUnread": "The feature areas couldn't be read. Reload the page before creating a POC.",
-    "areas": "Feature areas",
-    "areasOff": "Anything not selected is switched off for this organization.",
-    "pocFree": "No charge and no renewal: no card is collected, and access stops when the credits run out or the expiry passes.",
     "note": "Internal note (optional)",
     "notePlaceholder": "Never shown to the customer",
     "cancel": "Close",
     "submit": "Create tenant",
     "yes": "Create it",
-    "confirmPaid": "{name} is created pending payment. {email} is emailed a setup link and a payment link.",
-    "confirmPaidNothing": "Nothing is charged here. The plan activates only once the customer pays.",
-    "confirmPoc": "{name} is created on a POC with {credits} credits, starting now. {email} is emailed a setup link. Nothing is ever charged.",
-    "donePaid": "{name} was created and is pending payment. No subscription is active and no credits were granted yet.",
-    "donePoc": "{name} was created on a POC. No charge and no renewal.",
     "setupIncomplete": "{name} was created, but its billing setup did not complete. No payment link was sent and nothing was charged. Repair it on the tenant's page; don't create it again.",
     "refusal": {
       "held": "Billing writes are off in this environment, because its billing is the live payment account. Nothing was created.",
       "slug_taken": "A tenant with this slug already exists. Choose another.",
       "invalid": "The platform refused a field. Check the name, slug and admin's email.",
-      "expiry_past": "The expiry has to be in the future.",
-      "unknown_domain": "A feature area is no longer offered. Reload the page.",
       "invalid_billing": "That plan or volume can no longer be chosen. Choose again.",
       "forbidden": "The platform refused: this needs a platform administrator.",
       "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again."
@@ -368,7 +350,41 @@
     "languages": {
       "he": "עברית",
       "en": "English"
-    }
+    },
+    "interval": {
+      "label": "Billing",
+      "MONTHLY": "Monthly",
+      "ANNUAL": "Annual"
+    },
+    "creditsHint": "{plan}’s own: {credits, number} a month. Change it to give this organization another number.",
+    "trial": {
+      "days": "Trial days",
+      "firstCharge": "First charge",
+      "daysInvalid": "A whole number from 0 to {max}.",
+      "cardBy": "The organization needs to add a card by {date}. Without one, the AI stops that day.",
+      "none": "No trial: the first charge is today."
+    },
+    "discount": {
+      "label": "Discount",
+      "none": "No discount",
+      "PERCENT": "Percent",
+      "FIXED": "Fixed amount",
+      "percentValue": "Percent off",
+      "fixedValue": "Amount off",
+      "for": "For",
+      "percentInvalid": "A whole number from 1 to 100.",
+      "fixedInvalid": "An amount above 0.",
+      "months": "{count, plural, one {1 month} other {# months}}",
+      "forever": "Forever"
+    },
+    "pays": {
+      "plain": "They pay {amount} {interval, select, year {a year} other {a month}}.",
+      "until": "They pay {amount} {interval, select, year {a year} other {a month}} until {date}, then {full}.",
+      "forever": "They pay {amount} {interval, select, year {a year} other {a month}}, with no end date."
+    },
+    "confirm": "Create {name} on {plan}, with a {days, plural, =0 {no-trial start} one {1-day trial} other {#-day trial}}? The first charge is on {date}, once a card is added.",
+    "confirmEmail": "{email} is emailed a setup link.",
+    "done": "{name} was created. Its trial has started."
   },
   "edit": {
     "reason": "Reason (saved with the change)",

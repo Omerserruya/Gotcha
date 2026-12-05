@@ -12,11 +12,30 @@ import {
 import { consoleEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
-/** A paid selection: KEYS only - no price, credits or currency (the route refuses any). */
+/** A discount on the plan's price (Omer 05.12): percent or a fixed amount, for N months or forever. */
+export interface NewDiscount {
+  readonly type: 'PERCENT' | 'FIXED';
+  /** Percent 1 to 100, or the amount off in the plan's currency. */
+  readonly value: number;
+  /** 1, 2, 3, 6 or 12; null is forever. */
+  readonly durationMonths: 1 | 2 | 3 | 6 | 12 | null;
+}
+
+/**
+ * A paid selection: KEYS only - no price or currency (the route refuses any).
+ * The trial and the discount are part of it: the server prices both, and the
+ * screen draws only its answer.
+ *
+ * ★ PENDING Backend's contract (05.12): `trialDays`, `discount` and
+ * `includedCreditsOverride` are the names asked for, not yet the route's.
+ */
 export interface PaidSelection {
   readonly planVersionId: string;
   readonly chatVolumeOptionKey: string | null;
   readonly voiceVolumeOptionKey: string | null;
+  /** 0 to 90; 0 charges on the first day. The first charge is this many days from today. */
+  readonly trialDays: number;
+  readonly discount: NewDiscount | null;
 }
 
 /**
@@ -51,16 +70,16 @@ export async function quoteProvisioning(
   }
 }
 
-export type NewTenantBilling =
-  | ({ readonly mode: 'PAID_PLAN'; readonly commercialNote?: string } & PaidSelection)
-  | {
-      readonly mode: 'POC';
-      readonly pocCredits: number;
-      /** ISO instant - the END of the chosen day. */
-      readonly pocExpiresAt: string;
-      readonly pocFeatureAreas: readonly string[];
-      readonly commercialNote?: string;
-    };
+/**
+ * Always a plan (Omer 05.12): the POC, credits given away with no plan, is
+ * gone from creation.
+ */
+export type NewTenantBilling = {
+  readonly mode: 'PAID_PLAN';
+  readonly commercialNote?: string;
+  /** Sent only when it differs from the plan's own credits a month. */
+  readonly includedCreditsOverride?: number;
+} & PaidSelection;
 
 export interface NewTenant {
   readonly name: string;
@@ -82,25 +101,16 @@ export type CreateTenantResult =
   | {
       readonly ok: false;
       readonly reason:
-        | 'held'
-        | 'slug_taken'
-        | 'invalid'
-        | 'expiry_past'
-        | 'unknown_domain'
-        | 'invalid_billing'
-        | 'forbidden'
-        | 'failed';
+        'held' | 'slug_taken' | 'invalid' | 'invalid_billing' | 'forbidden' | 'failed';
     };
 
 /**
  * Create an organization with its admin and its commercial decision
- * (system.ts:348): a PAID plan (pending payment, its admin emailed a setup
- * link and a payment link) or a POC (credits given away, no charge, no
- * renewal). A paid one provisions a real checkout, so it is HELD unless
- * `BILLING_WRITES=on`; a POC moves no money.
+ * (system.ts:348): always a plan, with its trial and any discount. It
+ * provisions a real subscription, so it is HELD unless `BILLING_WRITES=on`.
  */
 export async function createTenant(input: NewTenant): Promise<CreateTenantResult> {
-  if (input.billing.mode === 'PAID_PLAN' && !billingWritesEnabled()) {
+  if (!billingWritesEnabled()) {
     return { ok: false, reason: 'held' };
   }
   try {
@@ -123,9 +133,6 @@ export async function createTenant(input: NewTenant): Promise<CreateTenantResult
       }
       if (cause.kind === 'conflict') return { ok: false, reason: 'slug_taken' };
       if (cause.developerMessage === 'Invalid billing selection') {
-        if (cause.code === 'expiry_must_be_in_the_future')
-          return { ok: false, reason: 'expiry_past' };
-        if (cause.code === 'unknown_feature_domain') return { ok: false, reason: 'unknown_domain' };
         return { ok: false, reason: 'invalid_billing' };
       }
       if (cause.kind === 'validation') return { ok: false, reason: 'invalid' };

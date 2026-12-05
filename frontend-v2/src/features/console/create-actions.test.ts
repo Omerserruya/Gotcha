@@ -29,15 +29,9 @@ const paid: NewTenant = {
     planVersionId: 'pv1',
     chatVolumeOptionKey: 'chat_50',
     voiceVolumeOptionKey: null,
-  },
-};
-const poc: NewTenant = {
-  ...paid,
-  billing: {
-    mode: 'POC',
-    pocCredits: 5000,
-    pocExpiresAt: '2026-12-31T23:59:59.000Z',
-    pocFeatureAreas: ['ai', 'conversation'],
+    trialDays: 14,
+    discount: { type: 'PERCENT', value: 20, durationMonths: 3 },
+    includedCreditsOverride: 1500,
   },
 };
 const created = { tenant: { id: 't9', name: 'Acme', slug: 'acme', status: 'PENDING_PAYMENT' } };
@@ -52,19 +46,13 @@ beforeEach(() => {
 });
 
 describe('★★ createTenant', () => {
-  it('★★ a PAID tenant is held unless BILLING_WRITES=on, before any call', async () => {
+  it('★★ every tenant is held unless BILLING_WRITES=on, before any call: each has a plan', async () => {
     writes.on = false;
     expect(await createTenant(paid)).toEqual({ ok: false, reason: 'held' });
     expect(api.post).not.toHaveBeenCalled();
   });
 
-  it('★ a POC moves no money: not held', async () => {
-    writes.on = false;
-    parseWith({ ...created, billing: { mode: 'POC' } });
-    expect(await createTenant(poc)).toEqual({ ok: true, tenantId: 't9' });
-  });
-
-  it('★ POSTs the form as the route takes it: keys only, no price', async () => {
+  it('★ POSTs the form as the route takes it: keys, the trial and the discount; no price', async () => {
     parseWith(created);
     expect(await createTenant(paid)).toEqual({ ok: true, tenantId: 't9' });
     expect(api.post.mock.calls[0]![0]).toMatchObject({
@@ -104,24 +92,6 @@ describe('★★ createTenant', () => {
         kind: 'validation',
         status: 400,
         developerMessage: 'Invalid billing selection',
-        code: 'expiry_must_be_in_the_future',
-      }),
-    );
-    expect(await createTenant(poc)).toMatchObject({ reason: 'expiry_past' });
-    api.post.mockRejectedValueOnce(
-      new ApiError({
-        kind: 'validation',
-        status: 400,
-        developerMessage: 'Invalid billing selection',
-        code: 'unknown_feature_domain',
-      }),
-    );
-    expect(await createTenant(poc)).toMatchObject({ reason: 'unknown_domain' });
-    api.post.mockRejectedValueOnce(
-      new ApiError({
-        kind: 'validation',
-        status: 400,
-        developerMessage: 'Invalid billing selection',
         code: 'plan_version_not_active',
       }),
     );
@@ -134,7 +104,7 @@ describe('★★ createTenant', () => {
 
   it('★ a 500 or a timeout is "could not confirm" - it may have been created', async () => {
     api.post.mockRejectedValueOnce(new ApiError({ kind: 'timeout' }));
-    expect(await createTenant(poc)).toEqual({ ok: false, reason: 'failed' });
+    expect(await createTenant(paid)).toEqual({ ok: false, reason: 'failed' });
   });
 });
 
@@ -155,11 +125,19 @@ describe('★ quoteProvisioning', () => {
       planVersionId: 'pv1',
       chatVolumeOptionKey: 'chat_50',
       voiceVolumeOptionKey: null,
+      trialDays: 14,
+      discount: null,
     });
     expect(result).toMatchObject({ ok: true, quote: { totalAmount: '599.00', currency: 'ILS' } });
     expect(api.post.mock.calls[0]![0]).toMatchObject({
       endpoint: { path: '/api/admin/pricing/provisioning/quote' },
-      body: { planVersionId: 'pv1', chatVolumeOptionKey: 'chat_50', voiceVolumeOptionKey: null },
+      body: {
+        planVersionId: 'pv1',
+        chatVolumeOptionKey: 'chat_50',
+        voiceVolumeOptionKey: null,
+        trialDays: 14,
+        discount: null,
+      },
     });
   });
 
@@ -176,6 +154,8 @@ describe('★ quoteProvisioning', () => {
         planVersionId: 'x',
         chatVolumeOptionKey: null,
         voiceVolumeOptionKey: null,
+        trialDays: 14,
+        discount: null,
       }),
     ).toEqual({
       ok: false,
@@ -189,6 +169,8 @@ describe('★ quoteProvisioning', () => {
         planVersionId: 'x',
         chatVolumeOptionKey: 'y',
         voiceVolumeOptionKey: null,
+        trialDays: 14,
+        discount: null,
       }),
     ).toEqual({
       ok: false,

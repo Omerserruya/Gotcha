@@ -279,6 +279,10 @@ export const provisionablePlansSchema = z.array(
     voiceVolumeEnabled: z.boolean().catch(false).default(false),
     chatOptions: z.array(volumeOptionSchema).catch([]).default([]),
     voiceOptions: z.array(volumeOptionSchema).catch([]).default([]),
+    /** MONTHLY · ANNUAL: the create form lists a plan under its own period. Null: not said. */
+    billingInterval: z.string().nullable().catch(null).default(null),
+    /** The plan's own credits a month: the create form's prefill (AI Workforce: 1,250, Omer 05.12). */
+    includedCredits: z.number().int().nonnegative().nullable().catch(null).default(null),
   }),
 );
 export type ProvisionablePlan = z.infer<typeof provisionablePlansSchema>[number];
@@ -358,6 +362,14 @@ export const provisioningQuoteSchema = z.object({
   estimatedCallsMonthly: z.number().catch(0).default(0),
   billingInterval: z.string(),
   chargeableToday: z.boolean().catch(false).default(false),
+  /**
+   * ★ PENDING Backend's contract (org creation, 05.12): the discounted price,
+   * the day the discount ends (null: forever) and the first charge, all the
+   * server's. Null until the route sends them: no discount line is drawn.
+   */
+  discountedAmount: z.string().nullable().catch(null).default(null),
+  discountEndsAt: z.string().nullable().catch(null).default(null),
+  firstChargeAt: z.string().nullable().catch(null).default(null),
 });
 export type ProvisioningQuote = z.infer<typeof provisioningQuoteSchema>;
 
