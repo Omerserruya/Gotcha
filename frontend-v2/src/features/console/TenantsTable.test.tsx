@@ -68,7 +68,15 @@ describe('★★ the tenants table', () => {
       within(row)
         .getAllByRole('cell')
         .map((c) => c.textContent),
-    ).toEqual(['Org aorg-a', '-', '-', '-', '-', '4', '2', '1', 'Paid plan', 'Active']);
+    ).toEqual([
+      'Org aorg-a',
+      '-',
+      '-',
+      '-',
+      '-',
+      '4 users2 open conversations · 1 channel',
+      'Paid planActive',
+    ]);
   });
 
   it('★ the name opens the tenant’s own page', () => {
@@ -252,5 +260,32 @@ describe('★★ the billing columns (PLAN.md 3.7)', () => {
     expect(within(rowOf('a')).getByTestId('tenant-card')).toHaveTextContent('אין');
     expect(within(rowOf('a')).getByTestId('tenant-credits')).toHaveTextContent('בחודש');
     expect(within(rowOf('a')).getByTestId('tenant-firstCharge')).toHaveTextContent('לא נקבע');
+  });
+});
+
+describe('★ usage: one column, each count in words', () => {
+  it('★ plural by count; a count the route did not send is "-"', () => {
+    show({
+      tenants: [
+        tenant('a', { _count: { users: 1, conversations: 1, channelAccounts: 3 } }),
+        tenant('b', { _count: { users: 2, conversations: null, channelAccounts: 0 } }),
+      ],
+    });
+    expect(within(rowOf('a')).getByTestId('tenant-usage')).toHaveTextContent(
+      '1 user1 open conversation · 3 channels',
+    );
+    expect(within(rowOf('b')).getByTestId('tenant-usage')).toHaveTextContent(
+      '2 users- · 0 channels',
+    );
+  });
+
+  it('in Hebrew', () => {
+    show(
+      { tenants: [tenant('a', { _count: { users: 1, conversations: 5, channelAccounts: 1 } })] },
+      'he',
+    );
+    expect(within(rowOf('a')).getByTestId('tenant-usage')).toHaveTextContent(
+      'משתמש אחד5 שיחות פתוחות · ערוץ אחד',
+    );
   });
 });

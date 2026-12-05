@@ -31,15 +31,12 @@
     },
     "columns": {
       "organization": "Organization",
-      "users": "Users",
-      "conversations": "Open conversations",
-      "channels": "Connected channels",
-      "plan": "Plan",
-      "status": "Status",
       "mode": "Billing",
       "credits": "Credits",
       "card": "Card",
-      "firstCharge": "First charge"
+      "firstCharge": "First charge",
+      "usage": "Usage",
+      "state": "Plan and status"
     },
     "shown": "Showing the newest {shown} of {total}. Search to find the others.",
     "empty": "There are no tenants yet.",
@@ -60,6 +57,11 @@
       },
       "notSet": "Not set",
       "aiStopped": "AI stopped"
+    },
+    "usage": {
+      "users": "{count, plural, one {# user} other {# users}}",
+      "conversations": "{count, plural, one {# open conversation} other {# open conversations}}",
+      "channels": "{count, plural, one {# channel} other {# channels}}"
     }
   },
   "plan": {
@@ -392,7 +394,10 @@
       "firstCharge": "First charge",
       "daysInvalid": "A whole number from 0 to {max}.",
       "cardBy": "The organization needs to add a card by {date}. Without one, the AI stops that day.",
-      "none": "No trial: the first charge is today."
+      "none": "No trial: the first charge is today.",
+      "datePattern": "dd.mm.yyyy",
+      "dateInvalid": "Write a day from today to {last}, like 19.12.2026.",
+      "pickDate": "Choose from the calendar"
     },
     "discount": {
       "label": "Discount",
@@ -409,7 +414,7 @@
     },
     "pays": {
       "plain": "They pay {amount} {interval, select, year {a year} other {a month}}.",
-      "until": "They pay {amount} {interval, select, year {a year} other {a month}} until {date}, then {full}.",
+      "until": "They pay {amount} {interval, select, year {a year} other {a month}}, and the full {full} from the charge on {date}.",
       "forever": "They pay {amount} {interval, select, year {a year} other {a month}}, with no end date."
     },
     "confirm": "Create {name} on {plan}, with a {days, plural, =0 {no-trial start} one {1-day trial} other {#-day trial}}? The first charge is on {date}, once a card is added.",

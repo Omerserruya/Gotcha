@@ -31,15 +31,12 @@
     },
     "columns": {
       "organization": "ארגון",
-      "users": "משתמשים",
-      "conversations": "שיחות פתוחות",
-      "channels": "ערוצים מחוברים",
-      "plan": "תוכנית",
-      "status": "סטטוס",
       "mode": "חיוב",
       "credits": "קרדיטים",
       "card": "כרטיס",
-      "firstCharge": "חיוב ראשון"
+      "firstCharge": "חיוב ראשון",
+      "usage": "שימוש",
+      "state": "תוכנית ומצב"
     },
     "shown": "מוצגים {shown} החדשים מתוך {total}. אפשר לחפש כדי למצוא את השאר.",
     "empty": "אין עדיין ארגונים.",
@@ -60,6 +57,11 @@
       },
       "notSet": "לא נקבע",
       "aiStopped": "ה‑AI נעצר"
+    },
+    "usage": {
+      "users": "{count, plural, one {משתמש אחד} other {# משתמשים}}",
+      "conversations": "{count, plural, one {שיחה פתוחה אחת} other {# שיחות פתוחות}}",
+      "channels": "{count, plural, one {ערוץ אחד} other {# ערוצים}}"
     }
   },
   "plan": {
@@ -392,7 +394,10 @@
       "firstCharge": "חיוב ראשון",
       "daysInvalid": "מספר שלם בין 0 ל‑{max}.",
       "cardBy": "הארגון צריך להוסיף כרטיס עד {date}. בלי כרטיס, ה‑AI נעצר באותו יום.",
-      "none": "בלי תקופת ניסיון: החיוב הראשון היום."
+      "none": "בלי תקופת ניסיון: החיוב הראשון היום.",
+      "datePattern": "יום.חודש.שנה",
+      "dateInvalid": "כתבו יום מהיום ועד {last}, למשל 19.12.2026.",
+      "pickDate": "בחירה מלוח השנה"
     },
     "discount": {
       "label": "הנחה",
@@ -409,7 +414,7 @@
     },
     "pays": {
       "plain": "הם ישלמו {amount} {interval, select, year {לשנה} other {לחודש}}.",
-      "until": "הם ישלמו {amount} {interval, select, year {לשנה} other {לחודש}} עד {date}, ואחר כך {full}.",
+      "until": "הם ישלמו {amount} {interval, select, year {לשנה} other {לחודש}}, ומהחיוב ב‑{date} את המחיר המלא, {full}.",
       "forever": "הם ישלמו {amount} {interval, select, year {לשנה} other {לחודש}}, בלי תאריך סיום."
     },
     "confirm": "ליצור את {name} על {plan}, {days, plural, =0 {בלי תקופת ניסיון} one {עם יום ניסיון אחד} other {עם # ימי ניסיון}}? החיוב הראשון ב‑{date}, אם יתווסף כרטיס.",

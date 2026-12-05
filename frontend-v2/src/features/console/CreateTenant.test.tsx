@@ -16,7 +16,7 @@ vi.mock('./actions', () => ({}));
 vi.mock('./coupon-actions', () => ({}));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
-import { dayAfter, daysUntil, jerusalemToday } from './billing-terms';
+import { dayAfter, daysUntil, dotted, fromDotted, jerusalemToday } from './billing-terms';
 import { CreateTenant, slugify } from './CreateTenant';
 
 const plans = provisionablePlansSchema.parse([
@@ -275,6 +275,36 @@ describe('★★ creating a tenant', () => {
     );
   });
 
+  it('★★ dates are written as Israel writes them, and only a real day reads', () => {
+    expect(dotted('2026-12-19')).toBe('19.12.2026');
+    expect(fromDotted('19.12.2026')).toBe('2026-12-19');
+    expect(fromDotted(' 1/2/2027 ')).toBe('2027-02-01');
+    expect(fromDotted('31.02.2027')).toBeNull();
+    expect(fromDotted('12/19/2026')).toBeNull();
+    expect(fromDotted('2026-12-19')).toBeNull();
+  });
+
+  it('★★ the first charge field never shows the browser’s format; a wrong day says so', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    const field = screen.getByTestId('create-first-charge');
+    expect(field).not.toHaveAttribute('type', 'date');
+    expect(field).toHaveValue(dotted(dayAfter(today, 14)));
+    await act(async () => type('First charge', dotted(dayAfter(today, 400))));
+    expect(screen.getByText(/Write a day from today to/)).toBeInTheDocument();
+    expect(screen.getByTestId('create-trial-days')).toHaveValue('14');
+    // The calendar sets it too.
+    const picker = document.querySelector('input[type="date"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(picker, { target: { value: dayAfter(today, 21) } });
+    });
+    expect(screen.getByTestId('create-trial-days')).toHaveValue('21');
+    expect(field).toHaveValue(dotted(dayAfter(today, 21)));
+  });
+
   it('★★ the trial: 14 days by default, and its days and first charge move each other', async () => {
     show();
     fireEvent.click(screen.getByTestId('create-open'));
@@ -282,11 +312,11 @@ describe('★★ creating a tenant', () => {
       fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
     });
     expect(screen.getByTestId('create-trial-days')).toHaveValue('14');
-    expect(screen.getByTestId('create-first-charge')).toHaveValue(dayAfter(today, 14));
+    expect(screen.getByTestId('create-first-charge')).toHaveValue(dotted(dayAfter(today, 14)));
     await act(async () => type('Trial days', '30'));
-    expect(screen.getByTestId('create-first-charge')).toHaveValue(dayAfter(today, 30));
+    expect(screen.getByTestId('create-first-charge')).toHaveValue(dotted(dayAfter(today, 30)));
     expect(create.quoteProvisioning).toHaveBeenLastCalledWith(asked({ trialDays: 30 }));
-    await act(async () => type('First charge', dayAfter(today, 7)));
+    await act(async () => type('First charge', dotted(dayAfter(today, 7))));
     expect(screen.getByTestId('create-trial-days')).toHaveValue('7');
     expect(screen.getByTestId('create-trial-line')).toHaveTextContent(
       'The organization needs to add a card by',
@@ -322,14 +352,14 @@ describe('★★ creating a tenant', () => {
     await act(async () => {
       fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
     });
-    expect(screen.getByTestId('create-pays')).toHaveTextContent('They pay ₪599.00 a month.');
+    expect(screen.getByTestId('create-pays')).toHaveTextContent('They pay ₪599 a month.');
     fireEvent.click(screen.getByTestId('discount-PERCENT'));
     await act(async () => type('Percent off', '20'));
     expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
       asked({ discount: { type: 'PERCENT', value: 20, durationMonths: 3 } }),
     );
     expect(screen.getByTestId('create-pays')).toHaveTextContent(
-      'They pay ₪479.20 a month until March 19, 2027, then ₪599.00.',
+      'They pay ₪479.20 a month, and the full ₪599 from the charge on March 19, 2027.',
     );
     await act(async () => {
       fireEvent.change(screen.getByTestId('create-discount-duration'), {

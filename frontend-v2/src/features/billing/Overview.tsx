@@ -12,6 +12,7 @@ import type { CreditSummary } from '@/api/contracts/credits';
 import { failedInvoices, totalAmount, type Invoice } from '@/api/contracts/invoices';
 import { isStillPending } from '@/api/contracts/pricing';
 import rowLink from '@/design-system/styles/row-link.module.css';
+import { moneyText } from '@/i18n/money';
 import { Link } from '@/i18n/navigation';
 
 import styles from './Billing.module.css';
@@ -56,11 +57,7 @@ export async function PlanHero({
 
   const price =
     subscription?.snapshotPrice != null && subscription.snapshotCurrency
-      ? new Intl.NumberFormat(locale, {
-          style: 'currency',
-          currency: subscription.snapshotCurrency,
-          maximumFractionDigits: 0,
-        }).format(Number(subscription.snapshotPrice))
+      ? moneyText(Number(subscription.snapshotPrice), subscription.snapshotCurrency, locale)
       : null;
   const per = subscription ? pricePer(subscription) : null;
   const included = credits?.plan.includedCredits ?? 0;

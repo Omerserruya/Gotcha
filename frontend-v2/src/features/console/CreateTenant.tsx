@@ -90,7 +90,7 @@ export function CreateTenant({
       <h2 id="create-tenant" className={styles.cardTitle}>
         {t('title')}
       </h2>
-      <div className={styles.assign}>
+      <div className={styles.fieldRow}>
         <Input
           label={t('name')}
           value={name}

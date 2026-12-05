@@ -35,7 +35,6 @@ export function TenantSearch({ search }: { readonly search: string }) {
 }
 
 /** A count the route did not send is a cell with nothing to say, never a 0. */
-const cell = (value: number | null) => (value === null ? '-' : value);
 
 /**
  * The tenants (legacy `system/tenants/page.tsx`): who, how many people and
@@ -55,6 +54,9 @@ export function TenantsTable({
   readonly search: string;
 }) {
   const t = useTranslations('console.tenants');
+  /** A count in words, or "-" for one the route did not send. */
+  const count = (key: 'users' | 'conversations' | 'channels', value: number | null) =>
+    value === null ? '-' : t(`usage.${key}`, { count: value });
 
   if (tenants.length === 0) {
     return (
@@ -86,20 +88,11 @@ export function TenantsTable({
             <span className={styles.colBilling} role="columnheader">
               {t('columns.firstCharge')}
             </span>
-            <span className={styles.colCount} role="columnheader">
-              {t('columns.users')}
+            <span className={styles.colUsage} role="columnheader">
+              {t('columns.usage')}
             </span>
-            <span className={styles.colCount} role="columnheader">
-              {t('columns.conversations')}
-            </span>
-            <span className={styles.colCount} role="columnheader">
-              {t('columns.channels')}
-            </span>
-            <span className={styles.colBadge} role="columnheader">
-              {t('columns.plan')}
-            </span>
-            <span className={styles.colBadge} role="columnheader">
-              {t('columns.status')}
+            <span className={styles.colState} role="columnheader">
+              {t('columns.state')}
             </span>
           </div>
           {tenants.map((tenant) => {
@@ -126,24 +119,32 @@ export function TenantsTable({
                   </Link>
                 </span>
                 <BillingCells billing={tenant.billing} />
-                <span className={styles.colCount} role="cell">
-                  {cell(tenant._count.users)}
+                {/* Merged (Supervisor 05.12): the row fits the card at 1440 with billing in view. */}
+                <span className={styles.colUsage} role="cell" data-testid="tenant-usage">
+                  <span>{count('users', tenant._count.users)}</span>
+                  <span className={styles.slug}>
+                    {/* Each count kept whole: "2 ערוצים" never splits across lines. */}
+                    <span className={styles.nowrap}>
+                      {count('conversations', tenant._count.conversations)}
+                    </span>
+                    {' · '}
+                    <span className={styles.nowrap}>
+                      {count('channels', tenant._count.channelAccounts)}
+                    </span>
+                  </span>
                 </span>
-                <span className={styles.colCount} role="cell">
-                  {cell(tenant._count.conversations)}
-                </span>
-                <span className={styles.colCount} role="cell">
-                  {cell(tenant._count.channelAccounts)}
-                </span>
-                <span className={styles.colBadge} role="cell" data-testid="tenant-plan">
-                  <PlanAccessBadge access={tenant.planAccess} />
-                </span>
-                <span className={styles.colBadge} role="cell" data-testid="tenant-status">
-                  <TenantStatusBadge
-                    status={tenant.status}
-                    isActive={tenant.isActive}
-                    billing={billing}
-                  />
+                {/* The plan's access and the tenant's state, stacked in one column (Supervisor 05.12). */}
+                <span className={styles.colState} role="cell">
+                  <span data-testid="tenant-plan">
+                    <PlanAccessBadge access={tenant.planAccess} />
+                  </span>
+                  <span data-testid="tenant-status">
+                    <TenantStatusBadge
+                      status={tenant.status}
+                      isActive={tenant.isActive}
+                      billing={billing}
+                    />
+                  </span>
                 </span>
               </div>
             );

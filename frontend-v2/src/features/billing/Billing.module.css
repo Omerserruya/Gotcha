@@ -1254,6 +1254,11 @@
       align-items: stretch;
     }
 
+    /* Stacked, the two actions wrap inside the card: Buy credits ran past its edge on a phone. */
+    .heroActions {
+      flex-wrap: wrap;
+    }
+
     .overview {
       grid-template-columns: minmax(0, 1fr);
     }

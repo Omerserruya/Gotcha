@@ -1,11 +1,13 @@
 'use client';
 
-import { useFormatter, useTranslations } from 'next-intl';
-import { useEffect, useState } from 'react';
+import { useFormatter, useLocale, useTranslations } from 'next-intl';
+import { CalendarDays } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { ProvisionablePlan, ProvisioningQuote } from '@/api/contracts/console';
 import { Button } from '@/design-system/primitives/button/Button';
 import { Input } from '@/design-system/primitives/input/Input';
+import { moneyText } from '@/i18n/money';
 
 import styles from './Console.module.css';
 import type { NewDiscount, QuoteResult, TermsSelection } from './create-actions';
@@ -44,6 +46,19 @@ export const ANNUAL_DURATIONS: readonly Duration[] = ['12', 'forever'];
 /** `YYYY-MM-DD` of the calendar day `days` after `today`. */
 export const dayAfter = (today: string, days: number) =>
   new Date(Date.parse(`${today}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+/** `YYYY-MM-DD` as Israel writes it: `19.12.2026`. */
+export const dotted = (iso: string) => {
+  const [y, m, d] = iso.split('-');
+  return `${d}.${m}.${y}`;
+};
+/** `19.12.2026` (or `19/12/2026`, one-digit day or month) → `YYYY-MM-DD`; null when it is no real day. */
+export const fromDotted = (text: string): string | null => {
+  const match = /^(\d{1,2})[./](\d{1,2})[./](\d{4})$/.exec(text.trim());
+  if (!match) return null;
+  const iso = `${match[3]}-${match[2]!.padStart(2, '0')}-${match[1]!.padStart(2, '0')}`;
+  const at = new Date(`${iso}T00:00:00Z`);
+  return Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== iso ? null : iso;
+};
 /** Whole days from `today` to `date` (both `YYYY-MM-DD`). */
 export const daysUntil = (today: string, date: string) =>
   Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
@@ -226,8 +241,8 @@ export function BillingTermsFields({
     quote,
   } = terms;
   const durations = interval === 'ANNUAL' ? ANNUAL_DURATIONS : DURATIONS;
-  const money = (amount: string, currency: string) =>
-    format.number(Number(amount), { style: 'currency', currency, maximumFractionDigits: 2 });
+  const locale = useLocale();
+  const money = (amount: string, currency: string) => moneyText(Number(amount), currency, locale);
   const date = (day: string) =>
     format.dateTime(new Date(day), { dateStyle: 'long', timeZone: 'UTC' });
   const per = (q: ProvisioningQuote) => (q.interval === 'ANNUAL' ? 'year' : 'month');
@@ -268,7 +283,7 @@ export function BillingTermsFields({
         </p>
       ) : (
         <>
-          <div className={styles.assign}>
+          <div className={styles.fieldRow}>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>{t('plan')}</span>
               <select
@@ -307,7 +322,7 @@ export function BillingTermsFields({
 
           {showTerms ? (
             <>
-              <div className={styles.assign}>
+              <div className={styles.fieldRow}>
                 <Input
                   label={t('credits')}
                   inputMode="numeric"
@@ -333,18 +348,12 @@ export function BillingTermsFields({
                   onChange={(event) => terms.setTrialDays(event.target.value)}
                   data-testid={`${id}-trial-days`}
                 />
-                <Input
-                  label={t('trial.firstCharge')}
-                  type="date"
+                <FirstChargeDate
                   value={firstCharge}
-                  min={today}
-                  max={dayAfter(today, MAX_TRIAL_DAYS)}
-                  onChange={(event) => {
-                    // The date moves the days, and the days move the date.
-                    if (event.target.value)
-                      terms.setTrialDays(String(daysUntil(today, event.target.value)));
-                  }}
-                  data-testid={`${id}-first-charge`}
+                  today={today}
+                  // The date moves the days, and the days move the date.
+                  onDate={(iso) => terms.setTrialDays(String(daysUntil(today, iso)))}
+                  testid={`${id}-first-charge`}
                 />
               </div>
               {daysValid ? (
@@ -374,7 +383,7 @@ export function BillingTermsFields({
                 </div>
               </div>
               {discountKind !== 'none' ? (
-                <div className={styles.assign}>
+                <div className={styles.fieldRow}>
                   <Input
                     label={
                       discountKind === 'PERCENT'
@@ -459,6 +468,84 @@ export function BillingTermsFields({
         </>
       )}
     </>
+  );
+}
+
+/**
+ * The first charge date, written as Israel writes dates (19.12.2026), never
+ * in the browser's own format: a native date field draws the OS locale, and
+ * showed 12/19/2026 on a Hebrew screen. Typed, or chosen from the calendar
+ * its button opens. A day outside today..365 days says so.
+ */
+function FirstChargeDate({
+  value,
+  today,
+  onDate,
+  testid,
+}: {
+  /** `YYYY-MM-DD`, or empty while the days are not valid. */
+  readonly value: string;
+  readonly today: string;
+  readonly onDate: (iso: string) => void;
+  readonly testid: string;
+}) {
+  const t = useTranslations('console.create.trial');
+  const picker = useRef<HTMLInputElement>(null);
+  // What is being typed; null shows the date the days make.
+  const [draft, setDraft] = useState<string | null>(null);
+  const last = dayAfter(today, MAX_TRIAL_DAYS);
+  const typed = draft === null ? null : fromDotted(draft);
+  const inRange = (iso: string) => iso >= today && iso <= last;
+  const wrong = draft !== null && draft.trim() !== '' && (!typed || !inRange(typed));
+  return (
+    <span className={styles.dateField}>
+      <Input
+        label={t('firstCharge')}
+        inputMode="numeric"
+        // No dir="ltr": digits and dots keep their order in a Hebrew field, and
+        // forced LTR put the text under the calendar button at the field's end.
+        placeholder={t('datePattern')}
+        value={draft ?? (value ? dotted(value) : '')}
+        error={wrong ? t('dateInvalid', { last: dotted(last) }) : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          const iso = fromDotted(event.target.value);
+          if (iso && inRange(iso)) onDate(iso);
+        }}
+        onBlur={() => {
+          if (!wrong) setDraft(null);
+        }}
+        data-testid={testid}
+        trailing={
+          <button
+            type="button"
+            className={styles.dateButton}
+            aria-label={t('pickDate')}
+            onClick={() => picker.current?.showPicker?.()}
+            data-testid={`${testid}-pick`}
+          >
+            <CalendarDays size={16} aria-hidden />
+          </button>
+        }
+      />
+      {/* The calendar only: never seen, so its format never shows. */}
+      <input
+        ref={picker}
+        type="date"
+        tabIndex={-1}
+        aria-hidden
+        className={styles.datePicker}
+        value={value}
+        min={today}
+        max={last}
+        onChange={(event) => {
+          if (event.target.value) {
+            setDraft(null);
+            onDate(event.target.value);
+          }
+        }}
+      />
+    </span>
   );
 }
 
