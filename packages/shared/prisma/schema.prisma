@@ -3267,6 +3267,8 @@ model Plan {
   basePrice       Decimal?        @map("base_price") @db.Decimal(12, 2) // null for sales-only / grandfathered
   currency        String          @default("ILS")
   includedAiUnits Int             @default(0) @map("included_ai_units")
+  /// ANNUAL charge = monthly basePrice x 12, less this percent (2026-12-05, Omer: x12 minus 10%). Data, never code.
+  annualDiscountPercent Int       @default(10) @map("annual_discount_percent")
   salesOnly       Boolean         @default(false) @map("sales_only") // Enterprise = true (no public price)
   active          Boolean         @default(true)
   createdAt       DateTime        @default(now()) @map("created_at")
@@ -3660,6 +3662,16 @@ model Subscription {
   voiceVolumeOptionKey    String?         @map("voice_volume_option_key")
   // Sysadmin-provisioned evaluation subscriptions.
   trialPocTemplateKey     String?         @map("trial_poc_template_key")
+  // ── First charge date set in the console (2026-12-05, Omer) ──
+  // THE key for everything the console trial does: no charge without a card at the date (the AI stops, the account
+  // stays open), the trial reminders, credits during the trial. Set ONLY by the console's create and edit-billing
+  // actions; never backfilled, never set by a scheduler. A subscription without it runs today's code paths unchanged.
+  chargeDateSetAt         DateTime?       @map("charge_date_set_at")
+  chargeDateSetBy         String?         @map("charge_date_set_by")
+  // The console's monthly credits override (null = the plan version's included credits).
+  creditsOverride         Int?            @map("credits_override")
+  // Set once when a console trial reached its date with no card: "AI stopped, trial ended". Cleared by the first charge.
+  trialEndedAt            DateTime?       @map("trial_ended_at")
 
   entity        BillableEntity             @relation(fields: [billableEntityId], references: [id], onDelete: Cascade)
   pendingChange PendingSubscriptionChange?
@@ -3669,6 +3681,7 @@ model Subscription {
   @@index([status])
   @@index([currentPeriodEnd])
   @@index([trialEndsAt])
+  @@index([chargeDateSetAt])
   @@map("subscriptions")
 }
 
@@ -4098,6 +4111,10 @@ model TenantBillingProvisioningRequest {
   pocExpiresAt    DateTime? @map("poc_expires_at")
   /// License domains the POC may use. Empty means every domain.
   pocFeatureAreas String[]  @map("poc_feature_areas")
+
+  // CONSOLE_PLAN only (2026-12-05): { monthlyCreditsOverride, firstChargeAt (a resolved date, so a repair never moves
+  // it), discount }. Re-sent unchanged by a repair.
+  consoleTerms Json? @map("console_terms")
 
   /// Deterministic, derived from this request. Billing keys the checkout and
   /// the initial attempt on it, so any number of retries converge on one set

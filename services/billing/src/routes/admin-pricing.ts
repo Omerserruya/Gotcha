@@ -38,6 +38,7 @@ import { resolveAndValidatePlan } from "../services/paid-provisioning.service";
 import { quote as quotePricing } from "../services/pricing.service";
 import { ICOUNT_CAPABILITIES } from "../providers/capabilities";
 import { toDecimalString } from "@chatcenter/shared";
+import { consoleQuote, publicQuote, chargeAmountFor, ConsoleBillingRefusal, defaultPlanVersionId, editQuoteContext } from "../services/console-billing.service";
 
 const CHARGEABLE_CURRENCIES = ICOUNT_CAPABILITIES.chargeCurrencies;
 
@@ -234,6 +235,7 @@ router.post("/admin/pricing/plans/:key/versions", authenticate, requirePlatformP
       basePrice: req.body?.basePrice != null ? String(req.body.basePrice) : source.basePrice,
       currency: req.body?.currency ?? source.currency,
       includedAiUnits: req.body?.includedCredits ?? source.includedAiUnits,
+      annualDiscountPercent: req.body?.annualDiscountPercent ?? source.annualDiscountPercent,
       salesOnly: source.salesOnly,
       status: "DRAFT",
       kind: source.kind,
@@ -1099,6 +1101,10 @@ router.get("/admin/pricing/provisioning/plans", authenticate, requirePlatformPer
       currency: p.currency,
       includedCredits: p.includedAiUnits,
       billingInterval: p.billingInterval,
+      nameHe: p.nameHe,
+      // Annual = monthly x12 less this percent (console, 2026-12-05).
+      annualDiscountPercent: p.annualDiscountPercent,
+      annualPrice: p.basePrice != null ? chargeAmountFor(Number(p.basePrice), "ANNUAL", p.annualDiscountPercent).toFixed(2) : null,
       chatVolumeEnabled: p.chatVolumeEnabled,
       voiceVolumeEnabled: p.voiceVolumeEnabled,
       chatOptions: p.volumeOptions.filter((o) => o.channel === "CHAT").map(safeOption),
@@ -1123,8 +1129,42 @@ function safeOption(o: { key: string; dailyVolume: number; additionalCredits: nu
  * operator sees is what provisioning will actually freeze into the snapshot.
  */
 router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPermission(P.BILLING_PROVISION), async (req, res) => {
-  const { planVersionId, chatVolumeOptionKey, voiceVolumeOptionKey } = req.body ?? {};
-  if (!planVersionId) return res.status(400).json({ error: "planVersionId required" });
+  const { chatVolumeOptionKey, voiceVolumeOptionKey } = req.body ?? {};
+  // The edit screen may send only the tenant: its current plan, or AI Workforce for a POC or a tenant with none.
+  let planVersionId: string | null = req.body?.planVersionId ?? null;
+  if (!planVersionId && req.body?.tenantId) {
+    try { planVersionId = await defaultPlanVersionId(String(req.body.tenantId)); } catch (err: any) {
+      if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+      throw err;
+    }
+  }
+  if (!planVersionId) return res.status(400).json({ error: "planVersionId required", code: "plan_not_found" });
+  // The console's terms (2026-12-05): interval, credits override, trial days or first charge date, discount, and the
+  // tenant for the edit screen. Priced by the server; the screen shows these figures and computes none.
+  let consoleTerms: Awaited<ReturnType<typeof consoleQuote>> | null = null;
+  try {
+    consoleTerms = await consoleQuote({
+      tenantId: req.body?.tenantId ?? null,
+      planVersionId,
+      billingInterval: req.body?.billingInterval ?? "MONTHLY",
+      chatVolumeOptionKey: chatVolumeOptionKey ?? null,
+      voiceVolumeOptionKey: voiceVolumeOptionKey ?? null,
+      monthlyCreditsOverride: req.body?.monthlyCreditsOverride ?? null,
+      trialDays: req.body?.trialDays ?? null,
+      firstChargeAt: req.body?.firstChargeAt ?? null,
+      discount: req.body?.discount ?? null,
+    });
+  } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+    return res.status(400).json({ error: "quote_failed", code: "quote_failed", message: err?.message });
+  }
+  let current: Awaited<ReturnType<typeof editQuoteContext>> | null = null;
+  if (req.body?.tenantId) {
+    try { current = await editQuoteContext(String(req.body.tenantId), consoleTerms!); } catch (err: any) {
+      if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+      throw err;
+    }
+  }
   try {
     const plan = await resolveAndValidatePlan({
       planVersionId,
@@ -1142,14 +1182,16 @@ router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPe
         planName: plan.name,
         basePrice: String(plan.basePrice),
         totalAmount: toDecimalString(q.monthlyPrice),
-        currency: q.currency,
-        includedCredits: q.includedCredits,
         estimatedChatsMonthly: q.estimate.chat.monthly,
         estimatedCallsMonthly: q.estimate.voice.monthly,
         billingInterval: plan.billingInterval,
         // Honest operational signal: cc/bill has no verified currency parameter,
         // so a non-ILS plan cannot actually be charged yet.
         chargeableToday: CHARGEABLE_CURRENCIES.includes(q.currency),
+        chargeable: CHARGEABLE_CURRENCIES.includes(q.currency),
+        ...publicQuote(consoleTerms!),
+        // Edit screen only: the tenant's billing today (the same row as the console list).
+        ...(req.body?.tenantId ? { current } : {}),
       },
     });
   } catch (err: any) {

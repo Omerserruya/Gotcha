@@ -1,146 +1,115 @@
 /**
- * Every organization has a plan, decided at creation.
+ * Every organization has a plan, decided at creation (2026-12-05, Omer: a plan with a first charge date; POC is
+ * retired from creation).
  *
- * The removed option is the point of these tests. "No billing" used to be the
- * default on the create form, which made the least-effort path the one that
- * produced a fully-accessible organization with no commercial record of why -
- * and nothing downstream ever asked. Those tenants were then indistinguishable
- * from paying ones on every screen we have.
- *
- * So: the request cannot omit the decision, cannot name a third option, and
- * cannot half-specify either of the two.
+ * The request cannot omit the decision, cannot carry a price, and cannot ask for a POC any more. The first charge date
+ * is resolved by billing before anything is created, stored as a date, and re-sent unchanged by a repair.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createTenantSchema } from "../routes/system";
+import { createTenantSchema, consoleBillingRefusal } from "../routes/system";
 
 const SRC = join(__dirname, "..");
 const system = readFileSync(join(SRC, "routes/system.ts"), "utf8");
 
 const WHO = { name: "Acme", slug: "acme", adminEmail: "a@acme.com", adminName: "A" };
-const FUTURE = new Date(Date.now() + 30 * 86_400_000).toISOString();
-
-const paid = (over: Record<string, unknown> = {}) => ({
-  ...WHO,
-  billing: { mode: "PAID_PLAN", planVersionId: "plan_123", ...over },
-});
-const poc = (over: Record<string, unknown> = {}) => ({
-  ...WHO,
-  billing: {
-    mode: "POC",
-    pocCredits: 5_000,
-    pocExpiresAt: FUTURE,
-    pocFeatureAreas: ["conversation"],
-    ...over,
-  },
-});
+const plan = (over: Record<string, unknown> = {}) => ({ ...WHO, billing: { planVersionId: "plan_123", ...over } });
+const refusal = (body: any) => consoleBillingRefusal(createTenantSchema.parse(body).billing);
 
 describe("the commercial decision is mandatory", () => {
   it("refuses a tenant with no billing block at all", () => {
     expect(createTenantSchema.safeParse(WHO).success).toBe(false);
   });
 
-  it("refuses NONE, the option that used to exist", () => {
-    const r = createTenantSchema.safeParse({ ...WHO, billing: { mode: "NONE" } });
-    expect(r.success).toBe(false);
-  });
-
-  it("refuses any mode outside the two", () => {
-    for (const mode of ["TRIAL", "CUSTOM_PLAN", "MANUAL_CONTRACT", "FREE", ""]) {
-      // Each of these is a real flow with its own rules elsewhere. Reaching
-      // them through this route would apply none of those rules.
-      expect(createTenantSchema.safeParse({ ...WHO, billing: { mode } }).success, mode).toBe(false);
+  it("refuses any mode other than the plan", () => {
+    for (const mode of ["NONE", "TRIAL", "CUSTOM_PLAN", "MANUAL_CONTRACT", "FREE", ""]) {
+      expect(createTenantSchema.safeParse(plan({ mode })).success, mode).toBe(false);
     }
   });
 
-  it("accepts exactly PAID_PLAN and POC", () => {
-    expect(createTenantSchema.safeParse(paid()).success).toBe(true);
-    expect(createTenantSchema.safeParse(poc()).success).toBe(true);
+  it("a plan version is required", () => {
+    expect(refusal({ ...WHO, billing: {} })).toBe("plan_not_found");
+    expect(refusal(plan())).toBeNull();
+    expect(refusal(plan({ mode: "PAID_PLAN" }))).toBeNull();
+    // The previous console form's body still goes through (its extra flag is ignored).
+    expect(refusal(plan({ mode: "PAID_PLAN", paymentRequiredBeforeAccess: true, commercialNote: "n" }))).toBeNull();
   });
 });
 
-describe("PAID_PLAN must name a plan and may not carry money", () => {
-  it("requires a plan version", () => {
-    expect(createTenantSchema.safeParse({ ...WHO, billing: { mode: "PAID_PLAN" } }).success).toBe(false);
+describe("POC is retired from creation", () => {
+  it("mode POC, or any POC field, is poc_retired", () => {
+    expect(refusal(plan({ mode: "POC" }))).toBe("poc_retired");
+    expect(refusal(plan({ pocCredits: 5000 }))).toBe("poc_retired");
+    expect(refusal(plan({ pocExpiresAt: "2027-01-01T00:00:00Z" }))).toBe("poc_retired");
+    expect(refusal(plan({ pocFeatureAreas: ["conversation"] }))).toBe("poc_retired");
+  });
+});
+
+describe("the console terms", () => {
+  it("accepts interval, credits override, trial days or a date, and a discount", () => {
+    const ok = plan({
+      billingInterval: "ANNUAL", monthlyCreditsOverride: 3000, trialDays: 30, firstChargeAt: "2027-01-04",
+      discount: { type: "PERCENT", value: 20, durationMonths: 12 },
+    });
+    expect(createTenantSchema.safeParse(ok).success).toBe(true);
+    expect(createTenantSchema.safeParse(plan({ discount: { type: "FIXED", value: 100, durationMonths: null } })).success).toBe(true);
+  });
+
+  it("the date is a date, and the discount's months are 1/2/3/6/12 or forever", () => {
+    expect(createTenantSchema.safeParse(plan({ firstChargeAt: "2027-01-04T10:00:00Z" })).success).toBe(false);
+    expect(createTenantSchema.safeParse(plan({ discount: { type: "PERCENT", value: 20, durationMonths: 4 } })).success).toBe(false);
+    expect(createTenantSchema.safeParse(plan({ discount: { type: "OTHER", value: 20, durationMonths: 1 } })).success).toBe(false);
+    expect(createTenantSchema.safeParse(plan({ billingInterval: "WEEKLY" })).success).toBe(false);
   });
 
   it("rejects a smuggled price, credit or currency value", () => {
-    // Not ignored - rejected. Silently dropping them would leave a caller
-    // sending a price forever, and the next reader assuming it was used.
+    // Not ignored - rejected. The override is the only credit figure, and billing bounds it.
     for (const field of ["price", "amount", "credits", "currency", "snapshotPrice"]) {
-      const r = createTenantSchema.safeParse(paid({ [field]: 1 }));
-      expect(r.success, field).toBe(false);
+      expect(createTenantSchema.safeParse(plan({ [field]: 1 })).success, field).toBe(false);
     }
-  });
-});
-
-describe("POC must be fully specified", () => {
-  it("requires a credit budget", () => {
-    const r = createTenantSchema.safeParse(poc({ pocCredits: undefined }));
-    expect(r.success).toBe(false);
-  });
-
-  it("requires an expiry - an evaluation without an end is free product", () => {
-    expect(createTenantSchema.safeParse(poc({ pocExpiresAt: undefined })).success).toBe(false);
-  });
-
-  it("requires at least one feature area", () => {
-    // Empty would be read downstream as "all of them", because license
-    // semantics treat an absent row as allowed.
-    expect(createTenantSchema.safeParse(poc({ pocFeatureAreas: [] })).success).toBe(false);
-    expect(createTenantSchema.safeParse(poc({ pocFeatureAreas: undefined })).success).toBe(false);
-  });
-
-  it("rejects a non-positive or absurd budget", () => {
-    expect(createTenantSchema.safeParse(poc({ pocCredits: 0 })).success).toBe(false);
-    expect(createTenantSchema.safeParse(poc({ pocCredits: -5 })).success).toBe(false);
-    expect(createTenantSchema.safeParse(poc({ pocCredits: 10_000_000 })).success).toBe(false);
   });
 });
 
 describe("the route's own guarantees", () => {
-  const create = system.slice(system.indexOf('router.post("/tenants"'), system.indexOf('router.post(\n  "/tenants/:id/activate-manual-contract"'));
+  const create = system.slice(system.indexOf('router.post("/tenants"'), system.indexOf("// ─── Edit billing (first charge date)"));
+  const edit = system.slice(system.indexOf('router.patch("/tenants/:id/billing"'), system.indexOf("// ─── Manual External Contract"));
 
-  it("validates the POC expiry and feature areas BEFORE creating anything", () => {
+  it("checks the terms with billing BEFORE creating anything", () => {
     const beforeTenant = create.slice(0, create.indexOf("tx.tenant.create"));
-    expect(beforeTenant).toContain("expiry_must_be_in_the_future");
-    expect(beforeTenant).toContain("unknown_feature_domain");
+    expect(beforeTenant).toContain("consoleBillingRefusal(billing)");
+    expect(beforeTenant).toContain('callBilling("console-quote"');
   });
 
-  it("makes the provisioning request durable before calling billing", () => {
+  it("stores the resolved date (not days) in the durable request before calling billing", () => {
     expect(create.indexOf("createProvisioningRequest")).toBeLessThan(create.indexOf("runProvisioning"));
+    expect(create).toContain('mode: "CONSOLE_PLAN"');
+    expect(create).toContain("firstChargeAt: terms.firstChargeAt");
   });
 
-  it("returns a repairable state rather than an active unplanned tenant", () => {
+  it("no payment page in front of a new tenant; a failure is repairable", () => {
+    expect(create).not.toContain('"PENDING_PAYMENT"');
     expect(create).toContain("Tenant created but plan setup did not complete");
     expect(create).toContain("canRepair");
-    expect(create).toContain("paidAccessGranted: false");
   });
 
-  it("never grants paid access on the paid path", () => {
-    // The paid response says so explicitly, and no subscription or credit call
-    // appears anywhere in this route.
-    expect(create).not.toContain("setupPoc(");
-    expect(create).not.toContain("grantUnits");
+  it("the edit goes through billing and refuses a POC", () => {
+    expect(edit).toContain("requireSystemAdmin()");
+    expect(edit).toContain('"poc_retired"');
+    expect(edit).toContain('callBilling("console-billing"');
+    expect(edit).toContain('action: "edit"');
   });
 
   it("a plan-less tenant can be given a paid plan, but a paying one cannot be re-pointed", () => {
     const assign = system.slice(system.indexOf('router.post("/tenants/:id/assign-paid-plan"'));
-    // Remediation for the empty case only. Re-pointing a live plan has an
-    // existing subscription, a period and money already taken to reckon with,
-    // and none of that happens here.
     expect(assign).toContain("TENANT_ALREADY_HAS_A_PLAN");
     expect(assign).toContain("resolveTenantPlanAccess");
-    // The tenant is moved to PENDING_PAYMENT before billing is called, so a
-    // failure leaves it denied rather than granted.
     expect(assign.indexOf('status: "PENDING_PAYMENT"')).toBeLessThan(assign.indexOf("runProvisioning"));
   });
 
-  it("repair is reachable for a POC tenant, which is never PENDING_PAYMENT", () => {
+  it("repair is reachable for a POC or console tenant, which is never PENDING_PAYMENT", () => {
     const repair = system.slice(system.indexOf('router.post("/tenants/:id/repair-billing-provisioning"'));
-    // A POC tenant carries no payment state, so the paid-path status guard
-    // would make a half-provisioned POC permanently unrepairable.
-    expect(repair).toContain('status.mode !== "POC"');
+    expect(repair).toContain('status.mode === "PAID_PLAN" && tenant.status !== "PENDING_PAYMENT"');
+    expect(repair).toContain('status.mode === "CONSOLE_PLAN"');
   });
 });

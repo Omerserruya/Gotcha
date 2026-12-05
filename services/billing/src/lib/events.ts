@@ -13,6 +13,7 @@ import { randomUUID } from "crypto";
 export type BillingEventType =
   | "subscription.trial_started"
   | "subscription.trial_ending"
+  | "subscription.trial_ended"
   | "subscription.activated"
   | "subscription.plan_changed"
   | "subscription.canceled"

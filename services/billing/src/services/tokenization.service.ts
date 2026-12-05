@@ -287,8 +287,27 @@ export async function verifyTokenizationSession(
   // winner's flag on its way to deleting its own row, leaving the profile with
   // a card and no default at all.
   await promoteToDefault(paymentMethodId);
+  await chargeConsoleTrialOnCard(paymentMethodId);
 
   return { verified: true, session: updated!, paymentMethodId, isNewCard: true };
+}
+
+/**
+ * A console trial already past its first charge date with no card (the AI stopped): the card that just arrived pays
+ * the first period now and the AI is back (2026-12-05, Omer). Nothing for any other subscription. Never fails the
+ * card flow: a charge problem is the charge's own record.
+ */
+async function chargeConsoleTrialOnCard(paymentMethodId: string): Promise<void> {
+  try {
+    const card = await prisma.paymentMethod.findUnique({ where: { id: paymentMethodId }, select: { profile: { select: { billableEntityId: true } } } });
+    const entityId = card?.profile?.billableEntityId;
+    if (!entityId) return;
+    const { chargeEndedConsoleTrial } = await import("./console-billing.service");
+    const { activateOrRenew } = await import("./subscription.service");
+    await chargeEndedConsoleTrial(entityId, (id) => activateOrRenew(id, { reason: "trial_end" }));
+  } catch (err: any) {
+    console.error(`[billing][console] charge on card add failed for ${paymentMethodId}:`, err?.message ?? err);
+  }
 }
 
 /**

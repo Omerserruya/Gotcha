@@ -30,6 +30,7 @@ import {
   getShopifyAccessSnapshot,
   serializeSnapshot,
 } from "../services/shopify-billing-state.service";
+import { provisionConsoleBilling, billingSummaries, ConsoleBillingRefusal, consoleQuote, publicQuote, defaultPlanVersionId, editQuoteContext } from "../services/console-billing.service";
 
 const router = Router();
 router.use("/internal/billing", requireInternalKey);
@@ -284,6 +285,53 @@ router.post("/internal/billing/provision-paid-tenant", async (req, res) => {
     const code = err instanceof ProvisioningRefused ? err.code : "provisioning_failed";
     res.status(400).json({ error: code, message: err?.message });
   }
+});
+
+/**
+ * Console billing (2026-12-05, Omer): create or edit a tenant's billing with a first charge date the system admin
+ * sets. The tenant service calls this from POST /api/system/tenants and PATCH /api/system/tenants/:id/billing.
+ */
+router.post("/internal/billing/console-billing", async (req, res) => {
+  const b = req.body ?? {};
+  if (!b.tenantId || !b.actor || (b.action !== "create" && b.action !== "edit")) return res.status(400).json({ error: "tenantId, actor and action required", code: "bad_request" });
+  try {
+    const result = await provisionConsoleBilling({
+      tenantId: String(b.tenantId), actor: String(b.actor), action: b.action,
+      planVersionId: b.planVersionId, billingInterval: b.billingInterval, chatVolumeOptionKey: b.chatVolumeOptionKey ?? null,
+      voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null, monthlyCreditsOverride: b.monthlyCreditsOverride ?? null,
+      trialDays: b.trialDays ?? null, firstChargeAt: b.firstChargeAt ?? null, discount: b.discount ?? null,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+    console.error("[billing][console] provisioning failed:", err?.message ?? err);
+    res.status(500).json({ error: "provisioning_failed", code: "provisioning_failed" });
+  }
+});
+
+/** The console quote for the tenant service: checks the terms before a tenant exists, and resolves the date. */
+router.post("/internal/billing/console-quote", async (req, res) => {
+  const b = req.body ?? {};
+  try {
+    const planVersionId = b.planVersionId || (b.defaultPlan ? await defaultPlanVersionId(b.tenantId ?? null) : "");
+    if (!planVersionId) return res.status(400).json({ error: "plan_not_found", code: "plan_not_found" });
+    const q = await consoleQuote({
+      tenantId: b.tenantId ?? null, planVersionId, billingInterval: b.billingInterval ?? "MONTHLY",
+      chatVolumeOptionKey: b.chatVolumeOptionKey ?? null, voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null,
+      monthlyCreditsOverride: b.monthlyCreditsOverride ?? null, trialDays: b.trialDays ?? null, firstChargeAt: b.firstChargeAt ?? null, discount: b.discount ?? null,
+    });
+    const current = b.tenantId ? await editQuoteContext(String(b.tenantId), q) : undefined;
+    res.json({ ok: true, data: { ...publicQuote(q), ...(b.tenantId ? { current } : {}) } });
+  } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+    res.status(500).json({ error: "quote_failed", code: "quote_failed" });
+  }
+});
+
+/** The console list's billing columns, for the tenant service (no cross-service table reads). */
+router.post("/internal/billing/billing-summaries", async (req, res) => {
+  const ids = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds.map(String) : [];
+  res.json({ data: await billingSummaries(ids) });
 });
 
 /**

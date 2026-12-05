@@ -139,6 +139,10 @@ router.get("/tenants", authenticate, requireSystemAdmin(), async (req: Request, 
     // which meant an ACTIVE tenant with no plan at all looked exactly like a
     // paying one - the single most expensive thing this screen can get wrong.
     const access = await resolveTenantPlanAccessBatch(tenants.map((t) => t.id));
+    // The billing columns Omer sets first charge dates from (2026-12-05): from the billing service, never its tables.
+    // A billing outage leaves them null; the list still loads.
+    const summaries = await callBilling("billing-summaries", { tenantIds: tenants.map((t) => t.id) });
+    const billingOf = new Map<string, any>(summaries.ok && Array.isArray(summaries.body?.data) ? summaries.body.data.map((r: any) => [r.tenantId, r]) : []);
 
     res.json({
       data: tenants.map((t) => {
@@ -157,6 +161,12 @@ router.get("/tenants", authenticate, requireSystemAdmin(), async (req: Request, 
                 reviewReason: v.reviewReason ?? null,
               }
             : null,
+          billing: (() => {
+            const b = billingOf.get(t.id);
+            if (!b) return null;
+            const { tenantId: _id, ...rest } = b;
+            return rest;
+          })(),
         };
       }),
       meta: { total, page, limit },
@@ -299,40 +309,59 @@ async function callBilling(
  * different in kind - it is not a price, it is the allowance an operator is
  * choosing to give away - so it is accepted, bounded, and audited.
  */
-const billingSchema = z
+// The console's billing for a new or existing organization (2026-12-05, Omer): always a plan, monthly or annual, with
+// a first charge date (trial days or a date), an optional monthly credits override and an optional discount. POC is
+// retired from creation; existing POCs live on until they expire. Prices are never accepted: the server quotes.
+const discountSchema = z
   .object({
-    mode: z.enum(["PAID_PLAN", "POC"]),
+    type: z.enum(["PERCENT", "FIXED"]),
+    value: z.number().positive(),
+    durationMonths: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(6), z.literal(12), z.null()]),
+  })
+  .strict();
+
+export const consoleBillingSchema = z
+  .object({
+    // Accepted only to answer a stale client: PAID_PLAN is what this is; POC gets 400 poc_retired.
+    mode: z.enum(["PAID_PLAN", "POC"]).optional(),
     planVersionId: z.string().min(1).optional(),
+    billingInterval: z.enum(["MONTHLY", "ANNUAL"]).optional(),
     chatVolumeOptionKey: z.string().min(1).nullable().optional(),
     voiceVolumeOptionKey: z.string().min(1).nullable().optional(),
-    billingInterval: z.enum(["MONTHLY", "ANNUAL"]).optional(),
-    paymentRequiredBeforeAccess: z.boolean().optional(),
+    monthlyCreditsOverride: z.number().int().nullable().optional(),
+    trialDays: z.number().int().nullable().optional(),
+    firstChargeAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "firstChargeAt is a date, YYYY-MM-DD").nullable().optional(),
+    discount: discountSchema.nullable().optional(),
     commercialNote: z.string().max(2000).optional(),
-    // ── POC ──
-    pocCredits: z.number().int().positive().max(1_000_000).optional(),
-    pocExpiresAt: z.string().datetime().optional(),
-    pocFeatureAreas: z.array(z.string().min(1)).optional(),
+    // Sent by the previous console form; ignored (no payment is required before the first charge date).
+    paymentRequiredBeforeAccess: z.boolean().optional(),
+    // Old POC fields: present only to be refused as poc_retired rather than as unknown keys.
+    pocCredits: z.unknown().optional(),
+    pocExpiresAt: z.unknown().optional(),
+    pocFeatureAreas: z.unknown().optional(),
   })
-  // strict() BEFORE refine(): a stray `price` or `credits` is rejected, not
-  // silently ignored, so a caller cannot keep sending one believing it works.
-  .strict()
-  .refine((b) => b.mode !== "PAID_PLAN" || !!b.planVersionId, {
-    message: "planVersionId is required for PAID_PLAN",
-    path: ["planVersionId"],
-  })
-  .refine((b) => b.mode !== "POC" || typeof b.pocCredits === "number", {
-    message: "pocCredits is required for POC",
-    path: ["pocCredits"],
-  })
-  .refine((b) => b.mode !== "POC" || !!b.pocExpiresAt, {
-    // An evaluation with no end is not an evaluation, it is free product.
-    message: "pocExpiresAt is required for POC",
-    path: ["pocExpiresAt"],
-  })
-  .refine((b) => b.mode !== "POC" || (b.pocFeatureAreas?.length ?? 0) > 0, {
-    message: "pocFeatureAreas must name at least one feature area",
-    path: ["pocFeatureAreas"],
-  });
+  .strict();
+
+/** POC is retired, and the plan version is required. Null when the selection may go to billing. */
+export function consoleBillingRefusal(b: z.infer<typeof consoleBillingSchema>): string | null {
+  if (b.mode === "POC" || b.pocCredits !== undefined || b.pocExpiresAt !== undefined || b.pocFeatureAreas !== undefined) return "poc_retired";
+  if (!b.planVersionId) return "plan_not_found";
+  return null;
+}
+
+/** The billing terms as billing takes them (the volume keys, interval, trial, credits and discount). */
+function consoleTermsBody(b: z.infer<typeof consoleBillingSchema>) {
+  return {
+    planVersionId: b.planVersionId,
+    billingInterval: b.billingInterval ?? "MONTHLY",
+    chatVolumeOptionKey: b.chatVolumeOptionKey ?? null,
+    voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null,
+    monthlyCreditsOverride: b.monthlyCreditsOverride ?? null,
+    trialDays: b.trialDays ?? null,
+    firstChargeAt: b.firstChargeAt ?? null,
+    discount: b.discount ?? null,
+  };
+}
 
 /** Exported so the policy can be tested as the rule it is, not via a mock. */
 export const createTenantSchema = z.object({
@@ -342,57 +371,39 @@ export const createTenantSchema = z.object({
   adminName: z.string().min(1),
   // Required. An organization without a commercial decision is the thing this
   // whole route now exists to prevent.
-  billing: billingSchema,
+  billing: consoleBillingSchema,
 });
 
 router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenantSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const { name, slug, adminEmail, adminName, billing } = req.body;
-    const paid = billing.mode === "PAID_PLAN";
-    const isPoc = billing.mode === "POC";
     const actorId = (req as any).user?.userId as string | undefined;
 
-    // Validate the POC selection BEFORE anything is created, for the same
-    // reason the paid one is: a rejected expiry or an unknown feature area must
-    // fail while there is still no tenant to roll back.
-    const pocExpiresAt = isPoc ? new Date(billing.pocExpiresAt) : null;
-    if (isPoc) {
-      if (!pocExpiresAt || Number.isNaN(pocExpiresAt.getTime()) || pocExpiresAt <= new Date()) {
-        res.status(400).json({ error: "Invalid billing selection", code: "expiry_must_be_in_the_future" });
-        return;
-      }
-      const unknown = (billing.pocFeatureAreas as string[]).filter((f) => !LICENSE_DOMAINS.includes(f));
-      if (unknown.length) {
-        res.status(400).json({ error: "Invalid billing selection", code: "unknown_feature_domain", domains: unknown });
-        return;
-      }
+    const refused = consoleBillingRefusal(billing);
+    if (refused) {
+      res.status(400).json({ error: "Invalid billing selection", code: refused });
+      return;
     }
-
-    // Validate the commercial selection BEFORE anything is created. A bad plan
-    // or volume key must fail while there is still no tenant to roll back.
-    if (paid) {
-      const check = await callBilling("validate-paid-plan", {
-        planVersionId: billing.planVersionId,
-        chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
-        voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
-        billingInterval: billing.billingInterval,
-      });
-      if (!check.ok) {
-        res.status(400).json({ error: "Invalid billing selection", code: check.body?.error });
-        return;
-      }
-      void writeAudit({
-        tenantId: null as any, actorType: "user", actorId,
-        action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
-        targetType: "plan_version", targetId: billing.planVersionId,
-        metadata: { slug, chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null, voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null },
-      });
+    // Priced and checked BEFORE anything is created: a bad plan, date or discount fails while there is no tenant to
+    // roll back. The first charge date comes back as a date, and that date is what is stored and provisioned.
+    const check = await callBilling("console-quote", consoleTermsBody(billing));
+    if (!check.ok) {
+      const code = check.body?.code ?? check.body?.error ?? "validation_failed";
+      res.status(code === "billing_unreachable" ? 502 : 400).json({ error: "Invalid billing selection", code, ...(check.body?.max !== undefined ? { max: check.body.max } : {}) });
+      return;
     }
+    const terms = check.body?.data ?? {};
+    void writeAudit({
+      tenantId: null as any, actorType: "user", actorId,
+      action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
+      targetType: "plan_version", targetId: billing.planVersionId,
+      metadata: { slug, interval: terms.interval, firstChargeAt: terms.firstChargeAt, monthlyCreditsOverride: billing.monthlyCreditsOverride ?? null, discount: billing.discount ?? null },
+    });
 
     // Check slug uniqueness
     const existing = await prisma.tenant.findUnique({ where: { slug } });
     if (existing) {
-      res.status(409).json({ error: "A tenant with this slug already exists" });
+      res.status(409).json({ error: "A tenant with this slug already exists", code: "slug_taken" });
       return;
     }
 
@@ -417,10 +428,8 @@ router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenan
 
     const result = await prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.create({
-        // A paid tenant starts owing money. PENDING_PAYMENT denies the paid
-        // product at the shared access matrix while still permitting identity
-        // onboarding and payment setup.
-        data: { name, slug, status: paid ? "PENDING_PAYMENT" : "PENDING_ADMIN_SETUP" },
+        // No card is needed before the first charge date (2026-12-05): no payment page in front of the account.
+        data: { name, slug, status: "PENDING_ADMIN_SETUP" },
       });
 
       const admin = await tx.user.create({
@@ -471,143 +480,51 @@ router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenan
       },
     });
 
-    // Billing scaffolding. The REQUEST is made durable first, so a billing
-    // failure leaves a recoverable state rather than a tenant whose requested
-    // plan is recorded nowhere. Both modes go through this: a POC that failed
-    // halfway is exactly as stuck as a paid one, and just as repairable.
-    let paidProvisioning: any = null;
-    let pocProvisioning: any = null;
-    {
-      const provRequest = await createProvisioningRequest({
-        tenantId: result.tenant.id,
-        requestedBy: actorId ?? null,
-        selection: paid
-          ? {
-              mode: "PAID_PLAN",
-              planVersionId: billing.planVersionId,
-              chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
-              voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
-              billingInterval: billing.billingInterval ?? null,
-              commercialNote: billing.commercialNote ?? null,
-            }
-          : {
-              mode: "POC",
-              planVersionId: null,
-              commercialNote: billing.commercialNote ?? null,
-              pocCredits: billing.pocCredits,
-              pocExpiresAt,
-              pocFeatureAreas: billing.pocFeatureAreas ?? [],
-            },
-      });
-
-      const outcome = await runProvisioning(provRequest.id);
-      const prov = { ok: outcome.ok, body: outcome.body ?? { error: outcome.failureCode } };
-
-      if (!prov.ok) {
-        // The tenant exists but plan setup did not complete. It is inert: a
-        // PENDING_PAYMENT tenant is denied the paid product by the access
-        // matrix, and a POC tenant that never got its subscription has no
-        // access source, which the same matrix now also denies. The durable
-        // provisioning request holds exactly what was requested, so REPAIR can
-        // finish the job without the operator re-entering anything. No email is
-        // sent, because there is nothing yet to send anyone to.
-        void writeAudit({
-          tenantId: result.tenant.id, actorType: "user", actorId,
-          action: AuditAction.PAID_TENANT_PROVISIONING_FAILED,
-          targetType: "tenant", targetId: result.tenant.id,
-          metadata: { mode: billing.mode, failureCode: prov.body?.error ?? "unknown" },
-        });
-        res.status(502).json({
-          error: "Tenant created but plan setup did not complete",
-          code: outcome.failureCode ?? "provisioning_failed",
-          data: {
-            tenant: { id: result.tenant.id, name, slug, status: result.tenant.status },
-            admin: { id: result.admin.id, email: adminEmail, name: adminName },
-            billing: {
-              mode: billing.mode,
-              provisioningState: outcome.state,
-              // Repair, not "create the tenant again".
-              canRepair: outcome.state === "FAILED_RETRYABLE" || outcome.state === "PENDING",
-              paidAccessGranted: false,
-              emailSent: false,
-            },
-          },
-        });
-        return;
-      }
-
-      if (isPoc) {
-        pocProvisioning = prov.body;
-        void writeAudit({
-          tenantId: result.tenant.id, actorType: "user", actorId,
-          action: AuditAction.POC_PROVISIONED,
-          targetType: "tenant", targetId: result.tenant.id,
-          metadata: {
-            credits: billing.pocCredits,
-            expiresAt: pocExpiresAt?.toISOString() ?? null,
-            featuresEnabled: pocProvisioning?.featuresEnabled ?? billing.pocFeatureAreas,
-            note: billing.commercialNote ?? null,
-          },
-        });
-      } else {
-        paidProvisioning = prov.body;
-      }
-    }
-
-    if (paid) {
+    // Billing scaffolding. The REQUEST is made durable first, so a billing failure leaves a recoverable state rather
+    // than a tenant whose requested plan is recorded nowhere; repair re-sends it unchanged (the same date).
+    const provRequest = await createProvisioningRequest({
+      tenantId: result.tenant.id,
+      requestedBy: actorId ?? null,
+      selection: {
+        mode: "CONSOLE_PLAN",
+        planVersionId: billing.planVersionId,
+        chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
+        voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
+        billingInterval: terms.interval ?? billing.billingInterval ?? "MONTHLY",
+        commercialNote: billing.commercialNote ?? null,
+        consoleTerms: { monthlyCreditsOverride: billing.monthlyCreditsOverride ?? null, firstChargeAt: terms.firstChargeAt, discount: billing.discount ?? null },
+      },
+    });
+    const outcome = await runProvisioning(provRequest.id);
+    if (!outcome.ok) {
       void writeAudit({
         tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PAID_TENANT_CREATED,
+        action: AuditAction.PAID_TENANT_PROVISIONING_FAILED,
         targetType: "tenant", targetId: result.tenant.id,
-        metadata: { planKey: paidProvisioning.summary?.planKey, planVersion: paidProvisioning.summary?.planVersion },
+        metadata: { mode: "CONSOLE_PLAN", failureCode: outcome.failureCode ?? "unknown" },
       });
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PENDING_CHECKOUT_CREATED,
-        targetType: "checkout", targetId: paidProvisioning.checkoutReference,
-        metadata: { amount: paidProvisioning.summary?.amount, currency: paidProvisioning.summary?.currency },
+      res.status(502).json({
+        error: "Tenant created but plan setup did not complete",
+        code: outcome.failureCode ?? "provisioning_failed",
+        data: {
+          tenant: { id: result.tenant.id, name, slug, status: result.tenant.status },
+          admin: { id: result.admin.id, email: adminEmail, name: adminName },
+          billing: { mode: "CONSOLE_PLAN", provisioningState: outcome.state, canRepair: outcome.state === "FAILED_RETRYABLE" || outcome.state === "PENDING" },
+        },
       });
-      // The link id is audited; the raw token never is.
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PAYMENT_CONTINUATION_LINK_CREATED,
-        targetType: "continuation_link", targetId: paidProvisioning.link?.id,
-        metadata: { expiresAt: paidProvisioning.link?.expiresAt },
-      });
+      return;
     }
+    const prov = outcome.body ?? {};
+    void writeAudit({
+      tenantId: result.tenant.id, actorType: "user", actorId,
+      action: AuditAction.PAID_TENANT_CREATED,
+      targetType: "tenant", targetId: result.tenant.id,
+      metadata: { planKey: prov.quote?.plan?.key, planVersion: prov.quote?.plan?.version, firstChargeAt: prov.firstChargeAt, interval: prov.interval },
+    });
 
-    // Send onboarding email with magic link (non-blocking).
-    if (paid && paidProvisioning) {
-      // Password FIRST, payment second. Without this the email carried only a
-      // checkout link, which authorizes a checkout and not a person - so the
-      // customer bought the product without ever authenticating and then hit a
-      // sign-in wall for a password nobody had set, with the repair route
-      // gated behind permissions they could not yet hold.
-      const entry = await tenantAdminEntry(result.tenant.id).catch(() => null);
-      sendPaidOnboardingEmail({
-        tenantId: result.tenant.id,
-        adminEmail,
-        adminName,
-        tenantName: name,
-        adminUserId: result.admin.id,
-        continuationToken: paidProvisioning.link.token,
-        checkoutReference: paidProvisioning.checkoutReference,
-        linkExpiresAt: new Date(paidProvisioning.link.expiresAt),
-        // Rendered from the IMMUTABLE snapshot, never the live plan row.
-        planName: paidProvisioning.summary.planName,
-        amount: paidProvisioning.summary.amount,
-        currency: paidProvisioning.summary.currency,
-        includedCredits: paidProvisioning.summary.includedCredits,
-        setupUrl: entry?.needsPassword ? entry.actionUrl : null,
-      }).catch((err) => {
-        // Delivery failure must not activate anything. Resend is the repair.
-        console.error("Failed to send paid onboarding email:", err?.message ?? err);
-      });
-    } else {
-      sendOnboardingEmail(result.tenant.id, adminEmail, adminName, name, slug, result.admin.id).catch((err) => {
-        console.error("Failed to send onboarding email:", err);
-      });
-    }
+    sendOnboardingEmail(result.tenant.id, adminEmail, adminName, name, slug, result.admin.id).catch((err) => {
+      console.error("Failed to send onboarding email:", err);
+    });
 
     // Arm the onboarding nudge so a tenant that never starts gets a follow-up.
     scheduleOnboardingNudge(result.tenant.id, "1d").catch(() => {});
@@ -616,45 +533,68 @@ router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenan
       data: {
         tenant: { id: result.tenant.id, name: result.tenant.name, slug: result.tenant.slug, status: result.tenant.status },
         admin: { id: result.admin.id, email: result.admin.email, name: result.admin.name },
-        // Safe summary only. The raw continuation token is never returned by
-        // any API - it exists solely for the one email that carries it.
-        ...(pocProvisioning
-          ? {
-              billing: {
-                mode: "POC",
-                credits: pocProvisioning.credits,
-                expiresAt: pocProvisioning.expiresAt,
-                featuresEnabled: pocProvisioning.featuresEnabled,
-                featuresDenied: pocProvisioning.featuresDenied,
-                // Said plainly, because the operator is giving product away and
-                // should be certain nothing will ever be charged for it.
-                charges: "none",
-                renewal: "none",
-                paidAccessGranted: true,
-              },
-            }
-          : {}),
-        ...(paidProvisioning
-          ? {
-              billing: {
-                mode: "PAID_PLAN",
-                checkoutReference: paidProvisioning.checkoutReference,
-                planName: paidProvisioning.summary.planName,
-                amount: paidProvisioning.summary.amount,
-                currency: paidProvisioning.summary.currency,
-                includedCredits: paidProvisioning.summary.includedCredits,
-                billingInterval: paidProvisioning.summary.billingInterval,
-                linkExpiresAt: paidProvisioning.link.expiresAt,
-                paidAccessGranted: false,
-              },
-            }
-          : {}),
+        billing: {
+          mode: "CONSOLE_PLAN",
+          subscriptionId: prov.subscriptionId ?? null,
+          status: prov.status ?? "TRIALING",
+          trialEndsAt: prov.trialEndsAt ?? null,
+          firstChargeAt: prov.firstChargeAt ?? null,
+          trialDays: prov.trialDays ?? null,
+          interval: prov.interval ?? null,
+          quote: prov.quote ?? null,
+        },
       },
     });
   } catch (err) {
     console.error("Create tenant error:", err);
     res.status(500).json({ error: "Failed to create tenant" });
   }
+});
+
+// ─── Edit billing (first charge date) ───────────────────────
+
+/**
+ * Set an existing organization's billing from the console (2026-12-05, Omer): the plan (default: the tenant's current
+ * plan, AI Workforce for a POC or a tenant with none), monthly or annual, the first charge date, a credits override and a
+ * discount. The subscription becomes TRIALING until that date:
+ *   - a POC: replaced by the plan; its credits stay until the next credit month, then the plan's allowance;
+ *   - NONE: a plan subscription is created;
+ *   - a paying plan: its charges pause until the date (no charge, no renewal before it); the current credit month keeps
+ *     what it has.
+ * Only this action and create ever set a first charge date; a tenant without one runs exactly as today.
+ */
+router.patch("/tenants/:id/billing", authenticate, requireSystemAdmin(), validate(consoleBillingSchema), async (req: Request, res: Response): Promise<void> => {
+  const tenantId = req.params.id as string;
+  const actorId = (req as any).user?.userId as string | undefined;
+  const b = req.body as z.infer<typeof consoleBillingSchema>;
+  if (b.mode === "POC" || b.pocCredits !== undefined || b.pocExpiresAt !== undefined || b.pocFeatureAreas !== undefined) {
+    res.status(400).json({ error: "Invalid billing selection", code: "poc_retired" });
+    return;
+  }
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
+  if (!tenant) {
+    res.status(404).json({ error: "Tenant not found", code: "tenant_not_found" });
+    return;
+  }
+  if (!actorId) {
+    res.status(401).json({ error: "No actor", code: "unauthenticated" });
+    return;
+  }
+  const result = await callBilling("console-billing", { tenantId, action: "edit", actor: actorId, ...consoleTermsBody(b), planVersionId: b.planVersionId ?? null });
+  if (!result.ok) {
+    const code = result.body?.code ?? result.body?.error ?? "provisioning_failed";
+    const status = code === "billing_unreachable" ? 502 : code === "tenant_not_found" ? 404 : code === "provisioning_failed" ? 502 : 400;
+    res.status(status).json({ error: "Billing not set", code, ...(result.body?.max !== undefined ? { max: result.body.max } : {}) });
+    return;
+  }
+  void writeAudit({
+    tenantId, actorType: "user", actorId,
+    action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
+    targetType: "subscription", targetId: result.body?.subscriptionId ?? tenantId,
+    metadata: { edit: true, firstChargeAt: result.body?.firstChargeAt, interval: result.body?.interval, plan: result.body?.quote?.plan ?? null, monthlyCreditsOverride: b.monthlyCreditsOverride ?? null, discount: b.discount ?? null },
+  });
+  const { ok: _ok, ...data } = result.body ?? {};
+  res.json({ data });
 });
 
 // ─── Manual External Contract ───────────────────────────────
@@ -760,7 +700,7 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
 
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
-    select: { id: true, name: true, status: true },
+    select: { id: true, name: true, slug: true, status: true },
   });
   if (!tenant) {
     res.status(404).json({ error: "Tenant not found" });
@@ -777,7 +717,8 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
   // anything. A POC tenant is never PENDING_PAYMENT at all - it owes nothing -
   // so applying the same guard to it would make a half-provisioned POC
   // permanently unrepairable, which is the exact state repair exists for.
-  if (status.mode !== "POC" && tenant.status !== "PENDING_PAYMENT") {
+  // A console plan (2026-12-05) never waits on a payment page either: same exemption as a POC.
+  if (status.mode === "PAID_PLAN" && tenant.status !== "PENDING_PAYMENT") {
     res.status(409).json({ error: "TENANT_NOT_PENDING_PAYMENT", tenantStatus: tenant.status });
     return;
   }
@@ -807,6 +748,15 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
   });
 
   let emailSent = false;
+  // A console create that failed returned before its onboarding email; the repair sends it now.
+  if (admin && status.mode === "CONSOLE_PLAN") {
+    try {
+      await sendOnboardingEmail(tenantId, admin.email, admin.name ?? admin.email, tenant.name, tenant.slug, admin.id);
+      emailSent = true;
+    } catch (err: any) {
+      console.error("Failed to send onboarding email after repair:", err?.message ?? err);
+    }
+  }
   if (admin && outcome.body?.link?.token) {
     try {
       await sendPaidOnboardingEmail({
@@ -855,7 +805,16 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
       billing: {
         mode: status.mode,
         provisioningState: "COMPLETED",
-        ...(status.mode === "POC"
+        ...(status.mode === "CONSOLE_PLAN"
+          ? {
+              status: outcome.body?.status ?? "TRIALING",
+              trialEndsAt: outcome.body?.trialEndsAt ?? null,
+              firstChargeAt: outcome.body?.firstChargeAt ?? null,
+              interval: outcome.body?.interval ?? null,
+              quote: outcome.body?.quote ?? null,
+              emailSent,
+            }
+          : status.mode === "POC"
           ? {
               credits: outcome.body?.credits,
               expiresAt: outcome.body?.expiresAt,

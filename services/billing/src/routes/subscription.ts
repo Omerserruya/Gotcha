@@ -3,8 +3,10 @@
  * members; mutations require the owner-gated `settings:billing:manage`.
  */
 import { Router } from "express";
-import { authenticate, resolveTenant, requirePermission } from "@chatcenter/shared";
+import { authenticate, resolveTenant, requirePermission, checkPaidAccess } from "@chatcenter/shared";
 import { getSubscriptionForTenant } from "../services/billable-entity.service";
+import { consoleBillingState, hasCardForEntity, israelDate, ConsoleBillingRefusal } from "../services/console-billing.service";
+import { prisma } from "@chatcenter/shared";
 import { changePlan, changeVolume, cancelSubscription, resumeSubscription, previewPlanChange } from "../services/subscription.service";
 import { listActivePlans } from "../services/plan.service";
 import { migrateFromGrandfathered } from "../services/grandfather.service";
@@ -19,7 +21,37 @@ router.get("/billing/plans", authenticate, resolveTenant, async (req, res) => {
 
 router.get("/billing/subscription", authenticate, resolveTenant, async (req, res) => {
   const sub = await getSubscriptionForTenant(req.tenantId!);
-  res.json({ subscription: sub });
+  // The trial, the card and whether the AI runs (2026-12-05: the console's first charge date). The banner reads these.
+  const now = new Date();
+  const hasCard = sub ? await hasCardForEntity(sub.billableEntityId).catch(() => false) : false;
+  const access = await checkPaidAccess({ tenantId: req.tenantId!, skipCreditCheck: true }).catch(() => null);
+  const state = consoleBillingState(sub as any, hasCard, access ? !access.wouldDeny : true, now);
+  // The discount in force or starting at the first charge (a console discount's window opens at that date).
+  const d = sub
+    ? await prisma.tenantCoupon.findFirst({
+        where: { tenantId: req.tenantId!, status: "ACTIVE", OR: [{ endsAt: null }, { endsAt: { gt: now } }], coupon: { active: true } },
+        include: { coupon: true },
+        orderBy: { startsAt: "asc" },
+      }).catch(() => null)
+    : null;
+  res.json({
+    subscription: sub,
+    billing: sub
+      ? {
+          status: sub.status,
+          trialEndsAt: sub.trialEndsAt,
+          firstChargeAt: sub.chargeDateSetAt && sub.trialEndsAt ? israelDate(sub.trialEndsAt) : null,
+          hasCard: state.hasCard,
+          aiState: state.aiState,
+          trialDaysLeft: state.trialDaysLeft,
+          interval: sub.billingInterval,
+          cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
+          currentPeriodEnd: sub.currentPeriodEnd,
+          includedCredits: (sub as any).creditsOverride ?? sub.snapshotIncludedCredits ?? null,
+          discount: d ? { type: d.coupon.discountType, value: Number(d.coupon.discountType === "PERCENT" ? d.coupon.percentOff : d.coupon.amountOff), currency: d.coupon.currency, startsAt: d.startsAt, endsAt: d.endsAt } : null,
+        }
+      : null,
+  });
 });
 
 /** The same body for the preview and the change: keys only, never prices. */
@@ -85,9 +117,11 @@ router.post("/billing/subscription/change-volume", authenticate, resolveTenant, 
 
 router.post("/billing/subscription/cancel", authenticate, resolveTenant, requirePermission("settings:billing:cancel"), async (req, res) => {
   try {
-    await cancelSubscription({ tenantId: req.tenantId!, actor: req.user?.userId });
-    return res.json({ ok: true });
+    const result = await cancelSubscription({ tenantId: req.tenantId!, actor: req.user?.userId });
+    return res.json({ ok: true, ...result });
   } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code });
+    if (err?.message === "no subscription" || err?.message === "no billable entity") return res.status(404).json({ error: "no_subscription", code: "no_subscription" });
     return res.status(400).json({ error: err?.message ?? "cancel_failed" });
   }
 });

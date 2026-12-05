@@ -27,12 +27,13 @@ import type { Subscription, SubscriptionStatus } from "@prisma/client";
 import { ensureBillableEntity, getEntityIdForTenant, tenantsForEntity } from "./billable-entity.service";
 import { getPlan, getActivePlanVersion, isUpgrade, assertSelectable } from "./plan.service";
 import { quote, snapshotFor } from "./pricing.service";
-import { currentPeriod, nextPeriod, periodKeyFor, creditMonthOf } from "../lib/period";
+import { currentPeriod, nextPeriod, periodKeyFor, creditMonthOf, addMonths } from "../lib/period";
 import { emitBillingEvent } from "../lib/events";
 import { chargeFor, chargeFigures, chargeRefusal, type ChargeFigures } from "./invoice.service";
 import { unsuspendTenants } from "./tenant-status.service";
 import { expireDuePocs, reconcileLiveEvaluations } from "./poc.service";
 import { resolveDiscount, expireDueAssignments } from "./coupon.service";
+import { chargeAmountFor, endDueConsoleTrials, markTrialEnded, sendTrialReminders, cancelConsoleTrial, ConsoleBillingRefusal } from "./console-billing.service";
 
 const TRIAL_DAYS = parseInt(process.env.BILLING_TRIAL_DAYS || "14", 10);
 
@@ -71,7 +72,9 @@ export function contractedPrice(sub: { snapshotPrice: unknown }, plan: { basePri
 }
 
 /** The recurring credit allowance this subscription is actually on. */
-function contractedCredits(sub: { snapshotIncludedCredits: number | null }, plan: { includedAiUnits: number } | null): number {
+export function contractedCredits(sub: { snapshotIncludedCredits: number | null; creditsOverride?: number | null }, plan: { includedAiUnits: number } | null): number {
+  // The console's monthly override (set only with a first charge date) wins over the plan's.
+  if (sub.creditsOverride != null) return sub.creditsOverride;
   if (sub.snapshotIncludedCredits != null) return sub.snapshotIncludedCredits;
   return plan?.includedAiUnits ?? 0;
 }
@@ -179,12 +182,15 @@ export async function activateOrRenew(subscriptionId: string, opts: { reason: "t
   const tenantId = (await tenantsForEntity(sub.billableEntityId))[0];
 
   const periodStart = new Date();
-  const period = currentPeriod(periodStart);
+  // A console subscription billed yearly: one charge for 12 months (Omer, 2026-12-05). Every other subscription keeps
+  // the monthly period it has today.
+  const annual = !!sub.chargeDateSetAt && sub.billingInterval === "ANNUAL";
+  const period = annual ? { start: periodStart, end: addMonths(periodStart, 12), key: periodKeyFor(periodStart) } : currentPeriod(periodStart);
 
   // Charge the CONTRACTED price - the snapshot the customer agreed to, not
   // whatever the live plan row says today. Sales-only / grandfathered plans
-  // (no price) skip charging entirely.
-  const price = contractedPrice(sub, plan);
+  // (no price) skip charging entirely. Annual: x12 less the plan version's annual discount.
+  const price = annual ? chargeAmountFor(contractedPrice(sub, plan), "ANNUAL", plan.annualDiscountPercent) : contractedPrice(sub, plan);
   const currency = sub.snapshotCurrency ?? plan.currency;
 
   // A coupon discounts the CHARGE, never the contract: `price` above stays the
@@ -229,6 +235,12 @@ export async function activateOrRenew(subscriptionId: string, opts: { reason: "t
       return { success: false };
     }
     if (!res.success) {
+      // A console trial's first charge that fails is not dunning: the trial ends, the AI stops, the account stays
+      // open, and adding or fixing the card charges again (console-billing.service).
+      if (sub.chargeDateSetAt && sub.status === "TRIALING") {
+        await markTrialEnded(sub, new Date(), "charge_failed");
+        return { success: false };
+      }
       await prisma.subscription.update({ where: { id: subscriptionId }, data: { status: "PAST_DUE" } });
       await recordEvent(subscriptionId, "renewal_failed", sub.status, "PAST_DUE", "scheduler", { invoiceId: res.invoiceId });
       await emitBillingEvent({ type: "subscription.past_due", tenantId, data: { reason: res.failureCode } });
@@ -238,7 +250,7 @@ export async function activateOrRenew(subscriptionId: string, opts: { reason: "t
 
   await prisma.subscription.update({
     where: { id: subscriptionId },
-    data: { status: "ACTIVE", currentPeriodStart: period.start, currentPeriodEnd: period.end, trialEndsAt: null },
+    data: { status: "ACTIVE", currentPeriodStart: period.start, currentPeriodEnd: period.end, trialEndsAt: null, ...(sub.chargeDateSetAt ? { trialEndedAt: null } : {}) },
   });
   await unsuspendTenants(sub.billableEntityId);
   // Roll the period: EXPIRE the prior period's INCLUDED remainder (use-it-or-
@@ -517,11 +529,14 @@ export async function changeVolume(input: {
 
 // ── Cancel / resume (deferred to period end) ─────────────────────────────────
 
-export async function cancelSubscription(input: { tenantId: string; actor?: string }): Promise<void> {
+export async function cancelSubscription(input: { tenantId: string; actor?: string }): Promise<{ status: string; effectiveAt: string | null; charged: boolean; cancelAtPeriodEnd?: boolean }> {
   const entityId = await getEntityIdForTenant(input.tenantId);
   if (!entityId) throw new Error("no billable entity");
   const sub = await prisma.subscription.findUnique({ where: { billableEntityId: entityId } });
   if (!sub) throw new Error("no subscription");
+  if (sub.status === "CANCELED") throw new ConsoleBillingRefusal("already_canceled", 409);
+  // A console trial (first charge date set in the console): immediate, with no charge (Omer, 2026-12-05).
+  if (sub.chargeDateSetAt && sub.status === "TRIALING") return cancelConsoleTrial(sub, input.tenantId, input.actor);
   await prisma.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: true } });
   await prisma.pendingSubscriptionChange.upsert({
     where: { subscriptionId: sub.id },
@@ -530,6 +545,7 @@ export async function cancelSubscription(input: { tenantId: string; actor?: stri
   });
   await recordEvent(sub.id, "cancel_scheduled", sub.status, sub.status, input.actor, { effectiveAt: sub.currentPeriodEnd });
   await emitBillingEvent({ type: "subscription.canceled", tenantId: input.tenantId, data: { when: "period_end", effectiveAt: sub.currentPeriodEnd } });
+  return { status: sub.status, cancelAtPeriodEnd: true, effectiveAt: sub.currentPeriodEnd ? sub.currentPeriodEnd.toISOString() : null, charged: false };
 }
 
 export async function resumeSubscription(input: { tenantId: string; actor?: string }): Promise<void> {
@@ -645,14 +661,21 @@ async function renewInIsolation(subscriptionId: string, reason: "trial_end" | "r
  */
 export async function rollMonthlyCredits(now = new Date()): Promise<number> {
   const subs = await prisma.subscription.findMany({
-    where: { status: "ACTIVE", currentPeriodStart: { not: null, lte: now } },
-    select: { id: true, billableEntityId: true, planKey: true, planVersion: true, currentPeriodStart: true, currentPeriodEnd: true, snapshotIncludedCredits: true },
+    // A console trial gets its monthly credits too (until its date; then renewal owns it).
+    where: {
+      currentPeriodStart: { not: null, lte: now },
+      OR: [{ status: "ACTIVE" }, { status: "TRIALING", chargeDateSetAt: { not: null }, trialEndedAt: null }],
+    },
+    select: { id: true, status: true, billableEntityId: true, planKey: true, planVersion: true, currentPeriodStart: true, currentPeriodEnd: true, snapshotIncludedCredits: true, creditsOverride: true },
   });
   let granted = 0;
   for (const sub of subs) {
     try {
       const month = creditMonthOf(sub.currentPeriodStart!, sub.currentPeriodEnd, now);
       if (sub.currentPeriodEnd && month.start >= sub.currentPeriodEnd) continue; // the period is over; renewal owns it
+      // A console trial's first credit month belongs to provisioning: it kept the credits the tenant held, or granted
+      // the allowance when there were none (console-billing.service). The roll starts with the next month.
+      if (sub.status === "TRIALING" && month.start.getTime() === sub.currentPeriodStart!.getTime()) continue;
       const plan = await getPlan(sub.planKey, sub.planVersion);
       const allowance = contractedCredits(sub, plan);
       for (const tenantId of await tenantsForEntity(sub.billableEntityId)) {
@@ -674,7 +697,13 @@ export async function runBillingCycle(now = new Date()): Promise<{
 }> {
   const pending = await applyDuePendingChanges(now);
 
-  const trials = await prisma.subscription.findMany({ where: { status: "TRIALING", trialEndsAt: { lte: now } } });
+  // Console trials (a first charge date set in the console) end on their own path: never charged without a card,
+  // never PAST_DUE or dunning. Every other trial is untouched.
+  await endDueConsoleTrials(now, (id) => renewInIsolation(id, "trial_end")).catch((err) =>
+    console.warn("[billing][cycle] console trial end failed:", err?.message ?? err),
+  );
+  await sendTrialReminders(now).catch((err) => console.warn("[billing][cycle] trial reminders failed:", err?.message ?? err));
+  const trials = await prisma.subscription.findMany({ where: { status: "TRIALING", trialEndsAt: { lte: now }, chargeDateSetAt: null } });
   for (const s of trials) await renewInIsolation(s.id, "trial_end");
 
   const renewals = await prisma.subscription.findMany({ where: { status: "ACTIVE", cancelAtPeriodEnd: false, currentPeriodEnd: { lte: now } } });
