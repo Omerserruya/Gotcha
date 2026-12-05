@@ -4048,6 +4048,47 @@ describe("★ the owner's hand-over on her contact details (dev rerun of c5b7daf
   });
 });
 
+describe("★ she asks to see products and the turn has them: name one or two (dev 3x replay of 99914b2db)", () => {
+  const DRESSES = [{ id: 1137, name: "COCO", price: "9800", stock_status: "instock" }, { id: 1171, name: "DANIELLA", price: "8900", stock_status: "instock" }, { id: 1192, name: "AVY", price: "7600", stock_status: "instock" }];
+  const turn = { provider: "woocommerce", storeUrl: "https://medina.example", staged: [] as any[], sendShopifyProducts: vi.fn(async () => ({ ok: true })) };
+  const withDresses = (responses: any[]) => {
+    H.conv = { channel: "WEBCHAT" };
+    const d = deps(responses, { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => new Set()), storeNames: vi.fn(async () => ["שמלות", "שמלות כלה"]), knowledge: vi.fn(async () => "") });
+    d.adapter = vi.fn(async (o: any) => (/list_products/.test(o.toolFunctionName) ? { ok: true, result: DRESSES } : { ok: true, result: [] }));
+    return d;
+  };
+  it("Medina cc3aadbd turn 4: 'אפשר לראות שמלות?' answered 'אחרי שתסתכלי' with three read: one re-ask, the reply names them", async () => {
+    const d = withDresses([
+      respond({ reply: "בטח! אחרי שתסתכלי, אפשר לתאם פגישה למדוד אותן בסטודיו." }),
+      respond({ reply: "בטח! 🤍 COCO עם מחוך תחרה, ו-DANIELLA עם מחוך סטרפלס. תרצי לתאם מדידה בסטודיו?" }, "r2"),
+    ]);
+    const r = await runV3Turn(say("אפשר לראות שמלות?"), d);
+    const note = JSON.stringify((d.generate.mock.calls[1] as any)?.[0]?.messages ?? []);
+    expect(note).toMatch(/asks to see products/);
+    expect(note).toMatch(/COCO/);
+    expect(r.reply).toMatch(/COCO/);
+    expect(r.handoff).toBeNull();
+    H.conv = {};
+  });
+  it("soft: named none again after the re-ask, the draft goes; never a hand-over of its own", async () => {
+    const plain = "בטח! אפשר לתאם פגישה למדוד בסטודיו.";
+    const d = withDresses([respond({ reply: plain }), respond({ reply: plain }, "r2"), respond({ reply: plain }, "r3")]);
+    const r = await runV3Turn(say("אפשר לראות שמלות?"), d);
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toMatch(/לתאם פגישה/);
+    H.conv = {};
+  });
+  it("named one already, or she did not ask to see: no re-ask", async () => {
+    const a = withDresses([respond({ reply: "בטח! COCO עם מחוך תחרה 🤍" })]);
+    await runV3Turn(say("אפשר לראות שמלות?"), a);
+    expect(a.generate.mock.calls.length).toBe(1);
+    const b = withDresses([respond({ reply: "יש לנו שמלות כלה בסגנונות שונים, ואפשר לתאם מדידה בסטודיו." })]);
+    await runV3Turn(say("יש לכם שמלות כלה?"), b);
+    expect(b.generate.mock.calls.length).toBe(1);
+    H.conv = {};
+  });
+});
+
 describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
   it("Medina c16e62a7 turn 4: 'הנה עוד שמלות...' named none and no card came: the 'here are' sentence goes, the rest stays", async () => {
     const draft = "הנה עוד שמלות עם תחרה ומחוך, כולל דגם עם צווארון גבוה ודגם סטרפלס. אפשר לתאם מדידה בסטודיו כדי לראות אותן מקרוב?";

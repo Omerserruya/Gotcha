@@ -29,7 +29,7 @@ import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
-import { cutLosesNewest, asksForGiven, promisesProducts } from "./newest-ask";
+import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -847,6 +847,21 @@ export function lengthReason(medianWords: number, examples: string[] = []): stri
   const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
   return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
 }
+/** The products a product read returned this turn ({ ok, result: [...] } from list/search/get product tools). */
+export function productsFromRecords(records: Array<{ tool: string; outcome?: string; content?: string }>): ShownProduct[] {
+  const out: ShownProduct[] = [];
+  for (const r of records ?? []) {
+    if (r?.outcome !== "ok" || !/(?:list_products|search_products|get_product)$/.test(String(r.tool ?? ""))) continue;
+    let parsed: any = null;
+    try { parsed = JSON.parse(String(r.content ?? "")); } catch { continue; }
+    for (const p of itemsOf(parsed)) {
+      const title = String(p?.name ?? p?.title ?? "").trim();
+      if (title && p?.id != null) out.push({ ref: String(p.id), title, url: typeof p?.permalink === "string" ? p.permalink : typeof p?.url === "string" ? p.url : null, handle: typeof p?.slug === "string" ? p.slug : typeof p?.handle === "string" ? p.handle : null });
+    }
+  }
+  return out;
+}
+
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
   return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search|the card already holds|says again what you already told the customer|says the team or a person will check/.test(String(f.reason ?? "")));
 }
@@ -1798,6 +1813,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Soft, like the given detail: one re-ask, then the draft goes.
       const shows = !o.handoff && namedInReply(o.reply, pf.shown).length === 0 ? promisesProducts(o.reply, pf.shown.map((x) => x.title)) : null;
       if (shows) st.push(`the reply says "${shows.slice(0, 40)}" but names none of the products: name the ones you mean by their names from the context, or do not say "here are"`);
+      // She asks to see products and this turn has some (the prefetch's, or a product search a tool ran), and the reply
+      // names none (2026-12-05, dev 3x replay of 99914b2db, Medina cc3aadbd turn 4: "אפשר לראות שמלות?" answered
+      // "אחרי שתסתכלי, אפשר לתאם פגישה" with forty read): name one or two by their names, so their cards go with them.
+      // Soft (styleOnlyFailure): one re-ask, then the draft goes; never a hand-over of its own.
+      if (!o.handoff && asksToSee(incoming)) {
+        const seen = [...pf.shown, ...productsFromRecords(records)];
+        if (seen.length && namedInReply(o.reply, seen).length === 0) st.push(`style: the customer asks to see products and this turn has them (${[...new Set(seen.map((x) => x.title).filter(Boolean))].slice(0, 4).join(" | ")}): name the one or two that fit her best by their names from the context (their cards are shown with the reply); never point at products without naming them`);
+      }
       if (!o.handoff && variantUnread(o.reply) && !records.some((r) => /list_product_variations$/.test(r.tool) && r.outcome === "ok")) st.push("the reply says a colour or size is not in the information, and no product's variations were read: read them with the product variations tool for the products you name, then answer");
       // A size or colour ask after a reply that showed several products, answered naming none of them (2026-12-05, live
       // rerun of 4a1bcae81, Strongful c3409338 turn 3: "כן, יש את הטייץ המתרחב בצבע חום" after Lisse and Astra flared):
