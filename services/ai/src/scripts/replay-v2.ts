@@ -131,8 +131,15 @@ export function tallyTurn(t: EngineTally, engine: "v2" | "v3", r: any, ms: numbe
 export function inventedSentV3(r: any): string | null {
   if (!r?.reply || r?.handoff || Number(r?.trace?.claims?.failed ?? 0) <= 0) return null;
   // Only a fact: a long reply sent as it is (lengthAccepted) or a style line is not an invented fact.
-  const facts = factReasons(r?.trace?.claims?.reasons);
-  if (Array.isArray(r?.trace?.claims?.reasons) && r.trace.claims.reasons.length && !facts.length) return null;
+  const all = factReasons(r?.trace?.claims?.reasons);
+  if (Array.isArray(r?.trace?.claims?.reasons) && r.trace.claims.reasons.length && !all.length) return null;
+  // A reason whose quoted words are not in the reply that went out was not sent: the sentence was cut after the check
+  // (2026-12-05, dev 3x replay of 99914b2db, Medina cc3aadbd turn 4: "הנה עוד שמלות..." with no card was cut by
+  // showsNoCardCut, and the turn still counted as an invented fact sent).
+  const norm = (t: string) => String(t ?? "").replace(/\s+/g, " ").trim();
+  const sent = norm(r.reply);
+  const facts = all.filter((x) => { const q = /"([^"]+)"/.exec(x)?.[1]; return !q || sent.includes(norm(q)); });
+  if (all.length && !facts.length) return null;
   return facts.join("; ") || "a failed claim";
 }
 
