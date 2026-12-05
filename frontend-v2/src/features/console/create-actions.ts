@@ -7,6 +7,7 @@ import { signInIfSignedOut } from '@/api/client/signed-out';
 import {
   createdTenantSchema,
   provisioningQuoteSchema,
+  tenantTermsSetSchema,
   type ProvisioningQuote,
 } from '@/api/contracts/console';
 import { consoleEndpoints } from '@/api/endpoints/registry';
@@ -36,10 +37,23 @@ export interface PaidSelection {
   readonly voiceVolumeOptionKey: string | null;
   /** 1 to 1,000,000; null is the plan's own. */
   readonly monthlyCreditsOverride: number | null;
-  /** 0 to 90, counted in Asia/Jerusalem; the server returns the first charge date. */
+  /** 0 to 365, counted in Asia/Jerusalem; the server returns the first charge date. */
   readonly trialDays: number;
   readonly discount: NewDiscount | null;
 }
+
+/**
+ * The terms as an existing tenant's edit sends them (PLAN.md 3.8): the plan
+ * may be left out, and the tenant keeps its own (a POC or none gets AI
+ * Workforce).
+ */
+export type TermsSelection = Omit<PaidSelection, 'planVersionId'> & {
+  readonly planVersionId?: string;
+};
+
+export type QuoteResult =
+  | { readonly ok: true; readonly quote: ProvisioningQuote }
+  | { readonly ok: false; readonly reason: SelectionRefusal };
 
 /** The code a refusal carries: the `code`, or the bare `{ error }` routes put it in. */
 const codeOf = (cause: unknown) =>
@@ -48,17 +62,17 @@ const codeOf = (cause: unknown) =>
 /**
  * The server's quote for a selection (PLAN.md 3.2). A read in POST form: it
  * prices, it writes nothing. Its refusal codes say which part is not valid.
+ * With `tenantId` it is an edit's quote (3.8): it adds the tenant's billing
+ * today, and refuses what the edit would.
  */
 export async function quoteProvisioning(
-  selection: PaidSelection,
-): Promise<
-  | { readonly ok: true; readonly quote: ProvisioningQuote }
-  | { readonly ok: false; readonly reason: SelectionRefusal }
-> {
+  selection: TermsSelection,
+  tenantId?: string,
+): Promise<QuoteResult> {
   try {
     const quote = await serverApi().post({
       endpoint: consoleEndpoints.quote(),
-      body: selection,
+      body: tenantId ? { ...selection, tenantId } : selection,
       payload: provisioningQuoteSchema,
     });
     return { ok: true, quote };
@@ -138,6 +152,49 @@ export async function createTenant(input: NewTenant): Promise<CreateTenantResult
       if (cause.kind === 'authorization') return { ok: false, reason: 'forbidden' };
     }
     logger.warn('console.create_tenant_failed', { cause });
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+export type TenantTermsResult =
+  | { readonly ok: true; readonly firstChargeAt: string | null }
+  | {
+      readonly ok: false;
+      /** `unreachable`: billing was not reached, and nothing changed (502). */
+      readonly reason: SelectionRefusal | 'held' | 'invalid' | 'forbidden' | 'unreachable';
+    };
+
+/**
+ * An existing tenant's terms (Omer 05.12; PLAN.md 3.8): its plan, credits,
+ * trial until a first charge date, and any discount. A POC or a tenant with
+ * no plan moves onto a plan, TRIALING until the date; a paying tenant is not
+ * charged before it. A billing write, so HELD unless `BILLING_WRITES=on`.
+ */
+export async function setTenantTerms(
+  tenantId: string,
+  terms: TermsSelection,
+): Promise<TenantTermsResult> {
+  if (!billingWritesEnabled()) {
+    return { ok: false, reason: 'held' };
+  }
+  try {
+    const set = await serverApi().patch({
+      endpoint: consoleEndpoints.tenantTerms(tenantId),
+      body: terms,
+      payload: tenantTermsSetSchema.catch({ status: null, firstChargeAt: null, trialDays: null }),
+    });
+    return { ok: true, firstChargeAt: set.firstChargeAt };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    if (isApiError(cause)) {
+      if (cause.status === 502) return { ok: false, reason: 'unreachable' };
+      const refused = selectionRefusal(codeOf(cause));
+      if (refused) return { ok: false, reason: refused };
+      if (cause.kind === 'not_found') return { ok: false, reason: 'tenant_gone' };
+      if (cause.kind === 'validation') return { ok: false, reason: 'invalid' };
+      if (cause.kind === 'authorization') return { ok: false, reason: 'forbidden' };
+    }
+    logger.warn('console.tenant_terms_failed', { cause });
     return { ok: false, reason: 'failed' };
   }
 }

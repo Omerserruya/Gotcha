@@ -16,7 +16,8 @@ vi.mock('./actions', () => ({}));
 vi.mock('./coupon-actions', () => ({}));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
-import { CreateTenant, dayAfter, daysUntil, jerusalemToday, slugify } from './CreateTenant';
+import { dayAfter, daysUntil, jerusalemToday } from './billing-terms';
+import { CreateTenant, slugify } from './CreateTenant';
 
 const plans = provisionablePlansSchema.parse([
   {
@@ -294,7 +295,7 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByTestId('create-trial-line')).toHaveTextContent(
       'No trial: the first charge is today.',
     );
-    await act(async () => type('Trial days', '91'));
+    await act(async () => type('Trial days', '366'));
     expect(screen.queryByTestId('create-trial-line')).toBeNull();
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
   });

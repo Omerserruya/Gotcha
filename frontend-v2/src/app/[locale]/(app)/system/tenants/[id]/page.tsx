@@ -11,6 +11,7 @@ import { TenantFacts } from '@/features/console/TenantFacts';
 import { TenantDelete } from '@/features/console/TenantDelete';
 import { TenantMembers } from '@/features/console/TenantMembers';
 import { TenantPlanEdit } from '@/features/console/TenantPlanEdit';
+import { TenantTermsEdit } from '@/features/console/TenantTermsEdit';
 import { SupportEnter } from '@/features/support/SupportEnter';
 import { pageMetadata } from '@/shell/page-metadata';
 import { requireConsole } from '@/shell/require-console';
@@ -81,6 +82,8 @@ export default async function Page({
         isActive={tenant.isActive}
         planActive={tenant.planAccess.active}
       />
+      {/* Omer 05.12: the trial date and the discount, the create's own controls (PLAN.md 3.8). */}
+      <TenantTermsEdit tenantId={tenant.id} plans={options.plans} />
       <TenantPlanEdit tenantId={tenant.id} plans={options.plans} domains={options.domains} />
       <TenantMembers tenantId={tenant.id} members={tenant.users} />
       <TenantDelete tenantId={tenant.id} name={tenant.name} slug={tenant.slug} />

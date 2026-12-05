@@ -9,7 +9,7 @@ import { Input } from '@/design-system/primitives/input/Input';
 
 import { ConfirmedAction } from './ConfirmedAction';
 import styles from './Console.module.css';
-import { VolumeSelect } from './CreateTenant';
+import { VolumeSelect } from './billing-terms';
 import {
   manualBillingEdit,
   type ManualBillingEdit,

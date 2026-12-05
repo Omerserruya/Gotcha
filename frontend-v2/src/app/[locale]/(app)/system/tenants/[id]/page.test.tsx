@@ -28,6 +28,11 @@ vi.mock('@/features/console/TenantPlanEdit', () => ({
     <div data-testid="plan-edit">{`${plans === undefined ? 'unread' : plans.length}|${domains?.join(',')}`}</div>
   ),
 }));
+vi.mock('@/features/console/TenantTermsEdit', () => ({
+  TenantTermsEdit: ({ tenantId, plans }: { tenantId: string; plans?: unknown[] }) => (
+    <div data-testid="terms-edit">{`${tenantId}|${plans === undefined ? 'unread' : plans.length}`}</div>
+  ),
+}));
 vi.mock('next-intl/server', () => ({
   getTranslations: async (namespace: 'console.detail') =>
     createTranslator({ locale: 'en', messages: { console: consoleEn }, namespace }),

@@ -68,7 +68,7 @@ describe('★★ the tenants table', () => {
       within(row)
         .getAllByRole('cell')
         .map((c) => c.textContent),
-    ).toEqual(['Org aorg-a', '4', '2', '1', 'Paid plan', 'Active']);
+    ).toEqual(['Org aorg-a', '4', '2', '1', 'Paid plan', 'Active', '-', '-', '-', '-']);
   });
 
   it('★ the name opens the tenant’s own page', () => {
@@ -154,5 +154,103 @@ describe('★★ the tenants table', () => {
     show({ tenants: [tenant('a', { planAccess: null })] }, 'he');
     expect(within(rowOf('a')).getByTestId('tenant-plan')).toHaveTextContent('תוכנית לא ידועה');
     expect(within(rowOf('a')).getByTestId('tenant-status')).toHaveTextContent('פעיל');
+  });
+});
+
+describe('★★ the billing columns (PLAN.md 3.7)', () => {
+  const billing = (over: object = {}) => ({
+    mode: 'POC',
+    planKey: 'poc',
+    planVersion: 1,
+    planName: 'POC',
+    status: 'ACTIVE',
+    interval: null,
+    monthlyCredits: 100000,
+    creditsLeft: 99786.4,
+    hasCard: false,
+    chargeDateSet: false,
+    firstChargeAt: null,
+    trialEndsAt: null,
+    currentPeriodEnd: null,
+    aiStopped: false,
+    ...over,
+  });
+
+  it('★ the mode, credits a month and left, the card, and the date the console set', () => {
+    show({
+      tenants: [
+        tenant('a', { billing: billing() }),
+        tenant('b', {
+          billing: billing({
+            mode: 'PLAN',
+            planName: 'AI Workforce',
+            status: 'TRIALING',
+            monthlyCredits: 1250,
+            creditsLeft: 812,
+            hasCard: true,
+            chargeDateSet: true,
+            firstChargeAt: '2026-12-19',
+          }),
+        }),
+        tenant('c', {
+          billing: billing({ mode: 'NONE', planName: null, monthlyCredits: null, creditsLeft: 0 }),
+        }),
+      ],
+    });
+    const cell = (id: string, key: string) => within(rowOf(id)).getByTestId(`tenant-${key}`);
+    expect(cell('a', 'mode')).toHaveTextContent('POC');
+    expect(cell('a', 'credits')).toHaveTextContent('100,000 a month99,786 left');
+    expect(cell('a', 'card')).toHaveTextContent('No');
+    expect(cell('a', 'firstCharge')).toHaveTextContent('Not set');
+    expect(cell('b', 'mode')).toHaveTextContent('PlanAI Workforce');
+    expect(cell('b', 'card')).toHaveTextContent('Yes');
+    expect(cell('b', 'firstCharge')).toHaveTextContent('Dec 19, 2026');
+    expect(cell('c', 'mode')).toHaveTextContent(/^None$/);
+    expect(cell('c', 'credits')).toHaveTextContent('-0 left');
+  });
+
+  it('★★ a date the console never set reads "Not set", even with a trial end', () => {
+    show({
+      tenants: [
+        tenant('a', {
+          billing: billing({ chargeDateSet: false, firstChargeAt: '2026-12-19' }),
+        }),
+      ],
+    });
+    expect(within(rowOf('a')).getByTestId('tenant-firstCharge')).toHaveTextContent(/^Not set$/);
+  });
+
+  it('★ the AI stopped is said under the date', () => {
+    show({
+      tenants: [
+        tenant('a', {
+          billing: billing({ chargeDateSet: true, firstChargeAt: '2026-12-01', aiStopped: true }),
+        }),
+      ],
+    });
+    expect(within(rowOf('a')).getByTestId('tenant-firstCharge')).toHaveTextContent(
+      'Dec 1, 2026AI stopped',
+    );
+  });
+
+  it('★★ unread billing is "-" in every cell, never "No" or "None"', () => {
+    show({ tenants: [tenant('a', { billing: null }), tenant('b')] });
+    for (const id of ['a', 'b']) {
+      for (const key of ['mode', 'credits', 'card', 'firstCharge']) {
+        expect(within(rowOf(id)).getByTestId(`tenant-${key}`)).toHaveTextContent(/^-$/);
+      }
+    }
+  });
+
+  it('in Hebrew', () => {
+    show(
+      {
+        tenants: [tenant('a', { billing: billing({ hasCard: false, aiStopped: true }) })],
+      },
+      'he',
+    );
+    expect(within(rowOf('a')).getByTestId('tenant-card')).toHaveTextContent('אין');
+    expect(within(rowOf('a')).getByTestId('tenant-credits')).toHaveTextContent('בחודש');
+    expect(within(rowOf('a')).getByTestId('tenant-firstCharge')).toHaveTextContent('לא נקבע');
   });
 });

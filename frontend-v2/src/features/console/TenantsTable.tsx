@@ -1,6 +1,6 @@
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 
-import type { ProvisioningStatus, TenantRow } from '@/api/contracts/console';
+import type { ProvisioningStatus, TenantBilling, TenantRow } from '@/api/contracts/console';
 import { Button } from '@/design-system/primitives/button/Button';
 import { Input } from '@/design-system/primitives/input/Input';
 import { UserText } from '@/design-system/primitives/text/UserText';
@@ -66,78 +66,162 @@ export function TenantsTable({
 
   return (
     <>
-      <div className={styles.table} role="table" aria-label={t('title')}>
-        <div className={styles.head} role="row">
-          <span className={styles.colName} role="columnheader">
-            {t('columns.organization')}
-          </span>
-          <span className={styles.colCount} role="columnheader">
-            {t('columns.users')}
-          </span>
-          <span className={styles.colCount} role="columnheader">
-            {t('columns.conversations')}
-          </span>
-          <span className={styles.colCount} role="columnheader">
-            {t('columns.channels')}
-          </span>
-          <span className={styles.colBadge} role="columnheader">
-            {t('columns.plan')}
-          </span>
-          <span className={styles.colBadge} role="columnheader">
-            {t('columns.status')}
-          </span>
+      {/* Ten columns: on a narrow screen the table scrolls inside its frame, never the page. */}
+      <div className={styles.tableScroll}>
+        <div className={`${styles.table} ${styles.tableWide}`} role="table" aria-label={t('title')}>
+          <div className={styles.head} role="row">
+            <span className={styles.colName} role="columnheader">
+              {t('columns.organization')}
+            </span>
+            <span className={styles.colCount} role="columnheader">
+              {t('columns.users')}
+            </span>
+            <span className={styles.colCount} role="columnheader">
+              {t('columns.conversations')}
+            </span>
+            <span className={styles.colCount} role="columnheader">
+              {t('columns.channels')}
+            </span>
+            <span className={styles.colBadge} role="columnheader">
+              {t('columns.plan')}
+            </span>
+            <span className={styles.colBadge} role="columnheader">
+              {t('columns.status')}
+            </span>
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.mode')}
+            </span>
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.credits')}
+            </span>
+            <span className={styles.colCard} role="columnheader">
+              {t('columns.card')}
+            </span>
+            <span className={styles.colBilling} role="columnheader">
+              {t('columns.firstCharge')}
+            </span>
+          </div>
+          {tenants.map((tenant) => {
+            const billing = tenantBillingState(
+              tenant.status,
+              Object.hasOwn(provisioning, tenant.id) ? provisioning[tenant.id] : undefined,
+            );
+            return (
+              <div
+                key={tenant.id}
+                className={styles.row}
+                role="row"
+                data-testid={`tenant-${tenant.id}`}
+              >
+                <span className={styles.colName} role="cell">
+                  <Link
+                    href={`/system/tenants/${tenant.id}`}
+                    className={`${styles.colName} ${styles.rowLink}`}
+                  >
+                    <UserText className={styles.name}>{tenant.name}</UserText>
+                    <span className={styles.slug} dir="ltr">
+                      {tenant.slug}
+                    </span>
+                  </Link>
+                </span>
+                <span className={styles.colCount} role="cell">
+                  {cell(tenant._count.users)}
+                </span>
+                <span className={styles.colCount} role="cell">
+                  {cell(tenant._count.conversations)}
+                </span>
+                <span className={styles.colCount} role="cell">
+                  {cell(tenant._count.channelAccounts)}
+                </span>
+                <span className={styles.colBadge} role="cell" data-testid="tenant-plan">
+                  <PlanAccessBadge access={tenant.planAccess} />
+                </span>
+                <span className={styles.colBadge} role="cell" data-testid="tenant-status">
+                  <TenantStatusBadge
+                    status={tenant.status}
+                    isActive={tenant.isActive}
+                    billing={billing}
+                  />
+                </span>
+                <BillingCells billing={tenant.billing} />
+              </div>
+            );
+          })}
         </div>
-        {tenants.map((tenant) => {
-          const billing = tenantBillingState(
-            tenant.status,
-            Object.hasOwn(provisioning, tenant.id) ? provisioning[tenant.id] : undefined,
-          );
-          return (
-            <div
-              key={tenant.id}
-              className={styles.row}
-              role="row"
-              data-testid={`tenant-${tenant.id}`}
-            >
-              <span className={styles.colName} role="cell">
-                <Link
-                  href={`/system/tenants/${tenant.id}`}
-                  className={`${styles.colName} ${styles.rowLink}`}
-                >
-                  <UserText className={styles.name}>{tenant.name}</UserText>
-                  <span className={styles.slug} dir="ltr">
-                    {tenant.slug}
-                  </span>
-                </Link>
-              </span>
-              <span className={styles.colCount} role="cell">
-                {cell(tenant._count.users)}
-              </span>
-              <span className={styles.colCount} role="cell">
-                {cell(tenant._count.conversations)}
-              </span>
-              <span className={styles.colCount} role="cell">
-                {cell(tenant._count.channelAccounts)}
-              </span>
-              <span className={styles.colBadge} role="cell" data-testid="tenant-plan">
-                <PlanAccessBadge access={tenant.planAccess} />
-              </span>
-              <span className={styles.colBadge} role="cell" data-testid="tenant-status">
-                <TenantStatusBadge
-                  status={tenant.status}
-                  isActive={tenant.isActive}
-                  billing={billing}
-                />
-              </span>
-            </div>
-          );
-        })}
       </div>
       {total > tenants.length ? (
         <p className={styles.quiet} data-testid="tenants-shown">
           {t('shown', { shown: tenants.length, total })}
         </p>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * A row's billing (PLAN.md 3.7), for setting first charge dates one by one
+ * (Omer 05.12): the mode, credits a month and left, a card, and the date the
+ * console set. Unread billing is "-" in every cell, never "none" or "no".
+ */
+function BillingCells({ billing }: { readonly billing: TenantBilling | null }) {
+  const t = useTranslations('console.tenants.billing');
+  const format = useFormatter();
+  if (!billing) {
+    return (
+      <>
+        {(['mode', 'credits', 'card', 'firstCharge'] as const).map((key) => (
+          <span
+            key={key}
+            className={key === 'card' ? styles.colCard : styles.colBilling}
+            role="cell"
+            title={t('unread')}
+            data-testid={`tenant-${key}`}
+          >
+            -
+          </span>
+        ))}
+      </>
+    );
+  }
+  const mode = (['POC', 'PLAN', 'NONE'] as const).find((each) => each === billing.mode);
+  const day = (date: string) =>
+    format.dateTime(new Date(`${date.slice(0, 10)}T00:00:00Z`), {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  return (
+    <>
+      <span className={styles.colBilling} role="cell" data-testid="tenant-mode">
+        <span>{mode ? t(`mode.${mode}`) : billing.mode}</span>
+        {billing.planName && mode !== 'NONE' ? (
+          <span className={styles.slug}>{billing.planName}</span>
+        ) : null}
+      </span>
+      <span className={styles.colBilling} role="cell" data-testid="tenant-credits">
+        <span>
+          {billing.monthlyCredits === null
+            ? '-'
+            : t('perMonth', { credits: billing.monthlyCredits })}
+        </span>
+        {billing.creditsLeft !== null ? (
+          <span className={styles.slug}>
+            {t('left', { credits: Math.round(billing.creditsLeft) })}
+          </span>
+        ) : null}
+      </span>
+      <span className={styles.colCard} role="cell" data-testid="tenant-card">
+        {billing.hasCard === null ? '-' : billing.hasCard ? t('card.yes') : t('card.no')}
+      </span>
+      <span className={styles.colBilling} role="cell" data-testid="tenant-firstCharge">
+        <span>
+          {billing.chargeDateSet && billing.firstChargeAt
+            ? day(billing.firstChargeAt)
+            : t('notSet')}
+        </span>
+        {billing.aiStopped ? <span className={styles.refused}>{t('aiStopped')}</span> : null}
+      </span>
     </>
   );
 }

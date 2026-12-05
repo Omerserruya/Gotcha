@@ -7,7 +7,7 @@ import { ApiError } from '@/api/client/api-error';
  * sent: a paid tenant provisions a real checkout and emails a real person.
  */
 const { api, writes } = vi.hoisted(() => ({
-  api: { post: vi.fn() },
+  api: { post: vi.fn(), patch: vi.fn() },
   writes: { on: true },
 }));
 vi.mock('server-only', () => ({}));
@@ -19,6 +19,7 @@ vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn() } }));
 import {
   createTenant,
   quoteProvisioning,
+  setTenantTerms,
   type NewTenant,
   type PaidSelection,
 } from './create-actions';
@@ -47,6 +48,7 @@ const parseWith = (body: unknown) =>
 
 beforeEach(() => {
   api.post.mockReset();
+  api.patch.mockReset();
   writes.on = true;
 });
 
@@ -175,5 +177,69 @@ describe('★ quoteProvisioning', () => {
       );
       expect(await quoteProvisioning(selection)).toEqual({ ok: false, reason });
     }
+  });
+});
+
+describe('★★ setTenantTerms (PLAN.md 3.8)', () => {
+  const { planVersionId: _kept, ...keep } = selection;
+
+  it('★★ held unless BILLING_WRITES=on, before any call', async () => {
+    writes.on = false;
+    expect(await setTenantTerms('t1', keep)).toEqual({ ok: false, reason: 'held' });
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it('★ PATCHes the terms to the tenant; no plan sent keeps its plan', async () => {
+    api.patch.mockImplementation(async (r: { payload: { parse: (v: unknown) => unknown } }) =>
+      r.payload.parse({ status: 'TRIALING', firstChargeAt: '2027-01-15', trialDays: 41 }),
+    );
+    expect(await setTenantTerms('t1', keep)).toEqual({ ok: true, firstChargeAt: '2027-01-15' });
+    const call = api.patch.mock.calls[0]![0] as { endpoint: { path: string }; body: object };
+    expect(call.endpoint.path).toBe('/api/system/tenants/t1/billing');
+    expect(call.body).toEqual(keep);
+    expect(call.body).not.toHaveProperty('planVersionId');
+  });
+
+  it('★★ each refusal its own reason; a 502 changed nothing', async () => {
+    for (const [status, kind, code, reason] of [
+      [409, 'conflict', 'subscription_in_dunning', 'in_dunning'],
+      [400, 'validation', 'first_charge_before_paid_until', 'before_paid_until'],
+      [404, 'not_found', 'tenant_not_found', 'tenant_gone'],
+      [400, 'validation', 'discount_duration_invalid_for_annual', 'discount_annual'],
+      [502, 'server', 'billing_unreachable', 'unreachable'],
+      [502, 'server', 'provisioning_failed', 'unreachable'],
+      [403, 'authorization', 'forbidden', 'forbidden'],
+    ] as const) {
+      api.patch.mockRejectedValueOnce(new ApiError({ kind, status, developerMessage: code, code }));
+      expect(await setTenantTerms('t1', keep)).toEqual({ ok: false, reason });
+    }
+  });
+
+  it("★ the edit's quote carries tenantId and reads the tenant's billing today", async () => {
+    parseWith({
+      plan: { id: 'pv1', name: 'AI Workforce', nameHe: null },
+      interval: 'MONTHLY',
+      currency: 'ILS',
+      monthlyPrice: '1990.00',
+      fullAmount: '1990.00',
+      discountedAmount: '1990.00',
+      includedCredits: 1250,
+      trialDays: 14,
+      firstChargeAt: '2026-12-19',
+      chargeable: true,
+      current: { mode: 'POC', planName: 'POC', monthlyCredits: 100000, hasCard: false },
+    });
+    const result = await quoteProvisioning(keep, 't1');
+    expect(api.post.mock.calls[0]![0]).toMatchObject({ body: { ...keep, tenantId: 't1' } });
+    expect(result).toMatchObject({ ok: true, quote: { current: { mode: 'POC', hasCard: false } } });
+    api.post.mockRejectedValueOnce(
+      new ApiError({
+        kind: 'conflict',
+        status: 409,
+        developerMessage: 'subscription_in_dunning',
+        code: 'subscription_in_dunning',
+      }),
+    );
+    expect(await quoteProvisioning(keep, 't1')).toEqual({ ok: false, reason: 'in_dunning' });
   });
 });

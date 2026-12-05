@@ -2297,6 +2297,13 @@ export const consoleEndpoints = {
    */
   manualBilling: (tenantId: string) =>
     endpoint('/api/system/tenants/{tenantId}/billing/manual', { tenantId }),
+  /**
+   * PATCH the create's `billing` (PLAN.md 3.8) - an existing tenant's terms,
+   * TRIALING until the first charge date; a paying tenant's charges pause
+   * until then. `planVersionId` optional: without it the tenant keeps its plan.
+   */
+  tenantTerms: (tenantId: string) =>
+    endpoint('/api/system/tenants/{tenantId}/billing', { tenantId }),
   /** POST `{ email, name, role, reason? }` → 201 `{ data: user, setupLink }` (system.ts:1449). */
   members: (tenantId: string) => endpoint('/api/system/tenants/{tenantId}/users', { tenantId }),
   /** DELETE `{ reason? }` - revokes the login, then removes the member (system.ts:1560). */
@@ -2307,7 +2314,7 @@ export const consoleEndpoints = {
    * served by billing through the gateway's `/api/admin/pricing`.
    */
   plans: () => endpoint('/api/admin/pricing/provisioning/plans'),
-  /** POST `{ planVersionId, chatVolumeOptionKey, voiceVolumeOptionKey }` → `{ data: quote }` (admin-pricing.ts:1125). */
+  /** POST the create's `billing`, and `tenantId` for an edit → `{ data: quote }` (PLAN.md 3.2, 3.8). */
   quote: () => endpoint('/api/admin/pricing/provisioning/quote'),
   /** GET `{ data: string[] }` - the license domains a POC is scoped to (system.ts:1028). */
   pocDomains: () => endpoint('/api/system/poc-feature-domains'),

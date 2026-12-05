@@ -35,12 +35,32 @@
       "conversations": "Open conversations",
       "channels": "Connected channels",
       "plan": "Plan",
-      "status": "Status"
+      "status": "Status",
+      "mode": "Billing",
+      "credits": "Credits",
+      "card": "Card",
+      "firstCharge": "First charge"
     },
     "shown": "Showing the newest {shown} of {total}. Search to find the others.",
     "empty": "There are no tenants yet.",
     "noMatch": "No tenant's name or slug contains “{search}”.",
-    "unread": "The tenants couldn't be read. Reload the page to try again."
+    "unread": "The tenants couldn't be read. Reload the page to try again.",
+    "billing": {
+      "unread": "Billing couldn’t be read for this organization.",
+      "mode": {
+        "POC": "POC",
+        "PLAN": "Plan",
+        "NONE": "None"
+      },
+      "perMonth": "{credits, number} a month",
+      "left": "{credits, number} left",
+      "card": {
+        "yes": "Yes",
+        "no": "No"
+      },
+      "notSet": "Not set",
+      "aiStopped": "AI stopped"
+    }
   },
   "plan": {
     "ACTIVE_PAID": "Paid plan",
@@ -320,12 +340,15 @@
     "quoteRefused": {
       "plan_gone": "That plan is no longer available. Choose another.",
       "interval_invalid": "This plan can’t be billed for that period. Choose the other.",
-      "trial_invalid": "The first charge date isn’t valid. Choose a day from today up to 90 days ahead.",
+      "trial_invalid": "The first charge date isn’t valid. Choose a day from today up to a year ahead.",
       "credits_invalid": "Credits a month has to be a whole number from 1 to 1,000,000.",
       "discount_invalid": "That discount isn’t valid. A percent is 1 to 100; a fixed amount is above 0 and below the charge.",
       "discount_annual": "An annual charge covers the whole year, so its discount runs 12 months or forever.",
       "not_chargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
-      "failed": "The price couldn’t be read. Change the selection to ask again."
+      "failed": "The price couldn’t be read. Change the selection to ask again.",
+      "tenant_gone": "This organization no longer exists.",
+      "in_dunning": "This organization has an unpaid charge. Collect it or cancel the plan before changing its billing.",
+      "before_paid_until": "They’ve already paid for longer. Choose a first charge date on or after the day they’re paid up to."
     },
     "quote": {
       "plan": "Plan",
@@ -391,7 +414,9 @@
     },
     "confirm": "Create {name} on {plan}, with a {days, plural, =0 {no-trial start} one {1-day trial} other {#-day trial}}? The first charge is on {date}, once a card is added.",
     "confirmEmail": "{email} is emailed a setup link.",
-    "done": "{name} was created. Its trial has started."
+    "done": "{name} was created. Its trial has started.",
+    "keepPlan": "Keep the current plan",
+    "creditsKeepHint": "Leave empty for the plan’s own."
   },
   "edit": {
     "reason": "Reason (saved with the change)",
@@ -945,5 +970,32 @@
       "client_id_in_use": "That client ID already belongs to another app here. Check you pasted this store’s app."
     },
     "notEmailed": "Saved, but the email didn’t go out. Use New link to send it again."
+  },
+  "terms": {
+    "title": "Billing terms",
+    "lead": "The plan, credits, a trial until the first charge date, and any discount.",
+    "open": "Edit billing",
+    "submit": "Save billing",
+    "yes": "Yes, save",
+    "effect": {
+      "starts": "They move onto {plan} with a trial. The first charge is on {date}, and a card is needed by then.",
+      "pauses": "No charge until {date}. Their plan keeps running, and charges start again that day.",
+      "replaces": "Their current trial is replaced. The first charge is on {date}, and a card is needed by then."
+    },
+    "effectToday": "No trial: the first charge is today.",
+    "confirmNotice": "Any plan change they had waiting is dropped.",
+    "done": "Saved. The first charge is on {date}.",
+    "refusal": {
+      "held": "Billing writes are off on this environment. Nothing was saved.",
+      "invalid": "Something in the form isn’t valid. Check the fields and try again.",
+      "forbidden": "You don’t have permission to change billing.",
+      "unreachable": "Billing couldn’t be reached. Nothing changed; try again in a minute."
+    },
+    "today": {
+      "mode": "Today",
+      "credits": "Credits",
+      "card": "Card",
+      "firstCharge": "First charge"
+    }
   }
 }

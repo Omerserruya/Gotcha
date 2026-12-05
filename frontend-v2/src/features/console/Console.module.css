@@ -76,6 +76,34 @@
     flex: none;
   }
 
+  /*
+   * The billing columns (PLAN.md 3.7): two lines each - the fact, and its
+   * detail under it. Ten columns do not fit a phone: the frame scrolls
+   * sideways inside itself, and the page never does.
+   */
+  .tableScroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+  }
+
+  .tableWide {
+    min-inline-size: 72rem;
+  }
+
+  .colBilling {
+    inline-size: 8.5rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .colCard {
+    inline-size: 4rem;
+    flex: none;
+  }
+
   .name {
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);

@@ -61,6 +61,29 @@ export const planAccessSchema = z.object({
 export type PlanAccess = z.infer<typeof planAccessSchema>;
 
 /**
+ * A tenant's billing, for the console list (PLAN.md 3.7) - what Omer goes
+ * through one by one to set first charge dates. `mode`: POC (a POC or trial
+ * plan), PLAN (any other plan), NONE (no subscription). `firstChargeAt` is an
+ * Israel date, set only by the console (`chargeDateSet`); a tenant never
+ * edited runs as before. `aiStopped`: the date passed with no card.
+ */
+export const tenantBillingSchema = z.object({
+  mode: z.string(),
+  planName: nullableString,
+  status: nullableString,
+  interval: nullableString,
+  monthlyCredits: count,
+  creditsLeft: z.number().nullable().catch(null).default(null),
+  hasCard: z.boolean().nullable().catch(null).default(null),
+  chargeDateSet: z.boolean().catch(false).default(false),
+  firstChargeAt: nullableString,
+  trialEndsAt: nullableString,
+  currentPeriodEnd: nullableString,
+  aiStopped: z.boolean().catch(false).default(false),
+});
+export type TenantBilling = z.infer<typeof tenantBillingSchema>;
+
+/**
  * One row of `GET /api/system/tenants` (system.ts:101). `_count` counts open
  * conversations and CONNECTED channels only - the route's own `where`s.
  */
@@ -77,6 +100,8 @@ export const tenantRowSchema = z.object({
     .default({ users: null, conversations: null, channelAccounts: null }),
   /** Null when the resolver had no verdict - drawn as "plan unknown", never as fine. */
   planAccess: planAccessSchema.nullable().catch(null).default(null),
+  /** The row's billing (PLAN.md 3.7). Null when billing could not be reached: "-", never "none". */
+  billing: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type TenantRow = z.infer<typeof tenantRowSchema>;
 
@@ -373,8 +398,17 @@ export const provisioningQuoteSchema = z.object({
   trialDays: z.number().int(),
   firstChargeAt: z.string(),
   chargeable: z.boolean().catch(false).default(false),
+  /** An edit's quote only (PLAN.md 3.8): the tenant's billing today, the list's row. */
+  current: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type ProvisioningQuote = z.infer<typeof provisioningQuoteSchema>;
+
+/** `PATCH /api/system/tenants/:id/billing` (PLAN.md 3.8) → `{ data }`: what was set. */
+export const tenantTermsSetSchema = z.object({
+  status: nullableString,
+  firstChargeAt: nullableString,
+  trialDays: z.number().int().nullable().catch(null).default(null),
+});
 
 /** `GET /api/system/poc-feature-domains` (system.ts:1028) → `{ data: string[] }`. */
 export const pocDomainsSchema = z.array(z.string());
