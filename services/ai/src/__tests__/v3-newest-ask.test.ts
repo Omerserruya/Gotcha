@@ -88,10 +88,10 @@ describe("★ 'here are' with names-only titles (live rerun of 4a1bcae81, Medina
 
 describe("asksToSee (2026-12-05, dev 3x replay of 99914b2db)", () => {
   it("a request to be shown products", () => {
-    for (const t of ["אפשר לראות שמלות?", "תראי לי טייצים שחורים", "אפשר גם לראות עוד?", "יש לכם תמונות?", "רוצה לראות דגמים", "show me some dresses", "can I see the black ones?"]) expect(asksToSee(t), t).toBe(true);
+    for (const t of ["אפשר לראות שמלות?", "תראי לי טייצים שחורים", "אפשר גם לראות עוד?", "רוצה לראות דגמים", "show me some dresses", "can I see the black ones?"]) expect(asksToSee(t), t).toBe(true);
   });
   it("not a question about one, an order or the hours", () => {
-    for (const t of ["כמה זה עולה?", "מתי אתם פתוחים?", "איפה ההזמנה שלי?", "יש במידה M?", "ראיתי את זה באתר", "what time do you open?"]) expect(asksToSee(t), t).toBe(false);
+    for (const t of ["כמה זה עולה?", "מתי אתם פתוחים?", "איפה ההזמנה שלי?", "יש במידה M?", "ראיתי את זה באתר", "יש תמונה לכל גוון?", "יש לכם תמונות?", "any photos of the back?", "what time do you open?"]) expect(asksToSee(t), t).toBe(false);
   });
 });
 
