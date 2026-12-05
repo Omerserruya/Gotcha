@@ -1,7 +1,7 @@
 'use client';
 
 import { useFormatter, useTranslations } from 'next-intl';
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 
 import type { ProvisionablePlan, TenantBilling } from '@/api/contracts/console';
 import { Button } from '@/design-system/primitives/button/Button';
@@ -9,6 +9,8 @@ import { Button } from '@/design-system/primitives/button/Button';
 import { BillingTermsFields, useBillingTerms } from './billing-terms';
 import { ConfirmedAction } from './ConfirmedAction';
 import styles from './Console.module.css';
+import { CreditGrant } from './CreditGrant';
+import { TenantBilling as BillingSetup } from './TenantBilling';
 import { quoteProvisioning, setTenantTerms } from './create-actions';
 import { SELECTION_REFUSALS, type SelectionRefusal } from './selection-refusals';
 
@@ -31,9 +33,15 @@ export function editEffect(current: TenantBilling | null): Effect {
 export function TenantTermsEdit({
   tenantId,
   plans,
+  billing,
 }: {
   readonly tenantId: string;
   readonly plans: readonly ProvisionablePlan[] | undefined;
+  /**
+   * The tenant's billing setup (the old "billing" card, Supervisor 05.12):
+   * its plan, its setup, Resend or Repair - drawn at the top of this card.
+   */
+  readonly billing: Omit<ComponentProps<typeof BillingSetup>, 'tenantId' | 'embedded'>;
 }) {
   const t = useTranslations('console.terms');
   const tCreate = useTranslations('console.create');
@@ -47,18 +55,22 @@ export function TenantTermsEdit({
     ask: (selection) => quoteProvisioning(selection, tenantId),
   });
 
+  const setup = <BillingSetup tenantId={tenantId} embedded {...billing} />;
+
   if (!open) {
     return (
       <section className={styles.card} aria-labelledby="tenant-terms" data-testid="tenant-terms">
         <h2 id="tenant-terms" className={styles.cardTitle}>
           {t('title')}
         </h2>
+        {setup}
         <p className={styles.quiet}>{t('lead')}</p>
         <span className={styles.confirmActions}>
           <Button size="sm" onClick={() => setOpen(true)} data-testid="terms-open">
             {t('open')}
           </Button>
         </span>
+        <CreditGrant tenantId={tenantId} />
       </section>
     );
   }
@@ -79,6 +91,7 @@ export function TenantTermsEdit({
       <h2 id="tenant-terms" className={styles.cardTitle}>
         {t('title')}
       </h2>
+      {setup}
       {current ? <Today current={current} date={date} /> : null}
 
       <BillingTermsFields terms={terms} id="edit" />
@@ -120,6 +133,7 @@ export function TenantTermsEdit({
         }
         testid="terms-submit"
       />
+      <CreditGrant tenantId={tenantId} />
     </section>
   );
 }

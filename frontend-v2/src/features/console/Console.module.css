@@ -153,6 +153,16 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* The credit grant inside the terms card: its own block, under a rule. */
+  .grant {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-8);
+    padding-block-start: var(--space-16);
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
   .nowrap {
     white-space: nowrap;
   }

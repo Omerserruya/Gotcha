@@ -1,12 +1,18 @@
 import { useFormatter, useTranslations } from 'next-intl';
 
+import {
+  StatusIndicator,
+  type StatusTone,
+} from '@/design-system/primitives/status/StatusIndicator';
+
 import type { ProvisioningStatus, TenantBilling, TenantRow } from '@/api/contracts/console';
 import { Button } from '@/design-system/primitives/button/Button';
 import { Input } from '@/design-system/primitives/input/Input';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { Link } from '@/i18n/navigation';
 
-import { PlanAccessBadge, TenantStatusBadge } from './badges';
+import { TenantStatusBadge } from './badges';
+import { billingBadge } from './billing-badge';
 import { tenantBillingState } from './billing-state';
 import styles from './Console.module.css';
 
@@ -136,7 +142,7 @@ export function TenantsTable({
                 {/* The plan's access and the tenant's state, stacked in one column (Supervisor 05.12). */}
                 <span className={styles.colState} role="cell">
                   <span data-testid="tenant-plan">
-                    <PlanAccessBadge access={tenant.planAccess} />
+                    <BillingBadgeView billing={tenant.billing} />
                   </span>
                   <span data-testid="tenant-status">
                     <TenantStatusBadge
@@ -226,4 +232,36 @@ function BillingCells({ billing }: { readonly billing: TenantBilling | null }) {
       </span>
     </>
   );
+}
+
+const BADGE_TONE: Record<string, StatusTone> = {
+  paying: 'done',
+  trial: 'waiting',
+  stopped: 'waiting',
+  dunning: 'waiting',
+  poc: 'neutral',
+  none: 'neutral',
+  canceled: 'neutral',
+  other: 'neutral',
+};
+
+/** The row's billing as one badge (billing-badge.ts); "-" when billing was not read. */
+function BillingBadgeView({ billing }: { readonly billing: TenantBilling | null }) {
+  const t = useTranslations('console.tenants.billing.badge');
+  const format = useFormatter();
+  if (!billing) return <span title={t('unread')}>-</span>;
+  const badge = billingBadge(billing);
+  const text =
+    badge.kind === 'trial'
+      ? badge.until
+        ? t('trialUntil', {
+            date: format.dateTime(new Date(`${badge.until.slice(0, 10)}T00:00:00Z`), {
+              day: 'numeric',
+              month: 'short',
+              timeZone: 'UTC',
+            }),
+          })
+        : t('trial')
+      : t(badge.kind);
+  return <StatusIndicator tone={BADGE_TONE[badge.kind] ?? 'neutral'}>{text}</StatusIndicator>;
 }

@@ -75,7 +75,7 @@ describe('★★ the tenants table', () => {
       '-',
       '-',
       '4 users2 open conversations · 1 channel',
-      'Paid planActive',
+      '-Active',
     ]);
   });
 
@@ -84,26 +84,28 @@ describe('★★ the tenants table', () => {
     expect(within(rowOf('a')).getByRole('link')).toHaveAttribute('href', '/system/tenants/a');
   });
 
-  it('★★ a plan is never blank: no verdict reads "Plan unknown", no plan reads as needing action', () => {
+  it('★★ the plan badge comes from the row’s billing, never the plan resolver', () => {
+    const billing = (over: object) => ({ mode: 'PLAN', status: 'ACTIVE', ...over });
     show({
       tenants: [
-        tenant('a', { planAccess: null }),
-        tenant('b', { planAccess: { state: 'MISSING', label: 'Missing plan, requires action' } }),
-        tenant('c', { planAccess: { state: 'CONFLICTING', label: 'x' } }),
+        tenant('poc', { billing: billing({ mode: 'POC' }) }),
+        tenant('none', { billing: billing({ mode: 'NONE', status: null }) }),
+        tenant('trial', { billing: billing({ status: 'TRIALING', firstChargeAt: '2026-12-19' }) }),
+        tenant('paying', { billing: billing({}) }),
+        tenant('stopped', { billing: billing({ status: 'TRIALING', aiStopped: true }) }),
+        tenant('unread', { billing: null }),
       ],
     });
-    expect(within(rowOf('a')).getByTestId('tenant-plan')).toHaveTextContent(/^Plan unknown$/);
-    expect(within(rowOf('b')).getByTestId('tenant-plan')).toHaveTextContent(
-      /^No plan, needs action$/,
-    );
-    expect(within(rowOf('c')).getByTestId('tenant-plan')).toHaveTextContent(
-      /^Two active plans, needs review$/,
-    );
-  });
-
-  it('a plan state this build does not name: the route’s own label, as data', () => {
-    show({ tenants: [tenant('a', { planAccess: { state: 'ACTIVE_GRANT', label: 'Grant' } })] });
-    expect(within(rowOf('a')).getByTestId('plan-unnamed')).toHaveTextContent(/^Grant$/);
+    const badge = (id: string) => within(rowOf(id)).getByTestId('tenant-plan');
+    expect(badge('poc')).toHaveTextContent(/^POC$/);
+    expect(badge('none')).toHaveTextContent(/^No plan$/);
+    expect(badge('trial')).toHaveTextContent(/^Trial until Dec 19$/);
+    expect(badge('paying')).toHaveTextContent(/^Paying$/);
+    expect(badge('stopped')).toHaveTextContent(/^AI stopped$/);
+    // Billing not read: "-", like every billing cell, never a guessed plan.
+    expect(badge('unread')).toHaveTextContent(/^-$/);
+    // Every row's plan access said "paid plan"; no badge repeats it.
+    expect(screen.queryByText('Paid plan')).toBeNull();
   });
 
   it('★★ awaiting payment: the tenant’s own request decides which problem it is', () => {
@@ -159,8 +161,17 @@ describe('★★ the tenants table', () => {
   });
 
   it('in Hebrew', () => {
-    show({ tenants: [tenant('a', { planAccess: null })] }, 'he');
-    expect(within(rowOf('a')).getByTestId('tenant-plan')).toHaveTextContent('תוכנית לא ידועה');
+    show(
+      {
+        tenants: [
+          tenant('a', {
+            billing: { mode: 'PLAN', status: 'TRIALING', firstChargeAt: '2026-12-19' },
+          }),
+        ],
+      },
+      'he',
+    );
+    expect(within(rowOf('a')).getByTestId('tenant-plan')).toHaveTextContent(/^ניסיון עד 19 בדצמ׳$/);
     expect(within(rowOf('a')).getByTestId('tenant-status')).toHaveTextContent('פעיל');
   });
 });

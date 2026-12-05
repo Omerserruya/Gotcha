@@ -1,17 +1,28 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { provisionablePlansSchema, tenantBillingSchema } from '@/api/contracts/console';
+import {
+  planAccessSchema,
+  provisionablePlansSchema,
+  tenantBillingSchema,
+} from '@/api/contracts/console';
 import consoleEn from '@/i18n/messages/en/console.json';
 import consoleHe from '@/i18n/messages/he/console.json';
 
 /** Editing an existing tenant's billing. Mocked: nothing is quoted or saved for real. */
-const { create, refresh } = vi.hoisted(() => ({
+const { create, edit, refresh } = vi.hoisted(() => ({
   create: { quoteProvisioning: vi.fn(), setTenantTerms: vi.fn(), createTenant: vi.fn() },
+  edit: { manualBillingEdit: vi.fn() },
   refresh: vi.fn(),
 }));
 vi.mock('./create-actions', () => create);
+vi.mock('./edit-actions', () => edit);
+vi.mock('./actions', () => ({
+  repairBilling: vi.fn(),
+  resendPaymentLink: vi.fn(),
+  assignPaidPlan: vi.fn(),
+}));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
 import { editEffect, TenantTermsEdit } from './TenantTermsEdit';
@@ -74,7 +85,16 @@ const show = (locale: 'en' | 'he' = 'en') =>
       locale={locale}
       messages={{ console: locale === 'he' ? consoleHe : consoleEn }}
     >
-      <TenantTermsEdit tenantId="t1" plans={plans} />
+      <TenantTermsEdit
+        tenantId="t1"
+        plans={plans}
+        billing={{
+          status: 'ACTIVE',
+          access: planAccessSchema.parse({ state: 'ACTIVE_POC', label: 'POC', active: true }),
+          provisioning: null,
+          plans: undefined,
+        }}
+      />
     </NextIntlClientProvider>,
   );
 const openIt = async () => {
@@ -82,6 +102,7 @@ const openIt = async () => {
 };
 
 beforeEach(() => {
+  edit.manualBillingEdit.mockReset();
   create.quoteProvisioning.mockReset();
   create.setTenantTerms.mockReset();
   create.quoteProvisioning.mockResolvedValue({ ok: true, quote: quote(row()) });
@@ -171,5 +192,64 @@ describe('★★ edit billing on an existing tenant (PLAN.md 3.8)', () => {
     expect(screen.getByTestId('terms-submit-outcome')).toHaveTextContent(
       'כתיבות חיוב כבויות בסביבה הזו',
     );
+  });
+});
+
+describe('★★ one billing card (Supervisor 05.12)', () => {
+  it('★★ the setup facts are inside it, closed and open, with no card or title of their own', async () => {
+    show();
+    const card = screen.getByTestId('tenant-terms');
+    const setup = screen.getByTestId('tenant-billing');
+    expect(card).toContainElement(setup);
+    expect(setup.tagName).toBe('DIV');
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+    expect(setup).toHaveTextContent(consoleEn.billingPanel.setupNone);
+    // The plan is the organization card's line; the setup does not repeat it.
+    expect(within(setup).queryByText(consoleEn.billingPanel.plan)).toBeNull();
+    await openIt();
+    expect(screen.getByTestId('tenant-terms')).toContainElement(
+      screen.getByTestId('tenant-billing'),
+    );
+  });
+
+  it('★★ no plan, end date or POC edit: credits only, a one-off grant under its own label', async () => {
+    show();
+    for (const gone of ['Switch to POC', 'Set end date', 'Change plan']) {
+      expect(screen.queryByText(gone)).toBeNull();
+    }
+    const grant = screen.getByTestId('credit-grant');
+    expect(screen.getByTestId('tenant-terms')).toContainElement(grant);
+    expect(grant).toHaveTextContent(consoleEn.terms.grant.title);
+    const submit = () => screen.getByTestId('credit-grant-submit-open');
+    const credits = screen.getByLabelText(consoleEn.edit.plan.credits);
+    for (const bad of ['0', '-5', '2.5', '1000001', 'ten']) {
+      fireEvent.change(credits, { target: { value: bad } });
+      expect(submit()).toBeDisabled();
+    }
+    fireEvent.change(credits, { target: { value: '250' } });
+    fireEvent.click(submit());
+    const group = screen.getByRole('group');
+    expect(group).toHaveTextContent(
+      "250 credits are added to the tenant's balance, with no charge.",
+    );
+    expect(group).toHaveTextContent(consoleEn.edit.plan.renewalUnchanged);
+    edit.manualBillingEdit.mockResolvedValue({
+      ok: true,
+      renewal: 'unchanged',
+      after: null,
+      warnings: [],
+    });
+    fireEvent.change(screen.getByLabelText(consoleEn.edit.reason), {
+      target: { value: 'goodwill' },
+    });
+    await act(async () => fireEvent.click(screen.getByTestId('credit-grant-submit-yes')));
+    expect(edit.manualBillingEdit).toHaveBeenCalledWith(
+      't1',
+      { action: 'add_credits', units: 250 },
+      'goodwill',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(consoleEn.edit.plan.done.add_credits);
+    // A grant is never a quote or a terms save.
+    expect(create.setTenantTerms).not.toHaveBeenCalled();
   });
 });

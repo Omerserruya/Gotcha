@@ -39,35 +39,53 @@ export function TenantBilling({
   access,
   provisioning,
   plans,
+  embedded = false,
 }: {
   readonly tenantId: string;
   readonly status: string;
   readonly access: PlanAccess;
   readonly provisioning: ProvisioningStatus | undefined;
   readonly plans: readonly ProvisionablePlan[] | undefined;
+  /**
+   * Drawn inside the terms card (Supervisor 05.12: one billing card, not two):
+   * no card or title of its own.
+   */
+  readonly embedded?: boolean;
 }) {
   const t = useTranslations('console.billingPanel');
   const format = useFormatter();
   const refusal = useRefusal();
   const state = tenantBillingState(status, provisioning);
 
+  const Frame = embedded ? 'div' : 'section';
   return (
-    <section className={styles.card} aria-labelledby="tenant-billing" data-testid="tenant-billing">
-      <h2 id="tenant-billing" className={styles.cardTitle}>
-        {t('title')}
-      </h2>
+    <Frame
+      className={embedded ? styles.assign : styles.card}
+      aria-labelledby={embedded ? undefined : 'tenant-billing'}
+      data-testid="tenant-billing"
+    >
+      {embedded ? null : (
+        <h2 id="tenant-billing" className={styles.cardTitle}>
+          {t('title')}
+        </h2>
+      )}
 
       <dl className={styles.facts}>
-        <dt>{t('plan')}</dt>
-        <dd>
-          <PlanAccessBadge access={access} />
-          {access.planName ? (
-            <>
-              {' '}
-              <UserText>{access.planName}</UserText>
-            </>
-          ) : null}
-        </dd>
+        {/* Embedded, the plan is the organization card's own line just above: not said twice. */}
+        {embedded ? null : (
+          <>
+            <dt>{t('plan')}</dt>
+            <dd>
+              <PlanAccessBadge access={access} />
+              {access.planName ? (
+                <>
+                  {' '}
+                  <UserText>{access.planName}</UserText>
+                </>
+              ) : null}
+            </dd>
+          </>
+        )}
         <dt>{t('setup')}</dt>
         <dd data-testid="provisioning-state">
           {provisioning === undefined
@@ -142,7 +160,7 @@ export function TenantBilling({
       {access.needsReview ? (
         <MissingPlan tenantId={tenantId} access={access} plans={plans} />
       ) : null}
-    </section>
+    </Frame>
   );
 }
 

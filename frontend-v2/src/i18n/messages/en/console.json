@@ -56,7 +56,19 @@
         "no": "No"
       },
       "notSet": "Not set",
-      "aiStopped": "AI stopped"
+      "aiStopped": "AI stopped",
+      "badge": {
+        "unread": "Billing couldn’t be read for this organization.",
+        "stopped": "AI stopped",
+        "none": "No plan",
+        "canceled": "Canceled",
+        "dunning": "Unpaid",
+        "poc": "POC",
+        "paying": "Paying",
+        "other": "Status unknown",
+        "trial": "Trial",
+        "trialUntil": "Trial until {date}"
+      }
     },
     "usage": {
       "users": "{count, plural, one {# user} other {# users}}",
@@ -551,46 +563,16 @@
       }
     },
     "plan": {
-      "title": "Plan and credits",
-      "intro": "Changes here never charge and never create a payment.",
-      "refusedUpfront": "Refused, and why: a tenant Shopify bills (Shopify owns its billing), a tenant in dunning (a payment is being collected), and an end date that has passed (it would end access at once).",
-      "actionLabel": "What to change",
-      "actions": {
-        "change_plan": "Change plan",
-        "set_end_date": "Set end date",
-        "switch_to_poc": "Switch to POC",
-        "add_credits": "Add credits"
-      },
-      "plan": "Plan",
-      "choosePlan": "Choose a plan",
-      "chatVolume": "Chat volume",
-      "voiceVolume": "Voice volume",
-      "endsAt": "Access ends on",
-      "endsAtOptional": "Access ends on (leave empty to keep the current period's end)",
-      "endsPast": "The date has to be in the future.",
       "credits": "Credits",
       "creditsInvalid": "A whole number from 1 to {max}.",
-      "areas": "Feature areas",
-      "areasUnread": "The feature areas couldn't be read. Reload the page to try again.",
-      "plansUnread": "The plans couldn't be read. Reload the page to try again.",
       "what": {
-        "change_plan": "The tenant moves to {plan}, with no charge.",
-        "set_end_date": "The tenant's access ends on {date}, with no charge.",
-        "switch_to_poc": "The tenant becomes a POC: {credits, plural, one {# credit} other {# credits}} given, until {date}, with no charge.",
         "add_credits": "{credits, plural, one {# credit is} other {# credits are}} added to the tenant's balance, with no charge."
       },
-      "renewalOff": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically.",
-      "renewalOffKeep": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically, and access ends when the current period ends.",
       "renewalUnchanged": "Renewal stays as it is.",
       "yes": "Apply, no charge",
       "done": {
-        "change_plan": "The plan was changed.",
-        "set_end_date": "The end date was set.",
-        "switch_to_poc": "The tenant is now a POC.",
         "add_credits": "The credits were added. Renewal stays as it is."
-      },
-      "doneRenewalOff": "Renewal is off: not charged or renewed automatically.",
-      "doneEnds": "Access ends on {date}."
+      }
     }
   },
   "support": {
@@ -1001,6 +983,10 @@
       "credits": "Credits",
       "card": "Card",
       "firstCharge": "First charge"
+    },
+    "grant": {
+      "title": "Add credits",
+      "lead": "One-off credits for the organization’s balance, with no charge. The plan and its renewal don’t change."
     }
   }
 }
