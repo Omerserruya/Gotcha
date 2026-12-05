@@ -16,7 +16,12 @@ vi.mock('@/api/client/billing-writes', () => ({ billingWritesEnabled: () => writ
 vi.mock('@/api/client/signed-out', () => ({ signInIfSignedOut: async () => {} }));
 vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn() } }));
 
-import { createTenant, quoteProvisioning, type NewTenant } from './create-actions';
+import {
+  createTenant,
+  quoteProvisioning,
+  type NewTenant,
+  type PaidSelection,
+} from './create-actions';
 
 const paid: NewTenant = {
   name: 'Acme',
@@ -25,13 +30,13 @@ const paid: NewTenant = {
   adminName: 'Dana',
   locale: 'he',
   billing: {
-    mode: 'PAID_PLAN',
     planVersionId: 'pv1',
+    billingInterval: 'MONTHLY',
     chatVolumeOptionKey: 'chat_50',
     voiceVolumeOptionKey: null,
+    monthlyCreditsOverride: 1500,
     trialDays: 14,
     discount: { type: 'PERCENT', value: 20, durationMonths: 3 },
-    includedCreditsOverride: 1500,
   },
 };
 const created = { tenant: { id: 't9', name: 'Acme', slug: 'acme', status: 'PENDING_PAYMENT' } };
@@ -87,15 +92,20 @@ describe('★★ createTenant', () => {
       }),
     );
     expect(await createTenant(paid)).toMatchObject({ reason: 'slug_taken' });
-    api.post.mockRejectedValueOnce(
-      new ApiError({
-        kind: 'validation',
-        status: 400,
-        developerMessage: 'Invalid billing selection',
-        code: 'plan_version_not_active',
-      }),
-    );
-    expect(await createTenant(paid)).toMatchObject({ reason: 'invalid_billing' });
+    for (const [code, reason] of [
+      ['poc_retired', 'poc_retired'],
+      ['plan_not_active', 'plan_gone'],
+      ['trial_dates_disagree', 'trial_invalid'],
+      ['credits_override_out_of_range', 'credits_invalid'],
+      ['discount_value_invalid', 'discount_invalid'],
+      ['discount_duration_invalid_for_annual', 'discount_annual'],
+      ['currency_not_chargeable', 'not_chargeable'],
+    ] as const) {
+      api.post.mockRejectedValueOnce(
+        new ApiError({ kind: 'validation', status: 400, developerMessage: code, code }),
+      );
+      expect(await createTenant(paid)).toMatchObject({ reason });
+    }
     api.post.mockRejectedValueOnce(
       new ApiError({ kind: 'validation', status: 400, developerMessage: 'Validation failed' }),
     );
@@ -108,73 +118,62 @@ describe('★★ createTenant', () => {
   });
 });
 
+const selection: PaidSelection = {
+  planVersionId: 'pv1',
+  billingInterval: 'ANNUAL',
+  chatVolumeOptionKey: null,
+  voiceVolumeOptionKey: null,
+  monthlyCreditsOverride: null,
+  trialDays: 14,
+  discount: { type: 'PERCENT', value: 20, durationMonths: 12 },
+};
+
 describe('★ quoteProvisioning', () => {
-  it('asks for the selection by key and reads the server’s figures', async () => {
+  it('asks for the selection by key and reads the server’s figures (PLAN.md 3.2)', async () => {
     parseWith({
-      planName: 'Growth',
-      basePrice: '499',
-      totalAmount: '599.00',
+      plan: { id: 'pv1', key: 'ai_workforce', version: 4, name: 'AI Workforce', nameHe: null },
+      interval: 'ANNUAL',
       currency: 'ILS',
-      includedCredits: 10000,
-      estimatedChatsMonthly: 1100,
-      estimatedCallsMonthly: 0,
-      billingInterval: 'MONTHLY',
-      chargeableToday: true,
-    });
-    const result = await quoteProvisioning({
-      planVersionId: 'pv1',
-      chatVolumeOptionKey: 'chat_50',
-      voiceVolumeOptionKey: null,
+      monthlyPrice: '1990.00',
+      fullAmount: '21492.00',
+      annualDiscountPercent: 10,
+      discountedAmount: '17193.60',
+      discount: { type: 'PERCENT', value: 20, durationMonths: 12, endsAt: '2027-12-19' },
+      includedCredits: 1250,
       trialDays: 14,
-      discount: null,
+      firstChargeAt: '2026-12-19',
+      chargeable: true,
     });
-    expect(result).toMatchObject({ ok: true, quote: { totalAmount: '599.00', currency: 'ILS' } });
+    const result = await quoteProvisioning(selection);
+    expect(result).toMatchObject({
+      ok: true,
+      quote: {
+        fullAmount: '21492.00',
+        discountedAmount: '17193.60',
+        discount: { endsAt: '2027-12-19' },
+        firstChargeAt: '2026-12-19',
+      },
+    });
     expect(api.post.mock.calls[0]![0]).toMatchObject({
       endpoint: { path: '/api/admin/pricing/provisioning/quote' },
-      body: {
-        planVersionId: 'pv1',
-        chatVolumeOptionKey: 'chat_50',
-        voiceVolumeOptionKey: null,
-        trialDays: 14,
-        discount: null,
-      },
+      body: selection,
     });
   });
 
-  it('the route’s codes: a plan gone, a volume invalid', async () => {
-    api.post.mockRejectedValueOnce(
-      new ApiError({
-        kind: 'validation',
-        status: 400,
-        developerMessage: 'plan_version_not_active',
-      }),
-    );
-    expect(
-      await quoteProvisioning({
-        planVersionId: 'x',
-        chatVolumeOptionKey: null,
-        voiceVolumeOptionKey: null,
-        trialDays: 14,
-        discount: null,
-      }),
-    ).toEqual({
-      ok: false,
-      reason: 'plan_gone',
-    });
-    api.post.mockRejectedValueOnce(
-      new ApiError({ kind: 'validation', status: 400, developerMessage: 'volume_option_invalid' }),
-    );
-    expect(
-      await quoteProvisioning({
-        planVersionId: 'x',
-        chatVolumeOptionKey: 'y',
-        voiceVolumeOptionKey: null,
-        trialDays: 14,
-        discount: null,
-      }),
-    ).toEqual({
-      ok: false,
-      reason: 'volume_invalid',
-    });
+  it('★ the route’s codes, each its own reason; anything else is failed', async () => {
+    for (const [code, reason] of [
+      ['plan_not_found', 'plan_gone'],
+      ['interval_invalid', 'interval_invalid'],
+      ['first_charge_in_past', 'trial_invalid'],
+      ['discount_duration_invalid', 'discount_invalid'],
+      ['discount_duration_invalid_for_annual', 'discount_annual'],
+      ['currency_not_chargeable', 'not_chargeable'],
+      ['something_new', 'failed'],
+    ] as const) {
+      api.post.mockRejectedValueOnce(
+        new ApiError({ kind: 'validation', status: 400, developerMessage: code, code }),
+      );
+      expect(await quoteProvisioning(selection)).toEqual({ ok: false, reason });
+    }
   });
 });

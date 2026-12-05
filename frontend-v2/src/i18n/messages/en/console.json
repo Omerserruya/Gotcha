@@ -319,15 +319,22 @@
     "quoting": "Asking for the price…",
     "quoteRefused": {
       "plan_gone": "That plan is no longer available. Choose another.",
-      "volume_invalid": "That volume isn't valid for this plan.",
-      "failed": "The price couldn't be read. Change the selection to ask again."
+      "interval_invalid": "This plan can’t be billed for that period. Choose the other.",
+      "trial_invalid": "The first charge date isn’t valid. Choose a day from today up to 90 days ahead.",
+      "credits_invalid": "Credits a month has to be a whole number from 1 to 1,000,000.",
+      "discount_invalid": "That discount isn’t valid. A percent is 1 to 100; a fixed amount is above 0 and below the charge.",
+      "discount_annual": "An annual charge covers the whole year, so its discount runs 12 months or forever.",
+      "not_chargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
+      "failed": "The price couldn’t be read. Change the selection to ask again."
     },
     "quote": {
       "plan": "Plan",
       "total": "Recurring total",
       "per": "{amount} {interval, select, year {a year} other {a month}}",
       "credits": "Included credits",
-      "notChargeable": "Payments in this plan's currency can't be taken yet. The tenant is created pending payment."
+      "notChargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
+      "annual": "Annual discount",
+      "annualOff": "{percent}% off 12 months"
     },
     "credits": "Credits a month",
     "creditsInvalid": "A whole number from 1 to 1,000,000.",
@@ -341,9 +348,9 @@
       "held": "Billing writes are off in this environment, because its billing is the live payment account. Nothing was created.",
       "slug_taken": "A tenant with this slug already exists. Choose another.",
       "invalid": "The platform refused a field. Check the name, slug and admin's email.",
-      "invalid_billing": "That plan or volume can no longer be chosen. Choose again.",
       "forbidden": "The platform refused: this needs a platform administrator.",
-      "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again."
+      "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again.",
+      "poc_retired": "POCs are retired. Choose a plan."
     },
     "language": "Workspace language",
     "languageHint": "Its emails and its setup are in this language.",

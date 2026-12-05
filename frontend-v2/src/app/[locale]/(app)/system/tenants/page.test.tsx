@@ -16,7 +16,7 @@ vi.mock('@/shell/require-console', () => ({
 }));
 vi.mock('@/features/console/load-tenants', () => ({
   loadTenants,
-  loadCreateOptions: async () => ({ plans: [] }),
+  loadCreateOptions: async () => ({ plans: [], domains: [] }),
 }));
 vi.mock('@/features/console/CreateTenant', () => ({
   CreateTenant: () => <div data-testid="create-tenant" />,

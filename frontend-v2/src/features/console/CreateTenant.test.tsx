@@ -16,7 +16,7 @@ vi.mock('./actions', () => ({}));
 vi.mock('./coupon-actions', () => ({}));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
-import { CreateTenant, dayAfter, daysUntil, slugify } from './CreateTenant';
+import { CreateTenant, dayAfter, daysUntil, jerusalemToday, slugify } from './CreateTenant';
 
 const plans = provisionablePlansSchema.parse([
   {
@@ -47,23 +47,29 @@ const plans = provisionablePlansSchema.parse([
 /** The asks for a plain selection: the default trial, no discount. */
 const asked = (more: object = {}) => ({
   planVersionId: 'pv1',
+  billingInterval: 'MONTHLY',
   chatVolumeOptionKey: null,
   voiceVolumeOptionKey: null,
+  monthlyCreditsOverride: null,
   trialDays: 14,
   discount: null,
   ...more,
 });
-const today = new Date().toISOString().slice(0, 10);
+const today = jerusalemToday();
+/** The server's quote (PLAN.md 3.2): no discount, chargeable. */
 const quote = {
-  planName: 'Growth',
-  basePrice: '499',
-  totalAmount: '599.00',
+  plan: { id: 'pv1', name: 'Growth', nameHe: null },
+  interval: 'MONTHLY',
   currency: 'ILS',
-  includedCredits: 10000,
-  estimatedChatsMonthly: 0,
-  estimatedCallsMonthly: 0,
-  billingInterval: 'MONTHLY',
-  chargeableToday: false,
+  monthlyPrice: '599.00',
+  fullAmount: '599.00',
+  annualDiscountPercent: 0,
+  discountedAmount: '599.00',
+  discount: null,
+  includedCredits: 1250,
+  trialDays: 14,
+  firstChargeAt: '2026-12-19',
+  chargeable: true,
 };
 
 const show = (props: Partial<Parameters<typeof CreateTenant>[0]> = {}) =>
@@ -117,7 +123,7 @@ describe('★★ creating a tenant', () => {
       asked({ chatVolumeOptionKey: 'chat_50' }),
     );
     expect(screen.getByTestId('create-quote')).toHaveTextContent('599');
-    expect(screen.getByTestId('create-not-chargeable')).toBeInTheDocument();
+    expect(screen.queryByTestId('create-not-chargeable')).toBeNull();
     expect(screen.getByTestId('create-submit-open')).toBeEnabled();
   });
 
@@ -137,7 +143,7 @@ describe('★★ creating a tenant', () => {
     // The plan's earlier price must not stand for the new selection.
     expect(screen.queryByTestId('create-quote')).toBeNull();
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
-    await act(async () => answerChat({ ok: true, quote: { ...quote, totalAmount: '699.00' } }));
+    await act(async () => answerChat({ ok: true, quote: { ...quote, fullAmount: '699.00' } }));
     expect(screen.getByTestId('create-quote')).toHaveTextContent('699');
     expect(screen.getByTestId('create-submit-open')).toBeEnabled();
   });
@@ -176,14 +182,7 @@ describe('★★ creating a tenant', () => {
       adminEmail: 'dana@acme.co',
       adminName: 'Dana',
       locale: 'he',
-      billing: {
-        mode: 'PAID_PLAN',
-        planVersionId: 'pv1',
-        chatVolumeOptionKey: null,
-        voiceVolumeOptionKey: null,
-        trialDays: 14,
-        discount: null,
-      },
+      billing: asked(),
     });
     expect(screen.getByRole('status')).toHaveTextContent('Acme Ltd was created.');
   });
@@ -214,19 +213,45 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
   });
 
-  it('★★ monthly or annual: each period lists its own plans, and a switch drops the other', async () => {
+  it('★ a currency that cannot be charged yet: said, and nothing is created on it', async () => {
+    create.quoteProvisioning.mockResolvedValue({
+      ok: true,
+      quote: { ...quote, chargeable: false },
+    });
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    fillWho();
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    expect(screen.getByTestId('create-not-chargeable')).toBeInTheDocument();
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
+  it('★★ monthly or annual is sent with the plan; annual offers only 12 months or forever', async () => {
     show();
     fireEvent.click(screen.getByTestId('create-open'));
     const options = () =>
       [...screen.getByTestId('create-plan').querySelectorAll('option')].map((o) => o.value);
     expect(screen.getByTestId('interval-MONTHLY')).toHaveAttribute('aria-checked', 'true');
-    expect(options()).toEqual(['', 'pv1']);
+    // One plan version serves both periods: the list does not change.
+    expect(options()).toEqual(['', 'pv1', 'pv2']);
     await act(async () => {
       fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
     });
-    fireEvent.click(screen.getByTestId('interval-ANNUAL'));
-    expect(options()).toEqual(['', 'pv2']);
-    expect(screen.getByTestId('create-plan')).toHaveValue('');
+    fireEvent.click(screen.getByTestId('discount-PERCENT'));
+    await act(async () => type('Percent off', '20'));
+    await act(async () => fireEvent.click(screen.getByTestId('interval-ANNUAL')));
+    const durations = [
+      ...screen.getByTestId('create-discount-duration').querySelectorAll('option'),
+    ].map((o) => o.value);
+    expect(durations).toEqual(['12', 'forever']);
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({
+        billingInterval: 'ANNUAL',
+        discount: { type: 'PERCENT', value: 20, durationMonths: 12 },
+      }),
+    );
   });
 
   it('★★ credits: the plan’s own, prefilled; sent as an override only when changed', async () => {
@@ -240,10 +265,13 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByTestId('create-credits')).toHaveValue('1250');
     type('Credits a month', '0');
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
-    type('Credits a month', '2000');
+    await act(async () => type('Credits a month', '2000'));
     fireEvent.click(screen.getByTestId('create-submit-open'));
     await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
-    expect(create.createTenant.mock.calls[0]![0].billing.includedCreditsOverride).toBe(2000);
+    expect(create.createTenant.mock.calls[0]![0].billing.monthlyCreditsOverride).toBe(2000);
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith(
+      asked({ monthlyCreditsOverride: 2000 }),
+    );
   });
 
   it('★★ the trial: 14 days by default, and its days and first charge move each other', async () => {
@@ -284,10 +312,9 @@ describe('★★ creating a tenant', () => {
         ? {
             ...quote,
             discountedAmount: '479.20',
-            discountEndsAt: '2027-03-19',
-            firstChargeAt: null,
+            discount: { type: 'PERCENT', value: 20, endsAt: '2027-03-19' },
           }
-        : { ...quote, discountedAmount: null, discountEndsAt: null, firstChargeAt: null },
+        : quote,
     }));
     show();
     fireEvent.click(screen.getByTestId('create-open'));

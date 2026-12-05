@@ -16,6 +16,7 @@ import {
   type NewTenant,
   type PaidSelection,
 } from './create-actions';
+import { SELECTION_REFUSALS, type SelectionRefusal } from './selection-refusals';
 
 /** Legacy's slug rule, the route's own regex (system.ts:342). */
 export const slugify = (name: string) =>
@@ -29,7 +30,7 @@ type Quote =
   | { readonly state: 'none' }
   | { readonly state: 'loading' }
   | { readonly state: 'ready'; readonly quote: ProvisioningQuote }
-  | { readonly state: 'refused'; readonly reason: 'plan_gone' | 'volume_invalid' | 'failed' };
+  | { readonly state: 'refused'; readonly reason: SelectionRefusal };
 
 type Interval = 'MONTHLY' | 'ANNUAL';
 export const DURATIONS = ['1', '2', '3', '6', '12', 'forever'] as const;
@@ -41,7 +42,13 @@ export const DEFAULT_TRIAL_DAYS = 14;
 const MAX_TRIAL_DAYS = 90;
 const DAY_MS = 86_400_000;
 
-/** `YYYY-MM-DD` of the UTC day `days` after `today`. */
+/** Today in Asia/Jerusalem, where the server counts the trial's days (PLAN.md 3.1). */
+export const jerusalemToday = (now: Date = new Date()) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(now);
+/** An annual charge covers 12 months: its discount is 12 months or forever (PLAN.md 3.2). */
+export const ANNUAL_DURATIONS: readonly Duration[] = ['12', 'forever'];
+
+/** `YYYY-MM-DD` of the calendar day `days` after `today`. */
 export const dayAfter = (today: string, days: number) =>
   new Date(Date.parse(`${today}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 /** Whole days from `today` to `date` (both `YYYY-MM-DD`). */
@@ -88,12 +95,11 @@ export function CreateTenant({
     readonly key: string;
     readonly result: Awaited<ReturnType<typeof quoteProvisioning>>;
   } | null>(null);
-  // Read once: the trial's dates count from the day the page drew.
-  const [today] = useState(() => new Date().toISOString().slice(0, 10));
+  // Read once: the trial's dates count from the day the page drew, in Jerusalem.
+  const [today] = useState(() => jerusalemToday());
 
-  // A plan that does not say its period is listed under both.
-  const shown = plans?.filter((each) => (each.billingInterval ?? interval) === interval) ?? [];
-  const plan = shown.find((candidate) => candidate.id === planId) ?? null;
+  const plan = plans?.find((candidate) => candidate.id === planId) ?? null;
+  const durations = interval === 'ANNUAL' ? ANNUAL_DURATIONS : DURATIONS;
 
   const days = Number(trialDays);
   const daysValid =
@@ -122,6 +128,8 @@ export function CreateTenant({
           value,
           durationMonths: duration === 'forever' ? null : (Number(duration) as 1 | 2 | 3 | 6 | 12),
         };
+  // The plan's own credits are no override: null, and the plan decides.
+  const override = creditsValid && creditsValue !== plan?.includedCredits ? creditsValue : null;
 
   /*
    * The server is the only source of the total: asked again on every change
@@ -129,11 +137,13 @@ export function CreateTenant({
    * for - a slow answer to an older choice is never the one approved.
    */
   const selection: PaidSelection | null =
-    planId && daysValid && discountValid
+    planId && daysValid && discountValid && creditsValid
       ? {
           planVersionId: planId,
+          billingInterval: interval,
           chatVolumeOptionKey: chatKey,
           voiceVolumeOptionKey: voiceKey,
+          monthlyCreditsOverride: override,
           trialDays: days,
           discount,
         }
@@ -185,7 +195,8 @@ export function CreateTenant({
     /^\S+@\S+\.\S+$/.test(adminEmail.trim()) &&
     !!plan &&
     creditsValid &&
-    quote.state === 'ready';
+    quote.state === 'ready' &&
+    quote.quote.chargeable;
 
   const input: NewTenant = {
     name: name.trim(),
@@ -194,15 +205,13 @@ export function CreateTenant({
     adminName: adminName.trim(),
     locale,
     billing: {
-      mode: 'PAID_PLAN',
       planVersionId: planId,
+      billingInterval: interval,
       chatVolumeOptionKey: chatKey,
       voiceVolumeOptionKey: voiceKey,
+      monthlyCreditsOverride: override,
       trialDays: daysValid ? days : DEFAULT_TRIAL_DAYS,
       discount,
-      ...(creditsValid && creditsValue !== plan?.includedCredits
-        ? { includedCreditsOverride: creditsValue }
-        : {}),
       ...(note.trim() ? { commercialNote: note.trim() } : {}),
     },
   };
@@ -210,7 +219,7 @@ export function CreateTenant({
     format.number(Number(amount), { style: 'currency', currency, maximumFractionDigits: 2 });
   const date = (day: string) =>
     format.dateTime(new Date(day), { dateStyle: 'long', timeZone: 'UTC' });
-  const per = (q: ProvisioningQuote) => (q.billingInterval === 'ANNUAL' ? 'year' : 'month');
+  const per = (q: ProvisioningQuote) => (q.interval === 'ANNUAL' ? 'year' : 'month');
 
   return (
     <section className={styles.card} aria-labelledby="create-tenant" data-testid="create-tenant">
@@ -290,8 +299,8 @@ export function CreateTenant({
               variant={interval === each ? 'primary' : 'secondary'}
               onClick={() => {
                 setPeriod(each);
-                // A plan of the other period is not this one's.
-                if (plan && (plan.billingInterval ?? each) !== each) choosePlan('');
+                // An annual charge covers the year: its discount runs 12 months or forever.
+                if (each === 'ANNUAL' && !ANNUAL_DURATIONS.includes(duration)) setDuration('12');
               }}
               data-testid={`interval-${each}`}
             >
@@ -317,7 +326,7 @@ export function CreateTenant({
                 data-testid="create-plan"
               >
                 <option value="">{t('choosePlan')}</option>
-                {shown.map((candidate) => (
+                {plans.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
                     {candidate.name}
                   </option>
@@ -436,7 +445,7 @@ export function CreateTenant({
                       onChange={(event) => setDuration(event.target.value as Duration)}
                       data-testid="create-discount-duration"
                     >
-                      {DURATIONS.map((each) => (
+                      {durations.map((each) => (
                         <option key={each} value={each}>
                           {each === 'forever'
                             ? t('discount.forever')
@@ -460,14 +469,20 @@ export function CreateTenant({
             <>
               <dl className={styles.facts} data-testid="create-quote">
                 <dt>{t('quote.plan')}</dt>
-                <dd>{quote.quote.planName}</dd>
+                <dd>{quote.quote.plan.name}</dd>
                 <dt>{t('quote.total')}</dt>
                 <dd>
                   {t('quote.per', {
-                    amount: money(quote.quote.totalAmount, quote.quote.currency),
+                    amount: money(quote.quote.fullAmount, quote.quote.currency),
                     interval: per(quote.quote),
                   })}
                 </dd>
+                {quote.quote.annualDiscountPercent > 0 ? (
+                  <>
+                    <dt>{t('quote.annual')}</dt>
+                    <dd>{t('quote.annualOff', { percent: quote.quote.annualDiscountPercent })}</dd>
+                  </>
+                ) : null}
                 <dt>{t('quote.credits')}</dt>
                 <dd>{format.number(quote.quote.includedCredits)}</dd>
               </dl>
@@ -479,7 +494,7 @@ export function CreateTenant({
               />
             </>
           ) : null}
-          {quote.state === 'ready' && !quote.quote.chargeableToday ? (
+          {quote.state === 'ready' && !quote.quote.chargeable ? (
             <p className={styles.notice} data-testid="create-not-chargeable">
               {t('quote.notChargeable')}
             </p>
@@ -519,7 +534,11 @@ export function CreateTenant({
         refused={(result) =>
           result.reason === 'setup_incomplete'
             ? t('setupIncomplete', { name: input.name })
-            : tRefusal(result.reason)
+            : (SELECTION_REFUSALS as readonly string[]).includes(result.reason)
+              ? t(`quoteRefused.${result.reason as SelectionRefusal}`)
+              : tRefusal(
+                  result.reason as 'held' | 'slug_taken' | 'invalid' | 'poc_retired' | 'forbidden',
+                )
         }
         testid="create-submit"
       />
@@ -529,7 +548,7 @@ export function CreateTenant({
 
 /**
  * What they pay and until when, in the server's figures only. A discount the
- * server has not priced yet draws no line: never a figure the screen made up.
+ * server has not priced draws no line: never a figure the screen made up.
  */
 function PayLine({
   quote,
@@ -543,15 +562,15 @@ function PayLine({
   readonly date: (day: string) => string;
 }) {
   const t = useTranslations('console.create.pays');
-  const interval = quote.billingInterval === 'ANNUAL' ? 'year' : 'month';
-  const full = money(quote.totalAmount, quote.currency);
+  const interval = quote.interval === 'ANNUAL' ? 'year' : 'month';
+  const full = money(quote.fullAmount, quote.currency);
   let line: string | null = null;
   if (!discounted) {
     line = t('plain', { amount: full, interval });
-  } else if (quote.discountedAmount != null) {
+  } else if (quote.discount) {
     const amount = money(quote.discountedAmount, quote.currency);
-    line = quote.discountEndsAt
-      ? t('until', { amount, interval, date: date(quote.discountEndsAt), full })
+    line = quote.discount.endsAt
+      ? t('until', { amount, interval, date: date(quote.discount.endsAt), full })
       : t('forever', { amount, interval });
   }
   return line ? (

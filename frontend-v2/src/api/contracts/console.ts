@@ -279,9 +279,11 @@ export const provisionablePlansSchema = z.array(
     voiceVolumeEnabled: z.boolean().catch(false).default(false),
     chatOptions: z.array(volumeOptionSchema).catch([]).default([]),
     voiceOptions: z.array(volumeOptionSchema).catch([]).default([]),
-    /** MONTHLY · ANNUAL: the create form lists a plan under its own period. Null: not said. */
-    billingInterval: z.string().nullable().catch(null).default(null),
-    /** The plan's own credits a month: the create form's prefill (AI Workforce: 1,250, Omer 05.12). */
+    /**
+     * The plan's own credits a month: the create form's prefill (AI Workforce
+     * v4: 1,250, Omer 05.12). One version serves both periods (PLAN.md 1): the
+     * period is chosen on the create, not by the plan.
+     */
     includedCredits: z.number().int().nonnegative().nullable().catch(null).default(null),
   }),
 );
@@ -347,29 +349,30 @@ export type CouponRefusalCode = (typeof COUPON_REFUSALS)[number];
 
 /**
  * The quote for a selection - `POST /api/admin/pricing/provisioning/quote`
- * (billing admin-pricing.ts:1125) → `{ data }`. Every figure is the server's:
- * the screen computes no total, and what the operator approves is what
- * provisioning freezes. `chargeableToday` false: the plan's currency has no
- * verified charge contract yet - the tenant can be created, not charged.
+ * (PLAN.md 3.2) → `{ data }`. Every figure is the server's: the screen
+ * computes no total, and what the operator approves is what provisioning
+ * freezes. Per charge: monthly, or 12 months less `annualDiscountPercent`.
+ * `discountedAmount` equals `fullAmount` with no discount; a discount's
+ * `endsAt` null is forever. `chargeable` false: a currency that cannot be
+ * charged yet - the create is refused.
  */
 export const provisioningQuoteSchema = z.object({
-  planName: z.string(),
-  basePrice: z.string(),
-  totalAmount: z.string(),
+  plan: z.object({ id: z.string(), name: z.string(), nameHe: nullableString }),
+  interval: z.string(),
   currency: z.string(),
+  monthlyPrice: z.string(),
+  fullAmount: z.string(),
+  annualDiscountPercent: z.number().catch(0).default(0),
+  discountedAmount: z.string(),
+  discount: z
+    .object({ type: z.string(), value: z.number(), endsAt: nullableString })
+    .nullable()
+    .catch(null)
+    .default(null),
   includedCredits: z.number(),
-  estimatedChatsMonthly: z.number().catch(0).default(0),
-  estimatedCallsMonthly: z.number().catch(0).default(0),
-  billingInterval: z.string(),
-  chargeableToday: z.boolean().catch(false).default(false),
-  /**
-   * ★ PENDING Backend's contract (org creation, 05.12): the discounted price,
-   * the day the discount ends (null: forever) and the first charge, all the
-   * server's. Null until the route sends them: no discount line is drawn.
-   */
-  discountedAmount: z.string().nullable().catch(null).default(null),
-  discountEndsAt: z.string().nullable().catch(null).default(null),
-  firstChargeAt: z.string().nullable().catch(null).default(null),
+  trialDays: z.number().int(),
+  firstChargeAt: z.string(),
+  chargeable: z.boolean().catch(false).default(false),
 });
 export type ProvisioningQuote = z.infer<typeof provisioningQuoteSchema>;
 

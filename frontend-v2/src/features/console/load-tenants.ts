@@ -2,6 +2,7 @@ import 'server-only';
 
 import { serverApi } from '@/api/client/server-api';
 import {
+  pocDomainsSchema,
   provisionablePlansSchema,
   provisioningStatusSchema,
   tenantListSchema,
@@ -77,19 +78,28 @@ export async function loadTenants(search: string): Promise<TenantList> {
 }
 
 /**
- * What the create form offers: the plans a tenant can start on, each with its
- * period and its credits a month - served, never hardcoded. Always a plan
- * (Omer 05.12): the POC's feature areas are no longer read. `undefined` when
- * the read failed; the form says so.
+ * What the create form offers: the plans a tenant can start on (create has
+ * no POC since 05.12), and the feature areas an EXISTING POC is scoped to,
+ * which the tenant page's plan editor still edits - both served, never hardcoded (a domain
+ * missing from the picker is one an operator can neither grant nor deny).
+ * `undefined` when a read failed; the form says so.
  */
 export async function loadCreateOptions(): Promise<{
   readonly plans: readonly ProvisionablePlan[] | undefined;
+  readonly domains: readonly string[] | undefined;
 }> {
-  const plans = await serverApi()
-    .get({ endpoint: consoleEndpoints.plans(), payload: provisionablePlansSchema })
-    .catch((cause: unknown) => {
-      logger.warn('console.plans_failed', { cause });
-      return undefined;
-    });
-  return { plans };
+  const api = serverApi();
+  const unread = (event: string) => (cause: unknown) => {
+    logger.warn(event, { cause });
+    return undefined;
+  };
+  const [plans, domains] = await Promise.all([
+    api
+      .get({ endpoint: consoleEndpoints.plans(), payload: provisionablePlansSchema })
+      .catch(unread('console.plans_failed')),
+    api
+      .get({ endpoint: consoleEndpoints.pocDomains(), payload: pocDomainsSchema })
+      .catch(unread('console.poc_domains_failed')),
+  ]);
+  return { plans, domains };
 }

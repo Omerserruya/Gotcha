@@ -130,7 +130,7 @@ describe('★★ loadTenants', () => {
 });
 
 describe('★ loadCreateOptions', () => {
-  it('the plans with their volume options by key, their period and their credits', async () => {
+  it('the plans with their volume options by key, and the POC areas', async () => {
     serve({
       '/api/admin/pricing/provisioning/plans': {
         data: [
@@ -152,6 +152,7 @@ describe('★ loadCreateOptions', () => {
           },
         ],
       },
+      '/api/system/poc-feature-domains': { data: ['ai', 'conversation'] },
     });
     expect(await loadCreateOptions()).toEqual({
       plans: [
@@ -163,17 +164,18 @@ describe('★ loadCreateOptions', () => {
           voiceVolumeEnabled: false,
           chatOptions: [{ key: 'chat_50', dailyVolume: 50 }],
           voiceOptions: [],
-          billingInterval: 'MONTHLY',
           includedCredits: 10000,
         },
       ],
+      domains: ['ai', 'conversation'],
     });
   });
 
   it('★ a failed read is undefined - the form says so, never an empty picker', async () => {
     serve({
       '/api/admin/pricing/provisioning/plans': new ApiError({ kind: 'server', status: 500 }),
+      '/api/system/poc-feature-domains': new ApiError({ kind: 'server', status: 500 }),
     });
-    expect(await loadCreateOptions()).toEqual({ plans: undefined });
+    expect(await loadCreateOptions()).toEqual({ plans: undefined, domains: undefined });
   });
 });

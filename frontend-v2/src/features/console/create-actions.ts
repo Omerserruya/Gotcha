@@ -12,6 +12,8 @@ import {
 import { consoleEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
+import { selectionRefusal, type SelectionRefusal } from './selection-refusals';
+
 /** A discount on the plan's price (Omer 05.12): percent or a fixed amount, for N months or forever. */
 export interface NewDiscount {
   readonly type: 'PERCENT' | 'FIXED';
@@ -22,32 +24,36 @@ export interface NewDiscount {
 }
 
 /**
- * A paid selection: KEYS only - no price or currency (the route refuses any).
- * The trial and the discount are part of it: the server prices both, and the
- * screen draws only its answer.
- *
- * ★ PENDING Backend's contract (05.12): `trialDays`, `discount` and
- * `includedCreditsOverride` are the names asked for, not yet the route's.
+ * What a tenant starts on (PLAN.md 3.1): KEYS only - no price or currency
+ * (the route refuses any). One plan version serves both periods. The trial
+ * and the discount are part of it: the server prices both, and the screen
+ * draws only its answer.
  */
 export interface PaidSelection {
   readonly planVersionId: string;
+  readonly billingInterval: 'MONTHLY' | 'ANNUAL';
   readonly chatVolumeOptionKey: string | null;
   readonly voiceVolumeOptionKey: string | null;
-  /** 0 to 90; 0 charges on the first day. The first charge is this many days from today. */
+  /** 1 to 1,000,000; null is the plan's own. */
+  readonly monthlyCreditsOverride: number | null;
+  /** 0 to 90, counted in Asia/Jerusalem; the server returns the first charge date. */
   readonly trialDays: number;
   readonly discount: NewDiscount | null;
 }
 
+/** The code a refusal carries: the `code`, or the bare `{ error }` routes put it in. */
+const codeOf = (cause: unknown) =>
+  isApiError(cause) ? (cause.code ?? cause.developerMessage) : undefined;
+
 /**
- * The server's quote for a selection (admin-pricing.ts:1125). A read in POST
- * form: it prices, it writes nothing. Its refusal codes say which part of
- * the selection is no longer valid.
+ * The server's quote for a selection (PLAN.md 3.2). A read in POST form: it
+ * prices, it writes nothing. Its refusal codes say which part is not valid.
  */
 export async function quoteProvisioning(
   selection: PaidSelection,
 ): Promise<
   | { readonly ok: true; readonly quote: ProvisioningQuote }
-  | { readonly ok: false; readonly reason: 'plan_gone' | 'volume_invalid' | 'failed' }
+  | { readonly ok: false; readonly reason: SelectionRefusal }
 > {
   try {
     const quote = await serverApi().post({
@@ -58,28 +64,18 @@ export async function quoteProvisioning(
     return { ok: true, quote };
   } catch (cause) {
     await signInIfSignedOut(cause);
-    const code = isApiError(cause) ? cause.developerMessage : undefined;
-    if (code === 'plan_version_not_active' || code === 'plan_version_not_found') {
-      return { ok: false, reason: 'plan_gone' };
-    }
-    if (code === 'volume_option_invalid' || code === 'volume_option_not_enabled') {
-      return { ok: false, reason: 'volume_invalid' };
-    }
+    const reason = selectionRefusal(codeOf(cause));
+    if (reason) return { ok: false, reason };
     logger.warn('console.quote_failed', { cause });
     return { ok: false, reason: 'failed' };
   }
 }
 
 /**
- * Always a plan (Omer 05.12): the POC, credits given away with no plan, is
- * gone from creation.
+ * Always a plan (Omer 05.12; PLAN.md 3.1): `mode` is gone - a POC gets 400
+ * `poc_retired`.
  */
-export type NewTenantBilling = {
-  readonly mode: 'PAID_PLAN';
-  readonly commercialNote?: string;
-  /** Sent only when it differs from the plan's own credits a month. */
-  readonly includedCreditsOverride?: number;
-} & PaidSelection;
+export type NewTenantBilling = PaidSelection & { readonly commercialNote?: string };
 
 export interface NewTenant {
   readonly name: string;
@@ -100,14 +96,16 @@ export type CreateTenantResult =
   | { readonly ok: false; readonly reason: 'setup_incomplete'; readonly tenantId: string | null }
   | {
       readonly ok: false;
+      /** A selection refusal (PLAN.md 3.6) is said as the quote says it. */
       readonly reason:
-        'held' | 'slug_taken' | 'invalid' | 'invalid_billing' | 'forbidden' | 'failed';
+        SelectionRefusal | 'held' | 'slug_taken' | 'invalid' | 'poc_retired' | 'forbidden';
     };
 
 /**
  * Create an organization with its admin and its commercial decision
- * (system.ts:348): always a plan, with its trial and any discount. It
- * provisions a real subscription, so it is HELD unless `BILLING_WRITES=on`.
+ * (PLAN.md 3.1): always a plan, with its trial and any discount. The tenant
+ * is ACTIVE and its subscription TRIALING until the first charge; no card is
+ * asked for at create. A billing write, so HELD unless `BILLING_WRITES=on`.
  */
 export async function createTenant(input: NewTenant): Promise<CreateTenantResult> {
   if (!billingWritesEnabled()) {
@@ -132,9 +130,10 @@ export async function createTenant(input: NewTenant): Promise<CreateTenantResult
         };
       }
       if (cause.kind === 'conflict') return { ok: false, reason: 'slug_taken' };
-      if (cause.developerMessage === 'Invalid billing selection') {
-        return { ok: false, reason: 'invalid_billing' };
-      }
+      const code = codeOf(cause);
+      if (code === 'poc_retired') return { ok: false, reason: 'poc_retired' };
+      const refused = selectionRefusal(code);
+      if (refused) return { ok: false, reason: refused };
       if (cause.kind === 'validation') return { ok: false, reason: 'invalid' };
       if (cause.kind === 'authorization') return { ok: false, reason: 'forbidden' };
     }
