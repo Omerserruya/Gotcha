@@ -357,7 +357,8 @@ export async function provisionConsoleBilling(input: ConsoleBillingInput & { ten
       } as any,
     },
   });
-  await emitBillingEvent({ type: "subscription.trial_started", tenantId: input.tenantId, data: { planKey: q.plan.key, trialEndsAt: q._trialEndsAt, via: "console" } });
+  // Not emitted yet: the only trial_started text says "14-day trial, your card will be charged", which is wrong for a
+  // console trial (any length, usually no card). Back on with the console text (org-creation-plan/reminder-copy.md 1).
   return { subscriptionId: sub.id, status: "TRIALING" as const, trialEndsAt: q.trialEndsAt, firstChargeAt: q.firstChargeAt, trialDays: q.trialDays, interval: q.interval, quote: publicQuote(q) };
 }
 
