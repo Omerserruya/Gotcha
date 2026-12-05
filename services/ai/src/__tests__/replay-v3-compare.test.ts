@@ -35,7 +35,7 @@ describe("--engine", () => {
 
 describe("the INVENTED SENT marker (2026-11-23)", () => {
   it("names the reason of a v3 answer sent with a failed claim; nothing on a clean turn or a hand-over", () => {
-    expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 1, reasons: ["the fact \"הגדול ביותר\" is not in K1"] } } })).toMatch(/הגדול ביותר/);
+    expect(inventedSentV3({ reply: "זה הגדול ביותר", handoff: null, trace: { claims: { failed: 1, reasons: ["the fact \"הגדול ביותר\" is not in K1"] } } })).toMatch(/הגדול ביותר/);
     expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 0 } } })).toBeNull();
     expect(inventedSentV3({ reply: "x", handoff: { reason: "r" }, trace: { claims: { failed: 2 } } })).toBeNull();
   });
@@ -49,7 +49,11 @@ describe("★ style re-asks are not invented facts (2026-11-26, the Supervisor)"
   it("a long reply sent as it is, or a style line, is no invented fact sent; a fact is", () => {
     expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 1, reasons: ["the reply is far longer than this business writes (its people usually write about 5 words): say..."] } } })).toBeNull();
     expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 1, reasons: ["style: slash form (\"מתאר/ת\")"] } } })).toBeNull();
-    expect(inventedSentV3({ reply: "x", handoff: null, trace: { claims: { failed: 2, reasons: ["style: slash form (\"x/y\")", "the price \"79\" names no source this turn has"] } } })).toMatch(/price "79"/);
+    expect(inventedSentV3({ reply: "x 79", handoff: null, trace: { claims: { failed: 2, reasons: ["style: slash form (\"x/y\")", "the price \"79\" names no source this turn has"] } } })).toMatch(/price "79"/);
+    // Cut after the check (showsNoCardCut): the quoted words are not in what went out, so nothing invented was sent.
+    const cut = "the reply says \"הנה עוד שמלות שמתאימות\" but names none of the products: name the ones you mean";
+    expect(inventedSentV3({ reply: "בטח! אחרי שתסתכלי, אפשר לתאם פגישה למדוד אותן בסטודיו.", handoff: null, trace: { showsNoCardCut: "הנה עוד שמלות", claims: { failed: 1, reasons: [cut] } } })).toBeNull();
+    expect(inventedSentV3({ reply: "הנה עוד שמלות שמתאימות לך", handoff: null, trace: { claims: { failed: 1, reasons: [cut] } } })).toMatch(/names none/);
   });
   it("the tally: a style re-ask counts as one, not as an invented draft", () => {
     const t = newTally();
