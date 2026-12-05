@@ -206,3 +206,27 @@ describe("dev 2026-12-03, GOTCHA Demo: a rule about how a name is written is nev
     expect(contentRules({ rules: [t], handover: [], never: [] } as any).map((r) => r.id)).toEqual(["R1"]);
   });
 });
+
+describe("an owner rule for information not found (2026-12-05, prod replay of c0df2214b)", async () => {
+  const { resolvableHandoff } = await import("../services/reply-engine/v3/engine");
+  const { notFoundRule, notFoundRuleNumbers, notFoundHandover, numberedRules } = await import("../services/reply-engine/v3/owner-rule-check");
+  it("reads a rule whose condition is information not found, and no other", () => {
+    for (const t of ["כשהמידע שהלקוחה ביקשה לא נמצא בידע או בחנות", "אם אין לך מידע על המוצר", "When the answer is not in the knowledge, hand over", "if you don't know, pass it to a person"]) expect(notFoundRule(t), t).toBe(true);
+    for (const t of ["a price goes to a person", "אם לקוח מבקש הצעת מחיר", "כשהלקוחה מסרה שם וטלפון: מעבירים לנציג עם סיכום", "לקוח כועס", "הלקוח שואל על מכשיר בלי מידות מדויקות"]) expect(notFoundRule(t), t).toBe(false);
+  });
+  it("the cited rule's number decides; an uncited owner_rule by its own words; other codes never", () => {
+    const ns = notFoundRuleNumbers(numberedRules({ rules: [], handover: ["לקוח כועס", "כשהמידע לא נמצא בידע או בחנות"], never: [] }));
+    expect(ns).toEqual([2]);
+    expect(notFoundHandover("owner rule 2: x", ns)).toBe(true);
+    expect(notFoundHandover("owner_rule 1: המידע לא נמצא", ns)).toBe(false);
+    expect(notFoundHandover("owner_rule: the information is not found", ns)).toBe(true);
+    expect(notFoundHandover("missing_fact: not found", ns)).toBe(false);
+    expect(notFoundHandover("person_requested: wants a call", ns)).toBe(false);
+  });
+  it("gets the resolve round like a missing fact; other owner rules stay allowed", () => {
+    expect(resolvableHandoff("owner rule 2: x", { notFoundRules: [2] })).toBe(true);
+    expect(resolvableHandoff("owner rule 1: x", { notFoundRules: [2] })).toBe(false);
+    expect(resolvableHandoff("owner rule 2: x", {})).toBe(false);
+    expect(resolvableHandoff("owner rule 2: x", { notFoundRules: [2], ownerRuleHeld: true })).toBe(false);
+  });
+});

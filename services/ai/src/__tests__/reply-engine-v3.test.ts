@@ -3926,6 +3926,43 @@ describe("★ the b8ad replay (2026-12-03): a rule that says not to hand over, a
   });
 });
 
+describe("★ prod replay of c0df2214b (2026-12-05): an owner rule for information not found looks and resolves first", () => {
+  const KN = "### Source 1: מידע\nמשלוח תוך 3 ימי עסקים.";
+  const NOT_FOUND = [{ label: "כשהמידע שהלקוחה ביקשה לא נמצא בידע או בחנות: מעבירים לנציג", enabled: true }];
+  it("the model hands over in the rule's name: the resolve round runs, and its answer goes", async () => {
+    H.agent = { escalationRules: NOT_FOUND };
+    const d = deps([
+      respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: כשהמידע שהלקוחה ביקשה לא נמצא בידע או בחנות" }),
+      respond({ reply: "אפשר לשלוח את שם הדגם או תמונה שלו?" }, "r2"),
+    ], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), handoverCheck: vi.fn(async () => true), ruleCheck: vi.fn(async () => ({ broken: [] })) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "המטפחת הירוקה" }, d);
+    H.agent = {};
+    expect((r.trace as any).notFoundRules).toEqual([1]);
+    expect((r.trace as any).resolveRound).toMatchObject({ ok: true });
+    expect(r.trace.outcome).toBe("answered");
+    expect(r.reply).toContain("שם הדגם");
+    expect((r.trace as any).ownerHandoverCheck).toMatchObject({ rule: "H1", applies: true, outcome: "applies" });
+  });
+  it("still handed over in the rule's name after the round: the rule's hand-over stands", async () => {
+    H.agent = { escalationRules: NOT_FOUND };
+    const ho = respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: לא נמצא בידע או בחנות" });
+    const d = deps([ho, respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: לא נמצא בידע או בחנות" }, "r2")], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), handoverCheck: vi.fn(async () => true), ruleCheck: vi.fn(async () => ({ broken: [] })) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "יש לכם את הדגם הישן?" }, d);
+    H.agent = {};
+    expect((r.trace as any).resolveRound).toBeTruthy();
+    expect(r.trace.outcome).toBe("handoff");
+  });
+  it("another owner rule (a price quote) is no missing fact: no round", async () => {
+    H.agent = { escalationRules: [{ label: "אם לקוח מבקש הצעת מחיר", enabled: true }] };
+    const d = deps([respond({ reply: "מעבירים לנציג.", handoff: "owner rule 1: אם לקוח מבקש הצעת מחיר" })], { knowledge: vi.fn(async () => KN), images: vi.fn(async () => []), handoverCheck: vi.fn(async () => true) });
+    const r = await runV3Turn({ ...IN, incomingMessage: "אודה להצעת מחיר למפה" }, d);
+    H.agent = {};
+    expect(r.trace.outcome).toBe("handoff");
+    expect((r.trace as any).resolveRound).toBeUndefined();
+    expect(d.generate).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("★ the replay of 311162152 (2026-12-03): style or repeat findings after the re-ask never hand over; a knowledge timeout is no missing fact", () => {
   it("the card's detail asked again twice: the draft goes, never the hand-over, and a short message is not answered with the greeting line", async () => {
     const { styleOnlyFailure } = await import("../services/reply-engine/v3/engine");

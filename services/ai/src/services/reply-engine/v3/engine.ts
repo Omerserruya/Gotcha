@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
-import { contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
+import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -892,6 +892,9 @@ export function resolvableHandoff(handoff: string | null, trace: Record<string, 
   if (!handoff) return false;
   if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.resolveRound || trace.ownerPriceHeld || trace.ownerRuleHeld) return false;
   const h = String(handoff).trim();
+  // An owner rule for information not found (2026-12-05, Omer: search before "don't know"): the round runs like a
+  // missing fact's, and the rule's hand-over stands only when the model still hands over after it.
+  if (notFoundHandover(h, Array.isArray(trace.notFoundRules) ? trace.notFoundRules : [])) return true;
   // A missing_fact the business is not bound by (a country of origin, which shade is which) is resolved first:
   // what is known, that this detail is not listed, the closest or a question (2026-11-27, prod replay).
   // A shipping cost on a store is never missing: the checkout shows it (SH2), so the turn gets its round (2026-11-29,
@@ -1656,7 +1659,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Looked, but only for her own last words (2026-11-29, prod Amazonas "ומתי נפתח?", Teva "שקד תבור", "בעלת המקום"): a
   // hand-over for something not found gets one wider search first, on her recent messages and the product in play,
   // the knowledge and (with a product in play or asked about) the store, whatever this turn already read.
-  const factHo = !!out?.handoff && !skipModel && factHandoff(out.handoff) && d.now() - t0 < V3_RESOLVE_MAX_MS;
+  // An owner rule for information not found is a missing fact here (2026-12-05, prod replay of c0df2214b: rule 1 "not in
+  // the knowledge or the store" cited with no store search): it gets the wider look first, the store included.
+  const notFoundRules = notFoundRuleNumbers(numberedRules(ownerRules));
+  if (notFoundRules.length) (trace as any).notFoundRules = notFoundRules;
+  const ownerNotFound = !!out?.handoff && notFoundHandover(out.handoff, notFoundRules);
+  const factHo = !!out?.handoff && !skipModel && (factHandoff(out.handoff) || ownerNotFound) && d.now() - t0 < V3_RESOLVE_MAX_MS;
   const wider = factHo && (productLooked || knowledgeLooked);
   if (out?.handoff && !skipModel && (!(productLooked && knowledgeLooked) || factHo) && !discovery.hold && !discovery.noCards) {
     const recent = [...inboundAll.slice(-3), incoming, wider ? focusTitle : ""].filter((m, i, a) => m && a.indexOf(m) === i).join(" ").slice(0, 400);
@@ -1669,7 +1677,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         return cat ? namedAcrossScripts([...inboundAll.slice(-3), incoming].join(" "), cat, [focusRef, ...pf.shown.map((x) => x.ref)]) : [];
       })().catch(() => [])
       : [];
-    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming) || (wider && !!focusTitle) || named.length > 0) && (!productLooked || wider);
+    const wantProducts = !!pdeps.products && (cues.products || attributeGiven(incoming) || (wider && !!focusTitle) || named.length > 0 || ownerNotFound) && (!productLooked || wider);
     const wantKnowledge = !knowledgeLooked || wider;
     if (wantProducts || wantKnowledge) {
       const lookDeps: PrefetchDeps = named.length && pdeps.products
@@ -1984,13 +1992,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // with no measurements" for an order of a product by name): one check that the rule's situation is happening; when
   // it is not, ONE re-ask says so, and the answer goes when it checks out. Otherwise the hand-over stands.
   const citedRule = out?.handoff && !skipModel && router === "main" && ownerRuleCheckOn() ? citedHandoverRule(out.handoff, numberedRules(ownerRules)) : null;
+  if (out && citedRule && !(d.now() < deadline + 3000)) (trace as any).ownerHandoverCheck = { rule: citedRule.id, applies: null, outcome: "skipped: time gate" };
   if (out && citedRule && d.now() < deadline + 3000) {
     const hc: HandoverCheck | null = d.handoverCheck
       ?? (d.generate === generateResponse ? handoverCheckWith(d.generate, { tenantId: input.tenantId, model: models.main, signal: input.signal, metadata: { type: lane === "live" ? "ai_bot" : "ai_bot_replay", conversationId: input.conversationId, aiAgentId: config.id, engine: "v3", turnId: input.turnId } }) : null);
     if (hc) {
       const s0 = d.now();
       const applies = await hc({ rule: citedRule, incoming, lastReply: lastBotLine, locale }).catch(() => null);
-      const hrec: any = { rule: citedRule.id, applies, ms: d.now() - s0 };
+      const hrec: any = { rule: citedRule.id, applies, ms: d.now() - s0, outcome: applies === true ? "applies" : applies === null ? "no verdict" : undefined };
       (trace as any).ownerHandoverCheck = hrec;
       if (applies === false) {
         messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });

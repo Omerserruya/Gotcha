@@ -265,6 +265,25 @@ export function citedHandoverRule(reason: string | null | undefined, rules: Numb
   return rules.find((r) => r.source === "handover" && r.n === n) ?? null;
 }
 
+/**
+ * A hand-over rule whose condition is information not being found ("כשהמידע שהלקוחה ביקשה לא נמצא בידע או בחנות",
+ * "when the answer is not in the knowledge"). Omer's standing rule is to search before "don't know" (2026-12-05, prod
+ * replay of c0df2214b: such a rule was cited with no store search and skipped the look and the resolve round).
+ */
+const NOT_FOUND_COND = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|נמצאת|נמצאים|נמצאות|מופיע|מופיעה|מופיעים|קיים|קיימת|ידוע|ידועה|יודע|יודעת)|אין\s+(?:לך\s+|לנו\s+)?(?:מידע|תשובה))(?![\u0590-\u05FF])|\b(?:not\s+(?:found|listed|known|in\s+the\s+(?:knowledge|store|shop|catalog(?:ue)?|information|context))|no\s+(?:information|answer)|(?:don['’]t|do\s+not|doesn['’]t|does\s+not)\s+know|can(?:not|['’]t)\s+find)\b/iu;
+export const notFoundRule = (text: string | null | undefined): boolean => NOT_FOUND_COND.test(String(text ?? ""));
+/** The numbers of the owner's hand-over rules whose condition is information not being found. */
+export function notFoundRuleNumbers(rules: NumberedRule[]): number[] {
+  return rules.filter((r) => r.source === "handover" && notFoundRule(r.text)).map((r) => r.n);
+}
+/** A hand-over in an owner rule's name for information not found: the cited rule's condition, or an uncited reason's own words. */
+export function notFoundHandover(reason: string | null | undefined, notFoundNs: number[]): boolean {
+  const r = String(reason ?? "").trim();
+  if (!/^owner[_\s]rule\b/i.test(r)) return false;
+  const m = /^owner[_\s]rule:?\s*(\d+)\b/i.exec(r);
+  return m ? notFoundNs.includes(Number(m[1])) : notFoundRule(r);
+}
+
 export const handoverNotMetNote = (r: NumberedRule) =>
   `Not sent: the owner's hand-over rule ${r.n} ("${r.text.slice(0, 200)}") is not what the customer's message is about. Answer the customer from the context and the tools (search, or ask what you need to know). Do not hand over for that rule.`;
 

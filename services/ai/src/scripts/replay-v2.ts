@@ -925,7 +925,7 @@ async function main() {
             `- v3: ${tr.outcome} ${took}ms; type ${tr.taskType}, router ${tr.router}${tr.edge ? `; edge ${tr.edgeAction}: ${tr.edge}` : ""}; cues ${(tr.cues?.why ?? []).join(",") || "none"}${(tr.prefetchLate ?? []).length ? `; late ${tr.prefetchLate.join(",")}` : ""}`,
             `- v3 calls: ${(tr.calls ?? []).map((c: any) => `${c.model} ${c.ms}ms in ${c.input} (cached ${c.cached}) out ${c.output}${c.tools?.length ? ` [${c.tools.join(",")}]` : ""}`).join(" | ") || "none"}`,
             // The resolve round (2026-11-27): per turn, whether it ran, why, and what it gave.
-            ...(tr.resolveRound ? [`- v3 resolve: ${tr.resolveRound.ok ? "draft ok" : "draft failed"}; why: ${oneLine(tr.resolveRound.why, 200)}${tr.resolveRound.modelHandoff ? `; model handoff: ${oneLine(tr.resolveRound.modelHandoff, 120)}` : ""}${tr.resolveRound.stillHandoff ? `; still handed over: ${oneLine(tr.resolveRound.stillHandoff, 160)}` : ""}`] : tr.outcome === "handoff" ? [`- v3 resolve: not run (allowed reason or no time)`] : []),
+            ...(tr.resolveRound ? [`- v3 resolve: ${tr.resolveRound.ok ? "draft ok" : "draft failed"}; why: ${oneLine(tr.resolveRound.why, 200)}${tr.resolveRound.modelHandoff ? `; model handoff: ${oneLine(tr.resolveRound.modelHandoff, 120)}` : ""}${tr.resolveRound.stillHandoff ? `; still handed over: ${oneLine(tr.resolveRound.stillHandoff, 160)}` : ""}`] : tr.outcome === "handoff" ? [`- v3 resolve: not run (${tr.resolveSkipped ?? "allowed reason or no time"})`] : []),
             ...(tr.styleOnlySent ? [`- v3 style only: sent (${tr.styleOnlySent})`] : []),
             // The first draft's reasons, by kind (the line below holds the final draft's).
             ...(firstDraftReasons(tr).length ? [`- v3 first draft: ${firstDraftReasons(tr).map((x) => `[${reasonBucket(x)}] ${oneLine(x, 120)}`).join("; ")}${tr.styleOnlyReask ? " (style only)" : ""}`] : []),
@@ -937,6 +937,8 @@ async function main() {
             courierLine(tr),
             promoLine(tr),
             voiceLine(tr),
+            ...(tr.ownerHandoverCheck ? [`- v3 owner rule check: rule ${tr.ownerHandoverCheck.rule}; applies ${tr.ownerHandoverCheck.applies === true ? "yes" : tr.ownerHandoverCheck.applies === false ? "no" : "-"}; ${tr.ownerHandoverCheck.outcome ?? "-"}${typeof tr.ownerHandoverCheck.ms === "number" ? ` ${tr.ownerHandoverCheck.ms}ms` : ""}`] : []),
+            ...(tr.outcome === "handoff" && /^owner[_ ]rule/i.test(String(tr.handoffWhy ?? "")) && !tr.ownerHandoverCheck ? [`- v3 owner rule check: not run (no rule number cited, or the check is off)`] : []),
             `- v3 handoff: ${tr.handoffWhy ? oneLine(tr.handoffWhy, 200) : "none"}; tools: ${(tr.tools ?? []).map((x: any) => `${x.tool} ${x.outcome} ${x.ms}ms`).join(", ") || "none"}`,
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             `- v3 in play: ${tr.inPlay ? `${tr.inPlay.ref} "${oneLine(String(tr.inPlay.title ?? ""), 60)}" (${tr.inPlay.from})` : "none"}; prefetch reads: ${Object.entries(tr.prefetchMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(" ") || "none"}${(tr.prefetchLate ?? []).length ? `; late: ${tr.prefetchLate.join(",")}` : ""}`,
