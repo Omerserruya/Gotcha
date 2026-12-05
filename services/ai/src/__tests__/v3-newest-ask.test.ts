@@ -106,3 +106,38 @@ describe("productsFromRecords", () => {
     expect(productsFromRecords(recs)).toEqual([{ ref: "1137", title: "COCO", url: "https://x/coco", handle: null }, { ref: "2", title: "AVY", url: null, handle: null }]);
   });
 });
+
+
+describe("a colour or size answered by a variation value (2026-12-05)", async () => {
+  const { variationValues, namesValue, variantAskKinds } = await import("../services/reply-engine/v3/engine");
+  it("reads the option values of a variations read, in each store's shape; nothing from other tools or failures", () => {
+    const recs = [
+      { tool: "woocommerce.list_product_variations", outcome: "ok", content: JSON.stringify({ ok: true, result: [{ id: 1, attributes: [{ name: "צבע", option: "מוקה" }] }, { id: 2, attributes: { Color: "Black", Size: "L" } }] }) },
+      { tool: "shopify.get_variants", outcome: "ok", content: JSON.stringify({ ok: true, result: [{ option1: "Sand", selectedOptions: [{ name: "Size", value: "XL" }] }] }) },
+      { tool: "woocommerce.list_products", outcome: "ok", content: JSON.stringify({ ok: true, result: [{ id: 3, attributes: [{ option: "Red" }] }] }) },
+      { tool: "woocommerce.list_product_variations", outcome: "error", content: "{}" },
+    ];
+    expect(variationValues(recs).sort()).toEqual(["Black", "L", "Sand", "XL", "מוקה"].sort());
+  });
+  it("by the kind she asked: a colour ask takes colour values (and unnamed ones), a size ask size values", () => {
+    const recs = [{ tool: "woocommerce.list_product_variations", outcome: "ok", content: JSON.stringify([{ attributes: [{ name: "צבע", option: "מוקה" }, { name: "מידה", option: "XXS" }] }, { attributes: { Size: "L", Material: "Cotton" } }]) }];
+    expect(variantAskKinds("יש בחום?")).toEqual(["colour"]);
+    expect(variantAskKinds("יש במידה M?")).toEqual(["size"]);
+    expect(variantAskKinds("יש בשחור במידה L?").sort()).toEqual(["colour", "size"]);
+    expect(variantAskKinds("מתי זה מגיע?")).toEqual([]);
+    expect(variationValues(recs, ["colour"]).sort()).toEqual(["Cotton", "מוקה"].sort());
+    expect(variationValues(recs, ["size"]).sort()).toEqual(["Cotton", "L", "XXS"].sort());
+  });
+  it("names a value as a whole word, a Hebrew prefix letter allowed", () => {
+    expect(namesValue("יש במוקה", ["מוקה"])).toBe(true);
+    expect(namesValue("Yes, in black.", ["Black"])).toBe(true);
+    expect(namesValue("יש בשחורה", ["שחור"])).toBe(false);
+    expect(namesValue("Blackberry", ["Black"])).toBe(false);
+  });
+  it("cutLosesNewest: a sentence left that answers in the data's words keeps the reply", () => {
+    const before = ["כן, יש במוקה.", "לא מצוין אם מוקה נחשב לגוון חום."];
+    const after = ["כן, יש במוקה."];
+    expect(cutLosesNewest(before, after, "יש בחום?")).toBe(true);
+    expect(cutLosesNewest(before, after, "יש בחום?", (x) => namesValue(x, ["מוקה"]))).toBe(false);
+  });
+});

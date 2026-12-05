@@ -937,6 +937,63 @@ export function resolveInstruction(why: string, partLeft = false): string {
 /** An ask about the business itself: its hours, being open, its address or how to get there, a visit, its phone. */
 export const BUSINESS_FACTS_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:שעות|שעה|פתוחים|פתוח|פתוחה|נפתח|נפתחים|נסגר|סגורים|סגור|כתובת|מיקום|איפה\s+(?:אתם|נמצאים|החנות|העסק)|להגיע|לבוא|לקפוץ|לבקר|ביקור|חנות\s+פיזית|טלפון)(?![\u0590-\u05FF])|\b(?:hours|open|opening|closed?|address|located|location|visit|come (?:by|over|to the (?:shop|store))|phone)\b/iu;
 /** The words the business's contact facts are written in, searched beside the customer's own. */
+/** The kind of a variation attribute by its name: a colour, a size, or not known. */
+const COLOUR_ATTR = /צבע|גוון|colou?r|shade/iu;
+const SIZE_ATTR = /מידה|מידות|גודל|size/iu;
+const attrKind = (name: unknown): "colour" | "size" | null => (COLOUR_ATTR.test(String(name ?? "")) ? "colour" : SIZE_ATTR.test(String(name ?? "")) ? "size" : null);
+/** A size asked about ("יש במידה M?", "size L?"). */
+const SIZE_ASK = /(?<![\u0590-\u05FF])[ובה]?(?:מידה|מידות|במידה|מידת)(?![\u0590-\u05FF])|\b(?:sizes?|XXS|XS|S|M|L|XL|XXL)\b/gu;
+/** What her colour or size ask is about: a size, a colour (any other variant word), or both. */
+export function variantAskKinds(incoming: string): Array<"colour" | "size"> {
+  const t = String(incoming ?? "");
+  if (!VARIANT_ASK.test(t)) return [];
+  const kinds: Array<"colour" | "size"> = [];
+  if (new RegExp(SIZE_ASK.source, "u").test(t)) kinds.push("size");
+  if (VARIANT_ASK.test(t.replace(SIZE_ASK, " "))) kinds.push("colour");
+  return kinds;
+}
+/**
+ * The option values (a colour, a size) of the product variations a tool read this turn, with the attribute's kind when
+ * its name tells it: WooCommerce's attributes as an object ({ Color: "Black" }) or a list ([{ name, option }]), and the
+ * option1..3 / selectedOptions of other stores. With kinds, only values of those kinds (or of an unnamed attribute).
+ */
+export function variationValues(records: Array<{ tool?: string; outcome?: string; content?: unknown }>, kinds?: Array<"colour" | "size">): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown, name: unknown) => {
+    const t = typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+    if (!t || t.length > 40) return;
+    const k = attrKind(name);
+    if (kinds && k && !kinds.includes(k)) return;
+    out.add(t);
+  };
+  for (const r of records ?? []) {
+    if (r?.outcome !== "ok" || !/(?:list_product_variations|product_variants?|get_variants?)$/.test(String(r.tool ?? ""))) continue;
+    let j: any;
+    try { j = JSON.parse(String(r.content ?? "")); } catch { continue; }
+    for (const it of itemsOf(j) as any[]) {
+      const a = it?.attributes;
+      if (Array.isArray(a)) for (const x of a) add(x?.option ?? x?.value, x?.name);
+      else if (a && typeof a === "object") for (const [k, v] of Object.entries(a)) add(v, k);
+      for (const k of ["option1", "option2", "option3"]) add(it?.[k], null);
+      if (Array.isArray(it?.selectedOptions)) for (const x of it.selectedOptions) add(x?.value, x?.name);
+    }
+  }
+  return [...out];
+}
+/** The sentence names one of the values as a whole word (any case). */
+export function namesValue(sentence: string, values: string[]): boolean {
+  const t = ` ${String(sentence ?? "").toLowerCase()} `;
+  return values.some((v) => {
+    const w = v.toLowerCase();
+    const i = t.indexOf(w);
+    if (i < 0) return false;
+    const ok = (c: string) => !/[\p{L}\p{N}]/u.test(c);
+    // A Hebrew prefix letter may lead it ("במוקה", "והשחור").
+    const before = (k: number) => ok(t[k - 1] ?? " ") || (/[ובהלמש]/.test(t[k - 1] ?? "") && ok(t[k - 2] ?? " "));
+    for (let k = i; k >= 0; k = t.indexOf(w, k + 1)) if (before(k) && ok(t[k + w.length] ?? " ")) return true;
+    return false;
+  });
+}
 /** Her need or an ask to see: a preference verb, or a see/show word. */
 export const NEED_OR_SEE = /(?<![\u0590-\u05FF])[ו]?(?:אוהבת|אוהב|אוהבים|מחפשת|מחפש|מחפשים|רוצה|רוצים|מעדיפה|מעדיף|בא\s+לי|מתאים\s+לי|לראות|תראי|תראו|תראה|הראי|להראות|להציג|תציגי|תציגו|תשלחי|תשלחו)(?![\u0590-\u05FF])|\b(?:looking\s+for|i\s+(?:like|love|want|prefer)|show\s+me|can\s+i\s+see|see\s+(?:some|the))\b/iu;
 /** A question about a size or a colour ("יש במידה M?", "באיזה צבעים?"). */
@@ -2326,7 +2383,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // leftover from an earlier message remained" on the first message): an earlier customer message and a bot reply.
   const earlierAsk = inboundAll.some((m) => String(m ?? "").trim() && String(m ?? "").trim() !== String(incoming ?? "").trim() && !String(incoming ?? "").includes(String(m ?? "").trim()));
   if (!handoff && out && !skipModel && reply && cutFrom && router === "main" && earlierAsk && botLines.length > 0) {
-    if (cutLosesNewest(split(cutFrom), split(reply), incoming)) {
+    // Her colour or size ask is answered by a variation value of that kind, read this turn, that a sent sentence names.
+    const askKinds = variantAskKinds(String(incoming ?? ""));
+    const variantValues = askKinds.length ? variationValues(records, askKinds) : [];
+    if (cutLosesNewest(split(cutFrom), split(reply), incoming, variantValues.length ? (x) => namesValue(x, variantValues) : undefined)) {
       (trace as any).cutLostNewest = true;
       handoff = "missing_fact: what the customer just asked is not stated (only a leftover from an earlier message remained)";
       sideEffect = true;
