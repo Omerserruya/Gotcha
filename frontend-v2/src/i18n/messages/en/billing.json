@@ -487,5 +487,30 @@
       "unavailable": "Shopify's plan page isn't available right now. Try again later.",
       "failed": "Shopify's plan page couldn't be opened. Try again."
     }
+  },
+  "trialBanner": {
+    "days": "{days, plural, other {# days left in your trial}}. Add a card so the AI keeps working after {date}.",
+    "tomorrow": "Your trial ends tomorrow. Add a card so the AI keeps working.",
+    "today": "Your trial ends today. Add a card so the AI keeps working.",
+    "ended": "Your trial has ended, and the AI stopped answering customers. Add a card to turn it back on.",
+    "add": "Add a card"
+  },
+  "cancel": {
+    "open": "Cancel subscription",
+    "ask": "Cancel your subscription? {plan} stays on until {date}, and nothing more is charged.",
+    "askNoDate": "Cancel your subscription? {plan} stays on until the end of the period, and nothing more is charged.",
+    "keep": "Keep it",
+    "yes": "Cancel subscription",
+    "done": "Canceled. {plan} stays on until {date}, and nothing more is charged.",
+    "doneNoDate": "Canceled. {plan} stays on until the end of the period, and nothing more is charged.",
+    "refused": {
+      "held": "Billing in this environment uses the live payment account, so nothing was canceled from here.",
+      "forbidden": "Canceling needs the billing permission. Ask an owner of this workspace.",
+      "failed": "We couldn’t confirm the cancellation. Reload the page to see whether it went through.",
+      "no_subscription": "There’s no subscription to cancel.",
+      "already_canceled": "This subscription is already canceled. Reload the page to see it."
+    },
+    "askTrial": "Cancel your trial? It ends now and nothing is charged. The AI stops answering; your inbox and data stay.",
+    "doneTrial": "Canceled. Your trial has ended and nothing was charged. Your inbox and data stay."
   }
 }

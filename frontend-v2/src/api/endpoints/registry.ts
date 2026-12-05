@@ -276,6 +276,8 @@ export const billingEndpoints = {
   /** Plan names by key - the subscription carries only the key. Bare `{ plans }`. */
   plans: () => endpoint('/api/billing/plans'),
   changePlan: () => endpoint('/api/billing/subscription/change-plan'),
+  /** Cancel at the period's end (subscription.ts:89): a CANCEL change, no money moved. */
+  cancelSubscription: () => endpoint('/api/billing/subscription/cancel'),
   /**
    * 17b: what change-plan WOULD do and charge, exactly - no write, no provider
    * call (billing 42c52c6e). `{ ok, preview }`, a bare envelope.

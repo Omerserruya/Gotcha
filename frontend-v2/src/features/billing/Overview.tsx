@@ -15,6 +15,7 @@ import rowLink from '@/design-system/styles/row-link.module.css';
 import { Link } from '@/i18n/navigation';
 
 import styles from './Billing.module.css';
+import { CancelPlan } from './CancelPlan';
 
 /**
  * GOTCHA Core - 17's plan, up front and dark, billed by GOTCHA. It never
@@ -128,6 +129,14 @@ export async function PlanHero({
                 </span>
               ) : null}
             </p>
+            {/* Cancel anytime: drawn until a cancel is already scheduled. */}
+            {!subscription.cancelAtPeriodEnd && subscription.status !== 'CANCELED' ? (
+              <CancelPlan
+                plan={planNameFor(plans, subscription.planKey, locale) ?? subscription.planKey}
+                until={subscription.currentPeriodEnd ? date(subscription.currentPeriodEnd) : null}
+                trialing={subscription.status === 'TRIALING'}
+              />
+            ) : null}
           </>
         ) : (
           <p className={styles.heroName} data-testid="plan-unavailable" title={t('planUnread')}>
