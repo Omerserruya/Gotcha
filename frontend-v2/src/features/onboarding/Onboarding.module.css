@@ -1378,6 +1378,17 @@
     gap: 8px;
   }
 
+  /*
+   * A way inside the website's panel is the panel's width, never its content's: under
+   * align-items: flex-start the code's way took the snippet's width (686px on a 390
+   * phone), and the list clipped the paste line and the code's start. Its own
+   * controls still sit at the start edge.
+   */
+  .connectHere > .connectHere {
+    align-self: stretch;
+    min-inline-size: 0;
+  }
+
   .stances {
     display: inline-flex;
     gap: 2px;
