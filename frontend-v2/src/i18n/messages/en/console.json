@@ -441,6 +441,7 @@
     "confirmEmail": "{email} is emailed a setup link.",
     "done": "{name} was created. Its trial has started.",
     "keepPlan": "Keep the current plan",
+    "keepPlanPoc": "Move to AI Workforce",
     "creditsKeepHint": "Leave empty for the plan’s own.",
     "customApp": {
       "open": "Add a private Shopify app",

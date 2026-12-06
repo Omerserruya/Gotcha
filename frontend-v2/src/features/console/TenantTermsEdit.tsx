@@ -94,7 +94,11 @@ export function TenantTermsEdit({
       {setup}
       {current ? <Today current={current} date={date} /> : null}
 
-      <BillingTermsFields terms={terms} id="edit" />
+      <BillingTermsFields
+        terms={terms}
+        id="edit"
+        keepLabel={billing.access.state === 'ACTIVE_POC' ? 'keepPlanPoc' : 'keepPlan'}
+      />
 
       {/* Never a date the trial fields do not show: hidden while either says it is wrong. */}
       {quote && !terms.trialWrong ? (
