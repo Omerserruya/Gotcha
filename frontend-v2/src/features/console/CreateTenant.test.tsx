@@ -345,12 +345,19 @@ describe('★★ creating a tenant', () => {
     // A past date says so, and the days keep theirs.
     await act(async () => type('Trial days', '10'));
     await act(async () => type('First charge', dotted(dayAfter(today, -1))));
-    expect(screen.getByText(/Write a day from today to/)).toBeInTheDocument();
+    expect(screen.getByText(/Write a day from today to/)).toHaveTextContent(
+      `Write a day from today to ${dotted(dayAfter(today, 365))}.`,
+    );
     expect(days).toHaveValue('10');
+    // The trial line would name a day the date field does not show: hidden.
+    expect(screen.queryByTestId('create-trial-line')).toBeNull();
     // The days typed after it replace the wrong date with theirs.
     await act(async () => type('Trial days', '365'));
     expect(date).toHaveValue(dotted(dayAfter(today, 365)));
     expect(screen.queryByText(/Write a day from today to/)).toBeNull();
+    expect(screen.getByTestId('create-trial-line')).toHaveTextContent(
+      'The organization needs to add a card by',
+    );
     // Cleared days clear the date.
     await act(async () => type('Trial days', ''));
     expect(date).toHaveValue('');
@@ -360,6 +367,8 @@ describe('★★ creating a tenant', () => {
     expect(days).toHaveValue('0');
     await act(async () => type('First charge', ''));
     expect(days).toHaveValue('');
+    // Cleared is not wrong: no error under the date.
+    expect(screen.queryByText(/Write a day from today to/)).toBeNull();
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
   });
 

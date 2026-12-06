@@ -66,6 +66,23 @@ export const fromDotted = (text: string): string | null => {
   return Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== iso ? null : iso;
 };
 
+/** What is being typed in the date field, and the date it was typed over. */
+type DateTyping = { readonly text: string; readonly over: string } | null;
+
+/**
+ * The text typed, while it is current: once the days move the date, a draft
+ * typed over the old date is stale and the new date shows.
+ */
+const currentDraft = (typing: DateTyping, value: string) =>
+  typing && typing.over === value ? typing.text : null;
+
+/** The typed text is not a day the route takes (empty is cleared, not wrong). */
+const draftWrong = (draft: string | null, today: string) => {
+  if (draft === null || draft.trim() === '') return false;
+  const typed = fromDotted(draft);
+  return !typed || !chargeDateValid(today, typed);
+};
+
 /**
  * The terms' state, and the server's quote for them. `planOptional`: an
  * existing tenant's edit, where no plan means "keep the current one" and an
@@ -255,6 +272,9 @@ export function BillingTermsFields({
     format.dateTime(new Date(day), { dateStyle: 'long', timeZone: 'UTC' });
   const per = (q: ProvisioningQuote) => (q.interval === 'ANNUAL' ? 'year' : 'month');
   const showTerms = !!plan || terms.planOptional;
+  // The date field's typing, here so the trial line can hide while it is wrong.
+  const [dateTyping, setDateTyping] = useState<DateTyping>(null);
+  const dateWrong = draftWrong(currentDraft(dateTyping, firstCharge), today);
 
   return (
     <>
@@ -361,10 +381,13 @@ export function BillingTermsFields({
                   today={today}
                   // The date moves the days, and the days move the date.
                   onDate={terms.setFirstCharge}
+                  typing={dateTyping}
+                  onTyping={setDateTyping}
                   testid={`${id}-first-charge`}
                 />
               </div>
-              {daysValid ? (
+              {/* Never a date neither field shows: hidden while either says it is wrong. */}
+              {daysValid && !dateWrong ? (
                 <p className={styles.quiet} data-testid={`${id}-trial-line`}>
                   {days === 0 ? t('trial.none') : t('trial.cardBy', { date: date(firstCharge) })}
                 </p>
@@ -489,6 +512,8 @@ function FirstChargeDate({
   value,
   today,
   onDate,
+  typing,
+  onTyping: setTyping,
   testid,
 }: {
   /** `YYYY-MM-DD`, or empty when the trial is cleared. */
@@ -496,19 +521,15 @@ function FirstChargeDate({
   readonly today: string;
   /** A day in range, or `''` for cleared. */
   readonly onDate: (iso: string) => void;
+  readonly typing: DateTyping;
+  readonly onTyping: (typing: DateTyping) => void;
   readonly testid: string;
 }) {
   const t = useTranslations('console.create.trial');
   const picker = useRef<HTMLInputElement>(null);
-  // What is being typed, and the date it was typed over: once the days move
-  // the date, the draft is stale and the new date shows.
-  const [typing, setTyping] = useState<{ readonly text: string; readonly over: string } | null>(
-    null,
-  );
-  const draft = typing && typing.over === value ? typing.text : null;
+  const draft = currentDraft(typing, value);
   const last = dayAfter(today, MAX_TRIAL_DAYS);
-  const typed = draft === null ? null : fromDotted(draft);
-  const wrong = draft !== null && draft.trim() !== '' && (!typed || !chargeDateValid(today, typed));
+  const wrong = draftWrong(draft, today);
   return (
     <span className={styles.dateField}>
       <Input

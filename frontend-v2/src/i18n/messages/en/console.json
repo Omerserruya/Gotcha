@@ -408,7 +408,7 @@
       "cardBy": "The organization needs to add a card by {date}. Without one, the AI stops that day.",
       "none": "No trial: the first charge is today.",
       "datePattern": "dd.mm.yyyy",
-      "dateInvalid": "Write a day from today to {last}, like 19.12.2026.",
+      "dateInvalid": "Write a day from today to {last}.",
       "pickDate": "Choose from the calendar"
     },
     "discount": {
