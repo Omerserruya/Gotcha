@@ -1453,10 +1453,41 @@ export function ungroundedPayment(reply: string, tools: ToolRunRecord[]): string
  */
 const ORDER_TURN_WORDS = /(?<![\u0590-\u05FF])[והשב]?(?:החזרה|להחזיר|החלפה|להחליף|ביטול|לבטל|חשבונית|קבלה|חיוב|חויב|חויבתי|תשלום|שילמתי|זיכוי|החזר)(?![\u0590-\u05FF])|\b(?:return|exchange|cancel|invoice|receipt|charge[ds]?|payment|paid|refund)\b/iu;
 const ASKED_ORDER_NUMBER = /(?<![\u0590-\u05FF])(?:מספר\s+(?:ה)?הזמנה|מספר\s+ההזמנה)|\border\s+(?:number|#)/iu;
-export function orderTurn(incoming: string, lastOutbound?: string | null): boolean {
+/**
+ * The order words with Hebrew's one-letter prefixes (2026-12-06, Support: "בקשר להזמנה", "להזמנה", "שההזמנה" were
+ * refused; 9 of 22 order reads in a week were not_asked), and the courier ("אז היא נמצאת אצל חברת השליחויות?").
+ */
+const ORDER_ASK_PREFIXED = /(?<![\u0590-\u05FF])[ובלמשהכ]{1,3}(?:הזמנה|הזמנות|הזמנתי|משלוח|משלוחים|חבילה|חבילות|מעקב|שליח|שליחויות)(?![\u0590-\u05FF])|(?<![\u0590-\u05FF])(?:שליח|שליחויות|חברת\s+(?:ה)?שליחויות|דואר\s+ישראל|נקודת\s+(?:ה)?איסוף)(?![\u0590-\u05FF])|\b(?:courier|parcel|package|tracking number|order\s*#?\s*\d+)\b/iu;
+/** Our ask for what finds her order: an order number, the phone or the email it was placed with. */
+const ASKED_ORDER_DETAIL = /(?<![\u0590-\u05FF])(?:מספר\s+(?:ה)?(?:הזמנה|טלפון|נייד)|(?:ה)?טלפון|(?:ה)?נייד|(?:ה)?מייל|(?:ה)?אימייל|כתובת\s+(?:ה)?(?:מייל|אימייל))(?![\u0590-\u05FF])|\b(?:order\s+(?:number|#)|phone|e-?mail)\b/iu;
+const GIVES_CONTACT = /[^\s@]+@[^\s@]+\.[a-z]{2,}|(?<!\d)(?:\+?972[-\s]?|0)5\d[-\s]?\d{3}[-\s]?\d{4}(?!\d)|(?<!\d)\d{9,12}(?!\d)/iu;
+/** Our own line about her order (an order number, "ההזמנה שלך", a status we read): order talk is on. */
+const OUR_ORDER_LINE = /(?<![\u0590-\u05FF])(?:ההזמנה|הזמנה|ההזמנות)\s+(?:שלך|שלכם|שלך\s+מספר|מספר|#)|(?<![\u0590-\u05FF])(?:הזמנה|ההזמנה)\s*#?\s*\d{3,}|\b(?:your order|order\s*#?\s*\d{3,})\b/iu;
+/** How many recent messages keep order talk on. */
+export const ORDER_CONTEXT_MESSAGES = 6;
+
+/** The message itself asks about an order, a delivery, a payment, a return or a cancellation, or carries an order's number. */
+export function asksAboutOrder(incoming: string): boolean {
   const t = String(incoming ?? "");
-  if (ORDER_ASK.test(t) || ORDER_TURN_WORDS.test(t) || /(?<!\d)\d{4,8}(?!\d)/.test(t)) return true;
-  return ASKED_ORDER_NUMBER.test(String(lastOutbound ?? ""));
+  return ORDER_ASK.test(t) || ORDER_ASK_PREFIXED.test(t) || ORDER_TURN_WORDS.test(t) || /(?<!\d)\d{4,8}(?!\d)/.test(t);
+}
+
+/**
+ * A turn that may read orders. The message asks about one (asksAboutOrder); or it answers our ask for an order number,
+ * a phone or an email; or (2026-12-06) order talk is on in the conversation: in its last few messages she asked about
+ * an order, or we wrote about hers. Only an acknowledgment ("תודה", "סבבה") never turns it on by context.
+ */
+export function orderTurn(incoming: string, lastOutbound?: string | null, recent?: Array<{ direction?: string; body?: string | null }>): boolean {
+  const t = String(incoming ?? "");
+  if (asksAboutOrder(t)) return true;
+  const last = String(lastOutbound ?? "");
+  if (ASKED_ORDER_NUMBER.test(last)) return true;
+  if (ASKED_ORDER_DETAIL.test(last) && GIVES_CONTACT.test(t)) return true;
+  if (!recent?.length || customerAck(t)) return false;
+  return recent.slice(-ORDER_CONTEXT_MESSAGES).some((m) => {
+    const b = String(m?.body ?? "");
+    return m?.direction === "OUTBOUND" ? OUR_ORDER_LINE.test(b) || ASKED_ORDER_NUMBER.test(b) : asksAboutOrder(b);
+  });
 }
 
 export const PAYMENT_WORDS = /(?<![֐-׿])[וש]?(?:חיוב|חויב|חויבתי|תשלום|שילמתי|כסף|זיכוי|החזר|כרטיס\s+אשראי)(?![֐-׿])|\b(?:charge[ds]?|payment|paid|refund|money|credit card)\b/iu;
