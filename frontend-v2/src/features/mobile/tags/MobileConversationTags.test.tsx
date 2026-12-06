@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import mobile from '@/i18n/messages/he/mobile.json';
 
 const a = vi.hoisted(() => ({ setConversationTag: vi.fn(), createTag: vi.fn() }));
-vi.mock('./tag-actions', () => a);
+vi.mock('@/features/tags/tag-actions', () => a);
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const listeners = vi.hoisted(() => new Map<string, ((event: unknown) => void)[]>());
 vi.mock('@/realtime/realtime-provider', () => ({

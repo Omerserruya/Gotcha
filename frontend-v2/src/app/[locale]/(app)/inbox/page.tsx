@@ -34,6 +34,9 @@ import { loadClearQueue } from '@/features/inbox/load-clear-queue';
 import { loadFilterChips } from '@/features/inbox/load-filter-chips';
 import { loadSlaClock, loadSlaSettings } from '@/features/inbox/load-sla';
 import { loadInbox, QUEUE_CAP } from '@/features/inbox/load-inbox';
+import { loadConversationTags } from '@/features/tags/load-tags';
+import { tagParam, tagsOf, withTag } from '@/features/tags/tag';
+import { WallTags } from '@/features/tags/WallTags';
 import { PendingPane } from '@/features/inbox/PendingPane';
 import { RelevanceControl } from '@/features/inbox/RelevanceControl';
 import { relevanceOverride, relevanceTag } from '@/features/inbox/relevance';
@@ -94,6 +97,7 @@ export default async function Page({
     readonly cursor?: string;
     readonly view?: string;
     readonly channel?: string;
+    readonly tagIds?: string;
     /** "לא נקראו": `1` is on. */
     readonly unread?: string;
     /** A period (workspace days, `to` inclusive) - the assistant's sources link here. */
@@ -130,12 +134,14 @@ export default async function Page({
   const askedView = parseInboxView(rawView, relevance);
   const channel = parseChannelFilter(rawChannel);
   const unread = parseUnreadFilter(params.unread);
+  // One tag in force (`?tagIds=`), as on the phone.
+  const tag = tagParam(params.tagIds);
   const asked = parsePeriod(from, to);
   // A period the route would refuse is not sent - and the list says it is not applied.
   const period = asked === 'invalid' ? null : asked;
   // Named in the address, or the default standing in for an absent or unknown one.
   const explicit = rawView === askedView;
-  const [data, slaSettings, chips] = await Promise.all([
+  const [data, slaSettings, chips, tags] = await Promise.all([
     loadInbox(
       c,
       cursor,
@@ -144,10 +150,11 @@ export default async function Page({
       period,
       explicit,
       null,
-      withUnread(withRelevance(viewQuery, relevance), unread),
+      withTag(withUnread(withRelevance(viewQuery, relevance), unread), tag),
     ),
     loadSlaSettings(),
     loadFilterChips(channel),
+    loadConversationTags(),
   ]);
   // W2: the departments' own targets, only for the departments on this page.
   const sla = await loadSlaClock(
@@ -180,6 +187,7 @@ export default async function Page({
     // One person's "Open" empty is the same news as an empty queue.
     (view === 'queue' || view === 'open') &&
     channel === null &&
+    tag === null &&
     // A conversation opened by link on an empty queue is open, not "all clear".
     data.open === null &&
     data.missing === null
@@ -276,6 +284,8 @@ export default async function Page({
             clear={clear ? <ClearQueueList clear={clear} /> : null}
             sla={sla}
             chips={chips}
+            tags={tags}
+            tag={tag}
           />
         </section>
 
@@ -498,6 +508,13 @@ export default async function Page({
                     aiDriving={data.open.assignedAiAgentId !== null && !data.open.isHandedOver}
                   />
                   <div className={styles.copilotBody}>
+                    {/* The conversation's tags and the picker (Backend feat/tags); keyed, so each opens with its own. */}
+                    <WallTags
+                      key={data.open.id}
+                      conversationId={data.open.id}
+                      initial={tagsOf(data.open.tags)}
+                      workspace={tags}
+                    />
                     {data.detail ? (
                       <Suspense
                         key={data.open.id}

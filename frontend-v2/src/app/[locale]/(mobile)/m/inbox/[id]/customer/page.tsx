@@ -3,7 +3,7 @@ import { getTranslations } from 'next-intl/server';
 import styles from '@/features/mobile/inbox/mobile-inbox.module.css';
 import { loadCustomerInfo } from '@/features/mobile/inbox/load-customer-info';
 import { MobileCustomerInfo } from '@/features/mobile/inbox/MobileCustomerInfo';
-import { loadConversationTags } from '@/features/mobile/tags/load-tags';
+import { loadConversationTags } from '@/features/tags/load-tags';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileBar } from '@/shell/mobile/MobileBar';
 import { pageMetadata } from '@/shell/page-metadata';

@@ -307,6 +307,8 @@ export const SETTINGS_SECTIONS: readonly NavigationChild[] = [
     href: '/settings/systems',
     permission: PERMISSIONS.businessSystems.connections.read,
   },
+  // The workspace's tags (2026-12-06): everyone may look; ADMIN changes them (the page says so).
+  { id: 'tags', labelKey: 'settings.tags', href: '/settings/tags' },
   { id: 'notifications', labelKey: 'settings.notifications', href: '/settings/notifications' },
   { id: 'security', labelKey: 'settings.security', href: '/settings/security' },
   { id: 'billing', labelKey: 'settings.billing', href: '/settings/billing' },

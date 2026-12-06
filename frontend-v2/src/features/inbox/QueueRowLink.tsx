@@ -5,7 +5,7 @@ import type { ComponentProps, MouseEvent, ReactNode } from 'react';
 import { Link } from '@/i18n/navigation';
 
 import { markPendingOpen, usePendingOpen, type PendingOpen } from './pending-open';
-import { toggleSelected, useSelection } from './queue-selection';
+import { isSelecting, toggleSelected, useSelection } from './queue-selection';
 
 /**
  * A queue row's link, which marks itself the moment it is clicked.
@@ -43,7 +43,8 @@ export function QueueRowLink({
      *   new window; in the queue it picks the row for the menu instead, and
      *   opens nothing.
      */
-    if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // In select mode (the list's "בחירה") a plain click picks too.
+    if ((event.shiftKey || isSelecting()) && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       toggleSelected(target.id);
       return;

@@ -22,9 +22,9 @@ import { MobileConversationList } from '@/features/mobile/inbox/MobileConversati
 import { searchQuery } from '@/features/mobile/inbox/inbox-search';
 import { MobileInboxSearch } from '@/features/mobile/inbox/MobileInboxSearch';
 import ui from '@/features/mobile/mobile-ui.module.css';
-import { loadConversationTags } from '@/features/mobile/tags/load-tags';
+import { loadConversationTags } from '@/features/tags/load-tags';
 import { MobileTagChips } from '@/features/mobile/tags/MobileTagChips';
-import { tagParam, withTag } from '@/features/mobile/tags/tag';
+import { tagParam, withTag } from '@/features/tags/tag';
 import { Link, redirect } from '@/i18n/navigation';
 import { MobileBar } from '@/shell/mobile/MobileBar';
 import { MobileViewCount } from '@/shell/mobile/MobileViewCount';

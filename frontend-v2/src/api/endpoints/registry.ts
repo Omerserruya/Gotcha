@@ -2239,6 +2239,10 @@ export const inboxEndpoints = {
    */
   tags: (kind: 'conversation' | 'customer') => endpoint('/api/tags?kind={kind}', { kind }),
   createTag: () => endpoint('/api/tags'),
+  /** PATCH `{ name?, color?, archived? }`, ADMIN only (403 otherwise); 409 TAG_EXISTS on a taken name. */
+  tag: (tagId: string) => endpoint('/api/tags/{tagId}', { tagId }),
+  /** The settings screen's read: archived tags too, and `meta.palette`. */
+  allTags: () => endpoint('/api/tags?kind=conversation&includeArchived=true'),
   /** POST puts one tag on, DELETE takes it off: `{ data: { tags: TagRef[] } }`. One per call. */
   conversationTag: (conversationId: string, tagId: string) =>
     endpoint('/api/conversations/{conversationId}/tags/{tagId}', { conversationId, tagId }),
