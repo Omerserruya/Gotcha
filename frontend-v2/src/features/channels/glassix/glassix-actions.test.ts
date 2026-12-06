@@ -123,6 +123,23 @@ describe('★★ start, read, continue', () => {
     noSecretLogged();
   });
 
+  it('★ a running import (409) with its id in `data`: its progress, not the refusal', async () => {
+    post.mockRejectedValueOnce(
+      new ApiError({
+        kind: 'conflict',
+        status: 409,
+        developerMessage: 'import_running',
+        errorData: { importId: 'gx1' },
+      }),
+    );
+    get.mockResolvedValueOnce(VIEW);
+    await expect(startGlassix(KEY, 6)).resolves.toEqual({ ok: true, view: VIEW });
+    expect(get.mock.calls[0]![0]).toMatchObject({
+      endpoint: { path: '/api/historical-imports/glassix/gx1' },
+    });
+    noSecretLogged();
+  });
+
   it('reads one import by its id', async () => {
     get.mockResolvedValueOnce(VIEW);
     await expect(readGlassix('gx1')).resolves.toEqual({ ok: true, view: VIEW });

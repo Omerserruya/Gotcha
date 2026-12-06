@@ -174,7 +174,7 @@ describe('★★ the key never stays', () => {
 });
 
 describe('★★ a running import is its progress, not the form', () => {
-  it('★★ copying: percent, months, so far, the pause, and that it can take days', () => {
+  it('★★ copying: percent, months, so far, the pause, and that it can take hours to days', () => {
     show(
       read({
         view: view({ waitingUntil: '2026-12-06T12:30:00Z' }),
@@ -189,7 +189,9 @@ describe('★★ a running import is its progress, not the form', () => {
       '80 conversations and 2,400 messages so far',
     );
     expect(screen.getByTestId('glassix-waiting').textContent).toContain('14:30');
-    expect(screen.getByTestId('glassix-slow').textContent).toContain('can take days');
+    expect(screen.getByTestId('glassix-slow').textContent).toContain(
+      'from a few hours to several days',
+    );
   });
 
   it('analyzing: no percent, no pause', () => {

@@ -134,7 +134,14 @@ export async function startGlassix(key: GlassixKey, monthsBack: number): Promise
     return { ok: true, view };
   } catch (cause) {
     await signInIfSignedOut(cause);
-    return refused(cause, 'glassix.start_failed');
+    const refusal = refused(cause, 'glassix.start_failed');
+    // ★ One is already running (409, its id in `data`, Backend 2159a3eec): show it, not a form.
+    const running = isApiError(cause) ? cause.errorData?.importId : undefined;
+    if (refusal.reason === 'import_running' && typeof running === 'string' && running !== '') {
+      const read = await readGlassix(running);
+      if (read.ok) return read;
+    }
+    return refusal;
   }
 }
 
