@@ -38,4 +38,15 @@ export interface EmailJobData {
    * than a notification, where dropping one is worse than sending one too many.
    */
   bypassRateLimit?: boolean;
+  /**
+   * The display name the mail goes out under, on the platform's own address
+   * (2026-12-04: an order's verification code comes "from" the store whose
+   * order it is). Absent: the sender's configured name.
+   */
+  fromName?: string;
+  /**
+   * What the send log keeps instead of the body, for a body that must never be
+   * stored (a verification code). Absent: the body is logged as before.
+   */
+  logBody?: string;
 }

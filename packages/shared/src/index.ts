@@ -250,7 +250,12 @@ export {
 } from "./lib/approval-requests";
 export type { CreateApprovalRequestInput } from "./lib/approval-requests";
 export { sanitizeCustomerText, hasAiSignaturePunctuation, withProtectedAtoms } from "./lib/customer-text";
-export { issueCustomerVerification, confirmCustomerVerification } from "./lib/customer-verification";
+export {
+  issueCustomerVerification, confirmCustomerVerification, tenantDisplayName,
+  requestOrderVerification, armOrderVerification, markOrderVerificationUndeliverable, latestOrderChallenge,
+  ORDER_CODE_REQUESTS_PER_HOUR, ORDER_CODE_TEMPLATE_NAME, ORDER_VERIFY_PENDING, ORDER_VERIFY_UNDELIVERABLE,
+  type OrderVerificationRequest, type OrderChallengeState,
+} from "./lib/customer-verification";
 export {
   getOrCreateActiveSession,
   activeFacts,

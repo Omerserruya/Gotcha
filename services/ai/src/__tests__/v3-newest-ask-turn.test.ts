@@ -77,6 +77,32 @@ describe("★ the engine: the newest message is answered", () => {
   });
 });
 
+describe("★ dev 3x of c04017327 (2026-12-05), c6e76097 turn 3: a colour answered in the variation's own name (as a product turn: \"יש בצבע חום?\")", () => {
+  const history = () => [
+    { direction: "INBOUND", body: "ליומיום ולפילאטיס", createdAt: new Date(Date.now() - 20000) },
+    { direction: "OUTBOUND", body: "ל-Lisse טייץ מתרחב V יש בד אוורירי.", createdAt: new Date(Date.now() - 10000) },
+    { direction: "INBOUND", body: "יש בצבע חום?", createdAt: new Date() },
+  ];
+  // As on dev: a draft that failed a check (the phrase the Strongful case used), the same draft back on the re-ask.
+  const draft = "גוון חום לא מופיע במידע שיש לי. כן, יש את Lisse טייץ מתרחב V במוקה, במידות XXS עד XXL.";
+  const run = async (option: string) => {
+    const runTools = vi.fn(async (_env: any, calls: any[]) => calls.map((c) => ({ callId: c.id, tool: c.function.name, args: {}, decision: "allow", content: JSON.stringify({ ok: true, result: [{ id: 91, attributes: [{ name: "צבע", option }, { name: "מידה", option: "XXS" }], stock_status: "instock" }] }), ms: 5, outcome: "ok" })));
+    const d = deps([toolCall("woocommerce.list_product_variations", { product_id: 2590 }), respond({ reply: draft }, "r2"), respond({ reply: draft }, "r3")], { runTools });
+    H.history = history();
+    return runV3Turn({ ...IN, incomingMessage: "יש בצבע חום?" }, d);
+  };
+  it("the variations read this turn hold the value the sent sentence names: it answers her, no 'leftover' hand-over", async () => {
+    const r = await run("מוקה");
+    expect((r.trace as any).cutLostNewest).toBeUndefined();
+    expect(String((r.trace as any).handoffWhy ?? "")).not.toMatch(/leftover/);
+    expect(r.reply ?? "").toMatch(/מוקה/);
+  });
+  it("a value the variations do not hold answers nothing, and a size named answers no colour: the leftover hand-over stands", async () => {
+    const r = await run("שחור");
+    expect((r.trace as any).cutLostNewest).toBe(true);
+  });
+});
+
 describe("★ no leftover on a first message (Supervisor's 3x replay of d8d0bb758, c58080fe turn 1)", () => {
   it("the same cut on the conversation's first message: no 'leftover' hand-over", async () => {
     const draft = "שעות הפתיחה בגלילות לא מופיעות במידע שיש לי. אפשר להחליף דרך פורטל ההחלפות באתר, וההחלפה הראשונה בחינם.";

@@ -56,12 +56,15 @@ export function asksSomething(incoming: string): boolean {
   return t.split(/[.!\n]+/).some((x) => /^\s*(?:ו?(?:מה|מי|איך|כמה|מתי|איפה|היכן|למה|מדוע|האם|יש\s+לכם|אפשר|אפשרי|ניתן|תוכלו|תוכלי|תוכל|מעניין\s+אותי)|what|how|when|where|why|which|who|is\s+there|are\s+there|do\s+you|can\s+i|could\s+you)(?![\u0590-\u05FF\w])/iu.test(x));
 }
 
-export function cutLosesNewest(before: string[], after: string[], incoming: string): boolean {
+export function cutLosesNewest(before: string[], after: string[], incoming: string, answers?: (sentence: string) => boolean): boolean {
   // Only a message that asks something can lose its answer (2026-12-04, dev rerun, Medina ccf5d0f0 turn 8: a name and a
   // phone carried "only a leftover remained").
   if (!asksSomething(incoming) || !contentStems(incoming).size) return false;
   const dropped = before.filter((s) => !after.includes(s));
-  return dropped.some((s) => aboutIncoming(s, incoming)) && !after.some((s) => aboutIncoming(s, incoming));
+  // A sentence that answers it in the data's own words also answers it (2026-12-05, dev 3x of c04017327, c6e76097 turn
+  // 3: "יש בחום?" answered "יש בצבע מוקה" from the variations read this turn; only the cut "מוקה, שהוא גוון חום" shared
+  // her word, so the answer left was read as a leftover and handed over).
+  return dropped.some((s) => aboutIncoming(s, incoming)) && !after.some((s) => aboutIncoming(s, incoming) || !!answers?.(s));
 }
 
 /**

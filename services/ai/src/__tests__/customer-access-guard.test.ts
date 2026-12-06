@@ -100,7 +100,7 @@ const OMER_ORDER = {
 };
 
 function primeIdentity(opts?: { grants?: any[] }) {
-  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: OMER_WA });
+  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: OMER_WA, channel: "WHATSAPP" });
   prismaMock.contact.findFirst.mockResolvedValue({
     phone: "+972525401686",
     email: null,

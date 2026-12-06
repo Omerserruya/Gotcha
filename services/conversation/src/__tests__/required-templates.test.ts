@@ -16,6 +16,7 @@ const H = vi.hoisted(() => ({
   metaPages: [] as any[],
   voiceInUse: false,
   voiceWhere: null as any,
+  agents: [] as any[],
 }));
 
 const matches = (row: any, where: any): boolean => {
@@ -42,6 +43,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     decryptCredentials: () => ({ accessToken: "tok", wabaId: "waba1" }),
     prisma: {
       tenant: { findUnique: async () => ({ defaultLocale: H.locale }) },
+      aIAgent: { findMany: async (a: any) => H.agents.filter((x) => x.tenantId === a.where.tenantId) },
       voiceChannel: { findFirst: async (a: any) => { H.voiceWhere = a.where; return H.voiceInUse ? { id: "vc1" } : null; } },
       channelAccount: { findFirst: async (a: any) => H.accounts.find((x) => matches(x, a.where)) ?? null },
       messageTemplate: {
@@ -60,7 +62,7 @@ app.use(express.json());
 app.use("/api/templates", templatesRouter);
 
 beforeEach(() => {
-  H.seq = 0; H.locale = "he"; H.fetches = []; H.metaPages = []; H.voiceInUse = false; H.voiceWhere = null;
+  H.seq = 0; H.locale = "he"; H.fetches = []; H.metaPages = []; H.voiceInUse = false; H.voiceWhere = null; H.agents = [];
   vi.stubEnv("VOICE_PUBLIC_URL", "https://voice.example.co.il");
   H.accounts = [
     { id: "ca1", tenantId: "T", channel: "WHATSAPP", connectionStatus: "CONNECTED", isActive: true, credentials: "enc" },
@@ -358,5 +360,43 @@ describe("website_handoff: required only on the number the widget's \"leave your
     expect(r.status).toBe(200);
     const payload = JSON.parse(H.fetches.find((f) => f.init?.method === "POST")!.init.body);
     expect(payload).toMatchObject({ name: "website_chat_handoff", category: "UTILITY", language: "he" });
+  });
+});
+
+describe("order_code: required only while order verification is on (2026-12-04)", () => {
+  const listed = async () => (await request(app).get("/api/templates/required?channelAccountId=ca1")).body.data.items.map((i: any) => i.role);
+
+  it("not listed while no AI employee has order verification on, or another workspace's has", async () => {
+    expect(await listed()).not.toContain("order_code");
+    H.agents = [{ tenantId: "OTHER", interactiveMessages: { orderVerification: { enabled: true } } }];
+    expect(await listed()).not.toContain("order_code");
+  });
+
+  it("★ listed while on: AUTHENTICATION, fixed text, the copy-code button, not editable", async () => {
+    H.agents = [{ tenantId: "T", interactiveMessages: { orderVerification: { enabled: true } } }];
+    const r = await request(app).get("/api/templates/required?channelAccountId=ca1");
+    const item = r.body.data.items.find((i: any) => i.role === "order_code");
+    expect(item).toMatchObject({ name: "gotcha_order_code", category: "AUTHENTICATION", conditional: true, state: "missing", editable: false, language: "he" });
+    expect(item.buttons).toEqual([{ type: "OTP", otp_type: "COPY_CODE", text: "העתקת הקוד" }]);
+  });
+
+  it("★ submitted as Meta's authentication shape: security line, 10-minute footer, OTP copy-code button, no body text; an edit is not taken", async () => {
+    H.agents = [{ tenantId: "T", interactiveMessages: { orderVerification: { enabled: true } } }];
+    const r = await request(app).post("/api/templates/required").send({ channelAccountId: "ca1", role: "order_code", language: "he", body: "my own words {{1}}", submit: true });
+    expect(r.body.submitted).toBe(true);
+    const sent = JSON.parse(H.fetches.find((f) => f.init?.method === "POST")!.init.body);
+    expect(sent).toMatchObject({ name: "gotcha_order_code", category: "AUTHENTICATION", language: "he" });
+    expect(sent.components).toEqual([
+      { type: "BODY", add_security_recommendation: true },
+      { type: "FOOTER", code_expiration_minutes: 10 },
+      { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", text: "העתקת הקוד" }] },
+    ]);
+    expect(H.templates[0].body).not.toContain("my own words");
+  });
+
+  it("no dead end: a REJECTED one stays listed after the setting is switched off", async () => {
+    H.templates = [{ id: "x1", tenantId: "T", channel: "WHATSAPP", channelAccountId: "ca1", name: "gotcha_order_code", language: "he", status: "REJECTED", rejectionReason: "INVALID_FORMAT", body: "b", buttons: [] }];
+    const r = await request(app).get("/api/templates/required?channelAccountId=ca1");
+    expect(r.body.data.items.find((i: any) => i.role === "order_code")).toMatchObject({ state: "rejected", reason: "INVALID_FORMAT" });
   });
 });
