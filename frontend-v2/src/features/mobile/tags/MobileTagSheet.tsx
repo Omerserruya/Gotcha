@@ -51,34 +51,40 @@ export function MobileTagSheet({
       <SheetContent title={t('title')}>
         {tags.length === 0 ? <p className={ui.lead}>{t('none')}</p> : null}
         <ul className={inbox.filterList}>
-          {tags.map((tag) => {
-            const on = applied.has(tag.id);
-            return (
-              <li key={tag.id}>
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  className={inbox.filterRow}
-                  disabled={busy}
-                  data-testid={`mobile-tags-row-${tag.id}`}
-                  onClick={() => onToggle(tag, !on)}
-                >
-                  <span
-                    className={styles.dot}
-                    aria-hidden="true"
-                    style={
-                      tag.color ? ({ '--tag-color': tag.color } as React.CSSProperties) : undefined
-                    }
-                  />
-                  <bdi className={inbox.filterName}>{tag.name}</bdi>
-                  <span className={inbox.filterBox} aria-hidden="true">
-                    {on ? <Check size={15} strokeWidth={3} /> : null}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
+          {/* An archived tag shows only where it is still on, greyed, and can be taken off but not put on. */}
+          {tags
+            .filter((tag) => !tag.archived || applied.has(tag.id))
+            .map((tag) => {
+              const on = applied.has(tag.id);
+              return (
+                <li key={tag.id}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    className={inbox.filterRow}
+                    disabled={busy || (tag.archived && !on)}
+                    data-archived={tag.archived ? '' : undefined}
+                    data-testid={`mobile-tags-row-${tag.id}`}
+                    onClick={() => onToggle(tag, !on)}
+                  >
+                    <span
+                      className={styles.dot}
+                      aria-hidden="true"
+                      style={
+                        tag.color
+                          ? ({ '--tag-color': tag.color } as React.CSSProperties)
+                          : undefined
+                      }
+                    />
+                    <bdi className={inbox.filterName}>{tag.name}</bdi>
+                    <span className={inbox.filterBox} aria-hidden="true">
+                      {on ? <Check size={15} strokeWidth={3} /> : null}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
         </ul>
         <form
           className={styles.new}

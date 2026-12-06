@@ -24,8 +24,9 @@ import { MobileTagChips } from './MobileTagChips';
 import { MobileTagSheet } from './MobileTagSheet';
 
 const TAGS = [
-  { id: 't1', name: 'VIP', color: '#1a7f5a', count: 4 },
-  { id: 't2', name: 'משלוח', color: null, count: null },
+  { id: 't1', name: 'VIP', color: '#1a7f5a', count: 4, archived: false },
+  { id: 't2', name: 'משלוח', color: null, count: null, archived: false },
+  { id: 't3', name: 'ישן', color: '#777777', count: null, archived: true },
 ];
 const he = (ui: React.ReactNode) =>
   render(
@@ -42,7 +43,12 @@ describe('★★ tag chips, as WhatsApp Business labels', () => {
 
   it('a tag narrows what is in force; the tag in force clears itself', () => {
     render(
-      <MobileTagChips tags={TAGS} current="t1" keep={{ view: 'queue', tag: 't1' }} label="x" />,
+      <MobileTagChips
+        tags={TAGS}
+        current="t1"
+        keep={{ view: 'queue', tagIds: 't1', tagMode: 'any' }}
+        label="x"
+      />,
     );
     const vip = screen.getByTestId('mobile-tag-t1');
     expect(vip).toHaveAttribute('aria-pressed', 'true');
@@ -51,8 +57,10 @@ describe('★★ tag chips, as WhatsApp Business labels', () => {
       JSON.parse(screen.getByTestId('mobile-tag-t2').getAttribute('data-query')!),
     ).toStrictEqual({
       view: 'queue',
-      tag: 't2',
+      tagIds: 't2',
+      tagMode: 'any',
     });
+    expect(screen.queryByTestId('mobile-tag-t3')).toBeNull();
     expect(vip).toHaveTextContent('4');
   });
 });
@@ -71,6 +79,8 @@ describe('★★ the conversation’s tag sheet: tick at once, or make one', () 
     );
     await userEvent.click(screen.getByTestId('mobile-tags-open'));
     expect(screen.getByTestId('mobile-tags-row-t2')).toHaveAttribute('aria-checked', 'true');
+    // Archived and not on this conversation: not offered.
+    expect(screen.queryByTestId('mobile-tags-row-t3')).toBeNull();
     await userEvent.click(screen.getByTestId('mobile-tags-row-t1'));
     expect(onToggle).toHaveBeenCalledWith(TAGS[0], true);
     await userEvent.type(screen.getByTestId('mobile-tags-new'), ' vip ');
@@ -79,6 +89,24 @@ describe('★★ the conversation’s tag sheet: tick at once, or make one', () 
     await userEvent.type(screen.getByTestId('mobile-tags-new'), '  לקוח   חוזר ');
     await userEvent.click(screen.getByTestId('mobile-tags-create'));
     expect(onCreate).toHaveBeenCalledWith('לקוח חוזר');
+  });
+
+  it('an archived tag still on the conversation shows, greyed, and can only come off', async () => {
+    const onToggle = vi.fn();
+    he(
+      <MobileTagSheet
+        tags={TAGS}
+        applied={new Set(['t3'])}
+        onToggle={onToggle}
+        onCreate={() => {}}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('mobile-tags-open'));
+    const old = screen.getByTestId('mobile-tags-row-t3');
+    expect(old).toHaveAttribute('data-archived');
+    expect(old).toBeEnabled();
+    await userEvent.click(old);
+    expect(onToggle).toHaveBeenCalledWith(TAGS[2], false);
   });
 
   it('a failed write is said', async () => {

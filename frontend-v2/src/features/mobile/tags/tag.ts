@@ -14,6 +14,8 @@ export type MobileTag = {
   readonly color: string | null;
   /** How many conversations carry it, when the list says. */
   readonly count: number | null;
+  /** Archived (Backend contract 12-06): stays on what carries it, greyed; never newly applied or filtered by. */
+  readonly archived: boolean;
 };
 
 const looseTag = z.looseObject({
@@ -23,6 +25,7 @@ const looseTag = z.looseObject({
   colour: z.unknown().optional(),
   count: z.unknown().optional(),
   conversationCount: z.unknown().optional(),
+  archived: z.unknown().optional(),
 });
 
 export function tagColor(value: unknown): string | null {
@@ -52,6 +55,7 @@ export function tagsOf(raw: unknown): readonly MobileTag[] {
       name: parsed.data.name,
       color: tagColor(parsed.data.color ?? parsed.data.colour),
       count: countOf(parsed.data.count ?? parsed.data.conversationCount),
+      archived: parsed.data.archived === true,
     });
   }
   return out;

@@ -22,16 +22,21 @@ export function MobileTagChips({
   readonly keep: Readonly<Record<string, string>>;
   readonly label: string;
 }) {
-  if (tags.length === 0) return null;
+  // An archived tag is not filtered by (the contract): it leaves the row.
+  const live = tags.filter((tag) => !tag.archived);
+  if (live.length === 0) return null;
   return (
     <nav className={ui.chips} aria-label={label} data-testid="mobile-tag-chips">
-      {tags.map((tag) => {
+      {live.map((tag) => {
         const on = tag.id === current;
-        const { tag: _drop, ...rest } = keep;
+        const { tagIds: _drop, tagMode: _mode, ...rest } = keep;
         return (
           <Link
             key={tag.id}
-            href={{ pathname: '/m/inbox', query: on ? rest : { ...rest, tag: tag.id } }}
+            href={{
+              pathname: '/m/inbox',
+              query: on ? rest : { ...rest, tagIds: tag.id, tagMode: 'any' },
+            }}
             className={ui.chip}
             aria-pressed={on}
             replace

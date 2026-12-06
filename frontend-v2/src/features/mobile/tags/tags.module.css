@@ -33,4 +33,10 @@
     color: var(--intent-urgent-text);
     font-size: var(--font-size-label);
   }
+
+  /* Archived: still on the conversation, greyed. */
+  [data-archived] .dot,
+  [data-archived] bdi {
+    opacity: 0.5;
+  }
 }
