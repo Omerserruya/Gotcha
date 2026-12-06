@@ -330,6 +330,39 @@ describe('★★ creating a tenant', () => {
     expect(screen.getByTestId('create-submit-open')).toBeDisabled();
   });
 
+  it('★★ clearing one field clears the other; a wrong value never moves the other (Omer 06.12)', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+    const days = screen.getByTestId('create-trial-days');
+    const date = screen.getByTestId('create-first-charge');
+    // Days out of range: the date stays on its last good day.
+    await act(async () => type('Trial days', '400'));
+    expect(date).toHaveValue(dotted(dayAfter(today, 14)));
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+    // A past date says so, and the days keep theirs.
+    await act(async () => type('Trial days', '10'));
+    await act(async () => type('First charge', dotted(dayAfter(today, -1))));
+    expect(screen.getByText(/Write a day from today to/)).toBeInTheDocument();
+    expect(days).toHaveValue('10');
+    // The days typed after it replace the wrong date with theirs.
+    await act(async () => type('Trial days', '365'));
+    expect(date).toHaveValue(dotted(dayAfter(today, 365)));
+    expect(screen.queryByText(/Write a day from today to/)).toBeNull();
+    // Cleared days clear the date.
+    await act(async () => type('Trial days', ''));
+    expect(date).toHaveValue('');
+    expect(screen.queryByTestId('create-trial-line')).toBeNull();
+    // A date fills both again, then a cleared date clears the days.
+    await act(async () => type('First charge', dotted(today)));
+    expect(days).toHaveValue('0');
+    await act(async () => type('First charge', ''));
+    expect(days).toHaveValue('');
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
   it('dayAfter and daysUntil are each other’s inverse', () => {
     expect(dayAfter('2026-12-05', 14)).toBe('2026-12-19');
     expect(daysUntil('2026-12-05', '2026-12-19')).toBe(14);

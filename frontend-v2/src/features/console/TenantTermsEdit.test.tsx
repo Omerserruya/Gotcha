@@ -25,6 +25,7 @@ vi.mock('./actions', () => ({
 }));
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
+import { dayAfter, dotted, jerusalemToday } from './billing-terms';
 import { editEffect, TenantTermsEdit } from './TenantTermsEdit';
 
 const plans = provisionablePlansSchema.parse([
@@ -135,6 +136,29 @@ describe('★★ edit billing on an existing tenant (PLAN.md 3.8)', () => {
     expect(screen.getByTestId('terms-effect')).toHaveTextContent(
       'They move onto AI Workforce with a trial. The first charge is on December 19, 2026',
     );
+  });
+
+  it('★★ the trial’s days and date move each other, counted from today (Omer 06.12)', async () => {
+    show();
+    await openIt();
+    const today = jerusalemToday();
+    const days = screen.getByTestId('edit-trial-days');
+    const date = screen.getByTestId('edit-first-charge');
+    expect(date).toHaveValue(dotted(dayAfter(today, 14)));
+    await act(async () => fireEvent.change(days, { target: { value: '0' } }));
+    expect(date).toHaveValue(dotted(today));
+    await act(async () =>
+      fireEvent.change(date, { target: { value: dotted(dayAfter(today, 45)) } }),
+    );
+    expect(days).toHaveValue('45');
+    expect(create.quoteProvisioning).toHaveBeenLastCalledWith({ ...kept, trialDays: 45 }, 't1');
+    await act(async () =>
+      fireEvent.change(date, { target: { value: dotted(dayAfter(today, 366)) } }),
+    );
+    expect(days).toHaveValue('45');
+    await act(async () => fireEvent.change(days, { target: { value: '' } }));
+    expect(date).toHaveValue('');
+    expect(screen.getByTestId('terms-submit-open')).toBeDisabled();
   });
 
   it('★ a paying plan is told its charges pause until the date', async () => {

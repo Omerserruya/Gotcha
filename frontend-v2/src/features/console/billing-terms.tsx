@@ -12,6 +12,18 @@ import { moneyText } from '@/i18n/money';
 import styles from './Console.module.css';
 import type { NewDiscount, QuoteResult, TermsSelection } from './create-actions';
 import type { SelectionRefusal } from './selection-refusals';
+import {
+  chargeDateValid,
+  dayAfter,
+  daysUntil,
+  fromDate,
+  fromDays,
+  MAX_TRIAL_DAYS,
+  trialDaysValid,
+  trialFields,
+} from './trial-sync';
+
+export { dayAfter, daysUntil, MAX_TRIAL_DAYS };
 
 /*
  * A tenant's commercial terms, drawn the same on create and on an existing
@@ -33,9 +45,6 @@ type DiscountKind = 'none' | 'PERCENT' | 'FIXED';
 
 /** Omer 05.12: 14 days, unless the operator says otherwise. */
 export const DEFAULT_TRIAL_DAYS = 14;
-/** The route's range (PLAN.md 3.6: `trial_days_out_of_range`, 0..365). */
-export const MAX_TRIAL_DAYS = 365;
-const DAY_MS = 86_400_000;
 
 /** Today in Asia/Jerusalem, where the server counts the trial's days (PLAN.md 3.1). */
 export const jerusalemToday = (now: Date = new Date()) =>
@@ -43,9 +52,6 @@ export const jerusalemToday = (now: Date = new Date()) =>
 /** An annual charge covers 12 months: its discount is 12 months or forever (PLAN.md 3.2). */
 export const ANNUAL_DURATIONS: readonly Duration[] = ['12', 'forever'];
 
-/** `YYYY-MM-DD` of the calendar day `days` after `today`. */
-export const dayAfter = (today: string, days: number) =>
-  new Date(Date.parse(`${today}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 /** `YYYY-MM-DD` as Israel writes it: `19.12.2026`. */
 export const dotted = (iso: string) => {
   const [y, m, d] = iso.split('-');
@@ -59,9 +65,6 @@ export const fromDotted = (text: string): string | null => {
   const at = new Date(`${iso}T00:00:00Z`);
   return Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== iso ? null : iso;
 };
-/** Whole days from `today` to `date` (both `YYYY-MM-DD`). */
-export const daysUntil = (today: string, date: string) =>
-  Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
 
 /**
  * The terms' state, and the server's quote for them. `planOptional`: an
@@ -85,7 +88,6 @@ export function useBillingTerms({
   const [chatKey, setChatKey] = useState<string | null>(null);
   const [voiceKey, setVoiceKey] = useState<string | null>(null);
   const [credits, setCredits] = useState('');
-  const [trialDays, setTrialDays] = useState(String(DEFAULT_TRIAL_DAYS));
   const [discountKind, setDiscountKind] = useState<DiscountKind>('none');
   const [discountValue, setDiscountValue] = useState('');
   const [duration, setDuration] = useState<Duration>('3');
@@ -95,12 +97,17 @@ export function useBillingTerms({
   } | null>(null);
   // Read once: the trial's dates count from the day the page drew, in Jerusalem.
   const [today] = useState(() => jerusalemToday());
+  // The days and the first charge date, kept in step (trial-sync.ts).
+  const [trial, setTrial] = useState(() => trialFields(today, DEFAULT_TRIAL_DAYS));
+  const trialDays = trial.days;
+  const setTrialDays = (text: string) => setTrial((before) => fromDays(today, text, before));
+  const setFirstCharge = (iso: string) => setTrial((before) => fromDate(today, iso, before));
 
   const plan = plans?.find((candidate) => candidate.id === planId) ?? null;
   const days = Number(trialDays);
-  const daysValid =
-    trialDays !== '' && Number.isInteger(days) && days >= 0 && days <= MAX_TRIAL_DAYS;
-  const firstCharge = daysValid ? dayAfter(today, days) : '';
+  const daysValid = trialDaysValid(trialDays);
+  // Days out of range leave the date at its last good day.
+  const firstCharge = trial.date;
 
   const creditsValue = Number(credits);
   const creditsGiven =
@@ -197,6 +204,7 @@ export function useBillingTerms({
     creditsValid,
     trialDays,
     setTrialDays,
+    setFirstCharge,
     days,
     daysValid,
     firstCharge,
@@ -352,7 +360,7 @@ export function BillingTermsFields({
                   value={firstCharge}
                   today={today}
                   // The date moves the days, and the days move the date.
-                  onDate={(iso) => terms.setTrialDays(String(daysUntil(today, iso)))}
+                  onDate={terms.setFirstCharge}
                   testid={`${id}-first-charge`}
                 />
               </div>
@@ -483,20 +491,24 @@ function FirstChargeDate({
   onDate,
   testid,
 }: {
-  /** `YYYY-MM-DD`, or empty while the days are not valid. */
+  /** `YYYY-MM-DD`, or empty when the trial is cleared. */
   readonly value: string;
   readonly today: string;
+  /** A day in range, or `''` for cleared. */
   readonly onDate: (iso: string) => void;
   readonly testid: string;
 }) {
   const t = useTranslations('console.create.trial');
   const picker = useRef<HTMLInputElement>(null);
-  // What is being typed; null shows the date the days make.
-  const [draft, setDraft] = useState<string | null>(null);
+  // What is being typed, and the date it was typed over: once the days move
+  // the date, the draft is stale and the new date shows.
+  const [typing, setTyping] = useState<{ readonly text: string; readonly over: string } | null>(
+    null,
+  );
+  const draft = typing && typing.over === value ? typing.text : null;
   const last = dayAfter(today, MAX_TRIAL_DAYS);
   const typed = draft === null ? null : fromDotted(draft);
-  const inRange = (iso: string) => iso >= today && iso <= last;
-  const wrong = draft !== null && draft.trim() !== '' && (!typed || !inRange(typed));
+  const wrong = draft !== null && draft.trim() !== '' && (!typed || !chargeDateValid(today, typed));
   return (
     <span className={styles.dateField}>
       <Input
@@ -508,12 +520,21 @@ function FirstChargeDate({
         value={draft ?? (value ? dotted(value) : '')}
         error={wrong ? t('dateInvalid', { last: dotted(last) }) : undefined}
         onChange={(event) => {
-          setDraft(event.target.value);
-          const iso = fromDotted(event.target.value);
-          if (iso && inRange(iso)) onDate(iso);
+          const text = event.target.value;
+          const iso = fromDotted(text);
+          if (text.trim() === '') {
+            setTyping({ text, over: '' });
+            onDate('');
+          } else if (iso && chargeDateValid(today, iso)) {
+            setTyping({ text, over: iso });
+            onDate(iso);
+          } else {
+            // A day out of range or not yet a day: the days keep theirs.
+            setTyping({ text, over: value });
+          }
         }}
         onBlur={() => {
-          if (!wrong) setDraft(null);
+          if (!wrong) setTyping(null);
         }}
         data-testid={testid}
         trailing={
@@ -540,7 +561,7 @@ function FirstChargeDate({
         max={last}
         onChange={(event) => {
           if (event.target.value) {
-            setDraft(null);
+            setTyping(null);
             onDate(event.target.value);
           }
         }}
