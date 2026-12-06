@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useTransition, type ReactNode } from 'reac
 
 import {
   FACT_TEXT_MAX,
+  TITLED_FACT_SOURCES,
   type FactCard,
   type FactCards as FactCardsRead,
   type FactVerdict,
@@ -292,7 +293,7 @@ function Card({
           {card.source ? (
             <p className={styles.quiet} data-testid="fact-source">
               {t(`source.${card.source.kind}`)}
-              {card.source.title ? (
+              {card.source.title && TITLED_FACT_SOURCES.includes(card.source.kind) ? (
                 <>
                   {': '}
                   <bdi>{card.source.title}</bdi>

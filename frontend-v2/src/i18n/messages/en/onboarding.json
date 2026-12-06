@@ -649,7 +649,8 @@
       "website": "From your website",
       "shopify": "From Shopify",
       "woocommerce": "From WooCommerce",
-      "upload": "From a file you uploaded"
+      "upload": "From a file you uploaded",
+      "history": "From your chats with customers"
     },
     "answered": {
       "confirmed": "You confirmed this",

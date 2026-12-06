@@ -116,7 +116,7 @@ describe('★★ one card at a time', () => {
       'Shipping is free over 300 NIS.',
     );
     expect(screen.getByTestId('fact-details')).toHaveTextContent('Delivery3-5 business days');
-    expect(screen.getByTestId('fact-source')).toHaveTextContent('From Shopify: Shipping zones');
+    expect(screen.getByTestId('fact-source')).toHaveTextContent(/^From Shopify$/);
     expect(screen.getByTestId('fact-yes')).toHaveTextContent('Right');
     expect(screen.getByTestId('fact-no')).toHaveTextContent('Wrong');
     expect(screen.getByTestId('fact-fix')).toHaveTextContent('Correct it');
@@ -340,10 +340,29 @@ describe('★ unread', () => {
   });
 });
 
+describe("★★ where a fact came from: the owner's own title only, in the workspace's words", () => {
+  const sourceOf = (source: unknown) => {
+    show([card({ source })]);
+    return screen.queryByTestId('fact-source');
+  };
+  it.each([
+    ['website', 'Returns policy', 'From your website: Returns policy'],
+    ['upload', 'policies.pdf', 'From a file you uploaded: policies.pdf'],
+    ['shopify', 'Shipping zones', 'From Shopify'],
+    ['woocommerce', 'Shipping zones', 'From WooCommerce'],
+    ['history', 'Your WhatsApp chats', 'From your chats with customers'],
+  ])('%s titled "%s" reads "%s"', (kind, title, line) => {
+    expect(sourceOf({ kind, url: null, title })).toHaveTextContent(new RegExp(`^${line}$`));
+  });
+  it('★ a kind we do not know draws no line, never "From your website"', () => {
+    expect(sourceOf({ kind: 'crm', url: null, title: 'HubSpot' })).toBeNull();
+  });
+});
+
 describe('★★ Hebrew', () => {
   it('plural address, the store with a non-breaking hyphen, GOTCHA feminine', () => {
     show(three(), { he: true });
-    expect(screen.getByTestId('fact-source')).toHaveTextContent(/^מ‑Shopify: Shipping zones$/);
+    expect(screen.getByTestId('fact-source')).toHaveTextContent(/^מ‑Shopify$/);
     expect(screen.getByTestId('fact-skip')).toHaveTextContent('דלגו');
     expect(screen.getByText(/GOTCHA תגיד/)).toBeInTheDocument();
   });

@@ -437,6 +437,14 @@ export type FactVerdict = (typeof FACT_VERDICTS)[number];
 /** The longest correction the owner may write (the route's limit). */
 export const FACT_TEXT_MAX = 2000;
 
+/** Where a card's fact came from. `history`: the imported WhatsApp/Instagram chats (ai, 06.12). */
+export const FACT_SOURCES = ['website', 'shopify', 'woocommerce', 'upload', 'history'] as const;
+/**
+ * Kinds whose `title` is the owner's own words (a page of their site, a file they named). The
+ * others carry the platform's or our label, in English whatever the workspace speaks: not drawn.
+ */
+export const TITLED_FACT_SOURCES: readonly (typeof FACT_SOURCES)[number][] = ['website', 'upload'];
+
 export const factCardSchema = z.object({
   id: z.string().min(1),
   category: z.enum(FACT_CATEGORIES).catch('other'),
@@ -448,7 +456,8 @@ export const factCardSchema = z.object({
   ),
   source: z
     .object({
-      kind: z.enum(['website', 'shopify', 'woocommerce', 'upload']).catch('website'),
+      /** An unknown kind drops the line: never a wrong "From your website". */
+      kind: z.enum(FACT_SOURCES),
       url: text,
       title: text,
     })
