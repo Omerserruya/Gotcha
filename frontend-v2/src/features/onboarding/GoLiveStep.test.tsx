@@ -3,7 +3,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { employeeTestSchema, goLiveSchema } from '@/api/contracts/onboarding-v2';
+import { goLiveSchema } from '@/api/contracts/onboarding-v2';
 import channelsEn from '@/i18n/messages/en/channels.json';
 import onboardingEn from '@/i18n/messages/en/onboarding.json';
 import channelsHe from '@/i18n/messages/he/channels.json';
@@ -11,7 +11,7 @@ import onboardingHe from '@/i18n/messages/he/onboarding.json';
 
 /** Step 4's end. Mocked: nothing goes live, nothing is asked, nothing is saved. */
 const { actions, steps, router } = vi.hoisted(() => ({
-  actions: { goLive: vi.fn(), askEmployee: vi.fn() },
+  actions: { goLive: vi.fn() },
   steps: { saveStep: vi.fn() },
   router: { push: vi.fn() },
 }));
@@ -46,17 +46,6 @@ const live = (over: object = {}) =>
     test: { suggestedOrderQuestion: 'Where is my order #1001?' },
     ...over,
   });
-const answer = (over: object = {}) =>
-  employeeTestSchema.parse({
-    answer: 'Your order shipped yesterday.',
-    toolsUsed: [{ name: 'shopify.get_order', ok: true }],
-    sources: [],
-    usedRealOrder: true,
-    orderNumber: '1001',
-    platform: 'shopify',
-    ...over,
-  });
-
 const show = (props: Partial<Parameters<typeof GoLiveStep>[0]> = {}, he = false) =>
   render(
     <NextIntlClientProvider
@@ -77,7 +66,6 @@ const press = async () => {
 
 beforeEach(() => {
   actions.goLive.mockReset();
-  actions.askEmployee.mockReset();
   steps.saveStep.mockReset();
   router.push.mockReset();
 });
@@ -254,7 +242,7 @@ describe('★★ the press, and what went live', () => {
     expect(screen.getByTestId('go-live-refused')).toHaveTextContent("We couldn't go live");
   });
 
-  it('★★ already live (GET /step): "<name> is already live", its name in the field, pressing again updates it; the test is there', () => {
+  it('★★ already live (GET /step): "<name> is already live", its name in the field, pressing again updates it', () => {
     show({ current: { name: 'Dana' } });
     expect(screen.getByTestId('go-live-again')).toHaveTextContent(/^Dana is already live\./);
     // The current name, never an empty field that reads as "we'll choose a new one".
@@ -262,7 +250,8 @@ describe('★★ the press, and what went live', () => {
     expect(screen.getByTestId('go-live')).toHaveTextContent('Changing it here renames it.');
     expect(screen.getByTestId('go-live')).not.toHaveTextContent("we'll choose one");
     expect(screen.getByTestId('go-live-press')).toHaveTextContent(/^Update the employee$/);
-    expect(screen.getByTestId('go-live-test')).toHaveTextContent('Try Dana');
+    // ★ Omer 06.12: no sandboxed question to the employee, before or after the press.
+    expect(screen.queryByTestId('go-live-test')).toBeNull();
   });
 
   it('before go-live: an empty name field, and "we\'ll choose one"', () => {
@@ -273,124 +262,25 @@ describe('★★ the press, and what went live', () => {
   });
 });
 
-describe('★★ the test: one question, in a sandbox', () => {
-  const goneLive = async () => {
+describe('★★ no test after the press (Omer 06.12: the questions before it check what was learned)', () => {
+  it('★★ live: what went live, and Finish - never a question box', async () => {
     actions.goLive.mockResolvedValue({ ok: true, live: live() });
     show();
     await press();
-  };
-  const ask = async () => {
-    await act(async () => fireEvent.submit(screen.getByTestId('go-live-test')));
-  };
-
-  it('★★ starts from the real-order question; nothing is sent, said', async () => {
-    await goneLive();
-    expect(screen.getByLabelText('Question')).toHaveValue('Where is my order #1001?');
-    expect(screen.getByTestId('go-live-test')).toHaveTextContent('nothing is sent to anyone');
-  });
-
-  it('★★ answered from a real order: which order, in which store', async () => {
-    actions.askEmployee.mockResolvedValue({ ok: true, test: answer() });
-    await goneLive();
-    await ask();
-    expect(actions.askEmployee).toHaveBeenCalledWith('Where is my order #1001?');
-    expect(screen.getByTestId('go-live-answer')).toHaveTextContent('Your order shipped yesterday.');
-    expect(screen.getByTestId('go-live-from-order')).toHaveTextContent(
-      /^The answer is based on order #1001 in Shopify\.$/,
-    );
-  });
-
-  it('★★ the order could not be read: said plainly, never "answered from the order"', async () => {
-    actions.askEmployee.mockResolvedValue({
-      ok: true,
-      test: answer({
-        toolsUsed: [{ name: 'shopify.get_order', ok: false }],
-        usedRealOrder: false,
-        orderNumber: null,
-        platform: null,
-      }),
-    });
-    await goneLive();
-    await ask();
-    expect(screen.getByTestId('go-live-order-unread')).toHaveTextContent(
-      "We tried to read the order in the store and couldn't",
-    );
-    expect(screen.queryByTestId('go-live-from-order')).toBeNull();
-  });
-
-  it('from what was learned: its sources named', async () => {
-    actions.askEmployee.mockResolvedValue({
-      ok: true,
-      test: answer({
-        toolsUsed: [],
-        usedRealOrder: false,
-        orderNumber: null,
-        platform: null,
-        sources: [
-          { title: 'Returns policy', sourceType: 'onboarding_scan' },
-          { title: '', sourceType: null },
-        ],
-      }),
-    });
-    await goneLive();
-    await ask();
-    expect(screen.getByTestId('go-live-from-knowledge')).toHaveTextContent(
-      /^The answer is based on what we learned: Returns policy$/,
-    );
-  });
-
-  it('★ rate limited: when to try again, in seconds', async () => {
-    actions.askEmployee.mockResolvedValue({
-      ok: false,
-      reason: 'rate_limited',
-      retryAfterSeconds: 20,
-    });
-    await goneLive();
-    await ask();
-    expect(screen.getByTestId('go-live-test-refused')).toHaveTextContent(
-      'Try again in 20 seconds.',
-    );
-  });
-
-  it.each([
-    ['ai_paused', 'Automatic answers are paused for this account, so there was no answer.'],
-    ['no_answer', 'No answer came back for this question.'],
-  ])('★★ an empty turn is said for what it is: %s', async (reason, text) => {
-    actions.askEmployee.mockResolvedValue({ ok: false, reason });
-    await goneLive();
-    await ask();
-    expect(screen.getByTestId('go-live-test-refused')).toHaveTextContent(text);
-    expect(screen.queryByTestId('go-live-answer')).toBeNull();
-  });
-
-  it('★ an empty question is never sent', async () => {
-    await goneLive();
-    fireEvent.change(screen.getByLabelText('Question'), { target: { value: '  ' } });
-    expect(screen.getByTestId('go-live-ask')).toBeDisabled();
-    await ask();
-    expect(actions.askEmployee).not.toHaveBeenCalled();
-  });
-
-  it('★ a test that rejects reads as failed', async () => {
-    actions.askEmployee.mockRejectedValue(new Error('Failed to fetch'));
-    await goneLive();
-    await ask();
-    expect(screen.getByTestId('go-live-test-refused')).toHaveTextContent("The test didn't run");
+    expect(screen.getByTestId('go-live-done')).toBeInTheDocument();
+    expect(screen.getByTestId('go-live-finish')).toBeInTheDocument();
+    expect(screen.queryByTestId('go-live-test')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: /question/i })).toBeNull();
   });
 });
 
 describe('★★ Hebrew: never a gendered verb after the name or "העובד"', () => {
   it('the store, with ב joined by a non-breaking hyphen before Latin; the system is the subject', async () => {
     actions.goLive.mockResolvedValue({ ok: true, live: live() });
-    actions.askEmployee.mockResolvedValue({ ok: true, test: answer() });
     show({}, true);
     await press();
     expect(screen.getByTestId('go-live-orders')).toHaveTextContent(
       /^יש גישה לקריאת הזמנות ב\u2011Shopify\.$/,
-    );
-    await act(async () => fireEvent.submit(screen.getByTestId('go-live-test')));
-    expect(screen.getByTestId('go-live-from-order')).toHaveTextContent(
-      /^התשובה מבוססת על הזמנה #1001 ב\u2011Shopify\.$/,
     );
   });
 });

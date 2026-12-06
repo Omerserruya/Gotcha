@@ -706,31 +706,79 @@
       "playbook_customized": "You had changed how conversations are routed, so we left it as it was.",
       "employee_customized": "You had changed this employee before, so we kept your changes."
     },
-    "test": {
-      "title": "Try {name}",
-      "lead": "One question, as a customer would ask it. The answer stays here: nothing is sent to anyone.",
-      "question": "Question",
-      "ask": "Ask",
-      "asking": "Asking…",
-      "fromOrder": "The answer is based on order #{number} {inPlatform}.",
-      "fromOrderNoPlatform": "The answer is based on order #{number}.",
-      "orderUnread": "We tried to read the order in the store and couldn't, so the answer isn't based on it.",
-      "fromKnowledge": "The answer is based on what we learned: {sources}",
-      "refused": {
-        "not_live": "{name} isn't live yet. Press “Go live” first.",
-        "question_required": "Write a question.",
-        "too_long": "The question is too long.",
-        "rate_limited": "Too many questions in a row. Try again in {seconds, plural, one {# second} other {# seconds}}.",
-        "rate_limited_soon": "Too many questions in a row. Try again in a moment.",
-        "failed": "The test didn't run this time. You can try again.",
-        "ai_paused": "Automatic answers are paused for this account, so there was no answer. Check the plan and its AI units.",
-        "no_answer": "No answer came back for this question. Try asking it another way."
-      },
-      "titleNoName": "Try your employee"
-    },
     "finish": "Done, to Home",
     "nameHintLive": "This is the name customers see today. Changing it here renames it.",
     "ready": "Everything is ready. {name} starts answering as soon as payment clears.",
     "toPayment": "Go to payment"
+  },
+  "facts": {
+    "title": "Did we get it right?",
+    "subtitle": "Up to 8 things GOTCHA will tell your customers. Confirm, correct or skip: anything you skip stays as we learned it.",
+    "progress": "{n} of {total}",
+    "category": {
+      "shipping": "Shipping",
+      "returns": "Returns",
+      "exchange": "Exchanges",
+      "hours": "Opening hours",
+      "payments": "Payment",
+      "warranty": "Warranty",
+      "sizes": "Sizes",
+      "contact": "Contact",
+      "other": "Something else"
+    },
+    "missing": {
+      "shipping": "We didn't find a shipping policy. How does it work for you?",
+      "returns": "We didn't find a returns policy. How does it work for you?",
+      "exchange": "We didn't find an exchange policy. How does it work for you?",
+      "hours": "We didn't find your opening hours. When are you available?",
+      "payments": "We didn't find how customers pay. Which payment methods do you take?",
+      "warranty": "We didn't find a warranty policy. What warranty do your products have?",
+      "sizes": "We didn't find a size guide. How do customers choose a size?",
+      "contact": "We didn't find contact details. How can customers reach you?",
+      "other": "We didn't find this. Tell us in a few words."
+    },
+    "source": {
+      "website": "From your website",
+      "shopify": "From Shopify",
+      "woocommerce": "From WooCommerce",
+      "upload": "From a file you uploaded"
+    },
+    "answered": {
+      "confirmed": "You confirmed this",
+      "rejected": "You marked this wrong",
+      "corrected": "You corrected this"
+    },
+    "yes": "Right",
+    "no": "Wrong",
+    "fix": "Correct it",
+    "skip": "Skip",
+    "back": "Back",
+    "fixLabel": "How should it be said?",
+    "missingLabel": "Your answer",
+    "save": "Save",
+    "saving": "Saving…",
+    "cancel": "Cancel",
+    "refused": {
+      "text_required": "Write the answer before saving.",
+      "text_too_long": "The answer is too long. Shorten it.",
+      "card_not_found": "This question no longer exists. Refresh the page.",
+      "onboarding_done": "Setup is already finished. You can change what was learned on the Knowledge page.",
+      "failed": "Saving failed, try again"
+    },
+    "preparing": "Preparing the questions from your website and store…",
+    "preparingLong": "This is taking longer than usual. Check again, or carry on without the questions.",
+    "checkAgain": "Check again",
+    "carryOn": "Carry on without them",
+    "none": "We have no questions this time.",
+    "summary": {
+      "title": "That's all of them",
+      "confirmed": "Confirmed: {count}",
+      "corrected": "Corrected: {count}",
+      "rejected": "Marked wrong: {count}",
+      "left": "Left as learned: {count}",
+      "back": "Back to the questions"
+    },
+    "unread": "We couldn't load the questions just now. Try again, or carry on without them.",
+    "retry": "Try again"
   }
 }

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   discoverJobSchema,
-  employeeTestSchema,
   goLiveSchema,
   integrationSuggestionsSchema,
   learnedSchema,
@@ -259,23 +258,6 @@ describe('★★ go live, and its test', () => {
     });
   });
 
-  it('the test says which order, in which store, and what knowledge it used', () => {
-    const read = employeeTestSchema.parse({
-      answer: 'Shipped yesterday.',
-      toolsUsed: [{ name: 'shopify.get_order', ok: true }],
-      sources: [{ title: 'Shipping policy', sourceType: 'onboarding_scan' }],
-      usedRealOrder: true,
-      orderNumber: '1001',
-      platform: 'shopify',
-    });
-    expect(read).toMatchObject({
-      usedRealOrder: true,
-      orderNumber: '1001',
-      platform: 'shopify',
-      sources: [{ title: 'Shipping policy', sourceType: 'onboarding_scan' }],
-    });
-  });
-
   it('★ GET /step: the go-live employee, or null before go-live; a broken one is null, never the step lost', async () => {
     const { stepReadSchema } = await import('./onboarding-v2');
     expect(
@@ -292,15 +274,6 @@ describe('★★ go live, and its test', () => {
       step: 'live',
       employee: null,
     });
-  });
-
-  it('★ the sandboxed employee test: usedRealOrder is false unless the route says true', () => {
-    const read = employeeTestSchema.parse({
-      answer: `On its way ${EM} tomorrow`,
-      toolsUsed: [{ name: 'shopify.order.read', ok: true }],
-    });
-    expect(read.usedRealOrder).toBe(false);
-    expect(read.answer).toBe('On its way - tomorrow');
   });
 });
 
