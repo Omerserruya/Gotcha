@@ -85,6 +85,13 @@ interface CreateTurnBudgetOpts {
   tenantId: string;
   conversationId: string;
   capsOverride?: Partial<BudgetCaps>;
+  /**
+   * The turn is the fallback for an engine turn (v3 or v2) that threw. The per-conversation and per-tenant-day caps
+   * are skipped: those turns are already counted in the same usage, and the merchant's only limit is their credits
+   * (Omer 2026-12-06), so a busy tenant must not lose the answer exactly when the engine failed. The per-turn cap
+   * still applies (a runaway loop). Default false: legacy and sandbox turns keep every cap.
+   */
+  engineFallback?: boolean;
 }
 
 /**
@@ -101,6 +108,7 @@ export function createTurnBudget(opts: CreateTurnBudgetOpts): TurnBudget {
   return {
     caps,
     preflight: async () => {
+      if (opts.engineFallback) return;
       // Cheap "is this conversation already over budget?" check.
       const convoUsed = await sumUsage({ conversationId: opts.conversationId });
       if (convoUsed >= caps.perConversation) {
