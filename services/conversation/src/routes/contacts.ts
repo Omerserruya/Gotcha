@@ -1,6 +1,8 @@
 import { Router, Request, Response } from "express";
 import { contactLabel } from "../lib/contact-label";
 import { OutboundError, reachFor, searchPeople, startOutbound, type StartInput } from "../services/outbound-start.service";
+import { contactTagRefs, setContactTag } from "../services/tag.service";
+import { sendTagError } from "../lib/tag-http";
 import {
   prisma,
   authenticate,
@@ -152,6 +154,18 @@ router.post("/initiate-conversation", requirePermissionOrRole("conversation:mess
   } catch (err) {
     sendOutboundError(res, err, "Failed to initiate conversation");
   }
+});
+
+// Tags on a customer (2026-12-06): one tag per call; also written to the legacy string list.
+router.post("/:id/tags/:tagId", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setContactTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), true) } });
+  } catch (err) { sendTagError(res, err, "Failed to tag the contact"); }
+});
+router.delete("/:id/tags/:tagId", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setContactTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), false) } });
+  } catch (err) { sendTagError(res, err, "Failed to untag the contact"); }
 });
 
 // GET /:id - Get single contact with conversation history count per channel
@@ -320,7 +334,9 @@ router.post("/segment", async (req: Request, res: Response) => {
 
     // displayLabel: what to call each row, never a raw Instagram/Messenger id
     // (lib/contact-label.ts).
-    res.json({ data: contacts.map((c) => ({ ...c, displayLabel: contactLabel(c) })), total: count });
+    // Each row's tags (2026-12-06); the legacy string `tags` stays. Decoration: on failure, none.
+    const refs = await contactTagRefs(req.tenantId!, contacts.map((c) => c.id)).catch(() => new Map());
+    res.json({ data: contacts.map((c) => ({ ...c, displayLabel: contactLabel(c), tagRefs: refs.get(c.id) ?? [] })), total: count });
   } catch (err) {
     console.error("Segment query error:", err);
     res.status(500).json({ error: "Failed to query contacts" });

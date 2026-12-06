@@ -9,6 +9,7 @@ import { visibilityClause } from "../lib/conversation-visibility";
 // The handler's queue clause, deep-imported from its import-free file (as the visibility rule is).
 import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
+import { conversationTagRefs, tagWhere, type TagRef } from "./tag.service";
 import { unreadStates, unreadConversationIds } from "../lib/unread-state";
 import { waitingSinceFor } from "../lib/waiting-since";
 import { continuedFromFor, mergedAwayWhere, type ContinuedFrom } from "../lib/merged-thread";
@@ -130,6 +131,9 @@ export interface ConversationFilters {
   hideIrrelevant?: boolean;
   /** Only the conversations unread for the viewer (userId), by the unread rule (lib/unread-state). */
   unread?: boolean;
+  /** Tags (2026-12-06): conversations carrying any (default) or all of these tags. */
+  tagIds?: string[];
+  tagMode?: "any" | "all";
   /**
    * A period in the workspace's days (YYYY-MM-DD, `to` inclusive): the
    * conversations STARTED in it, cut at the business-hours time zone's
@@ -233,6 +237,11 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
   if (hideIrrelevant && view !== "irrelevant") {
     where.AND = where.AND || [];
     where.AND.push(notIrrelevantWhere());
+  }
+  const byTags = tagWhere(filters.tagIds, filters.tagMode);
+  if (byTags.length) {
+    where.AND = where.AND || [];
+    where.AND.push(...byTags);
   }
   if (assignedAgentId) where.assignedAgentId = assignedAgentId;
   if (from || to) {
@@ -478,6 +487,11 @@ export async function list(tenantId: string, filters: ConversationFilters) {
     // The website chat a WhatsApp row continued from, for its badge. Decoration.
     continuedFromOf(tenantId, rows as any[]),
   ]);
+  // Each row's tags (2026-12-06), one query for the page. Decoration: on failure the rows carry none.
+  const tagMap = await conversationTagRefs(tenantId, rows.map((c) => c.id)).catch((err) => {
+    console.warn("[conversations] tags unavailable:", (err as Error)?.message);
+    return new Map<string, TagRef[]>();
+  });
   const data = rows.map((c) => {
     const lastMsg = c.messages[0] || null;
     const { messages, ...rest } = c;
@@ -495,6 +509,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
       waitingSince: waiting.get(c.id) ?? null,
       replyWindow: windows.get(c.id) ?? null,
       continuedFrom: continued.get(c.id) ?? null,
+      tags: tagMap.get(c.id) ?? [],
     };
   });
 
@@ -553,12 +568,14 @@ export async function unreadCounts(
   tenantId: string,
   viewer: { userId: string; role?: string; departmentId?: string },
   views: UnreadCountView[],
-  opts: { hideIrrelevant?: boolean } = {},
+  opts: { hideIrrelevant?: boolean; tagIds?: string[]; tagMode?: "any" | "all" } = {},
 ): Promise<{ unread: Record<string, number>; totals: Record<string, number> }> {
   const sets = await Promise.all(views.map(async (view) => {
     const where = await listWhere(tenantId, {
       ...viewFilters(view, viewer.userId),
       hideIrrelevant: !!opts.hideIrrelevant,
+      tagIds: opts.tagIds,
+      tagMode: opts.tagMode,
       userId: viewer.userId, userRole: viewer.role, userDepartmentId: viewer.departmentId,
     });
     const rows = await prisma.conversation.findMany({ where, select: { id: true } });
