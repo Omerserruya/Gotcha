@@ -286,8 +286,24 @@ export const SETTABLE_STATUSES = [
 ] as const;
 export type SettableStatus = (typeof SETTABLE_STATUSES)[number];
 
-/** A plan's volume option: KEY and daily volume - the route prices it (`safeOption`). */
-const volumeOptionSchema = z.object({ key: z.string(), dailyVolume: z.number() });
+/**
+ * About how many chat conversations an option's credits last (billing
+ * 280bea284, `chatFigures`): (the plan's chat credits + the option's) / the
+ * rate. Display only, never a limit (Omer 06.12). Monthly is whole, daily to
+ * one decimal; the screen rounds both down.
+ */
+const chatFiguresSchema = z.object({ monthly: z.number(), daily: z.number() });
+
+/**
+ * A plan's volume option: KEY and daily volume - the route prices it
+ * (`safeOption`). `dailyVolume` is the key's number, never a figure to show.
+ * `estimate`: chat only; null for voice and from a billing that predates it.
+ */
+const volumeOptionSchema = z.object({
+  key: z.string(),
+  dailyVolume: z.number(),
+  estimate: chatFiguresSchema.nullable().catch(null).default(null),
+});
 
 /**
  * Plans a paid plan can be given from - ACTIVE, PUBLIC, not sales-only
@@ -398,6 +414,13 @@ export const provisioningQuoteSchema = z.object({
   trialDays: z.number().int(),
   firstChargeAt: z.string(),
   chargeable: z.boolean().catch(false).default(false),
+  /**
+   * About how many chat conversations the selection's credits last, the
+   * credits override counted (billing 280bea284). Null from a billing that
+   * predates it: the row is not drawn.
+   */
+  estimatedChatsMonthly: z.number().nullable().catch(null).default(null),
+  estimatedChatsDaily: z.number().nullable().catch(null).default(null),
   /** An edit's quote only (PLAN.md 3.8): the tenant's billing today, the list's row. */
   current: tenantBillingSchema.nullable().catch(null).default(null),
 });

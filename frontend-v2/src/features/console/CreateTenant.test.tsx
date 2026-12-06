@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { provisionablePlansSchema } from '@/api/contracts/console';
+import { provisionablePlansSchema, provisioningQuoteSchema } from '@/api/contracts/console';
 import consoleEn from '@/i18n/messages/en/console.json';
 import consoleHe from '@/i18n/messages/he/console.json';
 
@@ -508,5 +508,104 @@ describe('★★ creating a tenant', () => {
     fireEvent.click(screen.getByTestId('create-submit-open'));
     await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
     expect(screen.getByRole('alert')).toHaveTextContent('Nothing was created.');
+  });
+});
+
+describe('★★ the chat options read the route’s estimate, never the key (Omer 06.12, billing 280bea284)', () => {
+  /** AI Workforce v4 as the route serves it: 1,250 credits at 5 a conversation. */
+  const workforce = provisionablePlansSchema.parse([
+    {
+      id: 'pv4',
+      key: 'ai_workforce',
+      name: 'AI Workforce',
+      chatVolumeEnabled: true,
+      voiceVolumeEnabled: true,
+      chatOptions: [
+        { key: 'chat_10', dailyVolume: 10, estimate: { monthly: 250, daily: 10 } },
+        { key: 'chat_50', dailyVolume: 50, estimate: { monthly: 1850, daily: 74.8 } },
+        // A billing that predates the estimate: the key, never "50 a day".
+        { key: 'chat_100', dailyVolume: 100 },
+      ],
+      voiceOptions: [{ key: 'voice_10', dailyVolume: 10 }],
+      includedCredits: 1250,
+    },
+  ]);
+  const open = async () => {
+    show({ plans: workforce });
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv4' } });
+    });
+  };
+  const optionText = (testid: string) =>
+    [...screen.getByTestId(testid).querySelectorAll('option')].map((o) => o.textContent);
+
+  it('about N a day, rounded down; no estimate reads the key', async () => {
+    await open();
+    expect(optionText('create-chat')).toEqual([
+      "The plan's default",
+      'About 10 a day',
+      'About 74 a day',
+      'chat_100',
+    ]);
+  });
+
+  it('voice keeps its volume (the ai_voice copy is a later decision)', async () => {
+    await open();
+    expect(optionText('create-voice')).toEqual(["The plan's default", '10 a day']);
+  });
+
+  it('the quote says about how many chats the credits last, rounded down', async () => {
+    create.quoteProvisioning.mockResolvedValue({
+      ok: true,
+      quote: provisioningQuoteSchema.parse({
+        ...quote,
+        estimatedChatsMonthly: 1850.6,
+        estimatedChatsDaily: 74.9,
+      }),
+    });
+    await open();
+    expect(screen.getByTestId('create-quote-chats')).toHaveTextContent(
+      'About 1,850 a month, 74 a business day',
+    );
+  });
+
+  it('a quote without the figures draws no row', async () => {
+    await open();
+    expect(screen.getByTestId('create-quote')).toBeInTheDocument();
+    expect(screen.queryByTestId('create-quote-chats')).toBeNull();
+  });
+
+  it('half the figures is no row either, never "about 0"', async () => {
+    for (const half of [{ estimatedChatsDaily: 74 }, { estimatedChatsMonthly: 1850 }]) {
+      create.quoteProvisioning.mockResolvedValue({
+        ok: true,
+        quote: provisioningQuoteSchema.parse({ ...quote, ...half }),
+      });
+      const { unmount } = await (async () => {
+        const view = show({ plans: workforce });
+        fireEvent.click(screen.getByTestId('create-open'));
+        await act(async () => {
+          fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv4' } });
+        });
+        return view;
+      })();
+      expect(screen.getByTestId('create-quote')).toBeInTheDocument();
+      expect(screen.queryByTestId('create-quote-chats')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('Hebrew: בערך N ביום', async () => {
+    render(
+      <NextIntlClientProvider locale="he" messages={{ console: consoleHe }}>
+        <CreateTenant plans={workforce} />
+      </NextIntlClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId('create-open'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv4' } });
+    });
+    expect(optionText('create-chat')).toContain('בערך 74 ביום');
   });
 });

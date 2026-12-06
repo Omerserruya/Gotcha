@@ -335,6 +335,7 @@ export function BillingTermsFields({
             {plan?.chatVolumeEnabled && plan.chatOptions.length > 0 ? (
               <VolumeSelect
                 label={t('chatVolume')}
+                channel="chat"
                 options={plan.chatOptions}
                 value={terms.chatKey}
                 onChange={terms.setChatKey}
@@ -344,6 +345,7 @@ export function BillingTermsFields({
             {plan?.voiceVolumeEnabled && plan.voiceOptions.length > 0 ? (
               <VolumeSelect
                 label={t('voiceVolume')}
+                channel="voice"
                 options={plan.voiceOptions}
                 value={terms.voiceKey}
                 onChange={terms.setVoiceKey}
@@ -485,6 +487,18 @@ export function BillingTermsFields({
                 ) : null}
                 <dt>{t('quote.credits')}</dt>
                 <dd>{format.number(quote.quote.includedCredits)}</dd>
+                {quote.quote.estimatedChatsMonthly != null &&
+                quote.quote.estimatedChatsDaily != null ? (
+                  <>
+                    <dt>{t('quote.chats')}</dt>
+                    <dd data-testid={`${id}-quote-chats`}>
+                      {t('quote.chatsValue', {
+                        monthly: format.number(Math.floor(quote.quote.estimatedChatsMonthly)),
+                        daily: format.number(Math.floor(quote.quote.estimatedChatsDaily)),
+                      })}
+                    </dd>
+                  </>
+                ) : null}
               </dl>
               <PayLine
                 quote={quote.quote}
@@ -631,16 +645,27 @@ function PayLine({
   ) : null;
 }
 
-/** A plan's volume picker, by KEY (the route prices it). */
+/**
+ * A plan's volume picker, by KEY (the route prices it). A chat option reads
+ * "about N a day" from the route's estimate, rounded down (Omer 06.12: the
+ * figure is the credits' estimate, never the key); with no estimate it reads
+ * its key. Voice reads its volume (the ai_voice copy is a later decision).
+ */
 export function VolumeSelect({
   label,
+  channel,
   options,
   value,
   onChange,
   testid,
 }: {
   readonly label: string;
-  readonly options: readonly { readonly key: string; readonly dailyVolume: number }[];
+  readonly channel: 'chat' | 'voice';
+  readonly options: readonly {
+    readonly key: string;
+    readonly dailyVolume: number;
+    readonly estimate: { readonly daily: number } | null;
+  }[];
   readonly value: string | null;
   readonly onChange: (key: string | null) => void;
   readonly testid: string;
@@ -658,7 +683,11 @@ export function VolumeSelect({
         <option value="">{t('planDefault')}</option>
         {options.map((option) => (
           <option key={option.key} value={option.key}>
-            {t('perDay', { count: option.dailyVolume })}
+            {channel === 'voice'
+              ? t('perDay', { count: option.dailyVolume })
+              : option.estimate
+                ? t('perDayAbout', { count: Math.floor(option.estimate.daily) })
+                : option.key}
           </option>
         ))}
       </select>

@@ -350,6 +350,7 @@
     "voiceVolume": "Voice calls a business day",
     "planDefault": "The plan's default",
     "perDay": "{count} a day",
+    "perDayAbout": "About {count} a day",
     "quoting": "Asking for the price…",
     "quoteRefused": {
       "plan_gone": "That plan is no longer available. Choose another.",
@@ -369,6 +370,8 @@
       "total": "Recurring total",
       "per": "{amount} {interval, select, year {a year} other {a month}}",
       "credits": "Included credits",
+      "chats": "Estimated chat conversations",
+      "chatsValue": "About {monthly} a month, {daily} a business day",
       "notChargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
       "annual": "Annual discount",
       "annualOff": "{percent}% off 12 months"

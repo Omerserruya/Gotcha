@@ -146,9 +146,18 @@ describe('★ loadCreateOptions', () => {
             chatVolumeEnabled: true,
             voiceVolumeEnabled: false,
             chatOptions: [
-              { key: 'chat_50', dailyVolume: 50, additionalCredits: 0, additionalPrice: '100' },
+              // billing 280bea284: each chat option carries its estimate.
+              {
+                key: 'chat_50',
+                dailyVolume: 50,
+                additionalCredits: 0,
+                additionalPrice: '100',
+                estimate: { monthly: 2000, daily: 80 },
+              },
             ],
-            voiceOptions: [],
+            voiceOptions: [
+              { key: 'voice_10', dailyVolume: 10, additionalCredits: 0, additionalPrice: '0' },
+            ],
           },
         ],
       },
@@ -162,8 +171,11 @@ describe('★ loadCreateOptions', () => {
           name: 'Growth',
           chatVolumeEnabled: true,
           voiceVolumeEnabled: false,
-          chatOptions: [{ key: 'chat_50', dailyVolume: 50 }],
-          voiceOptions: [],
+          chatOptions: [
+            { key: 'chat_50', dailyVolume: 50, estimate: { monthly: 2000, daily: 80 } },
+          ],
+          // Voice has no estimate: null, and the option still reads.
+          voiceOptions: [{ key: 'voice_10', dailyVolume: 10, estimate: null }],
           includedCredits: 10000,
         },
       ],

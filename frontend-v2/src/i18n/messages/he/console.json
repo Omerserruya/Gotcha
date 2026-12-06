@@ -350,6 +350,7 @@
     "voiceVolume": "שיחות קוליות ביום עסקים",
     "planDefault": "ברירת המחדל של התוכנית",
     "perDay": "{count} ביום",
+    "perDayAbout": "בערך {count} ביום",
     "quoting": "מבקשים את המחיר…",
     "quoteRefused": {
       "plan_gone": "התוכנית הזו כבר לא זמינה. בחרו אחרת.",
@@ -369,6 +370,8 @@
       "total": "סכום חוזר",
       "per": "{amount} {interval, select, year {לשנה} other {לחודש}}",
       "credits": "קרדיטים כלולים",
+      "chats": "שיחות צ׳אט משוערות",
+      "chatsValue": "בערך {monthly} בחודש, {daily} ביום עסקים",
       "notChargeable": "עדיין אי אפשר לגבות תשלומים במטבע של התוכנית הזו, ולכן אי אפשר ליצור עליה ארגון.",
       "annual": "הנחה שנתית",
       "annualOff": "{percent}% הנחה על 12 חודשים"
