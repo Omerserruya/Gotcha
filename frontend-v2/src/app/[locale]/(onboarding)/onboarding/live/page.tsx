@@ -43,7 +43,10 @@ export default async function Page({
           reachable.map((each) => channelName(each, tc) ?? each),
           locale,
         );
-  const goLive = <GoLiveStep reach={reach} current={saved?.employee ?? null} preview={preview} />;
+  // Keyed: the client steps draw it beside their own children, and React's dev check asks a key of a server element there.
+  const goLive = (
+    <GoLiveStep key="go-live" reach={reach} current={saved?.employee ?? null} preview={preview} />
+  );
   return (
     <OnboardingShell step="live" screen="live" preview={preview}>
       {facts.ok ? (

@@ -275,19 +275,16 @@ function Card({
         </p>
       ) : (
         <>
-          <p className={styles.qStatement} data-testid="fact-statement">
-            <bdi>{card.statement}</bdi>
+          {/* The whole line is the store's words: its own direction, whatever the screen's language. */}
+          <p className={styles.qStatement} dir="auto" data-testid="fact-statement">
+            {card.statement}
           </p>
           {card.details.length ? (
             <dl className={styles.qDetails} data-testid="fact-details">
               {card.details.map((row) => (
                 <div key={row.label}>
-                  <dt>
-                    <bdi>{row.label}</bdi>
-                  </dt>
-                  <dd>
-                    <bdi>{row.value}</bdi>
-                  </dd>
+                  <dt dir="auto">{row.label}</dt>
+                  <dd dir="auto">{row.value}</dd>
                 </div>
               ))}
             </dl>

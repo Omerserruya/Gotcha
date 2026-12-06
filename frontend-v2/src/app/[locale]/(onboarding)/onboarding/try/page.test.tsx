@@ -9,7 +9,9 @@ const pages = {
   learned: (await import('../learned/page')).default,
 };
 
-beforeEach(() => redirect.mockReset());
+beforeEach(() => {
+  redirect.mockReset();
+});
 
 describe.each(Object.entries(pages))('★★ /onboarding/%s', (_, Page) => {
   it('lands on /live; a preview stays one', async () => {
