@@ -303,7 +303,7 @@
       "install": "Install GOTCHA on {shop}",
       "linkReady": "Your private install link is ready.",
       "linkReadyUntil": "The link works until {day}.",
-      "linkExpired": "The install link for {shop} has expired. Contact us and we’ll send a new one.",
+      "linkExpired": "The install link for {shop} has expired. You can ask for a new one.",
       "revoked": "Access for {shop} was revoked. You can ask again for a store.",
       "unread": "We couldn’t check your request right now. Try again in a moment.",
       "error": {
@@ -314,7 +314,8 @@
         "private_apps_off": "Requests aren’t open right now. Try again later.",
         "forbidden": "You don’t have permission to connect systems.",
         "failed": "The request wasn’t sent. Try again."
-      }
+      },
+      "askAgain": "Ask for a new link"
     }
   },
   "systemCategory": {

@@ -155,7 +155,12 @@
     },
     "channels": "ערוצים",
     "connected": "מחובר",
-    "notConnected": "לא מחובר"
+    "notConnected": "לא מחובר",
+    "shopifyApp": {
+      "title": "אפליקציה פרטית של Shopify",
+      "unread": "לא הצלחנו לקרוא את האפליקציה הפרטית. טענו מחדש כדי לנסות שוב.",
+      "none": "אין לארגון הזה אפליקציה פרטית של Shopify."
+    }
   },
   "billingPanel": {
     "title": "חיוב",
@@ -436,7 +441,34 @@
     "confirmEmail": "נשלח קישור הקמה ל‑{email}.",
     "done": "{name} נוצר. תקופת הניסיון שלו התחילה.",
     "keepPlan": "להשאיר את התוכנית הנוכחית",
-    "creditsKeepHint": "השאירו ריק כדי להשתמש בקרדיטים של התוכנית."
+    "creditsKeepHint": "השאירו ריק כדי להשתמש בקרדיטים של התוכנית.",
+    "customApp": {
+      "open": "הוספת אפליקציה פרטית של Shopify",
+      "title": "חנות Shopify עם אפליקציה פרטית",
+      "intro": "לא חובה. אם כבר יצרתם לחנות אפליקציה מותאמת ב‑Partner Dashboard, הדביקו אותה כאן. קישור ההתקנה יישלח לבעלים במייל אחרי שיקבלו את ההזמנה.",
+      "shop": "כתובת החנות",
+      "shopHint": "מסתיימת ב‑myshopify.com",
+      "shopWrong": "צריך כתובת שמסתיימת ב‑myshopify.com, למשל your-store.myshopify.com.",
+      "clientId": "Client ID",
+      "clientIdWrong": "בין 8 ל‑128 אותיות באנגלית, ספרות, - או _.",
+      "clientSecret": "Client secret",
+      "clientSecretHint": "נשלח פעם אחת ולא מוצג שוב.",
+      "clientSecretWrong": "בין 8 ל‑256 תווים.",
+      "clientSecretAgain": "הסוד לא נשמר בדף. הקלידו אותו שוב.",
+      "installLink": "קישור ההתקנה",
+      "installLinkHint": "מה‑Partner Dashboard, מתחיל ב‑https://admin.shopify.com/. הקישור בתוקף 7 ימים.",
+      "installLinkWrong": "צריך להדביק את הקישור מה‑Partner Dashboard. הוא מתחיל ב‑https://admin.shopify.com/",
+      "remove": "הסרת האפליקציה",
+      "confirm": "האפליקציה הפרטית של {shop} תישמר, וקישור ההתקנה יישלח לבעלים במייל אחרי שיקבלו את ההזמנה.",
+      "refused": {
+        "invalid_shop_domain": "השרת לא קיבל את כתובת החנות. שום דבר לא נוצר.",
+        "invalid_client_id": "השרת לא קיבל את ה‑Client ID. שום דבר לא נוצר.",
+        "invalid_client_secret": "השרת לא קיבל את ה‑Client secret. שום דבר לא נוצר.",
+        "invalid_install_link": "השרת לא קיבל את קישור ההתקנה. שום דבר לא נוצר.",
+        "client_id_in_use": "ה‑Client ID הזה כבר שייך לאפליקציה של ארגון אחר. שום דבר לא נוצר.",
+        "shop_in_use": "החנות {shop} כבר שייכת לארגון אחר ב‑GOTCHA. שום דבר לא נוצר."
+      }
+    }
   },
   "edit": {
     "reason": "סיבה (נשמרת עם השינוי)",
@@ -913,7 +945,8 @@
       "requested": "ממתינה לקישור",
       "link_sent": "הקישור נשלח",
       "installed": "הותקנה",
-      "revoked": "בוטלה"
+      "revoked": "בוטלה",
+      "expired": "הקישור פג"
     },
     "requestedOn": "התבקשה ב‑{day}",
     "expiresOn": "הקישור בתוקף עד {day}",
@@ -959,7 +992,9 @@
       "invalid_client_secret": "ה‑Client secret לא תקין: בין 8 ל‑256 תווים.",
       "client_id_in_use": "ה‑Client ID הזה כבר שייך לאפליקציה אחרת כאן. כדאי לבדוק שהודבקה האפליקציה של החנות הזו."
     },
-    "notEmailed": "נשמר, אבל המייל לא נשלח. אפשר לשלוח שוב דרך ״קישור חדש״."
+    "notEmailed": "נשמר, אבל המייל לא נשלח. אפשר לשלוח שוב דרך ״קישור חדש״.",
+    "expiredOn": "פג ב‑{day}",
+    "waitingForOwner": "הקישור יישלח במייל כשהבעלים יקבלו את ההזמנה."
   },
   "terms": {
     "title": "תנאי חיוב",

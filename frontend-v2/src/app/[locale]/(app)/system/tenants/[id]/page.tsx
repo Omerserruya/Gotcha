@@ -3,12 +3,14 @@ import { getTranslations } from 'next-intl/server';
 import { billingWritesEnabled } from '@/api/client/billing-writes';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { loadTenant } from '@/features/console/load-tenant';
+import { loadShopifyPrivateApps } from '@/features/console/load-shopify-private-apps';
 import { loadCreateOptions } from '@/features/console/load-tenants';
 import { TenantControls } from '@/features/console/TenantControls';
 import { TenantCoupons } from '@/features/console/TenantCoupons';
 import { TenantFacts } from '@/features/console/TenantFacts';
 import { TenantDelete } from '@/features/console/TenantDelete';
 import { TenantMembers } from '@/features/console/TenantMembers';
+import { TenantShopifyApp } from '@/features/console/TenantShopifyApp';
 import { TenantTermsEdit } from '@/features/console/TenantTermsEdit';
 import { SupportEnter } from '@/features/support/SupportEnter';
 import { pageMetadata } from '@/shell/page-metadata';
@@ -35,11 +37,12 @@ export default async function Page({
   if ((await requireConsole()) !== 'open') return null;
   const { id } = await params;
   const { support } = await searchParams;
-  const [t, nav, data, options] = await Promise.all([
+  const [t, nav, data, options, shopifyApps] = await Promise.all([
     getTranslations('console.detail'),
     getTranslations('console.sections'),
     loadTenant(id),
     loadCreateOptions(),
+    loadShopifyPrivateApps(),
   ]);
   const back = { href: '/system/tenants', label: nav('tenants') };
 
@@ -87,6 +90,8 @@ export default async function Page({
           plans: data.plans,
         }}
       />
+      {/* The private Shopify app, pasted at create or asked by the store (Supervisor 06.12). */}
+      <TenantShopifyApp tenantId={tenant.id} read={shopifyApps} />
       <TenantMembers tenantId={tenant.id} members={tenant.users} />
       <TenantDelete tenantId={tenant.id} name={tenant.name} slug={tenant.slug} />
     </SettingsSection>

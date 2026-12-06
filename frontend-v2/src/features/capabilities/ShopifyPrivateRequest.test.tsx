@@ -88,6 +88,27 @@ describe('★★ a request made: its state, said', () => {
     expect(screen.queryByTestId('shopify-private-install')).toBeNull();
   });
 
+  it('★ expired: a new link for the same store in one press, then "requested" (Backend 06.12)', async () => {
+    requestShopifyPrivateApp.mockResolvedValue({ ok: true, request: req() });
+    draw(req({ status: 'link_sent' }));
+    expect(screen.getByTestId('shopify-private-sent')).toHaveTextContent(
+      'The install link for my-store.myshopify.com has expired. You can ask for a new one.',
+    );
+    expect(screen.queryByTestId('shopify-private-address')).toBeNull();
+    expect(requestShopifyPrivateApp).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId('shopify-private-again'));
+    expect(requestShopifyPrivateApp).toHaveBeenCalledWith('my-store.myshopify.com');
+    expect(screen.getByTestId('shopify-private-sent')).toHaveAttribute('data-state', 'requested');
+  });
+
+  it('expired, the ask refused: said beside the button, which stays', async () => {
+    requestShopifyPrivateApp.mockResolvedValue({ ok: false, reason: 'failed' });
+    draw(req({ status: 'link_sent' }));
+    await userEvent.click(screen.getByTestId('shopify-private-again'));
+    expect(screen.getByTestId('shopify-private-problem')).toHaveTextContent('The request wasn');
+    expect(screen.getByTestId('shopify-private-again')).toBeEnabled();
+  });
+
   it('revoked: said, and a store can be asked for again', () => {
     draw(req({ status: 'revoked' }));
     expect(screen.getByTestId('shopify-private-revoked')).toBeInTheDocument();

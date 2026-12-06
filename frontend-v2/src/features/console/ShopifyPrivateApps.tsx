@@ -5,6 +5,7 @@ import { useState, useTransition } from 'react';
 
 import {
   ENTITLEMENTS,
+  isLinkExpired,
   isShopifyInstallLink,
   type ConsoleRefusal,
   type ConsoleRequest,
@@ -126,7 +127,11 @@ function SettingsCard({ settings }: { readonly settings: PrivateAppsSettings }) 
 
 type Step = 'link' | 'newLink' | 'revoke' | 'grant';
 
-function RequestRow({
+/**
+ * One workspace's private app, its status and its steps - on this page and on
+ * the organization's own page (Supervisor 06.12).
+ */
+export function RequestRow({
   request,
   manual,
 }: {
@@ -161,10 +166,18 @@ function RequestRow({
         });
   };
   const known = ['requested', 'link_sent', 'installed', 'revoked'].includes(request.status);
+  // Backend 06.12: expired is link_sent with linkExpiresAt behind now.
+  const expired = isLinkExpired(request, new Date());
+  // A console-made app's link goes out once the owner accepts the invite.
+  const waitingForOwner =
+    request.status === 'link_sent' && request.origin === 'console' && !request.linkEmailedAt;
 
   const steps: Step[] = [
-    ...(request.status === 'requested' ? (['link'] as const) : []),
-    ...(request.status === 'link_sent' ? (['newLink'] as const) : []),
+    // A row asked again after its link expired keeps its app: only a new link (Backend 06.12).
+    ...(request.status === 'requested' && !request.clientId ? (['link'] as const) : []),
+    ...(request.status === 'link_sent' || (request.status === 'requested' && request.clientId)
+      ? (['newLink'] as const)
+      : []),
     ...(request.status === 'link_sent' || request.status === 'installed'
       ? (['revoke'] as const)
       : []),
@@ -208,12 +221,16 @@ function RequestRow({
         <span className={styles.slug}>{workspace}</span>
       </div>
       <p className={styles.quiet} data-testid={`shopify-app-${id}-status`}>
-        {known ? t(`status.${request.status as 'requested'}`) : request.status}
+        {expired
+          ? t('status.expired')
+          : known
+            ? t(`status.${request.status as 'requested'}`)
+            : request.status}
         {request.requestedAt && day(request.requestedAt)
           ? ` · ${t('requestedOn', { day: day(request.requestedAt)! })}`
           : null}
         {request.status === 'link_sent' && day(request.linkExpiresAt)
-          ? ` · ${t('expiresOn', { day: day(request.linkExpiresAt)! })}`
+          ? ` · ${t(expired ? 'expiredOn' : 'expiresOn', { day: day(request.linkExpiresAt)! })}`
           : null}
         {request.status === 'installed' && day(request.installedAt)
           ? ` · ${t('installedOn', { day: day(request.installedAt)! })}`
@@ -225,6 +242,11 @@ function RequestRow({
           </>
         ) : null}
       </p>
+      {waitingForOwner ? (
+        <p className={styles.quiet} data-testid={`shopify-app-${id}-waiting`}>
+          {t('waitingForOwner')}
+        </p>
+      ) : null}
 
       {open === null ? (
         <div className={styles.controlRow}>

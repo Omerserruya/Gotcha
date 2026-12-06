@@ -31,6 +31,8 @@ const row = (over: Partial<ConsoleRequest> = {}): ConsoleRequest => ({
   linkSentAt: null,
   revokedAt: null,
   clientId: null,
+  origin: null,
+  linkEmailedAt: null,
   ...over,
 });
 const LINK = 'https://admin.shopify.com/oauth/install_custom_app?client_id=cid';
@@ -180,5 +182,55 @@ describe('★ the switch, and the unread states', () => {
     expect(screen.getByTestId('shopify-apps-settings-unread')).toBeInTheDocument();
     expect(screen.getByTestId('shopify-apps-requests-unread')).toBeInTheDocument();
     expect(screen.queryByTestId('shopify-apps-requests-none')).toBeNull();
+  });
+});
+
+describe('★ Backend 06.12: expired, waiting for the owner, a requested row that has its app', () => {
+  it('a link_sent link behind today reads expired, with its date; new link stays', () => {
+    draw([
+      row({ status: 'link_sent', linkExpiresAt: '2020-01-02T23:59:59.000Z', clientId: 'cid12345' }),
+    ]);
+    const status = screen.getByTestId('shopify-app-t1-status');
+    expect(status).toHaveTextContent('Link expired');
+    expect(status).toHaveTextContent(
+      'Link expired · asked 11/22/2026 · expired on 1/2/2020 · Client ID cid12345',
+    );
+    expect(status).not.toHaveTextContent('Link sent');
+    expect(screen.getByTestId('shopify-app-t1-newLink')).toBeInTheDocument();
+  });
+
+  it('a link ahead of today is sent, never expired', () => {
+    draw([row({ status: 'link_sent', linkExpiresAt: '2099-01-02T23:59:59.000Z' })]);
+    const status = screen.getByTestId('shopify-app-t1-status');
+    expect(status).toHaveTextContent('Link sent');
+    expect(status).toHaveTextContent('link valid until 1/2/2099');
+    expect(status).not.toHaveTextContent('expired');
+  });
+
+  it('a console-made link not emailed yet says it waits for the owner', () => {
+    draw([row({ status: 'link_sent', origin: 'console', linkEmailedAt: null })]);
+    expect(screen.getByTestId('shopify-app-t1-waiting')).toHaveTextContent(
+      'The link is emailed once the owner accepts the invite.',
+    );
+  });
+
+  it.each([
+    ['emailed', { origin: 'console' as const, linkEmailedAt: '2026-12-06T10:00:00.000Z' }],
+    ['a merchant request', { origin: 'merchant' as const, linkEmailedAt: null }],
+  ])('%s: no waiting line', (_, over) => {
+    draw([row({ status: 'link_sent', ...over })]);
+    expect(screen.queryByTestId('shopify-app-t1-waiting')).toBeNull();
+  });
+
+  it('asked again after expiry, with its app kept: a new link, never the paste again', async () => {
+    draw([row({ status: 'requested', clientId: 'cid12345' })]);
+    expect(screen.queryByTestId('shopify-app-t1-link')).toBeNull();
+    await userEvent.click(screen.getByTestId('shopify-app-t1-newLink'));
+    expect(screen.queryByTestId('shopify-app-t1-client-secret')).toBeNull();
+    await userEvent.type(screen.getByTestId('shopify-app-t1-install-link'), LINK);
+    await userEvent.click(screen.getByTestId('shopify-app-t1-next'));
+    expect(sendShopifyCustomAppNewLink).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId('shopify-app-t1-go'));
+    expect(sendShopifyCustomAppNewLink).toHaveBeenCalledWith('t1', LINK, '');
   });
 });

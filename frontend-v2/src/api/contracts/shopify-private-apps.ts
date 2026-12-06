@@ -56,6 +56,19 @@ export function myshopifyOf(raw: string): string | null {
   return MYSHOPIFY.test(value) ? value : null;
 }
 
+/**
+ * An app's client id as the link route takes it (ai shopify-custom-app.ts
+ * `/link`): 8 to 128 letters, digits, `-` or `_`, trimmed.
+ */
+export const CLIENT_ID = /^[A-Za-z0-9_-]{8,128}$/;
+export const isClientId = (raw: string) => CLIENT_ID.test(raw.trim());
+
+/** A client secret as the link route takes it: 8 to 256 characters, trimmed. */
+export const isClientSecret = (raw: string) => {
+  const value = raw.trim();
+  return value.length >= 8 && value.length <= 256;
+};
+
 /** Only Shopify's own admin page is a link we send a person to, or email. */
 export function isShopifyInstallLink(raw: string): boolean {
   try {
@@ -139,8 +152,29 @@ export const consoleRequestSchema = z.looseObject({
   revokedAt: when,
   /** The app's client id once one is stored. The secret is never sent. */
   clientId: z.string().nullable().catch(null).default(null),
+  /**
+   * Who started it (Backend 06.12): `console` - pasted when the organization
+   * was created; `merchant` - the store asked. `null`: an older billing, or a
+   * value we do not know.
+   */
+  origin: z.enum(['console', 'merchant']).nullable().catch(null).default(null),
+  /**
+   * When the install link was emailed. A console-made app's link is emailed
+   * only once the owner accepts the invite: `null` until then.
+   */
+  linkEmailedAt: when,
 });
 export type ConsoleRequest = z.infer<typeof consoleRequestSchema>;
+
+/**
+ * A link_sent row whose link has passed its date (Backend 06.12: expired is
+ * `linkExpiresAt < now` while link_sent). An unreadable date is not expired.
+ */
+export function isLinkExpired(row: ConsoleRequest, now: Date): boolean {
+  if (row.status !== 'link_sent' || !row.linkExpiresAt) return false;
+  const at = Date.parse(row.linkExpiresAt);
+  return Number.isFinite(at) && at < now.getTime();
+}
 
 /** The list, raw: `data` with `settings` beside it. Settings unread is `null`, not a default. */
 export const consoleListSchema = z.looseObject({

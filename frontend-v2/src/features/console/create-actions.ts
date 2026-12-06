@@ -13,6 +13,7 @@ import {
 import { consoleEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
+import { CUSTOM_APP_REFUSALS, type CustomAppRefusal } from './create-custom-app';
 import { selectionRefusal, type SelectionRefusal } from './selection-refusals';
 
 /** A discount on the plan's price (Omer 05.12): percent or a fixed amount, for N months or forever. */
@@ -99,6 +100,22 @@ export interface NewTenant {
   /** The workspace's language - its emails and its onboarding. The route defaults to "he". */
   readonly locale: 'he' | 'en';
   readonly billing: NewTenantBilling;
+  /**
+   * The store's private Shopify app, pasted at create (Backend 06.12). Left
+   * out entirely when there is none. Checked before anything is created; the
+   * link is emailed to the owner once they accept the invite.
+   * ★★ The secret goes one way: never logged, never read back.
+   */
+  readonly shopifyCustomApp?: NewCustomApp;
+}
+
+export interface NewCustomApp {
+  /** `<name>.myshopify.com`, as `myshopifyOf` made it. */
+  readonly shopDomain: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  /** https://admin.shopify.com/... ; valid 7 days (the route's default). */
+  readonly installLink: string;
 }
 
 export type CreateTenantResult =
@@ -108,6 +125,8 @@ export type CreateTenantResult =
    * a failure to create - "repair it on its page, never create it again".
    */
   | { readonly ok: false; readonly reason: 'setup_incomplete'; readonly tenantId: string | null }
+  /** The Shopify block was refused: nothing was created. */
+  | { readonly ok: false; readonly reason: 'custom_app'; readonly code: CustomAppRefusal }
   | {
       readonly ok: false;
       /** A selection refusal (PLAN.md 3.6) is said as the quote says it. */
@@ -143,15 +162,23 @@ export async function createTenant(input: NewTenant): Promise<CreateTenantResult
           tenantId: typeof tenant?.id === 'string' ? tenant.id : null,
         };
       }
-      if (cause.kind === 'conflict') return { ok: false, reason: 'slug_taken' };
       const code = codeOf(cause);
+      // By code first: a store or client id in use must never read as "slug taken".
+      if ((CUSTOM_APP_REFUSALS as readonly unknown[]).includes(code)) {
+        return { ok: false, reason: 'custom_app', code: code as CustomAppRefusal };
+      }
+      if (cause.kind === 'conflict') return { ok: false, reason: 'slug_taken' };
       if (code === 'poc_retired') return { ok: false, reason: 'poc_retired' };
       const refused = selectionRefusal(code);
       if (refused) return { ok: false, reason: refused };
       if (cause.kind === 'validation') return { ok: false, reason: 'invalid' };
       if (cause.kind === 'authorization') return { ok: false, reason: 'forbidden' };
     }
-    logger.warn('console.create_tenant_failed', { cause });
+    // ★★ Status and code alone: the request may carry the app's client secret.
+    logger.warn('console.create_tenant_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+      code: codeOf(cause),
+    });
     return { ok: false, reason: 'failed' };
   }
 }

@@ -20,6 +20,14 @@ vi.mock('@/shell/require-console', () => ({
 }));
 vi.mock('@/api/client/billing-writes', () => ({ billingWritesEnabled: () => writes.on }));
 vi.mock('@/features/console/load-tenant', () => ({ loadTenant }));
+vi.mock('@/features/console/load-shopify-private-apps', () => ({
+  loadShopifyPrivateApps: async () => ({ settings: null, requests: [] }),
+}));
+vi.mock('@/features/console/TenantShopifyApp', () => ({
+  TenantShopifyApp: ({ tenantId }: { tenantId: string }) => (
+    <div data-testid="tenant-shopify-app-stub">{tenantId}</div>
+  ),
+}));
 vi.mock('@/features/console/load-tenants', () => ({
   loadCreateOptions: async () => ({ plans: [], domains: ['ai'] }),
 }));
@@ -138,6 +146,8 @@ describe('★★ /system/tenants/[id]', () => {
       '/system/tenants',
     );
     const ids = ['facts', 'coupons', 'controls', 'terms-edit', 'members', 'delete'];
+    // Its private Shopify app (Supervisor 06.12), for this tenant.
+    expect(screen.getByTestId('tenant-shopify-app-stub')).toHaveTextContent('t1');
     for (const id of ids) expect(screen.getByTestId(id)).toBeInTheDocument();
     // The delete is the LAST card on the page.
     const cards = [...document.querySelectorAll('[data-testid]')].map((el) =>
