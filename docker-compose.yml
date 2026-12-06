@@ -771,6 +771,8 @@ services:
       dockerfile: services/notifications/Dockerfile
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/whatsapp_cc}
+      # The platform WhatsApp sender's stored token is decrypted here (platform-sender, 2026-12-06).
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       NODE_ENV: ${NODE_ENV:-development}
       PORT: ${NOTIFICATIONS_PORT:-4008}

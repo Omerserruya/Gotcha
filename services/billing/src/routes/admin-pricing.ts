@@ -38,11 +38,9 @@ import { syncCreditRows, createPlanVersion, publishPlanVersion } from "../servic
 import { publishEstimation } from "../services/estimation-publish.service";
 import { resolveAndValidatePlan } from "../services/paid-provisioning.service";
 import { quote as quotePricing } from "../services/pricing.service";
-import { ICOUNT_CAPABILITIES } from "../providers/capabilities";
 import { toDecimalString } from "@chatcenter/shared";
-import { consoleQuote, publicQuote, chargeAmountFor, ConsoleBillingRefusal, defaultPlanVersionId, editQuoteContext } from "../services/console-billing.service";
+import { consoleQuote, publicQuote, chargeAmountFor, ConsoleBillingRefusal, defaultPlanVersionId, editQuoteContext, chargeableCurrency } from "../services/console-billing.service";
 
-const CHARGEABLE_CURRENCIES = ICOUNT_CAPABILITIES.chargeCurrencies;
 
 
 const router = Router();
@@ -1014,6 +1012,7 @@ router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPe
       // The same override the console terms use, so the figures count it.
       monthlyCreditsOverride: req.body?.monthlyCreditsOverride ?? null,
     });
+    const chargeable = await chargeableCurrency(q.currency, toDecimalString(q.monthlyPrice));
     res.json({
       data: {
         planName: plan.name,
@@ -1023,10 +1022,10 @@ router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPe
         estimatedChatsDaily: q.estimate.chat.daily,
         estimatedCallsMonthly: q.estimate.voice.monthly,
         billingInterval: plan.billingInterval,
-        // Honest operational signal: cc/bill has no verified currency parameter,
-        // so a non-ILS plan cannot actually be charged yet.
-        chargeableToday: CHARGEABLE_CURRENCIES.includes(q.currency),
-        chargeable: CHARGEABLE_CURRENCIES.includes(q.currency),
+        // Charged in ILS: an ILS price as is, a USD price at the approved rate (chargeableCurrency, the payment
+        // path's own conversion). False only when no conversion is possible now.
+        chargeableToday: chargeable,
+        chargeable,
         ...publicQuote(consoleTerms!),
         // Edit screen only: the tenant's billing today (the same row as the console list).
         ...(req.body?.tenantId ? { current } : {}),
