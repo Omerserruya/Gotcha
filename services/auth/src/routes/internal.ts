@@ -10,9 +10,10 @@
  * it does not reach into Authentik itself.
  */
 import { Router } from "express";
-import { requireInternalKey } from "@chatcenter/shared";
+import { requireInternalKey, prisma, resolveAppPublicUrl } from "@chatcenter/shared";
 import { tenantAdminEntry } from "../services/invitation.service";
-import { sendPaymentSucceededEmail } from "../services/notification.service";
+import { sendPaymentSucceededEmail, sendShopifyCustomAppEmail } from "../services/notification.service";
+import { installLinkRecipients, customAppEmailLocale } from "../services/console-custom-app.service";
 
 const router = Router();
 
@@ -58,4 +59,50 @@ router.post("/internal/auth/payment-succeeded", async (req, res) => {
   }
 });
 
+/**
+ * The emails of a per-merchant Shopify custom app (2026-11-22; ai routes/shopify-custom-app.ts asks):
+ *   - request_notice: to SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL (unset: nothing sent, the console list remains);
+ *   - install_link: to EVERY active admin of the workspace (Omer, 2026-11-22), and to the person who asked
+ *     when they are not one, one email each (no address sees another).
+ * 200 with sent:false when there is nobody to send to; 500 when the mail itself failed.
+ */
+router.post("/internal/auth/shopify-custom-app-email", async (req, res) => {
+  const { kind, tenantId, userId, shopDomain, installLink, expiresAt, requestedAt } = req.body ?? {};
+  if ((kind !== "request_notice" && kind !== "install_link") || !tenantId || !shopDomain) {
+    return res.status(400).json({ error: "kind, tenantId and shopDomain required" });
+  }
+  try {
+    const tenant = await prisma.tenant.findUnique({ where: { id: String(tenantId) }, select: { name: true, defaultLocale: true } });
+    if (!tenant) return res.status(404).json({ error: "tenant_not_found" });
+    let recipients: string[] = [];
+    if (kind === "request_notice") {
+      const notify = (process.env.SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL || "").trim();
+      recipients = notify ? [notify] : [];
+    } else {
+      // The same recipients the invite acceptance sends a console-made link to (services/console-custom-app.service.ts).
+      recipients = await installLinkRecipients(String(tenantId), userId ? String(userId) : null);
+    }
+    if (!recipients.length) return res.json({ ok: true, sent: false, reason: "no_recipient" });
+    let consoleUrl = "";
+    try { consoleUrl = `${resolveAppPublicUrl()}/system/shopify-custom-apps`; } catch { consoleUrl = ""; }
+    let sent = 0;
+    for (const to of recipients) {
+      await sendShopifyCustomAppEmail({
+        kind, tenantId: String(tenantId), tenantName: tenant.name, shopDomain: String(shopDomain), to,
+        locale: customAppEmailLocale(tenant.defaultLocale),
+        installLink: typeof installLink === "string" ? installLink : undefined,
+        expiresAt: typeof expiresAt === "string" ? expiresAt : undefined,
+        requestedAt: typeof requestedAt === "string" ? requestedAt : undefined,
+        consoleUrl,
+      });
+      sent++;
+    }
+    return res.json({ ok: true, sent: true, recipients: sent });
+  } catch (err: any) {
+    console.error("[internal] shopify custom-app email failed:", err?.message);
+    return res.status(500).json({ error: "email_failed" });
+  }
+});
+
 export default router;
+

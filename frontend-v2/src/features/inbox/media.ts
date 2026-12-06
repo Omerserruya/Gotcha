@@ -205,3 +205,9 @@ export function isPlaceholderCaption(
  * list say a message's kind too, and the shell may not import a feature.
  */
 export { quoteOf, type QuoteKind } from '@/api/contracts/message-kind';
+
+/** A voice note's automatic transcript, trimmed; null when there is none or it is blank. */
+export function transcriptOf(message: Pick<InboxMessage, 'metadata'>): string | null {
+  const text = message.metadata?.transcript?.text?.trim();
+  return text ? text : null;
+}

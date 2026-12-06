@@ -118,7 +118,7 @@ export async function seedPricing(db: PrismaClient): Promise<void> {
         publishedBy: "seed",
       },
     });
-    console.log("  • PublicEstimationConfig seeded (8 credits/chat, 20 credits/call, 25 business days)");
+    console.log(`  • PublicEstimationConfig seeded (${ESTIMATION.chatCreditsPerEstimatedConversation} credits/chat, ${ESTIMATION.voiceCreditsPerEstimatedCall} credits/call, ${ESTIMATION.businessDaysPerMonth} business days)`);
   }
 
   // 4) Public plans, version 1.

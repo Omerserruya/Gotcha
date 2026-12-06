@@ -17,6 +17,14 @@ import { refundCharge, applyChargeback, applyRefundConfirmation } from "../servi
 import { provisionPoc, PocProvisioningRefused, POC_FEATURE_DOMAINS } from "../services/poc.service";
 import { auditTenantPlans } from "../services/tenant-plan-audit.service";
 import {
+  manualChangePlan,
+  manualSetEndDate,
+  manualSwitchToPoc,
+  manualAddCredits,
+  ManualEditRefused,
+  OPEN_CHECKOUT_STATES,
+} from "../services/manual-edit.service";
+import {
   provisionPaidTenant,
   resolveAndValidatePlan,
   ProvisioningRefused,
@@ -25,14 +33,34 @@ import { issueContinuationLink, revokeLinksForCheckout } from "../services/conti
 import { activateManualContract, manualContractsForTenant, ManualContractRefused } from "../services/manual-contract.service";
 import { emitBillingEvent } from "../lib/events";
 import { onShopifyConnected } from "../services/shopify-post-install.service";
-import { handleCommerceUninstall } from "../services/provider-subscription.service";
+import { handleCommerceUninstall, grantCustomAppEntitlements, revokeCustomAppEntitlements } from "../services/provider-subscription.service";
 import {
   getShopifyAccessSnapshot,
   serializeSnapshot,
 } from "../services/shopify-billing-state.service";
+import { provisionConsoleBilling, billingSummaries, ConsoleBillingRefusal, consoleQuote, publicQuote, defaultPlanVersionId, editQuoteContext } from "../services/console-billing.service";
 
 const router = Router();
 router.use("/internal/billing", requireInternalKey);
+
+/**
+ * Does this tenant have a checkout its customer could still complete?
+ * Asked by auth before a tenant delete and after a manual status change:
+ * checkouts are billing's table, so other services ask here instead of
+ * reading it (architecture-rules.test).
+ */
+router.get("/internal/billing/open-checkout/:tenantId", async (req, res) => {
+  try {
+    const open = await prisma.pendingCheckout.findFirst({
+      where: { tenantId: String(req.params.tenantId), status: { in: OPEN_CHECKOUT_STATES as any } },
+      select: { id: true },
+    });
+    res.json({ open: !!open });
+  } catch (err: any) {
+    console.error("[billing] open-checkout check failed:", err?.message);
+    res.status(500).json({ error: "open_checkout_check_failed" });
+  }
+});
 
 router.post("/internal/billing/ensure-entity", async (req, res) => {
   const { tenantId } = req.body ?? {};
@@ -212,6 +240,53 @@ router.post("/internal/billing/grant-credits", async (req, res) => {
   res.json({ ok: true, balance: await getBalance(tenantId) });
 });
 
+/**
+ * SYSTEM_ADMIN console: a manual plan, end-date, POC or credit edit that never
+ * charges - see manual-edit.service for every way it keeps renewal from doing
+ * so. The auth system console validates the body and audits the result; this
+ * owns the billing rules. A refusal is a 409 with a code the console shows.
+ */
+router.post("/internal/billing/manual-edit", async (req, res) => {
+  const b = req.body ?? {};
+  const { tenantId, action, actor, reason } = b;
+  if (!tenantId || typeof reason !== "string" || !reason.trim()) {
+    return res.status(400).json({ error: "tenantId and reason required" });
+  }
+  const date = (v: unknown) => (typeof v === "string" ? new Date(v) : null);
+  try {
+    let result;
+    if (action === "change_plan") {
+      result = await manualChangePlan({
+        tenantId, actor, reason,
+        planVersionId: b.planVersionId,
+        chatVolumeOptionKey: b.chatVolumeOptionKey ?? null,
+        voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null,
+        endsAt: date(b.endsAt),
+      });
+    } else if (action === "set_end_date") {
+      result = await manualSetEndDate({ tenantId, actor, reason, endsAt: date(b.endsAt) as Date });
+    } else if (action === "switch_to_poc") {
+      result = await manualSwitchToPoc({
+        tenantId, actor, reason,
+        credits: b.pocCredits,
+        expiresAt: date(b.pocExpiresAt) as Date,
+        features: Array.isArray(b.pocFeatureAreas) ? b.pocFeatureAreas : [],
+      });
+    } else if (action === "add_credits") {
+      result = await manualAddCredits({ tenantId, actor, reason, units: b.units });
+    } else {
+      return res.status(400).json({ error: "unknown_action" });
+    }
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    if (err instanceof ManualEditRefused) {
+      return res.status(409).json({ error: err.code, detail: err.detail ?? null });
+    }
+    console.error("[billing] manual edit failed:", err?.message ?? err);
+    res.status(500).json({ error: "manual_edit_failed" });
+  }
+});
+
 /** SYSTEM_ADMIN console: subscription + wallet snapshot for one tenant. */
 router.get("/internal/billing/summary", async (req, res) => {
   const tenantId = String(req.query.tenantId || "");
@@ -284,6 +359,53 @@ router.post("/internal/billing/provision-paid-tenant", async (req, res) => {
     const code = err instanceof ProvisioningRefused ? err.code : "provisioning_failed";
     res.status(400).json({ error: code, message: err?.message });
   }
+});
+
+/**
+ * Console billing (2026-12-05, Omer): create or edit a tenant's billing with a first charge date the system admin
+ * sets. The tenant service calls this from POST /api/system/tenants and PATCH /api/system/tenants/:id/billing.
+ */
+router.post("/internal/billing/console-billing", async (req, res) => {
+  const b = req.body ?? {};
+  if (!b.tenantId || !b.actor || (b.action !== "create" && b.action !== "edit")) return res.status(400).json({ error: "tenantId, actor and action required", code: "bad_request" });
+  try {
+    const result = await provisionConsoleBilling({
+      tenantId: String(b.tenantId), actor: String(b.actor), action: b.action,
+      planVersionId: b.planVersionId, billingInterval: b.billingInterval, chatVolumeOptionKey: b.chatVolumeOptionKey ?? null,
+      voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null, monthlyCreditsOverride: b.monthlyCreditsOverride ?? null,
+      trialDays: b.trialDays ?? null, firstChargeAt: b.firstChargeAt ?? null, discount: b.discount ?? null,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+    console.error("[billing][console] provisioning failed:", err?.message ?? err);
+    res.status(500).json({ error: "provisioning_failed", code: "provisioning_failed" });
+  }
+});
+
+/** The console quote for the tenant service: checks the terms before a tenant exists, and resolves the date. */
+router.post("/internal/billing/console-quote", async (req, res) => {
+  const b = req.body ?? {};
+  try {
+    const planVersionId = b.planVersionId || (b.defaultPlan ? await defaultPlanVersionId(b.tenantId ?? null) : "");
+    if (!planVersionId) return res.status(400).json({ error: "plan_not_found", code: "plan_not_found" });
+    const q = await consoleQuote({
+      tenantId: b.tenantId ?? null, planVersionId, billingInterval: b.billingInterval ?? "MONTHLY",
+      chatVolumeOptionKey: b.chatVolumeOptionKey ?? null, voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null,
+      monthlyCreditsOverride: b.monthlyCreditsOverride ?? null, trialDays: b.trialDays ?? null, firstChargeAt: b.firstChargeAt ?? null, discount: b.discount ?? null,
+    });
+    const current = b.tenantId ? await editQuoteContext(String(b.tenantId), q) : undefined;
+    res.json({ ok: true, data: { ...publicQuote(q), ...(b.tenantId ? { current } : {}) } });
+  } catch (err: any) {
+    if (err instanceof ConsoleBillingRefusal) return res.status(err.status).json({ error: err.code, code: err.code, ...(err.detail ?? {}) });
+    res.status(500).json({ error: "quote_failed", code: "quote_failed" });
+  }
+});
+
+/** The console list's billing columns, for the tenant service (no cross-service table reads). */
+router.post("/internal/billing/billing-summaries", async (req, res) => {
+  const ids = Array.isArray(req.body?.tenantIds) ? req.body.tenantIds.map(String) : [];
+  res.json({ data: await billingSummaries(ids) });
 });
 
 /**
@@ -456,8 +578,27 @@ router.post("/internal/billing/shopify/connected", async (req, res) => {
  * Idempotent: an unknown or already-disconnected shop answers 200 with
  * `revoked: 0`. Shopify retries webhooks, and a retry must not be an error.
  */
+/**
+ * A store connected through a per-merchant custom app (2026-11-22): grant or revoke GOTCHA's own grant of
+ * the four Shopify capabilities. No provider is called.
+ */
+router.post("/internal/billing/shopify/custom-app/grant", async (req, res) => {
+  const tenantId = typeof req.body?.tenantId === "string" ? req.body.tenantId : "";
+  if (!tenantId) return res.status(400).json({ error: "tenantId required" });
+  const granted = await grantCustomAppEntitlements(tenantId, String(req.body?.by ?? "system"));
+  return res.json({ data: { granted } });
+});
+router.post("/internal/billing/shopify/custom-app/revoke", async (req, res) => {
+  const tenantId = typeof req.body?.tenantId === "string" ? req.body.tenantId : "";
+  if (!tenantId) return res.status(400).json({ error: "tenantId required" });
+  const revoked = await revokeCustomAppEntitlements(tenantId);
+  return res.json({ data: { revoked } });
+});
+
 router.post("/internal/billing/shopify/uninstalled", async (req, res) => {
-  const { externalShopId, shopDomain } = req.body ?? {};
+  // `tenantId` + `replaced` (App Review 132211): the workspace replaced this store; the lookup is
+  // then that workspace's own connection only, never another workspace's row for the same domain.
+  const { externalShopId, shopDomain, replaced, tenantId } = req.body ?? {};
   if (!externalShopId && !shopDomain) {
     return res.status(400).json({ error: "externalShopId or shopDomain required" });
   }
@@ -470,7 +611,7 @@ router.post("/internal/billing/shopify/uninstalled", async (req, res) => {
   let shopId: string | null = externalShopId ? String(externalShopId) : null;
   if (!shopId && shopDomain) {
     const conn = await prisma.commerceConnection.findFirst({
-      where: { platform: "SHOPIFY", shopDomain: String(shopDomain) },
+      where: { platform: "SHOPIFY", shopDomain: String(shopDomain), ...(typeof tenantId === "string" && tenantId ? { tenantId } : {}) },
       orderBy: { installedAt: "desc" },
       select: { externalShopId: true },
     });
@@ -483,8 +624,15 @@ router.post("/internal/billing/shopify/uninstalled", async (req, res) => {
     return res.json({ data: { tenantId: null, revoked: 0 } });
   }
 
-  const result = await handleCommerceUninstall({ platform: "SHOPIFY", externalShopId: shopId });
-  return res.json({ data: result });
+  try {
+    const result = await handleCommerceUninstall({ platform: "SHOPIFY", externalShopId: shopId, replaced: replaced === true });
+    return res.json({ data: result });
+  } catch (err: any) {
+    // A 500 reaches the ai webhook, which answers Shopify 500 so the
+    // uninstall is redelivered rather than lost (split billing 2026-10-28).
+    console.error("[billing][uninstall] failed:", err?.message);
+    return res.status(500).json({ error: "uninstall_failed" });
+  }
 });
 
 /** Current Shopify billing state for a workspace. Read-only. */

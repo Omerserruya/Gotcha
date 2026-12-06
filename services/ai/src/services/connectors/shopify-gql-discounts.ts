@@ -172,6 +172,53 @@ export async function listDiscounts(ctx: ShopifyCtx, limit: number): Promise<Dis
     .filter((d): d is DiscountSummary => d != null && d.code != null);
 }
 
+/**
+ * Automatic discounts (2026-11-30, promotions read live on a deal ask): applied at checkout with no code, so they
+ * are the store's public deals by definition. Only what a customer may be told: the title, Shopify's own summary,
+ * the status and dates. Basic, buy-X-get-Y and free-shipping automatic discounts; an app's own is listed by title.
+ */
+const AUTOMATIC_LIST = `
+  query GotchaAutomaticDiscounts($first: Int!, $after: String) {
+    automaticDiscountNodes(first: $first, after: $after) {
+      nodes {
+        id
+        automaticDiscount {
+          __typename
+          ... on DiscountAutomaticBasic { title status startsAt endsAt summary }
+          ... on DiscountAutomaticBxgy { title status startsAt endsAt summary }
+          ... on DiscountAutomaticFreeShipping { title status startsAt endsAt summary }
+          ... on DiscountAutomaticApp { title status startsAt endsAt }
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export interface AutomaticDiscountSummary {
+  id: number | null;
+  title: string | null;
+  summary: string | null;
+  /** "basic" | "bxgy" | "free_shipping" | "app". */
+  kind: string;
+  status: string | null;
+  starts_at: string | null;
+  ends_at: string | null;
+}
+
+export async function listAutomaticDiscounts(ctx: ShopifyCtx, limit: number): Promise<AutomaticDiscountSummary[]> {
+  const rows = await paginate<any>(ctx, AUTOMATIC_LIST, {}, "automaticDiscountNodes", limit);
+  const kinds: Record<string, string> = { DiscountAutomaticBasic: "basic", DiscountAutomaticBxgy: "bxgy", DiscountAutomaticFreeShipping: "free_shipping", DiscountAutomaticApp: "app" };
+  return rows.map((n: any) => {
+    const d = n?.automaticDiscount;
+    if (!d) return null;
+    return {
+      id: numericId({ id: n?.id ?? undefined }), title: d.title ?? null, summary: d.summary ?? null,
+      kind: kinds[String(d.__typename)] ?? "other", status: d.status ? String(d.status).toLowerCase() : null,
+      starts_at: d.startsAt ?? null, ends_at: d.endsAt ?? null,
+    };
+  }).filter((d): d is AutomaticDiscountSummary => d != null);
+}
+
 export interface DiscountCreateOptions {
   code: string;
   percentage: number;

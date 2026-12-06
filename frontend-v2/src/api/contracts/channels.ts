@@ -93,6 +93,48 @@ export type ConnectionState = (typeof CONNECTION_STATES)[number];
  * `externalId` IS kept: it is the phone number or page handle the design
  * shows as the channel's identity, and it is public by nature.
  */
+export const channelHandlerSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('team') }),
+  z.object({ kind: z.literal('user'), userId: z.string().min(1), name: z.string().catch('') }),
+]);
+export type ChannelHandler = z.infer<typeof channelHandlerSchema>;
+
+/**
+ * ★★ What happens when the employee would hand over, per account (Omer,
+ * 30.11; Backend's final contract): `inbox` today's behaviour (the default),
+ * `message` hand over with the owner's message, `none` the employee keeps the
+ * conversation, `whatsapp` continue on WhatsApp on the primary number.
+ * `message` is kept when the mode moves away (null: never set);
+ * `whatsappAvailable` is the server's word on whether "whatsapp" can work here
+ * (never on a WhatsApp account). An unknown mode makes the whole value
+ * unreadable, and no picker is drawn: never a choice nobody made.
+ */
+export const HANDOVER_MODES = ['inbox', 'message', 'none', 'whatsapp'] as const;
+export type HandoverMode = (typeof HANDOVER_MODES)[number];
+export const MAX_CHANNEL_HANDOVER_MESSAGE = 500;
+/**
+ * The modes whose routing works today, so the only ones offered (Supervisor,
+ * 30.11): Backend ships the routing in phases (inbox and message, then none,
+ * then whatsapp) and says which in `availableModes`. Absent or unreadable:
+ * the first phase's two. An unknown name in the list is dropped, never the
+ * list. The saved mode is drawn even when it is not offered.
+ */
+export const DEFAULT_HANDOVER_MODES: readonly HandoverMode[] = ['inbox', 'message'];
+
+export const channelHandoverSchema = z.object({
+  mode: z.enum(HANDOVER_MODES),
+  message: z.string().nullish().catch(null),
+  whatsappAvailable: z.boolean().catch(false),
+  availableModes: z
+    .array(z.unknown())
+    .nullish()
+    .catch(null)
+    .transform((list): readonly HandoverMode[] =>
+      list ? HANDOVER_MODES.filter((mode) => list.includes(mode)) : DEFAULT_HANDOVER_MODES,
+    ),
+});
+export type ChannelHandover = z.infer<typeof channelHandoverSchema>;
+
 export const channelSchema = z.object({
   id: z.string().min(1),
   channel: z.enum(CHANNEL_TYPES).catch('WEBCHAT'),
@@ -126,6 +168,32 @@ export const channelSchema = z.object({
    * none". Checked with `typeof`, never for truthiness - 0 is a real answer.
    */
   conversationsInWindow: z.number().optional(),
+  /**
+   * Does the "personal and not relevant" classifier run on this account
+   * (Backend, 2026-11-18)? `null` where it never runs (web chat, Shopify live
+   * chat, voice, Slack): no switch. Absent (an older backend) reads as `null`
+   * too, so the list still parses and simply draws no switch.
+   */
+  relevanceFilterEnabled: z.boolean().nullish().catch(null),
+  /**
+   * ★ Who handles this account (Omer, 29.11; Backend's item 7): the whole team,
+   * or one person, who alone sees its conversations and gets their
+   * notifications. Absent (an older backend) or unreadable reads as no handler:
+   * no picker is drawn, never "the whole team" claimed for a value nobody sent.
+   */
+  handler: channelHandlerSchema.nullish().catch(null),
+  /**
+   * ★ What happens at a hand-over on this account (Omer, 30.11). Absent (an
+   * older backend) or unreadable: no picker, never "inbox" claimed.
+   */
+  handover: channelHandoverSchema.nullish().catch(null),
+  /**
+   * ★ I4 (Omer, 01.12; Backend): the template that reopens a conversation on
+   * this WhatsApp number once its 24 hours are over. `null` is GOTCHA's own
+   * (`gotcha_reopen`); ABSENT is an older backend, and draws no picker - never
+   * "GOTCHA's default" claimed for a value nobody sent.
+   */
+  reopenTemplateId: z.string().min(1).nullable().optional().catch(undefined),
 });
 
 export const channelsSchema = z.array(channelSchema);

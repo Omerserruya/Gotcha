@@ -156,3 +156,59 @@ export async function learnSpaces(intId: string, keys: readonly string[]): Promi
     return { ok: false, reason: 'failed' };
   }
 }
+
+// ── Product videos (ai 63cfd734b, 2026-12-02): one Drive folder, each video named as its product ──
+
+const videoFileSchema = z.object({
+  fileId: z.string().min(1),
+  name: z.string().catch('-'),
+  size: z.number().nullable().catch(null).default(null),
+  productId: z.string().nullable().catch(null).default(null),
+  productTitle: z.string().nullable().catch(null).default(null),
+  suggestion: z.string().nullable().catch(null).default(null),
+  why: z.enum(['none', 'several']).nullable().catch(null).default(null),
+});
+export type DriveVideoFile = z.infer<typeof videoFileSchema>;
+const videosSchema = z.object({
+  folderId: z.string().nullable().catch(null).default(null),
+  folderName: z.string().nullable().catch(null).default(null),
+  syncedAt: z.string().nullable().catch(null).default(null),
+  error: z.string().nullable().catch(null).default(null),
+  files: z.array(videoFileSchema).catch([]).default([]),
+});
+export type DriveVideos = z.infer<typeof videosSchema>;
+
+/**
+ * The videos folder and what in it matched a product. `'absent'`: the server has no such route yet (404, a frontend
+ * released before ai 63cfd734b) - not released is not unread, so nothing is offered. `null`: a real failure.
+ */
+export function readDriveVideos(intId: string): Promise<DriveVideos | 'absent' | null> {
+  return browserApi
+    .get({ endpoint: knowledgeEndpoints.driveVideos(intId), payload: videosSchema })
+    .catch((cause: unknown) =>
+      isApiError(cause) && cause.kind === 'not_found'
+        ? ('absent' as const)
+        : quiet('drive_videos')(cause),
+    );
+}
+
+/** Sets (or, with null, removes) the videos folder; the answer is the folder listed and matched. */
+export function saveDriveVideosFolder(
+  intId: string,
+  folder: { readonly id: string; readonly name: string } | null,
+): Promise<DriveVideos | null> {
+  return browserApi
+    .put({
+      endpoint: knowledgeEndpoints.driveVideos(intId),
+      payload: videosSchema,
+      body: { folderId: folder?.id ?? null, folderName: folder?.name ?? null },
+    })
+    .catch(quiet('drive_videos_save'));
+}
+
+/** Lists and matches the videos folder again. */
+export function refreshDriveVideos(intId: string): Promise<DriveVideos | null> {
+  return browserApi
+    .post({ endpoint: knowledgeEndpoints.driveVideosSync(intId), payload: videosSchema })
+    .catch(quiet('drive_videos_sync'));
+}

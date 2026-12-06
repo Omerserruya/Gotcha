@@ -1,9 +1,15 @@
 import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import { resolvePrincipal, AuthError } from "../lib/principal";
+import { mfaServerGate } from "./mfa-server-gate";
 import { readSessionCookie, resolvePrincipalFromSessionToken } from "../lib/session-principal";
 import { readSessionFlags } from "../lib/session-flags";
 import { prisma } from "../lib/prisma";
+import { resolveSupportPrincipal, SUPPORT_SESSION_HEADER } from "../lib/support-principal";
+import { supportDenial } from "../lib/support-deny";
+import { runWithRequestContext } from "../lib/request-context";
+import { SUPPORT_AUDIT_HEADER, supportAuditContextOf } from "../lib/support-audit";
+import type { JwtPayload } from "../lib/jwt";
 
 /**
  * The ACTIVE-tenant hint. Client-supplied, therefore never trusted as-is: both
@@ -21,6 +27,35 @@ function tenantHintOf(req: Request): string | null {
  * cookie and Bearer paths so the two cannot drift into answering differently
  * about the same rejection.
  */
+/** The support session id the BFF forwards, if any. */
+function supportSessionOf(req: Request): string | null {
+  const raw = req.headers[SUPPORT_SESSION_HEADER];
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 64 ? raw : null;
+}
+
+/**
+ * Support mode (2026-11-01), for the cookie and the Bearer front doors alike:
+ * the admin's OWN login is resolved first, without the tenant hint (they have
+ * no membership there), then the support session that lets THIS login act in
+ * that tenant. Refused otherwise, never a fallback to the admin's own tenant.
+ * Throws AuthError for the caller to answer.
+ */
+async function enterSupportMode(req: Request, res: Response, next: NextFunction, admin: JwtPayload, supportId: string): Promise<void> {
+  const principal = await resolveSupportPrincipal(admin, supportId, tenantHintOf(req));
+  const denied = supportDenial(req.method, req.originalUrl || req.url, req.body);
+  if (denied) {
+    res.status(403).json({ error: "Not available in support mode", code: denied });
+    return;
+  }
+  req.user = principal as any;
+  req.tenantId = principal.tenantId;
+  // Support mode counts the ADMIN's own MFA (a SYSTEM_ADMIN always needs it).
+  await mfaServerGate(req, res, () => runWithRequestContext(
+    { supportSessionId: principal.support!.sessionId, supportAdminUserId: principal.support!.adminUserId },
+    next,
+  ), principal.support!.adminUserId);
+}
+
 function respondToAuthFailure(res: Response, err: unknown): void {
   if (err instanceof AuthError) {
     // A valid credential whose subject has no GOTCHA user means the identity is
@@ -146,7 +181,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   if (bearer) {
     try {
       if (await tryInternalAuth(req, bearer)) {
-        next();
+        // Support mode reaches here through another service: attribution only.
+        const ctx = await supportAuditContextOf(req.headers[SUPPORT_AUDIT_HEADER], req.tenantId ?? null);
+        if (ctx) runWithRequestContext(ctx, next);
+        else next();
         return;
       }
     } catch {
@@ -160,10 +198,15 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const rawSession = readSessionCookie(req.headers.cookie, process.env);
     if (rawSession) {
       try {
+        const supportId = supportSessionOf(req);
+        if (supportId) {
+          await enterSupportMode(req, res, next, await resolvePrincipalFromSessionToken(rawSession, null), supportId);
+          return;
+        }
         const principal = await resolvePrincipalFromSessionToken(rawSession, tenantHintOf(req));
         req.user = principal as any;
         req.tenantId = principal.tenantId;
-        next();
+        await mfaServerGate(req, res, next, principal.userId);
         return;
       } catch (err) {
         // A presented-but-invalid session is a hard failure, never a silent
@@ -192,10 +235,15 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   }
 
   try {
+    const supportId = supportSessionOf(req);
+    if (supportId) {
+      await enterSupportMode(req, res, next, await resolvePrincipal(bearer, null), supportId);
+      return;
+    }
     const principal = await resolvePrincipal(bearer, tenantHintOf(req));
     req.user = principal as any;
     req.tenantId = principal.tenantId;
-    next();
+    await mfaServerGate(req, res, next, principal.userId);
   } catch (err) {
     respondToAuthFailure(res, err);
   }

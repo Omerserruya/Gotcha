@@ -33,27 +33,72 @@ import {
  * not something a business needs in order to serve somebody well.
  */
 
+export const FACT_CATEGORIES = [
+  "purchase_history",
+  "product_preference",
+  "service_issue",
+  "delivery_preference",
+  "communication_pattern",
+  "other",
+] as const;
+
+/** The most facts one customer's memory keeps. */
+export const MAX_FACTS = 8;
+
+export const CONFIDENCES = ["high", "medium", "low"] as const;
+const CONFIDENCE_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+export const MAX_FACT_TEXT = 240;
+export const MAX_SUMMARY = 600;
+
+/**
+ * A string over `max` cut at the last word boundary that fits (a hard cut only
+ * when one word is longer than the whole limit). Anything else is returned as
+ * is, for the schema to judge.
+ */
+export function cutAtWord(v: unknown, max: number): unknown {
+  if (typeof v !== "string") return v;
+  const s = v.trim();
+  if (s.length <= max) return s;
+  const head = s.slice(0, max + 1);
+  const at = head.search(/\s\S*$/);
+  const cut = at > 0 ? head.slice(0, at) : s.slice(0, max);
+  return cut.replace(/[\s,;:.\-]+$/, "");
+}
+
 const FactSchema = z.object({
+  // Too long is still a fact: cut at a word, never dropped.
   text: z
-    .string()
-    .min(3)
-    .max(240)
+    .preprocess((v) => cutAtWord(v, MAX_FACT_TEXT), z.string().min(3).max(MAX_FACT_TEXT))
     .describe("One durable observation, phrased in the past tense where it refers to an event"),
-  category: z.enum([
-    "purchase_history",
-    "product_preference",
-    "service_issue",
-    "delivery_preference",
-    "communication_pattern",
-    "other",
-  ]),
-  confidence: z.enum(["high", "medium", "low"]),
+  // A category the list does not have is still a fact worth keeping. Rejecting
+  // it threw away the customer's WHOLE memory (prod Smoovee 2026-11-13:
+  // "fulfillment_preference"), so it is filed under "other" instead.
+  category: z.enum(FACT_CATEGORIES).catch("other"),
+  // An off-list confidence ("certain", "very high") is the scale's middle.
+  confidence: z.enum(CONFIDENCES).catch("medium"),
 });
 
-const CustomerMemorySchema = z.object({
+/**
+ * More than MAX_FACTS is a long relationship, not a bad reply. Rejecting it
+ * threw away the customer's whole memory, so the list is cut to MAX_FACTS,
+ * most confident first (the model's order breaks ties).
+ */
+function capFacts(raw: unknown): unknown {
+  if (!Array.isArray(raw) || raw.length <= MAX_FACTS) return raw;
+  const rank = (f: any) => CONFIDENCE_RANK[f?.confidence] ?? 3;
+  return raw
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i)
+    .slice(0, MAX_FACTS)
+    .map((x) => x.f);
+}
+
+export const CustomerMemorySchema = z.object({
   /** Empty is a legitimate answer. Most short threads teach nothing durable. */
-  facts: z.array(FactSchema).max(8),
-  summary: z.string().max(600).optional(),
+  facts: z.preprocess(capFacts, z.array(FactSchema).max(MAX_FACTS)),
+  // null is "nothing to say", the same as leaving it out.
+  summary: z.preprocess((v) => (v == null ? undefined : cutAtWord(v, MAX_SUMMARY)), z.string().max(MAX_SUMMARY).optional()),
 });
 
 export type CustomerMemory = z.infer<typeof CustomerMemorySchema>;
@@ -85,6 +130,8 @@ medium = stated once, clearly
 low    = implied but reasonably supported. Do not go below this; omit instead.
 
 An empty facts array is a correct and common answer for a short or unremarkable conversation. Never invent facts to fill it.
+
+At most ${MAX_FACTS} facts, the most useful first. Each category is exactly one of: ${FACT_CATEGORIES.join(", ")}.
 
 Reply with ONLY a JSON object:
 {"facts":[{"text":"...","category":"purchase_history","confidence":"high"}],"summary":"..."}
@@ -136,7 +183,31 @@ export async function runCustomerLearningStage(args: {
   let skipped = 0;
   let failed = 0;
 
+  // Contacts the import marked personal (relevance.stage, 2026-11-22): no customer memory from a private chat.
+  // A failed read skips nobody: learning goes on as before the marks existed.
+  const personal = new Set<string>();
+  try {
+    const rows = await prisma.conversation.findMany({
+      where: {
+        tenantId, origin: "HISTORICAL_IMPORT", relevanceSource: "import", relevanceCategory: "personal",
+        id: { in: pending.map((p) => p.conversationId).filter((x): x is string => !!x) },
+      },
+      select: { id: true },
+    });
+    for (const c of rows) personal.add(c.id);
+  } catch (err) {
+    console.warn("[historical-intelligence] personal contacts unreadable, none skipped:", (err as Error)?.message);
+  }
+
   await mapLimited(pending, CONCURRENCY, async (customer) => {
+    if (customer.conversationId && personal.has(customer.conversationId)) {
+      await prisma.historicalCustomer.update({
+        where: { id: customer.id },
+        data: { learningStatus: "SKIPPED", learningError: "personal contact" },
+      });
+      skipped += 1;
+      return;
+    }
     if (!customer.conversationId || customer.inboundCount < MIN_INBOUND_MESSAGES) {
       await prisma.historicalCustomer.update({
         where: { id: customer.id },
@@ -244,9 +315,14 @@ export async function runCustomerLearningStage(args: {
   const analyzed = await prisma.historicalCustomer.count({
     where: { importId, tenantId, learningStatus: { not: "PENDING" } },
   });
+  // The total from the same rows. The identity stage's count can be short:
+  // history chunks still arriving after it ran add customers (prod GOTCHA
+  // 2026-11-10: 279 at identity, 310 rows by learning), and "310 of 279"
+  // is a counter nobody can read.
+  const total = await prisma.historicalCustomer.count({ where: { importId, tenantId } });
   await prisma.historicalImport.update({
     where: { id: importId },
-    data: { customersAnalyzed: analyzed },
+    data: { customersAnalyzed: analyzed, customersTotal: total },
   });
 
   const remaining = await prisma.historicalCustomer.count({

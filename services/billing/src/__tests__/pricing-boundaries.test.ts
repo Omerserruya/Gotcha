@@ -59,11 +59,17 @@ describe("layer B never reads layer A", () => {
 
 describe("changing a public estimate never touches money", () => {
   const admin = read(join(SRC, "routes/admin-pricing.ts"));
-  // The estimation publish handler, isolated from the rest of the router.
-  const publishBlock = admin.slice(
+  // The estimation publish handler, isolated from the rest of the router, plus the service it calls (shared with
+  // the operator script, scripts/publish-estimation.ts).
+  const routeBlock = admin.slice(
     admin.indexOf('router.post("/admin/pricing/estimation"'),
     admin.indexOf('// ── Credit packages'),
   );
+  const publishBlock = routeBlock + read(join(SRC, "services/estimation-publish.service.ts"));
+
+  it("the route publishes through the shared service", () => {
+    expect(routeBlock).toContain("publishEstimation(");
+  });
 
   it("writes only the estimation config", () => {
     expect(publishBlock).toContain("publicEstimationConfig.create");
@@ -196,14 +202,25 @@ describe("a plan's credit allowance cannot disagree with itself", () => {
   const admin = read(join(SRC, "routes/admin-pricing.ts"));
   const pricing = read(join(SRC, "services/pricing.service.ts"));
 
-  it("every route that writes an allowance rewrites the rows that describe it", () => {
+  // Creating and publishing a version live in a service the routes and the operator script share.
+  const versions = read(join(SRC, "services/plan-versions.service.ts"));
+
+  it.each([
+    ["routes/admin-pricing.ts", admin],
+    ["services/plan-versions.service.ts", versions],
+  ])("every place in %s that writes an allowance rewrites the rows that describe it", (_file, src) => {
     // Each `includedAiUnits:` write must be followed by a syncCreditRows call
     // before the next one, or that route leaves a stale split behind.
-    // `includedAiUnits: number` is a type annotation, not a write.
-    const writes = [...admin.matchAll(/includedAiUnits: (?!number)/g)].map((m) => m.index ?? 0);
-    const syncs = [...admin.matchAll(/syncCreditRows\(/g)].map((m) => m.index ?? 0);
+    // `includedAiUnits: number` is a type annotation, not a write; neither is a
+    // result object that READS the field back (`includedAiUnits: draft.`).
+    const writes = [...src.matchAll(/includedAiUnits: (?!number|draft\.)/g)].map((m) => m.index ?? 0);
+    const syncs = [...src.matchAll(/syncCreditRows\(/g)].map((m) => m.index ?? 0);
     const unsynced = writes.filter((at) => !syncs.some((s) => s > at && s - at < 4000));
     expect(unsynced, "an allowance is written with no syncCreditRows after it").toEqual([]);
+  });
+
+  it("the version service still writes an allowance, so the check above is exercised", () => {
+    expect([...versions.matchAll(/includedAiUnits: (?!number|draft\.)/g)].length).toBeGreaterThan(0);
   });
 
   it("the split can never be the only place the allowance lives", () => {

@@ -53,6 +53,15 @@
       "gone": "This question isn't here any more.",
       "not_learned": "Saved, but GOTCHA couldn't learn it yet - the question stays open. Try again.",
       "failed": "It wasn't saved. Try again."
+    },
+    "why": {
+      "import": "The answer is in an import waiting for your approval.",
+      "importTopic": "The answer is in an import waiting for your approval, under <topicText>{topic}</topicText>.",
+      "importAction": "Review the import",
+      "person": "{count, plural, =1 {Your team answered this once in the last {days} days, but GOTCHA hasn’t learned it.} other {Your team answered this # times in the last {days} days, but GOTCHA hasn’t learned it.}}",
+      "site": "It’s on your site, at <pageText>{page}</pageText>, but that page isn’t in what GOTCHA knows yet.",
+      "siteAction": "Add this page",
+      "nowhere": "It isn’t in anything GOTCHA can read yet."
     }
   },
   "sources": {
@@ -197,6 +206,33 @@
           "forbidden": "Only an admin can disconnect a knowledge source.",
           "failed": "{name} wasn't disconnected. Try again."
         }
+      },
+      "videos": {
+        "title": "Product videos",
+        "explain": "One Google Drive folder, each video named exactly as the product is named on your site. When a customer asks about that product, the bot sends the video.",
+        "choose": "Choose folder",
+        "change": "Change folder",
+        "refresh": "Refresh",
+        "remove": "Remove folder",
+        "use": "Use this folder",
+        "cancel": "Cancel",
+        "root": "My Drive",
+        "loading": "Loading folders",
+        "noFolders": "No folders here",
+        "foldersUnread": "Could not open the folder",
+        "matched": "{matched} of {total} videos match a product",
+        "sentFor": "Sent when a customer asks about:",
+        "none": "No product has this name.",
+        "closest": "Closest name on the site:",
+        "several": "More than one product has this name. Rename the file to the product's full name.",
+        "bigLink": "Over 16MB: sent as a link on WhatsApp.",
+        "empty": "No videos in this folder",
+        "readFailed": "The last read of the folder failed. The list below is the last one read.",
+        "problem": {
+          "save": "Saving failed, please try again",
+          "refresh": "Refresh failed, please try again"
+        },
+        "unread": "We couldn't read the videos folder just now."
       }
     },
     "connectedAlready": "Connected",
@@ -350,5 +386,58 @@
     "short": "Type at least 2 characters to search.",
     "long": "That's too long to search: up to 200 characters.",
     "failed": "Couldn't search just now. Try again in a moment."
+  },
+  "importReview": "{count, plural, one {One topic waiting for approval} other {# topics waiting for approval}}",
+  "learning": {
+    "title": "Daily learning",
+    "description": "Every night GOTCHA learns from your team’s replies: new knowledge and rules. Here’s what it learned each day, and you can undo it.",
+    "switch": {
+      "label": "Learn from the team’s replies every night",
+      "readOnly": "Only admins can change this."
+    },
+    "settingsFailed": "We couldn’t read whether daily learning is on. Try refreshing.",
+    "off": "Daily learning is off. Once you turn it on, what it learns shows here.",
+    "days": {
+      "title": "Days",
+      "failed": "We couldn’t read the list of days.",
+      "none": "Nothing has been learned yet.",
+      "items": "{count, plural, =0 {nothing learned} one {1 item} other {# items}}",
+      "conflicts": "{count, plural, one {1 conflict} other {# conflicts}}"
+    },
+    "dayFailed": "We couldn’t read this day. Try refreshing.",
+    "run": {
+      "running": "This day’s learning is still running.",
+      "failed": "This day’s learning didn’t finish.",
+      "done": "Learned from {count, plural, one {1 conversation} other {# conversations}}.",
+      "doneNoCount": "This day’s learning finished.",
+      "undo": "Undo everything learned this day",
+      "confirm": "{count, plural, one {Undo the item learned this day?} other {Undo all # items learned this day?}}",
+      "yes": "Yes, undo",
+      "back": "Back"
+    },
+    "kind": {
+      "knowledge": "Knowledge",
+      "rule": "Rule"
+    },
+    "item": {
+      "question": "Question:",
+      "employee": "Employee:",
+      "undo": "Undo"
+    },
+    "undone": "Undone.",
+    "empty": "Nothing was learned this day.",
+    "conflicts": {
+      "title": "Conflicts to review",
+      "lead": "The team’s answer differs from what’s already in the knowledge base. Nothing in it was changed.",
+      "new": "The new answer:",
+      "existing": "In the knowledge base:",
+      "open": "Open the knowledge base"
+    },
+    "skipped": "{count, plural, one {1 answer wasn’t added because it’s already there.} other {# answers weren’t added because they’re already there.}}",
+    "problem": {
+      "forbidden": "Only admins can change this.",
+      "gone": "This was already undone.",
+      "failed": "We couldn’t save this. Try again."
+    }
   }
 }

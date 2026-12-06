@@ -3,145 +3,143 @@
 import { useTranslations } from 'next-intl';
 import { useEffect, useRef, useState, useTransition } from 'react';
 
-import { useRouter } from '@/i18n/navigation';
+import { CUSTOM_APP_MODE, type MerchantRequest } from '@/api/contracts/shopify-private-apps';
+import type { ConnectFlow } from '@/api/endpoints/registry';
+import { Link, useRouter } from '@/i18n/navigation';
 
 import {
-  claimShopifyInstall,
   startShopifyInstall,
   verifyShopifyBilling,
   type ShopifyBillingCheck,
-  type ShopifyClaim,
+  type ShopifyStart,
 } from './shopify-actions';
 import styles from './Capabilities.module.css';
+import { ShopifyPrivateRequest } from './ShopifyPrivateRequest';
 
 /**
  * 10's "Connect Shopify" (backend 98676242). No store is typed - Shopify
  * picks it. Read BEFORE the button: a listing that is not public yet is a
  * sentence (and the operator's help link), never a button that does nothing.
+ *
+ * ★ GOTCHA Core first (Omer, 2026-10-28): a store can be connected only once
+ * Core is paid. The server decides (`core.allowsShopifyConnect`, the rule
+ * the claim enforces) and the button waits on its word; if the word was not
+ * read, the button stays and the server's 402 `core_plan_required` is said.
  */
 export function ShopifyConnect({
-  mode,
-  helpUrl,
+  mode = null,
+  helpUrl = null,
+  connectAllowed = null,
+  flow = 'redesign_studio',
+  reconnect = false,
+  customAppRequest = null,
 }: {
-  /** `null`: availability was not read. */
-  readonly mode: string | null;
-  readonly helpUrl: string | null;
+  /** Private apps (2026-11-22), on mode custom_app_request: this workspace's request. */
+  readonly customAppRequest?: MerchantRequest | null | undefined;
+  /** Kept for callers; the button no longer waits on the listing mode (App Review 132211). */
+  readonly mode?: string | null;
+  readonly helpUrl?: string | null;
+  readonly connectAllowed?: boolean | null;
+  readonly flow?: ConnectFlow;
+  /** A DISCONNECTED or broken store: "Reconnect", to the same start. */
+  readonly reconnect?: boolean;
 }) {
   const t = useTranslations('capabilities.shopify');
-  const [failed, setFailed] = useState<'forbidden' | 'failed' | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const tc = useTranslations('billing.connector');
 
-  if (mode !== 'listing') {
+  if (connectAllowed === false) {
     return (
-      <p className={styles.connectNote} data-testid="shopify-not-published">
-        {mode === null ? t('unread') : t('startsInShopify')}{' '}
-        {helpUrl && mode !== null ? (
-          <a href={helpUrl} target="_blank" rel="noopener noreferrer" data-testid="shopify-help">
-            {t('help')}
-          </a>
-        ) : null}
+      <p className={styles.connectNote} data-testid="shopify-core-first">
+        {tc('coreFirst')}{' '}
+        <Link href="/settings/billing/plan" data-testid="shopify-core-first-link">
+          {tc('coreFirstLink')}
+        </Link>
       </p>
     );
   }
+
+  // Before the listing is live: a new store asks for its private app (a store held here reconnects).
+  if (mode === CUSTOM_APP_MODE && !reconnect) {
+    return <ShopifyPrivateRequest request={customAppRequest} />;
+  }
+
+  /*
+   * ★★ ALWAYS A REAL BUTTON (App Review 132211, 2.1.1): /install/start ends on
+   * a Shopify page whatever the listing's state, so "installation starts in
+   * Shopify" in words alone is gone - Connect, or Reconnect, starts it here.
+   */
   return (
     <div className={styles.connectFoot}>
-      <button
-        type="button"
-        className={styles.connectButton}
-        disabled={isPending}
-        data-testid="shopify-start"
-        onClick={() => {
-          setFailed(null);
-          startTransition(async () => {
-            const result = await startShopifyInstall();
-            if (result.ok) window.location.assign(result.url);
-            else setFailed(result.reason);
-          });
-        }}
-      >
-        {isPending ? t('opening') : t('connect')}
-      </button>
-      {failed ? (
-        <span className={styles.connectProblem} role="alert" data-testid="shopify-problem">
-          {t(`error.${failed}`)}
-        </span>
-      ) : (
-        <span className={styles.connectNote}>{t('note')}</span>
-      )}
+      <ShopifyStartButton
+        label={reconnect ? t('reconnect') : t('connect')}
+        flow={flow}
+        testId="shopify-start"
+        helpUrl={helpUrl}
+      />
     </div>
   );
 }
 
 /**
- * Back from Shopify with a store waiting to be claimed - to replace the one
- * connected now, or one that did not finish. No design yet (Omer): a
- * sentence and a button, in 10's existing shape. Nothing is replaced before
- * the press.
+ * The one start: asks the server for Shopify's page, then goes there. A
+ * refusal is said beside it, by its reason; the button stays.
  */
-export function ShopifyPending({
-  shopDomain,
-  replace,
+export function ShopifyStartButton({
+  label,
+  flow = 'redesign_studio',
+  testId,
+  note = true,
+  helpUrl = null,
 }: {
-  readonly shopDomain: string;
-  readonly replace: boolean;
+  /** Not published yet: where "How to install" goes. */
+  readonly helpUrl?: string | null;
+  readonly label: string;
+  readonly flow?: ConnectFlow;
+  readonly testId: string;
+  readonly note?: boolean;
 }) {
-  const t = useTranslations('capabilities.shopify.pending');
-  const router = useRouter();
-  const [result, setResult] = useState<ShopifyClaim | null>(null);
+  const t = useTranslations('capabilities.shopify');
+  const [failed, setFailed] = useState<Exclude<ShopifyStart, { ok: true }>['reason'] | null>(null);
   const [isPending, startTransition] = useTransition();
-  /* `reason=claim` that met another store: the question becomes "replace it?". */
-  const conflict = result && !result.ok && result.reason === 'another_store_connected';
-  const replacing = replace || Boolean(conflict);
-
-  const claim = () =>
-    startTransition(async () => {
-      const done = await claimShopifyInstall(replacing);
-      setResult(done);
-      if (!done.ok) return;
-      // A plan is owed: Shopify's page is the next step, so go there.
-      if (done.planSelectionUrl) window.location.assign(done.planSelectionUrl);
-      else router.refresh();
-    });
-
-  if (result?.ok) {
-    return (
-      <p className={styles.landing} data-outcome="ok" role="status" data-testid="shopify-claimed">
-        {t('done', { shop: shopDomain })}
-      </p>
-    );
-  }
   return (
-    <div className={styles.landing} data-outcome="problem" data-testid="shopify-pending">
-      <span data-testid="shopify-pending-lead">
-        {conflict
-          ? result.currentShop
-            ? t('conflictNamed', { current: result.currentShop })
-            : t('conflict')
-          : replace
-            ? t('replaceLead', { shop: shopDomain })
-            : t('finishLead', { shop: shopDomain })}
-      </span>
+    <>
       <button
         type="button"
         className={styles.connectButton}
         disabled={isPending}
-        data-testid="shopify-claim"
-        onClick={claim}
+        data-testid={testId}
+        onClick={() => {
+          setFailed(null);
+          startTransition(async () => {
+            const result = await startShopifyInstall(flow);
+            if (result.ok) window.location.assign(result.url);
+            else setFailed(result.reason);
+          });
+        }}
       >
-        {conflict
-          ? t('replaceIt')
-          : replace
-            ? t('replace', { shop: shopDomain })
-            : t('finish', { shop: shopDomain })}
+        {isPending ? t('opening') : label}
       </button>
-      {result && !result.ok && !conflict ? (
-        <span className={styles.connectProblem} role="alert" data-testid="shopify-claim-problem">
-          {result.reason === 'another_store_connected' && result.currentShop
-            ? t('error.anotherNamed', { current: result.currentShop, shop: shopDomain })
-            : t(`error.${result.reason}`, { shop: shopDomain })}
+      {failed ? (
+        <span className={styles.connectProblem} role="alert" data-testid="shopify-problem">
+          {t(`error.${failed}`)}
+          {failed === 'not_published' && helpUrl ? (
+            <>
+              {' '}
+              <a
+                href={helpUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="shopify-help"
+              >
+                {t('help')}
+              </a>
+            </>
+          ) : null}
         </span>
+      ) : note ? (
+        <span className={styles.connectNote}>{t('note')}</span>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -268,18 +266,42 @@ export function ShopifyPendingGone({
 }) {
   const t = useTranslations('capabilities.shopify.pending');
   return (
-    <p className={styles.landing} data-outcome="problem" data-testid="shopify-pending-gone">
-      {read ? t('gone') : t('unread')}{' '}
-      {helpUrl ? (
-        <a
-          href={helpUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="shopify-pending-help"
-        >
-          {t('listing')}
-        </a>
-      ) : null}
+    <div className={styles.landing} data-outcome="problem" data-testid="shopify-pending-gone">
+      <span>
+        {read ? t('gone') : t('unread')}{' '}
+        {helpUrl ? (
+          <a
+            href={helpUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="shopify-pending-help"
+          >
+            {t('listing')}
+          </a>
+        ) : null}
+      </span>
+      {/* No text-only state (App Review 132211): Connect starts over, on Shopify's page. */}
+      <span className={styles.claimActions}>
+        <ShopifyStartButton label={t('connectAgain')} testId="shopify-pending-start" note={false} />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * A private (custom) store claimed under entitlement "manual" (beaecd42): it is
+ * connected, and GOTCHA has not yet enabled its Shopify features.
+ */
+export function ShopifyAwaitingGrant() {
+  const t = useTranslations('capabilities.shopify.claim');
+  return (
+    <p
+      className={styles.landing}
+      data-outcome="ok"
+      role="status"
+      data-testid="shopify-awaiting-grant"
+    >
+      {t('awaitingGrant')}
     </p>
   );
 }

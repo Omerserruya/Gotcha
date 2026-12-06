@@ -44,6 +44,8 @@ export interface NavigationChild {
   /** `false`: the rail never draws this view's size, whatever the page sends. */
   readonly showsSize?: false;
   readonly permission?: PermissionString;
+  /** Drawn only with the inbox's relevance view on (`INBOX_RELEVANCE`). */
+  readonly relevance?: true;
 }
 
 export interface NavigationItem {
@@ -63,6 +65,41 @@ export interface NavigationItem {
   readonly viewParam?: string;
   /** The view that applies when the parameter is absent. */
   readonly defaultView?: string;
+  /**
+   * A one-person workspace's children instead of `children` (Inbox only),
+   * with its own default, and the team views that now mean that default -
+   * an old `?view=queue` lights "Open", which is what the page shows.
+   */
+  readonly solo?: {
+    readonly children: readonly NavigationChild[];
+    readonly defaultView: string;
+    readonly merged: readonly string[];
+  };
+}
+
+/**
+ * The children the rail draws for `item`: a one-person workspace's own, when
+ * it has them - and "Personal and not relevant" only with its flag on.
+ */
+export function childrenFor(
+  item: NavigationItem,
+  soleHuman: boolean,
+  relevance = false,
+): readonly NavigationChild[] {
+  const children = (soleHuman ? item.solo?.children : undefined) ?? item.children ?? [];
+  return relevance ? children : children.filter((child) => child.relevance !== true);
+}
+
+/** The view in force for `item`, given the address's `view` parameter (or null). */
+export function viewInForce(
+  item: NavigationItem,
+  raw: string | null,
+  soleHuman: boolean,
+): string | undefined {
+  const solo = soleHuman ? item.solo : undefined;
+  if (!solo) return raw ?? item.defaultView;
+  if (raw === null || solo.merged.includes(raw)) return solo.defaultView;
+  return raw;
 }
 
 const under = (pathname: string, href: string) =>
@@ -102,10 +139,29 @@ const INBOX_VIEWS: readonly NavigationChild[] = [
   { id: 'active', labelKey: 'inbox.active', view: 'active' },
   { id: 'gotcha', labelKey: 'inbox.gotcha', view: 'gotcha' },
   /*
+   * ★ PERSONAL AND NOT RELEVANT (Omer, 2026-11-17): what the platform's
+   *   classifier, or a person, said is personal, a notice or marketing. Out
+   *   of the views above (`hideIrrelevant`), so it has its own. Flagged.
+   */
+  { id: 'irrelevant', labelKey: 'inbox.irrelevant', view: 'irrelevant', relevance: true },
+  /*
    * No size (Omer, 2026-10-12): everything ever closed is a number that only
    * grows, and next to the views that need someone it reads as work waiting.
    */
   { id: 'resolved', labelKey: 'inbox.resolved', view: 'resolved', showsSize: false },
+];
+
+/**
+ * One person, one view (Omer, 2026-11-15): "Open" stands for the queue,
+ * "Assigned to me" and "Active", which in a one-person workspace are one
+ * list. Mirrors inbox-views' `railViews(true)` and `SOLO_MERGED_VIEWS`,
+ * which the shell may not import; navigation.test.ts holds them equal.
+ */
+const SOLO_INBOX_VIEWS: readonly NavigationChild[] = [
+  { id: 'open', labelKey: 'inbox.open', view: 'open' },
+  ...INBOX_VIEWS.filter(
+    (child) => child.id === 'gotcha' || child.id === 'irrelevant' || child.id === 'resolved',
+  ),
 ];
 
 /**
@@ -171,6 +227,13 @@ export const STUDIO_SECTIONS: readonly NavigationChild[] = [
     labelKey: 'studio.skills',
     href: '/studio/skills',
     permission: PERMISSIONS.ai.employees.read,
+  },
+  {
+    /* Daily learning (Omer, 29.11): what GOTCHA learned each night, with undo. */
+    id: 'learning',
+    labelKey: 'studio.learning',
+    href: '/studio/learning',
+    permission: PERMISSIONS.ai.knowledge.read,
   },
   {
     id: 'automations',
@@ -264,6 +327,7 @@ export const PRIMARY_NAVIGATION: readonly NavigationItem[] = [
     viewParam: 'view',
     // A bare /inbox is "Assigned to me" (inbox-views' DEFAULT_INBOX_VIEW; the shell may not import it).
     defaultView: 'mine',
+    solo: { children: SOLO_INBOX_VIEWS, defaultView: 'open', merged: ['queue', 'mine', 'active'] },
   },
   {
     id: 'approvals',
@@ -347,4 +411,10 @@ export const CONSOLE_NAVIGATION: NavigationItem = {
 export const CONSOLE_SECTIONS: readonly NavigationChild[] = [
   { id: 'tenants', labelKey: 'sections.tenants', href: '/system/tenants' },
   { id: 'coupons', labelKey: 'sections.coupons', href: '/system/coupons' },
+  { id: 'security', labelKey: 'sections.security', href: '/system/security' },
+  { id: 'whatsapp', labelKey: 'sections.whatsapp', href: '/system/whatsapp' },
+  { id: 'signup', labelKey: 'sections.signup', href: '/system/signup' },
+  { id: 'shopify-apps', labelKey: 'sections.shopifyApps', href: '/system/shopify-apps' },
+  { id: 'tools', labelKey: 'sections.tools', href: '/system/tools' },
+  { id: 'ai-failures', labelKey: 'sections.aiFailures', href: '/system/ai-failures' },
 ];

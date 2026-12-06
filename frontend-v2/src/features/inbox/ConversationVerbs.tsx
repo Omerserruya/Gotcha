@@ -4,6 +4,7 @@ import { useTranslations } from 'next-intl';
 import { useState, useTransition } from 'react';
 
 import { useRouter } from '@/i18n/navigation';
+import { useSoleHuman } from '@/tenant/sole-human-context';
 
 import {
   claimConversation,
@@ -88,6 +89,8 @@ export function ConversationVerbs({
   const [isPending, startTransition] = useTransition();
   const [transferTo, setTransferTo] = useState('');
   const router = useRouter();
+  // One person: a claim lands on "Open", the view that holds it (`viewAfter`).
+  const soleHuman = useSoleHuman();
 
   /*
    * ════════════════════════════════════════════════════════════════════════
@@ -110,6 +113,11 @@ export function ConversationVerbs({
    * ★ No stale "AI" on the row: the action's `revalidatePath` purges the
    *   client's cache, so this navigation renders the new list and the open
    *   conversation from fresh reads.
+   *
+   * ★★ EXCEPT "RETURN TO AI" (Omer, 01.12, I2): the agent is done with it and
+   *   goes straight on to the next one, so nothing navigates. The action's
+   *   revalidation re-reads the page they are on: the row leaves a list it no
+   *   longer belongs to and lands in "Handled by GOTCHA" as before.
    */
   function run(verb: () => Promise<VerbResult>, landsOn?: InboxView) {
     setResult(null);
@@ -142,7 +150,9 @@ export function ConversationVerbs({
           className={styles.verbButton}
           data-testid={`claim-${conversationId}`}
           disabled={isPending}
-          onClick={() => run(() => claimConversation(conversationId), viewAfter('claim', meKnown))}
+          onClick={() =>
+            run(() => claimConversation(conversationId), viewAfter('claim', meKnown, soleHuman))
+          }
         >
           {t('claim')}
         </button>
@@ -159,7 +169,7 @@ export function ConversationVerbs({
           className={styles.verbButton}
           data-testid={`return-${conversationId}`}
           disabled={isPending}
-          onClick={() => run(() => returnToAi(conversationId), viewAfter('returnToAi', meKnown))}
+          onClick={() => run(() => returnToAi(conversationId))}
         >
           {t('returnToAi')}
         </button>

@@ -1,5 +1,22 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
+import { markerOf, ACCOUNT_GOOGLE_MARKERS } from '@/api/contracts/google-sign-in';
+import { recordSignIn } from '@/api/client/sign-in-record';
+import {
+  CONNECT_COOKIE,
+  CONNECT_COOKIE_PATH,
+  TERMS_PENDING_COOKIE,
+  termsPendingCookieOptions,
+  unsealConnectIntent,
+} from '@/auth/google-sign-in';
+import {
+  APP_HANDOFF_COOKIE,
+  APP_HANDOFF_COOKIE_PATH,
+  APP_TRIP_COOKIE,
+  APP_HANDOFF_RETURN,
+  sealHandoffCode,
+  unsealHandoffStart,
+} from '@/auth/app-handoff';
 import { LOGIN_STATE_COOKIE, LOGIN_STATE_COOKIE_PATH, unsealLoginState } from '@/auth/login-state';
 import { authorizationCodeGrant, oidcConfiguration } from '@/auth/oidc';
 import {
@@ -13,6 +30,7 @@ import { serverEnv } from '@/config/env.server';
 import { logger } from '@/observability/logger';
 import { appUrl } from '@/lib/base-path';
 import { refuseOnCredentialSurface } from '@/api/client/credential-surface';
+import { inLocale, LOCALE_COOKIE, localeCookieOptions } from '@/auth/locale-landing';
 
 /**
  * Completes sign-in.
@@ -37,10 +55,19 @@ import { refuseOnCredentialSurface } from '@/api/client/credential-surface';
  *   in-memory caches this speaks to, which obey `no-store` and do not consult
  *   that rule.
  */
+/**
+ * Every answer this route gives goes through here - which is why the Google
+ * connect intent is deleted here too: on every outcome, success or failure,
+ * so a connect nobody finished never meets a later sign-in.
+ */
 function uncached(response: NextResponse): NextResponse {
   response.headers.set('cache-control', 'no-store');
+  response.cookies.delete({ name: CONNECT_COOKIE, path: CONNECT_COOKIE_PATH });
   return response;
 }
+
+/** Where a sign-in that finished a Google connect lands: the card it started from. */
+const CONNECT_LANDING = '/settings/security';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   /*
@@ -170,9 +197,76 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
    * The most invisible failure of the whole set, because it only happens after
    * a login that worked.
    */
-  const response = NextResponse.redirect(appUrl(loginState.r as `/${string}`, env.APP_ORIGIN));
+  /*
+   * ══════════════════════════════════════════════════════════════════════
+   * ★★ GOOGLE SIGN-IN: THE RECORD, THE CONNECT ANSWER, THE TERMS (2026-11-22)
+   * ══════════════════════════════════════════════════════════════════════
+   * One best-effort call with the NEW token (`recordSignIn`): Backend writes
+   * the sign-in audit line and retires the invitation links, and answers
+   * whether this finished a Google connect and whether the Terms are owed.
+   * Its failure is `null`, and `null` means no marker of any kind.
+   */
+  const connectSubject = await unsealConnectIntent(request.cookies.get(CONNECT_COOKIE)?.value);
+  const record = await recordSignIn(tokens.access_token, connectSubject, request.headers);
+  const connectMarker = markerOf(record?.google, ACCOUNT_GOOGLE_MARKERS);
+  /*
+   * Back to the connected-accounts card when this sign-in answered a connect:
+   * with Backend's marker, or with none when it was Google and the answer was
+   * null (the card's own read then shows the state). A password sign-in after
+   * an abandoned connect goes where it was going.
+   */
+  const landing: string = connectMarker
+    ? `${CONNECT_LANDING}?google=${connectMarker}`
+    : connectSubject !== null && record?.method === 'google'
+      ? CONNECT_LANDING
+      : loginState.r;
+  /* The person's language, not the browser's that started the sign-in. */
+  const locale = record?.locale ?? null;
+  const localised = inLocale(landing, locale);
+
+  /*
+   * ══════════════════════════════════════════════════════════════════════
+   * ★★ THE APP'S SIGN-IN: THE COOKIES GO TO THE APP, NOT TO THIS BROWSER
+   * ══════════════════════════════════════════════════════════════════════
+   * Started by /api/bff/app-sign-in/start in the phone's auth browser. The
+   * session, the ID token and the Terms marker go into a 60-second code
+   * bound to the app's verifier, handed back on the app's scheme; the app
+   * redeems it inside its WebView (`auth/app-handoff.ts`). Nothing is set
+   * here: this browser is not where the person works.
+   */
+  const appChallenge = await unsealHandoffStart(request.cookies.get(APP_HANDOFF_COOKIE)?.value);
+  if (appChallenge) {
+    const code = await sealHandoffCode(appChallenge, {
+      s: sealed,
+      i: sealedIdToken,
+      t: record?.termsRequired === true,
+      l: record?.locale ?? null,
+    });
+    const back = new URL(APP_HANDOFF_RETURN);
+    back.searchParams.set('code', code);
+    // The trip's own challenge (already public: it was in the start URL), so
+    // the app takes only ITS return - never a stale or foreign one (29.11).
+    back.searchParams.set('c', appChallenge);
+    const toTheApp = NextResponse.redirect(back.toString());
+    toTheApp.cookies.delete({ name: APP_HANDOFF_COOKIE, path: APP_HANDOFF_COOKIE_PATH });
+    toTheApp.cookies.delete({ name: APP_TRIP_COOKIE, path: '/' });
+    toTheApp.cookies.delete({ name: LOGIN_STATE_COOKIE, path: LOGIN_STATE_COOKIE_PATH });
+    logger.info('auth.callback.app_handoff', { sessionId: session.sid });
+    return uncached(toTheApp);
+  }
+
+  const response = NextResponse.redirect(appUrl(localised as `/${string}`, env.APP_ORIGIN));
   const cookieOptions = sessionCookieOptions();
   response.cookies.set(cookieOptions.name, sealed, cookieOptions);
+  if (locale) response.cookies.set(LOCALE_COOKIE, locale, localeCookieOptions);
+
+  // Owed only when the record says so; anything else clears an old marker.
+  if (record?.termsRequired) {
+    const termsOptions = termsPendingCookieOptions();
+    response.cookies.set(termsOptions.name, '1', termsOptions);
+  } else {
+    response.cookies.delete({ name: TERMS_PENDING_COOKIE, path: termsPendingCookieOptions().path });
+  }
 
   /*
    * ★ Beside the session, not inside it. Scoped to the logout path, so it

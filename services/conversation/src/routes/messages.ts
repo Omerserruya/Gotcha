@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { reopenOnSend, applyReopenOnSend, takeOverOnHumanReply } from "../services/reopen-on-send";
 import { z } from "zod";
 import fs from "fs";
 import path from "path";
@@ -11,7 +12,27 @@ import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
 import { requireVisibleConversation } from "../lib/require-visible-conversation";
 import { replyWindowRefusal } from "../lib/reply-window-gate";
 import { mediaNotFound, serveStoredUpload } from "../lib/media-serving";
-import { STORED_UPLOAD_NAME, storedUploadName } from "@chatcenter/shared/src/lib/media-url";
+import { STORED_UPLOAD_NAME, signMediaUrl, signedMediaPath, storedUploadName } from "@chatcenter/shared/src/lib/media-url";
+import { singleActiveChannelAccountId, attachConversationAccount } from "@chatcenter/shared/src/lib/channel-account-reattach";
+
+/**
+ * A conversation whose channel account was deleted (SET NULL) is sent
+ * through the tenant's one active account on that channel, and re-pointed to
+ * it, instead of refusing every reply (prod GOTCHA 2026-11-14). With no
+ * active account, or more than one, it stays detached and the send keeps its
+ * 400: which number to answer from is not ours to guess.
+ */
+async function ensureChannelAccount<C extends { id: string; tenantId: string; channel: string | null; channelAccountId: string | null; channelAccount: any }>(conversation: C): Promise<C> {
+  if (conversation.channelAccount) return conversation;
+  const channel = conversation.channel || "WHATSAPP";
+  const accountId = await singleActiveChannelAccountId(prisma as any, conversation.tenantId, channel);
+  if (!accountId) return conversation;
+  const account = await prisma.channelAccount.findUnique({ where: { id: accountId } });
+  if (!account) return conversation;
+  await attachConversationAccount(prisma as any, { tenantId: conversation.tenantId, conversationId: conversation.id, channelAccountId: accountId });
+  console.log(`[conversation] detached conv=${conversation.id} re-pointed to the tenant's one ${channel} account ${accountId}`);
+  return { ...conversation, channelAccountId: accountId, channelAccount: account };
+}
 
 const router = Router();
 router.use(authenticate, resolveTenant, requireActiveTenant());
@@ -82,11 +103,12 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
         ? req.body.replyToMessageId
         : undefined;
 
-    const conversation = await prisma.conversation.findFirst({
+    const found = await prisma.conversation.findFirst({
       where: { id: conversationId, tenantId: req.tenantId! },
       include: { channelAccount: true },
     });
-    if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
+    if (!found) { res.status(404).json({ error: "Conversation not found" }); return; }
+    const conversation = await ensureChannelAccount(found);
 
     const channel = conversation.channel || "WHATSAPP";
     const recipientId = conversation.customerExternalId;
@@ -120,6 +142,10 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
     // visitor socket and re-reads it on reconnect. Enqueuing an outbound
     // send here would only produce a no-op job and a misleading PENDING.
     if (channel === "WEBCHAT" || channel === "SHOPIFY_LIVE_CHAT") {
+      // A person answered: the AI stops here until it is returned (reopen-on-send).
+      await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
+      const reopen = reopenOnSend(conversation, req.user as any);
+      if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
       const message = await messageService.create({
         tenantId: req.tenantId!,
         conversationId,
@@ -129,6 +155,9 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
         channel,
         senderName: req.user!.email,
         replyToMessageId: quoted?.id,
+        // Writing it IS the delivery (above). PENDING here meant a reply the
+        // widget had already fetched showed in the inbox as never sent.
+        status: "SENT",
       });
 
       await prisma.conversation.update({
@@ -157,6 +186,13 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
     // The customer-service window, before anything is written (B7).
     const refused = await replyWindowRefusal(conversation as any);
     if (refused) { res.status(refused.status).json(refused.body); return; }
+
+    // A person writing into a CLOSED conversation reopens it (reopen-on-send);
+    // after the window check, so a refused send changes nothing. A person
+    // answering takes the conversation from the AI first (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
+    const reopen = reopenOnSend(conversation, req.user as any);
+    if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
 
     // ── Email threading ──
     //
@@ -198,6 +234,8 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
       body,
       messageType: messageType || "text",
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       // The PROVIDER's id, not ours. This is what the channel needs to render
       // the quote on the customer's phone.
@@ -236,16 +274,35 @@ async function usableTemplates(tenantId: string, conversation: { channel: string
   });
 }
 
+/**
+ * The template the number reopens a conversation with (Omer I4, 2026-12-01): its own setting
+ * (channelAccount.platformMeta.reopenTemplateId) when that template is still usable here, else GOTCHA's own reopen
+ * template (gotcha_reopen, in the conversation's language first), else none. The picker starts on it.
+ */
+export async function reopenDefault(tenantId: string, conversation: { channelAccountId: string | null; detectedLocale?: string | null }, templates: Array<{ id: string; name: string; language: string }>): Promise<string | null> {
+  if (!templates.length) return null;
+  const account: any = conversation.channelAccountId
+    ? await prisma.channelAccount.findFirst({ where: { id: conversation.channelAccountId, tenantId }, select: { platformMeta: true } }).catch(() => null)
+    : null;
+  const chosen = typeof account?.platformMeta?.reopenTemplateId === "string" ? account.platformMeta.reopenTemplateId : null;
+  if (chosen && templates.some((t) => t.id === chosen)) return chosen;
+  const own = templates.filter((t) => t.name === "gotcha_reopen");
+  const lang = String(conversation.detectedLocale ?? "").slice(0, 2).toLowerCase();
+  return (own.find((t) => String(t.language).toLowerCase().startsWith(lang) && lang) ?? own[0])?.id ?? null;
+}
+
 router.get("/:conversationId/reply-templates", async (req: Request, res: Response) => {
   try {
     const conversation = await prisma.conversation.findFirst({
       where: { id: req.params.conversationId as string, tenantId: req.tenantId! },
-      select: { channel: true, channelAccountId: true },
+      select: { channel: true, channelAccountId: true, detectedLocale: true } as any,
     });
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     const templates = await usableTemplates(req.tenantId!, conversation as any);
+    const defaultTemplateId = await reopenDefault(req.tenantId!, conversation as any, templates as any[]);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
+      defaultTemplateId,
       data: templates.map((t: any) => ({
         id: t.id,
         name: t.name,
@@ -278,11 +335,12 @@ router.post("/:conversationId/messages/template", validate(sendTemplateSchema), 
   try {
     const conversationId = req.params.conversationId as string;
     const { templateId, variables } = req.body as { templateId: string; variables?: Record<string, string | number> };
-    const conversation = await prisma.conversation.findFirst({
+    const found = await prisma.conversation.findFirst({
       where: { id: conversationId, tenantId: req.tenantId! },
       include: { channelAccount: true },
     });
-    if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
+    if (!found) { res.status(404).json({ error: "Conversation not found" }); return; }
+    const conversation = await ensureChannelAccount(found);
     if ((conversation.channel || "WHATSAPP") !== "WHATSAPP") {
       res.status(400).json({ error: "Templates are sent on WhatsApp only", code: "TEMPLATES_WHATSAPP_ONLY" }); return;
     }
@@ -298,6 +356,8 @@ router.post("/:conversationId/messages/template", validate(sendTemplateSchema), 
 
     const values = Object.fromEntries(Object.entries(variables ?? {}).map(([k, v]) => [k, String(v)]));
     const body = renderTemplateText(tmpl as any, values);
+    // A person sent it: the AI stops here until it is returned (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, "template");
     const message = await messageService.create({
       tenantId: req.tenantId!,
       conversationId,
@@ -333,20 +393,29 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
   try {
     const conversationId = req.params.conversationId as string;
 
-    const conversation = await prisma.conversation.findFirst({
+    const found = await prisma.conversation.findFirst({
       where: { id: conversationId, tenantId: req.tenantId! },
       include: { channelAccount: true },
     });
-    if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
+    if (!found) { res.status(404).json({ error: "Conversation not found" }); return; }
+    const conversation = await ensureChannelAccount(found);
     if (!conversation.channelAccount) { res.status(400).json({ error: "Channel not configured" }); return; }
+    const channel = conversation.channel || "WHATSAPP";
+    // Browser-delivered channels (2026-12-02, Omer: an agent's image into the website chat was refused with
+    // "Channel not configured"): a webchat account's credentials are the widget's config, with no access token,
+    // and there is no provider to call. As in the text route, the row IS the delivery: written SENT, it reaches
+    // the visitor over the visitor socket (signed link) and on her next read. No reply window, no queue.
+    const browserDelivered = channel === "WEBCHAT" || channel === "SHOPIFY_LIVE_CHAT";
 
-    const rawCreds = conversation.channelAccount.credentials;
-    const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
-    if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
+    if (!browserDelivered) {
+      const rawCreds = conversation.channelAccount.credentials;
+      const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
+      if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
 
-    // The window first: a refused send stores no file and no row (B7).
-    const refused = await replyWindowRefusal(conversation as any);
-    if (refused) { res.status(refused.status).json(refused.body); return; }
+      // The window first: a refused send stores no file and no row (B7).
+      const refused = await replyWindowRefusal(conversation as any);
+      if (refused) { res.status(refused.status).json(refused.body); return; }
+    }
 
     // Parse multipart form data manually using built-in approach
     const contentType = req.headers["content-type"] || "";
@@ -397,13 +466,37 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     fs.writeFileSync(filePath, fileBuffer);
 
     const mediaUrl = `${UPLOADS_BASE_URL}/${savedName}`;
-    const channel = conversation.channel || "WHATSAPP";
 
     // The job carries the STORED path, never a public /api/uploads link: the
     // outgoing worker signs a short-lived /api/media/s link at send time
     // (2026-10-10). The worker has no PUBLIC_URL of its own, so the origin
     // travels with the job.
     const publicBaseUrl = process.env.PUBLIC_URL || process.env.NEXT_PUBLIC_API_URL || "";
+
+    // A person sent it: the AI stops here until it is returned (human_replied).
+    await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
+
+    if (browserDelivered) {
+      const reopen = reopenOnSend(conversation, req.user as any);
+      if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
+      // create() emits message:new to the inbox and on the bus; the visitor relay signs the media for the widget.
+      const message = await messageService.create({
+        tenantId: req.tenantId!,
+        conversationId,
+        direction: "OUTBOUND",
+        body: caption || "",
+        messageType,
+        channel,
+        senderName: req.user!.email,
+        mediaUrl,
+        fileName: originalName,
+        metadata: { media: uploadMediaFacts(mimeType, (fileBuffer as Buffer).length, originalName) },
+        status: "SENT",
+      });
+      await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date(), updatedAt: new Date() } });
+      res.status(201).json({ data: message });
+      return;
+    }
 
     const message = await messageService.create({
       tenantId: req.tenantId!,
@@ -427,6 +520,8 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
       body: caption || "",
       messageType,
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       mediaUrl,
       publicBaseUrl,
@@ -488,6 +583,29 @@ router.get("/:conversationId/messages/:messageId/media/:storedName", async (req:
     }));
     if (!message || storedUploadName(message.mediaUrl) !== storedName) return mediaNotFound(res);
     serveStoredUpload(res, UPLOADS_DIR, storedName);
+  } catch {
+    mediaNotFound(res);
+  }
+});
+
+// ─── A short-lived link to a message's file (logged in) ──────
+// The phone app opens a document (a PDF) in the phone's own viewer, outside
+// the app, where there is no GOTCHA login: the logged-in URL above answered
+// 401 there (Omer, 2026-11-04). This mints the same signed link the providers
+// fetch with (GET /api/media/s/:m), for five minutes, for a caller who may
+// open the file here: same tenant, the visibility check above, and a file the
+// message stored. Anything else is the same bare 404.
+export const MEDIA_LINK_TTL_SECONDS = 300;
+router.get("/:conversationId/messages/:messageId/media-link", async (req: Request, res: Response) => {
+  try {
+    const message = await withHistoricalRecords(() => prisma.message.findFirst({
+      where: { id: req.params.messageId as string, conversationId: req.params.conversationId as string, tenantId: req.tenantId! },
+      select: { id: true, mediaUrl: true },
+    }));
+    if (!message || !storedUploadName(message.mediaUrl)) return mediaNotFound(res);
+    const signed = signMediaUrl({ messageId: message.id, tenantId: req.tenantId!, ttlSeconds: MEDIA_LINK_TTL_SECONDS });
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: { url: signedMediaPath(message.id, signed), expiresAt: new Date(signed.exp * 1000).toISOString() } });
   } catch {
     mediaNotFound(res);
   }

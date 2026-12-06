@@ -3,7 +3,7 @@
  *   - PUT writes the shared settings to the web chat AND every Shopify chat;
  *     Shopify-only fields (shop, enabled, commerce, privacy, install) untouched;
  *     the Shopify legacy welcome + launcher fields kept in step; bad values normalised
- *   - PUT never creates a place: none → 409 WIDGET_NOT_CREATED, nothing written
+ *   - a first save with no place creates the web chat (seeded, never refused for the channel limit) and keeps the save
  *   - a Shopify-only workspace reads from and writes to its shop(s)
  *   - permissions: read for GET and /install, update for PUT
  *   - assignedEmployee follows the playbook's single path; a branch or a
@@ -16,16 +16,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
+import { buildRoutingGraph } from "@chatcenter/shared";
 
 const H = vi.hoisted(() => ({
   accounts: [] as any[],
   canvas: null as any,
   agents: [] as any[],
+  flows: [] as any[],
   installs: [] as any[],
   raw: [] as { sql: string; values: any[] }[],
   updates: 0,
   integrations: [] as any[],
   integrationWhere: [] as any[],
+  coreShop: null as string | null,
+  locale: "he" as string | null,
+  limitError: null as any,
+  provision: [] as any[],
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -36,10 +42,15 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     authenticate: (req: any, _res: any, next: any) => { req.perms = String(req.headers["x-perms"] ?? "").split(","); next(); },
     resolveTenant: (req: any, _res: any, next: any) => { req.tenantId = "T"; next(); },
     requireActiveTenant: () => (_req: any, _res: any, next: any) => next(),
+    requireOnboardingOrActiveTenant: () => (_req: any, _res: any, next: any) => next(),
     requirePermission: (...need: string[]) => (req: any, res: any, next: any) =>
       need.some((p) => req.perms.includes(p)) ? next() : res.status(403).json({ error: "forbidden" }),
+    assertWithinLimit: async () => { if (H.limitError) throw H.limitError; },
     prisma: {
+      tenant: { findUnique: async () => ({ defaultLocale: H.locale }) },
       channelAccount: {
+        count: async () => H.accounts.length,
+        create: async (a: any) => { const r = { id: "ca_new", createdAt: new Date(), ...a.data }; H.accounts.push(r); return r; },
         findFirst: async (a: any) => H.accounts.find((r) => match(r, a.where)) ?? null,
         findMany: async (a: any) => H.accounts.filter((r) => match(r, a.where)),
         update: async (a: any) => {
@@ -50,8 +61,12 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
         },
       },
       flowCanvas: { findUnique: async () => H.canvas },
+      chatbotFlow: { findMany: async (a: any) => H.flows.filter((f) => f.tenantId === a.where.tenantId && f.isActive && f.triggerType === a.where.triggerType) },
       aIAgent: { findFirst: async (a: any) => H.agents.find((x) => x.id === a.where.id && x.tenantId === a.where.tenantId) ?? null },
-      shopifyChatInstallation: { findMany: async () => H.installs },
+      shopifyChatInstallation: {
+        findMany: async () => H.installs,
+        findFirst: async (a: any) => H.installs.find((r) => Object.entries(a.where).every(([k, v]) => r[k] === v)) ?? null,
+      },
       tenantIntegration: {
         findMany: async (a: any) => {
           H.integrationWhere.push(a.where);
@@ -63,7 +78,13 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
+vi.mock("../services/connectors/integration-framework", async (importOriginal) => ({
+  ...(await importOriginal<any>()),
+  loadConnection: async () => (H.coreShop ? { config: { shopDomain: H.coreShop } } : null),
+}));
+
 vi.mock("../services/shopify-chat-install.service", () => ({
+  provisionStoreChat: async (a: any) => { H.provision.push(a); return { ok: false, reason: "not_entitled" }; },
   activationSnapshot: async (inst: any) => ({ lastHeartbeatAt: inst.lastHeartbeatAt ?? null, themeEditorDeepLink: `https://admin.shopify.com/store/${inst.shopDomain}/themes/current/editor` }),
 }));
 
@@ -102,6 +123,7 @@ const cfgOf = (id: string) => readShopifyLiveChatConfig(H.accounts.find((a) => a
 
 beforeEach(() => {
   H.accounts = []; H.canvas = null; H.agents = []; H.installs = []; H.raw = []; H.updates = 0; H.integrations = []; H.integrationWhere = [];
+  H.coreShop = null; H.provision = []; H.locale = "he"; H.limitError = null;
   process.env.APP_PUBLIC_URL = "https://dev.gotcha.co.il/";
 });
 
@@ -157,12 +179,35 @@ describe("★ PUT writes every place, and only the shared settings", () => {
     expect(r.body.data.settings.offline.message).toBe("Later");
   });
 
-  it("no place yet → 409 WIDGET_NOT_CREATED and nothing is created", async () => {
+  // prod 2026-11-01: 21 saves answered 409 WIDGET_NOT_CREATED and kept nothing.
+  it("a first save with no place creates the web chat and keeps the save", async () => {
+    const r = await put({ offline: { message: "נחזור אליכם" }, appearance: { primaryColor: "#0E7C66" } });
+    expect(r.status).toBe(200);
+    expect(H.accounts).toHaveLength(1);
+    const w = H.accounts[0];
+    expect(w).toMatchObject({ tenantId: "T", channel: "WEBCHAT", connectionStatus: "PENDING" });
+    expect(String(w.externalId)).toMatch(/^widget_[0-9a-f]{24}$/);
+    const saved = normalizeWebchatConfig(w.credentials);
+    expect(saved.appearance.primaryColor).toBe("#0e7c66");
+    expect(saved.offline.message).toBe("נחזור אליכם");
+    expect(r.body.data.settings.appearance.primaryColor).toBe("#0e7c66");
+  });
+
+  it("a second save writes the same web chat, never a second one", async () => {
+    await put({ appearance: { primaryColor: "#0E7C66" } });
+    await put({ appearance: { primaryColor: "#112233" } });
+    expect(H.accounts.filter((a) => a.channel === "WEBCHAT")).toHaveLength(1);
+    expect(normalizeWebchatConfig(H.accounts[0].credentials).appearance.primaryColor).toBe("#112233");
+  });
+
+  it("at the plan's channel limit, the first save still creates the website chat and saves", async () => {
+    const { EntitlementDeniedError } = await import("@chatcenter/shared");
+    // Were the limit consulted, this would refuse.
+    H.limitError = new (EntitlementDeniedError as any)({ code: "PLAN_LIMIT_REACHED", feature: "limit:channels", currentPlan: "foundation", upgradePath: "/settings/billing" });
     const r = await put({ offline: { message: "x" } });
-    expect(r.status).toBe(409);
-    expect(r.body.code).toBe("WIDGET_NOT_CREATED");
-    expect(H.updates).toBe(0);
-    expect(H.accounts).toEqual([]);
+    expect(r.status).toBe(200);
+    expect(H.accounts.filter((a) => a.channel === "WEBCHAT")).toHaveLength(1);
+    expect(normalizeWebchatConfig(H.accounts[0].credentials).offline.message).toBe("x");
   });
 
   it("a Shopify-only workspace reads from its shop and writes to it", async () => {
@@ -201,10 +246,10 @@ describe("assignedEmployee: the playbook's single path from the web chat entry",
     { id: "wa", type: "channel_entry", data: { channelType: "whatsapp" } },
     { id: "e", type: "channel_entry", data: { channelType: "WEBCHAT" } },
     { id: "hours", type: "condition", data: {} },
-    { id: "r1", type: "route", data: { routeType: "agent", targetId: target } },
-    { id: "r2", type: "route", data: { routeType: "agent", targetId: "ag_2" } },
+    { id: "r1", type: "route_target", data: { routeType: "agent", targetId: target } },
+    { id: "r2", type: "route_target", data: { routeType: "agent", targetId: "ag_2" } },
   ];
-  beforeEach(() => { H.agents = [{ id: "ag_1", tenantId: "T", name: "Maya" }, { id: "ag_2", tenantId: "T", name: "Dan" }, { id: "ag_x", tenantId: "OTHER", name: "Foreign" }]; });
+  beforeEach(() => { H.flows = []; H.agents = [{ id: "ag_1", tenantId: "T", name: "Maya" }, { id: "ag_2", tenantId: "T", name: "Dan" }, { id: "ag_x", tenantId: "OTHER", name: "Foreign" }]; });
 
   it("a single path → that employee (from the web chat entry, not another channel's)", async () => {
     H.canvas = { nodes: nodes(), edges: [{ source: "wa", target: "r2" }, { source: "e", target: "hours" }, { source: "hours", target: "r1" }] };
@@ -224,6 +269,54 @@ describe("assignedEmployee: the playbook's single path from the web chat entry",
   it("another tenant's employee id → null", async () => {
     H.canvas = { nodes: nodes("ag_x"), edges: [{ source: "e", target: "r1" }] };
     expect((await get("/api/website-widget")).body.data.assignedEmployee).toBeNull();
+  });
+
+  // ★ 2026-10-24: automations decide since 2026-10-22; this card still read the playbook.
+  const routing = (o: any = {}) => ({
+    id: "flow_web", tenantId: "T", name: "Who answers the website chat", isActive: true, triggerType: "conversation_started",
+    triggerConfig: { channels: ["WEBCHAT"] }, activatedAt: new Date(),
+    // The graph the widget's card itself writes (writeAssignment).
+    ...buildRoutingGraph("ag_2"), ...o,
+  });
+
+  it("★ the routing automation wins over the playbook, and the card names it", async () => {
+    H.canvas = { nodes: nodes(), edges: [{ source: "e", target: "r1" }] }; // the playbook says Maya
+    H.flows = [routing()];
+    const d = (await get("/api/website-widget")).body.data;
+    expect(d.assignedEmployee).toEqual({ id: "ag_2", name: "Dan" });
+    expect(d.answering).toEqual({
+      employee: { id: "ag_2", name: "Dan" },
+      automation: { id: "flow_web", name: "Who answers the website chat", dedicated: true, everyChannel: false },
+    });
+  });
+
+  it("an automation for every channel answers too; a paused one does not", async () => {
+    H.canvas = null;
+    H.flows = [routing({ id: "flow_all", name: "Everyone to Dan", triggerConfig: { channels: [] } })];
+    expect((await get("/api/website-widget")).body.data.answering.automation).toEqual({ id: "flow_all", name: "Everyone to Dan", dedicated: false, everyChannel: true });
+    H.flows = [routing({ isActive: false })];
+    expect((await get("/api/website-widget")).body.data.answering).toEqual({ employee: null, automation: null });
+  });
+});
+
+describe("★ nameSource: where the header's name comes from", () => {
+  it("a widget saved before the field reads as custom; one never configured as employee", async () => {
+    H.accounts = [webchat({ credentials: { v: 2, ux: { welcome: { assistantName: "מאיה" } } } })];
+    expect((await get("/api/website-widget")).body.data.settings.nameSource).toBe("custom");
+    H.accounts = [webchat({ credentials: {} })];
+    expect((await get("/api/website-widget")).body.data.settings.nameSource).toBe("employee");
+  });
+
+  it("saved through PUT; an unknown value is dropped, never a 400", async () => {
+    H.accounts = [webchat({ credentials: { v: 2, ux: { welcome: { assistantName: "מאיה" } } } })];
+    let r = await put({ nameSource: "employee" });
+    expect(r.status).toBe(200);
+    expect(r.body.data.settings.nameSource).toBe("employee");
+    r = await put({ nameSource: "robot" });
+    expect(r.status).toBe(200);
+    expect(r.body.data.settings.nameSource).toBe("employee");
+    // The typed name is kept for when the merchant switches back.
+    expect(r.body.data.settings.ux.welcome.assistantName).toBe("מאיה");
   });
 });
 
@@ -259,6 +352,24 @@ describe("/install", () => {
     // The plugin's sites (none here) and its download (docs/api/woocommerce-plugin-v1.md §5).
     expect(d.woocommerce).toEqual({ status: "use_code", sites: [], downloadUrl: "/api/woocommerce-plugin/download" });
     expect(d).not.toHaveProperty("shopifyInstallUrl");
+  });
+
+  // 2026-10-30: Urban Supply's tab showed the store it had replaced.
+  it("only the store connected now is listed, and a store with no bound chat is provisioned", async () => {
+    H.coreShop = "new.myshopify.com";
+    H.accounts = [shop("ca_old", "old.myshopify.com"), shop("ca_new", "new.myshopify.com")];
+    H.installs = [{ tenantId: "T", channelAccountId: "ca_old", shopDomain: "old.myshopify.com", status: "ACTIVE" }];
+    const d = (await get("/api/website-widget/install")).body.data;
+    expect(d.shopify.map((s: any) => s.channelId)).toEqual(["ca_new"]);
+    expect(H.provision).toEqual([{ tenantId: "T", shopDomain: "new.myshopify.com" }]);
+  });
+
+  it("a store whose chat is bound is not provisioned again", async () => {
+    H.coreShop = "new.myshopify.com";
+    H.accounts = [shop("ca_new", "new.myshopify.com")];
+    H.installs = [{ tenantId: "T", channelAccountId: "ca_new", shopDomain: "new.myshopify.com", status: "ACTIVE" }];
+    await get("/api/website-widget/install");
+    expect(H.provision).toEqual([]);
   });
 });
 

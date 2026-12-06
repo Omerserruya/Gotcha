@@ -56,6 +56,8 @@ export interface VerifiedIdentity {
   subject: string;
   email?: string;
   name?: string;
+  /** Authentik's login session (hashed session key), stable across refreshes of one login. */
+  sid?: string;
 }
 
 /**
@@ -72,6 +74,17 @@ export interface JwtPayload {
   email: string;
   departmentId?: string;
   departmentRole?: string;
+  /** The user_sessions row behind a cookie principal (support mode binds to it). */
+  sessionId?: string;
+  /** Set when a SYSTEM_ADMIN is working inside this tenant (support mode). */
+  support?: {
+    sessionId: string;
+    adminUserId: string;
+    adminEmail: string;
+    expiresAt: string;
+    startedAt: string;
+    reason: string;
+  };
 }
 
 export interface SystemAdminJwtPayload {
@@ -97,10 +110,15 @@ export async function verifyAccessToken(token: string): Promise<VerifiedIdentity
     ...(process.env.OIDC_AUDIENCE ? { audience: process.env.OIDC_AUDIENCE } : {}),
   });
 
-  const claims = payload as JWTPayload & { email?: string; name?: string };
+  const claims = payload as JWTPayload & { email?: string; name?: string; sid?: unknown };
   if (!claims.sub) throw new Error("[jwt] token has no subject claim");
 
-  return { subject: claims.sub, email: claims.email, name: claims.name };
+  return {
+    subject: claims.sub,
+    email: claims.email,
+    name: claims.name,
+    ...(typeof claims.sid === "string" && claims.sid ? { sid: claims.sid } : {}),
+  };
 }
 
 /**

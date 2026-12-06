@@ -21,6 +21,7 @@
  * Reference: docs/integrations/whatsapp/01-meta-api-inventory.md
  */
 
+import { messagingCanSend } from "@chatcenter/shared";
 import { channelStatusForNumber } from "./health.service";
 import {
   prisma,
@@ -36,6 +37,7 @@ import {
   type InspectedNumber,
   type MetaInspection,
 } from "@chatcenter/shared";
+import { adoptDetachedConversations } from "@chatcenter/shared/src/lib/channel-account-reattach";
 import type {
   WhatsAppNumberState,
   WhatsAppOnboardingFlow,
@@ -161,6 +163,10 @@ export async function onboardNumber(input: OnboardNumberInput): Promise<OnboardR
     businessPortfolioId: input.businessPortfolioId,
     flow: SCENARIO_TO_FLOW[decision.scenario] ?? "RECONNECT",
     inspected,
+    // Which business account this number is on, by name, so the numbers
+    // screen can say so without asking Meta on every render.
+    wabaName: inspection.wabas?.find((w) => w.wabaId === wabaId)?.name,
+    businessName: inspection.portfolios?.find((p) => p.portfolioId === input.businessPortfolioId)?.name,
   });
 
   const completed: AutomatedStep[] = [];
@@ -543,7 +549,26 @@ async function healthCheckStep(ctx: StepContext): Promise<StepResult> {
  * deliberate: revoking one number must never reach another number's ability to
  * send. Sharing a row would make isolation impossible.
  */
-async function upsertNumberRecord(args: {
+/**
+ * The account facts signup knows, merged over what is already stored so a
+ * reconnect keeps the number details the health check wrote. A name Meta did
+ * not give us this time leaves the stored one in place.
+ */
+export function signupMeta(
+  prev: unknown,
+  args: { wabaId: string; businessPortfolioId?: string; wabaName?: string; businessName?: string },
+): Record<string, unknown> {
+  const base = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown>) : {};
+  return {
+    ...base,
+    wabaId: args.wabaId,
+    businessPortfolioId: args.businessPortfolioId,
+    ...(args.wabaName ? { wabaName: args.wabaName } : {}),
+    ...(args.businessName ? { businessName: args.businessName } : {}),
+  };
+}
+
+export async function upsertNumberRecord(args: {
   tenantId: string;
   userId?: string;
   accessToken: string;
@@ -552,6 +577,8 @@ async function upsertNumberRecord(args: {
   businessPortfolioId?: string;
   flow: WhatsAppOnboardingFlow;
   inspected?: InspectedNumber;
+  wabaName?: string;
+  businessName?: string;
 }) {
   const { tenantId, phoneNumberId, wabaId, inspected } = args;
 
@@ -587,7 +614,7 @@ async function upsertNumberRecord(args: {
           // and correcting later is what produced channels that claimed to
           // work and did not.
           connectionStatus: "PENDING",
-          platformMeta: { wabaId, businessPortfolioId: args.businessPortfolioId },
+          platformMeta: signupMeta(existing.platformMeta, args),
         },
       })
     : await prisma.channelAccount.create({
@@ -601,7 +628,7 @@ async function upsertNumberRecord(args: {
           connectedAt: new Date(),
           connectedBy: args.userId,
           isActive: true,
-          platformMeta: { wabaId, businessPortfolioId: args.businessPortfolioId },
+          platformMeta: signupMeta(null, args),
         },
       });
 
@@ -638,6 +665,19 @@ async function upsertNumberRecord(args: {
       disconnectedAt: null,
     },
   });
+
+  // Re-onboarding a removed number creates a new channel row, and the old
+  // one's conversations were detached (SET NULL), not deleted. Without this
+  // every pre-reconnect conversation could not be answered from the inbox
+  // (prod GOTCHA 2026-11-14: 237 of 247 open). Only when this is the tenant's
+  // one WhatsApp account; a failure here never fails the onboarding.
+  const adopted = await adoptDetachedConversations(prisma as any, {
+    tenantId, channel: "WHATSAPP", channelAccountId: channelAccount.id,
+  }).catch((err: any) => {
+    console.warn("[whatsapp] adopting detached conversations failed:", err?.message);
+    return 0;
+  });
+  if (adopted > 0) console.log(`[whatsapp] account=${channelAccount.id} adopted ${adopted} detached conversation(s)`);
 
   return { channelAccount, number };
 }
@@ -784,7 +824,8 @@ export async function checkNumberHealth(
   }
 
   const health = res.value;
-  const canSend = health.can_send_message;
+  // Messaging only: a calling or SIP error (138024 on every prod number, 2026-12-01) never blocks messages.
+  const canSend = messagingCanSend(health) ?? health.can_send_message;
 
   await prisma.whatsAppNumber.update({
     where: { id: numberId },

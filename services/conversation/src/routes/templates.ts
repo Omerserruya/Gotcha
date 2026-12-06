@@ -1,7 +1,8 @@
 import { Router, Request, Response } from "express";
-import { prisma, authenticate, resolveTenant, requireActiveTenant, requireRole, decryptCredentials, assertPublicUrl, metaGraphBaseUrl, resolveVoicePublicUrl, AppOriginError } from "@chatcenter/shared";
+import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboardingOrActiveTenant, requireRole, decryptCredentials, assertPublicUrl, metaGraphBaseUrl, resolveVoicePublicUrl, AppOriginError, resolvePrimaryWhatsAppAccount } from "@chatcenter/shared";
 import { REMOVAL_LINE, hasRemovalLine } from "@chatcenter/shared/src/lib/marketing-optout";
-import { REQUIRED_TEMPLATES, REQUIRED_ROLES, draftFields, stateOf, languagesFor, requiredRolesFor, type RequiredRole, type TemplateLanguage } from "../lib/required-templates";
+import { normalizeWebchatConfig } from "@chatcenter/shared/src/lib/webchat-widget";
+import { REQUIRED_TEMPLATES, REQUIRED_ROLES, ORDER_CODE_EXPIRY_MINUTES, draftFields, stateOf, languagesFor, requiredRolesFor, type RequiredRole, type TemplateLanguage } from "../lib/required-templates";
 
 const router = Router();
 
@@ -113,9 +114,9 @@ async function resolveWabaCreds(tenantId: string, template: { channelAccountId: 
           connectionStatus: "CONNECTED",
         },
       })
-    : await prisma.channelAccount.findFirst({
-        where: { tenantId, channel: "WHATSAPP", isActive: true, connectionStatus: "CONNECTED" },
-      });
+    : // Unbound: the tenant's primary number, not whichever row came first;
+      // with two WABAs that was the wrong business account.
+      (await resolvePrimaryWhatsAppAccount(tenantId, { where: { connectionStatus: "CONNECTED" }, db: prisma })).account;
   if (!channelAccount) return { error: "No connected WhatsApp channel found for this template" as const };
   const creds = decryptCredentials(channelAccount.credentials as any);
   const accessToken = creds?.accessToken;
@@ -129,6 +130,19 @@ async function deleteMetaTemplate(wabaId: string, accessToken: string, name: str
   if (hsmId) qs.set("hsm_id", hsmId);
   const url = `${FB_API_URL}/${wabaId}/message_templates?${qs.toString()}`;
   const res = await fetch(url, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } });
+  const data: any = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+/** Meta's refusal as the screen shows it: its own words (error_user_msg, else message), verbatim, with its codes. */
+export function metaRefusal(data: any): { error: "meta_error"; message: string; metaCode: number | null; metaSubcode: number | null } {
+  const e = data?.error ?? {};
+  return { error: "meta_error", message: String(e.error_user_msg || e.message || "Meta refused the request."), metaCode: typeof e.code === "number" ? e.code : null, metaSubcode: typeof e.error_subcode === "number" ? e.error_subcode : null };
+}
+
+/** Edit a template already at Meta (POST /{template-id}): its components, and its category when it changed. */
+async function editMetaTemplate(accessToken: string, metaTemplateId: string, payload: { components: any[]; category?: string }) {
+  const res = await fetch(`${FB_API_URL}/${encodeURIComponent(metaTemplateId)}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   const data: any = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }
@@ -197,7 +211,21 @@ function buildExample(
   return { body_text_named_params: namedParams };
 }
 
+/**
+ * An AUTHENTICATION template's components (2026-12-04, order_code): Meta writes the text itself, so
+ * there is no body text, only the security line, the expiry footer and the one-time-password button.
+ */
+export function authenticationComponents(template: any): any[] {
+  const btn = (Array.isArray(template.buttons) ? template.buttons : []).find((b: any) => String(b?.type ?? "").toUpperCase() === "OTP");
+  return [
+    { type: "BODY", add_security_recommendation: true },
+    { type: "FOOTER", code_expiration_minutes: ORDER_CODE_EXPIRY_MINUTES },
+    { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", ...(btn?.text ? { text: String(btn.text).slice(0, 25) } : {}) }] },
+  ];
+}
+
 function buildMetaComponents(template: any, mediaHeaderHandle?: string | null) {
+  if (String(template.category ?? "").toUpperCase() === "AUTHENTICATION") return authenticationComponents(template);
   const components: any[] = [];
   const declaredVars = Array.isArray(template.variables) ? template.variables : [];
 
@@ -314,21 +342,80 @@ async function voiceMissedCallInUse(tenantId: string): Promise<boolean> {
   return !!v;
 }
 
+/**
+ * Is the website widget's "leave your number" on, on THIS number (W2)? The widget's settings live on the
+ * workspace's web chat; the option is in use when the WhatsApp handoff is on, the option is on, and it
+ * names this number.
+ */
+export async function websitePhoneHandoffOn(tenantId: string, channelAccountId: string): Promise<boolean> {
+  const webchat = await prisma.channelAccount.findFirst({
+    where: { tenantId, channel: "WEBCHAT" as any },
+    orderBy: { createdAt: "asc" },
+    select: { credentials: true },
+  });
+  if (!webchat) return false;
+  const wa = normalizeWebchatConfig(webchat.credentials).ux.whatsapp;
+  return wa.enabled && wa.phoneHandoff && wa.channelAccountId === channelAccountId;
+}
+
+/** This number already has a website_handoff template (W2), in any state. */
+async function handoffTemplateExists(tenantId: string, channelAccountId: string): Promise<boolean> {
+  const row = await prisma.messageTemplate.findFirst({
+    where: { tenantId, channel: "WHATSAPP" as any, name: REQUIRED_TEMPLATES.website_handoff.name, channelAccountId },
+    select: { id: true },
+  });
+  return !!row;
+}
+
+/**
+ * Is order verification on for any of the workspace's AI employees (2026-12-04)? It is kept in
+ * AIAgent.interactiveMessages.orderVerification.enabled (the ai service writes it).
+ */
+export async function orderVerificationOn(tenantId: string): Promise<boolean> {
+  const agents = await prisma.aIAgent.findMany({ where: { tenantId }, select: { interactiveMessages: true } });
+  return agents.some((a: any) => (a.interactiveMessages as any)?.orderVerification?.enabled === true);
+}
+
+/** The workspace already has an order_code template on this number or unbound, in any state (no dead end). */
+async function orderCodeTemplateExists(tenantId: string, channelAccountId: string): Promise<boolean> {
+  const row = await prisma.messageTemplate.findFirst({
+    where: { tenantId, channel: "WHATSAPP" as any, name: REQUIRED_TEMPLATES.order_code.name, OR: [{ channelAccountId }, { channelAccountId: null }] },
+    select: { id: true },
+  });
+  return !!row;
+}
+
 /** The public voice address, or null when it is not configured (production without VOICE_PUBLIC_URL). */
 function voiceOrigin(): string | null {
   try { return resolveVoicePublicUrl(); } catch (e) { if (e instanceof AppOriginError) return null; throw e; }
 }
 
 /** The required templates of one number, each with its state. */
-router.get("/required", authenticate, resolveTenant, requireActiveTenant(), requireRole("ADMIN"), async (req: Request, res: Response) => {
+// Read is onboarding-reachable (the channels step shows a new number's
+// required templates); submitting them to Meta still needs the paid product.
+router.get("/required", authenticate, resolveTenant, requireOnboardingOrActiveTenant(), requireRole("ADMIN"), async (req: Request, res: Response) => {
   try {
     const tenantId = req.tenantId! as string;
     const account = await whatsappAccount(tenantId, req.query.channelAccountId);
     if (!account) { res.status(404).json({ error: "WhatsApp number not found", code: "NUMBER_NOT_FOUND" }); return; }
+    // ?language=he|en picks the language; without it, the workspace's.
+    const asked = req.query.language;
+    if (asked !== undefined && asked !== "he" && asked !== "en") {
+      res.status(400).json({ error: "language must be he or en", code: "BAD_LANGUAGE" }); return;
+    }
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } });
-    const languages = languagesFor(tenant?.defaultLocale);
+    const defaultLanguage = languagesFor(tenant?.defaultLocale)[0];
+    const languages: TemplateLanguage[] = asked ? [asked as TemplateLanguage] : [defaultLanguage];
     // missed_call only while a voice number uses it (B1).
-    const roles = requiredRolesFor({ voiceMissedCall: await voiceMissedCallInUse(tenantId) });
+    // website_handoff on the number the widget's "leave your number" uses while it is on (W2), and on a
+    // number that already has the template in any state: a rejected one stays listed after the option
+    // is switched off, so the person can fix it and switch the option on again (no dead end).
+    const roles = requiredRolesFor({
+      voiceMissedCall: await voiceMissedCallInUse(tenantId),
+      websitePhoneHandoff: (await websitePhoneHandoffOn(tenantId, account.id)) || (await handoffTemplateExists(tenantId, account.id)),
+      // order_code while order verification is on, and on a number that already has it in any state.
+      orderVerification: (await orderVerificationOn(tenantId)) || (await orderCodeTemplateExists(tenantId, account.id)),
+    });
     const origin = voiceOrigin();
     const names = roles.map((r) => REQUIRED_TEMPLATES[r].name);
     const existing = await prisma.messageTemplate.findMany({
@@ -348,6 +435,8 @@ router.get("/required", authenticate, resolveTenant, requireActiveTenant(), requ
           name: REQUIRED_TEMPLATES[role].name,
           language,
           category: REQUIRED_TEMPLATES[role].category,
+          // Meta fixes its text (authentication): shown, not editable.
+          editable: REQUIRED_TEMPLATES[role].category !== "AUTHENTICATION",
           state: stateOf(t),
           templateId: t?.id ?? null,
           reason: t?.rejectionReason ?? null,
@@ -364,6 +453,7 @@ router.get("/required", authenticate, resolveTenant, requireActiveTenant(), requ
         // Meta accepts a template only from a connected number.
         canSubmit: account.connectionStatus === "CONNECTED" && account.isActive,
         languages,
+        defaultLanguage,
         items,
       },
     });
@@ -621,6 +711,42 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
       if (nextBody !== (data.body ?? existing.body)) data.body = nextBody;
     }
 
+    // A template already at Meta is edited there first (Omer I5, 2026-12-01): its name and language are Meta's key
+    // and cannot change; its content goes to POST /{template-id}; a refusal answers 422 with Meta's own words and
+    // changes nothing here. An accepted edit goes back to review (PENDING_APPROVAL; the status webhook follows).
+    const atMeta = existing.channel === "WHATSAPP" && !!existing.metaTemplateId && ["APPROVED", "REJECTED"].includes(String(existing.status));
+    const CONTENT = ["body", "category", "headerType", "headerContent", "footer", "buttons", "variables"] as const;
+    const changes = (k: string) => k in data && JSON.stringify(data[k]) !== JSON.stringify((existing as any)[k]);
+    // In review at Meta: its content cannot change here without leaving Meta's copy behind.
+    if (existing.channel === "WHATSAPP" && existing.metaTemplateId && String(existing.status) === "PENDING_APPROVAL" && CONTENT.some(changes)) {
+      res.status(409).json({ error: "template_in_review", message: "Meta is reviewing this template. Edit it once Meta has approved or rejected it." });
+      return;
+    }
+    if (atMeta && CONTENT.some(changes)) {
+      if (changes("name") || changes("language")) {
+        res.status(422).json({ error: "template_locked_field", message: "A template already at Meta keeps its name and language. Create a new template to change them." });
+        return;
+      }
+      const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
+      if ("error" in resolved) { res.status(409).json({ error: "no_whatsapp_channel", message: resolved.error }); return; }
+      const next: any = { ...existing, ...data };
+      let mediaHeaderHandle: string | null = null;
+      if (next.headerType && next.headerType !== "NONE" && next.headerType !== "TEXT") {
+        mediaHeaderHandle = await uploadMediaForTemplateExample(String(next.headerContent || "").trim(), resolved.accessToken);
+        if (!mediaHeaderHandle) { res.status(400).json({ error: "Failed to upload example media to Meta. Verify the URL is publicly reachable and the file format is supported." }); return; }
+      }
+      let edit: { ok: boolean; status: number; data: any };
+      try {
+        edit = await editMetaTemplate(resolved.accessToken, String(existing.metaTemplateId), { components: buildMetaComponents(next, mediaHeaderHandle), ...(changes("category") ? { category: String(next.category).toUpperCase() } : {}) });
+      } catch (metaErr: any) {
+        console.error("[edit template] Meta edit threw:", metaErr?.message ?? metaErr);
+        res.status(502).json({ error: "meta_unreachable", message: "Meta could not be reached. Nothing was changed; try again." });
+        return;
+      }
+      if (!edit.ok) { res.status(422).json(metaRefusal(edit.data)); return; }
+      data.status = "PENDING_APPROVAL";
+    }
+
     const template = await prisma.messageTemplate.update({
       where: { id: existing.id },
       data,
@@ -648,30 +774,34 @@ router.delete("/:id", authenticate, resolveTenant, requireActiveTenant(), requir
       return;
     }
 
+    // Meta first (Omer I6, 2026-12-01): a refusal there answers 422 with Meta's own words and changes nothing here
+    // (the template and its broadcasts stay); Meta's 404 (already gone there) goes on with the delete.
+    let metaDeleteResult: any = null;
+    if (existing.channel === "WHATSAPP" && existing.status !== "DRAFT") {
+      const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
+      if (!("error" in resolved)) {
+        let del: { ok: boolean; status: number; data: any };
+        try {
+          del = await deleteMetaTemplate(resolved.wabaId, resolved.accessToken, normalizeMetaName(existing.name), existing.metaTemplateId);
+        } catch (metaErr: any) {
+          console.error("[delete template] Meta delete threw:", metaErr?.message ?? metaErr);
+          res.status(502).json({ error: "meta_unreachable", message: "Meta could not be reached. Nothing was deleted; try again." });
+          return;
+        }
+        metaDeleteResult = { ok: del.ok, status: del.status };
+        if (!del.ok && del.status !== 404) {
+          res.status(422).json(metaRefusal(del.data));
+          return;
+        }
+      }
+    }
+
     // Unlink broadcasts before deleting
     if (broadcastCount > 0) {
       await prisma.broadcast.updateMany({
         where: { tenantId: req.tenantId! as string, templateId: existing.id },
         data: { templateId: null },
       });
-    }
-
-    // Cascade delete on Meta for WhatsApp templates that have been submitted
-    let metaDeleteResult: any = null;
-    if (existing.channel === "WHATSAPP" && existing.status !== "DRAFT") {
-      try {
-        const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
-        if (!("error" in resolved)) {
-          const metaName = normalizeMetaName(existing.name);
-          const del = await deleteMetaTemplate(resolved.wabaId, resolved.accessToken, metaName, existing.metaTemplateId);
-          metaDeleteResult = { ok: del.ok, status: del.status };
-          if (!del.ok && del.status !== 404) {
-            console.warn("[delete template] Meta delete non-ok:", del.status, del.data);
-          }
-        }
-      } catch (metaErr) {
-        console.error("[delete template] Meta delete threw:", metaErr);
-      }
     }
 
     await prisma.messageTemplate.delete({ where: { id: existing.id } });

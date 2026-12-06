@@ -1,6 +1,7 @@
 import { getTranslations } from 'next-intl/server';
 
 import { CreateTenant } from '@/features/console/CreateTenant';
+import { DeletedNotice } from '@/features/console/DeletedNotice';
 import { loadCreateOptions, loadTenants } from '@/features/console/load-tenants';
 import { TenantSearch, TenantsTable } from '@/features/console/TenantsTable';
 import { pageMetadata } from '@/shell/page-metadata';
@@ -18,7 +19,8 @@ export default async function Page({
 }: {
   readonly searchParams: Promise<{ readonly q?: string | string[] }>;
 }) {
-  await requireConsole();
+  // The layout draws the unread state; the page reads nothing behind it.
+  if ((await requireConsole()) !== 'open') return null;
   const { q } = await searchParams;
   const search = (Array.isArray(q) ? q[0] : q)?.trim() ?? '';
   const [t, list, options] = await Promise.all([
@@ -29,7 +31,8 @@ export default async function Page({
 
   return (
     <SettingsSection title={t('title')} description={t('description')}>
-      <CreateTenant plans={options.plans} domains={options.domains} />
+      <DeletedNotice />
+      <CreateTenant plans={options.plans} />
       <TenantSearch search={search} />
       {list.ok ? (
         <TenantsTable

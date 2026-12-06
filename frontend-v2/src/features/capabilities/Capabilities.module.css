@@ -109,7 +109,8 @@
     color: var(--signal-done-text);
   }
 
-  .systemState:not([data-state='CONNECTED']) {
+  /* Shopify's Connector: only active and trialing work - the rest are blocked. */
+  .systemState:not([data-state='CONNECTED'], [data-state='active'], [data-state='trialing']) {
     background-color: var(--intent-blocked-surface);
     color: var(--intent-blocked-text);
   }
@@ -473,7 +474,8 @@
     color: var(--text-subtle);
   }
 
-  .railState[data-state='ERROR'] {
+  .railState[data-state='ERROR'],
+  .railState[data-state='QUOTA_EXCEEDED'] {
     color: var(--intent-urgent-text);
   }
 
@@ -548,6 +550,21 @@
     align-items: flex-start;
     gap: var(--space-10);
     line-height: normal;
+  }
+
+  /* Under Shopify's head: the Connector's state in words, and its one action. */
+  .connectorNote {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-10) var(--space-16);
+    padding-block: var(--space-12);
+    border-block-end: var(--border-width-thin) solid var(--row-divider);
+    line-height: normal;
+  }
+
+  .connectorNote > .connectLead {
+    flex: 1 1 280px;
   }
 
   .disconnectConfirm {
@@ -713,6 +730,44 @@
     background-color: var(--signal-done-surface);
     font-size: var(--font-size-label);
     color: var(--signal-done-text);
+  }
+
+  /* A store installed from Shopify, waiting to be claimed (App Review 132211): every page. */
+  .claimPrompt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    margin: 0 0 var(--space-12);
+    padding: var(--space-10) var(--space-14);
+    border-radius: var(--radius-item);
+    background-color: var(--panel-inset);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    font-size: var(--font-size-label);
+  }
+
+  .claimActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8);
+  }
+
+  .claimSecondary {
+    padding: var(--space-8) var(--space-12);
+    border: none;
+    border-radius: var(--radius-item);
+    background: none;
+    font: inherit;
+    font-size: var(--font-size-label);
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .claimSecondary:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .landing[data-outcome='problem'] {

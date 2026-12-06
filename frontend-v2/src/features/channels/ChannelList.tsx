@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 import { getLocale, getTranslations } from 'next-intl/server';
+import type { ReactNode } from 'react';
 
 import {
   OAUTH_PLATFORMS,
@@ -7,21 +8,27 @@ import {
   type ChannelType,
   type VoiceChannel,
 } from '@/api/contracts/channels';
+import { UserText } from '@/design-system/primitives/text/UserText';
 
 import styles from './Channels.module.css';
 import { ChannelTile } from './ChannelTile';
 import { ConnectableRow } from './ConnectableRow';
 import { DisconnectChannel } from './DisconnectChannel';
+import { ChannelHandlerPicker } from './ChannelHandlerPicker';
+import { ChannelHandoverPicker } from './ChannelHandoverPicker';
+import { RelevanceFilterSwitch } from './RelevanceFilterSwitch';
 import { ReconnectChannel } from './ReconnectChannel';
 import {
   buildChannelRows,
   canDisconnect,
+  hasEmailTemplate,
   isTroubled,
   needsReconnect,
   type ChannelRow,
   type ConnectedRow,
   type WidgetRow,
 } from './rows';
+import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { channelName } from '@/api/contracts/inbox';
 import type { ChannelErrorReason } from '@/api/contracts/platform-errors';
 import {
@@ -33,6 +40,7 @@ import {
 import { UnavailableStatus } from '@/design-system/primitives/unavailable/Unavailable';
 import rowLink from '@/design-system/styles/row-link.module.css';
 import { Link } from '@/i18n/navigation';
+import { SupportRefused } from '@/features/support/SupportRefused';
 
 /**
  * *"Each channel shows its identity and its real volume, so the list doubles
@@ -54,6 +62,7 @@ export async function ChannelList({
   windowDays,
   providers = null,
   install = null,
+  members = null,
 }: {
   readonly channels: readonly Channel[];
   readonly voice: readonly VoiceChannel[];
@@ -63,6 +72,8 @@ export async function ChannelList({
   readonly providers?: Readonly<Record<string, boolean>> | null;
   /** Where the Website widget is installed; `null` when unread. */
   readonly install?: WidgetInstall | null;
+  /** Active members, for "who handles this channel"; `null` when unread. */
+  readonly members?: readonly { readonly id: string; readonly name: string }[] | null;
 }) {
   const t = await getTranslations('channels');
   // The platform's error in the reader's words - never its raw English.
@@ -71,6 +82,17 @@ export async function ChannelList({
   const locale = await getLocale();
   const rows = buildChannelRows(channels, voice, voiceOffered, locale);
   const number = new Intl.NumberFormat(locale);
+  /*
+    The relevance filter's switch ON THE ROW: only where the row has no
+    settings of its own (Instagram, Messenger). WhatsApp's is on each number
+    in 13b, a mailbox's in its drawer. Dark while INBOX_RELEVANCE is off.
+  */
+  const relevance = inboxRelevanceOn();
+  const rowSwitch = (row: ConnectedRow): row is ConnectedRow & { relevanceFilter: boolean } =>
+    relevance &&
+    row.relevanceFilter !== null &&
+    row.channel !== 'WHATSAPP' &&
+    !hasEmailTemplate(row);
 
   /**
    * The line under the name: identity, then the two numbers.
@@ -88,9 +110,14 @@ export async function ChannelList({
    * number that silently changes meaning is worse than one that is wider than
    * you expected.
    */
-  const detail = (row: ConnectedRow): string => {
+  /*
+    The address is the platform's value, not our copy: UserText isolates its
+    direction and splits it at "@", so an edge that rewrites emails in the HTML
+    (Cloudflare's obfuscation) cannot make the server's text differ from the
+    client's (React #418 on dev, 2026-10-22).
+  */
+  const detail = (row: ConnectedRow): ReactNode => {
     const parts: string[] = [];
-    if (row.identity) parts.push(row.identity);
     if (row.openConversations != null) {
       parts.push(t('openNow', { count: row.openConversations }));
     }
@@ -99,7 +126,14 @@ export async function ChannelList({
         t('inWindow', { count: number.format(row.windowConversations), days: windowDays }),
       );
     }
-    return parts.join(' · ');
+    const counts = parts.join(' · ');
+    if (!row.identity) return counts;
+    return (
+      <>
+        <UserText>{row.identity}</UserText>
+        {counts ? ` · ${counts}` : null}
+      </>
+    );
   };
   const troubledRows = rows
     .flatMap((row): readonly ChannelRow[] => (row.kind === 'widget' ? row.parts : [row]))
@@ -191,6 +225,22 @@ export async function ChannelList({
                 <span className={styles.detail} data-testid={`channel-detail-${row.id}`}>
                   {detail(row)}
                 </span>
+                {/* Who handles it (Omer, 29.11): drawn only where the server says. */}
+                {row.handler ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandlerPicker
+                      channelAccountId={row.id}
+                      handler={row.handler}
+                      members={members}
+                    />
+                  </span>
+                ) : null}
+                {/* What happens at a hand-over (Omer, 30.11): drawn only where the server says. */}
+                {row.handover ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandoverPicker channelAccountId={row.id} handover={row.handover} />
+                  </span>
+                ) : null}
               </div>
 
               <span
@@ -220,13 +270,33 @@ export async function ChannelList({
                 >
                   {t('rowSettings')}
                 </Link>
-              ) : canDisconnect(row) ? (
+              ) : hasEmailTemplate(row) || canDisconnect(row) || rowSwitch(row) ? (
                 /*
                   Disconnect, after a confirmation in the channel's name
                   (POST /api/channels/:id/disconnect; conversations are kept).
                   Reconnect beside it when messages cannot arrive.
                 */
                 <span className={styles.rowActions}>
+                  {/* A mailbox's own template (`?panel=email`). */}
+                  {hasEmailTemplate(row) ? (
+                    <Link
+                      href={{
+                        pathname: '/settings/channels',
+                        query: { panel: 'email', id: row.id },
+                      }}
+                      className={styles.settingsLink}
+                      data-testid={`channel-settings-${row.id}`}
+                    >
+                      {t('rowSettings')}
+                    </Link>
+                  ) : null}
+                  {rowSwitch(row) ? (
+                    <RelevanceFilterSwitch
+                      channelAccountId={row.id}
+                      enabled={row.relevanceFilter}
+                      layout="inline"
+                    />
+                  ) : null}
                   {needsReconnect(row) ? (
                     <ReconnectChannel
                       id={row.id}
@@ -234,17 +304,21 @@ export async function ChannelList({
                       name={channelName(row.channel, t) ?? t('name.other')}
                     />
                   ) : null}
-                  <DisconnectChannel
-                    id={row.id}
-                    name={channelName(row.channel, t) ?? t('name.other')}
-                    identity={row.identity}
-                  />
+                  {canDisconnect(row) ? (
+                    <SupportRefused kind="delete">
+                      <DisconnectChannel
+                        id={row.id}
+                        name={channelName(row.channel, t) ?? t('name.other')}
+                        identity={row.identity}
+                      />
+                    </SupportRefused>
+                  ) : null}
                 </span>
               ) : (
                 /*
                   Nothing to set (checked 2026-10-08): the platform's only
                   channel settings are WhatsApp's numbers and the web chat's
-                  widget - for Instagram, Messenger, email and the rest it has
+                  widget (and, since 2026-10-22, each mailbox's template) - for Instagram, Messenger and the rest it has
                   connect, disconnect and a status read, no setting. A status,
                   saying so - never a panel of things that write nowhere.
                 */
@@ -284,6 +358,7 @@ function WidgetListRow({
   readonly windowDays: number;
 }) {
   const troubled = row.parts.find(isTroubled) ?? null;
+  const webchat = row.parts.find((part) => part.channel === 'WEBCHAT') ?? null;
   const sum = (pick: (part: ConnectedRow) => number | null) => {
     const known = row.parts.map(pick).filter((n): n is number => n != null);
     return known.length > 0 ? known.reduce((a, b) => a + b, 0) : null;
@@ -324,6 +399,17 @@ function WidgetListRow({
         <span className={styles.detail} data-testid="channel-detail-widget">
           {detail}
         </span>
+        {/*
+          What happens at a hand-over (Omer, 30.11): the widget's own web chat
+          account carries it (Backend mirrors it to the widget's
+          allowHumanHandoff), and the widget's settings send owners here for
+          it. Drawn only where the server says.
+        */}
+        {webchat?.handover ? (
+          <span className={rowLink.above}>
+            <ChannelHandoverPicker channelAccountId={webchat.id} handover={webchat.handover} />
+          </span>
+        ) : null}
       </div>
       <span
         className={[

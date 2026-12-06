@@ -435,4 +435,25 @@
     gap: 4px;
     color: var(--text-muted);
   }
+
+  /*
+   * A phone (390, 360): the head wraps - who it is on its own line, then the
+   * changes and Save - and the side padding halves. Unwrapped, the head's one
+   * row was 513px and held every employee tab wider than the phone.
+   */
+  @media (width <= 600px) {
+    .head {
+      flex-wrap: wrap;
+      padding: 16px 16px 10px;
+    }
+
+    .identity {
+      flex-basis: 100%;
+    }
+
+    .tabs {
+      padding: 0 16px;
+      overflow-x: auto;
+    }
+  }
 }

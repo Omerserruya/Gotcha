@@ -13,6 +13,31 @@
 (function () {
   "use strict";
 
+  /**
+   * Where the launcher sits (Omer, 2026-11-24): the merchant's distance from
+   * the chosen side and from the bottom, on a computer and on a phone
+   * (ux.launcher offsetSide / offsetBottom / mobileOffsetSide /
+   * mobileOffsetBottom, 0-200px). Unset is design 7's place. The host carries
+   * them as --gotcha-side / --gotcha-bottom so the pop-up and the panel move
+   * with the launcher (the chat bundle reads the same two).
+   */
+  window.__gotchaLauncherPlace = function (host, L, side, mobile, defaultSide) {
+    function px(v, d) {
+      var n = Number(v);
+      return v != null && v !== "" && isFinite(n) ? Math.max(0, Math.min(200, Math.round(n))) : d;
+    }
+    var at = {
+      side: px(mobile ? L.mobileOffsetSide : L.offsetSide, defaultSide),
+      bottom: px(mobile ? L.mobileOffsetBottom : L.offsetBottom, 22),
+    };
+    host.style.setProperty(side, at.side + "px");
+    host.style.setProperty("bottom", at.bottom + "px");
+    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    host.style.setProperty("--gotcha-side", at.side + "px");
+    host.style.setProperty("--gotcha-bottom", at.bottom + "px");
+    return at;
+  };
+
   // ── The WhatsApp kind (design 7's "GOTCHA WhatsApp widget") ──────
   //
   // No chat on the site: WhatsApp's own panel, whose message opens wa.me to
@@ -57,9 +82,7 @@
     var L = (widget.ux && widget.ux.launcher) || {};
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
-    host.style.setProperty(side, "18px");
-    host.style.setProperty("bottom", "22px");
-    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    window.__gotchaLauncherPlace(host, L, side, mobile, 18);
 
     var style = document.createElement("style");
     style.textContent = [
@@ -375,6 +398,8 @@ window.__gotchaSiteMount = function (opts) {
         if (!res.ok) {
           var err = new Error(json.error || "request_failed");
           err.status = res.status;
+          // A refusal's own data (the phone hand-off's 409 carries the code link).
+          err.data = json.data;
           throw err;
         }
         return json;
@@ -431,7 +456,12 @@ window.__gotchaSiteMount = function (opts) {
     })
       .then(function (res) {
         var d = res.data || res;
-        return normalizeMessages(d.messages || d);
+        var messages = normalizeMessages(d.messages || d);
+        // The conversation's state beside the list, when the server sends it
+        // ({ data: [...], conversation: { isHandedOver } }). Only an explicit
+        // true is "with a person"; an older answer reads as today.
+        messages.handedOver = !!(res && res.conversation && res.conversation.isHandedOver === true);
+        return messages;
       })
       .catch(function () { return []; });
   }
@@ -461,7 +491,7 @@ window.__gotchaSiteMount = function (opts) {
             data: {
               conversationId: d.sessionId,
               status: "OPEN",
-              isHandedOver: false,
+              isHandedOver: d.isHandedOver === true || messages.handedOver === true,
               messages: messages,
             },
           };
@@ -498,7 +528,22 @@ window.__gotchaSiteMount = function (opts) {
       });
     }
 
-    // /events, /handoff, /lead and the cart endpoints have no equivalent
+    // "Talk to a person" (2026-10-26): the server records the handover and
+    // tells the team. It answers 403 when the merchant has not turned the
+    // button on and 404 for a session that is not this visitor's; both
+    // reject, and so does any answer that is not a handover, so the
+    // visitor is never told "handed over" unless the server said so.
+    if (path === "/handoff") {
+      return post(API_PATH + "/handoff", {
+        sessionId: store.get("conversation"),
+        sessionToken: store.get("token"),
+      }).then(function (res) {
+        if (!(res && res.data && res.data.handedOver === true)) throw new Error("not_handed_over");
+        return res;
+      });
+    }
+
+    // /events, /lead and the cart endpoints have no equivalent
     // here. Resolving empty keeps the bundle's optional paths working
     // without inventing server behaviour that does not exist.
     return Promise.resolve({ data: {} });
@@ -511,7 +556,7 @@ window.__gotchaSiteMount = function (opts) {
       return Promise.resolve({ data: { messages: [] } });
     }
     return loadMessages(conversationId).then(function (messages) {
-      return { data: { conversationId: conversationId, isHandedOver: false, messages: messages } };
+      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, messages: messages } };
     });
   }
 
@@ -523,6 +568,8 @@ window.__gotchaSiteMount = function (opts) {
   var launcherButton = null;
   var launcherIcon = "";
   var launcherOpen = false;
+  // The bubble carries the merchant's logo (once it has loaded).
+  var launcherLogo = false;
   var startData = null;
 
   function setLauncherOpen(open) {
@@ -532,6 +579,7 @@ window.__gotchaSiteMount = function (opts) {
     launcherButton.style.display = open && phone ? "none" : "";
     // Open, the bubble minimises the chat (design 7's chevron).
     launcherButton.innerHTML = open ? CHEVRON : launcherIcon;
+    launcherButton.setAttribute("data-logo", launcherLogo && !open ? "1" : "0");
     launcherButton.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) hidePopup();
     decorateLauncher();
@@ -564,6 +612,22 @@ window.__gotchaSiteMount = function (opts) {
     var out = { pageType: product ? "product" : "page", productHandle: handle, path: path };
     if (id) out.productId = id;
     return out;
+  }
+
+  /**
+   * The store's cart page, for "View cart" after a line is added (Omer,
+   * 2026-10-25). The add link is the store's home with `?add-to-cart=`
+   * (Backend's wooCartLine: storeUrl + "/"), so the cart is that path plus
+   * "cart/": WooCommerce's default, a store in a subfolder included.
+   */
+  function wooCartPage(addLink) {
+    try {
+      var base = new URL(addLink.toString());
+      base.search = "";
+      base.hash = "";
+      if (!/\/$/.test(base.pathname)) base.pathname += "/";
+      return new URL("cart/", base).toString();
+    } catch (e) { return null; }
   }
 
   /** The WhatsApp kind: the shared widget, with this channel's start (POST /whatsapp-start). */
@@ -636,7 +700,7 @@ window.__gotchaSiteMount = function (opts) {
             if (!res.ok) throw new Error("unavailable");
             // WooCommerce themes refresh their mini-cart on this event.
             try { if (window.jQuery) window.jQuery(document.body).trigger("wc_fragment_refresh"); } catch (e) {}
-            return { cartPage: null };
+            return { cartPage: wooCartPage(target) };
           });
         }
         try { window.top.location.href = target.toString(); } catch (e) { window.location.href = target.toString(); }
@@ -666,6 +730,20 @@ window.__gotchaSiteMount = function (opts) {
           sessionToken: store.get("token"),
           locale: opts && opts.locale,
           text: opts && opts.text,
+        }).then(function (res) { return (res && res.data) || {}; });
+      },
+      // "phone" mode (2026-11-22): the visitor's number; the business's own
+      // number writes to them in this same conversation. Errors keep the
+      // route's code and status (`request`), so the form can say which.
+      whatsappPhoneHandoff: function (opts) {
+        return post(API_PATH + "/whatsapp-phone-handoff", {
+          sessionId: store.get("conversation"),
+          sessionToken: store.get("token"),
+          phone: opts && opts.phone,
+          locale: opts && opts.locale,
+          text: opts && opts.text,
+          consent: true,
+          consentText: opts && opts.consentText,
         }).then(function (res) { return (res && res.data) || {}; });
       },
     });
@@ -710,6 +788,31 @@ window.__gotchaSiteMount = function (opts) {
     var name = brandName(widget);
     var letter = Array.from(name).filter(function (ch) { return /[\p{L}\p{N}]/u.test(ch); })[0] || "";
     return letter.toUpperCase();
+  }
+
+  /**
+   * The merchant's one logo (Omer, 2026-10-25): the bubble, the pop-up and
+   * the panel all draw appearance.logoUrl; a per-place image the legacy
+   * editor wrote (ux.launcher.iconUrl, ux.welcome.avatarUrl) still wins
+   * where it is set. Mirrors logoFor() in the chat bundle.
+   */
+  function logoOf(widget, override) {
+    var pick = function (raw) {
+      if (typeof raw !== "string" || !raw.trim()) return null;
+      try {
+        var u = new URL(raw, window.location.href);
+        return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : null;
+      } catch (e) { return null; }
+    };
+    return pick(override) || pick(widget.appearance && widget.appearance.logoUrl);
+  }
+
+  /** Calls back once the image has loaded: the initial stays until then, and a dead link never replaces it. */
+  function whenLoaded(url, done) {
+    if (!url) return;
+    var probe = new Image();
+    probe.onload = function () { done(url); };
+    probe.src = url;
   }
 
   /**
@@ -758,17 +861,16 @@ window.__gotchaSiteMount = function (opts) {
     var L = (widget.ux && widget.ux.launcher) || {};
     // The WhatsApp look: a round green launcher with the WhatsApp mark.
     var wa = !!(widget.ux && widget.ux.look === "whatsapp");
-    if (wa) L = { size: 56, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
+    if (wa) L = { size: 56, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetSide: L.mobileOffsetSide, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
     var appearance = widget.appearance || {};
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
     var accent = appearance.primaryColor || L.backgroundColor || "#2B2622";
     var online = startData && startData.availability !== "offline";
 
-    // Design 7's place for both looks: 22px from the side and the bottom.
-    host.style.setProperty(side, "22px");
-    host.style.setProperty("bottom", "22px");
-    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    // Design 7's place for both looks, 22px from the side and the bottom,
+    // unless the merchant moved it (the pop-up and the panel follow).
+    window.__gotchaLauncherPlace(host, L, side, mobile, 22);
 
     var style = document.createElement("style");
     style.textContent = [
@@ -783,6 +885,10 @@ window.__gotchaSiteMount = function (opts) {
       ".ldr svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}",
       ".ldr .chev{width:22px;height:22px;}",
       ".mark{font:500 24px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;color:inherit;}",
+      // A logo sits on white, as in the chat's disc: a merchant's mark is drawn for a light ground.
+      ".ldr[data-logo='1']{background:#fff;}",
+      ".ldr[data-logo='1'] .on{border-color:#fff;}",
+      ".mark-img{display:block;max-width:34px;max-height:34px;object-fit:contain;}",
       // The online dot: someone is answering right now.
       ".on{position:absolute;top:3px;left:3px;width:11px;height:11px;border-radius:50%;box-sizing:border-box;",
       "  background:#5FA578;border:2px solid " + accent + ";}",
@@ -795,7 +901,8 @@ window.__gotchaSiteMount = function (opts) {
       ".bdg[data-show='1']{display:block;}",
 
       // ── The pop-up (design 7): who is writing, typing, then the message ──
-      ".pop{position:fixed;bottom:90px;" + side + ":22px;width:min(330px, calc(100vw - 44px));z-index:1;",
+      // 68px above the launcher's bottom edge (90px at the default 22).
+      ".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 68px);" + side + ":var(--gotcha-side, 22px);width:min(330px, calc(100vw - 44px));z-index:1;",
       "  font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;",
       "  color:#2B2622;animation:pin .35s cubic-bezier(.2,.75,.2,1);}",
       ".pop-c{position:relative;background:#fff;border-radius:" + (side === "right" ? "18px 18px 6px 18px" : "18px 18px 18px 6px") + ";",
@@ -808,6 +915,8 @@ window.__gotchaSiteMount = function (opts) {
       ".pav{position:relative;width:32px;height:32px;border-radius:50%;flex:none;background:" + accent + ";color:" + inkOn(accent) + ";",
       "  display:flex;align-items:center;justify-content:center;",
       "  font:500 19px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;}",
+      ".pav[data-logo='1']{background:#fff;box-shadow:0 0 0 1px #EEE7DC;}",
+      ".pav img{display:block;max-width:22px;max-height:22px;object-fit:contain;}",
       ".pav-on{position:absolute;bottom:-1px;left:-1px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;",
       "  background:#5FA578;border:2px solid #fff;}",
       ".pop-n{flex:1;min-width:0;display:flex;align-items:baseline;gap:8px;}",
@@ -871,6 +980,20 @@ window.__gotchaSiteMount = function (opts) {
       }
     }
     launcherIcon = button.innerHTML;
+    if (!wa) {
+      whenLoaded(logoOf(widget, L.iconUrl), function (url) {
+        var img = document.createElement("img");
+        img.className = "mark-img";
+        img.alt = "";
+        img.src = url;
+        launcherIcon = img.outerHTML;
+        launcherLogo = true;
+        if (launcherOpen) return;
+        button.innerHTML = launcherIcon;
+        button.setAttribute("data-logo", "1");
+        decorateLauncher();
+      });
+    }
     button.addEventListener("click", function () {
       if (!app) return;
       if (launcherOpen && typeof app.close === "function") app.close();
@@ -1064,7 +1187,15 @@ window.__gotchaSiteMount = function (opts) {
     var av = document.createElement("span");
     av.className = "pav";
     av.setAttribute("aria-hidden", "true");
-    av.textContent = initialOf(widget);
+    var face = document.createTextNode(initialOf(widget));
+    av.appendChild(face);
+    whenLoaded(logoOf(widget, widget.ux && widget.ux.welcome && widget.ux.welcome.avatarUrl), function (url) {
+      var img = document.createElement("img");
+      img.alt = "";
+      img.src = url;
+      if (face.parentNode) av.replaceChild(img, face);
+      av.setAttribute("data-logo", "1");
+    });
     if (startData && startData.availability !== "offline") {
       var dot = document.createElement("span");
       dot.className = "pav-on";
@@ -1138,7 +1269,11 @@ window.__gotchaSiteMount = function (opts) {
     var last = resuming
       ? loadMessages(store.get("conversation")).then(function (messages) {
           var m = messages.filter(function (it) { return it.body; }).pop();
-          return m ? String(m.body).split("\n")[0] : "";
+          if (!m) return "";
+          // A link in the line is said by its label, as in the chat itself.
+          var line = String(m.body).split("\n")[0];
+          var links = window.__gotchaLinks;
+          return links ? links.plain(line, window.location.href, lang) : line;
         })
       : Promise.resolve("");
     Promise.all([typed, last]).then(function (r) { reveal(r[1]); }, function () { reveal(""); });

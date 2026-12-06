@@ -413,3 +413,16 @@ describe("a reply that is only a promise to go and look", () => {
     expect(isInterimOnlyReply(null)).toBe(false);
   });
 });
+
+describe("★ the hand-over's own decision counts (2026-11-23, Medina dev)", () => {
+  it("escalate_to_human logged with decision \"escalate\" backs \"העברתי לצוות\"", async () => {
+    const { buildOutcome, validateOutcomeClaims } = await import("../services/customer-outcome.service");
+    const o = buildOutcome([{ tool: "link_customer_identifier", decision: "executed", result: "{}" }, { tool: "escalate_to_human", decision: "escalate", result: "{}" }]);
+    expect(o.handoffCreated).toBe(true);
+    expect(validateOutcomeClaims("העברתי לצוות, נציג ימשיך מכאן.", o).ok).toBe(true);
+  });
+  it("no hand-over this turn: still unsupported", async () => {
+    const { buildOutcome, validateOutcomeClaims } = await import("../services/customer-outcome.service");
+    expect(validateOutcomeClaims("העברתי לצוות.", buildOutcome([{ tool: "escalate_to_human", decision: "denied", result: "{}" }])).ok).toBe(false);
+  });
+});

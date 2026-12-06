@@ -32,7 +32,7 @@ vi.mock("@chatcenter/shared", () => ({
 
 import { executeAdapterTool, __resetRateLimits } from "../services/connectors/integration-framework";
 import { checkResultAllowed, resolveRequesterIdentity, wooOrderOwned, linkFromWooOrders } from "../services/connectors/customer-access-guard";
-import { orderPhoneSearchTerms } from "../services/connectors/woocommerce.adapter";
+import { orderPhoneSearchTerms, customerOrdersCache } from "../services/connectors/woocommerce.adapter";
 import { autoLinkByIdentifier } from "@chatcenter/shared";
 import "../services/connectors/woocommerce.adapter";
 
@@ -54,7 +54,7 @@ function store(byPath: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRateLimits();
-  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: DANA_WA });
+  prismaMock.conversation.findFirst.mockResolvedValue({ customerExternalId: DANA_WA, channel: "WHATSAPP" });
   prismaMock.contact.findFirst.mockResolvedValue({ phone: "+972541113421", email: null, metadata: {} });
   prismaMock.customerVerification.findMany.mockResolvedValue([]);
   prismaMock.tenantIntegration.findFirst.mockResolvedValue({
@@ -161,6 +161,7 @@ describe("★ the new order-scoped tools are owner-checked first (2026-10-13)", 
 /** A store that answers Woo's order search as Woo does: a substring of billing/shipping. */
 function searchingStore(orders: any[]) {
   calls = [];
+  customerOrdersCache.clear();
   (globalThis as any).fetch = vi.fn(async (url: string, init: any) => {
     calls.push({ url: String(url), method: init?.method ?? "GET" });
     const u = new URL(String(url));
@@ -181,7 +182,23 @@ describe("★ guest orders are found by the customer's own phone, however the st
       expect(r.ok, stored).toBe(true);
       expect(r.result.map((o: any) => o.id), stored).toEqual([575]);
     }
+    // The last form ("054 111 3421") is found only by its own spelling: the 9 digits first, then the two other forms.
     expect(searched()).toEqual(["541113421", "54-111-3421", "54 111 3421"]);
+  });
+
+  it("★ one store search when the 9 digits find it (Smoovee 2026-11-24: three parallel scans took over 2.5 s)", async () => {
+    searchingStore([guest("0541113421")]);
+    await run("list_customer_orders", {});
+    expect(searched()).toEqual(["541113421"]);
+  });
+
+  it("★ the same customer's orders again within minutes: from memory, no store search", async () => {
+    searchingStore([guest("0541113421")]);
+    const a: any = await run("list_customer_orders", {});
+    calls = [];
+    const b: any = await run("list_customer_orders", {});
+    expect(b.result.map((o: any) => o.id)).toEqual(a.result.map((o: any) => o.id));
+    expect(calls).toHaveLength(0);
   });
 
   it("the sender's stored email is searched too, merged and de-duplicated, newest first", async () => {

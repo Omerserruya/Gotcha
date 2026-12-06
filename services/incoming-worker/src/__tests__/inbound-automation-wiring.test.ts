@@ -9,6 +9,10 @@
  *   - ★ when automations answered the first messages, the first message none
  *     answered is the one the playbook routes
  */
+// The old inline path and no relevance call, as these tests were written for (v3 and labelling became every
+// tenant's default on 2026-11-29; the switch itself is tested in v3-turn.test.ts and relevance-inline.test.ts).
+process.env.ENGINE_V3_EXCLUDE ??= "*";
+process.env.RELEVANCE_CLASSIFY_EXCLUDE ??= "*";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const S = vi.hoisted(() => ({
@@ -34,7 +38,8 @@ const { prisma, mocks } = vi.hoisted(() => {
     message: {
       findFirst: vi.fn(async () => null),
       create: vi.fn(async (a: any) => ({ id: "m1", createdAt: new Date(), ...a.data })),
-      count: vi.fn(async () => S.messageCount),
+      // The app's automatic echoes (first-unanswered) are their own count: none here.
+      count: vi.fn(async (a: any) => (a?.where?.metadata ? 0 : S.messageCount)),
     },
     conversation: {
       // 1st read: the lookup; later reads: the refresh after automations ran.
@@ -136,7 +141,8 @@ describe("★ one responder per inbound", () => {
     const location = { latitude: 29.5577, longitude: 34.9519, name: "נמל אילת", url: "https://www.google.com/maps?q=29.5577,34.9519" };
     const body = "[Shared location: נמל אילת (29.5577, 34.9519)]";
     await dispatch({ ...JOB, data: { ...JOB.data, normalizedMessage: { ...JOB.data.normalizedMessage, contentType: "location", messageType: "location", body, metadata: { location } } } });
-    expect(mocks.processAIBot).toHaveBeenCalledWith("t1", "c1", body);
+    // The turn carries the inbound message's id since 2026-11-18 (one reply per burst).
+    expect(mocks.processAIBot).toHaveBeenCalledWith("t1", "c1", body, null, null, expect.any(String));
     expect(outgoingMessageQueue.add).not.toHaveBeenCalled();
     expect(prisma.message.create).toHaveBeenCalledTimes(1);
     expect(prisma.message.create.mock.calls[0][0].data).toMatchObject({ direction: "INBOUND", messageType: "location", body, metadata: { location } });
@@ -146,7 +152,7 @@ describe("★ one responder per inbound", () => {
     S.conv = baseConv({ handledBy: "ai_agent", assignedAiAgentId: "maya" });
     S.messageCount = 4;
     await dispatch(JOB);
-    expect(mocks.processAIBot).toHaveBeenCalledWith("t1", "c1", "hello");
+    expect(mocks.processAIBot).toHaveBeenCalledWith("t1", "c1", "hello", null, null, expect.any(String));
   });
 
   it("an automation assigned a person while it ran: nothing else answers", async () => {

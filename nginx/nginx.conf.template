@@ -162,6 +162,47 @@ http {
         ''      close;
     }
 
+    # ★ A password-reset link lands on the APP's own recover screen (2026-10-22).
+    # Authentik's email builds <host>/if/flow/gotcha-recovery-self/?flow_token=...
+    # and our invite/setup links (Authentik's users/{pk}/recovery API, the brand's
+    # gotcha-recovery flow) build /if/flow/gotcha-recovery/?flow_token=...
+    # and has no setting to point it elsewhere. With a token, that path goes to
+    # the app's /recover screen (it drives the flow through /auth-api/); without
+    # one (admin, preview) it stays Authentik's. The token passes untouched.
+    map "$uri|$arg_flow_token" $recover_go {
+        default "";
+        "~^/if/flow/(?<rflow>gotcha-recovery-self|gotcha-recovery)/\|(?<rtok>[^|]+)$" "/recover?flow=$rflow&flow_token=$rtok";
+    }
+
+    # ★ The flow that follows "Sign in with Google" runs on the APP's own
+    # sign-in screen (2026-11-22). After Google's callback Authentik sends the
+    # browser to <auth host>/if/flow/default-source-authentication/?<args> and
+    # has no setting to point it elsewhere. That one address goes to the app's
+    # /sign-in screen, which drives the flow through /auth-api/ (two-step, a
+    # refusal). The query string passes as it came, byte for byte: it is taken
+    # from $args, which nginx never decodes. ONLY this slug: every other
+    # /if/flow/ stays Authentik's. Used on the auth host alone.
+    map "$uri|$args" $source_flow_go {
+        default "";
+        "~^/if/flow/default-source-authentication/\|$" "/sign-in?flow=default-source-authentication";
+        "~^/if/flow/default-source-authentication/\|(?<sfargs>.+)$" "/sign-in?flow=default-source-authentication&$sfargs";
+    }
+
+    # ★ A sign-out that finds no Authentik session goes back to the app (2026-10-23).
+    # The login stage's session lasts until the browser closes unless "remember
+    # me" was ticked, so the app session can outlive it. RP-initiated logout then
+    # has nobody to sign out, and Authentik sends the browser to its own login
+    # page first, with the end-session URL as next= - so the user, who just
+    # signed out, met "Welcome to authentik!". Recognised by next= naming an
+    # end-session endpoint: a real login's next= is /application/o/authorize/,
+    # and id_token_hint cannot tell them apart (Authentik 2026.2 copies every
+    # authorize arg onto the login URL, and a logout without the id-token cookie
+    # sends client_id instead).
+    map "$uri|$arg_next" $signout_lost_go {
+        default 0;
+        "~*^/if/flow/default-authentication-flow/\|%2Fapplication%2Fo%2F[^|]+%2Fend-session%2F" 1;
+    }
+
     # The client's real address (2026-10-22). The only way in is a host
     # cloudflared, so every request reached nginx from the docker bridge
     # (dev: 172.19.0.1 for everyone) and each limit below - plus Express's
@@ -175,8 +216,19 @@ http {
     set_real_ip_from 192.168.0.0/16;
     real_ip_header CF-Connecting-IP;
 
+    # Our own egress is never rate limited (prod 2026-11-16). frontend-v2's
+    # server-side fetches go out to app.gotcha.co.il and come back through
+    # Cloudflare with CF-Connecting-IP = our egress IP, so every user's SSR
+    # shared ONE limit_req key. A console reload loop filled it and ordinary
+    # page loads (/api/auth/me, setup/state, mfa-gate, a WhatsApp inspect) got
+    # 429. An empty key means the request is not limited. These variables are
+    # not on the envsubst allowlist, so they survive rendering.
+    # Long-term fix: SSR should call the internal gateway, not the public URL.
+    geo $gotcha_self_egress { default 0; 51.84.227.95 1; }
+    map $gotcha_self_egress $api_limit_key { 0 $binary_remote_addr; 1 ""; }
+
     # Rate limiting zone
-    limit_req_zone $binary_remote_addr zone=api:10m rate=100r/s;
+    limit_req_zone $api_limit_key zone=api:10m rate=100r/s;
     # ★ 429, NOT NGINX'S DEFAULT 503. Without this every rate-limited route in
     # the product answers "Service Unavailable" for "you sent too many requests",
     # and the two are investigated in completely different places.
@@ -196,7 +248,7 @@ http {
 
 
     # Authentik gets its own zone so app traffic can never throttle a login.
-    limit_req_zone $binary_remote_addr zone=authentik:10m rate=20r/s;
+    limit_req_zone $api_limit_key zone=authentik:10m rate=20r/s;
 
     # ★★ EVERY VHOST, NOT ONE - THIS BIT US TWICE IN ONE DAY.
     #
@@ -225,6 +277,11 @@ http {
     server {
         listen 80;
         server_name _;
+
+        # Password-reset links -> the app's recover screen (see $recover_go).
+        if ($recover_go != "") {
+            return 302 https://dev.gotcha.co.il$recover_go;
+        }
 
         # Authentik's own UI paths on the APP host go to the IdP (2026-10-22).
         # Links Authentik built before the X-Forwarded-Host fix (reset emails
@@ -261,7 +318,7 @@ http {
         # feature outright. Deliberately NOT added to the /widget/,
         # /api/embedded-chat or help policies: those serve untrusted storefronts
         # and public pages and have no reason to reach Facebook.
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il https://www.facebook.com https://web.facebook.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il https://www.facebook.com https://web.facebook.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
 
         # Health check for the gateway itself
         location /health {
@@ -274,7 +331,7 @@ http {
             add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
             add_header X-Frame-Options "SAMEORIGIN" always;
             add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
         }
 
         # ─── Auth Service ─────────────────────────────────
@@ -878,6 +935,17 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
+        # Daily learning from the team's own replies (services/ai routes/learning.ts).
+        location /api/learning {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
         # ─── Tools Service (AI) ─────────────────────────
         location /api/tools {
             limit_req zone=api burst=20 nodelay;
@@ -964,6 +1032,50 @@ http {
         }
 
         location /api/custom-api-tools {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # MCP servers a tenant connects (ai)
+        location /api/mcp-servers {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # MCP approval queue, SYSTEM_ADMIN (ai; longer than /api/system, which is auth)
+        location /api/system/mcp-servers {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Per-merchant Shopify custom apps (2026-11-22): the console's list, link, revoke and switch live in ai.
+        location /api/system/shopify-custom-apps {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # Per-merchant Shopify custom apps (2026-11-22): the console's list, link, revoke and switch live in ai.
+        location /api/system/shopify-private-apps {
             limit_req zone=api burst=20 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
@@ -1314,7 +1426,7 @@ http {
             add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
             add_header X-Frame-Options "SAMEORIGIN" always;
             add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
 
             if ($request_method = OPTIONS) {
                 return 204;
@@ -1383,7 +1495,7 @@ http {
             add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
             add_header X-Frame-Options "SAMEORIGIN" always;
             add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
         }
 
         location /widget/ {
@@ -1417,7 +1529,7 @@ http {
             add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
             add_header X-Frame-Options "SAMEORIGIN" always;
             add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
         }
 
         # Content-hashed bundles (gotcha-shopify-chat.<12 hex>.js): new bytes
@@ -1446,7 +1558,7 @@ http {
             add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
             add_header X-Frame-Options "SAMEORIGIN" always;
             add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
-            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
         }
 
         # ─── Shopify Live Chat (public storefront surface) ───
@@ -1608,6 +1720,15 @@ http {
 
         location ~ ^/t/([^/]+)/api/knowledge(.*)$ {
             proxy_pass http://ai_service/api/knowledge$2$is_args$args;
+            proxy_set_header X-Tenant-ID $1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location ~ ^/t/([^/]+)/api/learning(.*)$ {
+            proxy_pass http://ai_service/api/learning$2$is_args$args;
             proxy_set_header X-Tenant-ID $1;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2190,6 +2311,62 @@ http {
             proxy_read_timeout 3600s;
         }
 
+        # ─── Demo pages: /demo/<id> (2026-11-22) ─────────────────
+        # A demo page is a folder of files on the host, mounted read-only at
+        # /srv/demo-pages (the compose file names the host folder). No service
+        # and no database: nginx serves the file or answers 404.
+        #
+        # The id is exactly 10 characters of [a-z0-9]. Under an id only two
+        # things exist: the page itself (/demo/<id>, /demo/<id>/ or
+        # /demo/<id>/index.html) and files under /demo/<id>/assets/. Everything
+        # else under /demo is 404 here. `^~` keeps this server's regex locations
+        # out, and nothing falls through to the catch-all below.
+        #
+        # A raw address with a dot segment ("/demo/x/../../y", also written
+        # %2e or %2f) is refused before nginx resolves it, so it cannot leave
+        # /demo and land on the catch-all. It runs before any location, also on
+        # the way to the 404 page, so this one answer is nginx's bare 404.
+        if ($request_uri ~* "^/demo/(?:.*(?:/|%2f))?(?:\.|%2e)(?:\.|%2e)(?:/|%2f|\?|$)") {
+            return 404;
+        }
+        location = /demo {
+            return 404;
+        }
+        location ^~ /demo/ {
+            root /srv/demo-pages;
+            # No http-level mime.types in this config (see the widget).
+            include /etc/nginx/mime.types;
+            # A link in the drop folder never reaches a file outside it.
+            disable_symlinks on from=$document_root;
+
+            # A location with its own add_header inherits none, so this
+            # server's headers are repeated word for word, then the two a demo
+            # page adds: never indexed, never cached.
+            # One difference, here only: script-src also allows blob:. An
+            # exported page starts its runtime from blob: script URLs, and
+            # without it the browser refuses the runtime and the page shows its
+            # raw template text. The server's own policy stays as it is.
+            # scripts/gateway/check-demo-pages.sh fails when they drift apart.
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+            add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+            add_header X-Frame-Options "SAMEORIGIN" always;
+            add_header Permissions-Policy "camera=(), geolocation=(), payment=()" always;
+            add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com https://connect.facebook.net blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; frame-src 'self' https://*.gotcha.co.il https://www.facebook.com https://web.facebook.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:" always;
+            add_header X-Robots-Tag "noindex, nofollow" always;
+            add_header Cache-Control "no-store" always;
+
+            location ~ "^/demo/(?<demo_id>[a-z0-9]{10})(?:/(?:index\.html)?)?$" {
+                try_files /$demo_id/index.html =404;
+            }
+            # No segment starts with a dot (no hidden file), and the address
+            # never ends in a slash (no directory, so no listing).
+            location ~ "^/demo/(?<demo_id>[a-z0-9]{10})/assets/(?<demo_asset>[^/.][^/]*(?:/[^/.][^/]*)*)$" {
+                try_files /$demo_id/assets/$demo_asset =404;
+            }
+            return 404;
+        }
+
         # ─── The app (catch-all) ─────────────────────────
         location / {
             # Old app paths 302 to their place in this one (the $v2_dest map).
@@ -2218,6 +2395,23 @@ http {
     server {
         listen 80;
         server_name auth-dev.gotcha.co.il;
+
+        # Password-reset links -> the app's recover screen (see $recover_go).
+        if ($recover_go != "") {
+            return 302 https://dev.gotcha.co.il$recover_go;
+        }
+
+        # Sign-out with no Authentik session left -> the app's sign-in (see
+        # $signout_lost_go). The app session is already gone by then.
+        if ($signout_lost_go) {
+            return 302 https://dev.gotcha.co.il/sign-in;
+        }
+
+        # After "Sign in with Google" -> the app's sign-in screen, the query
+        # string untouched (see $source_flow_go).
+        if ($source_flow_go != "") {
+            return 302 https://dev.gotcha.co.il$source_flow_go;
+        }
 
         # ════════════════════════════════════════════════════════════════════
         # ★★ THE SIGN-IN SCREEN - AND THIS BLOCK IS A SECURITY CONTROL
@@ -2268,7 +2462,9 @@ http {
         #   its own test if a screen exists that its list does not permit;
         #   nginx cannot read that directory, so this line is the copy that
         #   drifts. Measured before this change: app=200, edge=404.
-        location ~ ^/(en|he)/(sign-in|recover)(/|$) {
+        #
+        # 2026-11-22: sign-up joins the list (the public sign-up screen).
+        location ~ ^/(en|he)/(sign-in|recover|sign-up)(/|$) {
             proxy_pass http://frontend_auth;
             proxy_http_version 1.1;
             proxy_set_header Host              $host;
@@ -2291,6 +2487,16 @@ http {
         }
 
         location ^~ /recover {
+            proxy_pass http://frontend_auth;
+            proxy_http_version 1.1;
+            proxy_set_header Host              $host;
+            proxy_set_header X-Internal-Key    "";
+            proxy_set_header X-Real-IP         $remote_addr;
+            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location ^~ /sign-up {
             proxy_pass http://frontend_auth;
             proxy_http_version 1.1;
             proxy_set_header Host              $host;
@@ -2386,6 +2592,51 @@ http {
             proxy_hide_header Cache-Control;
             proxy_hide_header Expires;
             add_header Cache-Control "no-cache, must-revalidate" always;
+        }
+
+        # The setup screen's Terms acceptance, as on the prod auth vhost (gateway/nginx.prod.conf.template). An
+        # invited user's setup on auth-dev posted here and got a 404 page (2026-11-18). Only this one
+        # path of the auth service is opened here: nothing else of /api/auth.
+        location ~ ^/api/auth/setup/[^/]+/accept$ {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://auth_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # The public sign-up form's submit (2026-11-22). The browser posts it
+        # same-origin, so the auth service sees each visitor's own address and
+        # its per-address limit counts visitors, not the page's server. Only
+        # this exact path and the read below: nothing else of /api/auth is
+        # opened here.
+        location = /api/auth/signup {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://auth_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # The form's settings (is sign-up open, which plan, how many days). The
+        # sign-up page reads them on its server, and that read comes through
+        # this gateway carrying this host's name. With the path closed here the
+        # read fell to Authentik, got a 404, and the page showed sign-up as
+        # closed while it was open (dev, 2026-11-22). A read only: any other
+        # method is refused here and reaches nothing.
+        location = /api/auth/signup/config {
+            if ($request_method !~ ^(GET|HEAD)$) { return 404; }
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://auth_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
         }
 
         # ★★ THE ROOT OF THIS ORIGIN IS OUR SIGN-IN SCREEN, NOT THE IdP's.

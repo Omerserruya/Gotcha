@@ -232,6 +232,45 @@ describe("PATCH: says it's AI when asked (A3b) and handover rules (A2), 2026-10-
     expect(H.updated.at(-1).persona).toEqual({ grammaticalGender: "masculine", disclosesAi: false });
   });
 
+  it("★ customerAddress (2026-11-29) is stored inside style, merged with what is there; neutral is kept as the owner's choice (2026-11-30, it beats a learned address), null takes it out", async () => {
+    H.agents[0].style = { useEmojis: true };
+    expect((await patch({ customerAddress: "feminine" })).status).toBe(200);
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: true, customerAddress: "feminine" });
+    expect((await patch({ customerAddress: "neutral" })).status).toBe(200);
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: true, customerAddress: "neutral" });
+    H.agents[0].style = JSON.stringify({ useEmojis: false, customerAddress: "feminine" });
+    await patch({ customerAddress: null });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false });
+  });
+  it("a style edit that does not mention customerAddress keeps it; one that sends it together wins", async () => {
+    H.agents[0].style = { useEmojis: true, customerAddress: "feminine" };
+    await patch({ style: { useEmojis: false } });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false, customerAddress: "feminine" });
+    H.agents[0].style = { useEmojis: true, customerAddress: "feminine" };
+    await patch({ style: { useEmojis: false }, customerAddress: "neutral" });
+    expect(H.updated.at(-1).style).toEqual({ useEmojis: false, customerAddress: "neutral" });
+  });
+  it("customerAddress anything else: 400, nothing stored", async () => {
+    const before = H.updated.length;
+    for (const v of ["masculine", "Feminine", true, 1]) {
+      const r = await patch({ customerAddress: v });
+      expect(r.status).toBe(400);
+      expect(r.body).toMatchObject({ field: "customerAddress", code: "INVALID_CUSTOMER_ADDRESS" });
+    }
+    expect(H.updated.length).toBe(before);
+  });
+  it("the read carries it top-level: the reader takes an object or a JSON string, neutral when unset", async () => {
+    const { styleCustomerAddress } = await import("../services/reply-style-check.service");
+    expect(styleCustomerAddress({ customerAddress: "feminine" })).toBe("feminine");
+    expect(styleCustomerAddress(JSON.stringify({ customerAddress: "feminine" }))).toBe("feminine");
+    expect(styleCustomerAddress({})).toBeNull();
+    expect(styleCustomerAddress("not json")).toBeNull();
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const route = readFileSync(join(__dirname, "../routes/ai-agents.ts"), "utf8");
+    // Both reads carry it: the one employee, and the list the profile reads it from.
+    expect(route.split('customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",').length - 1).toBe(2);
+  });
   it("not a boolean: 400, nothing stored", async () => {
     const r = await patch({ disclosesAi: "yes" });
     expect(r.status).toBe(400);
@@ -317,5 +356,70 @@ describe("the employee's own rules (B4)", () => {
     expect(H.created[0].customGuardrails).toEqual(["be kind"]);
     await request(app()).post("/api/ai-agents").send({ name: "Gal", goal: "help" });
     expect(isDbNull(H.created[1].customGuardrails)).toBe(true);
+  });
+});
+
+describe("PATCH: the name keeps the hire's rules (2026-11-23)", () => {
+  const patch = (body: any) => request(app()).patch("/api/ai-agents/maya").send(body);
+
+  it("★ a rename is stored trimmed", async () => {
+    const r = await patch({ name: "  מאיה משירות הלקוחות  " });
+    expect(r.status).toBe(200);
+    expect(H.updated.at(-1).name).toBe("מאיה משירות הלקוחות");
+    expect(H.agents[0].name).toBe("מאיה משירות הלקוחות");
+  });
+
+  it("★ nothing left once trimmed, or not text: 400 INVALID_NAME and nothing stored", async () => {
+    for (const name of ["", "   ", "\n\t", null, 7, ["Maya"]]) {
+      const r = await patch({ name, tone: "warm" });
+      expect(r.status, JSON.stringify(name)).toBe(400);
+      expect(r.body).toMatchObject({ code: "INVALID_NAME", field: "name", reason: "empty", max: 120 });
+    }
+    expect(H.updated).toEqual([]);
+    expect(H.agents[0].name).toBe("Maya");
+  });
+
+  it("★ 120 characters pass (counted after the trim); 121 is 400 too_long", async () => {
+    expect((await patch({ name: `  ${"מ".repeat(120)}  ` })).status).toBe(200);
+    expect(H.updated.at(-1).name).toHaveLength(120);
+    H.updated = [];
+    const r = await patch({ name: "מ".repeat(121) });
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ code: "INVALID_NAME", reason: "too_long", max: 120 });
+    expect(H.updated).toEqual([]);
+  });
+
+  it("a PATCH without a name leaves it alone", async () => {
+    expect((await patch({ tone: "warm" })).status).toBe(200);
+    expect(H.updated.at(-1)).not.toHaveProperty("name");
+    expect(H.agents[0].name).toBe("Maya");
+  });
+});
+
+describe("POST: the hire's name rules, kept by the API too (2026-11-23)", () => {
+  const hire = (body: any) => request(app()).post("/api/ai-agents").send({ goal: "help", ...body });
+
+  it("★ the name is stored trimmed", async () => {
+    const r = await hire({ name: "  נועה מהמכירות  " });
+    expect(r.status).toBeLessThan(300);
+    expect(H.created[0].name).toBe("נועה מהמכירות");
+  });
+
+  it("★ missing, blank or not text: 400 INVALID_NAME and nothing created", async () => {
+    for (const body of [{}, { name: "" }, { name: "   " }, { name: null }, { name: 7 }, { name: ["Noa"] }]) {
+      const r = await hire(body);
+      expect(r.status, JSON.stringify(body)).toBe(400);
+      expect(r.body).toMatchObject({ code: "INVALID_NAME", field: "name", reason: "empty", max: 120 });
+    }
+    expect(H.created).toEqual([]);
+  });
+
+  it("★ 120 characters pass (counted after the trim); 121 is 400 too_long", async () => {
+    expect((await hire({ name: `  ${"נ".repeat(120)}  ` })).status).toBeLessThan(300);
+    expect(H.created[0].name).toHaveLength(120);
+    const r = await hire({ name: "נ".repeat(121) });
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ code: "INVALID_NAME", reason: "too_long", max: 120 });
+    expect(H.created).toHaveLength(1);
   });
 });

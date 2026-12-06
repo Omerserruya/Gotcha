@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { authenticate, prisma, withCrossTenantAccess, writeAudit, AuditAction } from "@chatcenter/shared";
+import { authenticate, prisma, withCrossTenantAccess, writeAudit, AuditAction, soleHumanMember } from "@chatcenter/shared";
 
 /**
  * Session routes.
@@ -103,25 +103,44 @@ router.get("/me", authenticate, async (req: Request, res: Response): Promise<voi
         }
       : {};
 
+    // Support mode: the support actor's identity is shared by every supported
+    // workspace, so its memberships would list them all. The console needs
+    // only the one being supported, and who is supporting it until when.
+    const support = (req.user as any)?.support ?? null;
     const [tenant, memberships] = await Promise.all([
       prisma.tenant.findUnique({
         where: { id: user.tenantId },
         select: { status: true, name: true },
       }),
-      listMemberships(user.identityId),
+      support ? Promise.resolve([]) : listMemberships(user.identityId),
     ]);
+    // The banner names the admin; their user row is in the System tenant.
+    const adminName = support
+      ? await withCrossTenantAccess(() => prisma.user.findUnique({ where: { id: support.adminUserId }, select: { name: true } }))
+          .then((u) => u?.name ?? null)
+          .catch(() => null)
+      : null;
 
     // Only while the workspace is still being set up (see setupAdminFor).
     const setupAdmin = await setupAdminFor(user.tenantId, tenant?.status).catch(() => null);
+    // One human member: the inbox shows one view, and every automated handoff
+    // is assigned to them (sole-member.ts, the same predicate). A support
+    // session reads the workspace's value. Unreadable: the field is left out,
+    // and the inbox shows its usual views.
+    const soleHuman = await Promise.resolve().then(() => soleHumanMember(user.tenantId)).then((id) => id !== null).catch(() => null);
 
     res.json({
       user: { ...user, ...deptInfo },
       tenantStatus: tenant?.status || "ACTIVE",
       ...(setupAdmin ? { setupAdmin } : {}),
       tenantName: tenant?.name ?? null,
+      ...(soleHuman === null ? {} : { workspace: { soleHuman } }),
       // Every tenant this person can enter. length > 1 → the client shows the
       // tenant switcher / picker.
       memberships,
+      ...(support
+        ? { support: { sessionId: support.sessionId, tenantName: tenant?.name ?? null, startedAt: support.startedAt, expiresAt: support.expiresAt, reason: support.reason, actor: { adminUserId: support.adminUserId, adminEmail: support.adminEmail, adminName } } }
+        : {}),
     });
   } catch (err) {
     // Never swallow silently - this 500 was invisible in the logs. Surface the

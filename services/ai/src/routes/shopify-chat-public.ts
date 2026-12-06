@@ -17,6 +17,8 @@
  * and must not leak billing or configuration state.
  */
 
+import { aiRepliesFor } from "../services/visitor-ai-replies";
+import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER } from "../services/visitor-image.service";
 import { Router, Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
 import crypto from "crypto";
@@ -46,9 +48,11 @@ import {
   visitorLocaleOf,
   widgetTextsOf,
   isWidgetLocale,
-  handoffMessage,
+  handoffMessage, plainHandoffMessage,
   waMeUrl,
-  recordHandover } from "@chatcenter/shared";
+  recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
+import { customAppForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { holdShopifyLine, recordCartFailure, settleShopifyResult } from "../services/commerce-measure/cart";
 import { sanitizeUntrusted } from "../services/prompt-sanitizer.service";
 import {
   resolveForBootstrap,
@@ -57,8 +61,12 @@ import {
   type ShopifyLiveChatChannel,
 } from "../services/shopify-live-chat.service";
 import { validateCartLine } from "../services/shopify-catalog.service";
+import { similarForShopify, similarResponse } from "../services/similar-items.service";
 import { handoffTarget, mintHandoffRef, brandOf } from "../services/website-widget.service";
 import { translateWidgetTexts } from "../services/widget-text-translation.service";
+import { tryEmit } from "../services/notifications-emit";
+import { emitInboundMessage } from "@chatcenter/shared/src/lib/notifications/inbound-push";
+import { BOT_CLOSE_REOPEN_DAYS, reopenBotClosed } from "@chatcenter/shared/src/lib/bot-idle";
 import {
   findLiveInstallation,
   recordInstallationHeartbeat,
@@ -102,6 +110,7 @@ const channelKey = (req: Request) =>
 const bootstrapLimiter = limiter("bootstrap", 20, channelKey);
 const conversationLimiter = limiter("conversation", 20, visitorKey);
 const messageLimiter = limiter("message", 20, visitorKey);
+const similarLimiter = limiter("similar", 10, visitorKey);
 const pollLimiter = limiter("poll", 60, visitorKey);
 const cartLimiter = limiter("cart", 30, visitorKey);
 const eventLimiter = limiter("events", 60, visitorKey);
@@ -334,7 +343,8 @@ router.post("/bootstrap", bootstrapLimiter, async (req: Request, res: Response) 
           ...widget,
           // The business's wordmark on the bubble and pop-up (design 7).
           brand: await brandOf(channel.tenantId).catch(() => null),
-          features: { ...widget.features, whatsappHandoff: !!waTarget },
+          // The store chat offers the wa.me link only (W2: "leave your number" is the web chat's).
+          features: { ...widget.features, whatsappHandoff: !!waTarget, waHandoffMode: waTarget ? "code" : "off", visitorImages: visitorImagesFeature() },
         },
       },
     });
@@ -389,6 +399,8 @@ function publicWidgetConfig(
       humanHandoff: routing.allowHumanHandoff,
       productMessaging: productMessagingEnabled,
       addToCart: productMessagingEnabled && commerce.addToCartEnabled,
+      // "Similar items" on a card (POST /products/similar): only a server that has the route says so.
+      similarItems: productMessagingEnabled,
     },
     // Launcher / hero / teaser / sounds / behaviour. Presentation only -
     // publicUxConfig is the boundary that keeps identifiers out of it.
@@ -413,8 +425,12 @@ router.get("/proxy/identity", bootstrapLimiter, async (req: Request, res: Respon
   try {
     // The unified app signs proxy requests with the CORE secret. There is no
     // second Shopify app and no second secret; see lib/shopify-app-identity.
+    // Signed by the app the store installed: its per-merchant custom app when it has one (2026-11-22),
+    // else the official app. Never a secret of an app we do not know.
     const { clientSecret } = getShopifyAppIdentity();
-    if (!verifyAppProxySignature(req.query as Record<string, string | string[] | undefined>, clientSecret)) {
+    const proxyQuery = req.query as Record<string, string | string[] | undefined>;
+    const custom = await customAppForShop(Array.isArray(proxyQuery.shop) ? proxyQuery.shop[0] : proxyQuery.shop).catch(() => null);
+    if (![custom?.clientSecret, clientSecret].filter((s): s is string => !!s).some((s) => verifyAppProxySignature(proxyQuery, s))) {
       // Uniform refusal: a bad signature, a missing secret and a replayed
       // request all look the same from the storefront.
       res.status(401).json({ error: "unavailable" });
@@ -481,6 +497,8 @@ router.post("/conversation", conversationLimiter, async (req: Request, res: Resp
         status: conversation.status,
         handledBy: conversation.handledBy,
         isHandedOver: conversation.isHandedOver,
+        // Whether the bot answers here (2026-12-02, shared visitorAiReplies); absent is true.
+        aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
       },
     });
@@ -514,21 +532,34 @@ function conversationKey(session: VisitorSessionPayload): string {
   return session.customerId ? verifiedCustomerExternalId(session.customerId) : session.visitorId;
 }
 
+/**
+ * `forMessage`: the visitor is writing. A conversation the bot closed (silence, or the visitor ended it) is
+ * reopened and carried on, inside BOT_CLOSE_REOPEN_DAYS: the widget was not told of that close and still
+ * shows this conversation, and the close message said "write here again any time" (shared lib/bot-idle).
+ * Only for a message: opening the widget alone never reopens anything.
+ */
 async function findOrCreateConversation(
   session: VisitorSessionPayload,
   channel: ShopifyLiveChatChannel,
+  forMessage = false,
 ) {
   const externalId = conversationKey(session);
+  const mine = { tenantId: session.tenantId, channel: "SHOPIFY_LIVE_CHAT" as any, customerExternalId: externalId };
   const existing = await prisma.conversation.findFirst({
-    where: {
-      tenantId: session.tenantId,
-      channel: "SHOPIFY_LIVE_CHAT" as any,
-      customerExternalId: externalId,
-      status: { not: "CLOSED" },
-    },
+    where: { ...mine, status: { not: "CLOSED" } },
     orderBy: { createdAt: "desc" },
   });
   if (existing) return existing;
+  if (forMessage) {
+    const newest = await prisma.conversation.findFirst({ where: mine, orderBy: { createdAt: "desc" }, select: { id: true } });
+    if (newest && (await reopenBotClosed(prisma, { tenantId: session.tenantId, conversationId: newest.id, maxDays: BOT_CLOSE_REOPEN_DAYS }))) {
+      const reopened = await prisma.conversation.findFirst({ where: { id: newest.id, tenantId: session.tenantId } });
+      if (reopened) {
+        console.log(`[shopify-chat] reopened after a bot close conv=${reopened.id}`);
+        return reopened;
+      }
+    }
+  }
   return createConversation(session, channel);
 }
 
@@ -566,8 +597,15 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
   if (!ctx) return;
   try {
     const { session, channel } = ctx;
-    const raw = (req.body as any)?.body;
-    if (typeof raw !== "string" || !raw.trim()) {
+    // An image (2026-12-02): { mediaUrl, messageType: "image" } from POST /upload, with an optional caption as body.
+    const mediaUrl = (req.body as any)?.mediaUrl;
+    const withImage = mediaUrl != null && mediaUrl !== "";
+    if (withImage && (req.body as any)?.messageType !== "image") {
+      res.status(400).json({ error: "messageType must be image" });
+      return;
+    }
+    const raw = typeof (req.body as any)?.body === "string" ? (req.body as any).body : withImage ? "" : (req.body as any)?.body;
+    if (typeof raw !== "string" || (!raw.trim() && !withImage)) {
       res.status(400).json({ error: "empty_message" });
       return;
     }
@@ -577,13 +615,19 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
       res.status(413).json({ error: "message_too_large" });
       return;
     }
-    const body = sanitizeUntrusted(raw, { wrap: false, maxLength: MAX_VISITOR_MESSAGE_CHARS });
-    if (!body.trim()) {
+    const body = raw ? sanitizeUntrusted(raw, { wrap: false, maxLength: MAX_VISITOR_MESSAGE_CHARS }) : "";
+    if (!body.trim() && !withImage) {
       res.status(400).json({ error: "empty_message" });
       return;
     }
 
-    const conversation = await findOrCreateConversation(session, channel);
+    const conversation = await findOrCreateConversation(session, channel, true);
+    // Only an image this same conversation uploaded: never an outside link or another chat's file.
+    const image = withImage ? await visitorImageFor(conversation.id, mediaUrl) : null;
+    if (withImage && !image) {
+      res.status(400).json({ error: "media_not_yours" });
+      return;
+    }
     const context = normalizeStorefrontContext((req.body as any)?.context);
 
     // Client-supplied id makes the send idempotent: a retry after a flaky
@@ -604,9 +648,10 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
           senderId: session.visitorId,
           senderDisplayName: conversation.customerName ?? "Shopper",
           timestamp: new Date().toISOString(),
-          contentType: "text",
-          body,
-          messageType: "text",
+          contentType: image ? "image" : "text",
+          body: image ? body.trim() || IMAGE_PLACEHOLDER : body,
+          messageType: image ? "image" : "text",
+          ...(image ? { mediaUrl: String(mediaUrl), mimeType: image.mimeType } : {}),
           metadata: { storefront: context },
         },
       },
@@ -623,7 +668,7 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
     });
 
     // The language the shopper wrote in, for the widget to switch to (W10).
-    res.json({ data: { accepted: true, conversationId: conversation.id, clientId, locale: visitorLocaleOf(body) } });
+    res.json({ data: { accepted: true, conversationId: conversation.id, clientId, locale: body.trim() ? visitorLocaleOf(body) : null } });
   } catch (err) {
     console.error("[shopify-chat] message error:", (err as Error)?.message);
     res.status(500).json({ error: "unavailable" });
@@ -634,6 +679,32 @@ function normalizeClientId(raw: unknown): string {
   if (typeof raw === "string" && /^[A-Za-z0-9_-]{6,48}$/.test(raw)) return raw;
   return crypto.randomBytes(8).toString("hex");
 }
+
+// ─── POST /upload - a shopper's image (2026-12-02) ───────────
+//
+// multipart `file`, the session as X-Visitor-Token (or sessionToken), like every route here. JPEG, PNG, WebP or GIF
+// (from the bytes), at most visitorImages.maxBytes; metadata removed and stored under a random name by the
+// conversation service (visitor-image.service.ts). The url then goes with POST /message { mediaUrl, messageType:
+// "image" }, and only this conversation may send it. 413 too_large { max }, 415 unsupported_type, 401 session_expired.
+
+router.post("/upload", messageLimiter, async (req: Request, res: Response) => {
+  const ctx = await requireVisitor(req, res);
+  if (!ctx) return;
+  try {
+    if (!String(req.headers["content-type"] ?? "").startsWith("multipart/form-data")) { res.status(400).json({ error: "multipart_required" }); return; }
+    const { file, truncated } = await readUpload(req);
+    if (truncated) { res.status(413).json({ error: "too_large", max: visitorImagesFeature().maxBytes }); return; }
+    if (!file || !file.length) { res.status(400).json({ error: "no_file" }); return; }
+    const conversation = await findOrCreateConversation(ctx.session, ctx.channel, true);
+    const stored = await storeVisitorImage(file);
+    if (!stored.ok) { res.status(stored.status).json({ error: stored.error, ...(stored.max ? { max: stored.max } : {}) }); return; }
+    await rememberVisitorImage(conversation.id, stored);
+    res.json({ data: { url: stored.url, mediaId: stored.url.split("/").pop(), mimeType: stored.mimeType, byteSize: stored.byteSize } });
+  } catch (err) {
+    console.error("[shopify-chat] upload error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
 
 // ─── GET /messages - poll / reconnect ────────────────────────
 
@@ -667,6 +738,7 @@ router.get("/messages", pollLimiter, async (req: Request, res: Response) => {
         conversationId: conversation.id,
         status: conversation.status,
         isHandedOver: conversation.isHandedOver,
+        aiReplies: await aiRepliesFor(session.tenantId, conversation as any),
         messages,
       },
     });
@@ -712,11 +784,56 @@ async function loadVisibleMessages(
     assistantName: channel.config.welcome.assistantName,
     shopDomain: channel.config.shopDomain ?? "",
     channelAccountId: channel.id,
+    // Signs an image's visitor link (2026-12-02).
+    tenantId,
   };
   return rows
     .map((m) => projectVisitorMessage(m, projectionContext))
     .filter((m): m is NonNullable<typeof m> => m !== null);
 }
+
+// ─── POST /products/similar ──────────────────────────────────
+//
+// Similar items from a card (2026-12-03, async parity): { productId } with the
+// visitor token. Up to 6 products like it, in stock now, appended to the
+// conversation as the bot's carousel and pushed on the socket; returns the
+// message as the poll projects it. Nothing like it: { message: null, products: [] }.
+// 400 invalid_product, 401 session, 403 product messaging off, 404 product_not_found,
+// 429 per visitor (10 a minute).
+router.post("/products/similar", similarLimiter, async (req: Request, res: Response) => {
+  const ctx = await requireVisitor(req, res);
+  if (!ctx) return;
+  try {
+    const { session, channel } = ctx;
+    if (!channel.config.commerce.productMessagingEnabled || !channel.config.shopDomain) {
+      res.status(403).json({ error: "product_messaging_disabled" });
+      return;
+    }
+    const conversation = await prisma.conversation.findFirst({
+      where: { tenantId: session.tenantId, channel: "SHOPIFY_LIVE_CHAT" as any, customerExternalId: session.visitorId, status: { not: "CLOSED" } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+    if (!conversation) {
+      res.status(401).json({ error: "no_conversation" });
+      return;
+    }
+    const r = await similarForShopify({
+      tenantId: session.tenantId,
+      conversationId: conversation.id,
+      channelAccountId: channel.id,
+      shopDomain: channel.config.shopDomain,
+      productId: (req.body as any)?.productId,
+      addToCartEnabled: channel.config.commerce.addToCartEnabled,
+      allowUnpublished: channel.config.commerce.allowUnpublishedProducts,
+    });
+    const out = similarResponse(r, (m) => projectVisitorMessage(m, { assistantName: channel.config.welcome.assistantName, shopDomain: channel.config.shopDomain ?? "", channelAccountId: channel.id, tenantId: session.tenantId }));
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error("[shopify-chat] similar error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
 
 // ─── POST /cart/validate ─────────────────────────────────────
 
@@ -741,11 +858,27 @@ router.post("/cart/validate", cartLimiter, async (req: Request, res: Response) =
       allowUnpublished: channel.config.commerce.allowUnpublishedProducts,
     });
 
+    // Commerce measurement (commerce-measure/cart.ts): the visitor's open conversation, ids only.
+    const cartConv = await prisma.conversation.findFirst({
+      where: { tenantId: session.tenantId, channel: "SHOPIFY_LIVE_CHAT" as any, customerExternalId: session.visitorId, status: { not: "CLOSED" } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    }).catch(() => null);
+
     if (!result.ok) {
       trackEvent(session.tenantId, "shopify_chat_add_to_cart_failed", { code: result.code });
       res.status(409).json({ error: result.code, message: result.detail });
+      void recordCartFailure({ tenantId: session.tenantId, conversationId: cartConv?.id ?? null, channel: "SHOPIFY_LIVE_CHAT", storePlatform: "shopify" }, result.code);
       return;
     }
+    void holdShopifyLine(session.tenantId, session.visitorId, {
+      conversationId: cartConv?.id ?? null,
+      productId: String(body.productId ?? "") || null,
+      variantId: result.variantId,
+      quantity: result.quantity,
+      price: result.price,
+      currency: result.currency,
+    }).catch((err) => console.warn("[shopify-chat] cart line not held:", (err as Error)?.message));
 
     trackEvent(session.tenantId, "shopify_chat_add_to_cart_validated", {
       variantId: result.variantId,
@@ -781,6 +914,8 @@ router.post("/cart/result", cartLimiter, async (req: Request, res: Response) => 
   trackEvent(ctx.session.tenantId, ok ? "shopify_chat_add_to_cart_succeeded" : "shopify_chat_add_to_cart_failed", {
     stage: "storefront",
   });
+  void settleShopifyResult(ctx.session.tenantId, ctx.session.visitorId, ok)
+    .catch((err) => console.warn("[shopify-chat] cart result not recorded:", (err as Error)?.message));
   res.json({ data: { recorded: true } });
 });
 
@@ -803,6 +938,8 @@ router.post("/handoff", conversationLimiter, async (req: Request, res: Response)
       reason: "takeover",
       data: { isHandedOver: true, status: "WAITING" },
     });
+    // A workspace of one: the handoff is theirs, not a queue's (sole-member.ts).
+    const soleMember = await assignSoleMemberOnHandoff(session.tenantId, conversation.id);
     const handoffMessage = await prisma.message.create({
       data: {
         tenantId: session.tenantId,
@@ -830,7 +967,15 @@ router.post("/handoff", conversationLimiter, async (req: Request, res: Response)
     await publishEvent({
       event: "conversation:updated",
       tenantId: session.tenantId,
-      data: { id: conversation.id, isHandedOver: true, status: "WAITING", channel: "SHOPIFY_LIVE_CHAT" },
+      data: { id: conversation.id, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), channel: "SHOPIFY_LIVE_CHAT" },
+    });
+    // The team is told, not only the inbox socket (2026-10-26: a visitor's
+    // press reached nobody who was not already looking at the inbox).
+    tryEmit({
+      type: "conversation.escalated",
+      tenantId: session.tenantId,
+      data: { reason: "The visitor pressed \"talk to a person\" in the store chat", priority: "high" },
+      metadata: { conversationId: conversation.id },
     });
     trackEvent(session.tenantId, "shopify_chat_handoff_requested", { conversationId: conversation.id });
     res.json({ data: { handedOver: true } });
@@ -860,17 +1005,19 @@ router.post("/whatsapp-start", conversationLimiter, async (req: Request, res: Re
     const record: HandoffRecord = {
       tenantId: session.tenantId,
       conversationId: null,
-      whatsappChannelAccountId: target.channelAccountId,
+      // Only minted for a connected number (below); a typed one has no channel.
+      whatsappChannelAccountId: target.channelAccountId ?? "",
       createdAt: new Date().toISOString(),
       context: { pageType: page.pageType, productHandle: page.productHandle, productId: page.productId, path: page.path },
     };
-    const ref = await mintHandoffRef(record, (n) => crypto.randomBytes(n));
-    if (!ref) { res.status(503).json({ error: "try_again" }); return; }
+    // A typed number: the link only, no code (nothing would read it).
+    const ref = target.channelAccountId ? await mintHandoffRef(record, (n) => crypto.randomBytes(n)) : null;
+    if (target.channelAccountId && !ref) { res.status(503).json({ error: "try_again" }); return; }
     const asked = (req.body as any)?.locale;
     const locale = asked === "he" || asked === "en" ? asked : channel.config.appearance.language === "he" ? "he" : "en";
     const raw = (req.body as any)?.text;
     const text = typeof raw === "string" ? sanitizeUntrusted(raw, { wrap: false, maxLength: 500 }).trim() : "";
-    const prefilled = text ? `${text} (${ref})` : handoffMessage(ref, locale);
+    const prefilled = ref ? (text ? `${text} (${ref})` : handoffMessage(ref, locale)) : (text || plainHandoffMessage(locale));
     trackEvent(session.tenantId, "shopify_chat_whatsapp_start", {});
     res.json({ data: { url: waMeUrl(target.digits, prefilled), ref } });
   } catch (err) {
@@ -934,6 +1081,8 @@ router.post("/lead", conversationLimiter, async (req: Request, res: Response) =>
         isHandedOver: true,
       },
     });
+    // The visitor left their details for a person: in a workspace of one, that person.
+    await assignSoleMemberOnHandoff(session.tenantId, conversation.id);
     const offlineMessage = await prisma.message.create({
       data: {
         tenantId: session.tenantId,
@@ -957,6 +1106,20 @@ router.post("/lead", conversationLimiter, async (req: Request, res: Response) =>
       event: "conversation:updated",
       tenantId: session.tenantId,
       data: { id: conversation.id, status: "WAITING", channel: "SHOPIFY_LIVE_CHAT" },
+    });
+    // The form is the shopper writing, and it never passes the incoming
+    // worker. The update above just handed the chat to the team, so it
+    // reaches the assignee's phone, else the team's (never for a sandbox, a
+    // test chat or imported history). The row read before that update does
+    // not say so yet.
+    emitInboundMessage({
+      tenantId: session.tenantId,
+      conversation: { ...conversation, isHandedOver: true },
+      messageId: offlineMessage.id,
+      body: note || "(no message)",
+      messageType: "text",
+      channel: "SHOPIFY_LIVE_CHAT",
+      customerName: name || conversation.customerName,
     });
     trackEvent(session.tenantId, "shopify_chat_offline_lead", { conversationId: conversation.id });
     res.json({ data: { submitted: true } });

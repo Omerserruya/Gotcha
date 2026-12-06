@@ -1,10 +1,18 @@
-import { disclosesAi, type Employee } from '@/api/contracts/employees';
+import {
+  disclosesAi,
+  type CustomerAddress,
+  type Employee,
+  type WhatsappContinueWhen,
+} from '@/api/contracts/employees';
 
 /**
  * The employee page's Profile tab - what it can change, and the body Save
  * sends. Each field is one of `PATCH /api/ai-agents/:id`'s, under its own
  * name (read in `services/ai/src/routes/ai-agents.ts`):
  *
+ *   name             `name` - trimmed, never empty, at most MAX_NAME (the
+ *                    hire's own rules: the route checks none of them; a
+ *                    rename also relabels its routing rule)
  *   responsibility   `identity.responsibility` - the whole `identity` is
  *                    sent back, since PATCH replaces the object
  *   tone             `tone`
@@ -28,6 +36,9 @@ import { disclosesAi, type Employee } from '@/api/contracts/employees';
  * field ever held one.
  */
 
+/** The hire's bound on a name (HireSheet), kept on a rename: the route sets none. */
+export const MAX_NAME = 120;
+
 /** The route's bounds on `escalationRules`. */
 export const MAX_RULES = 50;
 export const MAX_RULE_LABEL = 300;
@@ -43,6 +54,7 @@ export type DraftRule = Readonly<Record<string, unknown>> & {
 };
 
 export type ProfileDraft = {
+  readonly name: string;
   readonly responsibility: string;
   readonly tone: string;
   readonly disclosesAi: boolean;
@@ -55,21 +67,98 @@ export type ProfileDraft = {
    * never sent, since the list replaces what is stored.
    */
   readonly limits: readonly string[] | null;
+  /** Continue on WhatsApp; `null` when the service does not send it (then never sent). */
+  readonly whatsapp: WhatsappDraft | null;
+  /**
+   * "פנייה ללקוח" (style.customerAddress): `null` when `style` could not be
+   * read - then not drawn and never sent.
+   */
+  readonly address: CustomerAddress | null;
+  /**
+   * Order verification by code (Backend 929aa4ce3): `null` when the service
+   * does not send it - then not drawn and never sent.
+   */
+  readonly orderVerification: boolean | null;
+};
+
+/** The service's top-level field when it sends one, else read from `style`; `null`: neither. */
+function addressOf(employee: Employee): CustomerAddress | null {
+  if (employee.customerAddress !== undefined) return employee.customerAddress;
+  if (employee.style === null) return null;
+  return employee.style.customerAddress === 'feminine' ? 'feminine' : 'neutral';
+}
+
+/**
+ * `style` as the route takes it - whole, since it is stored whole: every key
+ * as read, `customerAddress` set to "feminine" or removed for neutral.
+ */
+export function styleBody(
+  style: Readonly<Record<string, unknown>>,
+  address: CustomerAddress,
+): Record<string, unknown> {
+  const { customerAddress: _previous, ...rest } = style;
+  return address === 'feminine' ? { ...rest, customerAddress: 'feminine' } : rest;
+}
+
+export type WhatsappDraft = {
+  readonly enabled: boolean;
+  readonly when: WhatsappContinueWhen;
+  readonly rule: string;
 };
 
 export type ProfileField =
-  'responsibility' | 'tone' | 'disclosesAi' | 'handover' | 'access' | 'limits';
+  | 'name'
+  | 'responsibility'
+  | 'tone'
+  | 'disclosesAi'
+  | 'handover'
+  | 'access'
+  | 'limits'
+  | 'whatsapp'
+  | 'address'
+  | 'orderVerification';
 
 /** `access`: the employee's allowlist as read (`GET /:id/integration-access`), or `null`. */
 export function draftOf(employee: Employee, access: readonly string[] | null = null): ProfileDraft {
   return {
     access,
+    name: employee.name,
     responsibility: employee.identity?.responsibility ?? '',
     tone: employee.tone,
     disclosesAi: disclosesAi(employee),
     rules: employee.escalationRules.map((rule) => ({ ...rule })),
     limits: employee.customGuardrails === null ? null : [...employee.customGuardrails],
+    whatsapp:
+      employee.whatsappContinue === null
+        ? null
+        : {
+            enabled: employee.whatsappContinue.enabled,
+            when: employee.whatsappContinue.when,
+            rule: employee.whatsappContinue.rule ?? '',
+          },
+    address: addressOf(employee),
+    orderVerification: employee.orderVerification?.enabled ?? null,
   };
+}
+
+/** `whatsappContinue` as the route takes it: the rule only with "custom", trimmed. */
+export function whatsappBody(draft: WhatsappDraft): Record<string, unknown> {
+  return {
+    enabled: draft.enabled,
+    when: draft.when,
+    ...(draft.when === 'custom' ? { rule: draft.rule.trim() } : {}),
+  };
+}
+
+/** Backend e3cdda6f: a custom rule is at most this long. */
+export const MAX_WHATSAPP_RULE = 500;
+
+/** A custom rule needs words, and no more than the route takes. */
+export function whatsappProblem(draft: WhatsappDraft | null): 'emptyRule' | 'longRule' | null {
+  // Only while on: a switched-off employee's rule is not on screen, so it cannot hold Save.
+  if (!draft || !draft.enabled || draft.when !== 'custom') return null;
+  if (draft.rule.trim() === '') return 'emptyRule';
+  return draft.rule.trim().length > MAX_WHATSAPP_RULE ? 'longRule' : null;
 }
 
 /** A new condition: words to write, on. */
@@ -97,6 +186,16 @@ export function rulesProblem(rules: readonly DraftRule[]): 'empty' | 'tooMany' |
 }
 
 /**
+ * Why the name cannot be saved as it is, or `null`: none left once trimmed
+ * (the route would store an empty name), or longer than the hire allows.
+ */
+export function nameProblem(name: string): 'empty' | 'tooLong' | null {
+  if (name.trim() === '') return 'empty';
+  if (name.trim().length > MAX_NAME) return 'tooLong';
+  return null;
+}
+
+/**
  * Why its own rules cannot be saved as they are, or `null`: a rule with no
  * words, one over the route's length, or more than it keeps.
  */
@@ -118,6 +217,7 @@ export function changesIn(
 ): readonly ProfileField[] {
   const stored = draftOf(employee, storedAccess);
   const changed: ProfileField[] = [];
+  if (draft.name.trim() !== stored.name.trim()) changed.push('name');
   if (draft.responsibility.trim() !== stored.responsibility.trim()) changed.push('responsibility');
   if (draft.tone !== stored.tone) changed.push('tone');
   if (draft.disclosesAi !== stored.disclosesAi) changed.push('disclosesAi');
@@ -127,6 +227,24 @@ export function changesIn(
   }
   if (draft.limits !== null && stored.limits !== null && !sameList(draft.limits, stored.limits)) {
     changed.push('limits');
+  }
+  if (
+    draft.whatsapp !== null &&
+    stored.whatsapp !== null &&
+    JSON.stringify(whatsappBody(draft.whatsapp)) !== JSON.stringify(whatsappBody(stored.whatsapp))
+  ) {
+    changed.push('whatsapp');
+  }
+  // Both null when style was not read: then equal, never sent.
+  if (draft.address !== stored.address) {
+    changed.push('address');
+  }
+  if (
+    draft.orderVerification !== null &&
+    stored.orderVerification !== null &&
+    draft.orderVerification !== stored.orderVerification
+  ) {
+    changed.push('orderVerification');
   }
   return changed;
 }
@@ -139,7 +257,9 @@ export function editPatch(
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   for (const field of changesIn(employee, draft, storedAccess)) {
-    if (field === 'responsibility') {
+    if (field === 'name') {
+      patch.name = draft.name.trim();
+    } else if (field === 'responsibility') {
       patch.identity = { ...employee.identity, responsibility: draft.responsibility.trim() };
     } else if (field === 'tone') {
       patch.tone = draft.tone;
@@ -147,6 +267,18 @@ export function editPatch(
       patch.disclosesAi = draft.disclosesAi;
     } else if (field === 'access') {
       patch.integrationAccess = [...(draft.access ?? [])].sort();
+    } else if (field === 'whatsapp') {
+      if (draft.whatsapp) patch.whatsappContinue = whatsappBody(draft.whatsapp);
+    } else if (field === 'address') {
+      // The merged field when the service has it; else `style` whole, as read.
+      if (draft.address && employee.customerAddress !== undefined) {
+        patch.customerAddress = draft.address;
+      } else if (draft.address && employee.style) {
+        patch.style = styleBody(employee.style, draft.address);
+      }
+    } else if (field === 'orderVerification') {
+      // Its own field: the route merges it into interactiveMessages.
+      patch.orderVerification = { enabled: draft.orderVerification === true };
     } else if (field === 'limits') {
       // The whole list: a rule left out is removed; `[]` clears them.
       patch.customGuardrails = (draft.limits ?? []).map((rule) => rule.trim());

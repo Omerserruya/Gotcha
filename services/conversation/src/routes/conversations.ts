@@ -4,6 +4,8 @@ import { requireVisibleConversation } from "../lib/require-visible-conversation"
 import * as conversationService from "../services/conversation.service";
 import { getIO } from "../lib/socket";
 import { unreadStates } from "../lib/unread-state";
+import { parseChannelList } from "../lib/channel-filter";
+import { deleteConversation } from "../lib/delete-conversation";
 
 async function generateAndSaveSummary(tenantId: string, conversationId: string, authHeader?: string) {
   if (!authHeader) return;
@@ -74,11 +76,13 @@ router.get("/stats/workload", requireRole("ADMIN"), async (req: Request, res: Re
 
 router.get("/", async (req: Request, res: Response) => {
   try {
-    const { status, assignedAgentId, channel, departmentId, search, page, limit, cursor, includeAutomated, automatedOnly, view, from, to, total } = req.query;
+    const { status, assignedAgentId, channel, departmentId, search, page, limit, cursor, includeAutomated, automatedOnly, excludeClosed, view, from, to, total } = req.query;
     const result = await conversationService.list(req.tenantId!, {
       status: status as string | undefined,
       assignedAgentId: assignedAgentId as string | undefined,
-      channel: channel as string | undefined,
+      // One channel or `a,b`, each checked against the enum: an unknown one is
+      // a 400 by name (it was a 500 from Postgres), see lib/channel-filter.ts.
+      channel: parseChannelList(channel),
       departmentId: departmentId as string | undefined,
       search: search as string | undefined,
       page: page ? parseInt(page as string, 10) : undefined,
@@ -88,7 +92,11 @@ router.get("/", async (req: Request, res: Response) => {
       cursor: typeof cursor === "string" ? cursor : undefined,
       includeAutomated: includeAutomated === "true",
       automatedOnly: automatedOnly === "true",
-      view: view === "queue" ? "queue" : undefined,
+      excludeClosed: excludeClosed === "true",
+      view: view === "queue" ? "queue" : view === "open" ? "open" : view === "irrelevant" ? "irrelevant" : undefined,
+      hideIrrelevant: req.query.hideIrrelevant === "true",
+      // "לא נקראו": only the conversations unread for the requesting person (2026-11-26).
+      unread: req.query.unread === "true",
       // Present-but-invalid is refused (400), not ignored: a link that says
       // "this week" must never open every conversation.
       from: from === undefined ? undefined : String(from),
@@ -97,6 +105,7 @@ router.get("/", async (req: Request, res: Response) => {
       userRole: req.user!.role,
       userId: req.user!.userId,
       userDepartmentId: req.user!.departmentId,
+      userSupport: !!req.user!.support,
     });
     res.json(result);
   } catch (err: any) {
@@ -107,7 +116,7 @@ router.get("/", async (req: Request, res: Response) => {
 });
 
 /**
- * GET /unread-counts?views=queue,mine,active,gotcha,all
+ * GET /unread-counts?views=queue,mine,active,gotcha,all,resolved,mine_open,open
  *   -> { data: { queue: n, mine: n, ..., totals: { queue: n, mine: n, ... } } }
  * The view keys are the unread counts (unchanged); `totals` is each view's
  * size, equal to that view's list `viewTotal`.
@@ -125,12 +134,37 @@ router.get("/unread-counts", async (req: Request, res: Response) => {
       req.tenantId!,
       { userId: req.user!.userId, role: req.user!.role, departmentId: req.user!.departmentId },
       views,
+      { hideIrrelevant: req.query.hideIrrelevant === "true" },
     );
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ data: { ...unread, totals } });
   } catch (err) {
     console.error("Unread counts error:", err);
     res.status(500).json({ error: "Failed to count unread conversations" });
+  }
+});
+
+/**
+ * PUT /:id/relevance { category: "business" | "personal" } -> { data: relevance, senderRule? }
+ * A person's override of the relevance label (2026-11-17). Sticks: the classifier never relabels it.
+ * 404 when the conversation is not this viewer's to see.
+ * senderRule (2026-11-22), beside `data` and only when the mark changed what the sender rule does: "applied"
+ * (a personal mark: this sender's new conversations on this channel come in as personal) or "lifted" (a
+ * business mark that ends that). Absent in every other case: email, a channel with no relevance filter, a
+ * first business mark. The service decides it; this route only passes it on.
+ */
+router.put("/:id/relevance", async (req: Request, res: Response) => {
+  try {
+    const category = typeof req.body?.category === "string" ? req.body.category : "";
+    const result = await conversationService.setRelevanceOverride(req.tenantId!, req.params.id as string, category, {
+      userId: req.user!.userId, role: req.user!.role, departmentId: (req.user as any)?.departmentId,
+    });
+    if (!result?.relevance) { res.status(404).json({ error: "Conversation not found" }); return; }
+    res.json(result.senderRule ? { data: result.relevance, senderRule: result.senderRule } : { data: result.relevance });
+  } catch (err: any) {
+    if (err?.status === 400) { res.status(400).json({ error: err.message }); return; }
+    console.error("Relevance override error:", err);
+    res.status(500).json({ error: "Failed to set relevance" });
   }
 });
 
@@ -199,7 +233,7 @@ router.get("/:id", async (req: Request, res: Response) => {
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     // What may be sent now (B7): free text, a template only, or nothing.
     // null if it cannot be read; the send routes still decide.
-    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id])).catch((err: any) => {
+    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id], undefined, undefined, { human: true })).catch((err: any) => {
       console.warn("[conversations] reply window unavailable:", err?.message);
       return new Map();
     });
@@ -235,7 +269,7 @@ router.post("/:id/return-to-ai", async (req: Request, res: Response) => {
     const conversation = await conversationService.returnToAi(req.tenantId!, req.params.id as string);
     res.json({ data: conversation });
   } catch (err: any) {
-    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI" });
+    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI", ...(err.code ? { code: err.code } : {}) });
   }
 });
 
@@ -426,7 +460,7 @@ router.post("/:id/close", async (req: Request, res: Response) => {
   }
 });
 
-// ─── Delete Conversation (cascade messages) ──────────────────
+// ─── Delete Conversation (lib/delete-conversation.ts) ────────
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
     const conversationId = req.params.id as string;
@@ -439,26 +473,21 @@ router.delete("/:id", async (req: Request, res: Response) => {
       return;
     }
 
-    const conversation = await prisma.conversation.findFirst({
-      where: { id: conversationId, tenantId: req.tenantId! },
+    const result = await deleteConversation({
+      tenantId: req.tenantId!,
+      conversationId,
+      force,
+      actorId: (req as any).user?.userId ?? null,
     });
-
-    if (!conversation) {
+    if (result.outcome === "not_found") {
       res.status(404).json({ error: "Conversation not found" });
       return;
     }
-
     // Must be closed unless force
-    if (conversation.status !== "CLOSED" && !force) {
+    if (result.outcome === "must_close") {
       res.status(400).json({ error: "Conversation must be closed before deletion. Use ?force=true to override." });
       return;
     }
-
-    // Delete messages first, then conversation
-    await prisma.$transaction([
-      prisma.message.deleteMany({ where: { tenantId: req.tenantId!, conversationId } }),
-      prisma.conversation.delete({ where: { id: conversationId } }),
-    ]);
 
     res.json({ data: { deleted: true, conversationId } });
   } catch (err: any) {

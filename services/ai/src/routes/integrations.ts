@@ -1,6 +1,7 @@
-import { reportOperationalFailure, ERROR_CODES } from "@chatcenter/shared";
+import { reportOperationalFailure, ERROR_CODES, shopifyCapabilityForTool } from "@chatcenter/shared";
+import { connectPreflight, afterConnect } from "../services/connect-lifecycle.service";
 import { Router, Request, Response } from "express";
-import { enableReadToolsForIntegration } from "../services/integration-provisioning.service";
+import { enableReadToolsForIntegration, openNewSystemToEmployees } from "../services/integration-provisioning.service";
 import { prisma, authenticate, resolveTenant, requireOnboardingOrActiveTenant, requirePermission, requirePermissionOrRole, encryptCredentials, decryptCredentials, searchLeads as crmSearchLeads, searchContacts as crmSearchContacts, readDurableSetting, writeDurableSetting } from "@chatcenter/shared";
 
 /** Where the chosen use case lives. A tenant setting, so no migration. */
@@ -26,7 +27,8 @@ import { catalogDescription } from "../lib/catalog-descriptions";
 import { catalogTool } from "../lib/catalog-tools-he";
 import { splitErrorCode } from "../lib/error-code";
 import { probeConnectCredentials } from "../services/connect-probe";
-import { requestShopifySelfUninstall } from "../services/connectors/shopify-self-uninstall.service";
+import { shopifyUninstallResponse } from "../services/connectors/shopify-self-uninstall.service";
+import { getShopifyConnectorSummary } from "../services/shopify-billing-bridge.service";
 import { stripLiveConnectionClaims } from "../services/connectors/integration-teardown";
 
 const router = Router();
@@ -125,18 +127,27 @@ router.get("/", async (req: Request, res: Response) => {
     });
 
     const locale = await readerLocale(req);
+    // Shopify's status and its usable actions come from the Connector's one
+    // verdict (billed by Shopify), never from the OAuth row being CONNECTED:
+    // "Connected / N actions" over an unpaid Connector is what review 132211
+    // read as access outside Shopify billing (split billing 2026-10-28).
+    const shopifyConnector = catalog.some((e) => e.slug === "shopify" && e.tenantConnections[0])
+      ? await getShopifyConnectorSummary(req.tenantId!)
+      : null;
     const data = catalog.map((entry) => ({
       ...entry,
       description: catalogDescription(entry.slug, entry.description, locale),
-      catalogTools: entry.catalogTools.map((ct: any) => ({
-        ...catalogTool(entry.slug, ct, locale),
-        tenantTool: ct.tenantTools?.[0] || null,
-        tenantTools: undefined,
-      })),
+      catalogTools: entry.catalogTools.map((ct: any) => {
+        const tool = { ...catalogTool(entry.slug, ct, locale), tenantTool: ct.tenantTools?.[0] || null, tenantTools: undefined };
+        if (entry.slug !== "shopify") return tool;
+        const requiredCapability = shopifyCapabilityForTool(String(ct.slug));
+        return { ...tool, requiredCapability, usable: !!requiredCapability && !!shopifyConnector?.capabilities[requiredCapability] };
+      }),
       authType: entry.authType,
       authSchema: entry.authSchema,
       tenantConnection: boundConnection(entry.tenantConnections[0]),
       tenantConnections: undefined,
+      ...(entry.slug === "shopify" && shopifyConnector ? { shopifyConnector } : {}),
     }));
 
     res.json({ data });
@@ -336,13 +347,14 @@ router.get("/business-core", async (req: Request, res: Response) => {
         roles,
         // Named so a screen can show the two facts the catalogue cannot express,
         // rather than each client rediscovering them. See business-roles.ts.
+        // The shipping note only while no courier serves the part (computed: Baldar serves it since 2026-11-30).
         catalogueNotes: [
-          "The shipping category exists and contains no integrations, so that part cannot be offered yet.",
+          ...(roleAvailability("shipping").available ? [] : ["The shipping category exists and contains no integrations, so that part cannot be offered yet."]),
           "ReturnGo is stored under the ecommerce category but serves returns, and is listed under returns here.",
         ],
-        // The same two facts as codes, in the same order, for a screen to word.
+        // The same facts as codes, in the same order, for a screen to word.
         // Beside the sentences, not instead: a strict client refuses a changed type.
-        catalogueNoteCodes: ["shipping_category_empty", "returngo_listed_under_returns"],
+        catalogueNoteCodes: [...(roleAvailability("shipping").available ? [] : ["shipping_category_empty"]), "returngo_listed_under_returns"],
       },
     });
   } catch (err) {
@@ -807,6 +819,9 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
   try {
     const slug = req.params.slug as string;
     const { credentials, config } = req.body;
+    // Shopify connects only by its install (OAuth, the public or the shop's own custom app), never by pasted
+    // credentials: this path had no ownership, billing or custom-app check (2026-11-27, audit F gap 4).
+    if (slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
 
     const entry = await prisma.integrationCatalog.findUnique({
       where: { slug },
@@ -823,6 +838,8 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
       return;
     }
 
+    const refusal = await connectPreflight(slug);
+    if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const encrypted = encryptCredentials(credentials);
     const cfg = (config && typeof config === "object") ? config : {};
 
@@ -843,7 +860,13 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
         .validate({ ctx: { tenantId: req.tenantId!, tenantIntegrationId: existing?.id ?? "" }, credentials, config: cfg })
         .catch((err: any) => ({ ok: false, error: `The credentials could not be checked (${String(err?.message || "error").slice(0, 80)}).` }));
       if (!verdict.ok) {
-        res.status(422).json({ error: "validation_failed", message: verdict.error ?? "The credentials were rejected." });
+        res.status(422).json({
+          error: "validation_failed",
+          ...((verdict as any).code ? { code: (verdict as any).code } : {}),
+          // A firewall answered: the addresses to let through (null = path rule only).
+          ...((verdict as any).code === "store_firewall_challenge" ? { egress: (verdict as any).egress ?? null } : {}),
+          message: verdict.error ?? "The credentials were rejected.",
+        });
         return;
       }
     } else {
@@ -908,6 +931,9 @@ router.post("/:slug/connect", canConnectSystems, async (req: Request, res: Respo
       });
     }
 
+    // A first connect opens the system to the working employees: allowlist and read tools (2026-11-30, Teva/Baldar).
+    if (!existing) await openNewSystemToEmployees(req.tenantId!, tenantIntegration.id, entry.id, slug);
+    afterConnect(slug, req.tenantId!);
     res.status(201).json({ data: tenantIntegration });
   } catch (err) {
     console.error("Connect integration error:", err);
@@ -1132,21 +1158,10 @@ router.post("/:slug/test", canConnectSystems, async (req: Request, res: Response
  */
 router.post("/shopify/uninstall", canManageSystems, async (req: Request, res: Response) => {
   try {
-    const result = await requestShopifySelfUninstall(req.tenantId!);
-    if (!result.ok) {
-      // 502 only for a genuine failure talking to Shopify. The others are
-      // preconditions on our side that the merchant can act on, and returning
-      // "bad gateway" for them sent a confusing signal and buried the cause.
-      const code =
-        result.reason === "not_connected" ? 404
-          : result.reason === "shopify_refused" ? 502
-            : 409;
-      res.status(code).json({ error: result.reason });
-      return;
-    }
     // Deliberately not "disconnected". Nothing is disconnected until Shopify
     // says so, and claiming otherwise is the defect this route exists to fix.
-    res.json({ data: { state: result.state, shopDomain: result.shopDomain } });
+    const out = await shopifyUninstallResponse(req.tenantId!);
+    res.status(out.status).json(out.body);
   } catch (err) {
     console.error("shopify self-uninstall error:", err);
     res.status(500).json({ error: "Failed to request Shopify uninstall" });
@@ -1156,6 +1171,13 @@ router.post("/shopify/uninstall", canManageSystems, async (req: Request, res: Re
 router.post("/:slug/disconnect", canManageSystems, async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug as string;
+    // Shopify is disconnected only by uninstalling the app on Shopify (split
+    // billing 2026-10-28); the signed app/uninstalled completes it.
+    if (slug === "shopify") {
+      const out = await shopifyUninstallResponse(req.tenantId!);
+      res.status(out.status).json(out.body);
+      return;
+    }
 
     const entry = await prisma.integrationCatalog.findUnique({ where: { slug } });
     if (!entry) {
@@ -1216,6 +1238,9 @@ router.put("/:slug/credentials", canConnectSystems, async (req: Request, res: Re
   try {
     const slug = req.params.slug as string;
     const { credentials, config } = req.body;
+    // Shopify connects only by its install (OAuth, the public or the shop's own custom app), never by pasted
+    // credentials: this path had no ownership, billing or custom-app check (2026-11-27, audit F gap 4).
+    if (slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
 
     if (!credentials || typeof credentials !== "object") {
       res.status(400).json({ error: "credentials are required" });
@@ -1523,6 +1548,65 @@ router.put("/:slug/audience-config", canManageSystems, async (req: Request, res:
   } catch (err: any) {
     console.error("audience-config error:", err);
     res.status(500).json({ error: "Failed to update audience config" });
+  }
+});
+
+// PUT /:slug/catalog-config - what a WooCommerce store shows customers.
+//
+// productCategoryIds: the only categories customers are shown (Smoovee
+// 2026-11-08: only "Shop Smoovee" can be ordered; a WPML store's languages
+// have their own ids, so list both). [] or null clears it: every category.
+// storeLanguage: "he" | "en" for a WPML / Polylang store, so products are read
+// in the conversation's language (else its default language's names and
+// prices); null clears it. A field left out is left as it is.
+router.put("/:slug/catalog-config", canManageSystems, async (req: Request, res: Response) => {
+  try {
+    if (req.params.slug !== "woocommerce") {
+      res.status(400).json({ error: "catalog-config applies to WooCommerce only" });
+      return;
+    }
+    const body = req.body || {};
+    const cfgPatch: Record<string, unknown> = {};
+    if ("productCategoryIds" in body) {
+      const v = body.productCategoryIds;
+      if (v !== null && !(Array.isArray(v) && v.length <= 50 && v.every((x: unknown) => /^\d{1,12}$/.test(String(x ?? "").trim())))) {
+        res.status(400).json({ error: "productCategoryIds must be up to 50 numeric category ids, [] or null" });
+        return;
+      }
+      cfgPatch.productCategoryIds = Array.isArray(v) && v.length ? Array.from(new Set(v.map((x: unknown) => String(x).trim()))) : null;
+    }
+    if ("storeLanguage" in body) {
+      const v = body.storeLanguage;
+      if (v !== null && v !== "he" && v !== "en") {
+        res.status(400).json({ error: "storeLanguage must be \"he\", \"en\" or null" });
+        return;
+      }
+      cfgPatch.storeLanguage = v;
+    }
+    if (!Object.keys(cfgPatch).length) {
+      res.status(400).json({ error: "nothing to change: productCategoryIds and/or storeLanguage" });
+      return;
+    }
+    const entry = await prisma.integrationCatalog.findUnique({ where: { slug: "woocommerce" }, select: { id: true } });
+    const ti = entry ? await prisma.tenantIntegration.findFirst({
+      where: { tenantId: req.tenantId!, integrationId: entry.id },
+      select: { id: true, config: true },
+    }) : null;
+    if (!ti) {
+      res.status(404).json({ error: "No WooCommerce connection for this workspace" });
+      return;
+    }
+    const cfg = { ...((ti.config && typeof ti.config === "object" ? ti.config : {}) as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(cfgPatch)) {
+      if (v === null) delete cfg[k];
+      else cfg[k] = v;
+    }
+    await prisma.tenantIntegration.update({ where: { id: ti.id }, data: { config: cfg as any } });
+    console.log(`[integrations] catalog-config tenant=${req.tenantId} productCategoryIds=${JSON.stringify(cfg.productCategoryIds ?? null)} storeLanguage=${JSON.stringify(cfg.storeLanguage ?? null)}`);
+    res.json({ data: { productCategoryIds: cfg.productCategoryIds ?? null, storeLanguage: cfg.storeLanguage ?? null } });
+  } catch (err: any) {
+    console.error("catalog-config error:", err);
+    res.status(500).json({ error: "Failed to update catalog config" });
   }
 });
 

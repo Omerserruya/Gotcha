@@ -13,15 +13,21 @@ import { ConversationList } from '@/features/inbox/ConversationList';
 import { ConversationVerbs } from '@/features/inbox/ConversationVerbs';
 import { ActivityProvider } from '@/features/inbox/wall/Activity';
 import { AskCopilot } from '@/features/inbox/wall/AskCopilot';
+import { CopilotPanel } from '@/features/inbox/wall/CopilotPanel';
 import { CopilotWall, WallHeader } from '@/features/inbox/wall/CopilotWall';
 import styles from '@/features/inbox/Inbox.module.css';
 import {
-  INBOX_VIEW_IDS,
+  countViews,
+  withRelevance,
+  withUnread,
+  viewQuery,
   parseChannelFilter,
+  parseUnreadFilter,
   parseInboxView,
   shownView,
   parsePeriod,
   retiredView,
+  soloView,
 } from '@/features/inbox/inbox-views';
 import { redirect } from '@/i18n/navigation';
 import { loadClearQueue } from '@/features/inbox/load-clear-queue';
@@ -29,11 +35,14 @@ import { loadFilterChips } from '@/features/inbox/load-filter-chips';
 import { loadSlaClock, loadSlaSettings } from '@/features/inbox/load-sla';
 import { loadInbox, QUEUE_CAP } from '@/features/inbox/load-inbox';
 import { PendingPane } from '@/features/inbox/PendingPane';
+import { RelevanceControl } from '@/features/inbox/RelevanceControl';
+import { relevanceOverride, relevanceTag } from '@/features/inbox/relevance';
+import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { StreamSkeleton } from '@/features/inbox/Skeletons';
 import { PageContainer } from '@/shell/PageContainer';
 import { RailUnreadCounts } from '@/shell/rail-counts';
 import { pageMetadata } from '@/shell/page-metadata';
-import { channelName, openReadState } from '@/api/contracts/inbox';
+import { channelAccountName, channelName, openReadState } from '@/api/contracts/inbox';
 import { SkeletonBubbles, SkeletonCards } from '@/design-system/primitives/skeleton/Skeleton';
 
 /**
@@ -85,6 +94,8 @@ export default async function Page({
     readonly cursor?: string;
     readonly view?: string;
     readonly channel?: string;
+    /** "לא נקראו": `1` is on. */
+    readonly unread?: string;
     /** A period (workspace days, `to` inclusive) - the assistant's sources link here. */
     readonly from?: string;
     readonly to?: string;
@@ -102,28 +113,39 @@ export default async function Page({
    * `gotcha` - so the rail lights the view the list is showing. Not the
    * cursor: a new view starts at page one, as every inbox link does.
    */
+  const kept = Object.fromEntries(
+    Object.entries(params).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && entry[0] !== 'view' && entry[0] !== 'cursor',
+    ),
+  );
   const retired = retiredView(rawView);
   if (retired !== null) {
-    const kept = Object.fromEntries(
-      Object.entries(params).filter(
-        (entry): entry is [string, string] =>
-          typeof entry[1] === 'string' && entry[0] !== 'view' && entry[0] !== 'cursor',
-      ),
-    );
     redirect({
       href: { pathname: '/inbox', query: { ...kept, view: retired } },
       locale: await getLocale(),
     });
   }
-  const askedView = parseInboxView(rawView);
+  const relevance = inboxRelevanceOn();
+  const askedView = parseInboxView(rawView, relevance);
   const channel = parseChannelFilter(rawChannel);
+  const unread = parseUnreadFilter(params.unread);
   const asked = parsePeriod(from, to);
   // A period the route would refuse is not sent - and the list says it is not applied.
   const period = asked === 'invalid' ? null : asked;
   // Named in the address, or the default standing in for an absent or unknown one.
   const explicit = rawView === askedView;
   const [data, slaSettings, chips] = await Promise.all([
-    loadInbox(c, cursor, askedView, channel, period, explicit),
+    loadInbox(
+      c,
+      cursor,
+      askedView,
+      channel,
+      period,
+      explicit,
+      null,
+      withUnread(withRelevance(viewQuery, relevance), unread),
+    ),
     loadSlaSettings(),
     loadFilterChips(channel),
   ]);
@@ -132,8 +154,22 @@ export default async function Page({
     slaSettings,
     (data.rows ?? []).flatMap((row) => (row.departmentId === null ? [] : [row.departmentId])),
   );
+  /*
+   * ★ ONE PERSON: A NAMED QUEUE, "MINE" OR "ACTIVE" IS "OPEN" (2026-11-15).
+   *   An old link or bookmark lands on the one view, with the rest of its
+   *   address kept and `view=open` in it, so the rail lights what the list
+   *   shows - the same move as a retired view. Known only from `/auth/me`,
+   *   so after the reads; the list read for the old view is discarded.
+   */
+  const solo = explicit ? soloView(askedView, data.soleHuman) : null;
+  if (solo !== null) {
+    redirect({
+      href: { pathname: '/inbox', query: { ...kept, view: solo } },
+      locale: await getLocale(),
+    });
+  }
   // The view the rows are of - "Active" when the default could not know who "me" is.
-  const view = shownView(askedView, explicit, data.meId !== null);
+  const view = shownView(askedView, explicit, data.meId !== null, data.soleHuman);
   /*
     02b: the queue is clear - the default view, unfiltered, read and empty.
     Its own reads only then, so a busy inbox pays for nothing.
@@ -141,7 +177,8 @@ export default async function Page({
   const clear =
     data.rows !== null &&
     data.rows.length === 0 &&
-    view === 'queue' &&
+    // One person's "Open" empty is the same news as an empty queue.
+    (view === 'queue' || view === 'open') &&
     channel === null &&
     // A conversation opened by link on an empty queue is open, not "all clear".
     data.open === null &&
@@ -202,10 +239,14 @@ export default async function Page({
           Renders nothing: the rail's unread count per view - one read on
           load, then one per burst of events, never one per page render.
         */}
-        <RailUnreadCounts views={INBOX_VIEW_IDS} />
+        <RailUnreadCounts
+          views={countViews(data.soleHuman, relevance)}
+          hideIrrelevant={relevance}
+        />
         <section className={styles.queueColumn} aria-label={t('queue.label')}>
           <ConversationList
             rows={data.rows}
+            relevance={relevance}
             cap={QUEUE_CAP}
             now={now}
             hasMore={data.hasMore}
@@ -230,6 +271,7 @@ export default async function Page({
             view={view}
             channel={channel}
             period={period}
+            unread={unread}
             periodInvalid={asked === 'invalid'}
             clear={clear ? <ClearQueueList clear={clear} /> : null}
             sla={sla}
@@ -338,6 +380,14 @@ export default async function Page({
                    */
                   resolved={data.open.status === 'CLOSED'}
                 />
+                {/* What it is, and the one-click override (`INBOX_RELEVANCE`). */}
+                {relevance ? (
+                  <RelevanceControl
+                    conversationId={data.open.id}
+                    tag={relevanceTag(data.open)}
+                    override={relevanceOverride(data.open)}
+                  />
+                ) : null}
               </div>
             </>
           )}
@@ -404,6 +454,8 @@ export default async function Page({
                   <Composer
                     conversationId={data.open.id}
                     channelName={channelName(data.open.channel, channelNames)}
+                    accountName={channelAccountName(data.open)}
+                    channel={data.open.channel}
                     /* What may be sent now (B7): free, a template only, or nothing. */
                     replyWindow={data.open.replyWindow}
                     customerName={data.open.customerName}
@@ -421,7 +473,11 @@ export default async function Page({
               Copilot proposal, not this panel.
             */}
             {data.open === null ? null : (
-              <aside className={styles.contextColumn} aria-label={t('context.label')}>
+              <CopilotPanel
+                userId={data.meId}
+                className={styles.contextColumn}
+                label={t('context.label')}
+              >
                 {/*
                   02's wall: a fixed 45px header, the scrolling body, and the
                   pinned "Ask Copilot anything…". Only the body waits for the
@@ -474,7 +530,7 @@ export default async function Page({
                   {/* Keyed: a question half-typed about one person is not asked about the next. */}
                   <AskCopilot key={data.open.id} conversationId={data.open.id} />
                 </ActivityProvider>
-              </aside>
+              </CopilotPanel>
             )}
           </div>
 

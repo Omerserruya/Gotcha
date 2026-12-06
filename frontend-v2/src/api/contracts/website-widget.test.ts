@@ -94,3 +94,66 @@ describe("★ the preview's address: a connected store, else the website, else w
     expect(previewSite(read, 'urban.example')).toBe('urban.example');
   });
 });
+
+describe('★★ the WhatsApp number: connected, or typed (Omer, 2026-11-02)', () => {
+  it('a typed number is read as kept; a service without it reads none', () => {
+    const typed = read({
+      whatsapp: { enabled: true, channelAccountId: null, phone: '+972541234567' },
+    });
+    expect(typed.ux.whatsapp).toEqual({
+      enabled: true,
+      channelAccountId: null,
+      phone: '+972541234567',
+      phoneHandoff: false,
+      mode: null,
+      nudgeAfterTurns: null,
+    });
+    expect(
+      read({ whatsapp: { enabled: true, channelAccountId: 'wa1' } }).ux.whatsapp.phone,
+    ).toBeNull();
+    expect(read().ux.whatsapp.phone).toBeNull();
+  });
+
+  it('★ sent with the channel to a stage B service, the typed number beside it', () => {
+    const settings = read({
+      kind: 'whatsapp',
+      whatsapp: { enabled: true, channelAccountId: 'wa1', phone: '+972541234567' },
+    });
+    expect(bodyOfWidget(settings, { stageB: true }).ux).toMatchObject({
+      whatsapp: { enabled: true, channelAccountId: 'wa1', phone: '+972541234567' },
+    });
+  });
+});
+
+describe('★ product cards are on unless the widget turned them off (Omer, 2026-11-24)', () => {
+  it('no commerce block: cards on, add to cart and add-ons off', () => {
+    expect(read().commerce).toMatchObject({
+      productMessagingEnabled: true,
+      addToCartEnabled: false,
+      suggestComplementary: false,
+    });
+  });
+
+  it('a block whose cards value is missing or not a yes/no: on', () => {
+    const base = { addToCartEnabled: false, promotions: { couponIds: [] } };
+    for (const productMessagingEnabled of [undefined, null, 'yes', 1]) {
+      const parsed = widgetSettingsSchema.parse({
+        ...read(),
+        commerce: { ...base, productMessagingEnabled },
+      });
+      expect(parsed.commerce.productMessagingEnabled).toBe(true);
+    }
+  });
+
+  it('an explicit off stays off', () => {
+    const parsed = widgetSettingsSchema.parse({
+      ...read(),
+      commerce: {
+        productMessagingEnabled: false,
+        addToCartEnabled: false,
+        promotions: { couponIds: [] },
+      },
+    });
+    expect(parsed.commerce.productMessagingEnabled).toBe(false);
+  });
+});

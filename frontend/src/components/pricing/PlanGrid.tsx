@@ -18,6 +18,7 @@
 import Link from "next/link";
 import { planCopy } from "./usePublicPricing";
 import { Price, Tag, Check, Reveal } from "./PricingPrimitives";
+import { optionChatEstimate } from "@/lib/chat-estimate";
 import { MilestoneBar } from "./MilestoneBar";
 import { quoteSelection, formatMinor, type PublicPlan, type Selection } from "@/lib/api-public-pricing";
 
@@ -175,7 +176,8 @@ function PlanColumn({
             <MilestoneBar
               size="compact"
               legend={t("pricing.chatVolume")}
-              hint={t("pricing.perBusinessDay")}
+              hint={t("pricing.chatsPerDay")}
+              estimate={(o) => optionChatEstimate(plan, o).daily}
               options={plan.chatOptions}
               value={selection.chat}
               onChange={(k) => onVolumeChange!(plan.key, "chat", k)}

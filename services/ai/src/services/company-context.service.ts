@@ -27,6 +27,10 @@ export interface CompanyContext {
    * back to a generic description of a friendly brand.
    */
   observedVoice?: string | null;
+  /** The business's own address (BusinessProfile.address), when the owner gave one. */
+  address?: string | null;
+  /** v2 only: an address the business's documents give, when the profile has none (knowledge.service documentAddress). */
+  documentAddress?: string | null;
 }
 
 /**
@@ -34,7 +38,22 @@ export interface CompanyContext {
  * no profile exists or it has no organization name. Never throws - on error the
  * agent simply runs without the company block (degrades, doesn't break).
  */
+/**
+ * The replay's voice, in memory (scripts/replay-v2 --voice memory): a voice
+ * built from the tenant's history for this process only, used instead of the
+ * stored observedVoice so a new voice can be compared on real turns without
+ * writing it anywhere. Set by the replay script, never by the server. An empty
+ * string means "no voice".
+ */
+export const replayVoiceOverride = new Map<string, string>();
+
 export async function getCompanyContext(tenantId: string): Promise<CompanyContext | null> {
+  const ctx = await loadCompanyContext(tenantId);
+  if (!ctx || !replayVoiceOverride.has(tenantId)) return ctx;
+  return { ...ctx, observedVoice: replayVoiceOverride.get(tenantId) || null };
+}
+
+async function loadCompanyContext(tenantId: string): Promise<CompanyContext | null> {
   try {
     const bp: any = await (prisma as any).businessProfile.findUnique({
       where: { tenantId },
@@ -44,6 +63,7 @@ export async function getCompanyContext(tenantId: string): Promise<CompanyContex
         industry: true,
         websiteDomain: true,
         observedVoice: true,
+        address: true,
       },
     });
     if (bp && bp.organizationName && String(bp.organizationName).trim()) {
@@ -53,6 +73,7 @@ export async function getCompanyContext(tenantId: string): Promise<CompanyContex
         industry: bp.industry ? String(bp.industry).trim() : null,
         websiteDomain: bp.websiteDomain ? String(bp.websiteDomain).trim() : null,
         observedVoice: bp.observedVoice ? String(bp.observedVoice).trim() : null,
+        address: bp.address ? String(bp.address).trim() : null,
       };
     }
 
@@ -64,7 +85,8 @@ export async function getCompanyContext(tenantId: string): Promise<CompanyContex
       select: { name: true },
     });
     if (tenant?.name && String(tenant.name).trim()) {
-      return { organizationName: String(tenant.name).trim(), businessDescription: null, industry: null, websiteDomain: null, observedVoice: null };
+      // A profile with an address but no organization name still gives its address (prod replay 7, Tehila).
+      return { organizationName: String(tenant.name).trim(), businessDescription: null, industry: null, websiteDomain: null, observedVoice: null, address: bp?.address ? String(bp.address).trim() : null };
     }
     return null;
   } catch (err: any) {

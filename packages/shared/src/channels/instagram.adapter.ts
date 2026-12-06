@@ -9,6 +9,7 @@ import type {
   ChannelCredentials,
 } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
+import { metaMessagingType, type OutboundSendOptions } from "./types";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Unversioned: graph.instagram.com (Instagram Login) rejects version-prefixed paths.
@@ -212,6 +213,13 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
         };
       case "share":
         return { type: "text", text: "[Shared post]" };
+      // A reel the customer shared (2026-11-29, prod One Of A Kind: "[ig_reel attachment]", asked about twice): its own
+      // caption, when it has one, inside the placeholder, so it is read as the reel's words, never as the customer's.
+      case "ig_reel":
+      case "reel": {
+        const caption = String(attachment.payload?.title ?? "").replace(/\s+/g, " ").replace(/[\[\]"]/g, "").trim().slice(0, 300);
+        return { type: "text", text: caption ? `[Shared reel: "${caption}"]` : "[Shared reel]" };
+      }
       case "story_mention":
         return { type: "text", text: "[Story mention]", storyMention: { url: attachment.payload?.url ?? null } };
       default:
@@ -227,11 +235,28 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
 export const instagramOutboundAdapter: OutboundAdapter = {
   channel: "INSTAGRAM",
 
+  async sendTypingIndicator(credentials, _accountExternalId, recipientId): Promise<boolean> {
+    try {
+      await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        { recipient: { id: recipientId }, sender_action: "typing_on" },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[instagram] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
+
   async sendTextMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,
     recipientId: string,
-    text: string
+    text: string,
+    _replyToExternalId?: string,
+    _emailThread?: unknown,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const response = await axios.post(
@@ -239,6 +264,7 @@ export const instagramOutboundAdapter: OutboundAdapter = {
         {
           recipient: { id: recipientId },
           message: { text },
+          ...metaMessagingType(send, null),
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
       );
@@ -280,6 +306,36 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // A button template: up to three, a link (web_url) or an answer (postback, its payload the button id).
+    const response = await axios.post(
+      `${igBase(credentials)}/me/messages`,
+      {
+        recipient: { id: recipientId },
+        message: {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: bodyText.slice(0, 640),
+              buttons: buttons.slice(0, 3).map((b) => (b.type === "url" && b.url
+                ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+                : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
+            },
+          },
+        },
+      },
+      { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+    );
+    return response.data?.message_id || null;
+  },
+
   async sendMediaMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,
@@ -287,7 +343,8 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     _fileName?: string,
-    _caption?: string
+    _caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const attachmentType = mediaType === "document" ? "file" : mediaType;
@@ -295,6 +352,7 @@ export const instagramOutboundAdapter: OutboundAdapter = {
         `${igBase(credentials)}/me/messages`,
         {
           recipient: { id: recipientId },
+          ...metaMessagingType(send, null),
           message: {
             attachment: {
               type: attachmentType,
@@ -307,6 +365,38 @@ export const instagramOutboundAdapter: OutboundAdapter = {
       return response.data?.message_id || null;
     } catch (err: any) {
       console.error(`Instagram ${mediaType} send error:`, err.response?.data || err.message);
+      return null;
+    }
+  },
+
+  async sendPrivateReplyTemplate(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    commentId: string,
+    card: { title: string; subtitle?: string } | { text: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null> {
+    const asButtons = buttons.slice(0, 3).map((b) => (b.type === "web_url"
+      ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+      : { type: "postback", title: b.title.slice(0, 20), payload: b.id }));
+    // A longer text: a button template (text up to 640 characters), 2026-12-01.
+    const payload = "text" in card
+      ? { template_type: "button", text: card.text.slice(0, 640), buttons: asButtons }
+      : { template_type: "generic", elements: [{ title: card.title.slice(0, 80), ...(card.subtitle ? { subtitle: card.subtitle.slice(0, 80) } : {}), buttons: asButtons }] };
+    // The generic template Meta accepts on an Instagram private reply (probed on prod 2026-12-01): title and subtitle
+    // at most 80 characters each, up to three buttons, a button title at most 20.
+    try {
+      const response = await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        {
+          recipient: { comment_id: commentId },
+          message: { attachment: { type: "template", payload } },
+        },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return { messageId: response.data?.message_id || null, recipientPsid: response.data?.recipient_id || null };
+    } catch (err: any) {
+      console.error("Instagram private-reply template error:", err.response?.data || err.message);
       return null;
     }
   },

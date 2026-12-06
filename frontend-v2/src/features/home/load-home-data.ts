@@ -45,8 +45,14 @@ import {
   usageEndpoints,
   notificationEndpoints,
   presenceEndpoints,
+  integrationEndpoints,
 } from '@/api/endpoints/registry';
-import { currentUserSchema } from '@/api/contracts/identity';
+import { integrationsSchema, isQuotaExceeded } from '@/api/contracts/integrations';
+import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
+import { loadOpenConversations } from '@/features/inbox/load-inbox';
+import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
+
+import type { NeedsYouItem } from './QueueList';
 import { logger } from '@/observability/logger';
 
 /**
@@ -142,6 +148,57 @@ export interface HomeData {
    * which is a lie. Home renders the reason instead.
    */
   readonly gate: TenantGate | null;
+  /**
+   * ★ ONE PERSON (Omer, 2026-11-15): with auto-assign nothing waits in a
+   *   one-person workspace, so the queue is always 0. Home counts and lists
+   *   that person's Open conversations instead - the inbox's own `open`
+   *   view - and `isQuiet` is that count reaching 0. `null` for a team.
+   */
+  readonly open: {
+    /** The view's size; null when it could not be read. */
+    readonly count: number | null;
+    /** The first rows, newest first; null when the list could not be read. */
+    readonly items: readonly NeedsYouItem[] | null;
+  } | null;
+  /**
+   * Connections paused at their provider's plan limit (Omer, 30.11; Backend:
+   * `lastErrorCode` QUOTA_EXCEEDED on `/api/integrations`), one alert each,
+   * by the catalogue's name. Empty when none is, or when the read failed:
+   * an unread list is no alert, never a claim that all is well elsewhere.
+   */
+  readonly quotaPaused: readonly { readonly slug: string; readonly name: string }[];
+}
+
+/** How many open conversations Home's card shows, as the queue's four. */
+export const OPEN_CARD_ROWS = 4;
+
+/**
+ * One person's open conversations, or `null` for a team - or when `/auth/me`
+ * could not be read, which is the team's Home, today's, never an empty one.
+ */
+async function loadSoloOpen(api: ReturnType<typeof serverApi>): Promise<HomeData['open']> {
+  const me = await api
+    .get({ endpoint: authEndpoints.me(), payload: currentUserSchema })
+    .catch((cause: unknown) => {
+      logger.warn('home.me_failed', { cause });
+      return null;
+    });
+  if (me === null || !isSoleHuman(me)) return null;
+  const { rows, total } = await loadOpenConversations(OPEN_CARD_ROWS, inboxRelevanceOn());
+  return {
+    // A full page with no size from the route is not a count: the rest are unknown.
+    count: total ?? (rows !== null && rows.length < OPEN_CARD_ROWS ? rows.length : null),
+    items:
+      rows?.map((row) => ({
+        conversationId: row.id,
+        customer: { id: row.customerExternalId ?? '', name: row.customerName },
+        channel: row.channel ?? '',
+        preview: row.lastMessageBody ?? '',
+        // Nobody ranked these: no intent chip, and the age is the last message's.
+        intent: null,
+        waitingSince: row.lastMessageAt,
+      })) ?? null,
+  };
 }
 
 /** Today, as the backend expects it: ISO instants bounding the local day. */
@@ -176,6 +233,12 @@ function lastDays(days: number): { from: string; to: string } {
 export async function loadHomeData(): Promise<HomeData> {
   const api = serverApi();
   const range = today();
+  /*
+   * ★ INBOX_RELEVANCE: what is personal, a notice or marketing is not
+   *   waiting for anyone, so the waiting number and the card leave it out,
+   *   as the inbox's queue does (Backend's opt-in, analytics queue routes).
+   */
+  const hide = inboxRelevanceOn() ? { hideIrrelevant: 'true' } : null;
 
   let gate: TenantGate | null = null;
 
@@ -208,6 +271,8 @@ export async function loadHomeData(): Promise<HomeData> {
     conflicts,
     signals,
     presence,
+    open,
+    quotaPaused,
   ] = await Promise.all([
     api
       .get({
@@ -224,13 +289,17 @@ export async function loadHomeData(): Promise<HomeData> {
       })
       .catch(degrade('home.channels_failed', null)),
     api
-      .get({ endpoint: analyticsEndpoints.queue(), payload: analyticsQueueSchema })
+      .get({
+        endpoint: analyticsEndpoints.queue(),
+        ...(hide ? { query: hide } : {}),
+        payload: analyticsQueueSchema,
+      })
       .catch(degrade('home.queue_failed', null)),
     api
       .get({
         endpoint: analyticsEndpoints.queueItems(),
         // The design's card shows four rows and then "N more waiting".
-        query: { limit: 4 },
+        query: { limit: 4, ...hide },
         payload: queueItemsSchema,
         // `data` is a sibling of `nextCursor` and `totalWaiting`, not the payload.
         raw: true,
@@ -302,6 +371,15 @@ export async function loadHomeData(): Promise<HomeData> {
     api
       .get({ endpoint: presenceEndpoints.roster(), payload: presenceRosterSchema })
       .catch(degrade<readonly AgentPresence[]>('home.presence_failed', [])),
+    loadSoloOpen(api),
+    api
+      .get({ endpoint: integrationEndpoints.list(), payload: integrationsSchema })
+      .then((list) =>
+        list
+          .filter((entry) => isQuotaExceeded(entry.tenantConnection))
+          .map((entry) => ({ slug: entry.slug, name: entry.name })),
+      )
+      .catch(degrade<HomeData['quotaPaused']>('home.integrations_failed', [])),
   ]);
 
   return {
@@ -323,8 +401,11 @@ export async function loadHomeData(): Promise<HomeData> {
     // would be the more damaging mistake of the two.
     signals,
     presence: new Map(presence.map((entry) => [entry.agentId, entry])),
-    isQuiet: queue !== null && queue.waiting === 0,
+    // One person: quiet is no open conversation; an unread count is busy, as below.
+    isQuiet: open ? open.count === 0 : queue !== null && queue.waiting === 0,
     gate,
+    open,
+    quotaPaused,
   };
 }
 

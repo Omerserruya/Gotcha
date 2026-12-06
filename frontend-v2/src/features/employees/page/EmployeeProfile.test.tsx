@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
@@ -8,7 +9,14 @@ import employees from '@/i18n/messages/en/employees.json';
 import heEmployees from '@/i18n/messages/he/employees.json';
 
 const router = vi.hoisted(() => ({ refresh: vi.fn() }));
-vi.mock('@/i18n/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/i18n/navigation', () => ({
+  Link: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+  useRouter: () => router,
+}));
 const save = vi.hoisted(() => vi.fn());
 // Pause and delete may not run here: they fail loudly. Save is the one under test.
 vi.mock('../actions', () => ({
@@ -22,6 +30,13 @@ vi.mock('../actions', () => ({
 }));
 
 vi.mock('./tool-level-actions', () => ({ setEmployeeToolLevel: vi.fn() }));
+// Order verification's send to Meta: never from here (OrderVerification.test covers it).
+vi.mock('@/features/channels/required-templates-actions', () => ({
+  loadRequiredTemplates: vi.fn(),
+  saveRequiredTemplate: () => {
+    throw new Error('write');
+  },
+}));
 
 import { EmployeeProfile } from './EmployeeProfile';
 
@@ -102,6 +117,7 @@ describe('★★ the Profile tab is ONE list, top to bottom, Tools and the hando
       s.getAttribute('data-testid'),
     );
     expect(parts).toEqual([
+      'profile-name-section',
       'profile-responsible',
       'profile-how',
       'profile-tools',
@@ -119,6 +135,7 @@ describe('★★ the Profile tab is ONE list, top to bottom, Tools and the hando
       [...list.querySelectorAll(':scope > section')].map((s) => s.getAttribute('data-testid')),
     ).toEqual([
       'profile-readiness',
+      'profile-name-section',
       'profile-responsible',
       'profile-how',
       'profile-tools',
@@ -319,12 +336,15 @@ describe('★ a switch’s words toggle it (dev, 2026-10-13)', () => {
   });
 });
 
-describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest', () => {
+describe('★★ E4 (2026-10-14) - "Rules": its own rules, saved with the rest', () => {
   const RULES = { customGuardrails: ['Never discuss competitors', 'Never promise a date'] };
 
   it('★ the stored rules, each its own words; add, reword and remove go out as ONE whole list', async () => {
     profile(RULES);
-    expect(screen.getByTestId('profile-limits')).toHaveTextContent('Limits');
+    // Named "Rules" (Omer, 2026-11-19), its lead saying both kinds of rule.
+    const limits = screen.getByTestId('profile-limits');
+    expect(within(limits).getByRole('heading', { level: 2 })).toHaveTextContent(/^Rules$/);
+    expect(limits).toHaveTextContent('what not to do and also what to do');
     expect(screen.getByTestId('profile-limit-0-text')).toHaveValue('Never discuss competitors');
     await userEvent.click(screen.getByTestId('profile-limit-1-remove'));
     const text0 = screen.getByTestId('profile-limit-0-text');
@@ -404,7 +424,7 @@ describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest'
     expect(screen.getByTestId('profile-limit-1-text')).not.toHaveAttribute('aria-invalid');
   });
 
-  it('Hebrew: מגבלות, and a refusal in its words', async () => {
+  it('Hebrew: כללים, and a refusal in its words', async () => {
     save.mockResolvedValue({
       ok: false,
       reason: 'invalid_limits',
@@ -413,7 +433,9 @@ describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest'
       index: null,
     });
     profile(RULES, {}, 'he');
-    expect(screen.getByTestId('profile-limits')).toHaveTextContent('מגבלות');
+    const limits = screen.getByTestId('profile-limits');
+    expect(within(limits).getByRole('heading', { level: 2 })).toHaveTextContent(/^כללים$/);
+    expect(limits).toHaveTextContent('גם מה אסור וגם מה לעשות');
     await userEvent.type(screen.getByTestId('profile-limit-0-text'), '!');
     await userEvent.click(screen.getByTestId('profile-save'));
     await userEvent.click(await screen.findByTestId('profile-confirm-save'));
@@ -439,5 +461,176 @@ describe('★ a business system someone disconnected reads "Disconnected" - neve
     expect(screen.getByTestId('profile-system-shopify')).toHaveTextContent('מנותקת');
     expect(screen.getByTestId('profile-system-shopify')).not.toHaveTextContent('נכשלת');
     expect(screen.getByTestId('profile-system-woocommerce')).toHaveTextContent('מחוברת, אבל נכשלת');
+  });
+});
+
+describe('★★ the name is edited here, saved with the rest (Omer, 2026-11-23)', () => {
+  it('shows the stored name; a new one is saved trimmed, and named in the confirm', async () => {
+    profile();
+    const field = screen.getByTestId('profile-name');
+    expect(field).toHaveValue('Maya');
+    await userEvent.clear(field);
+    await userEvent.type(field, ' Ronnie ');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(await screen.findByTestId('profile-confirm-changes')).toHaveTextContent('Its name');
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toEqual({ name: 'Ronnie' });
+  });
+
+  it('⚠⚠ an empty name: said under the field, and Save stays off', async () => {
+    profile();
+    await userEvent.clear(screen.getByTestId('profile-name'));
+    expect(screen.getByTestId('profile-name-needed')).toHaveTextContent('It needs a name.');
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('profile-name'), '   ');
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+  });
+
+  it('the field holds no more than the hire allows, in Hebrew too', () => {
+    profile({}, {}, 'he');
+    const field = screen.getByTestId('profile-name');
+    expect(field).toHaveAttribute('maxLength', '120');
+    expect(field).toHaveAccessibleName('שם');
+  });
+});
+
+describe('★★ "המשך בוואטסאפ" is set per channel now, not here (Omer, 30.11; Backend)', () => {
+  const on = {
+    whatsappContinue: { enabled: true, when: 'custom', rule: 'asks about delivery' },
+    whatsappContinueAvailable: { ok: true },
+  };
+
+  it('a service that does not send it (an older route): no section', () => {
+    profile();
+    expect(screen.queryByTestId('profile-whatsapp-section')).toBeNull();
+  });
+
+  it('★★ no switch: it says where it is set, with the way there', () => {
+    profile(on);
+    expect(screen.queryByTestId('profile-whatsapp')).toBeNull();
+    const moved = screen.getByTestId('profile-whatsapp-moved');
+    expect(moved).toHaveTextContent(
+      'Continuing on WhatsApp is now set for each channel, in Channels.',
+    );
+    expect(within(moved).getByRole('link', { name: 'Channels' })).toHaveAttribute(
+      'href',
+      '/settings/channels',
+    );
+  });
+
+  it('★★ a save of something else never sends the stored value', async () => {
+    profile(on);
+    await userEvent.clear(screen.getByTestId('profile-name'));
+    await userEvent.type(screen.getByTestId('profile-name'), 'Ronnie');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls.at(-1)![1]).toEqual({ name: 'Ronnie' });
+  });
+
+  it('★ in Hebrew', () => {
+    profile(on, {}, 'he');
+    expect(screen.getByTestId('profile-whatsapp-moved')).toHaveTextContent(
+      'ההמשך בוואטסאפ נקבע עכשיו לכל ערוץ, בערוצים.',
+    );
+  });
+});
+
+describe('★★ "פנייה ללקוח": how the employee addresses the customer (Omer; Backend 5faaf3e9)', () => {
+  it('★★ neutral by default, feminine as set at onboarding, in Hebrew', () => {
+    profile({ style: { useEmojis: true, customerAddress: 'feminine' } }, {}, 'he');
+    expect(screen.getByTestId('profile-address')).toHaveAccessibleName('פנייה ללקוח');
+    expect(screen.getByTestId('profile-address-feminine')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('profile-address-feminine')).toHaveTextContent('לשון נקבה');
+    expect(screen.getByTestId('profile-address-neutral')).toHaveTextContent('ניטרלי');
+  });
+
+  it('★★ an older service: style sent back whole, every key kept, only the address changed', async () => {
+    profile({ style: { useEmojis: true, length: 'short' } });
+    expect(screen.getByTestId('profile-address-neutral')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByTestId('profile-address-feminine'));
+    expect(screen.getByTestId('profile-changes')).toHaveTextContent('1');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(await screen.findByTestId('profile-confirm-changes')).toHaveTextContent(
+      'Addressing customers',
+    );
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toEqual({
+      style: { useEmojis: true, length: 'short', customerAddress: 'feminine' },
+    });
+  });
+
+  it('★★ back to neutral removes the key, never writes a value Backend reads as unknown', async () => {
+    profile({ style: JSON.stringify({ useEmojis: false, customerAddress: 'feminine' }) });
+    await userEvent.click(screen.getByTestId('profile-address-neutral'));
+    expect(await saved()).toEqual({ style: { useEmojis: false } });
+  });
+
+  it('★★ a service with the merged field: only customerAddress is sent, style untouched', async () => {
+    profile({
+      customerAddress: 'feminine',
+      style: { useEmojis: true, customerAddress: 'feminine' },
+    });
+    await userEvent.click(screen.getByTestId('profile-address-neutral'));
+    expect(await saved()).toEqual({ customerAddress: 'neutral' });
+  });
+
+  it('★ the merged field is the truth when the service sends it, whatever style says', () => {
+    profile({ customerAddress: 'feminine', style: {} });
+    expect(screen.getByTestId('profile-address-feminine')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('★ style not read (absent or unreadable): not drawn, and never sent', async () => {
+    profile({ style: 'not json' });
+    expect(screen.queryByTestId('profile-address')).toBeNull();
+    profile({});
+    expect(screen.queryAllByTestId('profile-address')).toHaveLength(0);
+  });
+});
+
+describe('★★ order verification (03.12): beside what it may use, saved with the one Save', () => {
+  const on = {
+    orderVerification: { enabled: false },
+    orderVerificationAvailable: { whatsapp: null, email: true },
+  };
+
+  it('a service without the setting: not drawn, and nothing about it is sent', async () => {
+    profile();
+    expect(screen.queryByTestId('profile-order-verify')).toBeNull();
+    await userEvent.type(screen.getByTestId('profile-responsibility'), ' too');
+    const body = (await saved()) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('orderVerification');
+  });
+
+  it('right after Tools', () => {
+    profile(on);
+    const list = screen.getByTestId('employee-profile');
+    const parts = [...list.querySelectorAll(':scope > section')].map((s) =>
+      s.getAttribute('data-testid'),
+    );
+    expect(parts.indexOf('profile-order-verify-section')).toBe(parts.indexOf('profile-tools') + 1);
+  });
+
+  it('★ switched on: one change, named in the confirm, and the PATCH carries only it', async () => {
+    profile(on);
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    expect(screen.getByTestId('profile-changes')).toHaveTextContent('1');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(screen.getByTestId('profile-confirm-changes')).toHaveTextContent(
+      'Whether it sends a code before showing an order',
+    );
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toStrictEqual({ orderVerification: { enabled: true } });
+  });
+
+  it('switched on and back: no change, Save stays off', async () => {
+    profile(on);
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    await userEvent.click(screen.getByTestId('profile-order-verify'));
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+  });
+
+  it('on as stored: how the code goes out is shown, read from the agent', () => {
+    profile({ ...on, orderVerification: { enabled: true } });
+    expect(screen.getByTestId('profile-order-verify-no-whatsapp')).toBeInTheDocument();
   });
 });

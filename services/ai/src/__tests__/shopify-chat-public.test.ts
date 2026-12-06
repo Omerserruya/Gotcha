@@ -9,7 +9,7 @@
  * entitlement lookup: origin checks, session signing and the visitor
  * projection are the code under test.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
@@ -97,6 +97,15 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
+// message.inbound (mobile push): the real rule decides, the queue publish is spied.
+const INBOUND = vi.hoisted(() => ({ calls: [] as any[] }));
+vi.mock("@chatcenter/shared/src/lib/notifications/inbound-push", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, emitInboundMessage: (input: any) => { const queued = actual.shouldEmitInbound(input.conversation); INBOUND.calls.push({ input, queued }); return queued; } };
+});
+
+const EMITTED = vi.hoisted(() => [] as any[]);
+vi.mock("../services/notifications-emit", () => ({ tryEmit: (e: any) => EMITTED.push(e) }));
 vi.mock("../services/shopify-catalog.service", () => ({
   validateCartLine: H.validateCartLine,
 }));
@@ -505,6 +514,73 @@ describe("POST /message", () => {
 
 // ─── Cart ───────────────────────────────────────────────────
 
+describe("★ a shopper writes after the bot closed the chat (2026-11-19)", () => {
+  // The bot closes its own quiet conversations; the widget is not told, and the next message carries on.
+  const DAY = 24 * 60 * 60_000;
+  const store = { conv: null as any, events: [] as any[] };
+  const closedBy = (reason: string | null, closedDaysAgo = 0) => {
+    const closedAt = new Date(Date.now() - closedDaysAgo * DAY);
+    store.conv = { id: "conv-closed", tenantId: "t1", status: "CLOSED", closedAt, reminderSentAt: closedAt, isHandedOver: false };
+    store.events = reason ? [{ createdAt: closedAt, metadata: { systemEvent: "auto_closed", reason } }] : [];
+  };
+  const message = () => request(app()).post("/api/shopify-chat/message").set("Origin", ORIGIN).send({ sessionToken: session(), body: "עוד שאלה", clientId: "abc123def456" });
+  const open = () => request(app()).post("/api/shopify-chat/conversation").set("Origin", ORIGIN).send({ sessionToken: session() });
+
+  beforeEach(() => {
+    prismaDouble.conversation.findFirst.mockImplementation(async (a: any) => {
+      const c = store.conv;
+      if (!c || a.where.tenantId !== c.tenantId) return null;
+      if (a.where.id && a.where.id !== c.id) return null;
+      const st = a.where.status;
+      if (st && (typeof st === "string" ? c.status !== st : c.status === st.not)) return null;
+      return c;
+    });
+    prismaDouble.conversation.updateMany = vi.fn(async (a: any) => {
+      const c = store.conv;
+      if (!c || c.id !== a.where.id || c.tenantId !== a.where.tenantId || c.status !== a.where.status) return { count: 0 };
+      Object.assign(c, a.data);
+      return { count: 1 };
+    });
+    prismaDouble.message.findFirst = vi.fn(async () => store.events.at(-1) ?? null);
+  });
+  afterEach(() => {
+    prismaDouble.conversation.findFirst.mockImplementation(async () => H.conversationRow.current);
+    delete prismaDouble.conversation.updateMany;
+    delete prismaDouble.message.findFirst;
+  });
+
+  it("closed for silence, or the shopper had said thanks: the same conversation, open again, no new one", async () => {
+    for (const reason of ["bot_idle", "customer_ended"]) {
+      closedBy(reason, 1);
+      const res = await message();
+      expect(res.status).toBe(200);
+      expect(store.conv).toMatchObject({ status: "OPEN", closedAt: null, reminderSentAt: null });
+      expect(res.body.data.conversationId).toBe("conv-closed");
+      expect(H.enqueue.mock.calls.at(-1)![1].normalizedMessage.externalMessageId).toBe("sfychat_conv-closed_abc123def456");
+    }
+    expect(H.createConversation).not.toHaveBeenCalled();
+  });
+
+  it("a person closed it, or the bot's close is older than 7 days: a new conversation, the closed one stays closed", async () => {
+    for (const [reason, days] of [[null, 0], ["idle", 0], ["bot_idle", 8]] as Array<[string | null, number]>) {
+      H.createConversation.mockClear();
+      closedBy(reason, days);
+      const res = await message();
+      expect(res.status).toBe(200);
+      expect(res.body.data.conversationId).toBe("conv1");
+      expect([reason, store.conv.status]).toEqual([reason, "CLOSED"]);
+      expect(H.createConversation).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("opening the widget reopens nothing: only a message does", async () => {
+    closedBy("bot_idle", 0);
+    expect((await open()).status).toBe(200);
+    expect(store.conv.status).toBe("CLOSED");
+    expect(prismaDouble.conversation.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /cart/validate", () => {
   it("returns a server-resolved variant, never the browser's numbers", async () => {
     // (cases 27, 28, 31)
@@ -579,8 +655,13 @@ describe("POST /cart/validate", () => {
 // ─── Handoff ────────────────────────────────────────────────
 
 describe("POST /handoff", () => {
-  it("hands the conversation to a human and marks it waiting", async () => {
-    // (case 20)
+  it("hands the conversation to a human and marks it waiting, when the merchant turned the button on", async () => {
+    // (case 20) The button is opt-in (2026-10-26): on only when stored true.
+    const config = defaultShopifyLiveChatConfig();
+    config.shopDomain = SHOP;
+    config.enabled = true;
+    config.routing.allowHumanHandoff = true;
+    H.channelRow.current = channel({ platformMeta: { shopifyLiveChat: config } });
     H.conversationRow.current = { id: "conv1", tenantId: "t1", status: "OPEN", isHandedOver: false };
     const res = await request(app())
       .post("/api/shopify-chat/handoff")
@@ -591,6 +672,8 @@ describe("POST /handoff", () => {
     expect(H.updateConversation).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ isHandedOver: true, status: "WAITING" }) }),
     );
+    // ★ the team is told (2026-10-26)
+    expect(EMITTED).toContainEqual(expect.objectContaining({ type: "conversation.escalated", tenantId: "t1", metadata: { conversationId: "conv1" } }));
   });
 
   it("is refused when the merchant disabled human handoff", async () => {
@@ -605,6 +688,25 @@ describe("POST /handoff", () => {
       .set("Origin", ORIGIN)
       .send({ sessionToken: session() });
     expect(res.status).toBe(403);
+  });
+
+  it("★ is refused when the merchant never set it (unset is off)", async () => {
+    const config = defaultShopifyLiveChatConfig() as any;
+    config.shopDomain = SHOP;
+    config.enabled = true;
+    delete config.routing.allowHumanHandoff;
+    H.channelRow.current = channel({ platformMeta: { shopifyLiveChat: config } });
+    EMITTED.length = 0;
+
+    const res = await request(app())
+      .post("/api/shopify-chat/handoff")
+      .set("Origin", ORIGIN)
+      .send({ sessionToken: session() });
+    expect(res.status).toBe(403);
+    expect(H.updateConversation).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ isHandedOver: true }) }),
+    );
+    expect(EMITTED).toEqual([]);
   });
 });
 
@@ -673,5 +775,67 @@ describe("★ a working storefront clears a stale \"uninstalled\" (2026-10-09)",
     expect(res.status).toBe(200);
     await new Promise((r) => setTimeout(r, 10));
     expect(INSTALL.clear).toHaveBeenCalled();
+  });
+});
+
+// ─── The offline form announces itself (message.inbound) ─────
+
+describe("★ POST /lead: the assignee's phone hears the form (mobile push)", () => {
+  const lead = () => request(app())
+    .post("/api/shopify-chat/lead")
+    .set("Origin", ORIGIN)
+    .send({ sessionToken: session(), name: "Dana", email: "dana@x.test", message: "Do you ship to Eilat?", consent: true });
+  beforeEach(() => {
+    INBOUND.calls = [];
+    const cfg = H.channelRow.current.platformMeta.shopifyLiveChat;
+    cfg.hours.offlineBehavior = "form";
+    H.createMessage.mockResolvedValue({ id: "msg_lead", createdAt: new Date() });
+  });
+
+  it("a person owns the chat: announced, with the shopper's words", async () => {
+    H.conversationRow.current = { id: "conv7", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "human", isHandedOver: true, origin: "LIVE", isTest: false, customerExternalId: "sfyv_visitor" };
+    const r = await lead();
+    expect(r.status).toBe(200);
+    expect(INBOUND.calls).toHaveLength(1);
+    expect(INBOUND.calls[0]).toMatchObject({
+      queued: true,
+      input: { tenantId: "t1", messageId: "msg_lead", body: "Do you ship to Eilat?", channel: "SHOPIFY_LIVE_CHAT", customerName: "Dana", conversation: { id: "conv7", assignedAgentId: "matan" } },
+    });
+  });
+
+  it("nobody assigned: the form hands the chat to the team, so the team is told", async () => {
+    H.conversationRow.current = { id: "conv9", tenantId: "t1", customerName: "Shopper", assignedAgentId: null, handledBy: null, isHandedOver: false, origin: "LIVE" };
+    await lead();
+    expect(INBOUND.calls).toHaveLength(1);
+    expect(INBOUND.calls[0]).toMatchObject({ queued: true, input: { conversation: { id: "conv9", assignedAgentId: null, isHandedOver: true } } });
+  });
+
+  // The form hands the chat to the team, and the bot answers nothing that is
+  // handed over (incoming.worker). A handledBy still reading "ai_agent" is
+  // the bot's last turn, not the bot holding it: since 2026-11-03 a person on
+  // it, or the handover, wins over it (inbound-push.ts).
+  it("handledBy still reads ai_agent: the form handed it over, so it is announced", async () => {
+    H.conversationRow.current = { id: "conv8", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "ai_agent", origin: "LIVE" };
+    await lead();
+    H.conversationRow.current = { id: "conv10", tenantId: "t1", customerName: "Shopper", assignedAgentId: null, handledBy: "ai_agent", origin: "LIVE" };
+    await lead();
+    expect(INBOUND.calls.map((c) => c.queued)).toEqual([true, true]);
+    expect(INBOUND.calls[1].input.conversation).toMatchObject({ id: "conv10", assignedAgentId: null, isHandedOver: true });
+  });
+
+  it("not real traffic: a sandbox, a test chat or imported history queues nothing", async () => {
+    H.conversationRow.current = { id: "conv11", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "sandbox", origin: "LIVE" };
+    await lead();
+    H.conversationRow.current = { id: "conv12", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "human", origin: "LIVE", isTest: true };
+    await lead();
+    H.conversationRow.current = { id: "conv13", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "human", origin: "HISTORICAL_IMPORT" };
+    await lead();
+    expect(INBOUND.calls.map((c) => c.queued)).toEqual([false, false, false]);
+  });
+
+  it("a failing publish never breaks the form", async () => {
+    H.conversationRow.current = { id: "conv7", tenantId: "t1", customerName: "Shopper", assignedAgentId: "matan", handledBy: "human" };
+    const r = await lead();
+    expect(r.body).toEqual({ data: { submitted: true } });
   });
 });

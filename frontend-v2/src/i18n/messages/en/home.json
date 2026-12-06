@@ -21,6 +21,7 @@
   },
   "summary": "{total, plural, =0 {Nothing has come in yet today.} one {One conversation today, # handled without you.} other {# conversations today, {handled} handled without you.}}",
   "summaryBacklog": "{waiting, plural, one {Nothing new today. # conversation is still waiting from before.} other {Nothing new today. # conversations are still waiting from before.}}",
+  "summaryBacklogOpen": "{waiting, plural, one {Nothing new today. # conversation is still open from before.} other {Nothing new today. # conversations are still open from before.}}",
   "command": {
     "label": "Ask GOTCHA a question, or tell it what to do",
     "placeholder": "Ask anything, or tell GOTCHA what to do…",
@@ -85,6 +86,12 @@
       "PRODUCT_QUESTION": "Question",
       "WAITING_EXTERNAL": "Waiting",
       "OTHER": "Other"
+    },
+    "open": {
+      "sortedBy": "Newest first",
+      "empty": "No open conversations.",
+      "unavailable": "Open conversations could not be loaded just now.",
+      "more": "{count, plural, one {# more open} other {# more open}} · open Inbox"
     }
   },
   "working": {
@@ -285,6 +292,8 @@
     "signalsUnknown": "Signals unavailable",
     "waitingOnYou": "{count, plural, =0 {Nothing waiting on you} one {# waiting on you} other {# waiting on you}}",
     "waitingUnknown": "Waiting count unavailable",
+    "waitingOpen": "{count, plural, =0 {No open conversations} one {# open conversation} other {# open conversations}}",
+    "waitingOpenUnknown": "Open count unavailable",
     "lastHandover": "Last handover",
     "lastHandoverNone": "Nothing records when a conversation was last handed to a person.",
     "notLive": "Setting up · not live yet",
@@ -469,6 +478,7 @@
       "rate": "That's more than 10 questions in a minute. Try again in {seconds, plural, one {# second} other {# seconds}}.",
       "rateSoon": "That's more than 10 questions in a minute. Try again in a minute.",
       "credits": "Your workspace can't use AI right now: its credits have run out. See <billing>Settings · Billing</billing>.",
+      "creditsApp": "Your workspace can't use AI right now: its credits have run out.",
       "missing": "This conversation isn't here any more. It may have been deleted.",
       "failed": "It couldn't answer just now. Try again in a moment."
     },
@@ -516,6 +526,63 @@
         "stale": "Someone else decided this, or its deadline passed. It now shows where it stands.",
         "forbidden": "You don’t have permission to decide this one.",
         "failed": "That didn’t go through. Nothing ran."
+      }
+    },
+    "action": {
+      "title": "Suggested action",
+      "confirm": "Confirm",
+      "decline": "Not now",
+      "range": "From {from} to {to}",
+      "write": {
+        "before": "Before",
+        "after": "After",
+        "unset": "Not set"
+      },
+      "reply": {
+        "toOn": "The message {name} will get on {channel}:",
+        "to": "The message {name} will get:",
+        "lead": "The message the customer will get:",
+        "edit": "Edit",
+        "open": "Open the conversation"
+      },
+      "connect": {
+        "go": "Connect now"
+      },
+      "destructive": {
+        "ask": "To confirm, type {word}",
+        "note": "This can’t be undone."
+      },
+      "working": {
+        "generic": "Working on it…",
+        "learn": "Learning from the replies… this can take a few minutes.",
+        "reply": "Sending…"
+      },
+      "done": {
+        "learn": "Learning finished.",
+        "reply": "Sent.",
+        "add": "Added.",
+        "update": "Updated.",
+        "connect": "Connected."
+      },
+      "open": {
+        "named": "Open: {label}",
+        "generic": "Open"
+      },
+      "failed": "We couldn’t finish this.",
+      "reason": {
+        "window_closed": "It’s been more than 24 hours since the customer’s last message, so a regular reply can’t be sent.",
+        "conversation_closed": "The conversation is already closed.",
+        "send_failed": "Sending failed."
+      },
+      "declined": "Cancelled.",
+      "expired": "This suggestion has expired. You can ask for it again.",
+      "said": {
+        "forbidden": "You don’t have permission for this action.",
+        "decided": "You already decided this in another tab. Showing where it stands now.",
+        "expired": "This suggestion has expired. You can ask for it again.",
+        "mismatch": "That doesn’t match. Type it exactly as shown.",
+        "unsendable": "We couldn’t send the message.",
+        "requestFailed": "We couldn’t save your decision. Try again."
       }
     }
   }

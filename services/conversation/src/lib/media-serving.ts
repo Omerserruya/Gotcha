@@ -57,6 +57,10 @@ export function signedMediaHandler(dir: string) {
       if (!message || !verifyMediaSignature({ messageId, tenantId: message.tenantId, exp, sig })) return mediaNotFound(res);
       const name = storedUploadName(message.mediaUrl);
       if (!name) return mediaNotFound(res);
+      // A signed link is drawn on other sites too (2026-12-02: the website and Shopify widgets show a chat's images
+      // on the merchant's own pages). helmet's same-origin would make the browser refuse it there; the signature,
+      // not the origin, is what guards it.
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       serveStoredUpload(res, dir, name);
     } catch {
       mediaNotFound(res);

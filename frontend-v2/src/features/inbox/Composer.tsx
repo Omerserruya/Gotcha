@@ -1,10 +1,10 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
-import { ArrowUp, Image as ImageIcon, Paperclip, X } from 'lucide-react';
+import { ArrowUp, Camera, Image as ImageIcon, Paperclip, Plus, X } from 'lucide-react';
 
 import { replyWindowOf, type ConversationRow, type ReplyMode } from '@/api/contracts/inbox';
 
@@ -54,10 +54,11 @@ import { UserText } from '@/design-system/primitives/text/UserText';
  * action - not "Save", not "OK". A control that sends a stranger a message
  * should read like one.
  *
- * ── NO ENTER-TO-SEND, AND THE REASON IS THE SAME AS ON APPROVALS ──
- * The approvals screen refuses a one-keypress irreversible action because there
- * is no undo. The same argument applies here and more so: Enter is the key a
- * person presses to start a new line. Enter makes a newline; the button sends.
+ * ── ENTER SENDS, SHIFT+ENTER IS A NEW LINE (Omer, 2026-10-26) ──
+ * As legacy's ChatPanel did. Enter submits the form, so it goes through the
+ * button's own path and its own refusals: nothing Enter sends is something the
+ * button would not. While an IME is composing, Enter confirms the candidate
+ * and sends nothing.
  *
  * ── AND NO OPTIMISTIC ECHO ──
  * The reply does not appear in the stream until the server has it and the page
@@ -67,21 +68,35 @@ import { UserText } from '@/design-system/primitives/text/UserText';
 export function Composer({
   conversationId,
   channelName,
+  accountName = null,
+  channel = null,
   replyWindow = null,
   customerName = null,
   resolved = false,
+  variant,
 }: {
   readonly conversationId: string;
   /** Already-named channel, for the sentence about where this goes. */
   readonly channelName: string | null;
+  /**
+   * The number or account the reply goes out from ("Gotcha"), when the
+   * workspace has two or more of the channel (Omer, 2026-11-16). `null`:
+   * the channel alone names it.
+   */
+  readonly accountName?: string | null;
+  /** The channel itself (`WHATSAPP`, …): an image for Meta's is re-encoded to one they take. */
+  readonly channel?: string | null;
   /** The row's window (Backend 47e376a4). Absent, null or unknown is free. */
   readonly replyWindow?: ConversationRow['replyWindow'];
   /** For a template's name variable. */
   readonly customerName?: string | null;
   /** Already closed: no "close the conversation" action. */
   readonly resolved?: boolean;
+  /** The phone app's look (`/m`): a pill and a round send, no rewrite chips. */
+  readonly variant?: 'phone';
 }) {
   const t = useTranslations('inbox.composer');
+  const format = useFormatter();
   const router = useRouter();
   const [text, setText] = useState('');
   /*
@@ -98,16 +113,27 @@ export function Composer({
     readonly conversationId: string;
     readonly serverMode: ReplyMode;
     readonly mode: ReplyMode;
+    readonly reason: WindowRefusal;
   } | null>(null);
-  const mode =
+  const refusedHere =
     refused !== null &&
     refused.conversationId === conversationId &&
     refused.serverMode === server.mode
-      ? refused.mode
-      : server.mode;
+      ? refused
+      : null;
+  const mode = refusedHere ? refusedHere.mode : server.mode;
+  /*
+   * ★ Instagram and Messenger (Backend 0e5dec6a): past the 24 hours a person
+   *   may still answer for 7 days, as a person; after those, nothing goes.
+   *   Said apart from the 24 hours, whose words name WhatsApp's rule.
+   */
+  const humanAgentOver = refusedHere
+    ? refusedHere.reason === 'human_agent_closed'
+    : server.reason === 'humanAgentExpired';
+  const asPersonUntil = mode === 'free' && server.reason === 'humanAgent' ? server.closesAt : null;
   const locked = mode !== 'free';
   const refuse = (reason: WindowRefusal) => {
-    setRefused({ conversationId, serverMode: server.mode, mode: modeOfRefusal(reason) });
+    setRefused({ conversationId, serverMode: server.mode, mode: modeOfRefusal(reason), reason });
     setResult(null);
   };
   const [picking, setPicking] = useState(false);
@@ -180,6 +206,9 @@ export function Composer({
   const [isComposing, setComposing] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  /** The phone's "+" sheet: photos, camera, files. */
+  const [attaching, setAttaching] = useState(false);
   const body = useRef<HTMLTextAreaElement>(null);
   /*
    * ★ THE MESSAGE BEING ANSWERED - 02's Reply. Set by a message's button in
@@ -232,7 +261,16 @@ export function Composer({
   const add = (chosen: FileList | readonly File[] | null | undefined) => {
     setResult(null);
     if (!chosen) return;
-    setFiles((now) => [...now, ...Array.from(chosen)].slice(0, MAX_FILES));
+    /*
+     * ⚠⚠ COPIED NOW, NOT IN THE UPDATER. A FileList is live: the inputs clear
+     *    their value right after this call (so the same file can be picked
+     *    again), which empties it - and React runs the updater later. Read
+     *    there, every pick arrived empty and nothing could be sent
+     *    (Omer, 2026-11-04).
+     */
+    const picked = Array.from(chosen);
+    if (picked.length === 0) return;
+    setFiles((now) => [...now, ...picked].slice(0, MAX_FILES));
   };
   const remove = (index: number) => {
     setResult(null);
@@ -258,6 +296,7 @@ export function Composer({
   return (
     <form
       className={styles.composer}
+      data-variant={variant}
       data-dragging={dragging ? 'yes' : undefined}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files') || busy) return;
@@ -275,6 +314,12 @@ export function Composer({
       onSubmit={(event) => {
         event.preventDefault();
         if ((empty && file === null) || busy || conflict || locked) return;
+        /*
+         * ★ I1 (Omer, 01.12): an agent sends several in a row. Sent from the
+         *   field (Enter) or its own Send button, the field has the caret
+         *   again afterwards; sent while somewhere else, nothing is taken.
+         */
+        const refocus = event.currentTarget.contains(document.activeElement);
         setPending(true);
         void (async () => {
           try {
@@ -290,7 +335,7 @@ export function Composer({
                */
               outcome = { ok: true };
               for (const [i, f] of files.entries()) {
-                outcome = await sendMedia(conversationId, f, i === 0 ? text : '');
+                outcome = await sendMedia(conversationId, f, i === 0 ? text : '', channel);
                 if (!outcome.ok) break;
                 sent += 1;
               }
@@ -316,13 +361,20 @@ export function Composer({
               /*
                * A text reply revalidates on the server; a file goes through the
                * BFF, so the page is re-read from here.
+               *
+               * ★ And after any send into a RESOLVED conversation: the send
+               *   reopens it and gives it to the sender (Backend, 2026-11-03),
+               *   so the status, the owner and the AI's verbs all change. The
+               *   server's revalidation names the website's inbox only, and
+               *   the phone's thread is a different route.
                */
-              if (file !== null) router.refresh();
+              if (file !== null || resolved) router.refresh();
             }
           } catch {
             setResult({ ok: false, reason: 'failed' });
           } finally {
             setPending(false);
+            if (refocus) requestAnimationFrame(() => body.current?.focus());
           }
         })();
       }}
@@ -333,7 +385,11 @@ export function Composer({
           either: a placeholder is not a name.
       */}
       <label className="srOnly" htmlFor="composer-body">
-        {channelName ? t('labelOn', { channel: channelName }) : t('label')}
+        {channelName && accountName
+          ? t('labelFrom', { channel: channelName, account: accountName })
+          : channelName
+            ? t('labelOn', { channel: channelName })
+            : t('label')}
       </label>
 
       {/* What is being answered, and the way to stop answering it. */}
@@ -384,7 +440,7 @@ export function Composer({
       ) : mode === 'closed' ? (
         <div className={styles.composerWindow} data-testid="composer-window">
           <p className={styles.composerNote} data-testid="composer-window-closed">
-            {t('window.closed')}
+            {humanAgentOver ? t('window.closedHumanAgent') : t('window.closed')}
           </p>
           {resolved ? null : (
             <button
@@ -416,6 +472,23 @@ export function Composer({
             ? t('window.closesInHours', { count: soon.count })
             : t('window.closesInMinutes', { count: soon.count })}
         </p>
+      ) : asPersonUntil && minute !== null ? (
+        /*
+          ★ Only after the first minute is read (the client): a date written on
+            the server and again in the browser can differ (ICU), and React
+            refuses the page for it.
+        */
+        <p className={styles.composerSoon} data-testid="composer-human-agent">
+          {t('window.humanAgent', {
+            until: format.dateTime(new Date(asPersonUntil), {
+              day: 'numeric',
+              month: 'long',
+              hour: '2-digit',
+              minute: '2-digit',
+              hourCycle: 'h23',
+            }),
+          })}
+        </p>
       ) : null}
 
       {mode === 'template_only' && picking ? (
@@ -430,6 +503,40 @@ export function Composer({
         />
       ) : null}
 
+      {/*
+        ★ THE PHONE'S "+" SHEET. One button beside the pill instead of two
+          icons inside it, so the field gets the width (Omer, 2026-11-03).
+          Photos open the gallery, Camera takes one, Files opens the files.
+      */}
+      {variant === 'phone' && attaching ? (
+        <div className={styles.composerAttachSheet} data-testid="composer-attach-sheet">
+          {(
+            [
+              ['image', imageInput, ImageIcon, t('attachPhotos')],
+              ['camera', cameraInput, Camera, t('attachCamera')],
+              ['file', fileInput, Paperclip, t('attachFiles')],
+            ] as const
+          ).map(([key, input, Icon, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={styles.composerAttachOption}
+              data-testid={`composer-attach-${key}`}
+              disabled={busy || locked || files.length >= MAX_FILES}
+              onClick={() => {
+                setAttaching(false);
+                input.current?.click();
+              }}
+            >
+              <span className={styles.composerAttachBadge} data-kind={key} aria-hidden="true">
+                <Icon size={20} />
+              </span>
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       <textarea
         ref={body}
         id="composer-body"
@@ -437,9 +544,38 @@ export function Composer({
         data-testid="composer-body"
         value={text}
         rows={1}
-        disabled={busy || locked}
-        placeholder={t('placeholder')}
+        /*
+          ★ Read-only while sending, never disabled: a disabled field drops the
+            focus to the page, and the agent had to click back in (I1).
+        */
+        readOnly={busy}
+        aria-busy={busy || undefined}
+        disabled={locked}
+        /*
+          ★ The phone's pill has no room for the channel chip, so with two
+            numbers the empty field says which one this goes out from.
+        */
+        placeholder={
+          variant === 'phone'
+            ? accountName
+              ? t('placeholderPhoneFrom', { account: accountName })
+              : t('placeholderPhone')
+            : t('placeholder')
+        }
         onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          /*
+           * ★ On the phone Enter is a new line, as in WhatsApp: the send button
+           *   sends (Omer, 2026-11-03). A phone keyboard has no Shift+Enter.
+           */
+          if (variant === 'phone') return;
+          if (event.key !== 'Enter' || event.shiftKey) return;
+          // An IME's Enter confirms a candidate (229 where isComposing is missing).
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          // The form's submit, so the same refusals as the button apply.
+          event.currentTarget.form?.requestSubmit();
+        }}
       />
 
       {/* The held files - a picture as itself - each with the way to take it back out. */}
@@ -509,28 +645,56 @@ export function Composer({
             event.target.value = '';
           }}
         />
-        <button
-          type="button"
-          className={styles.composerIcon}
-          data-testid="composer-attach-image"
-          aria-label={t('attachImage')}
-          title={t('attachImage')}
-          disabled={busy || locked || files.length >= MAX_FILES}
-          onClick={() => imageInput.current?.click()}
-        >
-          <ImageIcon size={15} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={styles.composerIcon}
-          data-testid="composer-attach-file"
-          aria-label={t('attachFile')}
-          title={t('attachFile')}
-          disabled={busy || locked || files.length >= MAX_FILES}
-          onClick={() => fileInput.current?.click()}
-        >
-          <Paperclip size={15} aria-hidden="true" />
-        </button>
+        <input
+          ref={cameraInput}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          hidden
+          data-testid="composer-camera-input"
+          onChange={(event) => {
+            add(event.target.files);
+            event.target.value = '';
+          }}
+        />
+        {variant === 'phone' ? (
+          <button
+            type="button"
+            className={styles.composerPlus}
+            data-testid="composer-attach"
+            aria-label={t('attach')}
+            aria-expanded={attaching}
+            disabled={busy || locked}
+            onClick={() => setAttaching((open) => !open)}
+          >
+            {attaching ? <X size={20} aria-hidden="true" /> : <Plus size={22} aria-hidden="true" />}
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={styles.composerIcon}
+              data-testid="composer-attach-image"
+              aria-label={t('attachImage')}
+              title={t('attachImage')}
+              disabled={busy || locked || files.length >= MAX_FILES}
+              onClick={() => imageInput.current?.click()}
+            >
+              <ImageIcon size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={styles.composerIcon}
+              data-testid="composer-attach-file"
+              aria-label={t('attachFile')}
+              title={t('attachFile')}
+              disabled={busy || locked || files.length >= MAX_FILES}
+              onClick={() => fileInput.current?.click()}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+            </button>
+          </>
+        )}
 
         <span className={styles.composerDivider} aria-hidden="true" />
 
@@ -572,13 +736,30 @@ export function Composer({
           Where this goes, named. An agent with four conversations open should
           not have to infer the channel from the thread above.
         */}
+        {/*
+          ★★ AND FROM WHICH NUMBER (Omer, 2026-11-16): "WhatsApp · Gotcha"
+            when the workspace has two or more, so a reply is not sent from
+            the sales number by someone who meant Matan's.
+        */}
         {channelName ? (
           <span
             className={styles.composerChannel}
-            title={channelName}
+            title={
+              accountName
+                ? t('labelFrom', { channel: channelName, account: accountName })
+                : channelName
+            }
             data-testid="composer-channel"
           >
             {channelName}
+            {accountName ? (
+              <>
+                {' · '}
+                <bdi dir="auto" data-testid="composer-account">
+                  {accountName}
+                </bdi>
+              </>
+            ) : null}
           </span>
         ) : null}
 
@@ -633,7 +814,7 @@ export function Composer({
                 <>
                   {t('compose.unitsExhausted')}{' '}
                   {/* Where a top-up happens. Somebody without billing access is told so there. */}
-                  <Link href="/settings/billing" data-testid="compose-units-link">
+                  <Link prefetch={false} href="/settings/billing" data-testid="compose-units-link">
                     {t('compose.unitsLink')}
                   </Link>
                 </>
@@ -650,7 +831,8 @@ export function Composer({
             "sent" would be a claim about a phone we have heard nothing from, and
             the operator who believes it stops watching the one message that failed.
           */}
-          {result?.ok ? (
+          {/* The phone says it in the bubble itself: the tick inside it. */}
+          {result?.ok && variant !== 'phone' ? (
             <p className={styles.composerNote} data-testid="composer-queued">
               {t('queued')}
             </p>
@@ -705,7 +887,9 @@ function writeDraft(conversationId: string, text: string): void {
 const noSubscription = () => () => {};
 
 function isWindowRefusal(reason: string): reason is WindowRefusal {
-  return reason === 'template_required' || reason === 'window_closed';
+  return (
+    reason === 'template_required' || reason === 'window_closed' || reason === 'human_agent_closed'
+  );
 }
 
 /* A minute clock for "closes in ...": the snapshot changes once a minute. */

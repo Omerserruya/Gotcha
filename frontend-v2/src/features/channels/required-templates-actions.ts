@@ -12,7 +12,8 @@
  * Save is `submit: false` and stays a draft. Tests mock `serverApi`. On dev
  * the real submit is Omer's to press.
  *
- * `/api/templates/sync` (a read from Meta into our rows) is not called here.
+ * `/api/templates/sync` (a read from Meta into our rows) is called only by
+ * `syncRequiredTemplates`, from the website widget's "Check now" press.
  */
 
 import { z } from 'zod';
@@ -21,8 +22,10 @@ import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
 import { signInIfSignedOut } from '@/api/client/signed-out';
 import {
+  isTemplateLanguage,
   requiredTemplatesSchema,
   type RequiredRole,
+  type TemplateLanguage,
   type RequiredTemplates,
 } from '@/api/contracts/required-templates';
 import { templateEndpoints } from '@/api/endpoints/registry';
@@ -35,12 +38,20 @@ export type RequiredRead =
   /** ADMIN (Owner) only: said in words, never as an empty list. */
   | { readonly ok: false; readonly reason: 'forbidden' | 'failed' };
 
-/** One number's required templates, each with its state. */
-export async function loadRequiredTemplates(channelAccountId: string): Promise<RequiredRead> {
+/**
+ * One number's required templates, each with its state - in `language` when
+ * one is chosen, otherwise the workspace's own. A server action takes what
+ * the browser sends, so anything but exactly "he" or "en" is left out, never
+ * forwarded into a 400.
+ */
+export async function loadRequiredTemplates(
+  channelAccountId: string,
+  language?: TemplateLanguage,
+): Promise<RequiredRead> {
   try {
     const data = await serverApi().get({
       endpoint: templateEndpoints.required(),
-      query: { channelAccountId },
+      query: { channelAccountId, language: isTemplateLanguage(language) ? language : undefined },
       payload: requiredTemplatesSchema,
     });
     return { ok: true, data };
@@ -56,9 +67,10 @@ export interface RequiredSave {
   readonly channelAccountId: string;
   readonly role: RequiredRole;
   readonly language: string;
-  readonly body: string;
-  /** The quick-reply button's text, as read; `null` for none. */
-  readonly button: string | null;
+  /** Left out for a template whose text Meta fixes (order_code): nothing is sent. */
+  readonly body?: string;
+  /** The quick-reply button's text, as read; `null` for none; left out with `body`. */
+  readonly button?: string | null;
   /** ★ true sends it to Meta. Only the screen's confirmed submit passes it. */
   readonly submit: boolean;
 }
@@ -162,4 +174,25 @@ export async function requiredForConnected(
     null;
   if (!channelAccountId) return null;
   return { channelAccountId, read: await loadRequiredTemplates(channelAccountId) };
+}
+
+/**
+ * "Check now" (website widget, waiting for Meta): reads this number's template
+ * statuses from Meta into our rows. A read - nothing is sent for review. The
+ * screen then reads the widget again for the new state.
+ */
+export async function syncRequiredTemplates(channelAccountId: string): Promise<boolean> {
+  try {
+    await serverApi().post({
+      endpoint: templateEndpoints.sync(),
+      body: { channelAccountId },
+      payload: z.unknown(),
+      raw: true,
+    });
+    return true;
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('templates.sync_failed', { status: isApiError(cause) ? cause.status : undefined });
+    return false;
+  }
 }

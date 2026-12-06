@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { startFlow, submitStage, completeAuthorization } from './flow-executor';
+import {
+  completeAuthorization,
+  endProviderSession,
+  providerSession,
+  startFlow,
+  submitStage,
+} from './flow-executor';
 
 /**
  * The module that carries the password.
@@ -475,3 +481,164 @@ describe('⚠⚠ the four ways it gives up are four different facts', () => {
  *   provider. No amount of mocking `response.url` could have found that - it
  *   took signing out and then asking for a code.
  */
+
+describe('★★ a flow started from a link carries the link’s query (password reset, screen two)', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('passes the whole query, encoded, to the executor on start and on every submit', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(identification));
+    const query = 'flow_token=abc+/=&x=1';
+    await startFlow('default-recovery-flow', query);
+    await submitStage({ password: 'x' }, 'default-recovery-flow', query);
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      expect(url).toMatch(/\/flows\/executor\/default-recovery-flow\/\?query=/);
+      expect(new URL(url, 'http://x').searchParams.get('query')).toBe(query);
+    }
+  });
+
+  it('without one, the URL is exactly as before', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(identification));
+    await startFlow('default-recovery-flow');
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(/\/default-recovery-flow\/$/);
+  });
+});
+
+describe('★★ where a source starts: the provider’s origin, per build (2026-11-23)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('⚠⚠ neither set (today’s product build): no source is offered, the executor on the proxy', async () => {
+    vi.resetModules();
+    vi.stubEnv('NEXT_PUBLIC_FLOW_EXECUTOR_BASE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_SOURCE_ORIGIN', undefined);
+    const m = await import('./flow-executor');
+    expect(m.servesSources()).toBe(false);
+    expect(m.providerOrigin()).toBeNull();
+  });
+
+  it('★★ the product build with NEXT_PUBLIC_SOURCE_ORIGIN: sources start there, the executor stays on /auth-api/', async () => {
+    vi.resetModules();
+    vi.stubEnv('NEXT_PUBLIC_BASE_PATH', '');
+    vi.stubEnv('NEXT_PUBLIC_FLOW_EXECUTOR_BASE', undefined);
+    vi.stubEnv('NEXT_PUBLIC_SOURCE_ORIGIN', 'https://auth.gotcha.co.il');
+    const m = await import('./flow-executor');
+    expect(m.servesSources()).toBe(true);
+    expect(m.providerOrigin()).toBe('https://auth.gotcha.co.il');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({}), { headers: { 'Content-Type': 'application/json' } }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await m.startFlow();
+    // Same-origin, so the flow cookie goes with it: never the auth host.
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      '/auth-api/flows/executor/default-authentication-flow/',
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('only the origin of it, and a value that is not an http(s) origin reads as unset', async () => {
+    for (const [raw, want] of [
+      ['https://auth.gotcha.co.il/some/path?x=1', 'https://auth.gotcha.co.il'],
+      ['javascript:alert(1)', null],
+      ['auth.gotcha.co.il', null],
+      ['', null],
+    ] as const) {
+      vi.resetModules();
+      vi.stubEnv('NEXT_PUBLIC_FLOW_EXECUTOR_BASE', undefined);
+      vi.stubEnv('NEXT_PUBLIC_SOURCE_ORIGIN', raw);
+      const m = await import('./flow-executor');
+      expect(m.providerOrigin(), raw).toBe(want);
+      expect(m.servesSources(), raw).toBe(want !== null);
+    }
+  });
+
+  it('the auth build keeps its own: the executor base decides, whatever the source origin says', async () => {
+    vi.resetModules();
+    vi.stubEnv('NEXT_PUBLIC_FLOW_EXECUTOR_BASE', '/api/v3');
+    vi.stubEnv('NEXT_PUBLIC_SOURCE_ORIGIN', 'https://elsewhere.example');
+    const m = await import('./flow-executor');
+    expect(m.servesSources()).toBe(true);
+    expect(m.providerOrigin()).toBe(window.location.origin);
+  });
+});
+
+describe('★★ who the provider already holds, and ending it (Binyamina Market, 2026-11-25)', () => {
+  const url = (i: number) => String(fetchMock.mock.calls[i]![0]);
+
+  it.each([
+    [jsonResponse({ detail: 'no' }, 403), { signedIn: false }],
+    [jsonResponse({ detail: 'no' }, 401), { signedIn: false }],
+    [
+      jsonResponse({ user: { email: 'dana@teva.example', username: 'dana' } }),
+      { signedIn: true, email: 'dana@teva.example' },
+    ],
+    [
+      jsonResponse({ user: { email: '', username: 'akadmin' } }),
+      { signedIn: true, email: 'akadmin' },
+    ],
+    [jsonResponse({ user: {} }), { signedIn: 'unknown' }],
+    [jsonResponse({ detail: 'down' }, 502), { signedIn: 'unknown' }],
+  ])('users/me answering %#', async (response, want) => {
+    fetchMock.mockResolvedValueOnce(response);
+    expect(await providerSession()).toEqual(want);
+    expect(url(0)).toMatch(/\/auth-api\/core\/users\/me\/$/);
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ credentials: 'same-origin' });
+  });
+
+  it('a thrown fetch is unknown, never nobody', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await providerSession()).toEqual({ signedIn: 'unknown' });
+  });
+
+  it('★★ ends it with the BRAND’s invalidation flow, then checks that nobody is left', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ flow_invalidation: 'renamed-invalidation' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ type: 'redirect', component: 'xak-flow-redirect', to: '/' }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: 'no' }, 403));
+    expect(await endProviderSession()).toBe(true);
+    expect(url(0)).toMatch(/\/auth-api\/core\/brands\/current\/$/);
+    expect(url(1)).toMatch(/\/auth-api\/flows\/executor\/renamed-invalidation\/$/);
+    expect(url(2)).toMatch(/\/auth-api\/core\/users\/me\/$/);
+  });
+
+  it('⚠⚠ a session that survived the flow is a failure (measured once before: it can)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ flow_invalidation: 'default-invalidation-flow' }))
+      .mockResolvedValueOnce(
+        jsonResponse({ type: 'redirect', component: 'xak-flow-redirect', to: '/' }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ user: { email: 'dana@teva.example' } }));
+    expect(await endProviderSession()).toBe(false);
+  });
+
+  it.each([
+    ['no brand', [jsonResponse({}, 500)]],
+    ['no invalidation flow named', [jsonResponse({ flow_invalidation: null })]],
+    ['a slug that is not one', [jsonResponse({ flow_invalidation: '../admin' })]],
+    [
+      'the flow refused',
+      [jsonResponse({ flow_invalidation: 'default-invalidation-flow' }), jsonResponse({}, 500)],
+    ],
+  ])('⚠ %s: false, and no executor call it cannot stand behind', async (_, answers) => {
+    for (const a of answers) fetchMock.mockResolvedValueOnce(a);
+    expect(await endProviderSession()).toBe(false);
+    expect(fetchMock.mock.calls.length).toBe(answers.length);
+  });
+
+  it('a thrown fetch is false', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await endProviderSession()).toBe(false);
+  });
+});

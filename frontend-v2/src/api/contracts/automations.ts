@@ -21,6 +21,14 @@ import { plainDashes } from '@/lib/plain-dashes';
 /** Every trigger the route knows (`TRIGGER_TYPES`). */
 export const TRIGGER_TYPES = [
   'message_received',
+  /** Once, before anyone answers (Backend d574d1de): who answers a new conversation. */
+  'conversation_started',
+  /**
+   * When an AI employee hands a conversation to a person (Omer, 2026-11-26;
+   * Backend). Its optional filters: channels, one number (channelAccountId),
+   * and which AI employees (aiAgentIds). None chosen: any.
+   */
+  'ai_handover',
   'new_customer',
   'message_from_ad',
   'button_tapped',
@@ -93,6 +101,21 @@ export const pathStepSchema = z.looseObject({
   type: z.string(),
   /** The author's `data.label`, else the route's ENGLISH catalogue name. */
   label: z.string().catch(''),
+  /**
+   * Who the step hands to (Backend 36cd836b, F2): on `hand_to_ai` and
+   * `run_skill` the AI employee, on `assign` the person or team; ABSENT on
+   * every other step. `name` is null when the id is unset or no longer in the
+   * tenant; a team `id` of null is the general queue. Tolerant: a target this
+   * screen cannot read is no target, never a list that fails to parse.
+   */
+  target: z
+    .object({
+      kind: z.enum(['ai', 'person', 'team']),
+      id: z.string().nullable().catch(null),
+      name: z.string().nullable().catch(null),
+    })
+    .optional()
+    .catch(undefined),
 });
 export type PathStep = z.infer<typeof pathStepSchema>;
 
@@ -136,6 +159,11 @@ export const automationSchema = z.looseObject({
       lastRunStatus: z.enum(RUN_STATUSES).nullable().catch(null).default(null),
     })
     .catch({ runsThisWeek: 0, lastRunAt: null, lastRunStatus: null }),
+  /**
+   * `setup`: onboarding wrote it - the route that answers every channel.
+   * Kept by the route across saves; any other value is not ours to name.
+   */
+  origin: z.enum(['setup']).nullable().catch(null).default(null),
   /** Sent back as `expectedUpdatedAt`: a stale save is a 409. */
   updatedAt: z.string(),
   createdAt: text,
@@ -148,6 +176,11 @@ export const automationOneSchema = z.object({ data: automationSchema });
 
 /** The validator's codes (contract v1 §2), each said in the screen's words. */
 export const ISSUE_CODES = [
+  /** Backend 8d8efa43: after "continue on WhatsApp" (phone), only a template sends. */
+  'template_only_after_whatsapp_continue',
+  /* Backend 39ebfd7f: the hand_to_ai step's hand-over section (`reason` names which). */
+  'handover_invalid',
+  'text_too_long',
   'no_trigger',
   'trigger_node',
   'no_steps',
@@ -158,6 +191,12 @@ export const ISSUE_CODES = [
   'too_many_options',
   'title_too_long',
   'duplicate_button',
+  // A7 (Backend 7ce4bb3f): a buttons step's link buttons, and its branches (A5).
+  'too_many_url_buttons',
+  'mixed_button_types',
+  'invalid_button_url',
+  'url_buttons_not_supported',
+  'buttons_next_with_branches',
   'channel_not_supported',
   'no_customer_on_path',
   'node_unavailable',
@@ -176,6 +215,11 @@ export const ISSUE_CODES = [
   'via_mismatch',
   'unreachable_same_channel',
   'unreachable_only_on_first_send',
+  // B3 (Backend): a warning, never a refusal - a branch no line leaves.
+  'branch_unconnected',
+  // A warning too: no end or route step. On a flow that ends after a message
+  // the route's own sentence read as an error (A6 run, 01.12): said plainly.
+  'no_terminal',
 ] as const;
 
 export const issueSchema = z.looseObject({
@@ -294,6 +338,13 @@ export const catalogSchema = z.object({
         .object({ whatsapp: z.boolean().catch(false), email: z.boolean().catch(false) })
         .optional()
         .catch(undefined),
+      /**
+       * The service scopes a trigger by connected account
+       * (`trigger_config.channelAccountIds`, Backend chatbot f501fb6b). Absent:
+       * it does not, and the trigger keeps its channel-type checkboxes - a list
+       * of accounts saved to an older service would match every channel.
+       */
+      channelAccounts: z.boolean().optional().catch(undefined),
     }),
     groups: z.array(
       z.looseObject({
@@ -313,6 +364,8 @@ export type Catalog = z.infer<typeof catalogSchema>['data'];
  */
 export const CATALOG_NAMES: Readonly<Record<string, string>> = {
   'trigger:message_received': 'Message received',
+  'trigger:conversation_started': 'New conversation',
+  'trigger:ai_handover': 'When the AI employee hands over to a person',
   'trigger:message_from_ad': 'Message from an ad',
   'trigger:button_tapped': 'Button tapped',
   'trigger:comment_received': 'Comment on a post',
@@ -346,6 +399,7 @@ export const CATALOG_NAMES: Readonly<Record<string, string>> = {
   send_sms: 'SMS',
   assign: 'Assign to team or person',
   hand_to_ai: 'Hand to AI employee',
+  continue_on_whatsapp: 'Continue on WhatsApp',
   run_skill: 'Run a skill',
   add_tag: 'Add tag',
   update_customer: 'Update customer field',

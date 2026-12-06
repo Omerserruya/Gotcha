@@ -25,10 +25,16 @@ interface Props {
   value: string | null;
   onChange: (optionKey: string) => void;
   size?: "compact" | "full";
+  /**
+   * Chat (Omer 2026-12-06): the conversations a day an option's credits last,
+   * shown as "~N" in place of the option's own number. Absent (voice): the
+   * option's dailyVolume, as sold.
+   */
+  estimate?: (option: PublicVolumeOption) => number;
   t: (k: string) => string;
 }
 
-export function MilestoneBar({ legend, hint, options, value, onChange, size = "full", t }: Props) {
+export function MilestoneBar({ legend, hint, options, value, onChange, size = "full", estimate, t }: Props) {
   if (options.length === 0) return null;
 
   const compact = size === "compact";
@@ -37,6 +43,8 @@ export function MilestoneBar({ legend, hint, options, value, onChange, size = "f
   const current = options[index];
   const pct = max > 0 ? (index / max) * 100 : 0;
   const free = current.additionalPrice.amount === "0.00";
+  // An estimate reads "~74"; a sold volume reads as itself.
+  const figure = (o: PublicVolumeOption) => (estimate ? `~${estimate(o).toLocaleString()}` : String(o.dailyVolume));
 
   const cost = free
     ? t("pricing.included")
@@ -70,7 +78,7 @@ export function MilestoneBar({ legend, hint, options, value, onChange, size = "f
             }`}
             dir="ltr"
           >
-            {current.dailyVolume}
+            {figure(current)}
           </span>
           <span className={compact ? "text-[11.5px] text-gray-500" : "text-[12.5px] text-gray-500"}>
             {hint}
@@ -118,8 +126,8 @@ export function MilestoneBar({ legend, hint, options, value, onChange, size = "f
             value={index}
             onChange={(e) => onChange(options[Number(e.target.value)].key)}
             aria-label={legend}
-            aria-valuetext={t("pricing.a11y.volumeValue")
-              .replace("{volume}", String(current.dailyVolume))
+            aria-valuetext={t(estimate ? "pricing.a11y.volumeEstimate" : "pricing.a11y.volumeValue")
+              .replace("{volume}", estimate ? estimate(current).toLocaleString() : String(current.dailyVolume))
               .replace("{hint}", hint)
               .replace("{cost}", cost)}
             className="peer absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent opacity-0"
@@ -153,14 +161,18 @@ export function MilestoneBar({ legend, hint, options, value, onChange, size = "f
                 } ${i === index ? "font-semibold text-gray-900" : "text-gray-400 hover:text-gray-700"}`}
                 style={{ left: `${p}%` }}
               >
-                {o.dailyVolume}
+                {figure(o)}
               </button>
             );
           })}
         </div>
       </div>
 
-      {!compact && <p className="mt-3 text-[11.5px] text-gray-400">{t("pricing.volumeHint")}</p>}
+      {!compact && (
+        <p className="mt-3 text-[11.5px] text-gray-400">
+          {t(estimate ? "pricing.volumeHintEstimate" : "pricing.volumeHint")}
+        </p>
+      )}
     </fieldset>
   );
 }

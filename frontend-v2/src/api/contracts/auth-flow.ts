@@ -133,7 +133,69 @@ export const identificationChallengeSchema = z.looseObject({
   recovery_url: z.string().nullable().default(null),
   primary_action: z.string().default(''),
   response_errors: flowErrorsSchema,
+  /**
+   * The outside sign-in sources bound to this stage (Google, 2026-11-22).
+   * Unparsed here and read one by one in `googleSourceUrl`: an odd entry is
+   * skipped, never the stage.
+   */
+  sources: z.array(z.unknown()).default([]).catch([]),
 });
+
+const sourceSchema = z.looseObject({
+  name: z.string(),
+  challenge: z.looseObject({ component: z.literal('xak-flow-redirect'), to: z.string() }),
+});
+
+/** The only shape a source's login path has: `/source/oauth/login/<slug>/`. */
+const SOURCE_LOGIN_PATH = /^\/source\/oauth\/login\/[a-z0-9][a-z0-9_-]{0,63}\/$/;
+
+/**
+ * The Google source's login URL, absolute on the provider's origin, or `null`
+ * when the stage offers none we can follow.
+ *
+ * Observed on auth-dev (2026-11-22): `{ name: "Google", icon_url, promoted,
+ * challenge: { component: "xak-flow-redirect", to: "/source/oauth/login/google/" } }`.
+ *
+ * ★ The slug is read from the challenge, never a constant of ours (an
+ *   administrator can rename it, like the recovery flow's). What is checked is
+ *   the destination: the provider's own origin and the source-login path,
+ *   with any query or fragment dropped. Anything else draws no button - the
+ *   same rule as `followableCompletion` and `recoveryFlowSlug`.
+ * ★ Matched by name, because the button is Google's: its logo and its words
+ *   would be wrong on any other source.
+ */
+export function googleSourceUrl(
+  /** `undefined` too: a stage built by hand (or by an older contract) carries none. */
+  sources: readonly unknown[] | undefined,
+  providerOrigin: string | null,
+): string | null {
+  if (!providerOrigin) return null;
+  let origin: string;
+  try {
+    origin = new URL(providerOrigin).origin;
+  } catch {
+    return null;
+  }
+  for (const raw of sources ?? []) {
+    const source = sourceSchema.safeParse(raw);
+    if (!source.success || source.data.name.trim().toLowerCase() !== 'google') continue;
+    let url: URL;
+    try {
+      url = new URL(source.data.challenge.to, origin);
+    } catch {
+      continue;
+    }
+    if (url.origin !== origin || !SOURCE_LOGIN_PATH.test(url.pathname)) continue;
+    return `${url.origin}${url.pathname}`;
+  }
+  return null;
+}
+
+/** A flow slug from a URL, as `/recover` checks it: bounded, plain, or `null`. */
+const FLOW_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export function checkedFlowSlug(raw: unknown): string | null {
+  return typeof raw === 'string' && FLOW_SLUG_PATTERN.test(raw) ? raw : null;
+}
 
 /** "Stay signed in?" - a stage, which is why it can live in our own panel. */
 export const userLoginChallengeSchema = z.looseObject({
@@ -142,6 +204,70 @@ export const userLoginChallengeSchema = z.looseObject({
   pending_user: z.string().default(''),
   response_errors: flowErrorsSchema,
 });
+
+/**
+ * A recovery link's first stage (Authentik 2026.2, captured on dev 2026-10-22):
+ * "continue to confirm this address". It exists because mail scanners open
+ * links, and it is answered with the one-time `token` it carries.
+ *
+ * `pending_user` is the account's address - shown to the person whose link it
+ * is, never logged.
+ */
+export const consentChallengeSchema = z.looseObject({
+  component: z.literal('ak-stage-consent'),
+  flow_info: flowInfoSchema,
+  pending_user: z.string().default(''),
+  token: z.string().min(1),
+  response_errors: flowErrorsSchema,
+});
+
+/** The answer to a consent stage: its own token, back as-is. */
+export function consentBody(challenge: ConsentChallenge): Record<string, string> {
+  return { component: 'ak-stage-consent', token: challenge.token };
+}
+
+/**
+ * A prompt stage: fields an administrator configured. On the recovery flow it
+ * is `password` + `password_repeat` (dev, 2026-10-22); a refused submit is the
+ * same challenge again with `response_errors`.
+ */
+export const promptChallengeSchema = z.looseObject({
+  component: z.literal('ak-stage-prompt'),
+  flow_info: flowInfoSchema,
+  fields: z
+    .array(
+      z.looseObject({
+        field_key: z.string(),
+        type: z.string().default(''),
+        required: z.boolean().default(false),
+      }),
+    )
+    .default([]),
+  response_errors: flowErrorsSchema,
+});
+
+/**
+ * Whether a prompt is exactly "a new password, twice" - the only prompt the
+ * recovery screen draws. Any other required field would be a field we do not
+ * show, and a submit that can only fail.
+ */
+export function isNewPasswordPrompt(challenge: PromptChallenge): boolean {
+  const keys = challenge.fields.map((f) => f.field_key);
+  const passwords = challenge.fields.filter(
+    (f) =>
+      (f.field_key === 'password' || f.field_key === 'password_repeat') && f.type === 'password',
+  );
+  return (
+    passwords.length === 2 &&
+    keys.includes('password') &&
+    keys.includes('password_repeat') &&
+    challenge.fields.every((f) => !f.required || passwords.includes(f))
+  );
+}
+
+export function newPasswordBody(password: string, repeat: string): Record<string, string> {
+  return { component: 'ak-stage-prompt', password, password_repeat: repeat };
+}
 
 /**
  * Authentik's device classes for a validate stage.
@@ -326,6 +452,8 @@ export const redirectChallengeSchema = z.looseObject({
 export type IdentificationChallenge = z.infer<typeof identificationChallengeSchema>;
 export type UserLoginChallenge = z.infer<typeof userLoginChallengeSchema>;
 export type RedirectChallenge = z.infer<typeof redirectChallengeSchema>;
+export type ConsentChallenge = z.infer<typeof consentChallengeSchema>;
+export type PromptChallenge = z.infer<typeof promptChallengeSchema>;
 
 /**
  * Whether a completed flow's `to` is somewhere we are willing to send a
@@ -435,6 +563,10 @@ export type FlowStep =
    */
   | { readonly kind: 'identifyOnly'; readonly challenge: IdentificationChallenge }
   | { readonly kind: 'staySignedIn'; readonly challenge: UserLoginChallenge }
+  /** A recovery link's confirm step (`ak-stage-consent`). */
+  | { readonly kind: 'consent'; readonly challenge: ConsentChallenge }
+  /** A prompt stage - on recovery, the new password twice. */
+  | { readonly kind: 'prompt'; readonly challenge: PromptChallenge }
   /**
    * A second factor is required. **Parsed, and deliberately not rendered** - the
    * submit shape is the one unknown, and a device picker that cannot submit is a
@@ -498,6 +630,12 @@ export function readChallenge(raw: unknown): FlowStep {
 
   const stay = userLoginChallengeSchema.safeParse(raw);
   if (stay.success) return { kind: 'staySignedIn', challenge: stay.data };
+
+  const consent = consentChallengeSchema.safeParse(raw);
+  if (consent.success) return { kind: 'consent', challenge: consent.data };
+
+  const prompt = promptChallengeSchema.safeParse(raw);
+  if (prompt.success) return { kind: 'prompt', challenge: prompt.data };
 
   const factor = authenticatorValidateChallengeSchema.safeParse(raw);
   if (factor.success) return { kind: 'chooseFactor', challenge: factor.data };

@@ -95,7 +95,7 @@ vi.mock('@/features/automations/load-automations', () => ({
   loadCatalog: () => new Promise(() => {}),
 }));
 
-describe('★★ the measured six draw their own frame at once (title, buttons, headers) and placeholders', () => {
+describe('★★ a whole page on its way: its own title or frame, then the GOTCHA loader (Omer, 29.11)', () => {
   const show = async (node: ReactNode) => {
     const messages = await loadMessages('en');
     return render(
@@ -107,61 +107,95 @@ describe('★★ the measured six draw their own frame at once (title, buttons, 
     );
   };
 
-  it('Skills: its title, its buttons, the table header, the side', async () => {
+  /** The loader, busy and said, inside the area a test names. */
+  const expectLoaderIn = (testid: string) => {
+    const area = screen.getByTestId(testid);
+    expect(area).toHaveAttribute('aria-busy', 'true');
+    expect(area.querySelector('[data-testid="loader"]')).toHaveAttribute('aria-label', 'Loading');
+    expect(area.querySelector('[data-testid^="skeleton"], [class*="skeleton" i]')).toBeNull();
+  };
+
+  it('Skills: its title and buttons, the loader where the library will be', async () => {
     const { default: Loading } = await import('./studio/skills/loading');
     await show(<Loading />);
     expect(screen.getByRole('heading', { name: 'Skills' })).toBeInTheDocument();
     expect(screen.getByTestId('skills-describe')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Skill' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Loading skills')).toHaveAttribute('aria-busy', 'true');
+    expectLoaderIn('page-loader');
+    expect(screen.queryByTestId('skills-pending')).toBeNull();
   });
 
-  it('Automations: its title, its buttons, the table header, the templates', async () => {
+  it('Automations: its title, its buttons and the templates, the loader where the list will be', async () => {
     const { default: Loading } = await import('./studio/automations/loading');
     await show(<Loading />);
     expect(screen.getByRole('heading', { name: 'Automations' })).toBeInTheDocument();
     expect(screen.getByTestId('automations-new')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'When' })).toBeInTheDocument();
     expect(screen.getByTestId('automations-template-welcome')).toBeInTheDocument();
-    expect(screen.getByLabelText('Loading automations')).toHaveAttribute('aria-busy', 'true');
+    expectLoaderIn('page-loader');
+    expect(screen.queryByRole('columnheader', { name: 'When' })).toBeNull();
   });
 
-  it('Customers: its title, line, search and Add; its columns as placeholders', async () => {
+  it('Customers: its title, search and Add, then the loader', async () => {
     const { default: Loading } = await import('./customers/loading');
     await show(<Loading />);
     expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument();
     expect(screen.getByTestId('customer-search-input')).toBeInTheDocument();
-    expect(screen.getByTestId('customers-loading')).toBeInTheDocument();
+    expectLoaderIn('customers-loading');
   });
 
-  it('Approvals: its title and line; the decisions as placeholders', async () => {
+  it('Approvals: its title and line, then the loader', async () => {
     const { default: Loading } = await import('./approvals/loading');
     await show(<Loading />);
     expect(screen.getByRole('heading', { name: 'Approvals' })).toBeInTheDocument();
-    expect(screen.getByTestId('approvals-loading')).toBeInTheDocument();
+    expectLoaderIn('approvals-loading');
   });
 
-  it('Home: its layout, every read block a placeholder', async () => {
+  it('Home: the loader', async () => {
     const { default: Loading } = await import('./home/loading');
     await show(<Loading />);
-    expect(screen.getByTestId('home-loading')).toBeInTheDocument();
-    expect(screen.getByTestId('skeleton-stats')).toBeInTheDocument();
+    expectLoaderIn('home-loading');
   });
 
-  it('Inbox: its two panels in their shape', async () => {
+  it('Inbox: the loader', async () => {
     const { default: Loading } = await import('./inbox/loading');
     await show(<Loading />);
-    expect(screen.getByTestId('inbox-loading')).toBeInTheDocument();
-    expect(screen.getByTestId('queue-skeleton')).toBeInTheDocument();
+    expectLoaderIn('inbox-loading');
   });
 
-  it("a generated one: the route's own title, not a generic word", async () => {
+  it("a generated one: the route's own title, then the loader", async () => {
     const source = readFileSync(join(ROOT, 'studio/employees/loading.tsx'), 'utf8');
     const label = /label="([^"]+)"/.exec(source)?.[1];
     expect(label).toBe('studio.employees');
     const { RouteLoading } = await import('@/shell/RouteLoading');
-    await show(await RouteLoading({ label: label!, preset: 'cards' }));
+    await show(await RouteLoading({ label: label! }));
     expect(screen.getByRole('heading', { name: 'Employees' })).toBeInTheDocument();
-    expect(screen.getByTestId('route-loading')).toHaveAttribute('data-preset', 'cards');
+    expectLoaderIn('route-loading');
+  });
+});
+
+/**
+ * ★★ THE RULE, ON EVERY FILE (Omer, 29.11): a `loading.tsx` is a whole page on
+ * its way, so it draws the GOTCHA loader and no placeholder. Placeholders stay
+ * where a list refreshes in place (a page's own Suspense fallbacks), which no
+ * loading file is. Read from the source, so a new loading file is held too.
+ */
+describe('★★ no loading.tsx draws placeholders', () => {
+  const APP = join(process.cwd(), 'src/app');
+  const walk = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return walk(path);
+      return name === 'loading.tsx' ? [path] : [];
+    });
+  const files = walk(APP);
+
+  it('finds them, the phone ones too', () => {
+    expect(files.length).toBeGreaterThan(50);
+    expect(files.filter((f) => f.includes('(mobile)')).length).toBeGreaterThanOrEqual(11);
+  });
+
+  it.each(files.map((f) => [relative(APP, f)]))('%s', (name) => {
+    const source = readFileSync(join(APP, name), 'utf8');
+    expect(source).not.toMatch(/Skeleton|LoadingConversation/);
+    expect(source).toMatch(/PageLoader|RouteLoading|<Loader /);
   });
 });

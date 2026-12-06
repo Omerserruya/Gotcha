@@ -1,0 +1,126 @@
+@layer features {
+  .handler {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-10);
+    align-items: center;
+  }
+
+  .label {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .select {
+    max-inline-size: 220px;
+    padding-block: 4px;
+    padding-inline: 8px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .select:disabled {
+    opacity: 0.6;
+  }
+
+  .help,
+  .saved,
+  .problem {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .help,
+  .saved {
+    color: var(--text-subtle);
+  }
+
+  .problem {
+    color: var(--danger-action);
+  }
+
+  /* What happens at a hand-over (Omer, 30.11): one choice, then its field or hint. */
+  .handover {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-12);
+  }
+
+  .mode {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  /* The page's own radios' colour (Channels.module.css), not the browser's blue. */
+  .mode input {
+    accent-color: var(--action-base);
+  }
+
+  .message {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    max-inline-size: 420px;
+  }
+
+  .textarea {
+    padding-block: 6px;
+    padding-inline: 8px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    resize: vertical;
+  }
+
+  .textarea[aria-invalid='true'] {
+    border-color: var(--danger-action);
+  }
+
+  .messageBar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-10);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* The count and Save share the line: .help/.problem take a whole line elsewhere. */
+  .messageBar > .help,
+  .messageBar > .problem {
+    flex-basis: auto;
+  }
+
+  .save {
+    padding-block: 4px;
+    padding-inline: 12px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .save:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}

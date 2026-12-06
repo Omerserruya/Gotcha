@@ -166,6 +166,7 @@ model Tenant {
   communicationChannels   CommunicationChannel[]
   agentPresences          AgentPresence[]
   userNotificationPrefs   UserNotificationPreference[]
+  pushDevices             PushDevice[]
   insightDismissals       InsightDismissal[]
   unansweredQuestions     UnansweredQuestion[]
   productDemandTerms      ProductDemandTerm[]
@@ -189,6 +190,7 @@ model Tenant {
   approvalRecipients      ApprovalRecipient[]
   durableSettings         TenantSetting[]
 
+  mcpServers                     McpServer[]
   @@index([status])
   inboundExclusions InboundExclusion[]
 
@@ -201,6 +203,9 @@ model Tenant {
 
   @@map("tenants")
   customerNotes CustomerNote[]
+  supportSessions SupportSession[]
+  commerceEvents     CommerceEvent[]
+  commerceLinkTokens CommerceLinkToken[]
 }
 
 /// Admin-configured runtime settings that must SURVIVE a restart.
@@ -329,6 +334,15 @@ model ChannelAccount {
   displayName String      @map("display_name")
   credentials Json        @default("{}") // { accessToken, appSecret, ... }
   isActive    Boolean     @default(true) @map("is_active")
+  /// The relevance filter on this account (2026-11-18, Omer): the business decides per connected channel.
+  /// Off: nothing on it is classified, the AI is never held back by a label, and its conversations never
+  /// show as not relevant (their labels are kept and come back when it is on). A person's override wins.
+  relevanceFilterEnabled Boolean @default(true) @map("relevance_filter_enabled")
+  /// The account's handler (2026-11-29): one workspace member. When set, conversations on this account
+  /// are visible only to that member (admins too when CHANNEL_HANDLER_HIDES_FROM_ADMINS=1; owners always
+  /// see all), and the AI's hand-over is assigned to them. Null means the whole team. No foreign key,
+  /// like connectedBy: an inactive or deleted user is ignored by the readers.
+  handlerUserId String? @map("handler_user_id")
 
   // Connection lifecycle
   connectionStatus ChannelConnectionStatus @default(CONNECTED) @map("connection_status")
@@ -350,6 +364,7 @@ model ChannelAccount {
 
   @@unique([channel, externalId])
   @@index([tenantId])
+  @@index([tenantId, handlerUserId])
   @@index([connectionStatus])
   @@index([tokenExpiresAt])
   inboundExclusions InboundExclusion[]
@@ -893,6 +908,11 @@ model User {
   name                     String
   role                     Role      @default(AGENT)
   isActive                 Boolean   @default(true) @map("is_active")
+  /// "member" for a person in the team; "support" for the hidden GOTCHA
+  /// Support actor that support-mode writes are attributed to. A support
+  /// row never signs in (its identity has no Authentik subject) and is kept
+  /// out of team lists and seat counts.
+  kind                     String    @default("member") @map("kind")
   notificationSoundEnabled Boolean   @default(true) @map("notification_sound_enabled")
   // E.164 personal/mobile number. Used for FORWARD_TO_AGENT inbound mode
   // and smart-callback recognition (when the agent calls the business
@@ -911,6 +931,7 @@ model User {
   // the default-tenant resolution for hint-less API calls.
   lastActiveAt             DateTime? @map("last_active_at")
   notificationPreference UserNotificationPreference?
+  pushDevices            PushDevice[]
   createdAt                DateTime  @default(now()) @map("created_at")
   updatedAt                DateTime  @updatedAt @map("updated_at")
 
@@ -1007,6 +1028,18 @@ model Conversation {
   /// archiving a closed conversation would remove it from the closed figure.
   archivedAt         DateTime?          @map("archived_at")
   aiSummary          String?            @map("ai_summary")
+  /// ── Relevance (2026-11-17, docs/architecture/conversation-relevance.md) ──
+  /// Is this the business's own work? business | reply_to_outbound | personal | notice |
+  /// marketing | unclear. Null = not classified. Written by the ai service's classifier
+  /// (through the conversation API) or by a person's override; an override is never relabelled.
+  relevanceCategory     String?   @map("relevance_category")
+  relevanceConfidence   Float?    @map("relevance_confidence") @db.Real
+  relevanceReason       String?   @map("relevance_reason")
+  /// fast | model | override
+  relevanceSource       String?   @map("relevance_source")
+  relevanceClassifiedAt DateTime? @map("relevance_classified_at")
+  relevanceOverriddenBy String?   @map("relevance_overridden_by")
+  relevanceOverriddenAt DateTime? @map("relevance_overridden_at")
   handovers          ConversationHandover[]
 
   // ── Where this conversation came from ──
@@ -1095,6 +1128,7 @@ model Conversation {
   /// Every inbox, routing and analytics query means LIVE conversations. Without
   /// this index they would all start scanning imported history the moment a
   /// tenant connects Coexistence.
+  states             ConversationState[]
   @@index([tenantId, origin, status])
   // "Everything that came from an ad", and "everything from THIS ad" - the
   // inbox filter and the playbook trigger both ask exactly these.
@@ -1102,6 +1136,7 @@ model Conversation {
   @@index([tenantId, referralSourceId])
   @@index([historicalImportId])
   @@index([tenantId, status])
+  @@index([tenantId, relevanceCategory])
   @@index([tenantId, assignedAgentId])
   @@index([tenantId, assignedAiAgentId])
   @@index([tenantId, departmentId])
@@ -1450,6 +1485,80 @@ model SkillRun {
   @@index([tenantId, skillId, startedAt])
   @@index([tenantId, aiAgentId, startedAt])
   @@map("skill_runs")
+}
+
+/// Reply engine v2: ONE row per conversation per lane holds everything the
+/// agent carries between turns. It replaces funnel stage, behavior state,
+/// objectives, contract progress, skill run, flow controller, discovery and
+/// session facts for the new engine. lane "live" drives replies; lane "shadow"
+/// is written only by a shadow run and is never read by the live lane.
+model ConversationState {
+  id             String    @id @default(cuid())
+  tenantId       String    @map("tenant_id")
+  conversationId String    @map("conversation_id")
+  // live | shadow
+  lane           String    @default("live")
+  aiAgentId      String?   @map("ai_agent_id")
+  // free text the model keeps short: browsing | choosing | ordering | support | handover | closed ...
+  stage          String?
+  // the customer's current intent, one short line
+  intent         String?
+  // {key: value} facts the customer stated or a tool confirmed
+  facts          Json      @default("{}")
+  // [{ref, title, price?, currency?, productId?, variantId?, at}] items we showed
+  offeredItems   Json      @default("[]") @map("offered_items")
+  // [{kind: promise|pending|approval, text, tool?, ref?, at}] open commitments
+  pending        Json      @default("[]")
+  // the skill the agent opened last, if any
+  activeSkill    String?   @map("active_skill")
+  // rolling summary of the messages older than the turn window
+  summary        String?
+  summaryUpTo    DateTime? @map("summary_up_to")
+  turnCount      Int       @default(0) @map("turn_count")
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, lane])
+  @@index([tenantId, updatedAt])
+  @@map("conversation_states")
+}
+
+/// An MCP server a tenant connects from Studio · Capabilities ("Your own tools").
+/// A SYSTEM_ADMIN approves it before any tool is read or used (Omer 2026-11-16).
+/// Contract: docs/api/mcp-and-api-tools-contract.md.
+model McpServer {
+  id              String    @id @default(cuid())
+  tenantId        String    @map("tenant_id")
+  slug            String
+  name            String
+  url             String
+  // none | bearer | header
+  authKind        String    @default("none") @map("auth_kind")
+  authHeaderName  String?   @map("auth_header_name")
+  // encryptCredentials({ token } | { headerValue }); never returned by a read
+  secrets         String?   @db.Text
+  // PENDING_APPROVAL | REJECTED | DISCOVERING | READY | FAILED
+  status          String    @default("PENDING_APPROVAL")
+  rejectReason    String?   @map("reject_reason")
+  // unreachable | tls | auth_rejected | not_mcp | timeout | protocol
+  lastError       String?   @map("last_error")
+  // [{ name, description, inputSchema, effect, level, changedSinceLastDiscovery }]
+  tools           Json      @default("[]")
+  discoveredAt    DateTime? @map("discovered_at")
+  approvedBy      String?   @map("approved_by")
+  approvedAt      DateTime? @map("approved_at")
+  createdBy       String?   @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, slug])
+  @@index([status, createdAt])
+  @@map("mcp_servers")
 }
 
 // ─── Router Rules (Main Playbook) ───────────────────────────
@@ -1854,6 +1963,15 @@ model BusinessDiscovery {
   /// row.
   crawl     Json?
 
+  /// The onboarding scan JOB (2026-10-23): the async learn-the-site run the v2
+  /// setup polls. { jobId, domain, status, stage, startedAt, heartbeatAt,
+  /// finishedAt, seq, events[], counts, found, error, doneStages[] }. Events are
+  /// stable keys + params, never copy; `found` is cumulative so a reload
+  /// redraws every chip from one read. Written only by the onboarding-discover
+  /// worker (services/auth/src/services/onboarding-discover), guarded by jobId so
+  /// a superseded run stops writing. Null until the first v2 scan.
+  job       Json?
+
   scannedAt DateTime? @map("scanned_at")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
@@ -2127,6 +2245,8 @@ model WaitlistEntry {
   leadScore   Int        @default(0) @map("lead_score")
   notes       String?
   convertedAt DateTime?  @map("converted_at")
+  /// When the team's Airtable got this lead. Null = not yet; the hourly pass retries it.
+  airtableSyncedAt DateTime? @map("airtable_synced_at")
   createdAt   DateTime   @default(now()) @map("created_at")
   updatedAt   DateTime   @updatedAt @map("updated_at")
 
@@ -3267,6 +3387,8 @@ model Plan {
   basePrice       Decimal?        @map("base_price") @db.Decimal(12, 2) // null for sales-only / grandfathered
   currency        String          @default("ILS")
   includedAiUnits Int             @default(0) @map("included_ai_units")
+  /// ANNUAL charge = monthly basePrice x 12, less this percent (2026-12-05, Omer: x12 minus 10%). Data, never code.
+  annualDiscountPercent Int       @default(10) @map("annual_discount_percent")
   salesOnly       Boolean         @default(false) @map("sales_only") // Enterprise = true (no public price)
   active          Boolean         @default(true)
   createdAt       DateTime        @default(now()) @map("created_at")
@@ -3660,6 +3782,16 @@ model Subscription {
   voiceVolumeOptionKey    String?         @map("voice_volume_option_key")
   // Sysadmin-provisioned evaluation subscriptions.
   trialPocTemplateKey     String?         @map("trial_poc_template_key")
+  // ── First charge date set in the console (2026-12-05, Omer) ──
+  // THE key for everything the console trial does: no charge without a card at the date (the AI stops, the account
+  // stays open), the trial reminders, credits during the trial. Set ONLY by the console's create and edit-billing
+  // actions; never backfilled, never set by a scheduler. A subscription without it runs today's code paths unchanged.
+  chargeDateSetAt         DateTime?       @map("charge_date_set_at")
+  chargeDateSetBy         String?         @map("charge_date_set_by")
+  // The console's monthly credits override (null = the plan version's included credits).
+  creditsOverride         Int?            @map("credits_override")
+  // Set once when a console trial reached its date with no card: "AI stopped, trial ended". Cleared by the first charge.
+  trialEndedAt            DateTime?       @map("trial_ended_at")
 
   entity        BillableEntity             @relation(fields: [billableEntityId], references: [id], onDelete: Cascade)
   pendingChange PendingSubscriptionChange?
@@ -3669,6 +3801,7 @@ model Subscription {
   @@index([status])
   @@index([currentPeriodEnd])
   @@index([trialEndsAt])
+  @@index([chargeDateSetAt])
   @@map("subscriptions")
 }
 
@@ -4098,6 +4231,10 @@ model TenantBillingProvisioningRequest {
   pocExpiresAt    DateTime? @map("poc_expires_at")
   /// License domains the POC may use. Empty means every domain.
   pocFeatureAreas String[]  @map("poc_feature_areas")
+
+  // CONSOLE_PLAN only (2026-12-05): { monthlyCreditsOverride, firstChargeAt (a resolved date, so a repair never moves
+  // it), discount }. Re-sent unchanged by a repair.
+  consoleTerms Json? @map("console_terms")
 
   /// Deterministic, derived from this request. Billing keys the checkout and
   /// the initial attempt on it, so any number of retries converge on one set
@@ -7674,6 +7811,60 @@ enum UsageDispatchStatus {
 /// unique on (platform, externalShopId) is the constraint that makes
 /// cross-tenant capture impossible: a shop already claimed cannot be attached
 /// to a second workspace by anything a user is able to type.
+/// Commerce measurement (2026-11-24): one row per add-to-cart in our chat (success only), per failed add-to-cart
+/// (counted apart, no value), and per order attributed to the AI chat (once per order). Ids and amounts only:
+/// never a phone, an email or a name. Written and read only through services/ai commerce-measure/store.ts.
+model CommerceEvent {
+  id             String   @id @default(cuid())
+  tenantId       String   @map("tenant_id")
+  /// "add_to_cart" | "add_to_cart_failed" | "order_attributed"
+  kind           String
+  conversationId String?  @map("conversation_id")
+  channel        String?
+  /// "widget_card" | "chat_link" (add-to-cart rows)
+  source         String?
+  /// "woocommerce" | "shopify"
+  storePlatform  String   @map("store_platform")
+  productId      String?  @map("product_id")
+  variantId      String?  @map("variant_id")
+  quantity       Int?
+  unitPrice      Decimal? @map("unit_price") @db.Decimal(14, 2)
+  currency       String?
+  lineValue      Decimal? @map("line_value") @db.Decimal(14, 2)
+  orderId        String?  @map("order_id")
+  orderTotal     Decimal? @map("order_total") @db.Decimal(14, 2)
+  /// "token" | "utm" | "contact" (order rows)
+  matchedBy      String?  @map("matched_by")
+  failCode       String?  @map("fail_code")
+  /// Unique per tenant: "order:<platform>:<orderId>" makes each order count once.
+  dedupeKey      String   @map("dedupe_key")
+  /// When it happened (the order's own time for an order).
+  at             DateTime
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, kind, at])
+  @@map("commerce_events")
+}
+
+/// The opaque gc= token a store link the bot sent carries (2026-11-24): one per conversation, mapped back here
+/// only. The token is random; it holds no tenant, conversation or customer detail.
+model CommerceLinkToken {
+  token          String   @id
+  tenantId       String   @map("tenant_id")
+  /// Plain id (no cascade across the conversation's own lifecycle).
+  conversationId String   @unique @map("conversation_id")
+  channel        String
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("commerce_link_tokens")
+}
+
 model CommerceConnection {
   id       String           @id @default(cuid())
   tenantId String           @map("tenant_id")
@@ -8033,9 +8224,18 @@ model UserNotificationPreference {
   /// Not among the tenant-admin channels. A WhatsApp notification costs money
   /// and reaches a personal phone, so it is off unless the person says yes.
   whatsapp  Boolean @default(false)
+  /// The person's own WhatsApp number for GOTCHA alerts, "+<digits>", set only
+  /// by a confirmed one-time code (2026-11-02). whatsapp cannot be on without it.
+  whatsappPhone      String?   @map("whatsapp_phone")
+  /// When that code was confirmed: the opt-in record.
+  whatsappOptedInAt  DateTime? @map("whatsapp_opted_in_at")
   /// Approvals are opt-OUT: an action waiting on you is the one notification
   /// whose default cannot be silence.
   approvals Boolean @default(true)
+  /// Mobile push to the person's registered phones (PushDevice). On by
+  /// default like in-app: a phone only receives it after the person signed in
+  /// on it and allowed notifications, which is the opt-in.
+  push      Boolean @default(true)
 
   /// "HH:MM" in the tenant's timezone, both null when quiet hours are off.
   /// Stored as text rather than minutes so what the user typed is what is
@@ -8051,6 +8251,35 @@ model UserNotificationPreference {
 
   @@index([tenantId])
   @@map("user_notification_preferences")
+}
+
+// ─── Push devices (mobile app) ─────────────────────────────
+//
+// One row per push token (FCM or APNs). The token is the identity of an app
+// install, not of a person: a shared phone that signs in as someone else
+// re-points its row (POST /api/notifications/devices), so a token is unique
+// across the whole table rather than per user. The provider reporting the
+// token dead (FCM: UNREGISTERED / 404 / INVALID_ARGUMENT; APNs: 410 /
+// BadDeviceToken) deletes the row.
+model PushDevice {
+  id         String   @id @default(cuid())
+  tenantId   String   @map("tenant_id")
+  userId     String   @map("user_id")
+  /// "ios" | "android"
+  platform   String
+  /// Who delivers to this token: "fcm" | "apns". The app's Capacitor plugin
+  /// hands iOS a raw APNs device token (hex), not an FCM one, so iOS goes to
+  /// Apple directly rather than through the Firebase iOS SDK.
+  provider   String   @default("fcm")
+  token      String   @unique
+  createdAt  DateTime @default(now()) @map("created_at")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId])
+  @@map("push_devices")
 }
 
 // ─── Dismissed insights ────────────────────────────────────
@@ -8147,4 +8376,170 @@ model ProductDemandTerm {
   @@unique([tenantId, term, weekKey])
   @@index([tenantId, weekKey])
   @@map("product_demand_terms")
+}
+
+/// A SYSTEM_ADMIN working inside one tenant as its admin (support mode).
+/// Bound to the admin's own login (userSessionId): it ends with that login,
+/// on expiry, or when ended explicitly. Every write made through it is
+/// attributed to the tenant's support actor (supportUserId), with the admin
+/// in the audit metadata.
+model SupportSession {
+  id               String    @id @default(cuid())
+  /// The tenant being supported.
+  tenantId         String    @map("tenant_id")
+  adminIdentityId  String    @map("admin_identity_id")
+  /// The admin's membership in the System tenant.
+  adminUserId      String    @map("admin_user_id")
+  userSessionId    String    @map("user_session_id")
+  /// The tenant's hidden GOTCHA Support user (User.kind = "support").
+  supportUserId    String    @map("support_user_id")
+  reason           String
+  startedAt        DateTime  @default(now()) @map("started_at")
+  expiresAt        DateTime  @map("expires_at")
+  endedAt          DateTime? @map("ended_at")
+  endedReason      String?   @map("ended_reason")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([userSessionId])
+  @@index([tenantId, startedAt])
+  @@map("support_sessions")
+}
+
+/// A person's request to delete their GOTCHA account (Google Play / App Store
+/// requirement, 2026-11-14). Public (email + verification link) or in-app
+/// (signed in). Nothing is deleted automatically: an operator completes it
+/// through the GDPR erasure (auth gdpr.service eraseUser / eraseTenant).
+/// No foreign keys on purpose: the request is the record that the erasure was
+/// asked for and done, and it outlives the user it erases.
+model AccountDeletionRequest {
+  id             String    @id @default(cuid())
+  /// Normalised: trimmed, lower case.
+  email          String
+  /// As typed on the public form. Free text, never trusted for matching.
+  workspaceName  String?   @map("workspace_name")
+  /// "public" | "in_app"
+  source         String
+  /// Resolved server-side; null when the address has no account.
+  identityId     String?   @map("identity_id")
+  userId         String?   @map("user_id")
+  tenantId       String?   @map("tenant_id")
+  reason         String?
+  /// PENDING_VERIFICATION | VERIFIED | COMPLETED | REJECTED | CANCELLED | EXPIRED
+  status         String    @default("PENDING_VERIFICATION")
+  /// sha256 of the emailed token. The token itself is never stored.
+  tokenHash      String?   @unique @map("token_hash")
+  tokenExpiresAt DateTime? @map("token_expires_at")
+  verifiedAt     DateTime? @map("verified_at")
+  completedAt    DateTime? @map("completed_at")
+  completedBy    String?   @map("completed_by")
+  rejectedReason String?   @map("rejected_reason")
+  /// Per-tenant outcome of the erasure.
+  result         Json?
+  /// sha256(ip + secret), for abuse limits only.
+  ipHash         String?   @map("ip_hash")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@index([status])
+  @@index([identityId])
+  @@map("account_deletion_requests")
+}
+
+// ─── Platform WhatsApp alerts number (2026-11-15) ────────────
+// GOTCHA's own sending number, connected by a SYSTEM_ADMIN via Embedded
+// Signup. Deliberately NOT a ChannelAccount and not under any tenant: it must
+// never appear in a channel list, a billing count or a tenant delete cascade.
+// Written only by auth's /api/system/platform-whatsapp routes; every other
+// service reads it through packages/shared/src/whatsapp/platform-sender.ts.
+
+enum PlatformSenderStatus {
+  CONNECTED
+  PENDING_WEBHOOK
+  TOKEN_INVALID
+  DISCONNECTED
+}
+
+/// Singleton: id is always "platform".
+model PlatformWhatsAppSender {
+  id                  String               @id @default("platform")
+  status              PlatformSenderStatus @default(DISCONNECTED)
+  businessPortfolioId String?              @map("business_portfolio_id")
+  wabaId              String?              @map("waba_id")
+  phoneNumberId       String?              @unique @map("phone_number_id")
+  displayPhoneNumber  String?              @map("display_phone_number")
+  verifiedName        String?              @map("verified_name")
+  qualityRating       String?              @map("quality_rating")
+  messagingLimitTier  String?              @map("messaging_limit_tier")
+  /// encryptCredentials({ accessToken, pin }); never returned by any route.
+  credentials         String?
+  /// { [eventType]: boolean }
+  alertsEnabled       Json                 @default("{}") @map("alerts_enabled")
+  /// "[CODE] sentence" (splitErrorCode)
+  lastError           String?              @map("last_error")
+  connectedAt         DateTime?            @map("connected_at")
+  connectedBy         String?              @map("connected_by")
+  disconnectedAt      DateTime?            @map("disconnected_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  @@map("platform_whatsapp_senders")
+}
+
+enum PlatformTemplateStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+  PAUSED
+  DISABLED
+  IN_APPEAL
+  PENDING_DELETION
+}
+
+/// One row per (template key, language); seeded from platform-templates.ts.
+model PlatformWhatsAppTemplate {
+  id             String                 @id @default(cuid())
+  eventType      String                 @map("event_type")
+  language       String
+  name           String
+  category       String
+  body           String
+  status         PlatformTemplateStatus @default(NOT_SUBMITTED)
+  rejectedReason String?                @map("rejected_reason")
+  metaTemplateId String?                @map("meta_template_id")
+  draftBody      String?                @map("draft_body")
+  submittedAt    DateTime?              @map("submitted_at")
+  lastSyncedAt   DateTime?              @map("last_synced_at")
+  updatedBy      String?                @map("updated_by")
+  updatedAt      DateTime               @updatedAt @map("updated_at")
+
+  @@unique([eventType, language])
+  @@index([name, language])
+  @@map("platform_whatsapp_templates")
+}
+
+/// One product of a connected store, kept for search by meaning (services/ai product-index.service.ts).
+/// Ranking only: the price and stock a customer is told are always read live from the store.
+/// storeKey: the store URL (WooCommerce) or "shopify:<shop domain>". No foreign key: a row of a store
+/// that was disconnected is harmless and is removed by the next sync of that store.
+model ProductIndex {
+  id            String   @id @default(cuid())
+  tenantId      String   @map("tenant_id")
+  storeKey      String   @map("store_key")
+  productId     String   @map("product_id")
+  title         String
+  categories    String[]
+  docText       String   @map("doc_text")
+  docHash       String   @map("doc_hash")
+  /// The embedding of docText. REAL[] (no pgvector); cosine is computed in process.
+  embedding     Float[]  @db.Real
+  priceSnapshot String?  @map("price_snapshot")
+  stockSnapshot String?  @map("stock_snapshot")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, storeKey, productId])
+  @@index([tenantId, storeKey])
+  @@map("product_index")
 }

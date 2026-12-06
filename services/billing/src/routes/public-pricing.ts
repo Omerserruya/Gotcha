@@ -57,6 +57,8 @@ interface PublicVolumeOption {
   additionalPrice: PublicPrice;
   isDefault: boolean;
   totalChannelCredits: number;
+  /** Chat only (null for voice): about how many conversations a month / a business day. dailyVolume is a key. */
+  estimate: { monthly: number; daily: number } | null;
 }
 
 interface PublicPrice {
@@ -157,6 +159,7 @@ function toPublicVolume(o: PlanView["chatOptions"][number]): PublicVolumeOption 
     additionalPrice: toPublicPrice(o.additionalPrice)!,
     isDefault: o.isDefault,
     totalChannelCredits: o.totalChannelCredits,
+    estimate: o.estimate,
   };
 }
 

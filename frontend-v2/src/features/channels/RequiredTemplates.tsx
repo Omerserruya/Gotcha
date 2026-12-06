@@ -5,11 +5,15 @@ import { useState, useTransition } from 'react';
 
 import {
   BODY_MAX,
+  TEMPLATE_LANGUAGES,
   isEditable,
+  isSubmittable,
+  isTemplateLanguage,
   roleOfItem,
   stateOfItem,
   type RequiredItem,
   type RequiredTemplates as Required,
+  type TemplateLanguage,
 } from '@/api/contracts/required-templates';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { Link } from '@/i18n/navigation';
@@ -20,6 +24,7 @@ import {
   type RequiredSaveResult,
 } from './required-templates-actions';
 import styles from './Channels.module.css';
+import { MetaReason } from './MetaReason';
 
 type Outcome =
   | { readonly kind: 'saved' | 'submitted' }
@@ -29,6 +34,8 @@ type Outcome =
     };
 
 const keyOf = (item: RequiredItem) => `${item.role}:${item.language}`;
+/** Meta writes this one's text (an AUTHENTICATION template): shown, never edited. */
+const fixedText = (item: RequiredItem) => !item.editable || item.category === 'AUTHENTICATION';
 const VARIABLE = /\{\{\s*1\s*\}\}/;
 
 /** Outreach · Templates, on this template when its id is known. */
@@ -55,10 +62,48 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
   const [outcomes, setOutcomes] = useState<Readonly<Record<string, Outcome>>>({});
   const [forbidden, setForbidden] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [running, setRunning] = useState<'save' | 'submit' | null>(null);
+  const [running, setRunning] = useState<'save' | 'submit' | 'language' | null>(null);
+  const [languageProblem, setLanguageProblem] = useState<'unread' | 'unavailable' | null>(null);
   const [isPending, startTransition] = useTransition();
 
+  /*
+   * The language on screen is the one the items came back in - never the one
+   * asked for. A backend that ignored the choice would otherwise show English
+   * texts under a selected "Hebrew".
+   */
+  const shown: TemplateLanguage | null = isTemplateLanguage(data.languages[0])
+    ? data.languages[0]
+    : data.defaultLanguage;
+
+  /**
+   * Another language: its templates, read fresh. Each language is its own row
+   * on the platform. What was typed is kept per role AND language (`keyOf`),
+   * so it never lands in the other language, and coming back finds it. Save
+   * and Send act on the language shown.
+   */
+  function choose(language: TemplateLanguage) {
+    if (language === shown) return;
+    setLanguageProblem(null);
+    setConfirming(false);
+    setRunning('language');
+    startTransition(async () => {
+      const fresh = await loadRequiredTemplates(data.channelAccountId, language);
+      if (!fresh.ok) {
+        setLanguageProblem('unread');
+      } else if (fresh.data.languages[0] !== language) {
+        setLanguageProblem('unavailable');
+      } else {
+        setData(fresh.data);
+        setOutcomes({});
+        setForbidden(false);
+      }
+      setRunning(null);
+    });
+  }
+
   const editable = data.items.filter(isEditable);
+  /* Every one Save and Send act on: the editable ones, and those whose text Meta fixes. */
+  const submittable = data.items.filter(isSubmittable);
   const textOf = (item: RequiredItem) => drafts[keyOf(item)] ?? item.body;
   const invalid = editable.some((i) => !textOf(i).trim() || textOf(i).length > BODY_MAX);
   const busy = isPending || running !== null;
@@ -69,15 +114,18 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
     setRunning(submit ? 'submit' : 'save');
     startTransition(async () => {
       const next: Record<string, Outcome> = {};
-      for (const item of editable) {
+      for (const item of submittable) {
         const role = roleOfItem(item);
         if (!role) continue;
+        // A text Meta fixes is sent as nothing: the server writes Meta's shape.
+        const words = isEditable(item)
+          ? { body: textOf(item), button: item.buttons[0] ?? null }
+          : {};
         const result = await saveRequiredTemplate({
           channelAccountId: data.channelAccountId,
           role,
           language: item.language,
-          body: textOf(item),
-          button: item.buttons[0] ?? null,
+          ...words,
           submit,
         });
         if (result.ok) {
@@ -93,7 +141,7 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
       }
       setOutcomes(next);
       // States move on a save or a submit: read them again.
-      const fresh = await loadRequiredTemplates(data.channelAccountId);
+      const fresh = await loadRequiredTemplates(data.channelAccountId, shown ?? undefined);
       if (fresh.ok) setData(fresh.data);
       setRunning(null);
     });
@@ -104,6 +152,39 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
       {!data.canSubmit ? (
         <p className={styles.tabNote} data-testid="required-not-connected">
           {t('notConnected')}
+        </p>
+      ) : null}
+      {shown ? (
+        <div className={styles.reqLangs}>
+          <span className={styles.tabRowMeta} id={`required-language-${data.channelAccountId}`}>
+            {t('language.label')}
+          </span>
+          <span
+            className={styles.reqLangGroup}
+            role="radiogroup"
+            aria-labelledby={`required-language-${data.channelAccountId}`}
+            data-testid="required-language"
+          >
+            {TEMPLATE_LANGUAGES.map((language) => (
+              <button
+                key={language}
+                type="button"
+                role="radio"
+                aria-checked={shown === language}
+                className={styles.reqLang}
+                disabled={busy}
+                onClick={() => choose(language)}
+                data-testid={`required-language-${language}`}
+              >
+                {t(`language.${language}`)}
+              </button>
+            ))}
+          </span>
+        </div>
+      ) : null}
+      {languageProblem ? (
+        <p className={styles.footProblem} role="alert" data-testid="required-language-problem">
+          {t(`language.${languageProblem}`)}
         </p>
       ) : null}
       {data.items.length === 0 ? (
@@ -160,8 +241,18 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
                 ) : (
                   <UserText className={styles.reqBody}>{item.body}</UserText>
                 )}
+                {fixedText(item) ? (
+                  <span
+                    className={styles.tabRowMeta}
+                    data-testid={`required-fixed-${item.role}-${item.language}`}
+                  >
+                    {t('fixed')}
+                  </span>
+                ) : null}
                 {VARIABLE.test(text) ? (
-                  <span className={styles.tabRowMeta}>{t('variable', { token: '{{1}}' })}</span>
+                  <span className={styles.tabRowMeta}>
+                    {t(role === 'order_code' ? 'codeToken' : 'variable', { token: '{{1}}' })}
+                  </span>
                 ) : null}
                 {item.buttons[0] ? (
                   <span className={styles.tabRowMeta}>
@@ -173,7 +264,7 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
                     className={styles.reqReason}
                     data-testid={`required-reason-${item.role}-${item.language}`}
                   >
-                    {t('reason')} <UserText>{item.reason}</UserText>
+                    {t('reason')} <MetaReason reason={item.reason} />
                   </span>
                 ) : null}
                 {outcome ? (
@@ -215,7 +306,7 @@ export function RequiredTemplates({ initial }: { readonly initial: Required }) {
         </p>
       ) : null}
 
-      {editable.length > 0 ? (
+      {submittable.length > 0 ? (
         confirming ? (
           <div className={styles.rowConfirm} role="alertdialog" data-testid="required-confirm">
             <span>{t('confirm')}</span>

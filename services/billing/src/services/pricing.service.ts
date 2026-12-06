@@ -13,6 +13,7 @@ import {
   prisma,
   resolveEstimation,
   estimatePlanCapacity,
+  estimateChannel,
   estimatePricePerInteraction,
   snapshotEstimation,
   ratiosFromSnapshot,
@@ -42,6 +43,26 @@ export interface VolumeOptionView {
   isDefault: boolean;
   /** Total recurring credits for this channel when this option is selected. */
   totalChannelCredits: number;
+  /**
+   * Chat only (null for voice): about how many conversations those credits cover, the same figures a quote with this
+   * option returns (credits / the rate, monthly; / business days, daily). `dailyVolume` is the option's key only.
+   */
+  estimate: ChatFigures | null;
+}
+
+export interface ChatFigures {
+  monthly: number;
+  daily: number;
+}
+
+/**
+ * About how many conversations a month and a business day these chat credits cover: credits / the rate, then / the
+ * business days (Omer 2026-12-06). Rounded as every quote rounds them (monthly to a whole number, daily to one
+ * decimal); a screen showing "about N" rounds down.
+ */
+export function chatFigures(chatCredits: number, ratios: EstimationRatios): ChatFigures {
+  const e = estimateChannel(chatCredits, ratios.chatCreditsPerEstimatedConversation, ratios.businessDaysPerMonth);
+  return { monthly: Math.round(e.estimatedMonthly), daily: Math.round(e.estimatedDaily * 10) / 10 };
 }
 
 export interface PlanFeatureView {
@@ -171,9 +192,9 @@ export function declaredVolumeOf(option: { dailyVolume: number; monthlyVolume: n
  * Build the capacity + price-per-conversation estimate for a concrete
  * selection. Pure composition over the estimation engine; never reads usage.
  *
- * When the selection carries a declared volume, THAT is the capacity - the
- * configurator sold "N conversations per business day" and the summary beneath
- * it must not answer with a different number derived from credits.
+ * Chat is ALWAYS credits / the configured credits-per-conversation / business days (Omer 2026-12-06): an option's
+ * key ("chat_50") is not a promise of 50 a day, and nothing caps a day; credits are a monthly pool. The callers do
+ * not pass a chat volume for that reason. Voice still reports a declared volume (ai_voice copy is a later decision).
  */
 export function buildEstimate(input: {
   chatCredits: number;
@@ -259,17 +280,16 @@ async function toPlanView(plan: any, display: string, now: Date): Promise<PlanVi
   const chatOptions = await Promise.all(
     plan.volumeOptions
       .filter((o: any) => o.channel === "CHAT" && o.enabled && withinWindow(o, now))
-      .map((o: any) => toVolumeView(o, split.chat, display)),
+      .map((o: any) => toVolumeView(o, split.chat, display, ratios)),
   );
   const voiceOptions = await Promise.all(
     plan.volumeOptions
       .filter((o: any) => o.channel === "VOICE" && o.enabled && withinWindow(o, now))
-      .map((o: any) => toVolumeView(o, split.voice, display)),
+      .map((o: any) => toVolumeView(o, split.voice, display, ratios)),
   );
 
   // The selection a visitor lands on. Only a channel whose selector is actually
   // enabled has one - a disabled selector sells no declared volume.
-  const defaultChat = plan.chatVolumeEnabled ? chatOptions.find((o) => o.isDefault) ?? chatOptions[0] ?? null : null;
   const defaultVoice = plan.voiceVolumeEnabled ? voiceOptions.find((o) => o.isDefault) ?? voiceOptions[0] ?? null : null;
 
   // Features: report the plan's explicit entitlement, falling back to the
@@ -328,7 +348,6 @@ async function toPlanView(plan: any, display: string, now: Date): Promise<PlanVi
       voiceCredits: split.voice,
       monthlyPrice: basePrice ?? money("0.00", currency),
       ratios,
-      chatVolume: declaredVolumeOf(defaultChat),
       voiceVolume: declaredVolumeOf(defaultVoice),
     }),
   };
@@ -340,8 +359,9 @@ function withinWindow(o: { activeFrom: Date | null; activeTo: Date | null }, now
   return true;
 }
 
-async function toVolumeView(o: any, baseChannelCredits: number, display: string): Promise<VolumeOptionView> {
+async function toVolumeView(o: any, baseChannelCredits: number, display: string, ratios: EstimationRatios): Promise<VolumeOptionView> {
   const currency = o.currency ?? "USD";
+  const totalChannelCredits = baseChannelCredits + o.additionalCredits;
   return {
     key: o.key,
     channel: o.channel,
@@ -350,7 +370,8 @@ async function toVolumeView(o: any, baseChannelCredits: number, display: string)
     additionalCredits: o.additionalCredits,
     additionalPrice: await toDisplayPrice(money(o.additionalPrice, currency), display),
     isDefault: o.isDefault,
-    totalChannelCredits: baseChannelCredits + o.additionalCredits,
+    totalChannelCredits,
+    estimate: o.channel === "CHAT" ? chatFigures(totalChannelCredits, ratios) : null,
   };
 }
 
@@ -435,6 +456,11 @@ export async function quote(input: {
   voiceVolumeOptionKey?: string | null;
   tenantId?: string | null;
   displayCurrency?: string;
+  /**
+   * The console's monthly credits override: it replaces the whole monthly grant (contractedCredits), so the chat
+   * credits are the override less the voice share. Null or absent: the plan's credits plus the options'.
+   */
+  monthlyCreditsOverride?: number | null;
 }): Promise<Quote> {
   const now = new Date();
   const plan = await prisma.plan.findFirst({
@@ -477,6 +503,12 @@ export async function quote(input: {
     voiceCredits += voiceOpt.additionalCredits;
   }
 
+  const override = input.monthlyCreditsOverride;
+  if (override != null && Number.isFinite(Number(override)) && Number(override) >= 0) {
+    voiceCredits = Math.min(voiceCredits, Number(override));
+    chatCredits = Number(override) - voiceCredits;
+  }
+
   const ratios = await resolveEstimation(
     { planId: plan.id, volumeOptionId: chatOpt?.id ?? voiceOpt?.id ?? null },
     now,
@@ -503,7 +535,6 @@ export async function quote(input: {
       voiceCredits,
       monthlyPrice: price,
       ratios,
-      chatVolume: declaredVolumeOf(chatOpt),
       voiceVolume: declaredVolumeOf(voiceOpt),
     }),
     ratios,
@@ -539,6 +570,32 @@ async function firstTenantForSubscription(sub: { billableEntityId?: string | nul
   return link?.tenantId ?? null;
 }
 
+/**
+ * The ratios a subscription's estimates use: its own snapshot when it has one, else the live ones. The subscription
+ * view and the usage allowance bar both read this, so they never disagree.
+ */
+export async function subscriptionRatios(sub: { snapshotEstimation?: unknown }, plan: { id: string } | null, now = new Date()) {
+  const liveRatios = await resolveEstimation({ planId: plan?.id ?? null }, now);
+  return ratiosFromSnapshot(sub.snapshotEstimation, liveRatios);
+}
+
+/** A subscription's credits per channel: the plan's split plus the chosen add-ons' credits. */
+export function subscriptionChannelCredits(
+  sub: { snapshotIncludedCredits?: number | null; chatVolumeOptionKey?: string | null; voiceVolumeOptionKey?: string | null },
+  plan: { includedAiUnits?: number | null; entitlements?: unknown[]; volumeOptions: Array<{ key: string; additionalCredits: number; dailyVolume: number; monthlyVolume: number }> } | null,
+) {
+  const includedCredits = sub.snapshotIncludedCredits ?? plan?.includedAiUnits ?? 0;
+  const split = plan ? creditSplitFor(plan) : { chat: includedCredits, voice: 0 };
+  const chatOpt = plan?.volumeOptions.find((o) => o.key === sub.chatVolumeOptionKey);
+  const voiceOpt = plan?.volumeOptions.find((o) => o.key === sub.voiceVolumeOptionKey);
+  return {
+    chatCredits: split.chat + (chatOpt?.additionalCredits ?? 0),
+    voiceCredits: split.voice + (voiceOpt?.additionalCredits ?? 0),
+    chatOpt,
+    voiceOpt,
+  };
+}
+
 export async function describeSubscription(sub: any, displayCurrency = "USD") {
   const now = new Date();
   const plan = await prisma.plan.findUnique({
@@ -548,17 +605,10 @@ export async function describeSubscription(sub: any, displayCurrency = "USD") {
   const currency = sub.snapshotCurrency ?? plan?.currency ?? "USD";
   const price =
     sub.snapshotPrice != null ? money(sub.snapshotPrice, currency) : money(plan?.basePrice ?? "0.00", currency);
-  const liveRatios = await resolveEstimation({ planId: plan?.id ?? null }, now);
-  const ratios = ratiosFromSnapshot(sub.snapshotEstimation, liveRatios);
+  const ratios = await subscriptionRatios(sub, plan, now);
 
   const includedCredits = sub.snapshotIncludedCredits ?? plan?.includedAiUnits ?? 0;
-  const split = plan ? creditSplitFor(plan) : { chat: includedCredits, voice: 0 };
-  let chatCredits = split.chat;
-  let voiceCredits = split.voice;
-  const chatOpt = plan?.volumeOptions.find((o) => o.key === sub.chatVolumeOptionKey);
-  const voiceOpt = plan?.volumeOptions.find((o) => o.key === sub.voiceVolumeOptionKey);
-  if (chatOpt) chatCredits += chatOpt.additionalCredits;
-  if (voiceOpt) voiceCredits += voiceOpt.additionalCredits;
+  const { chatCredits, voiceCredits, chatOpt, voiceOpt } = subscriptionChannelCredits(sub, plan);
 
   // The discount, resolved through the SAME function the charge uses. The
   // customer sees their plan's real price with the saving beside it - never a
@@ -595,13 +645,12 @@ export async function describeSubscription(sub: any, displayCurrency = "USD") {
     voiceVolumeOptionKey: sub.voiceVolumeOptionKey,
     chatDailyVolume: chatOpt?.dailyVolume ?? null,
     voiceDailyVolume: voiceOpt?.dailyVolume ?? null,
-    // The volume the customer contracted for, not a re-derivation of it.
+    // Chat: the contracted credits over the rate (buildEstimate); voice: the contracted volume.
     estimate: buildEstimate({
       chatCredits,
       voiceCredits,
       monthlyPrice: price,
       ratios,
-      chatVolume: declaredVolumeOf(chatOpt),
       voiceVolume: declaredVolumeOf(voiceOpt),
     }),
     /** True when the terms come from a stored snapshot rather than the live plan. */

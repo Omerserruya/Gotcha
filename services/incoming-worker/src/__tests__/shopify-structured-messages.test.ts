@@ -9,6 +9,10 @@
  * These pin down that ordering and the cases where a card must be
  * dropped entirely.
  */
+// The old inline path and no relevance call, as these tests were written for (v3 and labelling became every
+// tenant's default on 2026-11-29; the switch itself is tested in v3-turn.test.ts and relevance-inline.test.ts).
+process.env.ENGINE_V3_EXCLUDE ??= "*";
+process.env.RELEVANCE_CLASSIFY_EXCLUDE ??= "*";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const H = vi.hoisted(() => {
@@ -40,6 +44,8 @@ vi.mock("axios", () => ({
 }));
 
 vi.mock("@chatcenter/shared", () => ({
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
+  assignSoleMemberOnHandoff: async () => null,
   // The uploads write probe runs at module load. Stubbed as writable so these
   // tests exercise their own subject rather than the storage check.
   // ai-bot calls this at MODULE LOAD, so its absence from this exhaustive

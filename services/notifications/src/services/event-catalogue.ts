@@ -102,6 +102,15 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
 
   // ── Operations ──
   {
+    key: "conversation.waiting",
+    label: "A customer is waiting for a reply",
+    group: "operations",
+    emitted: true,
+    emitters: [E("services/notifications/src/services/waiting-alert.service.ts", "tryEmit")],
+    caveat:
+      "Only when the response-time (SLA) setting is on: sent once per waiting period, after the SLA minutes, to the assignee, else the department, else the admins.",
+  },
+  {
     key: "conversation.escalated",
     label: "A conversation was escalated to a person",
     group: "operations",
@@ -117,6 +126,17 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
     caveat:
       "Only when a conversation is reassigned to someone else. Claiming a " +
       "conversation yourself does not notify you.",
+  },
+  {
+    key: "message.inbound",
+    label: "A customer wrote in a conversation assigned to me",
+    group: "operations",
+    emitted: true,
+    // One emitter shared by the incoming worker and services/ai's chat routes.
+    emitters: [E("packages/shared/src/lib/notifications/inbound-push.ts", "emitInboundMessage")],
+    caveat:
+      "Mobile push only, to the person the conversation is assigned to. Never " +
+      "while the AI is handling the conversation.",
   },
   {
     key: "tool.action_failed",
@@ -137,6 +157,16 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
     caveat:
       "Fires when someone runs a connection test and the credentials are " +
       "rejected - not continuous monitoring, and not 'the provider is down'.",
+  },
+  {
+    key: "member.joined_by_domain",
+    label: "A new user joined through your email domain",
+    group: "operations",
+    emitted: true,
+    emitters: [E("services/auth/src/services/domain-join.service.ts", "notificationsQueue")],
+    caveat:
+      "Joined, not signed in. The person has a membership and a set-password " +
+      "link in their inbox; until they use it nobody has proven the address.",
   },
   {
     key: "broadcast.completed",
@@ -194,6 +224,7 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
       ["credit.auto_purchase_succeeded", "Credit was topped up automatically", "services/billing/src/services/purchase.service.ts"],
       ["credit.auto_purchase_failed", "An automatic top-up failed", "services/billing/src/services/purchase.service.ts"],
       ["credit.auto_purchase_ceiling_reached", "The automatic top-up ceiling was reached", "services/billing/src/services/purchase.service.ts"],
+      ["subscription.trial_ending", "A trial is ending", "services/billing/src/services/console-billing.service.ts"],
     ] as const
   ).map(([key, label, file]): CatalogueEntry => ({
     key,
@@ -216,7 +247,6 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
       ["system.error.critical", "A critical system error", "system"],
       ["invoice.issued", "An invoice was issued", "billing"],
       ["payment_method.expiring", "A payment method is expiring", "billing"],
-      ["subscription.trial_ending", "A trial is ending", "billing"],
     ] as const
   ).map(([key, label, group]): CatalogueEntry => ({
     key,

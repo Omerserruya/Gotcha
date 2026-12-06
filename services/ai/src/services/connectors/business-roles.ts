@@ -24,10 +24,12 @@
  * ════════════════════════════════════════════════════════════════════════════
  * TWO THINGS THE CATALOGUE CANNOT ANSWER, REPORTED RATHER THAN PAPERED OVER
  *
- * 1 · `SHIPPING` is a real `IntegrationCategory` with ZERO integrations in it.
- *     No published row, none unpublished. So the shipping part's list is empty
- *     for every tenant, and `roleAvailability()` says so explicitly instead of
- *     returning an empty array that reads like "none connected yet".
+ * 1 · A part with no integration that can serve it cannot be offered.
+ *     `roleAvailability()` says so explicitly instead of returning an empty
+ *     array that reads like "none connected yet". It is computed from this map,
+ *     not a constant: shipping was hard-coded unavailable, and when Baldar came
+ *     (2026-11-30, Teva connected it) the part still read "no shipping
+ *     integration exists".
  *
  * 2 · There is no RETURNS category at all, and `returngo` - a returns product -
  *     is filed under `ECOMMERCE`. So category alone would offer ReturnGo as an
@@ -86,6 +88,11 @@ export const ROLE_CAPABILITIES: Record<string, readonly BusinessRole[]> = {
   returngo: ["returns"],
   stripe: ["payments"],
   paypal: ["payments"],
+  // Hyp (formerly Yaad Sarig): payments, invoices behind them.
+  yaadpay: ["payments"],
+  konimbo: ["ecommerce"],
+  // Courier: delivery status and the business's shipments.
+  baldar: ["shipping"],
 };
 
 /**
@@ -115,17 +122,14 @@ export type RoleAvailability =
  * sentences, and an empty list without a reason reads as the second when it is
  * the first. This is the null-versus-zero distinction for a dropdown.
  */
-export function roleAvailability(role: BusinessRole): RoleAvailability {
-  if (role === "shipping") {
-    return {
-      available: false,
-      reason: "no_integrations_exist",
-      detail:
-        "No shipping integration exists in the catalogue yet, so there is nothing to choose. " +
-        "The category is defined and empty.",
-    };
-  }
-  return { available: true };
+export function roleAvailability(role: BusinessRole, capabilities: Record<string, readonly BusinessRole[]> = ROLE_CAPABILITIES): RoleAvailability {
+  // The CRM role is the catalogue's own flag (rolesFor); every other part needs one integration in the map.
+  if (role === "crm" || Object.values(capabilities).some((roles) => roles.includes(role))) return { available: true };
+  return {
+    available: false,
+    reason: "no_integrations_exist",
+    detail: `No ${role} integration exists in the catalogue yet, so there is nothing to choose.`,
+  };
 }
 
 /**

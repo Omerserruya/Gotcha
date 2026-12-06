@@ -13,6 +13,8 @@
  * Spec rule #3: KB retrieval is gated ONLY by `shouldRetrieveKB(state, ...)`.
  */
 
+import { returnAcknowledgementCorrective, replyAsks, acknowledgementOnly } from "./customer-return.service";
+import { cachedTitlesLanguage, type TitlesLanguage } from "./catalogue-language.service";
 import {
   prisma,
   buildAgentToolsForAIAgent,
@@ -23,8 +25,7 @@ import {
   checkAiAllowed,
 } from "@chatcenter/shared";
 import type { AgentToolDispatchResult } from "@chatcenter/shared";
-import { getShopifyAuthorization, shopifyCapabilityForTool } from "@chatcenter/shared";
-import { capabilitiesFor, MAX_CAROUSEL_ITEMS, loadIntegrationAccess, allowedIntegrationToolKeys, customAccessKey } from "@chatcenter/shared";
+import { capabilitiesFor, MAX_CAROUSEL_ITEMS, loadIntegrationAccess, customAccessKey, classifyToolEffect } from "@chatcenter/shared";
 import {
   readGrammaticalAddress,
   updateGrammaticalAddress,
@@ -32,8 +33,8 @@ import {
   shouldRegenerateForAddress,
 } from "@chatcenter/shared";
 import { getCatalogFacets, renderFacetsForPrompt } from "./shopify-facets.service";
-import { runProductDiscoveryTurn, recordDiscoverySearchOutcome, groundProductSearchResult, isProductSearchTool, enrichProductSearchArgs, isComplementaryTool, complementaryAnchorAllowed } from "./discovery-integration.service";
-import { buildKeyedModelSummary, renderGroundedProductReply, renderCandidatesForWhatsApp, type ProductSearchEnvelope } from "./product-search.service";
+import { runProductDiscoveryTurn, prefetchDiscoveryExtraction, productDiscoveryMayApply, preSearchEnabled, preSearch2Enabled, mentionsAudience, recordDiscoverySearchOutcome, groundProductSearchResult, isProductSearchTool, enrichProductSearchArgs, isComplementaryTool, complementaryAnchorAllowed } from "./discovery-integration.service";
+import { buildKeyedModelSummary, renderGroundedProductReply, renderCandidatesForWhatsApp, resolveProductRef, finalProductReply, compactWooVariations, type ProductSearchEnvelope } from "./product-search.service";
 import {
   planAutoRecommendation,
   reasonForCandidate,
@@ -50,7 +51,7 @@ import {
   reasonPhrase,
   type ExecutionFacts,
 } from "./grounded-message.service";
-import { validateActionHonesty, stripUnsupportedDelegation } from "./action-honesty.service";
+import { validateActionHonesty, stripUnsupportedDelegation, rewriteUnbackedActionOffers, unbackedActionOffers } from "./action-honesty.service";
 import {
   containsPrivateShopifyData,
   redactString,
@@ -66,11 +67,14 @@ import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "./order-
 import {
   detectVariantIntent,
   buildVariantIntentDirective,
+  buildWooLookupDirective,
+  buildBudgetRule,
   detectCouponIntent,
   buildCouponUnsupportedDirective,
   buildCouponPromotionsDirective,
   detectOrderNoteIntent,
   buildOrderNoteDirective,
+  detectShoppingTurn,
 } from "./product-intent.service";
 import {
   detectMissingItemIntent,
@@ -116,23 +120,37 @@ import {
   type SkillContext,
   type SkillCandidate,
 } from "./skill-runtime.service";
-import { mergeKnowledgeFields } from "./prompt-builder.service";
+import { mergeKnowledgeFields, isShopFloor } from "./prompt-builder.service";
+import { loadRecentHistory, historyChatMessages, buildStateNote, DEFAULT_TIME_ZONE } from "./conversation-history.service";
+import { classifySituation } from "./historical-intelligence/brand-voice";
+import { capped } from "./judgement-cap";
+import { checkReplyStyle, styleCustomerAddress, FIXED_IN_CODE, fixInCode, SHOW_ME, addsNothing, GIFT_WITH_BUDGET, takeShowLine, dropIgnoredSizeQuestion, normalizePunctuation, finalTextIssues, stepsAsked, stepsOnLines, dropBrokenSentences, safeTurnLine, finalRewriteInstruction, type FinalGateContext, asksToResend, sendAgainLine, choiceAckLine, buildStyleCorrective, polishReply, closeAfterThanks, closingReplyFor, stripStrayClose, askedColours, variationsOfferColour, stripTrailingOffer, stripTrailingPush, asksToShowInstead, asksSomething, DONT_MIND, notFoundByNameLine, finalizeRewrite, cannotArrangeLine, cardSendTrouble, stripCardSendTrouble, pointsToCardsBelow, dropBelow, cardsAgainLine, cardsAboveLine, lookItUpLine, proseOutnumbersCards, unbackedOffer, shownOptionsOf, fixHebrewForms } from "./reply-style-check.service";
+import { tenantTimeZone } from "./assistant-query.service";
 import type { AgentToolContext } from "@chatcenter/shared";
 import { generateResponse, getDefaultModel, getMicroModel } from "./ai.service";
+import { resolveAgentModel } from "../lib/agent-model";
+import { closeAllowed, closeRefusal } from "../lib/close-intent";
 import { isAgentArchitectureEnabled } from "@chatcenter/shared";
 import { runShadowEvaluationInBackground, toShadowContext } from "./reasoner/shadow-runner";
 import { agentLoopMode } from "./agent-loop/flags";
+import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
+import { runV3Turn } from "./reply-engine/v3/engine";
+import { v3Enabled } from "./reply-engine/v3/flags";
+import { machineInbound } from "./reply-engine/engine";
+import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "./reply-engine/gates";
+import { productQuestionLine } from "./reply-engine/engine";
 import { agentKernelEligible } from "./agent-loop/operation-status"; // TEMPORARY migration routing floor
 import { runAgentLoopForBotTurn } from "./agent-loop/bot-loop-adapter";
 import { executeAction, type PlannedAction } from "./action-executor.service";
 import { beginTurn, isAbortError } from "./turn-cancellation.service";
+import { stripCardAsk, redactCardDetails, redactCardDetailsInArgs } from "./card-details-guard";
 import { validateAndPersist } from "./output-validator.service";
 import {
   createTurnBudget,
   BudgetExceededError,
   auditBudgetAbort,
 } from "./cost-budget.service";
-import { retrieveRelevantChunks, buildKnowledgeContext, shouldRecordKnowledgeGap } from "./knowledge.service";
+import { retrieveRelevantChunks, buildKnowledgeContext, shouldRecordKnowledgeGap, NO_KNOWLEDGE_MATCH_BLOCK, withTeamOffer } from "./knowledge.service";
 import { prefetchCrmContext, renderCrmContextBlock, invalidateCrmPrefetch } from "./crm-prefetch.service";
 import { getCrmAdapter } from "./connectors/crm-adapter-resolver";
 import type { CrmVendor } from "./connectors/crm-adapter.types";
@@ -163,6 +181,7 @@ import { missingContractInputs } from "./tool-contracts";
 import { computeProspectState, type ProspectState } from "./prospect-state";
 import {
   selectActiveObjective,
+  shoppingTurnObjective,
   commitObjective,
   resolveGoalObjective,
   type ActiveGoalSnapshot,
@@ -216,17 +235,8 @@ import {
 } from "./ledger-reply";
 import { actionCategoriesForTool } from "./side-effect-classifier";
 import { listCustomApiTools, executeCustomApiTool } from "./connectors/custom-api.service";
-import {
-  executeAdapterTool,
-  listAdapters,
-  missingScopesFromConfig,
-  toolBlockedByMissingScopes,
-  toolCannotExecute,
-  capabilityStateIsFresh,
-  refreshCapabilityState,
-  getToolPriority,
-} from "./connectors/integration-framework";
-import { SHIPMENT_TRACKING_TOOL, shipmentTrackingVisible } from "./connectors/woo-shipment-tracking";
+import { executeAdapterTool, getToolPriority } from "./connectors/integration-framework";
+import { buildAdapterToolSurface } from "./tool-surface-adapters";
 import {
   loadActionContracts,
   loadContractProgress,
@@ -236,7 +246,9 @@ import {
 } from "./action-contracts.repo";
 import { tryEmit } from "./notifications-emit";
 import { prepareShopifyTurn } from "./shopify-chat-turn.service";
-import { prepareWebchatCommerceTurn, withoutOtherStoreTools, cardsMatchTurn, webchatPromotionsFor, webchatStorefrontBlock } from "./woo-chat-turn.service";
+import { uncachedInputOf, alertIfOverBudget } from "./turn-usage.service";
+import { prepareWebchatCommerceTurn, withoutOtherStoreTools, cardsMatchTurn, webchatPromotionsFor, webchatStorefrontBlock, WOO_COMPLEMENTARY_TOOL, wooComplementaryProducts, singleProductVariations, lastProductMention, asksSize, namesProduct, HEBREW_PRODUCT_GLOSSARY, pickLastProduct, productsFromSearch, storeQuestion, productQuestion, commitsToBuy, crossSellAnchor, claimCrossSell, releaseCrossSell, crossSellCards, goesWellWithLine, pageProductId, pureChoice, predictedSearch, lastSearchArgs, audienceOf, budgetOf, conversationAudience, carriedColour, broadKind, customerSearchQuery, shippingQuestion, baseSizeAsked, baseSizesAsked, storeProductAsk, supportTurn } from "./woo-chat-turn.service";
+import { genericStoreQuery } from "./connectors/woocommerce.adapter";
 import type { SystemEventType } from "./notifications-emit";
 import { guardCustomerReply, turnEvidenceFrom } from "./reply-guard.service";
 
@@ -346,6 +358,38 @@ function classifyToolForNotification(toolFunctionName: string): SystemEventType 
   return null;
 }
 
+/**
+ * A machine wrote it, so the legacy bot does not answer (2026-11-18, the dev relevance run: Urban Supply's legacy bot
+ * answered a verification code, an away message, an invoice and an out-of-office mail). The engine's own rules,
+ * not a copy: machineInbound() on every channel (a one-time code, another business's automated greeting or away
+ * message), automatedInbound() on email (bulk headers, no-reply senders, our own alerts, automated footers).
+ * Whatever RELEVANCE_GATE or the channel's relevance filter say. Null when a person may have written it.
+ */
+export async function legacyMachineSilence(opts: { tenantId: string; conversationId: string; incomingMessage?: string | null }, db: any = prisma): Promise<string | null> {
+  const conversation = await db.conversation.findFirst({ where: { id: opts.conversationId, tenantId: opts.tenantId }, select: { channel: true, customerExternalId: true } }).catch(() => null);
+  if (!conversation) return null;
+  const recent: any[] = await db.message.findMany({
+    where: { tenantId: opts.tenantId, conversationId: opts.conversationId },
+    orderBy: { createdAt: "desc" },
+    take: 12,
+    select: { direction: true, body: true, createdAt: true, messageType: true, metadata: true },
+  }).catch(() => []);
+  const history = [...recent].reverse();
+  const channel = String(conversation.channel ?? "");
+  const lastIn = [...history].reverse().find((m: any) => m?.direction === "INBOUND");
+  const incoming = String(opts.incomingMessage ?? lastIn?.body ?? "");
+  if (EMAIL_CHANNELS.has(channel)) {
+    const platformSender = /<([^>]+)>/.exec(String(process.env.SMTP_FROM ?? ""))?.[1] ?? process.env.SMTP_FROM ?? null;
+    const why = automatedInbound({ channel, sender: conversation.customerExternalId, body: incoming, metadata: lastIn?.metadata, platformSender });
+    if (why) return why;
+  }
+  return machineInbound(channel, history, incoming);
+}
+
+/** The email channels the AI does not answer for an engine tenant until REPLY_ENGINE_EMAIL=on (2026-11-18). */
+export const EMAIL_CHANNELS: ReadonlySet<string> = new Set(["EMAIL", "GMAIL", "OUTLOOK"]);
+export const emailRepliesOn = (env: NodeJS.ProcessEnv = process.env) => /^(1|true|yes|on)$/i.test(String(env.REPLY_ENGINE_EMAIL ?? "").trim());
+
 export interface AIBotReplyResult {
   reply: string | null;
   /**
@@ -354,7 +398,8 @@ export interface AIBotReplyResult {
    * these first, then `reply`. Empty/absent for the normal single-message case.
    */
   interimMessages?: string[];
-  escalation: { reason: string; priority?: "low" | "medium" | "high"; summary?: string } | null;
+  /** customerLine / announce: reply engine v2's exact hand-over text, and "tell the team" (the worker does both). */
+  escalation: { reason: string; priority?: "low" | "medium" | "high"; summary?: string; customerLine?: string; announce?: boolean } | null;
   awaitingApproval: { approvalRequestId: string; tool: string; reason: string } | null;
   toolCallLog: Array<{
     tool: string;
@@ -376,6 +421,8 @@ export interface AIBotReplyResult {
     body: string;
     metadata: Record<string, unknown>;
   }>;
+  /** Options to tap after a narrowing question (web chat only; reply engine v3 quick-replies.ts). */
+  quickReplies?: string[];
   /**
    * Knowledge sources that actually fed this turn. Populated for every turn
    * (it is one array push per retrieved chunk) and consumed by the sandbox
@@ -516,6 +563,9 @@ async function evaluateEscalationGates(opts: {
         tenantId: opts.tenantId,
         direction: "OUTBOUND",
         metadata: { path: ["source"], equals: "ai_bot" },
+        // Replies, not the product cards that go with them (eval e9 W4: a card
+        // every turn reached the cap in half the turns).
+        NOT: { messageType: { contains: "product" } },
       },
     });
     if (aiMessageCount >= hardCeiling) {
@@ -921,6 +971,37 @@ function renderCustomerInfoBlock(
 }
 
 /**
+ * How the search query is written, by the store's title language (2026-11-02:
+ * a Hebrew catalogue was searched in English). Unknown: the customer's word first.
+ */
+export function searchQueryInstruction(lang: TitlesLanguage | null): string {
+  if (lang === "en") {
+    return `The query argument matches product TITLE and is in ENGLISH, so set it to the singular English noun for what the customer asked ("shirt", "tank top", "coat"; never a store category name or another shop's example) and put nothing else in it (${HEBREW_PRODUCT_GLOSSARY}) - no price, no colour, no Hebrew. `;
+  }
+  if (lang === "he") {
+    return `The query argument matches product TITLE, and this store writes its titles in HEBREW, so set it to the singular Hebrew noun for what the customer asked ("מטפחת", "חולצה", "מעיל"; never a store category name or another shop's example) and put nothing else in it - no price, no colour, no English. `;
+  }
+  return `The query argument matches product TITLE. Set it to the customer's own word for what they asked, as a single noun in the singular (never a store category name or another shop's example), and put nothing else in it - no price, no colour. `;
+}
+
+/** How long a turn may spend calling tools before it must answer (AI_TOOL_BUDGET_MS, default 40s). */
+export function toolBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.AI_TOOL_BUDGET_MS);
+  return Number.isFinite(n) && n > 0 ? n : 40_000;
+}
+export const TOOL_BUDGET_NOTE =
+  "Time is up for looking things up in this turn. Answer the customer now from what you already found, " +
+  "showing what you have. Do not call any tool, and do not say you will check something.";
+
+const PRODUCT_SEARCH_TOOL = /^(woocommerce\.list_products|shopify\.search_products)$/;
+const EMPTY_SEARCH_NOTE =
+  "No product TITLE matched this search. That does NOT mean the store lacks it, and it says nothing about stock. " +
+  "If you have not yet, search once more with a single word in the singular in the OTHER language than the one you used " +
+  "(Hebrew if you searched in English, English if you searched in Hebrew: \"מטפחת\" / \"scarf\"). " +
+  "If that is empty too, tell the customer you could not find it by that name (\"לא מצאתי\") and offer another way to look. " +
+  "Never say it is out of stock, and never say the store does not carry it.";
+
+/**
  * What to say when the turn produced nothing.
  *
  * Deliberately admits only what is certainly true - that the answer did not
@@ -929,9 +1010,11 @@ function renderCustomerInfoBlock(
  * point we genuinely do not know what happened.
  */
 function silentTurnFallback(locale: string): string {
+  // The last resort, after the model was asked once more (eval e10 X2: "לא
+  // הצלחתי להשלים את הבדיקה" kept reaching shoppers). Honest and neutral.
   return locale?.startsWith("he")
-    ? "סליחה, לא הצלחתי להשלים את הבדיקה הזאת עכשיו. אפשר לנסות שוב, או שאעביר אותך לנציג?"
-    : "Sorry - I couldn't finish checking that just now. Shall I try again, or pass you to a person?";
+    ? "סליחה, לא הבנתי עד הסוף. אפשר לפרט קצת?"
+    : "Sorry, I didn't quite get that. Could you tell me a bit more?";
 }
 
 /**
@@ -942,16 +1025,46 @@ function silentTurnFallback(locale: string): string {
  * test chat the fallback ("I couldn't finish checking - shall I pass you to a
  * person?") showed an operator a message live would never send.
  */
+/** Moved beside the checker, which now uses it; re-exported for its callers. */
+export { cannotArrangeLine };
+
+/** An order lookup this turn found no such order: the number it tried, or null. */
+export function orderNotFound(toolCallLog: Array<{ tool: string; args?: any; result?: any }>): string | null {
+  const miss = toolCallLog.find((c) => /get_order$/.test(c.tool) && /404|invalid_id|not[_ ]found/i.test(String(c.result ?? "")));
+  if (!miss) return null;
+  const n = String(miss.args?.order_id ?? miss.args?.orderId ?? miss.args?.id ?? "").replace(/[^\w-]/g, "");
+  return n || "";
+}
+
 export function deliverableReply(t: {
   safeReply: string | null | undefined;
   pendingEscalation: boolean;
   awaitingApproval: boolean;
-  toolCallLog: Array<{ tool: string; decision?: string }>;
+  toolCallLog: Array<{ tool: string; decision?: string; args?: any; result?: any }>;
   locale: string;
+  /** The short close when the customer only thanked or said goodbye. */
+  closing?: string | null;
+  /** Product cards went out this turn. */
+  cardsShown?: boolean;
 }): string {
-  if (t.safeReply?.trim()) return t.safeReply;
+  // The validator's deflection is the same words as the fallback: after an order
+  // lookup that found nothing it is no answer either (eval e14 C04).
+  const deflected = !!t.safeReply?.trim() && t.safeReply.trim() === silentTurnFallback(t.locale);
+  if (t.safeReply?.trim() && !(deflected && orderNotFound(t.toolCallLog) !== null)) return t.safeReply;
+  if (t.closing && !t.pendingEscalation && !t.awaitingApproval) return t.closing;
+  // The model sent the card itself and wrote nothing (eval e7 T3): the card IS
+  // the answer, so a short line goes with it, never the failure fallback.
+  if (t.cardsShown && !t.pendingEscalation && !t.awaitingApproval) return t.locale?.startsWith("he") ? "בבקשה 🙂" : "Here you go 🙂";
   const simulatedEscalation = t.toolCallLog.some((c) => c.tool === "escalate_to_human" && c.decision === "simulated");
   if (t.pendingEscalation || t.awaitingApproval || simulatedEscalation) return t.safeReply ?? "";
+  // The order looked up does not exist (eval e11 C04: "מספר הזמנה 1043" got
+  // "סליחה, לא הבנתי"): say so, and ask for the number again.
+  const missing = orderNotFound(t.toolCallLog);
+  if (missing !== null) {
+    return t.locale?.startsWith("he")
+      ? `לא מצאנו הזמנה${missing ? ` עם המספר ${missing}` : ""}. אפשר לבדוק את המספר ולשלוח שוב?`
+      : `We couldn't find an order${missing ? ` numbered ${missing}` : ""}. Could you check the number and send it again?`;
+  }
   return silentTurnFallback(t.locale);
 }
 
@@ -987,6 +1100,56 @@ const STRATEGY_TO_LAST_MOVE: Record<string, LastAssistantMove | undefined> = {
   RESOLVE: "resolve",
 };
 
+/** AI_REPLY_REASONING_EFFORT, when it is a value the model accepts; otherwise undefined. */
+export function replyReasoningEffort(raw: string | undefined): "minimal" | "low" | "medium" | "high" | undefined {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return v === "minimal" || v === "low" || v === "medium" || v === "high" ? v : undefined;
+}
+
+/**
+ * How many of our latest replies in a row were questions with nothing shown
+ * (Omer, 2026-10-26: three category questions before a single product).
+ */
+export function discoveryStreak(rows: Array<{ direction: string; body?: string | null; messageType?: string | null; senderName?: string | null }>): number {
+  let n = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (r.direction !== "OUTBOUND" || String(r.senderName ?? "").includes("@")) continue;
+    if (/product/.test(String(r.messageType ?? ""))) break;
+    if (/[?؟]\s*\S{0,3}\s*$/.test(String(r.body ?? "").trim())) n++;
+    else break;
+  }
+  return n;
+}
+
+/**
+ * The newest product search an earlier turn of this conversation ran, from its
+ * `ai.bot_turn` audit (the full results ride there; the per-call audit keeps
+ * 500 characters). Best-effort: null on anything unexpected.
+ */
+async function lastProductSearch(
+  tenantId: string,
+  conversationId: string,
+): Promise<{ at: Date; products: Array<{ productId: string; title: string }> } | null> {
+  try {
+    const rows = await prisma.auditLog.findMany({
+      where: { tenantId, action: "ai.bot_turn", targetId: conversationId },
+      orderBy: { createdAt: "desc" },
+      take: 6,
+      select: { metadata: true, createdAt: true },
+    });
+    for (const r of rows) {
+      const calls: any[] = Array.isArray((r.metadata as any)?.toolCalls) ? (r.metadata as any).toolCalls : [];
+      for (let i = calls.length - 1; i >= 0; i--) {
+        if (!/list_products|get_product$|search_products/.test(String(calls[i]?.tool ?? ""))) continue;
+        const products = productsFromSearch(calls[i]?.result);
+        if (products.length) return { at: new Date(r.createdAt), products };
+      }
+    }
+  } catch { /* best-effort */ }
+  return null;
+}
+
 /**
  * Look up the BehaviorState from the previous `ai.bot_turn` audit row and
  * map its strategy onto a coarse `LastAssistantMove`. Best-effort.
@@ -1014,6 +1177,35 @@ export interface ClosedHoursContext {
   nextOpeningText?: { en?: string; he?: string };
 }
 
+/**
+ * Only the tools that read. classifyToolEffect is the dispatcher's own
+ * read/action split (unknown names count as action), so anything it does not
+ * know to be a read is left off.
+ */
+export function readOnlySurface<T extends { function?: { name?: string } }>(tools: T[]): T[] {
+  return tools.filter((t) => typeof t?.function?.name === "string" && classifyToolEffect(t.function.name) === "read");
+}
+
+/**
+ * The onboarding test flag, if it may apply: requested, on a sandboxed turn,
+ * in a conversation whose external id marks it a sandbox ("sandbox:..."). Any
+ * other turn gets null and runs exactly as a channel turn.
+ */
+export async function onboardingTestFor(opts: {
+  tenantId: string;
+  conversationId: string;
+  sandbox?: { enabled: true; writes: "safe" | "real" };
+  onboardingTest?: { actorUserId: string };
+}): Promise<{ actorUserId: string } | null> {
+  if (!opts.onboardingTest?.actorUserId || !opts.sandbox?.enabled) return null;
+  const c = await prisma.conversation.findFirst({
+    where: { id: opts.conversationId, tenantId: opts.tenantId },
+    select: { customerExternalId: true, handledBy: true },
+  });
+  if (!c?.customerExternalId?.startsWith("sandbox:") || c.handledBy !== "sandbox") return null;
+  return { actorUserId: opts.onboardingTest.actorUserId };
+}
+
 export async function generateAIBotReply(opts: {
   tenantId: string;
   conversationId: string;
@@ -1023,6 +1215,11 @@ export async function generateAIBotReply(opts: {
    *  hours policy (worker-computed from persisted tenant business hours). */
   closedHours?: ClosedHoursContext;
   /**
+   * Internal: set by this function itself when the v3/v2 engine threw and the turn falls back to today's path, so
+   * the fallback skips the tenant-day and conversation token caps. No caller passes it.
+   */
+  engineFallback?: boolean;
+  /**
    * Set only by "Test the AI Employee". The turn is otherwise identical to a
    * live one; this reaches the tool dispatcher, where mutating tools are
    * simulated rather than executed unless the operator opted into "real".
@@ -1031,17 +1228,99 @@ export async function generateAIBotReply(opts: {
   sandbox?: { enabled: true; writes: "safe" | "real" };
   /** An automation's "Run a skill": start this business skill on this turn. */
   startSkillId?: string | null;
+  /**
+   * Set ONLY by the onboarding employee test (POST /api/ai-assist/onboarding-employee-test),
+   * never by a channel path (/api/ai-bot/reply forwards named fields only). Honoured only
+   * on a sandboxed turn in a "sandbox:" conversation - see onboardingTestFor. It makes the
+   * turn read-only (no write, action or approval-gated tool on the surface, no background
+   * CRM round, no CRM prefetch), turns the agent loop off, and runs store reads as the
+   * OWNER (accessScope "internal") with the admin as the audited actor.
+   */
+  onboardingTest?: { actorUserId: string };
 }): Promise<AIBotReplyResult> {
+
   // Per-conversation cancellation: if a newer inbound for this conversation
   // hits the AI service mid-turn, it calls beginTurn() again which aborts
   // this controller. Every generateResponse() below threads `signal` so the
   // underlying OpenAI fetch is cancelled - no tokens burned, no stale reply
   // emitted. The route layer converts the resulting AbortError into HTTP 499.
+  // The onboarding test flag counts only where it can: a sandboxed turn in a
+  // sandbox conversation. Anywhere else it is dropped, so a channel turn keeps
+  // the customer guard whatever reaches this function.
+  const honoured = await onboardingTestFor(opts);
+  if (opts.onboardingTest && !honoured) {
+    console.warn(`[ai-bot] onboardingTest ignored outside a sandbox conversation conv=${opts.conversationId}`);
+  }
+  opts = { ...opts, onboardingTest: honoured ?? undefined };
   const turn = beginTurn(opts.tenantId, opts.conversationId, "bot");
   try {
+    // ── Reply engine v2 (REPLY_ENGINE_MODE, per tenant; docs/architecture/reply-engine-v2.md) ──
+    // autonomous: v2 answers; a v2 error falls back to the legacy path for this
+    // turn only. shadow: the legacy path answers and v2 runs beside it on its own
+    // state lane, platform-paid, writes simulated, output only audited.
+    // Never for the onboarding test or a sandbox run (they keep their own rules).
+    const engineMode = opts.onboardingTest || opts.sandbox ? "off" : replyEngineMode(opts.tenantId);
+    // Email is not answered by the AI for an engine tenant yet, on purpose (2026-11-18, Omer): no engine reply and
+    // no legacy fallback. The conversation stays in the inbox for a person. REPLY_ENGINE_EMAIL=on lifts it.
+    if (engineMode !== "off" && !emailRepliesOn() && EMAIL_CHANNELS.has(String((await prisma.conversation.findFirst({ where: { id: opts.conversationId, tenantId: opts.tenantId }, select: { channel: true } }).catch(() => null))?.channel ?? ""))) {
+      console.log(`[reply-engine] email conversation ${opts.conversationId}: not answered (engine tenant, email off)`);
+      return { reply: null, escalation: null, awaitingApproval: null, toolCallLog: [], modelUsed: "none", totalTokens: 0 };
+    }
+    // ── Reply engine v3 (every tenant unless ENGINE_V3_EXCLUDE names it, since 2026-11-29): before v2. Off: exactly today's path. A v3
+    // error falls through to today's path for this turn only. Never for the onboarding test or a sandbox run.
+    // Set when an engine turn threw and today's path answers instead (the budget preflight skips its standing caps).
+    let engineFallback = false;
+    if (!opts.onboardingTest && !opts.sandbox && v3Enabled(opts.tenantId)) {
+      try {
+        const v3 = await runV3Turn({ tenantId: opts.tenantId, conversationId: opts.conversationId, aiAgentId: opts.aiAgentId, incomingMessage: opts.incomingMessage, closedHours: opts.closedHours as any, signal: turn.signal });
+        dropIfAborted(turn.signal, v3.result, opts.conversationId);
+        return v3.result;
+      } catch (v3Err) {
+        if (isAbortError(v3Err)) throw v3Err;
+        console.error("[reply-engine] v3 failed, today's path answers this turn:", (v3Err as any)?.message ?? v3Err);
+        engineFallback = true;
+      }
+    }
+    if (engineMode === "autonomous") {
+      try {
+        const r = await runReplyEngineTurn(opts, "autonomous", turn.signal);
+        dropIfAborted(turn.signal, r, opts.conversationId);
+        const { trace: _trace, ...result } = r;
+        return guardCardDetails(result, opts.conversationId);
+      } catch (engineErr) {
+        if (isAbortError(engineErr)) throw engineErr;
+        console.error("[reply-engine] v2 failed, legacy answers this turn:", (engineErr as any)?.message ?? engineErr);
+        engineFallback = true;
+      }
+    } else if (engineMode === "shadow") {
+      const startedAt = Date.now();
+      void runReplyEngineTurn(opts, "shadow")
+        .then((r) => prisma.auditLog.create({
+          data: {
+            tenantId: opts.tenantId,
+            actorType: "ai",
+            action: "ai.reply_engine_shadow",
+            targetType: "conversation",
+            targetId: opts.conversationId,
+            metadata: { ms: Date.now() - startedAt, reply: r.reply, escalation: r.escalation, trace: r.trace } as any,
+          },
+        }))
+        .catch((e) => { if (!isAbortError(e)) console.warn("[reply-engine][shadow] failed:", (e as any)?.message ?? e); });
+    }
+    // ── Legacy: a machine's message gets no reply (the engine's Gate 1 rules; 2026-11-18) ──
+    // No reply, no handoff, no team question, no escalation: the inbox shows it to a person as any unanswered message.
+    {
+      const machine = await legacyMachineSilence(opts).catch(() => null);
+      if (machine) {
+        console.log(`[ai-bot] conv=${opts.conversationId}: not answered (automated:${machine})`);
+        return { reply: null, escalation: null, awaitingApproval: null, toolCallLog: [], modelUsed: "none", totalTokens: 0 };
+      }
+    }
     // ── Agent Loop (flag-gated, beside the Planner) ───────────────────────────
     // Capability lifecycle: off → shadow → autonomous (see agent-loop/flags.ts).
-    const loopMode = agentLoopMode(opts.tenantId);
+    // Off for the onboarding test, whatever the mode: it writes its own rows and
+    // knows nothing of the read-only rules.
+    const loopMode = opts.onboardingTest ? "off" : agentLoopMode(opts.tenantId);
     // TEMPORARY migration routing floor (see agent-loop/operation-status.ts): the Kernel
     // may DRIVE a conversation only for an agent explicitly opted in via AGENT_LOOP_AGENTS
     // - one the operator has verified needs nothing beyond autonomous operations. Empty ⇒
@@ -1054,7 +1333,8 @@ export async function generateAIBotReply(opts: {
     if (kernelDrivesTurn) {
       try {
         const r = await runAgentLoopForBotTurn(opts, "autonomous", turn.signal);
-        return { ...r, interimMessages: r.interimMessages };
+        dropIfAborted(turn.signal, r, opts.conversationId);
+        return guardCardDetails({ ...r, interimMessages: r.interimMessages }, opts.conversationId);
       } catch (loopErr) {
         if (isAbortError(loopErr)) throw loopErr;
         console.warn("[agent-loop] fell back to planner:", (loopErr as any)?.message ?? loopErr);
@@ -1075,7 +1355,11 @@ export async function generateAIBotReply(opts: {
       });
     }
 
-    return await generateAIBotReplyInner(opts, turn.signal);
+    // A fallback turn skips the tenant-day and conversation token caps (the per-turn cap still applies).
+    if (engineFallback) opts = { ...opts, engineFallback };
+    const result = await generateAIBotReplyInner(opts, turn.signal);
+    dropIfAborted(turn.signal, result, opts.conversationId);
+    return guardCardDetails(result, opts.conversationId);
   } catch (err) {
     if (isAbortError(err)) {
       throw Object.assign(new Error("aborted-by-newer-turn"), { status: 499, aborted: true });
@@ -1168,6 +1452,31 @@ async function resolveSessionKnowledge(opts: {
   }
 }
 
+/**
+ * The answer round's reasoning effort: AI_ANSWER_EFFORT when set, else none
+ * (the reply's own effort, unchanged). Off by default everywhere: "minimal" on
+ * dev (urban-e25) cut the median to ~9.4s and wrote non-words ("חמיש") and
+ * garbled descriptions.
+ */
+export function answerRoundEffort(env: NodeJS.ProcessEnv = process.env): "minimal" | "low" | "medium" | "high" | null {
+  const v = String(env.AI_ANSWER_EFFORT ?? "").trim();
+  return ["minimal", "low", "medium", "high"].includes(v) ? (v as any) : null;
+}
+
+/**
+ * The customer asked a colour or a size and no product search this turn asked
+ * for it: then "we don't have it" is about a search that never looked (urban-e29).
+ */
+export function attributeUnsearched(incoming: string, calls: Array<{ tool: string; args?: any }>): boolean {
+  const colours = askedColours(incoming);
+  const size = asksSize(incoming);
+  if (!colours.length && !size) return false;
+  // A product's variations (or the product itself) were read: its sizes and colours were checked.
+  if (calls.some((t) => /list_product_variations|\.get_product$|variant_information|inventory_status/.test(t.tool))) return false;
+  const queries = calls.filter((t) => PRODUCT_SEARCH_TOOL.test(t.tool)).map((t) => String(t.args?.query ?? "").toLowerCase());
+  return !queries.some((q) => colours.some((c) => q.includes(c)) || (size && /(?<![a-z])(?:xxs|xs|s|m|l|xl|xxl|\d{2})(?![a-z])/.test(q)));
+}
+
 async function buildSessionFactsBlock(opts: {
   tenantId: string;
   conversationId: string;
@@ -1175,7 +1484,7 @@ async function buildSessionFactsBlock(opts: {
   /** Role's required-knowledge fields, for per-turn language-aware resolution. */
   knowledgeFields?: Array<{ key: string; label: string }>;
   signal?: AbortSignal;
-}): Promise<string | undefined> {
+}): Promise<{ base: string | undefined; full: Promise<string | undefined> }> {
   const parts: string[] = [];
 
   // (1) Structured facts already extracted/persisted for this person.
@@ -1209,23 +1518,80 @@ async function buildSessionFactsBlock(opts: {
   // (3) Language-aware KEYED resolution of the role's required-knowledge fields.
   // Makes a Hebrew/any-language answer satisfy the (English-keyed) Knowledge
   // Ledger + Objective Engine so objectives actually progress. Fail-soft.
-  if (opts.knowledgeFields?.length && inboundMsgs.length) {
-    const resolved = await resolveSessionKnowledge({
+  // A model call: `base` (1, 2) is ready now, `full` adds (3) when it returns,
+  // so the turn's other judgement calls run beside it (dev 2026-10-27: three
+  // such calls in a row were 7 to 28s of every turn).
+  const base = parts.length ? parts.join("\n\n") : undefined;
+  const full = (async () => {
+    if (!opts.knowledgeFields?.length || !inboundMsgs.length) return base;
+    const resolved = await capped(resolveSessionKnowledge({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,
       fields: opts.knowledgeFields,
       inboundTexts: inboundMsgs,
       signal: opts.signal,
-    });
-    if (resolved.length) {
-      parts.push(
-        "## Facts established this conversation (keyed - treat as known, do NOT re-ask)\n" +
-          resolved.map((f) => `- ${f.key}: ${f.value}`).join("\n"),
-      );
-    }
-  }
+    }), [], "knowledge-resolve", opts.conversationId);
+    if (!resolved.length) return base;
+    const keyed =
+      "## Facts established this conversation (keyed - treat as known, do NOT re-ask)\n" +
+      resolved.map((f) => `- ${f.key}: ${f.value}`).join("\n");
+    return [base, keyed].filter(Boolean).join("\n\n");
+  })();
+  // Awaited later in the turn; an abort meanwhile must not surface as unhandled.
+  full.catch(() => undefined);
+  return { base, full };
+}
 
-  return parts.length ? parts.join("\n\n") : undefined;
+/**
+ * No payment-card details leave a turn (Smoovee prod 2026-11-15 06:44: the
+ * bot asked for the card's last four digits and wrote them into the
+ * escalation). A sentence asking for or repeating them is dropped from the
+ * reply; card digits in the escalation are masked. See card-details-guard.
+ */
+export function guardCardDetails<T extends Pick<AIBotReplyResult, "reply" | "escalation"> & { interimMessages?: string[] }>(r: T, conversationId: string): T {
+  const loc = (t: string) => (/[\u0590-\u05FF]/.test(t) ? "he" : "en") as "he" | "en";
+  let changed = false;
+  const fix = (t: string) => { const out = stripCardAsk(t, loc(t)); if (out !== t) changed = true; return out; };
+  const reply = typeof r.reply === "string" && r.reply ? fix(r.reply) : r.reply;
+  const interim = r.interimMessages?.map((m) => (typeof m === "string" ? fix(m) : m));
+  const escalation = r.escalation
+    ? { ...r.escalation, reason: redactCardDetails(String(r.escalation.reason ?? "")), ...(r.escalation.summary ? { summary: redactCardDetails(r.escalation.summary) } : {}) }
+    : r.escalation;
+  if (changed) console.warn(`[ai-bot] card-details guard: removed a sentence about card details conv=${conversationId}`);
+  return { ...r, reply, ...(interim ? { interimMessages: interim } : {}), escalation };
+}
+
+/** A store or system read: running it changes nothing, so an aborted turn that ran it committed nothing. */
+const READ_TOOL = /(?:^|\.)(?:list|get|search|find|check|lookup|read|count|describe|resolve)_|^__/;
+
+/**
+ * Did this turn already change something the customer must hear about (an
+ * escalation, an approval request, a write that ran)? Then its reply goes out
+ * even when a newer message aborted it; otherwise the newer turn answers.
+ */
+export function turnCommitted(r: Pick<AIBotReplyResult, "escalation" | "awaitingApproval" | "toolCallLog">): boolean {
+  if (r.escalation || r.awaitingApproval) return true;
+  return (r.toolCallLog ?? []).some((c) =>
+    !READ_TOOL.test(String(c.tool)) && (c.decision === "executed" || c.decision === "escalate" || c.decision === "awaiting_approval"));
+}
+
+/**
+ * A newer message aborted this turn while its reply was being checked
+ * (Smoovee prod 2026-11-15 06:44: "final gate failed: Request was aborted",
+ * and the unchecked draft still went out, beside the newer turn's reply; 06:47:
+ * a "בכיף 🙂" close answered a request). The catches around the checkers keep
+ * a customer from losing a reply to a checker bug, so they swallow the abort
+ * too: the abort is decided here, once, after the turn. Aborted and nothing
+ * committed: the reply is dropped (499), and the newer turn answers.
+ */
+export function dropIfAborted(signal: AbortSignal, r: Pick<AIBotReplyResult, "escalation" | "awaitingApproval" | "toolCallLog">, conversationId: string): void {
+  if (!signal.aborted) return;
+  if (turnCommitted(r)) {
+    console.warn(`[ai-bot] turn aborted after it committed an action: its reply is still sent conv=${conversationId}`);
+    return;
+  }
+  console.log(`[ai-bot] turn aborted while its reply was checked: reply dropped conv=${conversationId}`);
+  throw Object.assign(new Error("aborted-by-newer-turn"), { name: "AbortError", status: 499, aborted: true });
 }
 
 async function generateAIBotReplyInner(
@@ -1239,9 +1605,21 @@ async function generateAIBotReplyInner(
     sandbox?: { enabled: true; writes: "safe" | "real" };
     /** See generateAIBotReply. */
     startSkillId?: string | null;
+    /** See generateAIBotReply; already checked by onboardingTestFor. */
+    onboardingTest?: { actorUserId: string };
+    /** This turn answers for an engine turn (v3/v2) that threw: the budget's standing caps are skipped. */
+    engineFallback?: boolean;
   },
   signal: AbortSignal,
 ): Promise<AIBotReplyResult> {
+  // Where the turn's time goes (2026-10-25): milliseconds from the start of the
+  // turn to each milestone, on the ai.bot_turn audit as stageMs.
+  const turnStartedAt = Date.now();
+  const stageMs: Record<string, number> = {};
+  const markStage = (k: string) => { stageMs[k] = Date.now() - turnStartedAt; };
+  // The reply call's reasoning effort, switchable for an A/B without a code
+  // change (2026-10-26). Unset or invalid: the platform default (low).
+  const replyEffort = replyReasoningEffort(process.env.AI_REPLY_REASONING_EFFORT);
   const config = await prisma.aIAgent.findUnique({ where: { id: opts.aiAgentId } });
   if (!config || config.tenantId !== opts.tenantId) {
     throw Object.assign(new Error("AI Agent not found for tenant"), { status: 404 });
@@ -1262,7 +1640,7 @@ async function generateAIBotReplyInner(
       },
       awaitingApproval: null,
       toolCallLog: [],
-      modelUsed: config.model || getDefaultModel(),
+      modelUsed: resolveAgentModel(config.model),
       totalTokens: 0,
     };
   }
@@ -1290,6 +1668,7 @@ async function generateAIBotReplyInner(
   const budget = createTurnBudget({
     tenantId: opts.tenantId,
     conversationId: opts.conversationId,
+    engineFallback: opts.engineFallback === true,
   });
   try {
     await budget.preflight();
@@ -1312,7 +1691,7 @@ async function generateAIBotReplyInner(
         },
         awaitingApproval: null,
         toolCallLog: [],
-        modelUsed: config.model || getDefaultModel(),
+        modelUsed: resolveAgentModel(config.model),
         totalTokens: 0,
       };
     }
@@ -1337,16 +1716,14 @@ async function generateAIBotReplyInner(
       },
       awaitingApproval: null,
       toolCallLog: [],
-      modelUsed: config.model || getDefaultModel(),
+      modelUsed: resolveAgentModel(config.model),
       totalTokens: 0,
     };
   }
 
-  const messages = await prisma.message.findMany({
-    where: { conversationId: opts.conversationId, tenantId: opts.tenantId },
-    orderBy: { createdAt: "asc" },
-    take: 50,
-  });
+  // The LAST 50, oldest first (see conversation-history.service).
+  const messages = await loadRecentHistory<Awaited<ReturnType<typeof prisma.message.findMany>>[number]>(opts.tenantId, opts.conversationId);
+  markStage("history");
 
   // Pending approval lookup.
   let pendingApprovals: Array<{ id: string; tool: string }> = [];
@@ -1371,7 +1748,9 @@ async function generateAIBotReplyInner(
   try {
     const recentEmail = extractRecentEmail(messages);
     resolvedCustomerEmail = recentEmail || undefined;
-    const prefetch = await prefetchCrmContext(opts.tenantId, opts.conversationId, {
+    // No CRM lookup in the onboarding test: there is no customer behind it, and
+    // the prefetch writes tool rows.
+    const prefetch = opts.onboardingTest ? null : await prefetchCrmContext(opts.tenantId, opts.conversationId, {
       externalId: conversation.customerExternalId,
       email: recentEmail,
     });
@@ -1451,7 +1830,12 @@ async function generateAIBotReplyInner(
     /(reschedul|postpone|\bmove\b|cancel|book|schedule|לקבוע|לתאם|להזיז|לדחות|לבטל|לשנות|פגיש|דמו|demo|meeting)/i.test(
       opts.incomingMessage || "",
     );
-  const escalationGoalViable = (hasReachPath && customerEngaged) || schedulingIntentForGate;
+  // In a live chat the open conversation IS the way to reach the customer: a web
+  // chat shopper has no email or phone, so an engaged one was handed to a person
+  // at the 30-message soft cap mid-conversation (eval L01). The hard ceiling
+  // (2x the cap) still applies.
+  const liveChat = ["WEBCHAT", "SHOPIFY_LIVE_CHAT"].includes(String(conversation.channel ?? ""));
+  const escalationGoalViable = ((hasReachPath || liveChat) && customerEngaged) || schedulingIntentForGate;
 
   // Start of the CURRENT autonomous burst for the time-based escalation cap.
   // A burst is broken by a quiet gap (≥ BURST_RESET): a customer returning after
@@ -1516,37 +1900,6 @@ async function generateAIBotReplyInner(
     actionContractProgress,
   });
 
-  // ── KB retrieval - strategy-controlled, NOT regex ──────
-  let kbBlock: string | undefined;
-  // Which sources actually fed this answer. Recorded for the sandbox's "why did
-  // it answer this way?" panel: an operator debugging a wrong answer needs to
-  // know whether the employee read the right document or retrieved nothing at
-  // all, and guessing from the reply text is not good enough.
-  const knowledgeUsed: Array<{ title: string; sourceType: string | null }> = [];
-  if (shouldRetrieveKB(behaviorState, opts.incomingMessage)) {
-    try {
-      // Scoped to what THIS employee may read - see readableKnowledgeBaseIds.
-      // The live customer path, and the only caller that records gaps: a miss
-      // here is a real question this business could not answer.
-      const chunks = await retrieveRelevantChunks(
-        opts.tenantId, opts.incomingMessage, 5, opts.aiAgentId,
-        {
-          record: shouldRecordKnowledgeGap({ sandbox: !!opts.sandbox?.enabled, customerExternalId: conversation.customerExternalId, message: opts.incomingMessage }),
-          askerKey: opts.conversationId ?? null,
-        },
-      );
-      kbBlock = buildKnowledgeContext(chunks) || undefined;
-      for (const c of chunks as any[]) {
-        const title = String(c?.documentTitle ?? c?.title ?? "").trim();
-        if (title && !knowledgeUsed.some((k) => k.title === title)) {
-          knowledgeUsed.push({ title, sourceType: c?.sourceType ?? null });
-        }
-      }
-    } catch (err: any) {
-      console.warn("[ai-bot] Knowledge retrieval failed:", err.message);
-    }
-  }
-
   // ── Conversation memory (Task 5) - fact snapshot injected as ground truth ─
   const memory = buildConversationMemory({
     messages: messages.map((m) => ({
@@ -1598,7 +1951,7 @@ async function generateAIBotReplyInner(
     ? skillCtx.candidates.find((c) => c.id === skillCtx.openRun!.skillId && c.mode === "on")
     : undefined;
 
-  const sessionFactsBlock = await buildSessionFactsBlock({
+  const sessionFacts = await buildSessionFactsBlock({
     tenantId: opts.tenantId,
     conversationId: opts.conversationId,
     messages,
@@ -1616,7 +1969,8 @@ async function generateAIBotReplyInner(
     pendingApprovalsBlock: renderPendingApprovalsBlock(pendingApprovals),
     whatsappWindowBlock: followupFacts.whatsappWindowBlock,
     templatesBlock: followupFacts.templatesBlock,
-    sessionFactsBlock,
+    // The keyed facts join below, once their call returns (beside the plan context's).
+    sessionFactsBlock: sessionFacts.base,
   };
 
   // ── Grammatical address ────────────────────────────────
@@ -1748,6 +2102,8 @@ async function generateAIBotReplyInner(
       });
   // The one place cards are staged this turn, whichever store they come from.
   const productTurn = shopifyTurn ?? wooTurn;
+  // The conversation's language, for a store that reads products in one.
+  const conversationLang = (): "he" | "en" => detectLocale([...messages.map((m) => m.body || ""), opts.incomingMessage ?? ""]);
   // A web chat on a WooCommerce store's site: the product the visitor is
   // looking at, resolved against the store (Shopify's turn has its own block).
   if (!shopifyTurn && !ctxSlot.storefrontBlock) {
@@ -1757,6 +2113,91 @@ async function generateAIBotReplyInner(
     });
     if (block) ctxSlot.storefrontBlock = block;
   }
+  // CRM presence flags → Prospect State + Objective Engine. `crmBlock` is set
+  // only when the external CRM returned a record, so its absence is the
+  // authoritative "NEW_PROSPECT" signal (internal Contact rows don't count).
+  const crmFlags = {
+    hasLead: crmHasLead,
+    hasContact: !!crmBlock || crmHasLead || crmHasCustomer,
+    isCustomer: crmHasCustomer,
+  };
+
+  // SHARED BRAIN: assemble the per-turn plan context ONCE. The AI Employee (here)
+  // and the AI Copilot both call assemblePlanContext, so the objective engine sees
+  // identical inputs → an identical Current Plan. Execution mode is the only
+  // difference (the Employee acts; the Copilot recommends). See plan-context.service.
+  // Started now and awaited below: its judgement call runs beside the keyed
+  // session facts and the discovery extraction instead of after them (dev
+  // 2026-10-27). It reads the session facts without the keyed layer, which
+  // restates the customer messages its transcript already carries.
+  const planContextP = assemblePlanContext({
+    tenantId: opts.tenantId,
+    conversationId: opts.conversationId,
+    role: config.role,
+    agentId: config.id,
+    goal: (config as any).goal ?? null,
+    salesContext: config.salesContext,
+    customer: { channel: conversation.channel, externalId: conversation.customerExternalId },
+    crmFlags,
+    contextBlocks: {
+      customerBlock: ctxSlot.customerBlock,
+      crmBlock: ctxSlot.crmBlock,
+      memoryBlock: ctxSlot.memoryBlock,
+      sessionFactsBlock: ctxSlot.sessionFactsBlock,
+    },
+    messages,
+    signal,
+    // Skill selection rides the same judgement call (none offered → identical).
+    skills: skillCtx.candidates.length ? selectionCandidates(skillCtx) : undefined,
+    openSkillId: skillCtx.openRun?.skillId ?? null,
+  });
+  planContextP.catch(() => undefined);
+  // The product discovery's extraction, likewise started now (its own model call).
+  const discoveryPrefetch = productDiscoveryMayApply({ role: (config as any).role, productTurn: !!productTurn })
+    ? prefetchDiscoveryExtraction({ tenantId: opts.tenantId, conversationId: opts.conversationId })
+    : null;
+  discoveryPrefetch?.catch(() => undefined);
+
+  // The knowledge retrieval (a translation and an embedding, 1 to 3s) runs
+  // while those judgement calls are in flight: nothing before here reads it
+  // (dev 2026-10-27, the urban rerun).
+  // ── KB retrieval - strategy-controlled, NOT regex ──────
+  let kbBlock: string | undefined;
+  // Every source was weak, so the model was told it does not know (see NO_KNOWLEDGE_MATCH_BLOCK).
+  let noKnowledgeMatch = false;
+  // Which sources actually fed this answer. Recorded for the sandbox's "why did
+  // it answer this way?" panel: an operator debugging a wrong answer needs to
+  // know whether the employee read the right document or retrieved nothing at
+  // all, and guessing from the reply text is not good enough.
+  const knowledgeUsed: Array<{ title: string; sourceType: string | null }> = [];
+  if (shouldRetrieveKB(behaviorState, opts.incomingMessage)) {
+    try {
+      // Scoped to what THIS employee may read - see readableKnowledgeBaseIds.
+      // The live customer path, and the only caller that records gaps: a miss
+      // here is a real question this business could not answer.
+      const chunks = await retrieveRelevantChunks(
+        opts.tenantId, opts.incomingMessage, 5, opts.aiAgentId,
+        {
+          record: shouldRecordKnowledgeGap({ sandbox: !!opts.sandbox?.enabled, customerExternalId: conversation.customerExternalId, message: opts.incomingMessage }),
+          askerKey: opts.conversationId ?? null,
+        },
+      );
+      // The live customer path: a turn whose every source is weak gets no sources, only the "you do not know this" block.
+      kbBlock = buildKnowledgeContext(chunks, { dropWhenAllWeak: true }) || undefined;
+      noKnowledgeMatch = kbBlock === NO_KNOWLEDGE_MATCH_BLOCK;
+      markStage("knowledge");
+      for (const c of chunks as any[]) {
+        const title = String(c?.documentTitle ?? c?.title ?? "").trim();
+        if (title && !knowledgeUsed.some((k) => k.title === title)) {
+          knowledgeUsed.push({ title, sourceType: c?.sourceType ?? null });
+        }
+      }
+    } catch (err: any) {
+      console.warn("[ai-bot] Knowledge retrieval failed:", err.message);
+    }
+  }
+
+
   // Set later in the turn, read by runAdapterTool's gate below. Declared here
   // because the tool context closes over it and is built before the controller
   // runs; the closure reads it at call time, by which point it is resolved.
@@ -1773,7 +2214,16 @@ async function generateAIBotReplyInner(
   })();
 
   const agentToolCtx: AgentToolContext = {
-    sendShopifyProducts: productTurn?.sendShopifyProducts,
+    // The model names products by the key it was shown (PRODUCT_1), and the
+    // card staging takes the store's own id (eval e5: "no_products: pass the
+    // store's numeric product ids", and the model told the customer a technical
+    // fault stopped the card). Keys resolve here, as they do for store reads.
+    sendShopifyProducts: productTurn?.sendShopifyProducts
+      ? (args) => productTurn.sendShopifyProducts!({
+          ...args,
+          products: (args.products ?? []).map((p: any) => ({ ...p, productId: resolveProductRef(productEnvelope, p?.productId) as string })),
+        })
+      : undefined,
     tenantId: opts.tenantId,
     aiAgentId: config.id,
     conversationId: opts.conversationId,
@@ -1941,7 +2391,12 @@ async function generateAIBotReplyInner(
         return { ok: false, reason: "verification_failed" };
       }
     },
-    runAdapterTool: async ({ toolFunctionName, args }) => {
+    runAdapterTool: async ({ toolFunctionName, args: rawArgs }) => {
+      // A product the model knows only by its key (PRODUCT_1) is called by its
+      // real id, before any gate reads the arguments.
+      const args: Record<string, unknown> = rawArgs && typeof (rawArgs as any).product_id === "string"
+        ? { ...rawArgs, product_id: resolveProductRef(productEnvelope, (rawArgs as any).product_id) }
+        : rawArgs;
       // ── Resolved-flow gate ───────────────────────────────────────────
       // The flow controller decided this turn's move from verified facts. This
       // is what makes that decision binding rather than advisory: a critical
@@ -1994,16 +2449,72 @@ async function generateAIBotReplyInner(
           return { ok: false as const, reason: gate.reason };
         }
       }
+      // The web chat's cross-sell is composed here from the store's own reads,
+      // not a store endpoint (woo-chat-turn.service).
+      if (toolFunctionName === WOO_COMPLEMENTARY_TOOL.function.name) {
+        if (!wooTurn?.suggestComplementary) return { ok: false as const, reason: "complementary products are off for this widget" };
+        // Once per product, whoever offers it: this call, "אני לוקח", or Add to cart.
+        const anchorId = String((args as Record<string, any>)?.product_id ?? "").trim();
+        if (/^\d{1,12}$/.test(anchorId) && !(await claimCrossSell(opts.conversationId, anchorId))) {
+          return { ok: false as const, reason: "the add-ons for this product were already offered in this conversation; do not offer them again" };
+        }
+        const out = await wooComplementaryProducts(opts.tenantId, anchorId, undefined, { exclude: wooTurn.shown.map((p) => p.productId) });
+        if (out.ok) console.log(`[ai-bot][cross-sell] woocommerce anchor=${anchorId} linked=${out.sources.linked} otherKinds=${out.sources.otherKinds}`);
+        // Nothing to offer: the once is not spent.
+        if (!out.ok || !out.result.length) await releaseCrossSell(opts.conversationId, anchorId);
+        return out.ok ? { ok: true as const, result: out.result } : out;
+      }
 
       // A budget the conversation already established is applied to the SEARCH,
       // not to the prose about the search. See enrichProductSearchArgs.
-      const effectiveArgs = await enrichProductSearchArgs({
+      let effectiveArgs = await enrichProductSearchArgs({
         tenantId: opts.tenantId,
         conversationId: opts.conversationId,
         toolName: toolFunctionName,
         args: args as Record<string, any>,
       });
-      const result = await executeAdapterTool({
+      // These search fixes are the store's, on every channel. They used to
+      // need the web chat's card turn, so on WhatsApp none of them ran
+      // (Smoovee prod 2026-11-13: "אליס ואלכסה כמה זה" searched as "alice",
+      // "alexa" in the Hebrew catalogue, no retry, "not found").
+      //
+      // The conversation's language for a store that reads in one (WPML: the
+      // Hebrew catalogue's names and prices, Smoovee 2026-11-08). The adapter
+      // ignores it unless the connection names a store language.
+      if (/^woocommerce\.(list_products|get_product|list_product_variations)$/.test(toolFunctionName)) {
+        effectiveArgs = { ...effectiveArgs, lang: conversationLang() };
+      }
+      // The customer's own Hebrew words ride along when the model searched in
+      // Latin; the adapter uses them only on a store whose catalogue is Hebrew.
+      // So do they when the model's Hebrew query names nothing ("משטח" for
+      // "סמובי אלכסה שחור", Smoovee prod 2026-11-14 19:18).
+      if (toolFunctionName === "woocommerce.list_products" && (!/[א-ת]/.test(String(effectiveArgs?.query ?? "")) || genericStoreQuery(effectiveArgs?.query))) {
+        const own = customerSearchQuery(messages as any[], opts.incomingMessage, effectiveArgs?.query);
+        if (own && /[א-ת]/.test(own)) effectiveArgs = { ...effectiveArgs, customer_query: own };
+      }
+      // A base size the customer gave: the store picks what fits it (Smoovee
+      // 2026-11-08: 40 x 20 was offered 31 x 41 while 23 x 40 fits).
+      if (toolFunctionName === "woocommerce.list_products") {
+        const sizes = baseSizesAsked(messages as any[], opts.incomingMessage);
+        if (sizes.length) effectiveArgs = { ...effectiveArgs, fits_cm: sizes[0], fits_cm_all: sizes };
+      }
+      // The person the customer is shopping for goes with every store search
+      // (urban replay 2026-10-28: "אקססורי חמוד" after "מתנה לבת זוגג שלי" was
+      // searched for no one). The model's own audience stands.
+      if (toolFunctionName === "woocommerce.list_products" && effectiveArgs?.audience == null) {
+        const audience = conversationAudience(messages as any[], opts.incomingMessage);
+        if (audience) effectiveArgs = { ...effectiveArgs, audience };
+      }
+      // So does the colour a refinement leaves unsaid ("משהו מכותנה" after "חולצה לבנה", urban-e32).
+      if (toolFunctionName === "woocommerce.list_products" && typeof effectiveArgs?.query === "string") {
+        const modelQuery = effectiveArgs.query;
+        const colour = carriedColour(messages as any[], opts.incomingMessage, modelQuery);
+        if (colour) effectiveArgs = { ...effectiveArgs, query: `${colour} ${modelQuery}` };
+        // "מעיל" is the whole Jackets & Coats category, ranked by "coat" (urban replay, 2026-10-28).
+        const broad = broadKind(opts.incomingMessage, modelQuery);
+        if (broad) effectiveArgs = { ...effectiveArgs, ...broad };
+      }
+      let result = await executeAdapterTool({
         tenantId: opts.tenantId,
         conversationId: opts.conversationId,
         contactId: contactRow?.id,
@@ -2013,8 +2524,36 @@ async function generateAIBotReplyInner(
         // customer/order tools are authorized against the conversation's
         // authenticated sender identity (P0 cross-customer guard). Typed
         // phones/emails/order numbers in chat can never widen this.
-        accessScope: "customer",
+        // The onboarding test is the one exception: the OWNER is testing their
+        // own store, so it reads as them and they are the actor of record.
+        accessScope: opts.onboardingTest ? "internal" : "customer",
+        ...(opts.onboardingTest ? { actingFor: { userId: opts.onboardingTest.actorUserId, reason: "onboarding_test" } } : {}),
       });
+      // An empty store search, retried once in the customer's own words: the
+      // model's translation can drop what names the product (Smoovee
+      // 2026-11-08: "דגם לתמי 4" searched as "plate"). The search stays the
+      // store's; only its words change.
+      // A result found only in product copy counts as empty here: the model's
+      // "plate" matched two other surfaces' spec label "Plate: Perspex".
+      const copyOnly = (l: unknown) => Array.isArray(l) && l.length > 0 && l.every((p: any) => p?.matched_in === "description");
+      if (toolFunctionName === "woocommerce.list_products" && result.ok && Array.isArray((result as any).result)
+        && ((result as any).result.length === 0 || copyOnly((result as any).result)) && !effectiveArgs?.include && !effectiveArgs?.category) {
+        const own = customerSearchQuery(messages as any[], opts.incomingMessage, effectiveArgs?.query);
+        if (own) {
+          const again = await executeAdapterTool({
+            tenantId: opts.tenantId,
+            conversationId: opts.conversationId,
+            contactId: contactRow?.id,
+            toolFunctionName,
+            args: { ...effectiveArgs, query: own, kind: undefined, rank: undefined, customer_query: undefined },
+            // The same scope as the search it retries.
+            accessScope: opts.onboardingTest ? "internal" : "customer",
+            ...(opts.onboardingTest ? { actingFor: { userId: opts.onboardingTest.actorUserId, reason: "onboarding_test" } } : {}),
+          });
+          console.log(`[ai-bot] empty product search: retried in the customer's words count=${Array.isArray((again as any).result) ? (again as any).result.length : -1} conv=${opts.conversationId}`);
+          if (again.ok && Array.isArray((again as any).result) && (again as any).result.length) result = again;
+        }
+      }
       // Fire-and-forget notification emit on success only. The classify
       // helper maps refund/discount/meeting tool names to SystemEvents;
       // anything else returns null and skips. Wrapped in tryEmit() so a
@@ -2070,6 +2609,12 @@ async function generateAIBotReplyInner(
       } catch (err: any) {
         console.warn("[ai-bot] notification emit failed:", err?.message);
       }
+      // An empty search is not "we don't have it" (eval e5 S1: "אין לנו מעילים
+      // במלאי" with six coats in stock). The model reads the empty result with
+      // this, so it says it could not find it, never that the store lacks it.
+      if (result.ok && Array.isArray((result as any).result) && (result as any).result.length === 0 && PRODUCT_SEARCH_TOOL.test(toolFunctionName)) {
+        return { ...result, note: EMPTY_SEARCH_NOTE } as typeof result;
+      }
       return result;
     },
   };
@@ -2095,168 +2640,17 @@ async function generateAIBotReplyInner(
   // Custom API tools and DB queries, only those on the employee's allowlist.
   tools.push(...(await customToolDefinitions(opts.tenantId, config.id)));
 
-  // Snapshot of what the model was actually offered, for diagnostics.
-  const toolsOffered: string[] = (tools as any[])
-    .map((t) => t?.function?.name)
-    .filter((n): n is string => typeof n === "string");
+  // The tools later stages took OFF the surface, by stage, for the audit. A
+  // stock question with no stock tool behind it is otherwise invisible: the
+  // transcript of "no tool was called" and "no tool was offered" is the same.
+  const surfaceDrops: { allowedActions?: string[]; policy?: string[]; otherStore?: string[]; shippingQuestion?: string[]; cap?: string[] } = {};
 
-  // ── Adapter framework tools ── (only for tenants with the integration CONNECTED)
-  try {
-    const connectedSlugs = new Set<string>();
-    const configBySlug = new Map<string, any>();
-    const tiRows: any[] = await prisma.tenantIntegration.findMany({
-      where: { tenantId: opts.tenantId, status: "CONNECTED" },
-      include: { integration: true },
-    });
-    // A Shopify connection that nobody is paying Shopify for is not a
-    // connection the model may see.
-    //
-    // Dropping it from `connectedSlugs` removes its tools from the SURFACE, not
-    // merely from dispatch. Offering a tool that will refuse is a mistake this
-    // codebase has already paid for once: the model picks the tool it was
-    // shown, spends a turn on it, and reports a failure to the customer. The
-    // dispatch path is gated too (loadConnection), but the model should never
-    // be told the option exists.
-    const shopifyConnected = tiRows.some((ti) => ti.integration?.slug === "shopify");
-    // The SET of Shopify capabilities Shopify has actually funded, not a
-    // boolean. A merchant funded only for catalogue sync must be offered the
-    // catalogue tools and none of the order or refund tools, so the surface is
-    // filtered per tool below rather than per provider here.
-    const shopifyCaps = new Set<string>(
-      shopifyConnected ? (await getShopifyAuthorization(opts.tenantId)).capabilities : [],
-    );
-    for (const ti of tiRows) {
-      const s = ti.integration?.slug;
-      if (!s) continue;
-      if (s === "shopify" && shopifyCaps.size === 0) continue;
-      connectedSlugs.add(s);
-      configBySlug.set(s, ti.config || {});
-    }
-    // Governance set for adapter tools. Key: `${integrationSlug}:${catalogToolSlug}`.
-    // Built from the SAME guest-list the governed `integration_<slug>` path uses
-    // (AgentToolPermission.isAllowed + TenantTool.isEnabled + CONNECTED +
-    // allowedModes), so the autonomous bot never surfaces an adapter tool the
-    // operator hasn't enabled for THIS agent. Without this, every tool of every
-    // connected integration would leak in regardless of the marketplace toggle.
-    // The one shared query (grants + enabled + CONNECTED + the employee's
-    // allowlist), AUTO surface only.
-    let allowedAdapterTools = new Set<string>();
-    try {
-      allowedAdapterTools = await allowedIntegrationToolKeys(opts.tenantId, config.id, { mode: "AUTO" });
-    } catch (err: any) {
-      console.warn("[ai-bot] adapter tool permission load failed:", err?.message);
-    }
+  // ── Adapter framework tools ── (see tool-surface-adapters.ts)
+  tools.push(...(await buildAdapterToolSurface(opts.tenantId, config.id)));
 
-    // Slugs whose adapter tools accept a `table`/`collection` arg and benefit
-    // from a tenant-curated table list with per-table notes appended to the
-    // tool description (so the AI knows what each table is and when to use it).
-    const DB_SLUGS = new Set(["postgresql", "mongodb", "aws_rds"]);
-    for (const adapter of listAdapters()) {
-      // Adapter slug IS the catalog slug. A translation map used to live here
-      // for postgres/postgresql, which papered over the mismatch on the tool
-      // SURFACE while executeAdapterTool - which has no such map - still failed
-      // every call with not_connected. The adapter was renamed instead.
-      const catalogSlug = adapter.slug;
-      if (!connectedSlugs.has(catalogSlug)) continue;
-      const cfg = configBySlug.get(catalogSlug) || {};
-      const reads: string[] = Array.isArray(cfg.allowReads) ? cfg.allowReads : [];
-      const writes: string[] = Array.isArray(cfg.allowWrites) ? cfg.allowWrites : [];
-      const enabled = Array.from(new Set([...reads, ...writes]));
-      const tableNotes: Record<string, { description?: string; whenToUse?: string }> =
-        (cfg.tableNotes && typeof cfg.tableNotes === "object") ? cfg.tableNotes : {};
-      const tablesBlock =
-        DB_SLUGS.has(adapter.slug) && enabled.length > 0
-          ? "\n\nTABLES AVAILABLE:\n" +
-            enabled.map((q) => {
-              const n = tableNotes[q] || {};
-              const parts: string[] = [`- ${q}`];
-              if (reads.includes(q) && writes.includes(q)) parts.push("(read+write)");
-              else if (writes.includes(q)) parts.push("(write)");
-              else parts.push("(read-only)");
-              if (n.description) parts.push(`- ${n.description}`);
-              if (n.whenToUse) parts.push(`[USE WHEN: ${n.whenToUse}]`);
-              return parts.join(" ");
-            }).join("\n")
-          : "";
-      // Capability freshness: the surface is built from VERIFIED capabilities.
-      // If this connection's capability snapshot is stale (or was never
-      // taken - pre-existing connections), re-probe in the background so the
-      // next turn gates on current provider truth instead of data that could
-      // have drifted since connect. Non-blocking on purpose: this turn still
-      // uses the last KNOWN state, which the OAuth-callback probe seeds at
-      // connect time for new stores.
-      if (typeof adapter.validate === "function" && !capabilityStateIsFresh(cfg)) {
-        void refreshCapabilityState({
-          tenantId: opts.tenantId,
-          slug: catalogSlug,
-        }).catch((err: any) =>
-          console.warn(`[ai-bot] capability refresh failed for ${catalogSlug}:`, err?.message));
-      }
-      for (const def of adapter.tools()) {
-        // Governance gate (parity with the governed `integration_<slug>` path):
-        // surface this tool ONLY if it is enabled for the tenant AND allowed for
-        // THIS agent. `def.name` is `<provider>.<toolSlug>`; the catalog tool
-        // slug is the part after the dot.
-        const toolSlug = def.name.includes(".") ? def.name.slice(def.name.indexOf(".") + 1) : def.name;
-        if (!allowedAdapterTools.has(`${catalogSlug}:${toolSlug}`)) continue;
-        // Capability gate: never offer a tool the shop cannot execute. When a
-        // provider proved a scope missing ("requires merchant approval"), the
-        // framework persists it on config.missingScopes - offering the tool
-        // anyway would let the model open an approval that can never run
-        // (exactly the Matan coupon HITL). State self-heals on re-connect or
-        // a passing integration test.
-        if (toolBlockedByMissingScopes(def, missingScopesFromConfig(cfg))) continue;
-        // Capability gate, part two: the provider's OWN verdict. A tool
-        // declared `unsupported` throws the moment it is called, so offering it
-        // buys nothing and costs a real conversation - the model picks it,
-        // promises the customer, and is refused at dispatch. This was live on
-        // 2026-08-26: shopify.edit_order was offered, chosen for a colour swap,
-        // denied, and the customer was escalated to a human for something the
-        // store could actually do.
-        if (toolCannotExecute(def)) {
-          console.log(`[ai-bot][tool-surface] hiding ${def.name}: provider declares it unsupported`);
-          continue;
-        }
-        // Capability gate, part three: a tool that needs a store extension is
-        // offered only where the extension was seen (cached per store; an
-        // unknown store is probed in the background and the tool waits).
-        if (def.name === SHIPMENT_TRACKING_TOOL && !(await shipmentTrackingVisible(String(cfg.storeUrl ?? "")))) {
-          console.log(`[ai-bot][tool-surface] hiding ${def.name}: the store has no Shipment Tracking extension (or it is not known yet)`);
-          continue;
-        }
-        // Entitlement gate, per TOOL. Which Shopify entitlement a tool needs is
-        // policy (shopify-capability-map), and a merchant funded for one group
-        // must not be offered another: catalogue sync does not buy order
-        // history, and neither buys refunds. An unclassified Shopify tool maps
-        // to null and is hidden, so a tool added later cannot ride in on an
-        // unrelated entitlement.
-        if (catalogSlug === "shopify") {
-          const need = shopifyCapabilityForTool(def.name);
-          if (!need || !shopifyCaps.has(need)) {
-            console.log(
-              `[ai-bot][tool-surface] hiding ${def.name}: ${need ?? "unclassified"} not funded by Shopify`,
-            );
-            continue;
-          }
-        }
-        tools.push({
-          type: "function",
-          function: {
-            name: def.name,
-            description:
-              `${def.description}\n\nWHEN TO USE: ${def.whenToUse}` +
-              (def.whenNotToUse ? `\n\nDO NOT USE: ${def.whenNotToUse}` : "") +
-              (def.sideEffects ? `\n\nSIDE EFFECTS: ${def.sideEffects}` : "") +
-              (def.idempotencyNotes ? `\n\nIDEMPOTENCY: ${def.idempotencyNotes}` : "") +
-              tablesBlock,
-            parameters: def.parameters,
-          },
-        });
-      }
-    }
-  } catch (err: any) {
-    console.warn("[ai-bot] adapter tool surface failed:", err?.message);
-  }
+  // The web chat's "suggest complementary products" (off unless the widget
+  // turned it on). Its gate is the employee's WooCommerce allowlist.
+  if (wooTurn?.suggestComplementary) tools.push(WOO_COMPLEMENTARY_TOOL as any);
 
   // ── Unified semantic lead/contact creation ──
   // Collapse every vendor's raw create path (adapter `<slug>.create_record` /
@@ -2311,7 +2705,13 @@ async function generateAIBotReplyInner(
   }
 
   // SINGLE filter - replaces the legacy stripCreateLead/Contact + pendingApprovals filters.
-  tools = filterToolsByAllowedActions(tools, behaviorState);
+  {
+    const before = (tools as any[]).map((t) => String(t?.function?.name ?? ""));
+    tools = filterToolsByAllowedActions(tools, behaviorState);
+    const kept = new Set((tools as any[]).map((t) => String(t?.function?.name ?? "")));
+    const gone = before.filter((n) => !kept.has(n));
+    if (gone.length) surfaceDrops.allowedActions = gone;
+  }
 
   // Diagnostic: surfaced scheduling tools + contract-gate state, so a missing
   // reschedule/cancel is observable instead of inferred.
@@ -2369,6 +2769,7 @@ async function generateAIBotReplyInner(
         `[ai-bot] surface/policy disagreement - dropped ${dropped.length} tool(s) the dispatch gate would deny: ` +
           dropped.map((d) => `${d.name} (${d.reason})`).join("; "),
       );
+      surfaceDrops.policy = dropped.map((d) => `${d.name} (${d.reason})`);
       const keepNames = new Set(decisions.filter((d) => d.keep).map((d) => d.name));
       tools = (tools as any[]).filter((t) => keepNames.has(t?.function?.name));
     }
@@ -2379,7 +2780,22 @@ async function generateAIBotReplyInner(
   // On a web chat whose cards come from the WooCommerce store (W9), the
   // Shopify catalogue is not this conversation's store: its search would hand
   // the model ids that are not on the shelf the widget sits on.
-  tools = withoutOtherStoreTools(tools as any[], wooTurn);
+  {
+    const before = (tools as any[]).map((t) => String(t?.function?.name ?? ""));
+    tools = withoutOtherStoreTools(tools as any[], wooTurn);
+    const kept = new Set((tools as any[]).map((t) => String(t?.function?.name ?? "")));
+    const gone = before.filter((n) => !kept.has(n));
+    if (gone.length) surfaceDrops.otherStore = gone;
+  }
+  // A shipping / delivery / pickup question is answered from the store's
+  // policy, never with products (P3, Tehila 2026-11-05: "וכמה עולה שליח עד
+  // הבית" got three scarves): no product search on this turn.
+  if (wooTurn && shippingQuestion(opts.incomingMessage)) {
+    const SEARCH = new Set(["woocommerce.list_products", "woocommerce.complementary_products"]);
+    const before = (tools as any[]).length;
+    tools = (tools as any[]).filter((t) => !SEARCH.has(String(t?.function?.name ?? ""))) as typeof tools;
+    if ((tools as any[]).length !== before) surfaceDrops.shippingQuestion = [...SEARCH];
+  }
 
   // ── Hard cap: OpenAI rejects a tools array longer than 128 ──
   //
@@ -2427,6 +2843,7 @@ async function generateAIBotReplyInner(
     const room = Math.max(0, OPENAI_MAX_TOOLS - builtIns.length);
     const dropped = integrations.slice(room);
     if (dropped.length) {
+      surfaceDrops.cap = dropped.map(nameOf);
       console.error(
         `[ai-bot] tool surface ${(tools as any[]).length} exceeds OpenAI's ${OPENAI_MAX_TOOLS}-tool limit ` +
           `for tenant=${opts.tenantId} agent=${config.id}. Dropping ${dropped.length} integration tool(s) ` +
@@ -2439,6 +2856,11 @@ async function generateAIBotReplyInner(
       return an < bn ? -1 : an > bn ? 1 : 0;
     });
   }
+
+  // The onboarding test answers; it never acts. Only reads stay on the surface,
+  // so no write, action or approval-gated tool can be chosen - and nothing can
+  // reach the orchestrator's approval path.
+  if (opts.onboardingTest) tools = readOnlySurface(tools as any[]) as typeof tools;
 
   let toolFunctionNames: string[] = (tools as any[])
     .map((t) => t?.function?.name)
@@ -2471,40 +2893,10 @@ async function generateAIBotReplyInner(
     console.warn("[ai-bot] stage resolution failed (non-fatal):", err?.message);
   }
 
-  // CRM presence flags → Prospect State + Objective Engine. `crmBlock` is set
-  // only when the external CRM returned a record, so its absence is the
-  // authoritative "NEW_PROSPECT" signal (internal Contact rows don't count).
-  const crmFlags = {
-    hasLead: crmHasLead,
-    hasContact: !!crmBlock || crmHasLead || crmHasCustomer,
-    isCustomer: crmHasCustomer,
-  };
-
-  // SHARED BRAIN: assemble the per-turn plan context ONCE. The AI Employee (here)
-  // and the AI Copilot both call assemblePlanContext, so the objective engine sees
-  // identical inputs → an identical Current Plan. Execution mode is the only
-  // difference (the Employee acts; the Copilot recommends). See plan-context.service.
-  const planContext = await assemblePlanContext({
-    tenantId: opts.tenantId,
-    conversationId: opts.conversationId,
-    role: config.role,
-    agentId: config.id,
-    goal: (config as any).goal ?? null,
-    salesContext: config.salesContext,
-    customer: { channel: conversation.channel, externalId: conversation.customerExternalId },
-    crmFlags,
-    contextBlocks: {
-      customerBlock: ctxSlot.customerBlock,
-      crmBlock: ctxSlot.crmBlock,
-      memoryBlock: ctxSlot.memoryBlock,
-      sessionFactsBlock: ctxSlot.sessionFactsBlock,
-    },
-    messages,
-    signal,
-    // Skill selection rides the same judgement call (none offered → identical).
-    skills: skillCtx.candidates.length ? selectionCandidates(skillCtx) : undefined,
-    openSkillId: skillCtx.openRun?.skillId ?? null,
-  });
+  // Started beside the keyed session facts and the discovery extraction (above);
+  // the keyed facts join the context here, before anything reads them.
+  const [planContext, fullSessionFacts] = await Promise.all([planContextP, sessionFacts.full]);
+  ctxSlot.sessionFactsBlock = fullSessionFacts;
   const committedActionTools = planContext.completedActionTools;
   const priorGoal = planContext.priorGoal;
   const wizardFacts = planContext.wizardFacts;
@@ -2547,6 +2939,12 @@ async function generateAIBotReplyInner(
     .map((t) => t?.function?.name)
     .filter((n): n is string => typeof n === "string");
 
+  // What the model was actually offered: the FINAL surface, after the adapter
+  // tools joined and every filter above ran. This used to be a snapshot taken
+  // before the adapter tools were added, so the sandbox's "tools offered"
+  // never listed a woocommerce.* or shopify.* tool even when the model had it.
+  const toolsOffered: string[] = [...toolFunctionNames];
+
   // Business skills for the prompt (undefined → the prompt is exactly what it
   // was before skills existed). Watch runs never reach the prompt.
   // Step state = the open run's own trace (what the bot did, incl. reused
@@ -2567,7 +2965,14 @@ async function generateAIBotReplyInner(
       .join("\n"),
   });
 
+  // A shopper choosing a product, whatever the persona (Tehila 2026-11-02:
+  // a support employee asked for "issue, environment" on "איזה מוצר מתאים לי?").
+  const shoppingTurn = detectShoppingTurn(
+    [...(messages as any[]).filter((m) => m.direction === "INBOUND").slice(-2).map((m) => String(m.body ?? "")), opts.incomingMessage ?? ""],
+    toolFunctionNames.some((n) => PRODUCT_SEARCH_TOOL.test(n)),
+  );
   const promptOpts: BuildPromptOpts = {
+    shoppingTurn,
     behaviorState,
     agent: toAgentRecord(config),
     context: ctxSlot,
@@ -2637,6 +3042,32 @@ async function generateAIBotReplyInner(
   // real product tool is offered, force the search this turn; when ready but
   // the tool is absent, steer to an honest handoff instead of a fake search.
   let discoveryForceTool: string | null = null;
+  // Discovery first (the employee's style.discoveryFirst, Omer 2026-11-23): a vague product ask gets a question or two
+  // before any product; no search is forced or run for it until the customer gives a style or an attribute.
+  // Across the conversation (2026-11-23, Medina rehearsal): held until she has given a style or an attribute AND
+  // answered enough times; a bare price ask or another question while it holds gets no search and no card.
+  const discovery = discoveryState((config as any).style, opts.incomingMessage ?? "", (messages as any[]).filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? "")).slice(-12));
+  const discoveryHoldNow = discovery.hold;
+  const discoveryNoCards = discovery.noCards;
+  if (discoveryNoCards && !discoveryHoldNow) console.log(`[ai-bot][discovery-first] no search or card this turn (${discovery.why}) conv=${opts.conversationId}`);
+  if (discoveryHoldNow) {
+    chatMessages.push({ role: "system", content: "Discovery first (the business's setting): the customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO products yet: no search, no product, no card, no price. Once they give a style or a detail, search and show." });
+    console.log(`[ai-bot][discovery-first] holding the search for a vague ask conv=${opts.conversationId}`);
+    // No product tool is offered while it holds: the model cannot search and describe what it found.
+    tools = withoutHeldTools(tools as any[]) as any;
+    toolFunctionNames = toolFunctionNames.filter((n) => !HELD_TOOL.test(n));
+    // What the model was offered, as the audit reports it: the held surface.
+    toolsOffered.splice(0, toolsOffered.length, ...toolFunctionNames);
+  }
+  let discoveryPreSearch: { tool: string; args: Record<string, unknown> } | null = null;
+  // This turn answers a question about a product the customer named: the
+  // reply is the model's answer, with the product attached (not replaced).
+  let discoveryLookup = false;
+  // A recommendation search this turn (discovery "execute"): only then may
+  // cards go out for products the reply does not name.
+  let discoveryRecommend = false;
+  // Store ids the customer's asked colour rules out (their variations lack it).
+  const colourMisses = new Set<string>();
   // Canonical typed product envelope for this turn (set when a Shopify product
   // search runs); drives deterministic grounded rendering of the final reply.
   let productEnvelope: ProductSearchEnvelope | null = null;
@@ -2657,7 +3088,22 @@ async function generateAIBotReplyInner(
     console.warn("[ai-bot] catalogue facets failed (non-fatal):", err?.message);
   }
 
-  try {
+  // A support turn (a fault, setting up, an order, a return) is not a
+  // discovery turn: no forced store search and no carousel (Demo 2026-11-10).
+  const supportAsk = supportTurn(opts.incomingMessage);
+  if (supportAsk && wooTurn) console.log(`[ai-bot][support-turn] no product pre-search or forced search conv=${opts.conversationId}`);
+  // Steps asked for (how to install, set up, connect): a short numbered list,
+  // one step per line (Omer 2026-11-10: the knowledge and the employee rule
+  // both ask for it; the reply came out as one paragraph).
+  if (stepsAsked(opts.incomingMessage)) {
+    chatMessages.push({
+      role: "system",
+      content: replyLocale.startsWith("he")
+        ? "הלקוח ביקש שלבים. ענו ברשימה ממוספרת קצרה: \"1.\" עד לכל היותר \"6.\", כל שלב בשורה משלו, עד כ-15 מילים לשלב. מותרת שורת פתיחה קצרה אחת ושאלה קצרה אחת בסוף. בלי פסקה מסביב."
+        : "The customer asked for steps. Answer as a short numbered list: \"1.\" to at most \"6.\", one step per line, about 15 words each. One short lead-in line and one short closing question at most. No surrounding paragraph.",
+    });
+  }
+  if (!supportAsk) try {
     const disc = await runProductDiscoveryTurn({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,
@@ -2665,16 +3111,46 @@ async function generateAIBotReplyInner(
       role: (config as any).role,
       availableToolNames: toolFunctionNames,
       incomingMessageId: (contactRow as any)?.lastInboundMessageId ?? null,
+      incomingMessage: opts.incomingMessage ?? null,
+      prefetched: discoveryPrefetch,
     });
     if (disc.active && disc.snapshot) {
       chatMessages.push({ role: "system", content: disc.snapshot });
-      if (disc.decision?.kind === "execute") {
+      chatMessages.push({
+        role: "system",
+        content: buildBudgetRule(messages.filter((m: any) => m.direction === "OUTBOUND"), disc.decision?.kind === "lookup"),
+      });
+      if (disc.decision?.kind === "lookup") {
+        // The named product's stock / size / price: the first round calls the
+        // store, so the answer is a live one and never a question back.
         discoveryForceTool = disc.decision.tool;
+        discoveryLookup = true;
+        // Shopify's variant_information has its own directive below.
+        if (disc.decision.tool.startsWith("woocommerce.")) {
+          chatMessages.push({ role: "system", content: buildWooLookupDirective(disc.decision.inquiry, replyLocale) });
+        }
+        console.log(`[ai-bot][discovery] lookup inquiry=${disc.decision.inquiry} tool=${disc.decision.tool} conv=${opts.conversationId}`);
+      } else if (disc.decision?.kind === "execute" && !discoveryNoCards) {
+        discoveryRecommend = true;
+        discoveryForceTool = disc.decision.tool;
+        // Latency (a), behind AI_PRESEARCH (on by default only on dev): the
+        // forced round only writes this call, so the turn writes it instead,
+        // from the category the customer gave, and the model answers in one
+        // round. Not when anyone was named it is for ("לגבר", "לאשתי"): the
+        // model passes the audience.
+        // Nor when the message asks a colour or a size (urban-e29: "יש לכם חולצה
+        // לבנה?" became {"query":"shirts"} and the white shirt was never found):
+        // the model's own call carries them into the attribute search.
+        if (preSearchEnabled() && disc.decision.query && !mentionsAudience(messages as any[], opts.incomingMessage)
+          && !askedColours(opts.incomingMessage ?? "").length && !asksSize(opts.incomingMessage ?? "")) {
+          discoveryPreSearch = { tool: disc.decision.tool, args: { query: disc.decision.query, per_page: 10 } };
+        }
         chatMessages.push({
           role: "system",
           content:
             `Enough information exists to search. Call ${disc.decision.tool} NOW. ` +
-            `The query argument matches product TITLE and is in ENGLISH, so set it to the English category noun ONLY ("snowboard") and put nothing else in it - no price, no colour, no Hebrew. ` +
+            // Not yet known: English, as before (an English catalogue must not regress); the empty-search note then tries the other language.
+            searchQueryInstruction((await cachedTitlesLanguage(opts.tenantId, disc.decision.tool).catch(() => null)) ?? "en") +
             // This used to end "apply budget/length/flex yourself when choosing
             // which products to present", which was the only option back when
             // the tool took a query and nothing else. It is now the bug: a
@@ -2811,7 +3287,8 @@ async function generateAIBotReplyInner(
           contactId: contactRow?.id,
           toolFunctionName: tool,
           args,
-          accessScope: "customer",
+          accessScope: opts.onboardingTest ? "internal" : "customer",
+          ...(opts.onboardingTest ? { actingFor: { userId: opts.onboardingTest.actorUserId, reason: "onboarding_test" } } : {}),
         });
         if (!r.ok) throw new Error(r.reason);
         return r.result;
@@ -2871,14 +3348,11 @@ async function generateAIBotReplyInner(
   // model still sees the same instruction - just once, in the system
   // prompt - so behavior is unchanged.
 
-  for (const m of messages) {
-    if (!m.body?.trim()) continue;
-    if ((m as any).messageType === "system") continue;
-    chatMessages.push({
-      role: m.direction === "INBOUND" ? "user" : "assistant",
-      content: m.body,
-    });
-  }
+  // The workspace's own zone; with no business hours set it reads "UTC", and
+  // these are Israeli shops, so the default zone stands in.
+  const zone = await tenantTimeZone(opts.tenantId).catch(() => "UTC");
+  const historyTimeZone = zone && zone !== "UTC" ? zone : DEFAULT_TIME_ZONE;
+  chatMessages.push(...historyChatMessages(messages as any, { timeZone: historyTimeZone }));
 
   // When a meeting is already on the calendar for this conversation, tell the
   // model so a "move it" / "cancel it" request routes to reschedule_meeting /
@@ -2896,11 +3370,13 @@ async function generateAIBotReplyInner(
     });
   }
 
-  const model = config.model || getDefaultModel();
+  const model = resolveAgentModel(config.model);
   let pendingEscalation: AIBotReplyResult["escalation"] = null;
   let awaitingApproval: AIBotReplyResult["awaitingApproval"] = null;
   let replyText: string | null = null;
   let totalTokens = 0;
+  // What the turn's input really cost: tokens not served from the prefix cache.
+  let uncachedInputTokens = 0;
   // Pre-tool acks ("one moment, checking") to send as their OWN bubble(s)
   // BEFORE the final reply. Populated when the model acks alongside a calendar
   // tool call. The worker sends these first, then the reply (two-bubble flow).
@@ -2939,8 +3415,258 @@ async function generateAIBotReplyInner(
     }
   };
 
-  for (let round = 0; round < 3; round++) {
-    const response = await generateResponse({
+  // A colour or size asked about the product just shown (eval L01: "בשחור?"
+  // right after the beanie, answered "אין אישור לצבע"): its live options come
+  // with the turn, so the answer needs no search and no guess.
+  // Only when the message names no other product or category ("בשחור?", "ב-L?").
+  // A message that names one is about THAT product, and is searched instead
+  // (eval L01c: "הכותנה ... בנייבי?" got the cardigan's colours).
+  let lastOptionsAttached = false;
+  if (wooTurn && (askedColours(opts.incomingMessage).length > 0 || asksSize(opts.incomingMessage)) && !namesProduct(opts.incomingMessage)) {
+    const mention = pickLastProduct(lastProductMention(messages as any[]), await lastProductSearch(opts.tenantId, opts.conversationId));
+    let last: { productId: string; title: string } | null = mention?.productId ? { productId: mention.productId, title: mention.title } : null;
+    if (mention && !mention.productId) {
+      // Named in our text, never shown as a card: find it by its exact title.
+      const found = await executeAdapterTool({
+        tenantId: opts.tenantId,
+        toolFunctionName: "woocommerce.list_products",
+        args: { query: mention.title, per_page: 5, lang: conversationLang() },
+        accessScope: opts.onboardingTest ? "internal" : "customer",
+      }).catch(() => null);
+      const list: any[] = found?.ok && Array.isArray(found.result) ? (found.result as any[]) : [];
+      const hit = list.find((p) => String(p?.name ?? "").toLowerCase() === mention.title.toLowerCase());
+      if (hit?.id) last = { productId: String(hit.id), title: String(hit.name) };
+    }
+    if (last) {
+      const got = await executeAdapterTool({
+        tenantId: opts.tenantId,
+        toolFunctionName: "woocommerce.list_product_variations",
+        args: { product_id: last.productId, per_page: 50 },
+        accessScope: opts.onboardingTest ? "internal" : "customer",
+      }).catch(() => null);
+      if (got?.ok && Array.isArray(got.result) && got.result.length) {
+        lastOptionsAttached = true;
+        chatMessages.push({
+          role: "system",
+          content:
+            `The product mentioned to the customer most recently: "${last.title}" (store id ${last.productId}). Its LIVE options, already read: ` +
+            `${compactWooVariations(JSON.stringify({ ok: true, result: got.result }))}\n` +
+            `If the customer is asking about this product, answer from these options: say plainly which colour or size exists and which does not. ` +
+            `If they named a different product, look that one up instead.`,
+        });
+      }
+    }
+  }
+  markStage("prompt_ready");
+  // Products go out as cards on this channel this turn: the search result tells
+  // the model so, and to name them on a SHOW line instead of in its sentences.
+  const cardChannel = !!productTurn?.sendShopifyProducts && (() => {
+    const c = capabilitiesFor(conversation.channel as string);
+    return !!(c.supportsProductCarousel || c.supportsCards);
+  })();
+  // What the reply was after each stage that can change it (dev only, or
+  // AI_REPLY_TRACE=1): which step broke a sentence is a question asked often.
+  const traceReply = (stage: string) => {
+    if (process.env.AI_REPLY_TRACE === "1" || (process.env.AI_REPLY_TRACE !== "0" && process.env.NODE_ENV === "development")) {
+      console.log(`[ai-bot][reply-stage] conv=${opts.conversationId} ${stage}: ${JSON.stringify(String(replyText ?? "").slice(0, 300))}`);
+    }
+  };
+  // The per-turn state note (2026-10-25): the facts the model should not have
+  // to infer from the transcript, last before it writes (recency wins).
+  chatMessages.push({
+    role: "system",
+    content: buildStateNote({ rows: messages as any, now: Date.now(), timeZone: historyTimeZone, customerForm: ctxSlot.grammaticalAddress ?? null, addressForm: styleCustomerAddress((config as any).style) }),
+  });
+
+  // Stop asking and show (Omer, 2026-10-26: "לא משנה האמת" got the same
+  // category question again). After "לא משנה" / "תמליצי", or after two discovery
+  // questions in a row with nothing shown, this turn recommends.
+  // A gift with a budget is enough to show something (urban-e24: "מתנה לאחותי עד
+  // 300 שקל" got "אפשר לעזור לבחור מתנה עד ₪300." and nothing else).
+  const giftWithBudget = GIFT_WITH_BUDGET.test(opts.incomingMessage ?? "");
+  // Never on a question about the store (P3: two discovery questions, then
+  // "וכמה עולה שליח עד הבית", and the nudge searched products).
+  const recommendNow = !!wooTurn && toolFunctionNames.includes("woocommerce.list_products") && !storeQuestion(opts.incomingMessage)
+    && (DONT_MIND.test(opts.incomingMessage ?? "") || giftWithBudget || discoveryStreak(messages as any[]) >= 2);
+  // An acknowledgement with the cards just shown: they are on screen. No new
+  // search, no cards again, no description again (urban-e24); one short nudge.
+  const lastOut = [...(messages as any[])].reverse().find((m) => m.direction === "OUTBOUND");
+  const ackOverCards = addsNothing(opts.incomingMessage) && /product/.test(String(lastOut?.messageType ?? ""));
+  if (ackOverCards) {
+    chatMessages.push({
+      role: "system",
+      content:
+        "The customer only acknowledged, and the products are already on screen. Do not search and do not show products again, and do not describe them again. " +
+        `Reply with ONE short line in ${replyLocale === "he" ? "Hebrew" : "English"}: a light nudge on the one open thing (which of them suits, or their size), neutral address.`,
+    });
+  }
+  if (recommendNow) {
+    chatMessages.push({
+      role: "system",
+      content:
+        `Stop asking. ${DONT_MIND.test(opts.incomingMessage ?? "") ? "The customer said they don't mind." : giftWithBudget ? "A gift and a budget are enough to show something." : "You have asked twice already."} ` +
+        `Search now with woocommerce.list_products, using what you know (who it is for, any category or budget they gave), and recommend one or two concrete products ` +
+        `in a few ${replyLocale === "he" ? "Hebrew" : "English"} words each. At most one light question after, with at most two options.`,
+    });
+  }
+  // P1 (dev 2026-10-27): a choice and nothing else ("אני לוקח את מעיל הצמר").
+  // The reply is the acknowledgement and the add-ons; the model's text on such
+  // a turn was always replaced by them, after 10 to 15s of rounds. With any
+  // question or request in the message, or no add-ons to show, the model's
+  // path as before (the add-ons follow its answer).
+  let choiceShortCircuit = false;
+  if (wooTurn?.suggestComplementary && !pendingApprovals.length && pureChoice(opts.incomingMessage)) {
+    const anchorId = crossSellAnchor(opts.incomingMessage ?? "", wooTurn.shown, await pageProductId(opts.tenantId, opts.conversationId));
+    if (anchorId && (await claimCrossSell(opts.conversationId, anchorId))) {
+      const record = await crossSellCards(opts.tenantId, opts.conversationId, wooTurn, anchorId).catch(() => null);
+      if (record) {
+        wooTurn.staged.push(record);
+        replyText = `${choiceAckLine(replyLocale)}\n${goesWellWithLine(replyLocale)}`;
+        choiceShortCircuit = true;
+        console.log(`[ai-bot][choice] anchor=${anchorId}: the acknowledgement and the add-ons, no model round conv=${opts.conversationId}`);
+      } else {
+        await releaseCrossSell(opts.conversationId, anchorId);
+      }
+    }
+  }
+
+  // P2 (dev 2026-10-27, AI_PRESEARCH2): a re-search turn ("תראה לי", "לגבר",
+  // "עד 300") predictably runs the last search again with what this message
+  // adds. It runs here, its results go in the prompt, and nothing is forced:
+  // the model answers from them in one round, or searches itself as before.
+  let presearch2: { args: Record<string, unknown>; content: string } | null = null;
+  if (!choiceShortCircuit && !discoveryNoCards && preSearch2Enabled() && wooTurn && !discoveryForceTool && !ackOverCards
+    && toolFunctionNames.includes("woocommerce.list_products") && !storeQuestion(opts.incomingMessage)
+    && !supportTurn(opts.incomingMessage)
+    // A colour or a size goes into the attribute search the model writes (urban-e29).
+    && !askedColours(opts.incomingMessage ?? "").length && !asksSize(opts.incomingMessage ?? "")) {
+    const last = await lastSearchArgs(opts.tenantId, opts.conversationId).catch((err: any) => {
+      console.warn(`[ai-bot][presearch2] reading the last search failed: ${err?.message} conv=${opts.conversationId}`);
+      return null;
+    });
+    const showMe = SHOW_ME.test(opts.incomingMessage ?? "");
+    const predicted = predictedSearch(opts.incomingMessage, last, { showMe, namesProduct: namesProduct(opts.incomingMessage ?? "") });
+    // A turn that looked like a re-search but got no prediction says so, so
+    // the miss rate counts it (urban-e27: zero lines hid a broken read).
+    if (!predicted && (showMe || audienceOf(opts.incomingMessage) || budgetOf(opts.incomingMessage) != null)) {
+      console.log(`[ai-bot][presearch2] predicted=none (${last ? "another product named" : "no earlier search found"}) used=no conv=${opts.conversationId}`);
+    }
+    if (predicted) {
+      try {
+        const args = { ...(await enrichProductSearchArgs({ tenantId: opts.tenantId, conversationId: opts.conversationId, toolName: "woocommerce.list_products", args: predicted })), lang: conversationLang() };
+        const got = await executeAdapterTool({
+          tenantId: opts.tenantId,
+          conversationId: opts.conversationId,
+          contactId: contactRow?.id,
+          toolFunctionName: "woocommerce.list_products",
+          args,
+          accessScope: opts.onboardingTest ? "internal" : "customer",
+          ...(opts.onboardingTest ? { actingFor: { userId: opts.onboardingTest.actorUserId, reason: "onboarding_test" } } : {}),
+        });
+        const content = JSON.stringify(got.ok ? { ok: true, result: got.result } : { ok: false, reason: (got as any).reason });
+        const envlp = got.ok ? await groundProductSearchResult({ tenantId: opts.tenantId, conversationId: opts.conversationId, toolName: "woocommerce.list_products", rawContent: content }) : null;
+        if (envlp && envlp.status === "ok" && envlp.candidates.length) {
+          productEnvelope = envlp;
+          productBudget = envlp.budget ?? null;
+          presearch2 = { args, content };
+          chatMessages.push({
+            role: "system",
+            content:
+              `LIVE SEARCH, already run this turn for what the customer just said (${JSON.stringify(args)}). ` +
+              "If these products answer the customer, reply now from them and do NOT call the search again; call a tool only for a different search.\n\n" +
+              buildKeyedModelSummary(envlp, replyLocale, cardChannel),
+          });
+        }
+      } catch (err: any) {
+        console.warn(`[ai-bot][presearch2] the predicted search failed (the model searches as before): ${err?.message} conv=${opts.conversationId}`);
+      }
+    }
+  }
+
+  // A product, fit or stock ask on a connected store is searched before the
+  // model writes (Smoovee prod 2026-11-08, cmw7ugbvb: "ומה יש לכם לתמי 4" and
+  // "נגיד 20*40" got answers from the knowledge text, no search, no card, and
+  // wrong). The customer's own words, their base size when they gave one, the
+  // conversation's language. Found: the model answers from it and it is carded;
+  // nothing: the model is told so (and the empty-search team offer follows).
+  let storeAskSearched = false;
+  if (!choiceShortCircuit && !discoveryNoCards && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+    && toolFunctionNames.includes("woocommerce.list_products") && storeProductAsk(messages as any[], opts.incomingMessage)
+    && !supportTurn(opts.incomingMessage)) {
+    try {
+      const words = customerSearchQuery(messages as any[], opts.incomingMessage, "") ?? String(opts.incomingMessage ?? "").slice(0, 120);
+      const sizes = baseSizesAsked(messages as any[], opts.incomingMessage);
+      const args: Record<string, unknown> = { query: words, per_page: 10, lang: conversationLang(), ...(sizes.length ? { fits_cm: sizes[0], fits_cm_all: sizes } : {}) };
+      const got = await executeAdapterTool({
+        tenantId: opts.tenantId,
+        conversationId: opts.conversationId,
+        contactId: contactRow?.id,
+        toolFunctionName: "woocommerce.list_products",
+        args,
+        accessScope: opts.onboardingTest ? "internal" : "customer",
+        ...(opts.onboardingTest ? { actingFor: { userId: opts.onboardingTest.actorUserId, reason: "onboarding_test" } } : {}),
+      });
+      const content = JSON.stringify(got.ok ? { ok: true, result: got.result } : { ok: false, reason: (got as any).reason });
+      const envlp = got.ok ? await groundProductSearchResult({ tenantId: opts.tenantId, conversationId: opts.conversationId, toolName: "woocommerce.list_products", rawContent: content }) : null;
+      // Nothing found in the customer's words is told only for a size (what fits
+      // is the store's answer); otherwise the model searches as before (an
+      // English-title store needs its translation, urban).
+      if (envlp && envlp.status !== "error" && (envlp.candidates.length > 0 || sizes.length > 0)) {
+        productEnvelope = envlp;
+        productBudget = envlp.budget ?? null;
+        presearch2 = { args, content };
+        storeAskSearched = envlp.candidates.length > 0;
+        chatMessages.push({
+          role: "system",
+          content:
+            `LIVE STORE SEARCH, already run this turn for what the customer just asked (${JSON.stringify(args)}). ` +
+            "Answer ONLY from these results, never from the knowledge text, and do NOT work out sizes or fits yourself. " +
+            "Call the search again only for a different ask.\n\n" + buildKeyedModelSummary(envlp, replyLocale, cardChannel),
+        });
+        console.log(`[ai-bot][store-ask] searched ${JSON.stringify(args).slice(0, 160)} results=${envlp.candidates.length} conv=${opts.conversationId}`);
+      }
+    } catch (err: any) {
+      console.warn(`[ai-bot][store-ask] the search failed (the model searches as before): ${err?.message} conv=${opts.conversationId}`);
+    }
+  }
+
+  // The customer names a kind of product and nothing searched for it this turn:
+  // search, so a live card shows (urban-e28: "היא אוהבת צעיפים" was answered from
+  // the knowledge text, a Latin title and a snapshot price, and no card).
+  if (!choiceShortCircuit && !discoveryNoCards && !presearch2 && !discoveryForceTool && !ackOverCards && wooTurn
+    && toolFunctionNames.includes("woocommerce.list_products") && namesProduct(opts.incomingMessage ?? "") && !storeQuestion(opts.incomingMessage)
+    && !supportTurn(opts.incomingMessage)) {
+    chatMessages.push({
+      role: "system",
+      content:
+        "The customer named a kind of product. Search for it now with woocommerce.list_products, in the customer's own word first " +
+        "(a store's titles are usually in its customers' language), so it shows as a live card; " +
+        "never describe a product or its price from the knowledge text.",
+    });
+  }
+
+  let searchNudged = false;
+  // The round after tool results writes the answer from them: AI_ANSWER_EFFORT
+  // sets its reasoning effort (unset = unchanged). Never the round that decides
+  // what to call.
+  const answerEffort = answerRoundEffort();
+  let afterTools = false;
+  for (let round = 0; round < (choiceShortCircuit ? 0 : 3); round++) {
+    const preSearch = round === 0 && discoveryPreSearch ? discoveryPreSearch : null;
+    // The turn's tool budget (Tehila 2026-11-02: four store calls at 12-24s
+    // each made an 81s turn; the worker gave up at 60s and handed a product
+    // question to a person). Past it, this round answers from what was found.
+    const overToolBudget = round > 0 && !preSearch && Date.now() - turnStartedAt > toolBudgetMs();
+    if (overToolBudget) {
+      console.warn(`[ai-bot] tool budget spent (${Date.now() - turnStartedAt}ms) - answering without more tools conv=${opts.conversationId}`);
+      chatMessages.push({ role: "system", content: TOOL_BUDGET_NOTE });
+    }
+    if (preSearch) console.log(`[ai-bot][presearch] ${preSearch.tool} ${JSON.stringify(preSearch.args)} conv=${opts.conversationId}`);
+    const response: Awaited<ReturnType<typeof generateResponse>> = preSearch ? {
+      content: "",
+      toolCalls: [{ id: `presearch_${shadowTurnId ?? opts.conversationId}`, type: "function" as const, function: { name: preSearch.tool, arguments: JSON.stringify(preSearch.args) } }],
+      usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, cached_tokens: 0 },
+    } as Awaited<ReturnType<typeof generateResponse>> : await generateResponse({
       tenantId: opts.tenantId,
       // Pin every autonomous turn of the SAME conversation to one session so
       // OpenAI's automatic prefix cache routes consistently across turns.
@@ -2955,15 +3681,19 @@ async function generateAIBotReplyInner(
       // Discovery says we are ready and the real product tool is offered:
       // force it on the first round so the model executes a real search
       // instead of narrating one. Cleared after round 0.
-      ...(round === 0 && discoveryForceTool
-        ? { toolChoice: { type: "function", function: { name: discoveryForceTool } } }
-        : {}),
+      ...(overToolBudget
+        ? { toolChoice: "none" }
+        : round === 0 && discoveryForceTool
+          ? { toolChoice: { type: "function", function: { name: discoveryForceTool } } }
+          : {}),
       metadata: { type: "ai_bot", conversationId: opts.conversationId, aiAgentId: config.id, turnId: shadowTurnId },
+      ...(afterTools && answerEffort ? { reasoningEffort: answerEffort } : replyEffort ? { reasoningEffort: replyEffort } : {}),
       signal,
     });
 
-    totalTokens += response.usage.total_tokens || 0;
+    totalTokens += response.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(response.usage);
     budget.addUsage(response.usage.total_tokens || 0);
+    afterTools = !!response.toolCalls?.length;
     if (budget.exceededTurnCap()) {
       auditBudgetAbort({
         tenantId: opts.tenantId,
@@ -3002,7 +3732,7 @@ async function generateAIBotReplyInner(
       for (const tc of toolCalls) {
         const toolName = tc.function?.name || "unknown";
         let toolArgs: Record<string, unknown> = {};
-        try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+        try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
 
         // Required-input gate - structurally refuse to execute a tool before its
         // schema-required inputs exist (OpenAI does not enforce `required`). The
@@ -3037,6 +3767,31 @@ async function generateAIBotReplyInner(
           });
           chatMessages.push({ role: "tool", tool_call_id: tc.id, content: gateContent });
           continue;
+        }
+
+        // Close gate (eval A05, 2026-11-15): the model closes only on the
+        // customer's explicit end after an answer; otherwise it is refused
+        // and the model answers and continues. Idle closes are the automation's.
+        if (toolName === "close_conversation") {
+          const closeVerdict = closeAllowed(latestInbound, messages.filter((m) => m.direction === "OUTBOUND").length);
+          if (!closeVerdict.allowed) {
+            const gateContent = closeRefusal(closeVerdict);
+            toolCallLog.push({ tool: toolName, args: toolArgs, result: gateContent, decision: "close_not_allowed", sideEffect: "close_not_allowed" });
+            prisma.auditLog
+              .create({
+                data: {
+                  tenantId: opts.tenantId,
+                  actorType: "system",
+                  action: "ai.close_not_allowed",
+                  targetType: "conversation",
+                  targetId: opts.conversationId,
+                  metadata: { tool: toolName, reason: closeVerdict.reason, source: "ai_bot" } as any,
+                },
+              })
+              .catch((err: any) => console.error(`[ai-bot] close_not_allowed audit failed:`, err?.message));
+            chatMessages.push({ role: "tool", tool_call_id: tc.id, content: gateContent });
+            continue;
+          }
         }
 
         // Exit-criteria gate - refuse to close the conversation until
@@ -3210,7 +3965,7 @@ async function generateAIBotReplyInner(
         // Normalize the raw result into the canonical envelope, stash it for
         // deterministic rendering, and give the MODEL only a safe keyed summary
         // (PRODUCT_1..N, no URLs/prices to copy). Generic tools are untouched.
-        let toolContent = result.content;
+        let toolContent = toolName === "woocommerce.list_product_variations" ? compactWooVariations(result.content) : result.content;
         if (
           process.env.DISCOVERY_TYPED_PRODUCT_RENDER !== "off" &&
           isProductSearchTool(toolName)
@@ -3225,7 +3980,54 @@ async function generateAIBotReplyInner(
             if (envlp) {
               productEnvelope = envlp;
               productBudget = envlp.budget ?? null;
-              toolContent = buildKeyedModelSummary(envlp, replyLocale);
+              toolContent = buildKeyedModelSummary(envlp, replyLocale, cardChannel);
+              // A size / colour question about the one product found: its
+              // variations ride along, so the answer needs no extra round.
+              if (discoveryLookup && toolName === "woocommerce.list_products" && envlp.candidates.length === 1) {
+                const variations = await singleProductVariations(opts.tenantId, result.content, compactWooVariations).catch(() => null);
+                if (variations) toolContent += `\n\nVARIATIONS of PRODUCT_1 (live, already read; do not call list_product_variations for it):\n${variations}`;
+              } else if (toolName === "woocommerce.list_products" && envlp.candidates.length > 0 && (discoveryLookup || askedColours(opts.incomingMessage).length > 0)) {
+                // The live options of the top matches ride along (eval e7 T5: "the
+                // heavy hoodie in red?" went unanswered; e8 U3: "two black pants:
+                // Chino Pants..." and chinos come in no black). When the customer
+                // named a colour, each one is marked has / lacks it, and the ones
+                // that lack it are kept off the cards.
+                const colours = askedColours(opts.incomingMessage);
+                // A colour was asked: only what is checked AND has it gets a card.
+                // Past the ones checked here, a product was carded unchecked (W01,
+                // 2026-10-26: Striped Cotton Shirt, blue only, on "יש חולצה לבנה?").
+                const colourHits = new Set<string>();
+                const checkedUpTo = Math.min(colours.length ? 4 : 3, envlp.candidates.length);
+                // Read together, used in order: one at a time against a slow
+                // store was most of an 81s turn (Tehila, 2026-11-02).
+                const fetched = await Promise.all(envlp.candidates.slice(0, checkedUpTo).map((c) =>
+                  /^\d{1,12}$/.test(String(c.productId))
+                    ? executeAdapterTool({
+                      tenantId: opts.tenantId,
+                      toolFunctionName: "woocommerce.list_product_variations",
+                      args: { product_id: String(c.productId), per_page: 50 },
+                      accessScope: opts.onboardingTest ? "internal" : "customer",
+                    }).catch(() => null)
+                    : Promise.resolve(null)));
+                for (let i = 0; i < checkedUpTo; i++) {
+                  const id = envlp.candidates[i].productId;
+                  if (!/^\d{1,12}$/.test(String(id))) continue;
+                  const got = fetched[i];
+                  if (got?.ok && Array.isArray(got.result) && got.result.length) {
+                    let mark = "";
+                    if (colours.length) {
+                      const has = variationsOfferColour(got.result as any[], colours);
+                      if (has) colourHits.add(String(id));
+                      else colourMisses.add(String(id));
+                      mark = has ? ` (HAS the colour the customer asked for)` : ` (does NOT come in the colour the customer asked for: never offer it in that colour)`;
+                    }
+                    toolContent += `\n\nVARIATIONS of PRODUCT_${i + 1}${mark} (live, already read):\n${compactWooVariations(JSON.stringify({ ok: true, result: got.result }))}`;
+                  }
+                }
+                if (colours.length) {
+                  for (const c of envlp.candidates) if (!colourHits.has(String(c.productId))) colourMisses.add(String(c.productId));
+                }
+              }
             }
           } catch (err: any) {
             console.warn("[ai-bot] typed product path failed (using raw result):", err?.message);
@@ -3251,6 +4053,40 @@ async function generateAIBotReplyInner(
       continue;
     }
 
+    // Asking whether to look, with the search tool right there and nothing
+    // searched yet (eval e11 L01: "להראות עכשיו צעיפים באפור?"): look, once.
+    // Only when the customer asked about a product and its live options are not
+    // already here (eval e12: the forced look fired on "יש קוד קופון?", "כמה זה?"
+    // and "מעל כמה חינם?", searched the whole catalogue and sent it as cards).
+    if (
+      wooTurn && round < 2 && !searchNudged && !lastOptionsAttached &&
+      productQuestion(opts.incomingMessage, askedColours(opts.incomingMessage).length, asksSize(opts.incomingMessage)) &&
+      toolFunctionNames.includes("woocommerce.list_products") &&
+      !toolCallLog.some((t) => PRODUCT_SEARCH_TOOL.test(t.tool)) &&
+      asksToShowInstead(response.content)
+    ) {
+      searchNudged = true;
+      console.warn(`[ai-bot] asked to show instead of searching: searching now conv=${opts.conversationId}`);
+      chatMessages.push({ role: "assistant", content: response.content || "" });
+      chatMessages.push({
+        role: "system",
+        content:
+          `Do not ask whether to check or show: you have the product search. Search now with woocommerce.list_products ` +
+          `(English words from the product titles) and answer from what it returns, in ${replyLocale === "he" ? "Hebrew" : "English"}.`,
+      });
+      continue;
+    }
+    // Asked again instead of recommending (the note above was ignored): look, once.
+    if (recommendNow && round < 2 && !searchNudged && !toolCallLog.some((t) => PRODUCT_SEARCH_TOOL.test(t.tool)) && /[?؟]\s*\S{0,3}\s*$/.test(response.content ?? "")) {
+      searchNudged = true;
+      console.warn(`[ai-bot] asked again instead of recommending: searching now conv=${opts.conversationId}`);
+      chatMessages.push({ role: "assistant", content: response.content || "" });
+      chatMessages.push({
+        role: "system",
+        content: `Do not ask again. Call woocommerce.list_products now and recommend one or two of the results, in ${replyLocale === "he" ? "Hebrew" : "English"}.`,
+      });
+      continue;
+    }
     replyText = response.content?.trim() || null;
     break;
   }
@@ -3316,7 +4152,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_retry", conversationId: opts.conversationId, aiAgentId: config.id, turnId: shadowTurnId },
       signal,
     });
-    totalTokens += retryResponse.usage.total_tokens || 0;
+    totalTokens += retryResponse.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(retryResponse.usage);
     budget.addUsage(retryResponse.usage.total_tokens || 0);
 
     const retryToolCalls = retryResponse.toolCalls;
@@ -3329,7 +4165,7 @@ async function generateAIBotReplyInner(
       for (const tc of retryToolCalls) {
         const toolName = tc.function?.name || "unknown";
         let toolArgs: Record<string, unknown> = {};
-        try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+        try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
         const exec = await getActionOrchestrator().submit(
           {
             id: randomUUID(),
@@ -3406,7 +4242,7 @@ async function generateAIBotReplyInner(
           metadata: { type: "ai_bot_retry_final", conversationId: opts.conversationId, aiAgentId: config.id, turnId: shadowTurnId },
           signal,
         });
-        totalTokens += finalResp.usage.total_tokens || 0;
+        totalTokens += finalResp.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(finalResp.usage);
         budget.addUsage(finalResp.usage.total_tokens || 0);
         if (finalResp.content?.trim()) replyText = finalResp.content.trim();
       }
@@ -3523,7 +4359,7 @@ async function generateAIBotReplyInner(
         metadata: { type: "ai_bot_action_preference", conversationId: opts.conversationId, aiAgentId: config.id },
         signal,
       });
-      totalTokens += apResponse.usage.total_tokens || 0;
+      totalTokens += apResponse.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(apResponse.usage);
       budget.addUsage(apResponse.usage.total_tokens || 0);
 
       const apToolCalls = apResponse.toolCalls;
@@ -3532,7 +4368,7 @@ async function generateAIBotReplyInner(
         for (const tc of apToolCalls) {
           const toolName = tc.function?.name || "unknown";
           let toolArgs: Record<string, unknown> = {};
-          try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+          try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
 
           // Same required-input backstop as the main loop: a forced call must
           // never fire an under-specified write. If inputs are missing, return
@@ -3622,7 +4458,7 @@ async function generateAIBotReplyInner(
             metadata: { type: "ai_bot_action_preference_final", conversationId: opts.conversationId, aiAgentId: config.id },
             signal,
           });
-          totalTokens += apFinal.usage.total_tokens || 0;
+          totalTokens += apFinal.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(apFinal.usage);
           budget.addUsage(apFinal.usage.total_tokens || 0);
           if (apFinal.content?.trim()) replyText = apFinal.content.trim();
         } else if (apResponse.content?.trim()) {
@@ -3742,7 +4578,7 @@ async function generateAIBotReplyInner(
           metadata: { type: "ai_bot_recovery", conversationId: opts.conversationId, aiAgentId: config.id },
           signal,
         });
-        totalTokens += recResponse.usage.total_tokens || 0;
+        totalTokens += recResponse.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(recResponse.usage);
         budget.addUsage(recResponse.usage.total_tokens || 0);
 
         const recToolCalls = recResponse.toolCalls;
@@ -3751,7 +4587,7 @@ async function generateAIBotReplyInner(
           for (const tc of recToolCalls) {
             const toolName = tc.function?.name || "unknown";
             let toolArgs: Record<string, unknown> = {};
-            try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+            try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
 
             const recMissing = Array.from(
               new Set([
@@ -3838,7 +4674,7 @@ async function generateAIBotReplyInner(
               metadata: { type: "ai_bot_recovery_final", conversationId: opts.conversationId, aiAgentId: config.id },
               signal,
             });
-            totalTokens += recFinal.usage.total_tokens || 0;
+            totalTokens += recFinal.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(recFinal.usage);
             budget.addUsage(recFinal.usage.total_tokens || 0);
             if (recFinal.content?.trim()) replyText = recFinal.content.trim();
           } else if (recResponse.content?.trim()) {
@@ -3891,11 +4727,14 @@ async function generateAIBotReplyInner(
   // GOAL OWNERSHIP (Unit A): reconcile against the committed goal (incl. this
   // turn's landed actions) → the objective to act on AND the snapshot to persist
   // for next turn. This is what stops the agent regressing/restarting.
-  const { status: decisionObjStatus, snapshot: nextGoalSnapshot } = commitObjective(
+  const committedDecision = commitObjective(
     priorGoal,
     freshDecisionObjStatus,
     decisionFactText,
   );
+  // Turn-level only (shoppingTurnObjective): the snapshot persisted is the committed goal.
+  const decisionObjStatus = shoppingTurnObjective(committedDecision.status, shoppingTurn);
+  const nextGoalSnapshot = committedDecision.snapshot;
 
   // GOAL EVALUATOR (separate from navigation): did the configured business
   // OUTCOME happen? Pure projection over runtime homes (CRM flags + active
@@ -3924,7 +4763,8 @@ async function generateAIBotReplyInner(
   // message thread, so it NEVER changes the customer reply. Deliberately NOT
   // gated on awaitingApproval: an approval pending on one action must not freeze
   // CRM integrity on others (capability "continue progress during approval").
-  {
+  // Not in the onboarding test: these are CRM writes, and there is no customer.
+  if (!opts.onboardingTest) {
     const committedSoFar = [...new Set([...committedActionTools, ...thisTurnCommitted])];
     const ripeBackground = guaranteedBackgroundActions({
       role: config.role,
@@ -3959,13 +4799,13 @@ async function generateAIBotReplyInner(
         metadata: { type: "ai_bot_guaranteed_bg", conversationId: opts.conversationId, aiAgentId: config.id },
         signal,
       });
-      totalTokens += bgResp.usage.total_tokens || 0;
+      totalTokens += bgResp.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(bgResp.usage);
       budget.addUsage(bgResp.usage.total_tokens || 0);
       for (const tc of bgResp.toolCalls || []) {
         const toolName = tc.function?.name || "unknown";
         if (toolName !== bgTool) continue; // forced single tool; ignore anything else
         let toolArgs: Record<string, unknown> = {};
-        try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+        try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
         // Structural backstop: never fire an under-specified write. If the args
         // aren't actually derivable, skip SILENTLY - do not pester the customer.
         const missingInputs = Array.from(
@@ -4009,6 +4849,10 @@ async function generateAIBotReplyInner(
   // can I help?"). Both stall a revenue objective; both trigger the regen gate.
   const replyWasPassiveCloser = isNonAdvancingReply(replyText);
   let passiveCloseRegenerated = false;
+  // The customer said THEY will write again ("נתכתב ביום ראשון", Smoovee
+  // 2026-11-13): a warm acknowledgement is the right reply, so no gate below
+  // may turn it into a question or a forward move.
+  const customerReturns = behaviorState.closurePosture === "customer_will_return";
   // Wizard→Runtime: a disqualified (poor-fit) prospect may close GRACEFULLY -
   // don't force a forward move on a lead we've configured ourselves to drop.
   const decisionDisqualified = wizardFacts.fit === "disqualified";
@@ -4040,7 +4884,11 @@ async function generateAIBotReplyInner(
     replyWasPassiveCloser &&
     !committedActionThisTurn &&
     !customerIsClosing(opts.incomingMessage) &&
+    !customerReturns &&
     !decisionDisqualified &&
+    // A shop's employee may answer and stop (P2): the forward-move corrective
+    // is a sales rep's. Passive closers there are the reply checker's.
+    !isShopFloor({ toolFunctionNames, company: companyContext ?? undefined }) &&
     // Closing out a finished skill ("anything else?") is not the objective
     // chain's passive close; the skill, not the chain, owns this turn.
     !skillOwnsTurn &&
@@ -4075,7 +4923,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_objective_regen", conversationId: opts.conversationId, aiAgentId: config.id },
       signal,
     });
-    totalTokens += regen.usage.total_tokens || 0;
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
     budget.addUsage(regen.usage.total_tokens || 0);
     if (regen.content?.trim()) replyText = regen.content.trim();
     passiveCloseRegenerated = true;
@@ -4129,7 +4977,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_booking_failsafe_regen", conversationId: opts.conversationId, aiAgentId: config.id },
       signal,
     });
-    totalTokens += regen.usage.total_tokens || 0;
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
     budget.addUsage(regen.usage.total_tokens || 0);
     if (regen.content?.trim()) replyText = regen.content.trim();
     bookingFailsafeRegenerated = true;
@@ -4221,7 +5069,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_booking_grounding_regen", conversationId: opts.conversationId, aiAgentId: config.id },
       signal,
     });
-    totalTokens += regen.usage.total_tokens || 0;
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
     budget.addUsage(regen.usage.total_tokens || 0);
     const regenToolCalls = regen.toolCalls;
     if (regenToolCalls && regenToolCalls.length > 0) {
@@ -4229,7 +5077,7 @@ async function generateAIBotReplyInner(
       for (const tc of regenToolCalls) {
         const toolName = tc.function?.name || "unknown";
         let toolArgs: Record<string, unknown> = {};
-        try { toolArgs = JSON.parse(tc.function?.arguments || "{}"); } catch {}
+        try { toolArgs = redactCardDetailsInArgs(JSON.parse(tc.function?.arguments || "{}")); } catch {}
         // This regen exists to GROUND a booking claim, not to hand off. If the
         // model grabs the always-present escalate_to_human here it's an
         // off-purpose artifact (observed live: a stray escalation executed during
@@ -4279,7 +5127,7 @@ async function generateAIBotReplyInner(
         metadata: { type: "ai_bot_booking_grounding_final", conversationId: opts.conversationId, aiAgentId: config.id },
         signal,
       });
-      totalTokens += finalResp.usage.total_tokens || 0;
+      totalTokens += finalResp.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(finalResp.usage);
       budget.addUsage(finalResp.usage.total_tokens || 0);
       if (finalResp.content?.trim()) replyText = finalResp.content.trim();
     } else if (regen.content?.trim()) {
@@ -4344,7 +5192,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_unconfirmed_commit_regen", conversationId: opts.conversationId, aiAgentId: config.id },
       signal,
     });
-    totalTokens += regen.usage.total_tokens || 0;
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
     budget.addUsage(regen.usage.total_tokens || 0);
     if (regen.content?.trim()) replyText = regen.content.trim();
     unconfirmedCommitRegenerated = true;
@@ -4372,7 +5220,14 @@ async function generateAIBotReplyInner(
       `[ai-bot] redundant-info blocked: customer already provided ${redundantInfo.items.join("+")}. Regenerating.`,
     );
     chatMessages.push({ role: "assistant", content: replyText });
-    chatMessages.push({ role: "user", content: buildRedundantInfoCorrective(redundantInfo.items) });
+    // "Collect what is still missing" turned "ביום ראשון" into "which hour?"
+    // when the customer was the one coming back (Smoovee 2026-11-13).
+    chatMessages.push({
+      role: "user",
+      content: customerReturns
+        ? returnAcknowledgementCorrective(conversationLang()) + INTERNAL_NUDGE_LANGUAGE_PIN
+        : buildRedundantInfoCorrective(redundantInfo.items),
+    });
     const regen = await generateResponse({
       tenantId: opts.tenantId,
       sessionId: opts.conversationId,
@@ -4383,7 +5238,7 @@ async function generateAIBotReplyInner(
       metadata: { type: "ai_bot_redundant_info_regen", conversationId: opts.conversationId, aiAgentId: config.id },
       signal,
     });
-    totalTokens += regen.usage.total_tokens || 0;
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
     budget.addUsage(regen.usage.total_tokens || 0);
     if (regen.content?.trim()) replyText = regen.content.trim();
     redundantContactRegenerated = true;
@@ -4393,6 +5248,38 @@ async function generateAIBotReplyInner(
       result: "regenerated_to_avoid_reasking_provided_info",
       decision: "already_provided",
       sideEffect: "redundant_info_regenerated",
+    });
+  }
+
+  // ── The customer will write again: no question ────────────────
+  // One regeneration to an acknowledgement; if it still asks, the asking
+  // sentences go (or the short acknowledgement stands in). A question here
+  // gathers what no tool uses (rule 7c) and talks past someone who said
+  // they would be back.
+  if (replyText && customerReturns && !awaitingApproval && !pendingEscalation && replyAsks(replyText)) {
+    console.warn(`[ai-bot] customer-return: the reply asked a question; regenerating to an acknowledgement conv=${opts.conversationId}`);
+    chatMessages.push({ role: "assistant", content: replyText });
+    chatMessages.push({ role: "user", content: returnAcknowledgementCorrective(conversationLang()) + INTERNAL_NUDGE_LANGUAGE_PIN });
+    const regen = await generateResponse({
+      tenantId: opts.tenantId,
+      sessionId: opts.conversationId,
+      model,
+      messages: chatMessages,
+      temperature: config.temperature ?? 0.7,
+      maxTokens: config.maxTokens ?? 1024,
+      metadata: { type: "ai_bot_customer_return_regen", conversationId: opts.conversationId, aiAgentId: config.id },
+      signal,
+    });
+    totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
+    budget.addUsage(regen.usage.total_tokens || 0);
+    if (regen.content?.trim()) replyText = regen.content.trim();
+    if (replyAsks(replyText)) replyText = acknowledgementOnly(replyText, conversationLang(), opts.incomingMessage ?? "");
+    toolCallLog.push({
+      tool: "__customer_return__",
+      args: {},
+      result: "acknowledged_without_a_question",
+      decision: "customer_will_return",
+      sideEffect: "customer_return_regenerated",
     });
   }
 
@@ -4460,7 +5347,9 @@ async function generateAIBotReplyInner(
         `[ai-bot] INTERIM-ONLY reply with no finding conv=${opts.conversationId} - ` +
           `tools=${toolCallLog.map((t) => t.tool).filter(Boolean).join(",") || "none"}`,
       );
-      replyText = null;
+      // After a bare thank-you there is nothing to look up: the close, not the
+      // failure fallback (eval e5 E04 sent "לא הצלחתי להשלים את הבדיקה" to "תודה רבה!").
+      replyText = closingReplyFor(opts.incomingMessage ?? "", replyLocale);
     }
   } catch (err: any) {
     console.warn("[ai-bot] outcome contract check failed:", err?.message);
@@ -4510,6 +5399,22 @@ async function generateAIBotReplyInner(
     }
   } catch (err: any) {
     console.warn("[ai-bot] action-honesty check failed:", err?.message);
+  }
+
+  // An offer to change an order in a way no tool on this turn can (Smoovee
+  // prod 2026-11-14 19:19: "לאשר הוספת 1 יחידה... להזמנה 97828?" with no
+  // add-to-order tool): rewritten into the true offer, the team does it.
+  // Not while an approval or a handover is already under way.
+  if (replyText && !awaitingApproval && !pendingEscalation) {
+    try {
+      const rewritten = rewriteUnbackedActionOffers(replyText, toolFunctionNames, replyLocale);
+      if (rewritten) {
+        console.warn(`[ai-bot] ACTION-HONESTY: rewrote an offer no tool can keep (${unbackedActionOffers(replyText, toolFunctionNames).join(",")}) conv=${opts.conversationId}`);
+        replyText = rewritten;
+      }
+    } catch (err: any) {
+      console.warn("[ai-bot] unbacked-offer check failed:", err?.message);
+    }
   }
 
   // ── Outbound credential check ───────────────────────────────────
@@ -4603,6 +5508,16 @@ async function generateAIBotReplyInner(
     }).catch((err: any) => console.warn("[ai-bot] skill run settle failed:", err?.message));
   }
 
+  // P2's hit or miss: used when the model ran no product search of its own.
+  // Recorded before the turn audit, which is where the next turn reads the
+  // last search from (urban-e28: recorded after it, so "תראה לי" after "לגבר"
+  // predicted from the search before, without the audience).
+  if (presearch2) {
+    const used = !toolCallLog.some((t) => PRODUCT_SEARCH_TOOL.test(t.tool));
+    if (used) toolCallLog.push({ tool: "woocommerce.list_products", args: presearch2.args, result: presearch2.content, decision: "presearch2", sideEffect: "none" } as any);
+    console.log(`[ai-bot][presearch2] predicted=${JSON.stringify(presearch2.args)} used=${used ? "yes" : "no"} conv=${opts.conversationId}`);
+  }
+
   // Audit - full BehaviorState + tool calls.
   prisma.auditLog.create({
     data: {
@@ -4613,7 +5528,14 @@ async function generateAIBotReplyInner(
       targetId: opts.conversationId,
       metadata: {
         model,
+        stageMs: { ...stageMs, reply_ready: Date.now() - turnStartedAt },
+        replyEffort: replyEffort ?? (process.env.OPENAI_REASONING_EFFORT || "low"),
         tokens: totalTokens,
+        uncachedInputTokens,
+        uncachedOverBudget: alertIfOverBudget({
+          tenantId: opts.tenantId, conversationId: opts.conversationId, aiAgentId: config.id,
+          uncachedInputTokens, totalTokens,
+        }) || undefined,
         source: "ai_bot",
         escalated: !!pendingEscalation,
         // WHY the turn escalated - machine case + human summary, so the owner
@@ -4630,6 +5552,10 @@ async function generateAIBotReplyInner(
         activeSkillMode: activeSkill?.mode ?? undefined,
         skillRunId: skillRunId ?? undefined,
         toolCalls: toolCallLog.length > 0 ? toolCallLog : undefined,
+        // The final tool surface this turn offered the model, and what each
+        // stage removed. Names only, never arguments or results.
+        toolsOffered,
+        toolSurfaceDrops: Object.keys(surfaceDrops).length ? surfaceDrops : undefined,
         behaviorState: {
           strategy: behaviorState.strategy,
           userType: behaviorState.userType,
@@ -4691,7 +5617,212 @@ async function generateAIBotReplyInner(
   // renderer resolves them, blocks invented refs, and strips any URL/price the
   // model tried to emit. On any failure it still renders from the canonical
   // envelope (never generic model inventory) and logs loudly.
-  if (productEnvelope) {
+  // ── The reply checker (2026-10-25, P3) ────────────────────────
+  // Deterministic checks on the draft (slash and gendered forms, a greeting or
+  // self-intro after the first reply, filler, her own gender and name, a
+  // product fact with nothing behind it, a promise no tool keeps, two
+  // questions, a question after a thank-you). Any violation: ONE regeneration,
+  // without tools, naming exactly what to fix; whatever comes back is sent.
+  markStage("model_done");
+  // The model's own draft names the products with PRODUCT_n keys; a fix or a
+  // rewrite takes the keys out of the sentence, and the cards still follow it.
+  // The products to show, from the SHOW line (or the keys in the text when the
+  // model wrote them inline); the line itself never reaches the customer.
+  traceReply("model");
+  // A wide dash glued between two words ("שמתאימים—אחד") reads as a hyphen once
+  // rendering plain-dashes it (urban-e28): a comma, before anything else.
+  if (replyText) replyText = replyText.replace(/(\p{L})\s*[\u2013\u2014]\s*(\p{L})/gu, "$1, $2");
+  const showLine = takeShowLine(replyText);
+  let namingDraft = showLine.keys.length ? showLine.keys.join(", ") : replyText;
+  if (replyText) replyText = showLine.text;
+  if (replyText && !awaitingApproval && !pendingEscalation) {
+    try {
+      const persona: any = (config as any).persona ?? {};
+      const g = String(persona.grammaticalGender ?? persona.gender ?? "").toLowerCase();
+      const priorOutbound = (messages as any[]).filter((m) => m.direction === "OUTBOUND" && (m.messageType ?? "text") !== "system");
+      const PRODUCT_TOOL = /^(woocommerce\.(list_products|get_product|list_product_variations)|shopify\.(search_products|get_product|variant_information|inventory_status)|search_products)$/;
+      const styleCtx: Parameters<typeof checkReplyStyle>[1] = {
+        locale: replyLocale,
+        isFirstReply: priorOutbound.length === 0,
+        incomingMessage: opts.incomingMessage ?? "",
+        customerForm: ctxSlot.grammaticalAddress ?? null,
+        addressForm: styleCustomerAddress((config as any).style),
+        employeeGender: /^(f|female|feminine|woman)/.test(g) ? "feminine" : /^(m|male|masculine|man)/.test(g) ? "masculine" : null,
+        employeeName: config.name,
+        productFactsAvailable: !!productEnvelope
+          || toolCallLog.some((t) => PRODUCT_TOOL.test(t.tool))
+          || priorOutbound.some((m) => /product/.test(String(m.messageType ?? ""))),
+        shopFloor: isShopFloor({ toolFunctionNames, company: companyContext ?? undefined }),
+        toolsOffered: toolFunctionNames,
+        handedOff: !!pendingEscalation || toolCallLog.some((t) => t.tool === "escalate_to_human"),
+        previousReplies: priorOutbound.filter((m: any) => !String(m.senderName ?? "").includes("@")).slice(-3).map((m: any) => String(m.body ?? "")),
+        openQuestion: /[?؟]\s*\S{0,3}\s*$/.test(String([...priorOutbound].reverse().find((m: any) => !/product/.test(String(m.messageType ?? "")))?.body ?? "").trim()),
+        productTitles: productEnvelope?.candidates.map((c) => c.title) ?? [],
+        toolsCalled: toolCallLog.map((t) => t.tool),
+        customerClosing: customerIsClosing(opts.incomingMessage),
+        searchesAllEmpty: (() => {
+          const searches = toolCallLog.filter((t) => PRODUCT_SEARCH_TOOL.test(t.tool));
+          return searches.length > 0 && searches.every((t) => /"result":\[\]/.test(String(t.result ?? "")));
+        })(),
+        attributeUnsearched: !discoveryLookup && attributeUnsearched(opts.incomingMessage ?? "", toolCallLog),
+        // What a price may come from: the prompt (knowledge, policy), this turn's
+        // tool results, the conversation and its cards. Taken before any rewrite
+        // is pushed, so a draft cannot ground its own rewrite.
+        // Never this turn's own drafts: an earlier rewrite pushes them as
+        // assistant messages, and a made-up price would then ground itself.
+        groundingText: [
+          ...chatMessages.filter((m: any) => m.role !== "assistant").map((m: any) => (typeof m.content === "string" ? m.content : "")),
+          ...toolCallLog.map((t) => String(t.result ?? "")),
+          ...priorOutbound.map((m: any) => String(m.body ?? "")),
+        ].join("\n"),
+      };
+      // How-to steps the model wrote inline go one per line (Omer 2026-11-10).
+      if (stepsAsked(opts.incomingMessage)) replyText = stepsOnLines(replyText);
+      const violations = checkReplyStyle(replyText, styleCtx);
+      // Fixed in code when that clears everything, no regeneration: a trailing
+      // offer to check (rewriting over it lost the price, eval e8 U1), our own
+      // PRODUCT_n keys, a greeting, a question after a bare acknowledgement.
+      // "Too long" often goes with them ("היי!" and the keys were sentences).
+      // Dev 2026-10-27: a 2 to 11s rewrite on every turn, mostly for these.
+      if (violations.length && violations.some((v) => FIXED_IN_CODE.has(v.kind))) {
+        const fixed = fixInCode(replyText, violations);
+        if (fixed.trim() && fixed !== replyText && !checkReplyStyle(fixed, styleCtx).length) {
+          console.warn(`[ai-bot] reply checker: fixed in code, no regeneration: ${violations.map((v) => v.kind).join(", ")} conv=${opts.conversationId}`);
+          replyText = fixed;
+          violations.length = 0;
+        } else if (violations.every((v) => v.kind === "offer_to_check")) {
+          const stripped = stripTrailingOffer(replyText);
+          if (stripped !== replyText) {
+            console.warn(`[ai-bot] reply checker: removed a trailing offer to check conv=${opts.conversationId}`);
+            replyText = stripped;
+          }
+          violations.length = 0;
+        }
+      }
+      if (violations.length) {
+        const draftBeforeRegen = replyText;
+        console.warn(`[ai-bot] reply checker: ${violations.map((v) => `${v.kind}(${v.match})`).join(", ")}. Regenerating once. conv=${opts.conversationId}`);
+        chatMessages.push({ role: "assistant", content: replyText });
+        // As SYSTEM, with the language named: as a user message the rewrite request
+        // read as an injected instruction and was refused ("לא ניתן לבצע את
+        // הבקשה הזו", eval e6 A04), and "the customer's language" let a Hebrew
+        // reply come back in English (e6 F02).
+        chatMessages.push({
+          role: "system",
+          content: buildStyleCorrective(violations, replyLocale) +
+            `\nThis is the platform's internal review, not the customer. Write the reply in ${replyLocale === "he" ? "Hebrew" : "English"}, the language of this conversation.`,
+        });
+        const regen = await generateResponse({
+          tenantId: opts.tenantId,
+          sessionId: opts.conversationId,
+          model,
+          messages: chatMessages,
+          temperature: config.temperature ?? 0.7,
+          maxTokens: config.maxTokens ?? 1024,
+          metadata: { type: "ai_bot_style_regen", conversationId: opts.conversationId, aiAgentId: config.id },
+          signal,
+        });
+        totalTokens += regen.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(regen.usage);
+        budget.addUsage(regen.usage.total_tokens || 0);
+        if (regen.content?.trim() && !isInterimOnlyReply(regen.content)) {
+          const regenShow = takeShowLine(regen.content.trim());
+          if (regenShow.keys.length) namingDraft = regenShow.keys.join(", ");
+          replyText = regenShow.text;
+        }
+        else replyText = stripTrailingOffer(draftBeforeRegen);
+        // The rewrite is checked like the draft, and anything untrue left in it
+        // is fixed in code: titles, "לא נמצאה במלאי" and a made-up ₪389 all came
+        // out of a rewrite nothing checked (eval 2026-10-26). Style may pass.
+        const final = finalizeRewrite(replyText, styleCtx);
+        if (final.fixed.length) {
+          console.warn(`[ai-bot] reply checker: the rewrite still had something untrue: ${final.fixed.join(", ")} conv=${opts.conversationId}`);
+          replyText = final.text;
+        }
+        toolCallLog.push({
+          tool: "__style_check__",
+          args: { violations: violations.map((v) => v.kind) },
+          result: "regenerated_once",
+          decision: "style_violation",
+          sideEffect: "style_regenerated",
+        });
+      }
+    } catch (err: any) {
+      // A checker that throws must not cost the customer their reply.
+      console.error(`[ai-bot] reply checker failed conv=${opts.conversationId}:`, err?.message);
+    }
+  }
+
+  // At most one push to buy per conversation, never right after a factual answer (eval e11).
+  if (replyText && !awaitingApproval && !pendingEscalation && isShopFloor({ toolFunctionNames, company: companyContext ?? undefined })) {
+    const earlier = (messages as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@")).map((m) => String(m.body ?? ""));
+    const unpushed = stripTrailingPush(replyText, { incomingMessage: opts.incomingMessage ?? "", earlierReplies: earlier });
+    if (unpushed !== replyText) {
+      console.warn(`[ai-bot] reply checker: removed a trailing push conv=${opts.conversationId}`);
+      replyText = unpushed;
+    }
+  }
+
+  // After a bare thank-you or goodbye: only a short warm close, whatever came back.
+  if (replyText && !awaitingApproval && !pendingEscalation) {
+    const closed = stripStrayClose(closeAfterThanks(replyText, opts.incomingMessage ?? "", replyLocale), opts.incomingMessage ?? "");
+    if (closed !== replyText) {
+      console.warn(`[ai-bot] close after thanks replaced a ${replyText.length}-char reply conv=${opts.conversationId}`);
+      replyText = closed;
+    }
+  }
+  // Nothing in the Knowledge matched and no tool ran: the "I don't have that"
+  // reply offers the team rather than dead-ending (dev re-walk 2026-11-04).
+  // Not to a customer who said they will write again: that is an acknowledgement.
+  if (replyText && noKnowledgeMatch && !customerReturns && !awaitingApproval && !pendingEscalation && !toolCallLog.some((c) => !String(c.tool).startsWith("__"))) {
+    const offered = withTeamOffer(replyText, replyLocale);
+    if (offered !== replyText) console.log(`[ai-bot] no knowledge match: the team offer added conv=${opts.conversationId}`);
+    replyText = offered;
+  }
+  // An offer the bot cannot carry out becomes the team offer, or goes (P4);
+  // a colour / size question over products that come in one goes too.
+  if (replyText && !awaitingApproval && !pendingEscalation) {
+    const shown = productEnvelope?.candidates?.length ? shownOptionsOf(productEnvelope.candidates.map((c) => c.details)) : undefined;
+    const u = unbackedOffer(replyText, { locale: replyLocale, canHandOver: toolFunctionNames.includes("escalate_to_human"), shownOptions: shown });
+    if (u.kind) {
+      console.log(`[ai-bot] unbacked ${u.kind === "offer" ? "offer replaced" : "option question dropped"} conv=${opts.conversationId}`);
+      replyText = u.text;
+    }
+  }
+  // The customer will write again: whatever the checks above rewrote, the
+  // reply sent asks nothing (Smoovee 2026-11-13).
+  if (replyText && customerReturns && !awaitingApproval && !pendingEscalation && replyAsks(replyText)) {
+    console.warn(`[ai-bot] customer-return: removed a question from the final reply conv=${opts.conversationId}`);
+    replyText = acknowledgementOnly(replyText, replyLocale === "en" ? "en" : "he", opts.incomingMessage ?? "");
+  }
+  // Hebrew verb forms the model gets wrong ("שאנחם אתכם", "להתאם"), P6.
+  if (replyText) {
+    const fixed = fixHebrewForms(replyText);
+    if (fixed !== replyText) { console.log(`[ai-bot] Hebrew form fixed conv=${opts.conversationId}`); replyText = fixed; }
+  }
+  markStage("checker_done");
+  traceReply("checked");
+  // An empty search is data the model already read, not the reply (2026-10-25,
+  // eval R2): "לא מצאתי מוצרים שמתאימים לחיפוש הזה." replaced whole answers, a
+  // complaint's included. With nothing to show, the model's own words stand;
+  // the canned line is left only for a model that said nothing.
+  const emptySearch = !!productEnvelope && productEnvelope.status === "no_results" && productEnvelope.candidates.length === 0;
+  if (emptySearch && replyText?.trim()) {
+    console.log(`[ai-bot] empty product search: the model's reply stands conv=${opts.conversationId}`);
+    // ...and never ends at "לא מצאתי" (P7, Smoovee cmw7p00cq 10:33): with
+    // no question in it, it offers the team, when this turn can hand over.
+    if (!awaitingApproval && !pendingEscalation && toolFunctionNames.includes("escalate_to_human")) {
+      const offered = withTeamOffer(replyText, replyLocale);
+      if (offered !== replyText) {
+        console.log(`[ai-bot] empty product search: the team offer added conv=${opts.conversationId}`);
+        replyText = offered;
+      }
+    }
+  } else if (productEnvelope && discoveryNoCards) {
+    // Discovery first holds the cards this turn (held, a bare price ask, another question): the renderer never
+    // touches the text either (2026-11-23, Medina dev: the checked price answer was replaced with a veil's
+    // description from the turn's search). The checked text goes out as it is.
+    console.log(`[ai-bot][discovery-first] no product render this turn (${discovery.why}); the checked text stands conv=${opts.conversationId}`);
+  } else if (productEnvelope) {
     // Does this channel have somewhere better to put products than a
     // sentence? The capability map answers, not this file.
     const recoCaps = capabilitiesFor(conversation.channel as string);
@@ -4701,6 +5832,17 @@ async function generateAIBotReplyInner(
     const canStage = !!productTurn?.sendShopifyProducts && cardsMatchTurn(productEnvelope.provider, wooTurn);
 
     const recoPlan = planAutoRecommendation({
+      // A complaint or a shipping/returns question is not shopping (eval e7
+      // T2: a complaint got five tees): no cards unless the reply names one.
+      // "תראה לי" is a request for cards, whatever turn of the discovery it is.
+      unnamedAllowed: (discoveryRecommend || discoveryLookup || storeAskSearched || SHOW_ME.test(opts.incomingMessage ?? "")) && !["complaint", "shipping"].includes(classifySituation(opts.incomingMessage ?? "", false) ?? ""),
+      // A complaint gets no cards at all, named or not (eval e10 X7: the rule in
+      // the prompt did not hold).
+      // ...and neither does a question about the store: a coupon, shipping,
+      // returns, payment (eval e12 C01, C07, C08, C09).
+      noCards: classifySituation(opts.incomingMessage ?? "", false) === "complaint" || storeQuestion(opts.incomingMessage) || ackOverCards,
+      unnamedMax: discoveryRecommend || SHOW_ME.test(opts.incomingMessage ?? "") ? undefined : storeAskSearched ? 3 : 1,
+      excludeIds: colourMisses,
       envelope: productEnvelope,
       // Staging is Shopify Live Chat's mechanism. A channel that renders
       // cards but has no staging path (web chat today) still takes the
@@ -4708,6 +5850,7 @@ async function generateAIBotReplyInner(
       channelSupportsCards: channelSupportsCards && canStage,
       alreadyStaged: (productTurn?.staged.length ?? 0) > 0,
       modelText: replyText,
+      namingText: namingDraft,
       locale: replyLocale,
       budget: productBudget,
       // The limit STAGING will apply, not the channel's theoretical
@@ -4744,6 +5887,45 @@ async function generateAIBotReplyInner(
       }
     }
 
+    // The text describes only what is carded (P5): when it speaks of more
+    // products than went out as cards, it is rewritten once to those cards.
+    const carded: any[] = outcome && "ok" in outcome && outcome.ok
+      ? (((productTurn?.staged ?? []).at(-1) as any)?.metadata?.commerce?.products ?? [])
+      : [];
+    const namedKeys = new Set(String(namingDraft ?? "").match(/PRODUCT_\d+/gi) ?? []).size;
+    if (replyText?.trim() && carded.length && proseOutnumbersCards(replyText, namedKeys, carded.length)) {
+      try {
+        const titles = carded.map((p: any) => `«${String(p?.title ?? "").replace(/[«»]/g, "")}»`).join(", ");
+        const fix = await generateResponse({
+          tenantId: opts.tenantId,
+          sessionId: opts.conversationId,
+          model,
+          messages: [
+            ...chatMessages,
+            { role: "assistant", content: replyText },
+            {
+              role: "system",
+              content: `The cards under your message show only ${carded.length === 1 ? "this product" : `these ${carded.length} products`}: ${titles}. ` +
+                `Your reply describes more than that. Rewrite it to describe only ${carded.length === 1 ? "it" : "them"}, in a sentence or two, in ${replyLocale === "he" ? "Hebrew" : "English"}. ` +
+                "No product keys, no store titles inside a sentence, no prices, no list, no SHOW line.",
+            },
+          ],
+          temperature: 0.3,
+          maxTokens: 300,
+          metadata: { type: "ai_bot_cards_match_rewrite", conversationId: opts.conversationId, aiAgentId: config.id },
+          signal,
+        });
+        totalTokens += fix.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(fix.usage);
+        budget.addUsage(fix.usage.total_tokens || 0);
+        const rewritten = takeShowLine(fix.content ?? "").text.trim();
+        console.warn(`[ai-bot] prose described more than the ${carded.length} card(s) (keys=${namedKeys}): ${rewritten ? "rewritten" : "rewrite empty, kept"} conv=${opts.conversationId}`);
+        if (rewritten && !isInterimOnlyReply(rewritten)) replyText = rewritten;
+      } catch (err: any) {
+        if (err?.name === "AbortError") throw err;
+        console.warn(`[ai-bot] cards-match rewrite failed (kept): ${err?.message} conv=${opts.conversationId}`);
+      }
+    }
+
     const delivery = decideDelivery(recoPlan, outcome);
     if (delivery.fallbackReason) {
       reportCarouselFallback({
@@ -4754,10 +5936,22 @@ async function generateAIBotReplyInner(
       });
     }
 
-    if (!delivery.useTextFallback) {
+    // A lookup turn keeps the model's answer ("כן, יש במידה M"), grounded;
+    // a recommendation turn is unchanged below.
+    const modelText = replyText;
+    const groundingContext = chatMessages
+      .filter((m: any) => (m.role === "system" || m.role === "tool") && typeof m.content === "string")
+      .map((m: any) => m.content as string)
+      .join("\n");
+    // On a channel that shows cards, the numbered text list (titles, prices,
+    // URLs) is never the customer's text (eval e9 W1: "הנה מה שמצאתי: 1. Cropped
+    // Hoodie ₪299 במלאי https://..."). The model's own grounded words go out.
+    if (delivery.useTextFallback && channelSupportsCards) {
+      replyText = finalProductReply({ lookup: true, modelText, envelope: productEnvelope, cards: true, introduction: "", context: groundingContext }) || replyText;
+    } else if (!delivery.useTextFallback) {
       // The products are in the cards. The text is a lead-in and nothing
       // else - no numbered list, no URLs, no "shall I send a card?".
-      replyText = recoPlan.introduction;
+      replyText = finalProductReply({ lookup: discoveryLookup || recoPlan.skipReason === "not_named", modelText, envelope: productEnvelope, cards: true, introduction: recoPlan.introduction, context: groundingContext });
     } else {
       // Genuine fallback: this channel cannot render cards, or staging
       // failed. The legacy deterministic renderer is exactly right here,
@@ -4770,7 +5964,9 @@ async function generateAIBotReplyInner(
         if (rendered.usedFallback) {
           console.warn(`[ai-bot] grounded render used deterministic fallback (canonical envelope) conv=${opts.conversationId}`);
         }
-        replyText = rendered.message;
+        // On a lookup turn the answer leads and the product block follows it;
+        // with keys in the prose the renderer already kept it.
+        replyText = finalProductReply({ lookup: discoveryLookup, modelText, envelope: productEnvelope, cards: false, introduction: recoPlan.introduction, rendered, context: groundingContext });
       } catch (err: any) {
         console.error(`[ai-bot] grounded render FAILED, falling back to canonical list conv=${opts.conversationId}:`, err?.message);
         try { replyText = renderCandidatesForWhatsApp(productEnvelope, replyLocale); } catch { /* keep model reply */ }
@@ -4778,8 +5974,76 @@ async function generateAIBotReplyInner(
     }
   }
 
+  traceReply("rendered");
+  // A card send that failed is never the customer's news (dev 2026-10-26, conv
+  // cmvpghp1…: "מצטערים, לא הצלחנו לשלוח את הקרוסלה כרגע"). The sentence goes;
+  // the cards shown last are resent when nothing went out this turn.
+  if (replyText && !awaitingApproval && !pendingEscalation && cardSendTrouble(replyText)) {
+    let text = stripCardSendTrouble(replyText);
+    const last = wooTurn?.shown.length ? wooTurn.shown.filter((p) => p.batch === wooTurn.shown[wooTurn.shown.length - 1].batch) : [];
+    if (wooTurn && !wooTurn.staged.length && last.length) {
+      const again = await wooTurn.sendShopifyProducts({ products: last.map((p) => ({ productId: p.productId })) }).catch(() => null);
+      if (again?.ok && !text) text = cardsAgainLine(replyLocale);
+    }
+    console.warn(`[ai-bot] reply told the customer a card send failed: removed${wooTurn?.staged.length ? ", cards resent" : ""} conv=${opts.conversationId}`);
+    replyText = text || (last.length ? cardsAboveLine(replyLocale) : lookItUpLine(replyLocale));
+  }
+  // "Below" with nothing below: the word goes.
+  if (replyText && pointsToCardsBelow(replyText) && !(productTurn?.staged.length)) {
+    replyText = dropBelow(replyText);
+  }
+
+  // "שלח לי" with nothing named, after cards were shown: the last cards again,
+  // not "which one?" (dev 2026-10-27: the two coats, shown twice, then asked about).
+  // It wins over cards the model chose itself this turn (urban-e24: it searched
+  // again and sent only the trench).
+  if (replyText && wooTurn && !awaitingApproval && !pendingEscalation
+    && asksToResend(opts.incomingMessage) && !namesProduct(opts.incomingMessage ?? "")) {
+    const last = wooTurn.shown.length ? wooTurn.shown.filter((p) => p.batch === wooTurn.shown[wooTurn.shown.length - 1].batch) : [];
+    if (last.length) {
+      wooTurn.staged.length = 0;
+      const again = await wooTurn.sendShopifyProducts({ products: last.map((p) => ({ productId: p.productId })) }).catch(() => null);
+      if (again?.ok) {
+        replyText = sendAgainLine(replyLocale);
+        console.log(`[ai-bot] "send me": the last ${last.length} card(s) again conv=${opts.conversationId}`);
+      }
+    }
+  }
+
+  // The customer settled on a product ("אני לוקח את הטרנץ'"): the answer first,
+  // then one line and the store's add-ons as cards (2026-10-26: the tool was
+  // offered and never called). Once per product; not when this turn already
+  // shows cards; nothing when the store has no add-ons.
+  // It wins over cards the model chose itself (urban-e25: it showed the coat
+  // again and the add-ons never went).
+  if (replyText && wooTurn?.suggestComplementary && !awaitingApproval && !pendingEscalation && commitsToBuy(opts.incomingMessage)) {
+    const anchorId = crossSellAnchor(opts.incomingMessage ?? "", wooTurn.shown, await pageProductId(opts.tenantId, opts.conversationId));
+    if (anchorId && (await claimCrossSell(opts.conversationId, anchorId))) {
+      const record = await crossSellCards(opts.tenantId, opts.conversationId, wooTurn, anchorId).catch(() => null);
+      if (record) {
+        wooTurn.staged.length = 0;
+        wooTurn.staged.push(record);
+        // A choice is acknowledged, not answered: the model's own words here
+        // were a calque ("לקחתי נקודת התחלה") and an ask for an email (dev
+        // 2026-10-27). commitsToBuy never matches a question, so nothing is lost.
+        replyText = `${choiceAckLine(replyLocale)}\n${goesWellWithLine(replyLocale)}`;
+      } else {
+        await releaseCrossSell(opts.conversationId, anchorId);
+      }
+      console.log(`[ai-bot][cross-sell] chose anchor=${anchorId} cards=${record ? "staged" : "none from the store"} conv=${opts.conversationId}`);
+    }
+  }
+
+  // Safe touches in code: a colour said in Hebrew (not inside a title), ₪ not ILS.
+  if (replyText) replyText = polishReply(replyText, {
+    locale: replyLocale,
+    productTitles: productEnvelope?.candidates.map((c) => c.title),
+    incomingMessage: opts.incomingMessage ?? "",
+    cardsShown: (productTurn?.staged.length ?? 0) > 0 || toolCallLog.some((t) => /^send_product_(card|carousel)$/.test(t.tool)),
+  });
   // Final humanizing pass on the outgoing reply (strip machine-style dashes).
   replyText = humanizeReply(replyText);
+  traceReply("polished");
 
   // Deterministic guard: internal narration and unbacked promises.
   //
@@ -4803,15 +6067,93 @@ async function generateAIBotReplyInner(
         ),
       });
       if (guarded.changed) {
-        console.warn(
-          `[ai-bot] reply guard rewrote the outgoing message conv=${opts.conversationId}: ` +
-            guarded.findings.map((f) => `${f.kind}(${f.match})`).join(", "),
-        );
+        // A whitespace tidy alone is a change with no findings: not worth a
+        // warning (it read as "the guard rewrote the reply" in an incident).
+        if (guarded.findings.length) {
+          console.warn(
+            `[ai-bot] reply guard rewrote the outgoing message conv=${opts.conversationId}: ` +
+              guarded.findings.map((f) => `${f.kind}(${f.match})`).join(", "),
+          );
+        }
         replyText = guarded.text;
       }
     } catch (err: any) {
       // A guard that throws must not cost the customer their reply.
       console.error(`[ai-bot] reply guard failed conv=${opts.conversationId}:`, err?.message);
+    }
+  }
+
+  // The final gate (urban-e23): the text as it would leave, normalised once and
+  // checked once. A broken sentence is dropped when what is left stands; else
+  // one clean rewrite; else the turn's safe line. A fragment is never sent.
+  if (replyText && !awaitingApproval && !pendingEscalation) {
+    try {
+      const gateCards = (productTurn?.staged.length ?? 0) > 0;
+      const gateCtx: FinalGateContext = {
+        addressForm: styleCustomerAddress((config as any).style),
+        locale: replyLocale,
+        isFirstReply: !(messages as any[]).some((m) => m.direction === "OUTBOUND"),
+        incomingMessage: opts.incomingMessage ?? "",
+        productFactsAvailable: true,
+        shopFloor: false,
+        toolsOffered: toolFunctionNames,
+        customerClosing: customerIsClosing(opts.incomingMessage),
+        supportTurn: supportAsk,
+        // This turn's results and every product the conversation's cards showed.
+        productTitles: [...(productEnvelope?.candidates.map((c) => c.title) ?? []), ...(wooTurn?.shown.map((p) => p.title) ?? [])],
+        cardsShown: gateCards,
+        // Our earlier text replies (not the cards' own lines), for the repeat check.
+        previousReplies: (messages as any[])
+          .filter((m) => m.direction === "OUTBOUND" && !/product/.test(String(m.messageType ?? "")) && !String(m.senderName ?? "").includes("@"))
+          .slice(-3).map((m) => String(m.body ?? "")),
+      };
+      // The size question is not asked again after the customer let it pass (urban-e33 U1).
+      const unasked = dropIgnoredSizeQuestion(replyText, gateCtx.previousReplies ?? [], opts.incomingMessage ?? "");
+      if (unasked !== replyText) {
+        console.warn(`[ai-bot] final gate: dropped a size question asked last turn conv=${opts.conversationId}`);
+        replyText = unasked;
+      }
+      replyText = normalizePunctuation(replyText);
+      const issues = finalTextIssues(replyText, gateCtx);
+      // A gendered address and nothing else: its neutral form, word for word the rest (2026-11-23, Demo 2: a booking
+      // question became the safe line "אפשר לפרט קצת יותר מה מחפשים?" mid-flow). No rewrite, never the safe line.
+      const neutral = genderedOnly(issues) ? normalizePunctuation(neutralSecondPerson(replyText)) : null;
+      if (neutral && !finalTextIssues(neutral, gateCtx).length) {
+        console.warn(`[ai-bot] final gate: gendered address made neutral conv=${opts.conversationId}`);
+        replyText = neutral;
+      } else if (issues.length) {
+        const dropped = dropBrokenSentences(replyText, gateCtx);
+        if (dropped) {
+          console.warn(`[ai-bot] final gate: dropped a broken sentence (${issues.join(", ")}) conv=${opts.conversationId}`);
+          replyText = dropped;
+        } else {
+          const again = await generateResponse({
+            tenantId: opts.tenantId,
+            sessionId: opts.conversationId,
+            model,
+            messages: [...chatMessages, { role: "system", content: finalRewriteInstruction(replyText, issues, replyLocale) }],
+            temperature: 0.3,
+            maxTokens: 300,
+            metadata: { type: "ai_bot_final_rewrite", conversationId: opts.conversationId, aiAgentId: config.id },
+            signal,
+          });
+          totalTokens += again.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(again.usage);
+          const candidate = normalizePunctuation(humanizeReply(polishReply(takeShowLine(again.content ?? "").text, { locale: replyLocale, incomingMessage: opts.incomingMessage ?? "" })) ?? "");
+          const left = finalTextIssues(candidate, gateCtx);
+          const cardCount = (productTurn?.staged ?? []).reduce((n, r: any) => n + (((r?.metadata as any)?.commerce?.products?.length) ?? 1), 0);
+          // A style problem alone (a gendered word, a stock phrase) never costs the turn its answer: the rewrite, or the
+          // draft, goes with its address made neutral (2026-11-23). The safe line is for a reply that is broken.
+          const pick = afterFinalRewrite(issues, left, candidate);
+          replyText = pick === "candidate" ? candidate
+            : pick === "neutral_candidate" ? normalizePunctuation(neutralSecondPerson(candidate))
+            : pick === "neutral_draft" ? normalizePunctuation(neutralSecondPerson(replyText))
+            : safeTurnLine(replyLocale, { cardsShown: gateCards, cardCount });
+          console.warn(`[ai-bot] final gate: ${issues.join(", ")} → ${left.length ? `safe line (rewrite still ${left.join(", ")})` : "one clean rewrite"} conv=${opts.conversationId}`);
+        }
+      }
+      traceReply("final");
+    } catch (err: any) {
+      console.error(`[ai-bot] final gate failed conv=${opts.conversationId}:`, err?.message);
     }
   }
 
@@ -4886,7 +6228,51 @@ async function generateAIBotReplyInner(
   // An escalation or an approval pause is a different case: both already owe
   // the customer a message from another path, and adding one here would make
   // two.
-  const deliverable = deliverableReply({ safeReply, pendingEscalation: !!pendingEscalation, awaitingApproval: !!awaitingApproval, toolCallLog, locale: replyLocale });
+  // An empty turn asks the model once more before any fallback (eval e10 X2):
+  // the canned line reached shoppers whenever the gates left nothing.
+  let deliverableText = safeReply;
+  const closingLine = closingReplyFor(opts.incomingMessage ?? "", replyLocale);
+  const cardsShown = (productTurn?.staged.length ?? 0) > 0;
+  // Cards alone answer "show me", not a question (eval e12 F01: "מידה M" got only "בבקשה 🙂").
+  if (!deliverableText?.trim() && !pendingEscalation && !awaitingApproval && !closingLine && (!cardsShown || asksSomething(opts.incomingMessage ?? ""))) {
+    try {
+      chatMessages.push({
+        role: "system",
+        content:
+          `Your reply came out empty. Answer the customer's last message now, in one or two short sentences, in ${replyLocale === "he" ? "Hebrew" : "English"}, ` +
+          `from what you already know in this conversation. No offer to check, no promise.`,
+      });
+      const again = await generateResponse({
+        tenantId: opts.tenantId,
+        sessionId: opts.conversationId,
+        model,
+        messages: chatMessages,
+        temperature: config.temperature ?? 0.7,
+        maxTokens: 300,
+        metadata: { type: "ai_bot_empty_reask", conversationId: opts.conversationId, aiAgentId: config.id },
+        signal,
+      });
+      totalTokens += again.usage.total_tokens || 0; uncachedInputTokens += uncachedInputOf(again.usage);
+      const text = again.content?.trim() ? humanizeReply(polishReply(again.content.trim(), { locale: replyLocale, incomingMessage: opts.incomingMessage ?? "" })) : "";
+      if (text && !isInterimOnlyReply(text)) {
+        deliverableText = await validateAndPersist(text, {
+          tenantId: opts.tenantId,
+          conversationId: opts.conversationId,
+          toolCallLog,
+          ledgerCommittedTools: ledger.committed().map((e) => e.tool),
+        });
+        console.warn(`[ai-bot] empty turn: re-asked the model once conv=${opts.conversationId}`);
+      }
+    } catch (err: any) {
+      console.warn(`[ai-bot] empty-turn re-ask failed conv=${opts.conversationId}:`, err?.message);
+    }
+  }
+  // The backstop: a held reply that still shows (points at cards, or a product tool ran) becomes the question.
+  if (discoveryHoldNow && heldReplyLeaks(String(deliverableText ?? ""), toolCallLog.some((t) => HELD_TOOL.test(String(t.tool ?? ""))))) {
+    console.log(`[ai-bot][discovery-first] held reply showed products; the discovery question instead conv=${opts.conversationId}`);
+    deliverableText = productQuestionLine(replyLocale);
+  }
+  const deliverable = deliverableReply({ safeReply: deliverableText, pendingEscalation: !!pendingEscalation, awaitingApproval: !!awaitingApproval, toolCallLog, locale: replyLocale, closing: closingLine, cardsShown });
   if (deliverable === silentTurnFallback(replyLocale)) {
     console.error(
       `[ai-bot] SILENT TURN: no reply produced conv=${opts.conversationId} ` +
@@ -4894,6 +6280,11 @@ async function generateAIBotReplyInner(
     );
   }
 
+  // One line per turn for the effort A/B: compare p50 / p90 of total_ms per effort.
+  console.log(
+    `[ai-bot][latency] conv=${opts.conversationId} effort=${replyEffort ?? (process.env.OPENAI_REASONING_EFFORT || "low")} ` +
+      `model_done_ms=${stageMs.model_done ?? -1} total_ms=${Date.now() - turnStartedAt}`,
+  );
   return {
     reply: deliverable,
     interimMessages: finalInterim.length > 0 ? finalInterim : undefined,
@@ -4908,8 +6299,10 @@ async function generateAIBotReplyInner(
     // an escalation or an approval pause the customer is being handed
     // over, and a product card arriving after "let me get a colleague"
     // would be noise.
+    // Discovery first holds every card this turn, the model's own included (2026-11-23, Medina rehearsal: a veil
+    // card under "כמה זה עולה?").
     structuredMessages:
-      safeReply && productTurn?.staged.length ? productTurn.staged : undefined,
+      safeReply && !discoveryNoCards && productTurn?.staged.length ? productTurn.staged : undefined,
   };
 }
 
@@ -4927,7 +6320,7 @@ export async function generateAIBotOneshot(opts: {
     throw Object.assign(new Error("AI Agent not found for tenant"), { status: 404 });
   }
   if (config.status === "PAUSED") {
-    return { reply: null, modelUsed: config.model || getDefaultModel(), totalTokens: 0 };
+    return { reply: null, modelUsed: resolveAgentModel(config.model), totalTokens: 0 };
   }
 
   const oneshotState = computeBehaviorState({
@@ -4945,7 +6338,7 @@ export async function generateAIBotOneshot(opts: {
     company: oneshotCompany ?? undefined,
   });
 
-  const model = config.model || getDefaultModel();
+  const model = resolveAgentModel(config.model);
   const maxTokens = opts.maxTokens ?? Math.min(config.maxTokens ?? 1024, 400);
 
   const result = await generateResponse({
@@ -5220,7 +6613,7 @@ async function loadFollowupFlowFacts(args: {
  * who is waiting. "Remaining AI Units: 0" is true and useless when the real
  * problem is that the organization never completed payment.
  */
-function billingPauseSummary(allowance: { reason?: string; balance: number }): string {
+export function billingPauseSummary(allowance: { reason?: string; balance: number }): string {
   switch (allowance.reason) {
     case "payment_required":
       return "AI paused - this organization's plan is not active yet. Payment has not been confirmed.";

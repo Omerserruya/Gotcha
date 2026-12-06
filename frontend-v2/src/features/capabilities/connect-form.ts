@@ -20,3 +20,23 @@ export function credentialsFor(
   }
   return Object.keys(credentials).length > 0 ? credentials : null;
 }
+
+/**
+ * The `config` to send: the catalogue's non-secret settings, each trimmed,
+ * the empty ones left out. `null` when a required one is empty.
+ */
+export function configFor(
+  fields: readonly CredentialField[],
+  values: Readonly<Record<string, string>>,
+): Record<string, string> | null {
+  const config: Record<string, string> = {};
+  for (const field of fields) {
+    const value = (values[field.key] ?? '').trim();
+    if (value === '') {
+      if (field.required) return null;
+      continue;
+    }
+    config[field.key] = value;
+  }
+  return config;
+}

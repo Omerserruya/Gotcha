@@ -76,6 +76,111 @@
     flex: none;
   }
 
+  /*
+   * The billing columns (PLAN.md 3.7): two lines each - the fact, and its
+   * detail under it. Ten columns do not fit a phone: the frame scrolls
+   * sideways inside itself, and the page never does.
+   */
+  .tableScroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+  }
+
+  /*
+   * Fits the card at 1440 with no inner scroll (Supervisor 05.12; measured
+   * in Chromium: an 888px frame, the row 886px with the name 216px wide).
+   * Narrower than its minimum, the table scrolls inside its frame.
+   */
+  .tableWide {
+    min-inline-size: 48rem;
+  }
+
+  .tableWide .colName {
+    min-inline-size: 9rem;
+  }
+
+  .colBilling {
+    inline-size: 6.25rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * A row of labelled fields lines up at the TOP (Supervisor, 05.12): at the
+   * bottom, a field with a hint under it pushed its label above the others.
+   */
+  .fieldRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-12);
+  }
+
+  .dateField {
+    position: relative;
+    display: block;
+  }
+
+  .dateButton {
+    display: inline-flex;
+    padding: 4px;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  /* The native calendar's anchor: present for showPicker(), never drawn. */
+  .datePicker {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    inline-size: 1px;
+    block-size: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .colUsage {
+    inline-size: 7.5rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The credit grant inside the terms card: its own block, under a rule. */
+  .grant {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-8);
+    padding-block-start: var(--space-16);
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  .colCard {
+    inline-size: 2.75rem;
+    flex: none;
+  }
+
+  .colState {
+    inline-size: 6.5rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
   .name {
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);
@@ -138,6 +243,49 @@
   .refused {
     color: var(--warning-banner-text);
   }
+
+  /* ── A tenant's members ───────────────────────────────────────────── */
+  .members {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .member {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-12);
+    padding-block: var(--space-12);
+    border-block-end: var(--border-width-thin) solid var(--border-default);
+  }
+
+  .member:last-child {
+    border-block-end: none;
+  }
+
+  .memberWho {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* What a done write left to know: said under the outcome, never instead of it. */
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin: 0;
+    padding-inline-start: var(--space-16);
+    max-inline-size: var(--size-reading);
+    font-size: var(--font-size-meta);
+    color: var(--warning-banner-text);
+  }
 }
 
 @layer features {
@@ -151,6 +299,12 @@
     background-color: var(--panel-field);
     border: var(--border-width-thin) solid var(--border-default);
     border-radius: var(--radius-card);
+  }
+
+  /* The permanent delete: the one card drawn in the danger tone. After .card,
+     whose border shorthand would otherwise win in the same layer. */
+  .danger {
+    border-color: var(--danger-action);
   }
 
   .cardTitle {
@@ -271,5 +425,43 @@
     padding: 0;
     border: none;
     min-inline-size: 0;
+  }
+}
+
+@layer features {
+  /* Console · Security: an Authentik flow, framed (as the MFA gate frames it). */
+  .flowFrame {
+    display: block;
+    inline-size: min(480px, 100%);
+    block-size: min(540px, 70dvh);
+    border: 0;
+  }
+}
+
+@layer features {
+  /* ── A conversation id to copy (AI failures) ───────────────────────── */
+  .copyId {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-6);
+    min-inline-size: 0;
+  }
+
+  .copyButton {
+    padding-block: var(--space-2);
+    padding-inline: var(--space-8);
+    background-color: var(--panel-base);
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: var(--radius-control);
+    font: inherit;
+    font-size: var(--font-size-label);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .copySaid {
+    font-size: var(--font-size-label);
+    color: var(--text-subtle);
   }
 }

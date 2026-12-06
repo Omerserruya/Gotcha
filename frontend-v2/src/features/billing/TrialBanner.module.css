@@ -1,0 +1,46 @@
+@layer features {
+  /*
+   * The trial banner (Omer 05.12): a full-width strip above the frame, like
+   * support mode's, from 4 days before the trial ends. Neutral until the last
+   * day; urgent on the day and after, when the AI has stopped.
+   */
+  .banner {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8) var(--space-16);
+    padding-block: var(--space-8);
+    padding-inline: var(--space-16);
+    background-color: var(--intent-neutral-surface);
+    color: var(--intent-neutral-text);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-meta);
+    line-height: normal;
+  }
+
+  .urgent {
+    background-color: var(--intent-urgent-surface);
+    border-block-end: var(--border-width-thick) solid var(--intent-urgent-edge);
+    color: var(--intent-urgent-text);
+  }
+
+  .line {
+    flex: 1 1 16rem;
+    min-inline-size: 0;
+    margin: 0;
+  }
+
+  .action {
+    flex: none;
+    min-block-size: 32px;
+    padding-inline: var(--space-12);
+    border: var(--border-width-thin) solid currentColor;
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+  }
+}

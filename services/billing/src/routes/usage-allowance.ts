@@ -19,7 +19,9 @@ import {
   authenticate,
   resolveTenant,
   requireActiveTenant,
+  estimateChannel,
 } from "@chatcenter/shared";
+import { subscriptionChannelCredits, subscriptionRatios } from "../services/pricing.service";
 
 const router = Router();
 // Every member of the workspace, on purpose: the bar on Home is the team's
@@ -55,23 +57,22 @@ router.get("/usage/allowance", async (req: Request, res: Response) => {
       subscription?.currentPeriodEnd ??
       new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 
-    // The plan's monthly conversation volume, when one is selected. Null means
-    // uncapped, which is a real state and must not be rendered as a full bar.
+    // About how many conversations a month the subscription's chat credits cover: credits / the rate, the same
+    // source as the pricing page and the subscription view (Omer 2026-12-06), so chat_25 is 850, not the option
+    // key's 25 x 25. Display only: nothing enforces it; credits are the only limit. Null means no plan with a chat
+    // selection, which is a real state and must not be rendered as a full bar.
     let limit: number | null = null;
     if (subscription?.chatVolumeOptionKey) {
-      // Plans are versioned, and the volume presets belong to the exact
-      // version the tenant is on - reading the latest would quote a limit the
-      // customer never agreed to.
+      // Plans are versioned, and the add-on credits belong to the exact version the tenant is on.
       const plan = await prisma.plan.findUnique({
         where: { key_version: { key: subscription.planKey, version: subscription.planVersion } },
-        select: { id: true },
+        include: { entitlements: true, volumeOptions: true },
       });
       if (plan) {
-        const option = await prisma.planVolumeOption.findFirst({
-          where: { planId: plan.id, key: subscription.chatVolumeOptionKey },
-          select: { monthlyVolume: true },
-        });
-        limit = option?.monthlyVolume ?? null;
+        const { chatCredits } = subscriptionChannelCredits(subscription, plan as any);
+        const ratios = await subscriptionRatios(subscription as any, plan, now);
+        const monthly = estimateChannel(chatCredits, ratios.chatCreditsPerEstimatedConversation, ratios.businessDaysPerMonth).estimatedMonthly;
+        limit = monthly > 0 ? Math.floor(monthly) : null;
       }
     }
 

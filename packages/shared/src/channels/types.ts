@@ -146,6 +146,13 @@ export interface MessageContent {
    * can show a map link and the AI reads where it is, not "[Location]".
    */
   location?: SharedLocation;
+  /**
+   * The customer EDITED an earlier message (WhatsApp `type: "edit"`): `text`
+   * is the corrected text, and this names the message it replaces (Smoovee
+   * prod 2026-11-13: an edit added the size "49 על 32", was stored as
+   * "[edit message]", and the bot asked for the size she had just given).
+   */
+  edited?: { originalExternalId: string | null };
   unsupported?: {
     /** The provider's own type string, e.g. "unsupported", "revoke", "edit". */
     providerType: string;
@@ -399,6 +406,17 @@ export interface InboundAdapter {
   extractHistorySync?(payload: any): NormalizedHistoryChunk[];
 }
 
+/**
+ * A send's Meta message tag (2026-12-01): HUMAN_AGENT, a reply a person typed in the inbox 24 hours to 7 days after the
+ * customer's last message (Instagram, Messenger; reply-window.ts). Other adapters ignore it.
+ */
+export interface OutboundSendOptions { tag?: "HUMAN_AGENT" }
+/** The Messenger/Instagram body fields for a send: tagged, or a plain response (`plain` null leaves the type out). */
+export function metaMessagingType(send: OutboundSendOptions | undefined, plain: "RESPONSE" | null): Record<string, string> {
+  if (send?.tag === "HUMAN_AGENT") return { messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT" };
+  return plain ? { messaging_type: plain } : {};
+}
+
 export interface OutboundAdapter {
   channel: ChannelType;
   sendTextMessage(
@@ -426,7 +444,23 @@ export interface OutboundAdapter {
      * email", which is also the only correct reading for every other channel.
      */
     emailThread?: EmailThreadContext,
+    /** How Meta should treat the send (Instagram, Messenger): the Human Agent tag for a person's reply after 24 hours. */
+    send?: OutboundSendOptions,
   ): Promise<string | null>;
+  /**
+   * "Typing..." on the customer's screen while a reply is prepared (reply engine v3, 2026-11-23). Optional:
+   * a channel without it simply shows nothing. Never throws; false means it was not shown.
+   *
+   * WhatsApp has no typing call of its own: the indicator rides on marking the customer's message READ
+   * (`inboundExternalMessageId` is that message's wamid, required there), so it also shows the blue ticks.
+   * It lasts until the reply lands or 25 seconds pass. Messenger and Instagram: sender_action typing_on.
+   */
+  sendTypingIndicator?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    inboundExternalMessageId?: string,
+  ): Promise<boolean>;
   sendInteractiveMessage(
     credentials: ChannelCredentials,
     accountExternalId: string,
@@ -434,6 +468,19 @@ export interface OutboundAdapter {
     bodyText: string,
     buttons: Array<{ id: string; title: string }>,
     emailThread?: EmailThreadContext,
+  ): Promise<string | null>;
+  /**
+   * Buttons that include a link (2026-12-01, Omer A7: a reply button or a URL button, e.g. a Drive link). WhatsApp:
+   * exactly one URL button and nothing else (interactive cta_url). Messenger and Instagram: a button template, up to
+   * three, postback and web_url mixed; a postback tap comes back as the reply payload. Implemented only where the
+   * channel has it; callers check for it.
+   */
+  sendButtonsWithLinks?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
   ): Promise<string | null>;
   /**
    * A list message (WhatsApp: up to 10 rows behind one button). The reply
@@ -455,7 +502,8 @@ export interface OutboundAdapter {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     fileName?: string,
-    caption?: string
+    caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null>;
   sendTemplateMessage?(
     credentials: ChannelCredentials,
@@ -477,6 +525,20 @@ export interface OutboundAdapter {
     commentId: string,
     text: string,
     quickReplies?: Array<{ id: string; title: string }>
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
+  /**
+   * The private reply as a generic template with buttons (2026-12-01, Instagram: Meta drops quick replies on a private
+   * reply but accepts a generic template with postback or web_url buttons; probed on prod, a real tap arrived as a
+   * postback). Up to three buttons; a postback's payload is the button id. Null when Meta refuses it (nothing sent:
+   * the caller falls back to text). Only Instagram implements it.
+   */
+  sendPrivateReplyTemplate?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    commentId: string,
+    /** A generic template's card (title, subtitle: 80 characters each), or a button template's text (up to 640). */
+    card: { title: string; subtitle?: string } | { text: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
   ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
   // Public reply - post a child comment under the original comment, visible to
   // everyone on the post. Distinct from sendPrivateReply: there is no PSID,

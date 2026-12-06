@@ -1,16 +1,31 @@
 import { NextIntlClientProvider } from 'next-intl';
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
 
 import { signInHere } from '@/api/client/signed-out';
+import { RETURN_TO_HEADER } from '@/auth/return-to';
 import { activeSession } from '@/auth/session-store';
 import { loadPermissions } from '@/shell/load-permissions';
 import { loadMessages } from '@/i18n/load-messages';
 import { isLocale, DEFAULT_LOCALE } from '@/i18n/locales';
 import { AppProviders } from '@/shell/AppProviders';
+import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { AppShell } from '@/shell/AppShell';
 import { paymentPath, readWorkspaceGate } from '@/shell/load-workspace-gate';
 import { WorkspaceGate } from '@/shell/WorkspaceGate';
+import { loadShopifyClaim } from '@/features/capabilities/load-capabilities';
+import { ShopifyClaimPrompt } from '@/features/capabilities/ShopifyClaimPrompt';
+import { loadTrial } from '@/features/billing/load-trial';
+import { TrialBanner } from '@/features/billing/TrialBanner';
+import { WithSupportBanner } from '@/features/support/SupportBanner';
+import { loadSupport } from '@/support/load-support';
+import { SupportProvider } from '@/support/support-context';
+import { isConsolePath } from '@/shell/workspace-gate';
+import { MfaWatch } from '@/shell/mfa/MfaWatch';
+import { RscLoopGuard } from '@/shell/RscLoopGuard';
+import { mfaGateScreen } from '@/shell/mfa/mfa-gate-screen';
+import { termsGateScreen } from '@/shell/terms/terms-gate-screen';
 import { redirect as localeRedirect } from '@/i18n/navigation';
 
 /**
@@ -47,17 +62,48 @@ export default async function AuthenticatedLayout({
     product as before. No rail and no ⌘K behind the closed door.
   */
   const resolved = isLocale(locale) ? locale : DEFAULT_LOCALE;
-  const { route, setupAdmin, tenantId } = await readWorkspaceGate();
+  const { route, setupAdmin, tenantId, consoleOnly, soleHuman } = await readWorkspaceGate();
   if (route === 'signed_out') redirect(await signInHere());
   if (route === 'onboarding') localeRedirect({ href: '/onboarding', locale: resolved });
+  /*
+    ★★ A system admin whose own tenant is not live (prod's "System"
+    placeholder, 2026-10-23) works in the console only: that tenant has no
+    plan, so its product pages are 402s. Every other path goes to /system.
+    No header (never on a page the proxy served) is left alone rather than
+    risk a loop.
+  */
+  const at = consoleOnly ? (await headers()).get(RETURN_TO_HEADER) : null;
+  if (at !== null && !isConsolePath(at)) localeRedirect({ href: '/system', locale: resolved });
+  /*
+    ★★ TWO-STEP SIGN-IN IS A GATE (Omer, 2026-11-09; the legacy
+    MfaEnrollmentGate). Required and not enrolled: the enrolment steps
+    INSTEAD of the product, before any other platform read, since the
+    platform answers every other route with 403 mfa_enrollment_required
+    until it is done. `/api/auth/me` above and the gate's own read are the
+    routes it leaves open. Unread: the product, as legacy (the 403 still holds).
+  */
+  // The Terms a Google sign-in still owes, before two-step (terms-gate-screen.tsx).
+  const terms = await termsGateScreen(resolved);
+  if (terms) return terms;
+  const mfa = await mfaGateScreen(resolved);
+  if (mfa) return mfa;
+  /*
+    ★★ SUPPORT MODE, said on every page this layout draws - the gate's
+    screens and the console's included (Omer, 2026-11-01).
+  */
+  const support = await loadSupport();
   if (route === 'waiting' || route === 'unavailable' || route === 'payment') {
     return (
       <NextIntlClientProvider messages={await loadMessages(resolved)}>
-        <WorkspaceGate
-          route={route}
-          paymentPath={route === 'payment' ? await paymentPath(resolved) : null}
-          setupAdmin={setupAdmin}
-        />
+        <SupportProvider session={support}>
+          <WithSupportBanner>
+            <WorkspaceGate
+              route={route}
+              paymentPath={route === 'payment' ? await paymentPath(resolved) : null}
+              setupAdmin={setupAdmin}
+            />
+          </WithSupportBanner>
+        </SupportProvider>
       </NextIntlClientProvider>
     );
   }
@@ -73,6 +119,19 @@ export default async function AuthenticatedLayout({
   if (status === 'signed_out') redirect(await signInHere());
 
   /*
+    ★★ A STORE INSTALLED FROM SHOPIFY IS CLAIMED ON WHATEVER PAGE THE PERSON
+    LANDS ON (App Review 132211, 2.1.1) - not only the Systems page with
+    `pending=1`, and right after onboarding too. No pending cookie: no request.
+  */
+  const shopifyClaim = consoleOnly ? null : await loadShopifyClaim();
+
+  /*
+    ★★ THE TRIAL IS ENDING, ON EVERY PRODUCT PAGE (Omer 05.12): from 4 days
+    before, through the day the AI stops. Not in the console.
+  */
+  const trial = consoleOnly ? null : await loadTrial();
+
+  /*
    * ★★ THE FULL CATALOGUE, AND ONLY BEHIND THE SESSION CHECK ABOVE.
    * The locale layout now provides only what the error boundary needs, so the
    * product's vocabulary is attached here - inside the authenticated area -
@@ -86,8 +145,20 @@ export default async function AuthenticatedLayout({
         permissions={permissions}
         roleKey={roleKey}
         permissionsStatus={status}
+        support={support}
+        soleHuman={soleHuman}
+        inboxRelevance={inboxRelevanceOn()}
       >
-        <AppShell>{children}</AppShell>
+        <WithSupportBanner>
+          <RscLoopGuard>
+            <MfaWatch />
+            {trial ? <TrialBanner {...trial} /> : null}
+            <AppShell consoleOnly={consoleOnly}>
+              {shopifyClaim ? <ShopifyClaimPrompt pending={shopifyClaim} /> : null}
+              {children}
+            </AppShell>
+          </RscLoopGuard>
+        </WithSupportBanner>
       </AppProviders>
     </NextIntlClientProvider>
   );

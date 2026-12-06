@@ -14,6 +14,8 @@ import {
   recoveryFlowSlug,
   followableCompletion,
   isProviderEndpoint,
+  checkedFlowSlug,
+  googleSourceUrl,
 } from './auth-flow';
 
 /**
@@ -628,5 +630,190 @@ describe('⚠⚠ the authorize URL we were handed, before we fetch it', () => {
     for (const bad of ['', '/application/o/authorize/', '//evil.example/x', 'javascript:1']) {
       expect(isProviderEndpoint(bad, AUTHORIZE), bad).toBe(false);
     }
+  });
+});
+
+describe('★★ password reset, screen two: the captured recovery stages', () => {
+  it('a reset link opens on consent, which carries the address and its own token', async () => {
+    const { readChallenge: read, consentBody } = await import('./auth-flow');
+    const { CAPTURED } = await import('./recovery-capture');
+    const step = read(CAPTURED.consent);
+    expect(step.kind).toBe('consent');
+    if (step.kind !== 'consent') return;
+    expect(step.challenge.pending_user).toBe('gotcha.dev.test@gmail.com');
+    expect(consentBody(step.challenge)).toEqual({
+      component: 'ak-stage-consent',
+      token: 'consent-token-1',
+    });
+  });
+
+  it('a consent with no token is not one we can answer', async () => {
+    const { readChallenge: read } = await import('./auth-flow');
+    const { CAPTURED } = await import('./recovery-capture');
+    expect(read({ ...CAPTURED.consent, token: '' }).kind).toBe('handOver');
+  });
+
+  it('the prompt is "a new password, twice", and its refusals stay prompts', async () => {
+    const {
+      readChallenge: read,
+      isNewPasswordPrompt,
+      newPasswordBody,
+    } = await import('./auth-flow');
+    const { CAPTURED } = await import('./recovery-capture');
+    for (const raw of [CAPTURED.prompt, CAPTURED.promptRules, CAPTURED.promptEmpty]) {
+      const step = read(raw);
+      expect(step.kind).toBe('prompt');
+      if (step.kind === 'prompt') expect(isNewPasswordPrompt(step.challenge)).toBe(true);
+    }
+    expect(newPasswordBody('a', 'b')).toEqual({
+      component: 'ak-stage-prompt',
+      password: 'a',
+      password_repeat: 'b',
+    });
+  });
+
+  it('★ a prompt with any other required field is not one the screen can submit', async () => {
+    const { readChallenge: read, isNewPasswordPrompt } = await import('./auth-flow');
+    const { CAPTURED } = await import('./recovery-capture');
+    const extra = {
+      ...CAPTURED.prompt,
+      fields: [...CAPTURED.prompt.fields, { field_key: 'name', type: 'text', required: true }],
+    };
+    const step = read(extra);
+    expect(step.kind === 'prompt' && isNewPasswordPrompt(step.challenge)).toBe(false);
+    const optional = {
+      ...CAPTURED.prompt,
+      fields: [...CAPTURED.prompt.fields, { field_key: 'hint', type: 'text', required: false }],
+    };
+    const ok = read(optional);
+    expect(ok.kind === 'prompt' && isNewPasswordPrompt(ok.challenge)).toBe(true);
+  });
+
+  it('a dead reset token restarts at identification; a dead invite is denied on submit', async () => {
+    const { readChallenge: read } = await import('./auth-flow');
+    const { CAPTURED } = await import('./recovery-capture');
+    expect(read(CAPTURED.identification).kind).toBe('identifyOnly');
+    expect(read(CAPTURED.accessDenied)).toEqual({
+      kind: 'handOver',
+      because: 'ak-stage-access-denied',
+    });
+  });
+});
+
+describe('★★ the Google source on the identification stage (2026-11-22)', () => {
+  /** As auth-dev served it, read on 2026-11-22. */
+  const GOOGLE = {
+    name: 'Google',
+    icon_url: '/static/authentik/sources/google.svg',
+    promoted: false,
+    challenge: {
+      component: 'xak-flow-redirect',
+      to: '/source/oauth/login/google/',
+      final_redirect: false,
+    },
+  };
+  const PROVIDER = 'https://auth-dev.gotcha.co.il';
+
+  it('★★ reads the served shape into an absolute URL on the provider', () => {
+    expect(googleSourceUrl([GOOGLE], PROVIDER)).toBe(`${PROVIDER}/source/oauth/login/google/`);
+  });
+
+  it('★★ the slug is the challenge’s, never ours: a renamed source still works', () => {
+    const renamed = {
+      ...GOOGLE,
+      challenge: { ...GOOGLE.challenge, to: '/source/oauth/login/g-work/' },
+    };
+    expect(googleSourceUrl([renamed], PROVIDER)).toBe(`${PROVIDER}/source/oauth/login/g-work/`);
+  });
+
+  it('★ drops a query and a fragment, and an odd entry before it is skipped, not fatal', () => {
+    const queried = {
+      ...GOOGLE,
+      challenge: { ...GOOGLE.challenge, to: '/source/oauth/login/google/?next=//evil#x' },
+    };
+    expect(googleSourceUrl([{ nope: 1 }, null, queried], PROVIDER)).toBe(
+      `${PROVIDER}/source/oauth/login/google/`,
+    );
+  });
+
+  it.each([
+    ['no provider origin (the proxy build)', [GOOGLE], null],
+    ['no sources at all', undefined, PROVIDER],
+    ['another source', [{ ...GOOGLE, name: 'Microsoft' }], PROVIDER],
+    [
+      'another origin',
+      [
+        {
+          ...GOOGLE,
+          challenge: { ...GOOGLE.challenge, to: 'https://evil.example/source/oauth/login/google/' },
+        },
+      ],
+      PROVIDER,
+    ],
+    [
+      'a protocol-relative escape',
+      [
+        {
+          ...GOOGLE,
+          challenge: { ...GOOGLE.challenge, to: '//evil.example/source/oauth/login/google/' },
+        },
+      ],
+      PROVIDER,
+    ],
+    [
+      'a flow page',
+      [
+        {
+          ...GOOGLE,
+          challenge: { ...GOOGLE.challenge, to: '/if/flow/default-authentication-flow/' },
+        },
+      ],
+      PROVIDER,
+    ],
+    [
+      'a script',
+      [{ ...GOOGLE, challenge: { ...GOOGLE.challenge, to: 'javascript:alert(1)' } }],
+      PROVIDER,
+    ],
+    [
+      'a redirect of another kind',
+      [
+        {
+          ...GOOGLE,
+          challenge: { component: 'ak-source-plex', to: '/source/oauth/login/google/' },
+        },
+      ],
+      PROVIDER,
+    ],
+  ])('⚠⚠ nothing for %s', (_case, sources, origin) => {
+    expect(googleSourceUrl(sources as readonly unknown[] | undefined, origin)).toBeNull();
+  });
+
+  it('★ the stage keeps `sources` lenient: absent is [], an odd value is [], and the stage still reads', () => {
+    const base = {
+      component: 'ak-stage-identification',
+      user_fields: ['email'],
+      password_fields: true,
+      response_errors: {},
+    };
+    for (const sources of [undefined, 'x', [GOOGLE]]) {
+      const step = readChallenge({ ...base, sources });
+      expect(step.kind).toBe('identify');
+    }
+  });
+});
+
+describe('★ a flow slug from a URL', () => {
+  it.each([
+    ['default-source-authentication', 'default-source-authentication'],
+    ['gotcha-recovery', 'gotcha-recovery'],
+    ['../admin', null],
+    ['Default', null],
+    ['', null],
+    [['a', 'b'], null],
+    [undefined, null],
+    ['a'.repeat(65), null],
+  ])('%j reads as %j', (raw, want) => {
+    expect(checkedFlowSlug(raw)).toBe(want);
   });
 });

@@ -7,7 +7,12 @@ import { Search } from 'lucide-react';
 
 import { Link } from '@/i18n/navigation';
 
-import { byCategory, isIntegrationState, type Integration } from '@/api/contracts/integrations';
+import {
+  byCategory,
+  isIntegrationState,
+  isQuotaExceeded,
+  type Integration,
+} from '@/api/contracts/integrations';
 import { platformErrorReason } from '@/api/contracts/platform-errors';
 
 import { IntegrationLogo } from './IntegrationLogo';
@@ -51,6 +56,7 @@ export function IntegrationFinder({
   available,
   actionCounts,
   builtInCount,
+  notes = {},
   selected,
 }: {
   readonly connected: readonly Integration[];
@@ -59,11 +65,17 @@ export function IntegrationFinder({
   readonly actionCounts: Readonly<Record<string, number>>;
   /** Actions that belong to no provider. 0 hides the row. */
   readonly builtInCount: number;
+  /**
+   * A connected system's own word in place of its count: Shopify's Connector
+   * verdict while the server grants no access ("Authorized", never "68 actions").
+   */
+  readonly notes?: Readonly<Record<string, { readonly text: string; readonly state: string }>>;
   /** `builtin`, a slug, or null. */
   readonly selected: string | null;
 }) {
   const t = useTranslations('capabilities');
   const tp = useTranslations('common.platformError');
+  const tq = useTranslations('common.integrationQuota');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
 
@@ -178,7 +190,25 @@ export function IntegrationFinder({
                     its NAME, never the enum. Plain connected says what it
                     brings instead: how many actions.
                   */}
-                  {state && state !== 'CONNECTED' ? (
+                  {/* Paused at its plan limit (Omer, 30.11): ahead of any note; the full line on hover. */}
+                  {isQuotaExceeded(entry.tenantConnection) ? (
+                    <span
+                      className={styles.railState}
+                      data-state="QUOTA_EXCEEDED"
+                      title={tq('paused', { name: entry.name })}
+                      data-testid={`connected-state-${entry.slug}`}
+                    >
+                      {tq('short')}
+                    </span>
+                  ) : state === 'CONNECTED' && notes[entry.slug] ? (
+                    <span
+                      className={styles.railState}
+                      data-state={notes[entry.slug]!.state}
+                      data-testid={`connected-state-${entry.slug}`}
+                    >
+                      {notes[entry.slug]!.text}
+                    </span>
+                  ) : state && state !== 'CONNECTED' ? (
                     <span
                       className={styles.railState}
                       data-state={state}

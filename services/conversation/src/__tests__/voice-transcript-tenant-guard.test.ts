@@ -32,8 +32,14 @@ const state = vi.hoisted(() => ({
 vi.mock("@chatcenter/shared", () => ({
   prisma: {
     tenant: { findUnique: async () => ({ voiceCopilotEnabled: state.voiceEnabled }) },
+    // The visibility check (a member with no department is checked too since the channel handler, 2026-11-29): every
+    // conversation of this tenant is visible to this agent here.
+    conversation: { findFirst: async ({ where }: any) => (where?.tenantId === "t1" ? { id: where.id } : null) },
     voiceCallSession: {
       findUnique: async ({ where }: any) => state.sessions.find((s) => s.id === where.id) ?? null,
+      // The router.param guard, which now runs for this viewer too.
+      findFirst: async ({ where }: any) =>
+        state.sessions.find((s) => s.id === where.id && s.tenantId === where.tenantId) ?? null,
     },
     message: {
       findMany: async ({ where }: any) => {

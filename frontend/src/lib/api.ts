@@ -2037,6 +2037,21 @@ export function removeDriveSource(token: string, intId: string, sourceKey: strin
   );
 }
 
+// ─── Videos per product (2026-12-02): one Drive folder, files named as the products ───
+export interface DriveVideoFile { fileId: string; name: string; size: number | null; mimeType: string; productId: string | null; productTitle: string | null; suggestion: string | null; why: "none" | "several" | null }
+export interface DriveVideosView { folderId: string | null; folderName: string | null; syncedAt: string | null; error: string | null; cacheBytes: number; files: DriveVideoFile[] }
+export function getDriveVideos(token: string, intId: string) {
+  return apiFetch<{ data: DriveVideosView }>(`/api/knowledge/integrations/${intId}/drive/videos`, { token });
+}
+export function setDriveVideosFolder(token: string, intId: string, folderId: string | null, folderName?: string | null) {
+  return apiFetch<{ data: DriveVideosView }>(`/api/knowledge/integrations/${intId}/drive/videos`, {
+    token, method: "PUT", body: JSON.stringify({ folderId, folderName: folderName ?? null }),
+  });
+}
+export function refreshDriveVideos(token: string, intId: string) {
+  return apiFetch<{ data: DriveVideosView }>(`/api/knowledge/integrations/${intId}/drive/videos/sync`, { token, method: "POST" });
+}
+
 // Enable/disable hourly background auto-sync for a connected source.
 export function setKnowledgeIntegrationAutoSync(token: string, intId: string, enabled: boolean) {
   return apiFetch<{ data: { autoSync: boolean } }>(`/api/knowledge/integrations/${intId}/auto-sync`, {

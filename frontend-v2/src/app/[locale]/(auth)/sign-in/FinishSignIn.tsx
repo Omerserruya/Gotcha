@@ -53,6 +53,7 @@ export function FinishSignIn({
   authorizeUrl,
   callbackUrl,
   hold = false,
+  toApp = false,
 }: {
   readonly authorizeUrl: string;
   readonly callbackUrl: string;
@@ -66,8 +67,11 @@ export function FinishSignIn({
    *   it. It exists because the alternative is guessing.
    */
   readonly hold?: boolean;
+  /** The app's Google trip (the start's marker): "back to the app". */
+  readonly toApp?: boolean;
 }) {
   const t = useTranslations('auth');
+  const word = toApp ? t('signIn.toApp') : t('signIn.starting');
   const [phase, setPhase] = useState<'working' | 'done' | 'gave-up'>('working');
   const [outcome, setOutcome] = useState<AuthorizationOutcome | null>(null);
   /*
@@ -176,8 +180,8 @@ export function FinishSignIn({
       data-reason={giveUp ?? ''}
       data-component={outcome?.component ?? ''}
     >
-      <Loader size={64} label={t('signIn.starting')} />
-      <p className={styles.finishingWord}>{t('signIn.starting')}</p>
+      <Loader size={64} label={word} />
+      <p className={styles.finishingWord}>{word}</p>
     </div>
   );
 }

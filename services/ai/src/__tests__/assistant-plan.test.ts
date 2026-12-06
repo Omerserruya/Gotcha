@@ -18,6 +18,8 @@ function test(row: any, w: any): boolean {
     if (k === "AND") return v.every((x: any) => test(row, x));
     if (k === "OR") return v.some((x: any) => test(row, x));
     if (k === "NOT") return !test(row, v);
+    // The channel handler (2026-11-29): a to-one relation; an account a fixture names without one has no handler.
+    if (k === "channelAccount") { const ca = row.channelAccount ?? (row.channelAccountId ? { handlerUserId: null } : null); return ca != null && test(ca, v); }
     if (v && typeof v === "object" && !(v instanceof Date)) {
       if ("in" in v) return v.in.includes(row[k]);
       if ("startsWith" in v) return String(row[k] ?? "").startsWith(v.startsWith);

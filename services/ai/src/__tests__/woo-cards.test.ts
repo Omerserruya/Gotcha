@@ -32,6 +32,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     authenticate: (req: any, _r: any, n: any) => { req.user = { userId: "u1" }; n(); },
     resolveTenant: (req: any, _r: any, n: any) => { req.tenantId = "T"; n(); },
     requireActiveTenant: () => (_q: any, _r: any, n: any) => n(),
+    requireOnboardingOrActiveTenant: () => (_q: any, _r: any, n: any) => n(),
     requirePermission: () => (_q: any, _r: any, n: any) => n(),
     getRedis: () => ({ get: async (k: string) => H.kv.get(k) ?? null, set: async (k: string, v: string) => { H.kv.set(k, v); return "OK"; } }),
     prisma: {
@@ -143,10 +144,12 @@ describe("★ staging cards from the store", () => {
     expect(H.adapterCalls.every((c) => c.accessScope === "internal")).toBe(true);
   });
 
-  it("a non-numeric id is never sent to the store; none left is a refusal", async () => {
+  it("a non-numeric id is never sent to the store as an id (only as a slug to look up); none left is a refusal", async () => {
     const turn = (await prepareWebchatCommerceTurn({ tenantId: "T", conversationId: "conv1" }))!;
     expect(await turn.sendShopifyProducts({ products: [{ productId: "../orders" }, { handle: "oak" }] })).toMatchObject({ ok: false });
-    expect(H.adapterCalls).toEqual([]);
+    // 2026-10-26 (e18): a handle is looked up by slug, a query value, never a path.
+    expect(H.adapterCalls.map((c) => c.args)).toEqual([{ slug: "orders" }, { slug: "oak" }]);
+    H.adapterCalls = [];
     expect(await turn.sendShopifyProducts({ products: [{ productId: "42" }] })).toMatchObject({ ok: false, reason: expect.stringMatching(/no_matching_products/) });
     expect(turn.staged).toEqual([]);
   });
@@ -191,10 +194,15 @@ describe("the widget's commerce in settings", () => {
   it("saved through PUT, normalised (cart needs cards), returned by GET", async () => {
     H.accounts = [web({ productMessagingEnabled: false })];
     let r = await request(app()).put("/api/website-widget").send({ commerce: { addToCartEnabled: true } });
-    expect(r.body.data.settings.commerce).toEqual({ productMessagingEnabled: false, addToCartEnabled: false, promotions: { couponIds: [] } });
+    expect(r.body.data.settings.commerce).toEqual({ productMessagingEnabled: false, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } });
     r = await request(app()).put("/api/website-widget").send({ commerce: { productMessagingEnabled: true, addToCartEnabled: true, promotions: { couponIds: ["7", "x"] } } });
-    expect(r.body.data.settings.commerce).toEqual({ productMessagingEnabled: true, addToCartEnabled: true, promotions: { couponIds: ["7"] } });
+    expect(r.body.data.settings.commerce).toEqual({ productMessagingEnabled: true, addToCartEnabled: true, suggestComplementary: false, promotions: { couponIds: ["7"] } });
     expect((await request(app()).get("/api/website-widget")).body.data.settings.commerce.productMessagingEnabled).toBe(true);
+    // The complementary toggle saves like the others; it needs cards too.
+    r = await request(app()).put("/api/website-widget").send({ commerce: { suggestComplementary: true } });
+    expect(r.body.data.settings.commerce.suggestComplementary).toBe(true);
+    r = await request(app()).put("/api/website-widget").send({ commerce: { productMessagingEnabled: false } });
+    expect(r.body.data.settings.commerce.suggestComplementary).toBe(false);
   });
 });
 

@@ -23,6 +23,7 @@ const H = vi.hoisted(() => ({
 vi.mock("@chatcenter/shared", async () => {
   const tc = await vi.importActual<any>("../../../../packages/shared/src/lib/template-components");
   return {
+  getOutboundAdapter: (ch: string) => (["WHATSAPP", "INSTAGRAM", "MESSENGER", "WEBCHAT", "SHOPIFY_LIVE_CHAT", "EMAIL", "GMAIL", "OUTLOOK"].includes(ch) ? {} : null),
   buildTemplateComponents: tc.buildTemplateComponents,
   renderTemplateText: tc.renderTemplateText,
   prisma: {

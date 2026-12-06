@@ -96,7 +96,7 @@ describe("★ system_* tools follow the inbox's visibility", () => {
     await dispatchSystemToolCall(call("system_get_metric", { metric: "inbound_messages_24h" }), ctx(restricted));
     const convCounts = whereOf("conversation", "count");
     expect(convCounts).toHaveLength(2);
-    for (const w of convCounts) expect(w.OR).toEqual(expect.arrayContaining([{ assignedAgentId: "u1" }, { departmentId: "sales", assignedAgentId: null }]));
+    for (const w of convCounts) expect(w.OR).toEqual(expect.arrayContaining([{ assignedAgentId: "u1" }, { channelAccount: { handlerUserId: "u1" } }, { departmentId: "sales", assignedAgentId: null, channelAccountId: null }, { departmentId: "sales", assignedAgentId: null, channelAccount: { handlerUserId: null } }]));
     expect(whereOf("message", "count")[0].conversation.OR).toBeDefined();
 
     H.calls = [];

@@ -4,6 +4,8 @@ import {
   prisma,
   incomingMessageQueue,
   withCrossTenantAccess,
+  recordHandover,
+  publishEvent,
   normalizeWebchatConfig,
   publicWebchatConfig,
   getRedis,
@@ -11,15 +13,31 @@ import {
   parseBusinessHours,
   evaluateBusinessHours, readDurableSetting, normalizeStorefrontContext,
   visitorLocaleOf, widgetTextsOf, isWidgetLocale, projectWooCommerce, wooCartLine,
-  HANDOFF_TTL_SECONDS, handoffRefKey, handoffConversationKey, newHandoffRef, handoffMessage, handoffButtonLabel, waMeUrl,
-  type HandoffRecord, type WebchatConfig } from "@chatcenter/shared";
+  HANDOFF_TTL_SECONDS, handoffRefKey, handoffConversationKey, newHandoffRef, handoffMessage, plainHandoffMessage, handoffButtonLabel, waMeUrl,
+  type HandoffRecord, type WebchatConfig, visitorSenderName, visitorQuickReplies, visitorAuthor, assignSoleMemberOnHandoff,
+  outgoingMessageQueue, normalizeWhatsappPhone, waMeDigits, PHONE_HANDOFF_SOURCE, handoffButtonPayload,
+  handoffPendingKey, phoneHandoffLimitKeys, type HandoffPending } from "@chatcenter/shared";
 import crypto from "crypto";
 import { sanitizeVisitorName, sanitizeUntrusted } from "../services/prompt-sanitizer.service";
-import { recordWebchatSeen, hostOf, handoffTarget, mintHandoffRef, connectedWooStore, brandOf } from "../services/website-widget.service";
+import { aiRepliesFor } from "../services/visitor-ai-replies";
+import { readUpload, storeVisitorImage, rememberVisitorImage, visitorImageFor, visitorImagesFeature, IMAGE_PLACEHOLDER, visitorBody } from "../services/visitor-image.service";
+import { visitorMediaUrl } from "@chatcenter/shared";
+import { recordWebchatSeen, hostOf, handoffTarget, mintHandoffRef, connectedWooStore, brandOf, waHandoffModeFor, phoneHandoffTemplate } from "../services/website-widget.service";
+import { answeringEmployee } from "../services/widget-assignment.service";
+import { continueOnWhatsapp, conversationRef, overLimit } from "../services/whatsapp-continue.service";
 import { translateWidgetTexts } from "../services/widget-text-translation.service";
 import { executeAdapterTool } from "../services/connectors/integration-framework";
 import { listActivePromotions } from "../services/widget-promotions.service";
 import { resolveWooCurrency } from "../services/discovery-integration.service";
+import { tryEmit } from "../services/notifications-emit";
+import { emitInboundMessage } from "@chatcenter/shared/src/lib/notifications/inbound-push";
+import { reopenBotClosed } from "@chatcenter/shared/src/lib/bot-idle";
+import { isOptedOutOn } from "@chatcenter/shared/src/lib/marketing-optout";
+import { offerCrossSellAfterCart } from "../services/woo-chat-turn.service";
+import { similarForWebchat, similarResponse } from "../services/similar-items.service";
+import { recordCartAdd, recordCartFailure, wooLinePrice } from "../services/commerce-measure/cart";
+import { tagLinkForConversation } from "../services/commerce-measure/egress";
+import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin } from "../services/webchat-draft.service";
 
 const router = Router();
 
@@ -35,11 +53,21 @@ const router = Router();
  * Caps are conservative for the public internet but never block a normal
  * conversation:
  *
- *   /init     - 5 / min / (widgetId, ip)        - usually called once / tab
+ *   /bootstrap, /texts, /init
+ *             - 60 / min / (route, widgetId, ip), and 1200 / min / (route,
+ *               widgetId) as the flood guard
  *   /message  - 20 / min / (sessionId, ip)      - burst-tolerant, denies floods
  *   /messages - 60 / min / (sessionId, ip)      - polling endpoint
  *
- * Overrides via env: AI_WIDGET_INIT_RPM / AI_WIDGET_MESSAGE_RPM / AI_WIDGET_POLL_RPM.
+ * The init cap was 5 / min / (widgetId, ip), shared by all three routes
+ * (2026-10-25). Every page view bootstraps, so one office testing on three
+ * devices, or shoppers behind one carrier NAT, used it up in seconds: 28 of
+ * 46 bootstraps on the dev Woo store answered 429 and the widget did not
+ * draw. A 429 carries `retryAfter` (seconds) in its body, because a
+ * cross-origin script cannot read the Retry-After header.
+ *
+ * Overrides via env: AI_WIDGET_INIT_RPM / AI_WIDGET_INIT_WIDGET_RPM /
+ * AI_WIDGET_MESSAGE_RPM / AI_WIDGET_POLL_RPM.
  */
 function envInt(name: string, fallback: number): number {
   const v = process.env[name];
@@ -48,17 +76,40 @@ function envInt(name: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-const initLimiter = rateLimit({
+/** The 429 body, with the wait the widget should honour before retrying. */
+function limitedHandler(error: string) {
+  return (req: Request, res: Response) => {
+    const reset = (req as any).rateLimit?.resetTime as Date | undefined;
+    const retryAfter = reset ? Math.max(1, Math.ceil((reset.getTime() - Date.now()) / 1000)) : 60;
+    res.setHeader("Retry-After", String(retryAfter));
+    res.status(429).json({ error, retryAfter });
+  };
+}
+
+const initPerVisitor = rateLimit({
   windowMs: 60 * 1000,
-  max: envInt("AI_WIDGET_INIT_RPM", 5),
+  max: envInt("AI_WIDGET_INIT_RPM", 60),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => {
     const wid = String((req.body as any)?.widgetId ?? "");
-    return `init:${wid}:${req.ip}`;
+    return `init:${req.path}:${wid}:${req.ip}`;
   },
-  message: { error: "Too many initialisation attempts. Please slow down." },
+  handler: limitedHandler("Too many initialisation attempts. Please slow down."),
 });
+
+const initPerWidget = rateLimit({
+  windowMs: 60 * 1000,
+  max: envInt("AI_WIDGET_INIT_WIDGET_RPM", 1200),
+  standardHeaders: false,
+  legacyHeaders: false,
+  keyGenerator: (req) => `initw:${req.path}:${String((req.body as any)?.widgetId ?? "")}`,
+  handler: limitedHandler("Too many initialisation attempts. Please slow down."),
+});
+
+// Per visitor first: a request one address is refused never counts toward
+// the widget's shared cap, so a single flooding address cannot spend it.
+const initLimiter = [initPerVisitor, initPerWidget];
 
 const messageLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -70,6 +121,15 @@ const messageLimiter = rateLimit({
     return `msg:${sid}:${req.ip}`;
   },
   message: { error: "Too many messages. Please slow down." },
+});
+
+const similarLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: envInt("AI_WIDGET_SIMILAR_RPM", 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `similar:${String((req.body as any)?.sessionId ?? "")}:${req.ip}`,
+  message: { error: "rate_limited" },
 });
 
 const pollLimiter = rateLimit({
@@ -199,6 +259,21 @@ router.post("/bootstrap", initLimiter, async (req: Request, res: Response) => {
  * the merchant turned it on AND its number can take it (connected, phone
  * known). The number itself never reaches the page.
  */
+/**
+ * The language the widget opens in (2026-10-25): the merchant's choice, else
+ * the business's own (Tenant.defaultLocale), never the page's. A theme left at
+ * lang="en-US" opened a Hebrew shop's widget in English. The customer's first
+ * message still switches it to the language they wrote in (W10).
+ */
+async function openingLanguage(tenantId: string, config: WebchatConfig): Promise<"he" | "en"> {
+  const chosen = config.appearance.language;
+  if (chosen === "he" || chosen === "en") return chosen;
+  const tenant = await withCrossTenantAccess(async () =>
+    prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }),
+  ).catch(() => null);
+  return /^he/i.test(String(tenant?.defaultLocale ?? "")) ? "he" : "en";
+}
+
 async function withHandoff(tenantId: string, config: WebchatConfig, offline = false) {
   // Products and promotions only while the store they come from is connected (W9).
   const wantsStore = config.commerce.productMessagingEnabled || config.commerce.promotions.couponIds.length > 0;
@@ -215,16 +290,37 @@ async function withHandoff(tenantId: string, config: WebchatConfig, offline = fa
   const promotionCurrency = promotions.length
     ? (await withCrossTenantAccess(() => resolveWooCurrency(tenantId)).catch(() => ({ currency: undefined }))).currency ?? null
     : null;
-  const target = await withCrossTenantAccess(() => handoffTarget(tenantId, config.ux)).catch(() => null);
-  const lang = config.appearance.language === "he" ? "he" : "en";
+  // The WhatsApp handoff and which form it takes (W2): "phone", "code" (the wa.me link) or "off".
+  const { mode: waHandoffMode, target } = await withCrossTenantAccess(() => waHandoffModeFor(tenantId, config.ux))
+    .catch(() => ({ mode: "off" as const, target: null }));
+  const lang = await openingLanguage(tenantId, config);
   if (config.ux.kind === "whatsapp" && !target) return null;
   // The business's wordmark on the bubble and pop-up (design 7).
   const brand = await withCrossTenantAccess(() => brandOf(tenantId)).catch(() => null);
+  // The header's name (nameSource "employee"): the employee the automation
+  // routes this web chat to, so changing who answers changes the name. When
+  // the route names no one (conditions, a team), the typed name stays.
+  const employeeName = config.nameSource === "employee"
+    ? (await withCrossTenantAccess(() => answeringEmployee(tenantId, "WEBCHAT")).catch(() => null))?.employee?.name?.trim() || null
+    : null;
+  const assistantName = employeeName ?? base.welcome.assistantName;
   return {
     ...base,
+    appearance: { ...base.appearance, language: lang },
+    welcome: { ...base.welcome, assistantName },
+    ux: { ...base.ux, welcome: { ...base.ux.welcome, assistantName } },
+    nameSource: employeeName ? "employee" : "custom",
     brand,
     promotions: promotions.map(({ id: _id, ...p }) => ({ ...p, currency: promotionCurrency })),
-    features: { ...base.features, whatsappHandoff: !!target },
+    // visitorImages (2026-12-02): the widget shows its attach button only when this is here.
+    // waNudge (2026-12-02): offer WhatsApp once after N visitor messages; only where the button itself shows, and only
+    // when the business set it (absent is off).
+    features: {
+      ...base.features, whatsappHandoff: !!target, waHandoffMode, visitorImages: visitorImagesFeature(),
+      // similarItems (2026-12-03): "similar items" on a card (POST /products/similar); only a server with the route says so.
+      similarItems: !!base.features.productMessaging,
+      ...(target && waHandoffMode !== "off" && config.ux.whatsapp.nudgeAfterTurns ? { waNudge: { afterTurns: config.ux.whatsapp.nudgeAfterTurns } } : {}),
+    },
     ...(target ? { whatsapp: { label: handoffButtonLabel(lang) } } : {}),
   };
 }
@@ -233,13 +329,184 @@ async function visitorConversation(conversationId: string, token: unknown) {
   if (typeof token !== "string" || !token || !conversationId) return null;
   const c = await prisma.conversation.findUnique({
     where: { id: conversationId },
-    select: { id: true, tenantId: true, channel: true, channelAccountId: true, customerExternalId: true, customerName: true },
+    select: {
+      id: true, tenantId: true, channel: true, channelAccountId: true, customerExternalId: true, customerName: true,
+      // Who owns it, for message.inbound (a customer message written here
+      // rather than by the incoming worker).
+      assignedAgentId: true, handledBy: true, isHandedOver: true, departmentId: true, isTest: true, origin: true,
+      status: true,
+      // Who answers, for aiReplies (2026-12-02).
+      assignedAiAgentId: true, chatbotNodeId: true, automationRunId: true,
+    },
   });
   if (!c || c.channel !== "WEBCHAT" || !c.customerExternalId) return null;
   const a = Buffer.from(String(c.customerExternalId));
   const b = Buffer.from(token);
   return a.length === b.length && crypto.timingSafeEqual(a, b) ? c : null;
 }
+
+/** Reopen a conversation the bot closed, for silence or because the customer ended it (shared lib/bot-idle). */
+async function reopenAfterBotIdle(conversationId: string, tenantId: string): Promise<boolean> {
+  const reopened = await reopenBotClosed(prisma, { tenantId, conversationId });
+  if (reopened) console.log(`[embedded-chat] reopened after a bot close conv=${conversationId}`);
+  return reopened;
+}
+
+/**
+ * The visitor's conversation, created now when (id, token) is a draft /init
+ * minted (the first message, "talk to a person", "continue on WhatsApp").
+ * Opening the widget alone never writes a conversation.
+ */
+async function visitorConversationOrCreate(conversationId: string, token: unknown, req: Request) {
+  const found = await visitorConversation(conversationId, token);
+  if (found) return found;
+  const channelAccountId = draftChannelAccount(conversationId, token);
+  if (!channelAccountId) return null;
+  const made = await withCrossTenantAccess(() => createDraftConversation(prisma, {
+    id: conversationId, token: String(token), channelAccountId,
+    customerName: visitorNameFromOrigin(req.get("origin")),
+  }));
+  return made ? visitorConversation(conversationId, token) : null;
+}
+
+/**
+ * POST /handoff { sessionId, sessionToken } -> { handedOver: true }
+ * The widget's "talk to a person" button (2026-10-26). It had no route here:
+ * the site adapter answered it locally with an empty success, so the visitor
+ * saw "handed over" and nobody was told. Mirrors Shopify Live Chat's POST
+ * /handoff, and also tells the team (conversation.escalated), which a waiting
+ * conversation alone does not. 403 unless the merchant turned the button on
+ * (opt-in: unset is off); 404 on a wrong session. The employee's own
+ * escalate_to_human is a different path.
+ */
+router.post("/handoff", messageLimiter, async (req: Request, res: Response) => {
+  try {
+    const conv = await withCrossTenantAccess(() => visitorConversationOrCreate(String(req.body?.sessionId ?? ""), req.body?.sessionToken, req));
+    if (!conv || !conv.channelAccountId) { res.status(404).json({ error: "unavailable" }); return; }
+    const account = await withCrossTenantAccess(() => prisma.channelAccount.findFirst({
+      where: { id: conv.channelAccountId!, tenantId: conv.tenantId, channel: "WEBCHAT" },
+      select: { credentials: true },
+    }));
+    if (!account) { res.status(404).json({ error: "unavailable" }); return; }
+    if (!normalizeWebchatConfig(account.credentials).behaviour.allowHumanHandoff) {
+      res.status(403).json({ error: "handoff_disabled" });
+      return;
+    }
+    await recordHandover({
+      tenantId: conv.tenantId,
+      conversationId: conv.id,
+      to: "human",
+      reason: "takeover",
+      data: { isHandedOver: true, status: "WAITING" },
+    });
+    // A workspace of one: the handoff is theirs, not a queue's (sole-member.ts).
+    const soleMember = await withCrossTenantAccess(() => assignSoleMemberOnHandoff(conv.tenantId, conv.id));
+    const marker = await withCrossTenantAccess(() => prisma.message.create({
+      data: {
+        tenantId: conv.tenantId,
+        conversationId: conv.id,
+        channel: "WEBCHAT" as any,
+        direction: "INBOUND",
+        body: "",
+        messageType: "system",
+        senderName: "System",
+        status: "DELIVERED",
+        metadata: { systemEvent: "visitor_requested_human" },
+      },
+    }));
+    // The inbox sorts by lastMessageAt (the same reason as Shopify's route).
+    await withCrossTenantAccess(() => prisma.conversation.updateMany({
+      where: { id: conv.id, tenantId: conv.tenantId },
+      data: { lastMessageAt: marker.createdAt },
+    }));
+    await publishEvent({
+      event: "conversation:updated",
+      tenantId: conv.tenantId,
+      data: { id: conv.id, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), channel: "WEBCHAT" },
+    });
+    tryEmit({
+      type: "conversation.escalated",
+      tenantId: conv.tenantId,
+      data: { reason: "The visitor pressed \"talk to a person\" in the website chat", priority: "high" },
+      metadata: { conversationId: conv.id },
+    });
+    res.json({ data: { handedOver: true } });
+  } catch (err) {
+    console.error("[embedded-chat] handoff error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
+
+/** Keep the visitor's own words in the website chat, with no website reply (the answer comes on WhatsApp). */
+async function recordVisitorText(conv: any, raw: unknown, source: string): Promise<string> {
+  const text = typeof raw === "string" ? sanitizeUntrusted(raw, { wrap: false, maxLength: 500 }).trim() : "";
+  if (!text) return "";
+  const written = await withCrossTenantAccess(() => prisma.message.create({
+    data: {
+      tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", direction: "INBOUND",
+      body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || "Visitor",
+      metadata: { source },
+    },
+  }));
+  // Never through the incoming worker, so it announces itself (the rule lives in shared).
+  emitInboundMessage({ tenantId: conv.tenantId, conversation: conv, messageId: written.id, body: text, messageType: "text", channel: "WEBCHAT" });
+  return text;
+}
+
+/** The consent line as the widget showed it: kept with the send, cut at 300 characters. */
+const CONSENT_MAX = 300;
+
+/**
+ * POST /whatsapp-phone-handoff { sessionId, sessionToken, phone, consent: true, consentText, locale?, text? }
+ *   -> 200 { data: { sent: true } }
+ * "Continue on WhatsApp? Enter your phone" (W2, 2026-11-22). The business's connected WhatsApp number
+ * sends the visitor its approved template, from its own WABA (Meta bills the business), carrying this
+ * conversation's code in the button, so the reply joins the same thread (W1). Only while the widget's
+ * mode is "phone" (waHandoffModeFor: connected, template approved, no payment failure).
+ *   400 invalid_phone | consent_required
+ *   409 not_available { data: { url, ref } }: the widget falls back to the wa.me link (the mode is not
+ *       "phone" now, or the visitor's number opted out of WhatsApp messages from this business)
+ *   429 rate_limited: one per visitor number per business number a day, two per web chat a day, five
+ *       per address an hour, 200 per business a day
+ *   404 unavailable: no such visitor chat, or no WhatsApp handoff at all
+ * No WhatsApp conversation is opened here: the template's row waits with no conversation and joins the
+ * one the visitor's answer opens (incoming-worker).
+ */
+router.post("/whatsapp-phone-handoff", messageLimiter, async (req: Request, res: Response) => {
+  try {
+    const conv = await withCrossTenantAccess(() => visitorConversationOrCreate(String(req.body?.sessionId ?? ""), req.body?.sessionToken, req));
+    if (!conv || !conv.channelAccountId) { res.status(404).json({ error: "unavailable" }); return; }
+    const account = await withCrossTenantAccess(() => prisma.channelAccount.findFirst({
+      where: { id: conv.channelAccountId!, tenantId: conv.tenantId, channel: "WEBCHAT" },
+      select: { credentials: true },
+    }));
+    if (!account) { res.status(404).json({ error: "unavailable" }); return; }
+    const config = normalizeWebchatConfig(account.credentials);
+    const { mode, target } = await withCrossTenantAccess(() => waHandoffModeFor(conv.tenantId, config.ux));
+    if (!target || !target.channelAccountId) { res.status(404).json({ error: "unavailable" }); return; }
+
+    const consentText = typeof req.body?.consentText === "string" ? req.body.consentText.trim().slice(0, CONSENT_MAX) : "";
+    if (req.body?.consent !== true || !consentText) { res.status(400).json({ error: "consent_required" }); return; }
+    const digits = waMeDigits(normalizeWhatsappPhone(req.body?.phone));
+    if (!digits) { res.status(400).json({ error: "invalid_phone" }); return; }
+
+    const asked = req.body?.locale;
+    const locale = asked === "he" || asked === "en" ? asked : await openingLanguage(conv.tenantId, config);
+    // The one send (whatsapp-continue.service), shared with automations and the AI employee (2026-11-27).
+    const r = await continueOnWhatsapp({ conv, config, mode: "phone", phone: req.body?.phone, consent: { text: consentText, source: "widget" }, locale, ip: String(req.ip ?? "-") });
+    if (r.outcome === "try_again") { res.status(503).json({ error: "try_again" }); return; }
+    if (r.outcome === "no_number") { res.status(404).json({ error: "unavailable" }); return; }
+    if (r.outcome === "rate_limited") { res.status(429).json({ error: "rate_limited" }); return; }
+    if (r.outcome === "invalid_phone") { res.status(400).json({ error: "invalid_phone" }); return; }
+    if (r.outcome === "link") { res.status(409).json({ error: "not_available", data: { url: r.url, ref: r.ref } }); return; }
+    if (r.outcome !== "sent") { res.status(500).json({ error: "unavailable" }); return; }
+    await recordVisitorText(conv, req.body?.text, PHONE_HANDOFF_SOURCE);
+    res.json({ data: { sent: true } });
+  } catch (err) {
+    console.error("Embedded chat whatsapp-phone-handoff error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
 
 /**
  * POST /whatsapp-handoff { sessionId, sessionToken, locale?, text? } -> { url, ref }
@@ -255,7 +522,7 @@ async function visitorConversation(conversationId: string, token: unknown) {
  */
 router.post("/whatsapp-handoff", messageLimiter, async (req: Request, res: Response) => {
   try {
-    const conv = await withCrossTenantAccess(() => visitorConversation(String(req.body?.sessionId ?? ""), req.body?.sessionToken));
+    const conv = await withCrossTenantAccess(() => visitorConversationOrCreate(String(req.body?.sessionId ?? ""), req.body?.sessionToken, req));
     if (!conv || !conv.channelAccountId) { res.status(404).json({ error: "unavailable" }); return; }
     const account = await withCrossTenantAccess(() => prisma.channelAccount.findFirst({
       where: { id: conv.channelAccountId!, tenantId: conv.tenantId, channel: "WEBCHAT" },
@@ -266,31 +533,15 @@ router.post("/whatsapp-handoff", messageLimiter, async (req: Request, res: Respo
     const target = await withCrossTenantAccess(() => handoffTarget(conv.tenantId, config.ux));
     if (!target) { res.status(404).json({ error: "unavailable" }); return; }
 
-    const redis = getRedis();
-    let ref = await redis.get(handoffConversationKey(conv.id));
-    if (!ref) {
-      const record: HandoffRecord = { tenantId: conv.tenantId, conversationId: conv.id, whatsappChannelAccountId: target.channelAccountId, createdAt: new Date().toISOString() };
-      for (let i = 0; i < 5 && !ref; i++) {
-        const candidate = newHandoffRef((n) => crypto.randomBytes(n));
-        if (await redis.set(handoffRefKey(candidate), JSON.stringify(record), "EX", HANDOFF_TTL_SECONDS, "NX")) ref = candidate;
-      }
-      if (!ref) { res.status(503).json({ error: "try_again" }); return; }
-      await redis.set(handoffConversationKey(conv.id), ref, "EX", HANDOFF_TTL_SECONDS);
-    }
+    // A typed number (no channel behind it): the link only. A code would ask
+    // the customer to carry something nobody will ever read.
+    const ref = target.channelAccountId ? await conversationRef(conv, target.channelAccountId) : null;
+    if (target.channelAccountId && !ref) { res.status(503).json({ error: "try_again" }); return; }
     const asked = req.body?.locale;
-    const locale = asked === "he" || asked === "en" ? asked : config.appearance.language === "he" ? "he" : "en";
-    const text = typeof req.body?.text === "string" ? sanitizeUntrusted(req.body.text, { wrap: false, maxLength: 500 }).trim() : "";
-    if (text) {
-      // Recorded, not queued: no website answer to a question asked on WhatsApp.
-      await withCrossTenantAccess(() => prisma.message.create({
-        data: {
-          tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", direction: "INBOUND",
-          body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || "Visitor",
-          metadata: { source: "whatsapp_handoff" },
-        },
-      }));
-    }
-    const prefilled = text ? `${text} (${ref})` : handoffMessage(ref, locale);
+    const locale = asked === "he" || asked === "en" ? asked : await openingLanguage(conv.tenantId, config);
+    // Recorded, not queued: no website answer to a question asked on WhatsApp.
+    const text = await recordVisitorText(conv, req.body?.text, "whatsapp_handoff");
+    const prefilled = ref ? (text ? `${text} (${ref})` : handoffMessage(ref, locale)) : (text || plainHandoffMessage(locale));
     res.json({ data: { url: waMeUrl(target.digits, prefilled), ref } });
   } catch (err) {
     console.error("Embedded chat whatsapp-handoff error:", (err as Error)?.message);
@@ -326,16 +577,18 @@ router.post("/whatsapp-start", messageLimiter, async (req: Request, res: Respons
     const record: HandoffRecord = {
       tenantId: account.tenantId,
       conversationId: null,
-      whatsappChannelAccountId: target.channelAccountId,
+      // Only minted for a connected number (below); a typed one has no channel.
+      whatsappChannelAccountId: target.channelAccountId ?? "",
       createdAt: new Date().toISOString(),
       context: { pageType: ctx.pageType, productHandle: ctx.productHandle, productId: ctx.productId, path: ctx.path },
     };
-    const ref = await mintHandoffRef(record, (n) => crypto.randomBytes(n));
-    if (!ref) { res.status(503).json({ error: "try_again" }); return; }
+    // A typed number: the link only, no code (nothing would read it).
+    const ref = target.channelAccountId ? await mintHandoffRef(record, (n) => crypto.randomBytes(n)) : null;
+    if (target.channelAccountId && !ref) { res.status(503).json({ error: "try_again" }); return; }
     const asked = req.body?.locale;
-    const locale = asked === "he" || asked === "en" ? asked : config.appearance.language === "he" ? "he" : "en";
+    const locale = asked === "he" || asked === "en" ? asked : await openingLanguage(account.tenantId, config);
     const text = typeof req.body?.text === "string" ? sanitizeUntrusted(req.body.text, { wrap: false, maxLength: 500 }).trim() : "";
-    const prefilled = text ? `${text} (${ref})` : handoffMessage(ref, locale);
+    const prefilled = ref ? (text ? `${text} (${ref})` : handoffMessage(ref, locale)) : (text || plainHandoffMessage(locale));
     res.json({ data: { url: waMeUrl(target.digits, prefilled), ref } });
   } catch (err) {
     console.error("Embedded chat whatsapp-start error:", (err as Error)?.message);
@@ -404,7 +657,8 @@ router.post("/cart/validate", messageLimiter, async (req: Request, res: Response
       return;
     }
     const got = await withCrossTenantAccess(() => executeAdapterTool({ tenantId: conv.tenantId, toolFunctionName: "woocommerce.get_product", args: { product_id: productId }, accessScope: "internal" }));
-    if (!got.ok) { res.status(404).json({ error: "product_not_found" }); return; }
+    const cartCtx = { tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", storePlatform: "woocommerce" as const };
+    if (!got.ok) { res.status(404).json({ error: "product_not_found" }); void withCrossTenantAccess(() => recordCartFailure(cartCtx, "product_not_found")); return; }
     const product: any = got.result;
     let variation: any = null;
     if (product?.type === "variable" && variantId) {
@@ -412,11 +666,64 @@ router.post("/cart/validate", messageLimiter, async (req: Request, res: Response
       variation = v.ok && Array.isArray(v.result) ? (v.result as any[]).find((x) => String(x?.id) === variantId) ?? null : null;
     }
     const line = wooCartLine({ storeUrl: store.storeUrl, product, variation, variantId, quantity: req.body?.quantity });
-    if (!line.ok) { res.status(422).json({ error: line.reason }); return; }
+    if (!line.ok) { res.status(422).json({ error: line.reason }); void withCrossTenantAccess(() => recordCartFailure(cartCtx, line.reason)); return; }
     const { ok: _ok, ...data } = line;
+    // The store link carries our tracking (commerce-measure); the add is the link handed out (cart.ts).
+    data.cartUrl = await withCrossTenantAccess(() => tagLinkForConversation(conv.tenantId, conv.id, "WEBCHAT", data.cartUrl));
     res.json({ data });
+    // The shopper chose this product: the store's add-ons, once (2a ii). After
+    // the answer, never in its way.
+    withCrossTenantAccess(() => offerCrossSellAfterCart({ tenantId: conv.tenantId, conversationId: conv.id, productId }))
+      .then((r) => console.log(`[embedded-chat][cross-sell] add_to_cart anchor=${productId} ${r} conv=${conv.id}`))
+      .catch((err) => console.error(`[embedded-chat][cross-sell] failed conv=${conv.id}:`, (err as Error)?.message));
+    // The add is the store link handed out (commerce-measure/cart.ts), recorded off the response path.
+    void withCrossTenantAccess(async () => {
+      const c = await resolveWooCurrency(conv.tenantId).catch(() => ({ currency: undefined }));
+      await recordCartAdd(cartCtx, { productId: data.productId, variantId: data.variantId, quantity: data.quantity, unitPrice: wooLinePrice(product, variation), currency: c.currency ?? null });
+    }).catch(() => undefined);
   } catch (err) {
     console.error("Embedded chat cart validate error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
+
+/**
+ * POST /products/similar { sessionId, sessionToken, productId } (2026-12-03, async parity)
+ *   -> { data: { message } } | { data: { message: null, products: [] } }
+ * Up to 6 products like the card's, in stock now, appended to the conversation as the bot's carousel and pushed on
+ * the socket (similar-items.service). 400 invalid_product, 401 session, 403 product messaging off or no store,
+ * 404 product_not_found, 429 per visitor (10 a minute).
+ */
+router.post("/products/similar", similarLimiter, async (req: Request, res: Response) => {
+  try {
+    const conv = await withCrossTenantAccess(() => visitorConversation(String(req.body?.sessionId ?? ""), req.body?.sessionToken));
+    if (!conv || !conv.channelAccountId) { res.status(401).json({ error: "session_expired" }); return; }
+    const account = await withCrossTenantAccess(() => prisma.channelAccount.findFirst({
+      where: { id: conv.channelAccountId!, tenantId: conv.tenantId, channel: "WEBCHAT" },
+      select: { credentials: true },
+    }));
+    if (!account) { res.status(401).json({ error: "session_expired" }); return; }
+    const config = normalizeWebchatConfig(account.credentials);
+    if (!config.commerce.productMessagingEnabled) { res.status(403).json({ error: "product_messaging_disabled" }); return; }
+    const lastInbound = await withCrossTenantAccess(() => prisma.message.findFirst({
+      where: { tenantId: conv.tenantId, conversationId: conv.id, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, select: { body: true },
+    })).catch(() => null);
+    const language = config.appearance.language;
+    const lang = visitorLocaleOf(lastInbound?.body) ?? (language === "auto" ? null : language);
+    const r = await withCrossTenantAccess(() => similarForWebchat({
+      tenantId: conv.tenantId, conversationId: conv.id, channelAccountId: conv.channelAccountId!, productId: req.body?.productId,
+      addToCartEnabled: config.commerce.addToCartEnabled, lang,
+    }));
+    const store = r.status === "sent" ? await withCrossTenantAccess(() => connectedWooStore(conv.tenantId)).catch(() => null) : null;
+    const out = similarResponse(r, (m) => ({
+      id: m.id, direction: m.direction, body: m.body, createdAt: m.createdAt, messageType: m.messageType,
+      senderName: visitorSenderName(m.senderName),
+      ...visitorAuthor({ direction: m.direction, senderName: m.senderName }, undefined),
+      commerce: projectWooCommerce(m.metadata, { storeUrl: store?.storeUrl ?? null, channelAccountId: conv.channelAccountId ?? "" }),
+    }));
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error("Embedded chat similar error:", (err as Error)?.message);
     res.status(500).json({ error: "unavailable" });
   }
 });
@@ -509,6 +816,14 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
       });
     }
 
+    // Nothing to resume: a draft, nothing written. The conversation is created
+    // by the visitor's first message under this same id (webchat-draft).
+    const draft = conversation ? null : mintWebchatDraft(channelAccount.id);
+    if (draft) {
+      res.json({ data: { sessionId: draft.id, visitorId: finalVisitorId, sessionToken: draft.token, isHandedOver: false } });
+      return;
+    }
+
     if (!conversation) {
       // Generate a readable visitor name. Anonymous input - sanitize and
       // cap length so this string can never carry prompt-injection into
@@ -543,6 +858,10 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
         visitorId: finalVisitorId,
         // The token for THIS conversation (what it was created or found with).
         sessionToken: conversation.customerExternalId,
+        // Handed to a person (2026-11-28, Teva): a widget that resumes after the bot's hand-over shows no typing dots.
+        isHandedOver: conversation.isHandedOver === true,
+        // Whether the bot answers here (2026-12-02): false, the widget shows no typing dots after her message.
+        aiReplies: await aiRepliesFor(conversation.tenantId, conversation as any),
         // tenantId used to be returned here. A visitor's browser has no
         // use for it and every reason not to hold it.
       },
@@ -554,12 +873,45 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
 });
 
 // POST /api/embedded-chat/message - Send a message (public)
+/**
+ * POST /upload (multipart: file, sessionId, sessionToken) -> { url, mediaId, mimeType, byteSize } (2026-12-02)
+ * A visitor's image: JPEG, PNG, WebP or GIF (read from the bytes), at most visitorImages.maxBytes, its metadata
+ * removed and stored under a random name by the conversation service (visitor-image.service.ts). The url is then sent
+ * with POST /message { mediaUrl, messageType: "image" }, and only this conversation may send it.
+ * 413 too_large { max }, 415 unsupported_type, 404 session, 429 (the message limiter).
+ */
+router.post("/upload", messageLimiter, async (req: Request, res: Response) => {
+  try {
+    if (!String(req.headers["content-type"] ?? "").startsWith("multipart/form-data")) { res.status(400).json({ error: "multipart_required" }); return; }
+    const { file, truncated, fields } = await readUpload(req);
+    if (truncated) { res.status(413).json({ error: "too_large", max: visitorImagesFeature().maxBytes }); return; }
+    const conversation = await visitorConversationOrCreate(String(fields.sessionId ?? ""), fields.sessionToken, req);
+    if (!conversation) { res.status(404).json({ error: "session" }); return; }
+    if (!file || !file.length) { res.status(400).json({ error: "no_file" }); return; }
+    const stored = await storeVisitorImage(file);
+    if (!stored.ok) { res.status(stored.status).json({ error: stored.error, ...(stored.max ? { max: stored.max } : {}) }); return; }
+    await rememberVisitorImage(conversation.id, stored);
+    res.json({ data: { url: stored.url, mediaId: stored.url.split("/").pop(), mimeType: stored.mimeType, byteSize: stored.byteSize } });
+  } catch (err) {
+    console.error("Embedded chat upload error:", (err as Error)?.message);
+    res.status(500).json({ error: "unavailable" });
+  }
+});
+
 router.post("/message", messageLimiter, async (req: Request, res: Response) => {
   try {
-    const { sessionId, visitorId, body, sessionToken } = req.body;
+    const { sessionId, visitorId, sessionToken } = req.body;
+    // An image (2026-12-02): { mediaUrl, messageType: "image" } from POST /upload, with an optional caption as body.
+    const mediaUrl = req.body?.mediaUrl;
+    const withImage = mediaUrl != null && mediaUrl !== "";
+    const body = typeof req.body?.body === "string" ? req.body.body : withImage ? "" : req.body?.body;
 
-    if (!sessionId || typeof sessionId !== "string" || !body || typeof body !== "string") {
+    if (!sessionId || typeof sessionId !== "string" || typeof body !== "string" || (!body && !withImage)) {
       res.status(400).json({ error: "sessionId and body are required" });
+      return;
+    }
+    if (withImage && req.body?.messageType !== "image") {
+      res.status(400).json({ error: "messageType must be image" });
       return;
     }
 
@@ -571,17 +923,28 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
       res.status(413).json({ error: "Message too large" });
       return;
     }
-    const safeBody = sanitizeUntrusted(body, { wrap: false, maxLength: MAX_BODY_LENGTH });
-    if (!safeBody.trim()) {
+    const safeBody = body ? sanitizeUntrusted(body, { wrap: false, maxLength: MAX_BODY_LENGTH }) : "";
+    if (!safeBody.trim() && !withImage) {
       res.status(400).json({ error: "body is empty after normalisation" });
       return;
     }
 
-    const conversation = await visitorConversation(sessionId, sessionToken);
+    const conversation = await visitorConversationOrCreate(sessionId, sessionToken, req);
     if (!conversation) {
       res.status(404).json({ error: "Session not found" });
       return;
     }
+    // Only an image this same conversation uploaded: never an outside link or another chat's file.
+    const image = withImage ? await visitorImageFor(conversation.id, mediaUrl) : null;
+    if (withImage && !image) {
+      res.status(400).json({ error: "media_not_yours" });
+      return;
+    }
+    // Closed for silence by the bot-idle rule ("write again and we'll carry on
+    // where we left off"): the visitor's next message reopens it. The widget
+    // keeps polling this id; a fresh conversation would hold the reply where
+    // the widget never looks. A conversation closed any other way is left as is.
+    if (conversation.status === "CLOSED") await reopenAfterBotIdle(conversation.id, conversation.tenantId);
 
     const externalMessageId = `widget_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
@@ -599,9 +962,10 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
           senderId: conversation.customerExternalId || visitorId || "visitor",
           senderDisplayName: conversation.customerName || "Visitor",
           timestamp: new Date().toISOString(),
-          contentType: "text",
-          body: safeBody,
-          messageType: "text",
+          contentType: image ? "image" : "text",
+          body: image ? safeBody.trim() || IMAGE_PLACEHOLDER : safeBody,
+          messageType: image ? "image" : "text",
+          ...(image ? { mediaUrl: String(mediaUrl), mimeType: image.mimeType } : {}),
           // The page the visitor wrote from (W9: the product they are looking
           // at on a store's site). Lookup keys only, re-resolved before use.
           ...(req.body?.context ? { metadata: { storefront: normalizeStorefrontContext(req.body.context) } } : {}),
@@ -613,7 +977,7 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
     // The language the visitor wrote in (null when too short to tell): the
     // widget switches its strings to it and asks POST /texts for the
     // merchant's texts in it (W10).
-    res.json({ data: { messageId: externalMessageId, locale: visitorLocaleOf(safeBody) } });
+    res.json({ data: { messageId: externalMessageId, locale: safeBody.trim() ? visitorLocaleOf(safeBody) : null } });
   } catch (err) {
     console.error("Embedded chat message error:", (err as Error)?.message);
     res.status(500).json({ error: "Failed to send message" });
@@ -632,7 +996,10 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
       return;
     }
 
-    const where: any = { tenantId: conversation.tenantId, conversationId: sessionId };
+    // ⚠ A system row (a handoff divider, an assignment) is the team's, with no
+    //   text for a shopper: the widget drew it as an empty bubble of theirs.
+    //   The socket relay already skips them; the poll now does too.
+    const where: any = { tenantId: conversation.tenantId, conversationId: sessionId, messageType: { not: "system" } };
     if (after) {
       where.createdAt = { gt: new Date(after) };
     }
@@ -648,6 +1015,8 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
         senderName: true,
         createdAt: true,
         metadata: true,
+        messageType: true,
+        mediaUrl: true,
       },
     });
 
@@ -658,11 +1027,33 @@ router.get("/messages/:sessionId", pollLimiter, async (req: Request, res: Respon
     const store = anyCards
       ? await withCrossTenantAccess(() => connectedWooStore(conversation.tenantId)).catch(() => null)
       : null;
+    // The people who replied from the inbox, by their own name (the rows carry
+    // their email): the widget labels a person's reply and closes its
+    // "connecting you" banner on it.
+    const emails = [...new Set(messages.map((m) => m.senderName ?? "").filter((s) => s.includes("@")))];
+    const staff = emails.length
+      ? await prisma.user.findMany({
+          where: { tenantId: conversation.tenantId, email: { in: emails } },
+          select: { email: true, name: true },
+        })
+      : [];
+    const staffName = new Map(staff.map((u) => [u.email, u.name]));
     res.json({
-      data: messages.map(({ metadata, ...m }) => ({
+      data: messages.map(({ metadata, senderName, mediaUrl, ...m }) => ({
         ...m,
+        // An image, both ways (2026-12-02): a short-lived signed path for this message, never the stored one.
+        ...(mediaUrl ? { mediaUrl: visitorMediaUrl({ id: m.id, mediaUrl }, conversation.tenantId) ?? undefined, body: visitorBody(m.body, true) } : {}),
+        // A person's first name only, never their email.
+        senderName: visitorSenderName(senderName),
+        ...visitorAuthor({ direction: m.direction, senderName }, staffName.get(senderName ?? "")),
         commerce: projectWooCommerce(metadata, { storeUrl: store?.storeUrl ?? null, channelAccountId: conversation.channelAccountId ?? "" }),
+        // Options to tap after the bot's narrowing question (shared visitorQuickReplies): absent when none.
+        ...visitorQuickReplies(m.direction, metadata),
       })),
+      // The conversation's state beside the list (data stays the array older widgets read): handed to a person, the
+      // widget stops its typing dots (2026-11-28, Teva: a bot hand-over left them on).
+      // aiReplies (2026-12-02): whether the bot answers her messages here (shared visitorAiReplies); absent is true.
+      conversation: { isHandedOver: (conversation as any).isHandedOver === true, aiReplies: await aiRepliesFor(conversation.tenantId, conversation as any) },
     });
   } catch (err) {
     console.error("Embedded chat messages error:", (err as Error)?.message);

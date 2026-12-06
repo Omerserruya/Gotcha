@@ -265,6 +265,13 @@ services:
     logging: *default-logging
     ports:
       - "${GATEWAY_PORT:-80}:80"
+    volumes:
+      # Demo pages (gotcha.co.il/demo/<id>): folders of files dropped on the
+      # host, read-only here. The template's /demo/ location serves them. The
+      # host folder must exist before the gateway starts (docker would create
+      # a missing one owned by root), and its files must be readable by others:
+      # the nginx worker is not their owner.
+      - ${DEMO_PAGES_DIR:-/opt/chatcenter/demo-pages}:/srv/demo-pages:ro
     environment:
       AUTH_PORT: ${AUTH_PORT:-4001}
       CONVERSATION_PORT: ${CONVERSATION_PORT:-4002}
@@ -324,6 +331,13 @@ services:
       APP_ORIGIN: ${APP_ORIGIN}
       # The platform API the BFF calls, through this same gateway.
       API_BASE_URL: ${V2_API_BASE_URL:-https://app.gotcha.co.il}
+      # `on` only together with API_BASE_URL=http://gateway:80 (the internal
+      # gateway): server calls then carry the browser's address, so a looping
+      # tab fills only its own rate-limit bucket. Anything else means off.
+      API_FORWARD_CLIENT: ${V2_API_FORWARD_CLIENT:-off}
+      # The inbox's "personal and not relevant" view (frontend-v2 INBOX_RELEVANCE).
+      # Only `on` turns it on; it needs the conversation routes' relevance contract.
+      INBOX_RELEVANCE: ${V2_INBOX_RELEVANCE:-off}
       OIDC_ISSUER: ${OIDC_ISSUER}
       OIDC_CLIENT_ID: ${V2_OIDC_CLIENT_ID:-${OIDC_CLIENT_ID:-gotcha-app}}
       # Encrypts the app's own session cookie. Minted by Omer; at least 32
@@ -349,6 +363,12 @@ services:
     <<: *default-restart
     logging: *default-logging
     environment:
+      # Bot idle default: the settings GET shows a business with no row as on only when this is on.
+      # Same value as `incoming-worker`, which is the service that acts on it.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
+      # Public self sign-up (POST /api/auth/signup). Anything but "on" keeps the door shut,
+      # whatever the console setting says. Only the auth service reads it.
+      SELF_SIGNUP: ${SELF_SIGNUP:-off}
       # oidcConfig() THROWS without this, taking down the BFF session flow's
       # token exchange. It was set in dev and declared NOWHERE in production, so
       # `OIDC_CLIENT_ID=...` in a production env file reached the host and never
@@ -410,6 +430,11 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # Per-merchant Shopify custom apps (2026-11-22): where "a store is waiting for a link" is emailed. Unset: the console list only.
+      SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL: ${SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL:-}
+      # The official app's client id (public, not the secret), 2026-12-06: the console's create-with-custom-app check
+      # refuses it as an org's own app. Unset: that one refusal is skipped (ai's link routes still refuse it).
+      SHOPIFY_API_KEY: ${SHOPIFY_API_KEY:-}
       SYSTEM_ADMIN_SETUP_SECRET: ${SYSTEM_ADMIN_SETUP_SECRET:?required}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
@@ -586,6 +611,10 @@ services:
     <<: *default-restart
     logging: *default-logging
     environment:
+      # Bot idle default: with it on, the reply engine defers the model's own close after a customer goodbye to
+      # the quiet close the sweep does (services/ai reply-engine/end-mark.ts). Off: that close goes through at
+      # once, as before. Same value as `incoming-worker`, which is the service that does the quiet close.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       # Decides whether unpaid or suspended organizations are refused AI, and
       # whether a capability outside their plan is refused. Undeclared means
       # "off", which fails OPEN - so it is stated here rather than left to a
@@ -601,6 +630,9 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?OPENAI_API_KEY required}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:-gpt-5-mini}
+      # The micro tier (per-turn helper calls); unset keeps gpt-5-nano. Any model
+      # works: the request shape comes from packages/shared lib/model-caps.
+      OPENAI_MICRO_MODEL: ${OPENAI_MICRO_MODEL:-gpt-5-nano}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-500}
       RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-50}
@@ -679,6 +711,10 @@ services:
       #
       # Flip this to "true" on approval day. No rebuild, no code change.
       SHOPIFY_APP_STORE_LISTING_LIVE: ${SHOPIFY_APP_STORE_LISTING_LIVE:-false}
+      # App Review 132211 (2026-11-22): the app's install link from the Partner Dashboard, used by
+      # "Connect Shopify" in a workspace with no store while the listing is not live (an https
+      # admin.shopify.com / apps.shopify.com URL; anything else is ignored). Unset: as before.
+      SHOPIFY_INSTALL_LINK_URL: ${SHOPIFY_INSTALL_LINK_URL:-}
       # Optional. Where to point a merchant while the listing is not public -
       # during App Store review, the install link from the Shopify dashboard.
       # Shown as HELP beside the explanation, never as the install path, and
@@ -725,6 +761,10 @@ services:
       #   [oauth-state] OAUTH_STATE_SECRET is required in production (>=32 chars).
       OAUTH_STATE_SECRET: ${OAUTH_STATE_SECRET:?OAUTH_STATE_SECRET required in prod}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      # Relevance (docs/architecture/conversation-relevance.md). RELEVANCE_GATE: off (default) | shadow (labels only)
+      # | on (holds the AI back). RELEVANCE_CLASSIFY_TENANTS: the async labels, empty = no tenant, * = all.
+      RELEVANCE_GATE: ${RELEVANCE_GATE:-off}
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY}
     depends_on:
       db: { condition: service_healthy }
@@ -1038,6 +1078,10 @@ services:
     <<: *default-restart
     logging: *default-logging
     environment:
+      # Bot idle default (packages/shared/src/lib/bot-idle.ts). Unset or off: only a business with its own
+      # botIdleAutomation row gets the reminder and the close, as before. on: every business with no row gets
+      # the defaults, and a conversation the customer ended is closed quietly. Same value on `auth`.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       # The https half of List-Unsubscribe on marketing email (one-click,
       # RFC 8058) is built on this origin; without it only the mailto part is
       # sent. Same value as conversation's.
@@ -1061,6 +1105,8 @@ services:
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      # Relevance labels on every inbound (docs/architecture/conversation-relevance.md): empty = no tenant, * = all.
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai:4006}
       CONVERSATION_SERVICE_URL: ${CONVERSATION_SERVICE_URL:-http://conversation:4002}

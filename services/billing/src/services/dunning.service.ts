@@ -12,6 +12,8 @@ import { prisma } from "@chatcenter/shared";
 import { tenantsForEntity } from "./billable-entity.service";
 import { getPlan } from "./plan.service";
 import { chargeFor } from "./invoice.service";
+import { resolveDiscount } from "./coupon.service";
+import { chargeAmountFor } from "./console-billing.service";
 import { emitBillingEvent } from "../lib/events";
 import { periodKeyFor } from "../lib/period";
 import { suspendTenants, unsuspendTenants } from "./tenant-status.service";
@@ -54,12 +56,17 @@ export async function runDunning(now = new Date()): Promise<{ retried: number; s
     // The CONTRACTED price, not today's list price. A customer on a
     // grandfathered snapshot must be retried at what they agreed to, otherwise
     // a failed renewal quietly re-prices them.
-    const price = sub.snapshotPrice != null ? Number(sub.snapshotPrice) : plan?.basePrice ? Number(plan.basePrice) : 0;
+    const monthly = sub.snapshotPrice != null ? Number(sub.snapshotPrice) : plan?.basePrice ? Number(plan.basePrice) : 0;
     const currency = sub.snapshotCurrency ?? plan?.currency ?? "USD";
+    // The same amount the renewal tried: a console subscription billed yearly is x12 less its annual discount, and a
+    // live coupon discounts the retry exactly as it discounted the renewal (it used to be retried at the full price).
+    const list = sub.chargeDateSetAt && sub.billingInterval === "ANNUAL" ? chargeAmountFor(monthly, "ANNUAL", plan?.annualDiscountPercent ?? 0) : monthly;
+    const discount = await resolveDiscount({ tenantId, listPrice: list, currency, at: now });
+    const price = discount.net.minor / 100;
     const periodKey = sub.currentPeriodEnd ? periodKeyFor(sub.currentPeriodEnd) : periodKeyFor(now);
 
     const res = price > 0
-      ? await chargeFor({ entityId: sub.billableEntityId, tenantId, type: "SUBSCRIPTION", amount: price, currency, description: `${plan?.name ?? sub.planKey} renewal retry`, idempotencyKey: `dunning:${sub.id}:${periodKey}:${d.attempts + 1}`, attemptNumber: d.attempts + 1 })
+      ? await chargeFor({ entityId: sub.billableEntityId, tenantId, type: "SUBSCRIPTION", amount: price, currency, description: `${plan?.name ?? sub.planKey} renewal retry`, idempotencyKey: `dunning:${sub.id}:${periodKey}:${d.attempts + 1}`, attemptNumber: d.attempts + 1, discount: discount.coupon ? { listAmount: discount.list.minor / 100, discountAmount: discount.discount.minor / 100, couponCode: discount.coupon.code } : undefined })
       : { success: true, invoiceId: "" };
 
     if ((res as any).outcomeUnknown) {

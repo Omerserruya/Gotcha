@@ -44,6 +44,7 @@
 
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { assertPublicUrl, shopifyApiVersion, checkShopifyResponseVersion } from "@chatcenter/shared";
+import { appForClientId } from "@chatcenter/shared/src/lib/shopify-custom-app";
 import { orderIdentifierFromArgs } from "./shopify-order-identifier";
 import { reconcile } from "./shopify-item-reconciliation";
 import { validateProfilePatch, verifyReadBack, detectDuplicate } from "./shopify-profile-update";
@@ -57,6 +58,8 @@ import {
 import { quoteExchange, verifyExchange } from "./shopify-exchange";
 import { getShop } from "./shopify-gql-shop";
 import { escapeSearchValue } from "./shopify-graphql";
+import { semanticProductSearch } from "../catalog-semantic.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch } from "../product-index.service";
 import {
   getOrderById,
   getOrderByName,
@@ -69,6 +72,7 @@ import {
 import {
   getDiscountByCode,
   listDiscounts,
+  listAutomaticDiscounts,
   createDiscount as createGqlDiscount,
   deactivateDiscount,
 } from "./shopify-gql-discounts";
@@ -952,8 +956,12 @@ const ShopifyAdapter: ProviderAdapter = {
    */
   async refreshTokens(credentials) {
     const shop = credentials.shopDomain;
-    const clientId = process.env.SHOPIFY_API_KEY;
-    const clientSecret = process.env.SHOPIFY_API_SECRET;
+    // The app the token belongs to: a per-merchant custom app's connection carries its client id
+    // (2026-11-22); one we no longer know is refused rather than refreshed with the official secret.
+    const app = await appForClientId(credentials.appClientId ?? null);
+    if (!app) throw new Error("shopify_refresh_unknown_app");
+    const clientId = app.clientId;
+    const clientSecret = app.clientSecret;
     if (!shop) throw new Error("shopify_refresh_no_shop_domain");
     if (!clientId || !clientSecret) throw new Error("shopify_refresh_not_configured");
 
@@ -993,10 +1001,11 @@ const ShopifyAdapter: ProviderAdapter = {
       refreshToken: j.refresh_token,
       expiresAt: j.expires_in ? new Date(Date.now() + Number(j.expires_in) * 1000) : undefined,
       scope: j.scope,
+      ...(credentials.appClientId ? { appClientId: credentials.appClientId } : {}),
     };
   },
 
-  async execute({ toolName, args, credentials, config }) {
+  async execute({ toolName, args, credentials, config, ctx: callCtx }: any) {
     const token = credentials.accessToken;
     const shop = config.shopDomain || credentials.shopDomain;
     if (!token) throw new Error("no_access_token");
@@ -1488,6 +1497,8 @@ const ShopifyAdapter: ProviderAdapter = {
       // ── Discounts ──
       case "list_discounts": {
         const limit = clampLimit(args.limit, 20, 250);
+        // The automatic ones (no code) on request: the reply engine's deal prefetch reads them as the public deals.
+        if (args.automatic === true) return await listAutomaticDiscounts(ctx, limit);
         return await listDiscounts(ctx, limit);
       }
       case "validate_discount": {
@@ -1603,6 +1614,12 @@ const ShopifyAdapter: ProviderAdapter = {
         // slice would keep throwing away the very products the shopper asked
         // for. Over-fetch first, narrow second, slice last.
         const wide = bounds || inStockOnly || option ? Math.max(limit, 50) : limit;
+        // PRODUCT_INDEX_SEARCH on (2026-11-30, product-index.service): keyword and meaning on EVERY search, from the
+        // shop's persistent index, and a category ask from the index; null = no index yet, the path below.
+        if (productIndexSearchOn() && q && callCtx?.tenantId && !args._semantic) {
+          const indexed = await shopifyIndexedSearch({ toolName, args, credentials, config, callCtx, ctx, shop, q, limit, bounds, inStockOnly, option });
+          if (indexed) return indexed;
+        }
         // `products(query:)` is a real full-text search over
         // title/vendor/type/tag/sku. The REST fallback that used to sit under
         // this is gone: it could not search at all - it paged the catalogue and
@@ -1619,7 +1636,38 @@ const ShopifyAdapter: ProviderAdapter = {
           sort: q ? "RELEVANCE" : null,
         });
         const narrowed = narrowProducts((data?.products?.nodes || []).map(mapGraphQLProduct), bounds, inStockOnly);
-        return sortProducts(filterByOption(narrowed, option), args.sort, inStockOnly).slice(0, limit);
+        const found = sortProducts(filterByOption(narrowed, option), args.sort, inStockOnly).slice(0, limit);
+        // By meaning, when Shopify's own search found nothing (2026-11-16,
+        // catalog-semantic.service): "a gift for mom", a Hebrew ask on English
+        // titles, a synonym. The store's active catalogue (up to 250) is
+        // ranked by embedding; the same price, stock and option narrowing then
+        // applies, and each hit is marked "related" so it is never offered as
+        // the exact item.
+        // Every word must match in Shopify's search, so "snowboard beginner" finds nothing in a
+        // snowboard store (prod replay 2026-11-17). Any of the words next, singular too, best first.
+        if (!found.length && q && /\s/.test(q) && !args._anyWord) {
+          const words = [...new Set(q.split(/\s+/).filter((w) => w.length >= 3).flatMap((w) => [w, w.replace(/(?:es|s)$/i, "")]).filter((w) => w.length >= 3))].slice(0, 8);
+          if (words.length > 1) {
+            const any = await shopifyGraphQL(ctx, PRODUCT_SEARCH_QUERY, {
+              q: [`(${words.map((w) => escapeAnyWord(w)).join(" OR ")})`, facets, activeOnly ? "status:active" : ""].filter(Boolean).join(" ").trim(),
+              n: Math.min(wide, 50),
+              sort: "RELEVANCE",
+            }).catch(() => null);
+            const anyFound = sortProducts(filterByOption(narrowProducts((any?.products?.nodes || []).map(mapGraphQLProduct), bounds, inStockOnly), option), args.sort, inStockOnly).slice(0, limit);
+            if (anyFound.length) {
+              console.log(`[shopify-search] any-word fallback words=${words.length} results=${anyFound.length}`);
+              return anyFound;
+            }
+          }
+        }
+        if (found.length || !q || !callCtx?.tenantId || args._semantic) return found;
+        const all = await activeCatalog(ctx, shop).catch(() => null);
+        if (!all?.length) return found;
+        const hits = await semanticProductSearch({ tenantId: callCtx.tenantId, storeKey: `shopify:${shop}`, products: all, query: q, limit: Math.min(limit, 5) });
+        const related = sortProducts(filterByOption(narrowProducts(hits.map((h) => h.product), bounds, inStockOnly), option), args.sort, inStockOnly)
+          .map((p: any) => ({ ...p, matched_in: "related" }));
+        console.log(`[shopify-search] semantic fallback query=${JSON.stringify(q.slice(0, 60))} catalogue=${all.length} results=${related.length} top=${hits[0]?.score?.toFixed(3) ?? "-"}`);
+        return related.length ? related : found;
       }
       case "complementary_products": {
         const anchorId = String(args.product_id || "").trim();
@@ -3622,6 +3670,117 @@ const PRODUCT_SEARCH_QUERY = `
       nodes { ${PRODUCT_NODE_FIELDS} }
     }
   }`;
+
+/** The active catalogue in pages of 50, for search by meaning (catalog-semantic.service). */
+const PRODUCT_CATALOG_QUERY = `
+  query ProductCatalog($n: Int!, $after: String) {
+    products(first: $n, after: $after, query: "status:active") {
+      nodes { ${PRODUCT_NODE_FIELDS} }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+/** One word for Shopify's search grammar: its own syntax characters out, so a word is a word. */
+export function escapeAnyWord(w: string): string {
+  return String(w ?? "").replace(/[():"'\\*<>=!-]/g, " ").trim().split(/\s+/)[0] ?? "";
+}
+
+// ── Product index (product-index.service, PRODUCT_INDEX_SEARCH) ─────────────
+
+/** Most pages of 50 a catalogue read for the index takes. A longer catalogue is read in part and never deletes. */
+const INDEX_MAX_PAGES = Number(process.env.PRODUCT_INDEX_SHOPIFY_MAX_PAGES || 100);
+
+async function readAllShopifyProducts(ctx: Ctx): Promise<{ products: any[]; complete: boolean }> {
+  const out: any[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < INDEX_MAX_PAGES; page++) {
+    const data: any = await shopifyGraphQL(ctx, PRODUCT_CATALOG_QUERY, { n: 50, after });
+    out.push(...(data?.products?.nodes || []).map(mapGraphQLProduct));
+    if (!data?.products?.pageInfo?.hasNextPage) return { products: out, complete: true };
+    after = data.products.pageInfo.endCursor;
+  }
+  return { products: out, complete: false };
+}
+
+/** A connected shop's active catalogue for the index sync (product-index-sync.service). Null without a token or shop. */
+export async function readShopifyCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean } | null> {
+  const token = credentials?.accessToken;
+  const shop = config?.shopDomain || credentials?.shopDomain;
+  if (!token || !shop) return null;
+  const got = await readAllShopifyProducts({ token, base: `https://${shop}/admin/api/${apiVersion()}` });
+  return { storeKey: `shopify:${shop}`, ...got };
+}
+
+/** These products read from the shop now (ids from the index), in the given order. One request per 25. */
+async function shopifyProductsByIds(ctx: Ctx, ids: string[]): Promise<any[]> {
+  const clean = [...new Set(ids.map(String).filter((x) => /^\d{1,20}$/.test(x)))].slice(0, 50);
+  const byId = new Map<string, any>();
+  for (let i = 0; i < clean.length; i += 25) {
+    const data = await shopifyGraphQL(ctx, PRODUCTS_BY_ID_QUERY, { ids: clean.slice(i, i + 25).map((id) => `gid://shopify/Product/${id}`) });
+    for (const p of (data?.nodes || []).filter(Boolean).map(mapGraphQLProduct)) byId.set(String(p.id), p);
+  }
+  return clean.map((id) => byId.get(id)).filter((p) => p && p.status === "active");
+}
+
+/**
+ * search_products with the shop's index (PRODUCT_INDEX_SEARCH on): keyword and meaning every time, fused; a category
+ * ask from the index, read live and narrowed (stock, price, option) as any search. Null = no index yet (its first
+ * build starts in the background): the caller keeps the old path.
+ */
+async function shopifyIndexedSearch(o: {
+  toolName: string; args: any; credentials: any; config: any; callCtx: any; ctx: Ctx; shop: string;
+  q: string; limit: number; bounds: PriceBounds | null; inStockOnly: boolean; option: OptionFilter | null;
+}): Promise<any[] | null> {
+  const { args, ctx, q, limit, bounds, inStockOnly, option } = o;
+  const tenantId = String(o.callCtx.tenantId);
+  const storeKey = `shopify:${o.shop}`;
+  if (!(await indexedCount(tenantId, storeKey))) {
+    kickIndexBuild(tenantId, storeKey, () => readAllShopifyProducts(ctx));
+    return null;
+  }
+  const narrow = (l: any[]) => filterByOption(narrowProducts(l, bounds, inStockOnly), option);
+  if (!args.product_type && !args.tag && !args.vendor && await isCategoryAsk(tenantId, storeKey, q)) {
+    const cands = await categoryCandidates({ tenantId, storeKey, query: q, limit: Math.min(50, Math.max(limit * 2, 20)) });
+    if (cands.length) {
+      const live = await shopifyProductsByIds(ctx, cands.map((c) => c.productId));
+      const out = sortProducts(narrow(live), args.sort, inStockOnly).slice(0, limit);
+      console.log(`[shopify-search] index category query=${JSON.stringify(q.slice(0, 60))} candidates=${cands.length} live=${live.length} results=${out.length}`);
+      if (out.length) return out;
+    }
+  }
+  const plain: any = await ShopifyAdapter.execute({ toolName: o.toolName, args: { ...args, _semantic: true }, credentials: o.credentials, config: o.config, ctx: o.callCtx } as any);
+  if (!Array.isArray(plain)) return plain;
+  const keywordTitles: Record<string, string> = {};
+  for (const p of plain) keywordTitles[String(p?.id)] = String(p?.title ?? "");
+  const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: plain.map((p: any) => String(p?.id)), keywordTitles, limit });
+  if (!ranked?.length) return plain;
+  const plainIds = new Set(plain.map((p: any) => String(p?.id)));
+  const have = new Map<string, any>(plain.map((p: any) => [String(p?.id), p]));
+  const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
+  if (missing.length) for (const p of narrow(await shopifyProductsByIds(ctx, missing).catch(() => [] as any[]))) have.set(String(p.id), p);
+  const out = ranked
+    .filter((r) => have.has(r.productId))
+    .map((r) => (r.via === "meaning" && !plainIds.has(r.productId) ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
+  console.log(`[shopify-search] index hybrid query=${JSON.stringify(q.slice(0, 60))} keyword=${plain.length} fused=${ranked.length} added=${missing.length} results=${out.length} exact=${ranked.filter((r) => r.exact).length}`);
+  return out.length ? out : plain;
+}
+
+const activeCatalogCache = new Map<string, { at: number; list: any[] | null }>();
+/** Up to 250 active products, cached 10 minutes per shop. Null when the store has more (too big to rank in a turn). */
+async function activeCatalog(ctx: any, shop: string): Promise<any[] | null> {
+  const hit = activeCatalogCache.get(shop);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.list;
+  const out: any[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 5; page++) {
+    const data: any = await shopifyGraphQL(ctx, PRODUCT_CATALOG_QUERY, { n: 50, after });
+    out.push(...(data?.products?.nodes || []).map(mapGraphQLProduct));
+    if (!data?.products?.pageInfo?.hasNextPage) { activeCatalogCache.set(shop, { at: Date.now(), list: out }); return out; }
+    after = data.products.pageInfo.endCursor;
+  }
+  activeCatalogCache.set(shop, { at: Date.now(), list: null });
+  return null;
+}
 
 /**
  * The anchor product, plus the two things that can name its complements: the

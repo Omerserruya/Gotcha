@@ -12,19 +12,23 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  *   - re-delivery is a no-op (Meta redelivers on any non-2xx)
  */
 
-const { prisma, publishEvent } = vi.hoisted(() => ({
+const { prisma, publishEvent, recordHandover } = vi.hoisted(() => ({
+  recordHandover: vi.fn(async (_input: any): Promise<any> => ({ id: "h1" })),
   prisma: {
     tenant: { findUnique: vi.fn() },
     message: { findFirst: vi.fn(), create: vi.fn() },
     conversation: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-    channelAccount: { findUnique: vi.fn() },
+    channelAccount: { findUnique: vi.fn(), findMany: vi.fn(async (): Promise<Array<{ id: string }>> => []) },
   },
   publishEvent: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@chatcenter/shared", () => ({
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
+  assignSoleMemberOnHandoff: async () => null,
   prisma,
   publishEvent,
+  recordHandover,
   decryptCredentials: vi.fn(),
   resolveContactByChannelId: vi.fn().mockResolvedValue(null),
   isInboundExcluded: vi.fn().mockResolvedValue(false),
@@ -102,21 +106,17 @@ describe("WhatsApp business-app echo", () => {
     expect(echoRow.metadata).toMatchObject({ source: "whatsapp_business_app", echo: true });
   });
 
-  it("stops the AI and clears the parked flow cursor", async () => {
+  it("stops the AI and clears the parked flow cursor, through recordHandover (one human_replied row)", async () => {
     await processOutboundEcho(JOB);
 
-    expect(prisma.conversation.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "c1" },
-        data: expect.objectContaining({
-          isHandedOver: true,
-          handledBy: "human",
-          status: "OPEN",
-          chatbotFlowId: null,
-          chatbotNodeId: null,
-        }),
-      }),
-    );
+    expect(recordHandover).toHaveBeenCalledTimes(1);
+    expect(recordHandover).toHaveBeenCalledWith({
+      tenantId: "t1",
+      conversationId: "c1",
+      to: "human",
+      reason: "human_replied",
+      data: { isHandedOver: true, status: "OPEN", chatbotFlowId: null, chatbotNodeId: null },
+    });
   });
 
   it("explains the takeover on the timeline", async () => {
@@ -138,11 +138,20 @@ describe("WhatsApp business-app echo", () => {
     await processOutboundEcho(JOB);
 
     expect(messageCreateCalls().some((d: any) => d.messageType === "system")).toBe(false);
-    // Only the timestamp moves; ownership is not rewritten under the agent.
+    // Only the timestamp moves; the assignee and status are not rewritten under the agent.
     expect(prisma.conversation.update).toHaveBeenCalledWith({
       where: { id: "c1" },
       data: { lastMessageAt: expect.any(Date) },
     });
+    // handled_by did not say human: corrected, with nothing else moved.
+    expect(recordHandover).toHaveBeenCalledWith(expect.objectContaining({ to: "human", reason: "human_replied", data: { isHandedOver: true } }));
+  });
+
+  it("a conversation that is already the person's (handled_by human, the latch): no handover at all", async () => {
+    prisma.conversation.findFirst.mockResolvedValue({ ...AI_DRIVEN_CONVERSATION, handledBy: "human", isHandedOver: true, chatbotFlowId: null, chatbotNodeId: null });
+    await processOutboundEcho(JOB);
+    expect(recordHandover).not.toHaveBeenCalled();
+    expect(messageCreateCalls().some((d: any) => d.messageType === "system")).toBe(false);
   });
 
   it("is idempotent - a redelivered echo writes nothing", async () => {
@@ -178,5 +187,28 @@ describe("WhatsApp business-app echo", () => {
     await processOutboundEcho(JOB);
 
     expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("two numbers on the tenant (prod GOTCHA 2026-11-16)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    prisma.tenant.findUnique.mockResolvedValue({ status: "ACTIVE" });
+    prisma.message.findFirst.mockResolvedValue(null);
+    prisma.message.create.mockImplementation(async (args: any) => ({ id: "m1", ...args.data }));
+    prisma.channelAccount.findUnique.mockResolvedValue({ id: "ca1", displayName: "GOTCHA Sales", credentials: {} });
+    prisma.conversation.findFirst.mockResolvedValue({ ...AI_DRIVEN_CONVERSATION });
+    prisma.conversation.update.mockImplementation(async (args: any) => ({ ...AI_DRIVEN_CONVERSATION, ...args.data }));
+    prisma.conversation.create.mockImplementation(async (args: any) => ({ id: "c-new", ...args.data }));
+  });
+  it("an echo from one number looks only in that number's conversations", async () => {
+    prisma.channelAccount.findMany.mockResolvedValueOnce([{ id: "ca2" }]);
+    await processOutboundEcho(JOB);
+    expect(prisma.conversation.findFirst.mock.calls[0][0].where).toMatchObject({ channelAccountId: "ca1" });
+  });
+  it("one number: the lookup is as before (unscoped)", async () => {
+    prisma.channelAccount.findMany.mockResolvedValueOnce([]);
+    await processOutboundEcho(JOB);
+    expect(prisma.conversation.findFirst.mock.calls[0][0].where).not.toHaveProperty("channelAccountId");
   });
 });

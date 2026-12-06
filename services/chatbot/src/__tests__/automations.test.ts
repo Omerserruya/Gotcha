@@ -28,6 +28,8 @@ function m(row: any, where: any): boolean {
     if (k === "OR") return (v as any[]).some((w) => m(row, w));
     if (k === "AND") return (v as any[]).every((w) => m(row, w));
     if (k === "run") return m(H.db.automationRun.find((r) => r.id === row.runId) ?? {}, v);
+    // The visibility rule's channel handler item (2026-11-29): a to-one relation, absent on these rows.
+    if (k === "channelAccount") return row.channelAccount != null && m(row.channelAccount, v);
     if (v instanceof Date) return +row[k] === +v;
     if (v && typeof v === "object") {
       if ("in" in v) return v.in.includes(row[k]);
@@ -89,8 +91,10 @@ function table(name: string) {
 
 vi.mock("@chatcenter/shared", async () => {
   const rule = await import("@chatcenter/shared/src/lib/conversation-visibility-rule");
+  const routing = await import("@chatcenter/shared/src/lib/routing-automation");
   const pass = (_q: any, _s: any, n: any) => n();
   return {
+    ...routing,
     ORDER_STATUSES: ["created", "paid", "fulfilled", "cancelled"],
     visibilityClause: rule.visibilityClause,
     viewerOf: (req: any) => ({ userId: req.user.userId, role: req.user.role, departmentId: req.user.departmentId }),
@@ -106,6 +110,8 @@ vi.mock("@chatcenter/shared", async () => {
       automationRun: table("automationRun"),
       automationRunStep: table("automationRunStep"),
       user: table("user"),
+      aIAgent: table("aIAgent"),
+      department: table("department"),
       contact: table("contact"),
       conversation: table("conversation"),
       channelAccount: table("channelAccount"),
@@ -545,8 +551,32 @@ describe("★ comment on a post", () => {
   });
 
   it("★ a step the comment walker cannot run, before the customer replies, is refused", () => {
-    const codes = errs(graph(["hand_to_ai", { aiAgentId: "maya" }])).map((e) => e.code);
+    const codes = errs(graph(["assign", { to: "team" }])).map((e) => e.code);
     expect(codes).toContain("comment_step_unsupported");
+  });
+
+  it("★ 2026-12-01 (Omer): the AI employee may take the DM right after the comment reply", () => {
+    expect(errs(graph(["send_comment_reply", { mode: "text", text: "Thanks!" }], ["hand_to_ai", { aiAgentId: "maya" }]))).toEqual([]);
+  });
+
+  it("★ a buttons step with a branch per button is the wait: after its branch, everything (hand_to_ai, assign)", () => {
+    const g = graph(
+      ["send_comment_reply", { mode: "text", text: "Thanks!" }],
+      ["send_buttons", { text: "talk with us?", buttons: [{ id: "yes", title: "yes!" }] }],
+      ["assign", { to: "team" }],
+    );
+    (g.edges[2] as any).sourceHandle = "btn:yes";
+    expect(errs(g)).toEqual([]);
+  });
+
+  it("★ Meta's one DM before the customer answers: a second DM-sending step before a wait is refused", () => {
+    const two = graph(["send_comment_reply", { mode: "text", replyIn: "dm", dmText: "Hi!" }], ["send_buttons", { text: "talk with us?", buttons: [{ id: "yes", title: "yes!" }] }]);
+    expect(errs(two).map((e) => [e.code, e.nodeId])).toEqual([["second_dm_before_reply", two.nodes[2].id]]);
+    expect(errs(graph(["send_message_text", { text: "a" }], ["send_message_text", { text: "b" }])).map((e) => e.code)).toContain("second_dm_before_reply");
+    // Public, then one DM, then a wait, then more: fine.
+    const ok = graph(["send_comment_reply", { mode: "text", text: "x" }], ["send_message_text", { text: "a" }], ["wait_for_reply", { timeoutMs: 60_000 }], ["send_message_text", { text: "b" }]);
+    (ok.edges[3] as any).sourceHandle = "reply";
+    expect(errs(ok)).toEqual([]);
   });
 
   it("★ a public reply outside a comment automation, or after a wait, is refused", () => {
@@ -567,7 +597,9 @@ describe("★ comment on a post", () => {
     const at = async (after: string) => (await request(app).get(`/api/automations/catalog?automationId=${a.id}&after=${after}`)).body.data;
     const items = (d: any) => Object.fromEntries(d.groups.flatMap((x: any) => x.items.map((i: any) => [i.type, i])));
     const onComment = await at("n0");
-    expect(items(onComment).hand_to_ai).toMatchObject({ available: false, reason: "after_customer_replies" });
+    // The AI employee may take the DM right on the comment (2026-12-01, Omer); a person's queue only after the reply.
+    expect(items(onComment).hand_to_ai).toMatchObject({ available: true });
+    expect(items(onComment).assign).toMatchObject({ available: false, reason: "after_customer_replies" });
     expect(items(onComment).send_comment_reply).toMatchObject({ available: true });
     expect(onComment.variables).toContain("comment.from.username");
     expect(onComment.variables).not.toContain("first_name");
@@ -583,9 +615,23 @@ describe("★ comment on a post", () => {
   });
 
   it("the public reply needs its text, or its AI employee", () => {
-    expect(errs(graph(["send_comment_reply", { mode: "text" }])).map((e) => e.message).join(" ")).toMatch(/Write the reply/);
+    expect(errs(graph(["send_comment_reply", { mode: "text" }])).map((e) => e.code)).toContain("text_required");
     expect(errs(graph(["send_comment_reply", { mode: "ai" }])).map((e) => e.message).join(" ")).toMatch(/AI employee/);
+    expect(errs(graph(["send_comment_reply", { mode: "ai" }])).map((e) => e.code)).toContain("agent_required");
     expect(errs(graph(["send_comment_reply", { mode: "ai", agentId: "maya" }]))).toEqual([]);
+  });
+
+  it("★ where it goes and the AI's instructions (2026-12-01, Omer): public, DM or both; text needs each text", () => {
+    const codes = (data: any) => errs(graph(["send_comment_reply", data])).map((e) => e.code);
+    expect(codes({ mode: "ai", agentId: "maya", replyIn: "both", instructions: "ענו בקצרה והזמינו לפרטי" })).toEqual([]);
+    expect(codes({ mode: "ai", agentId: "maya", instructions: "א".repeat(1001) })).toContain("instructions_too_long");
+    expect(codes({ mode: "ai", agentId: "maya", replyIn: "story" })).toContain("invalid_reply_in");
+    expect(codes({ mode: "text", replyIn: "dm", dmText: "שלחנו לך פרטים" })).toEqual([]);
+    expect(codes({ mode: "text", replyIn: "dm", text: "x" })).toContain("dm_text_required");
+    expect(codes({ mode: "text", replyIn: "both", text: "x" })).toEqual(["dm_text_required"]);
+    expect(codes({ mode: "text", replyIn: "both", dmText: "y" })).toEqual(["text_required"]);
+    // Absent replyIn is today's public reply.
+    expect(codes({ mode: "text", text: "Sent you a DM!" })).toEqual([]);
   });
 });
 
@@ -687,5 +733,303 @@ describe("★ 2026-10-14: page on a comment trigger, message waits, catalogue fa
     expect(by.wait).toMatchObject({ sends: false, commentSafe: false });
     expect(by.add_tag).toMatchObject({ sends: false });
     expect(all.every((i: any) => typeof i.sends === "boolean" && typeof i.commentSafe === "boolean")).toBe(true);
+  });
+});
+
+describe("★ the setup route (onboarding's who-answers, 2026-11-02)", () => {
+  const setupRow = () => ({
+    id: "setup", tenantId: "T", name: "Who answers new conversations", triggerType: "conversation_started",
+    triggerConfig: { channels: [], origin: "setup" }, isActive: true, updatedAt: new Date(0), createdAt: new Date(0),
+    nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+    edges: [{ id: "e", source: "trigger", target: "hand_to_ai" }],
+  });
+  beforeEach(() => { H.db.chatbotFlow.push(setupRow()); });
+
+  it("is listed as an automation with origin setup; others have origin null", async () => {
+    await create();
+    const list = (await request(app).get("/api/automations")).body.data;
+    expect(list.find((a: any) => a.id === "setup")).toMatchObject({ origin: "setup", trigger: { type: "conversation_started" } });
+    expect(list.filter((a: any) => a.id !== "setup").every((a: any) => a.origin === null)).toBe(true);
+  });
+
+  it("an edit (a message before the hand-over, fewer channels) keeps the setup marker", async () => {
+    const r = await request(app).put("/api/automations/setup").send({
+      trigger: { type: "conversation_started", config: { channels: ["WHATSAPP"] } },
+      nodes: [
+        { id: "trigger", type: "automation_trigger", data: {} },
+        { id: "m", type: "send_message_text", data: { text: "Hi, one moment" } },
+        { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "maya" } },
+      ],
+      edges: [{ id: "a", source: "trigger", target: "m" }, { id: "b", source: "m", target: "hand_to_ai" }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.data.origin).toBe("setup");
+    expect(H.db.chatbotFlow.find((f: any) => f.id === "setup").triggerConfig).toEqual({ channels: ["WHATSAPP"], origin: "setup" });
+  });
+
+  it("its trigger cannot become another trigger: 422 setup_route_trigger_fixed", async () => {
+    const r = await request(app).put("/api/automations/setup").send({ trigger: { type: "message_received", config: {} } });
+    expect([r.status, r.body.code]).toEqual([422, "setup_route_trigger_fixed"]);
+  });
+
+  it("cannot be deleted, on either API (422 setup_route_required); pausing works", async () => {
+    const a = await request(app).delete("/api/automations/setup");
+    const b = await request(app).delete("/api/chatbot-flows/setup");
+    expect([a.status, a.body.code, b.status, b.body.code]).toEqual([422, "setup_route_required", 422, "setup_route_required"]);
+    expect(H.db.chatbotFlow.some((f: any) => f.id === "setup")).toBe(true);
+    const p = await request(app).post("/api/automations/setup/pause");
+    expect(p.status).toBe(200);
+    expect(H.db.chatbotFlow.find((f: any) => f.id === "setup").isActive).toBe(false);
+  });
+
+  it("an ordinary automation is still deletable", async () => {
+    const a = await create();
+    expect((await request(app).delete(`/api/automations/${a.id}`)).status).toBe(200);
+  });
+});
+
+
+describe("the list row names who a step hands to (Smoovee 2026-11-09: \"nothing is marked\")", () => {
+  it("hand to AI, a person and a team carry target { kind, id, name }; another tenant's names never", async () => {
+    H.db.aIAgent = [{ id: "sheri", tenantId: "T", name: "שרי" }, { id: "x_agent", tenantId: "X", name: "Not yours" }];
+    H.db.department = [{ id: "sales", tenantId: "T", name: "Sales" }];
+    H.db.user.push({ id: "dana", tenantId: "T", name: "Dana" });
+    const base = { tenantId: "T", isActive: true, updatedAt: new Date(1), createdAt: new Date(1), activatedAt: new Date(1) };
+    H.db.chatbotFlow.push(
+      { ...base, id: "setup", name: "Who answers new conversations", triggerType: "conversation_started", triggerConfig: { origin: "setup", channels: [] },
+        nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "sheri" } }], edges: [{ id: "e1", source: "trigger", target: "hand_to_ai" }] },
+      { ...base, id: "people", name: "To people", triggerType: "message_received", triggerConfig: {},
+        nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "p", type: "assign", data: { to: "person", userId: "dana" } }, { id: "t", type: "assign", data: { to: "team", departmentId: "sales" } }, { id: "q", type: "assign", data: { to: "team" } }, { id: "x", type: "hand_to_ai", data: { aiAgentId: "x_agent" } }],
+        edges: [{ id: "a", source: "trigger", target: "p" }, { id: "b", source: "p", target: "t" }, { id: "c", source: "t", target: "q" }, { id: "d", source: "q", target: "x" }] },
+    );
+    const list = (await request(app).get("/api/automations")).body.data;
+    const setup = list.find((x: any) => x.id === "setup");
+    expect(setup.origin).toBe("setup");
+    expect(setup.path[1]).toMatchObject({ type: "hand_to_ai", target: { kind: "ai", id: "sheri", name: "שרי" } });
+    expect(setup.path[0]).not.toHaveProperty("target");
+    const people = list.find((x: any) => x.id === "people");
+    expect(people.path.slice(1).map((p: any) => p.target)).toEqual([
+      { kind: "person", id: "dana", name: "Dana" },
+      { kind: "team", id: "sales", name: "Sales" },
+      { kind: "team", id: null, name: null },
+      { kind: "ai", id: "x_agent", name: null },
+    ]);
+  });
+});
+
+describe("a menu before the AI employee (2026-11-09): accepted; an open branch is warned", () => {
+  const menu = (wiredAll: boolean) => ({
+    nodes: [
+      { id: "t", type: "automation_trigger", data: {} },
+      { id: "b", type: "send_buttons", data: { text: "שלום! במה אפשר לעזור?", buttons: [{ id: "b1", title: "מוצרים" }, { id: "b2", title: "הזמנה" }] } },
+      { id: "w", type: "wait_for_reply", data: { timeoutMs: 600000 } },
+      { id: "ai", type: "hand_to_ai", data: { aiAgentId: "sheri" } },
+    ],
+    edges: [
+      { id: "e1", source: "t", target: "b" }, { id: "e2", source: "b", target: "w" },
+      { id: "e3", source: "w", target: "ai", sourceHandle: "btn:b1" },
+      ...(wiredAll ? ["btn:b2", "reply", "timeout"].map((h, i) => ({ id: `x${i}`, source: "w", target: "ai", sourceHandle: h })) : []),
+    ],
+  });
+  const v = (g: any) => validateAutomation({ type: "conversation_started", config: { channels: [] } } as any, g.nodes, g.edges, { voiceConnected: true });
+  it("btn:b1 → hand_to_ai: no error; b2, reply, timeout open: one branch_unconnected warning naming them", () => {
+    const r = v(menu(false));
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.filter((w: any) => w.code === "branch_unconnected")).toEqual([
+      expect.objectContaining({ severity: "warning", nodeId: "w", message: expect.stringContaining("btn:b2, reply, timeout") }),
+    ]);
+  });
+  it("every branch wired: no warning", () => {
+    expect(v(menu(true)).warnings.filter((w: any) => w.code === "branch_unconnected")).toEqual([]);
+  });
+});
+
+describe("★ 'when the AI employee hands over' on the hand-to-AI step (2026-11-29, Omer: the settings belong in the automation)", () => {
+  const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
+  const GREETING = "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור.";
+  const routing = (handover: any) => ({
+    trigger: { type: "conversation_started", config: {} },
+    nodes: [{ id: "t", type: "automation_trigger", data: {} }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya", ...(handover === undefined ? {} : { handover }) } }],
+    edges: [{ id: "e1", source: "t", target: "ai" }],
+  });
+  beforeEach(() => {
+    H.db.user.push({ id: CHANI, tenantId: "T", name: "Chani", kind: "member", isActive: true }, { id: "gone", tenantId: "T", name: "Gone", kind: "member", isActive: false },
+      { id: "elsewhere", tenantId: "X", name: "Other", kind: "member", isActive: true }, { id: "svc", tenantId: "T", name: "Bot", kind: "service", isActive: true });
+    H.db.department = [{ id: "sales", tenantId: "T", isActive: true }, { id: "old", tenantId: "T", isActive: false }];
+  });
+
+  it("★ NE'A's case: Chani plus her greeting is stored on the step as given", async () => {
+    const a = await create();
+    const handover = { assign: { kind: "user", userId: CHANI }, firstMessage: { enabled: true, text: GREETING } };
+    const r = await request(app).put(`/api/automations/${a.id}`).send(routing(handover));
+    expect(r.status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual(handover);
+    expect(validateAutomation({ type: "conversation_started", config: {} }, r.body.data.nodes, r.body.data.edges).errors).toEqual([]);
+  });
+  it("nobody (the team's queue), a department, or nothing set (inherits) all save", async () => {
+    const a = await create();
+    for (const h of [{ assign: { kind: "none" } }, { assign: { kind: "department", departmentId: "sales" } }, undefined, null, { firstMessage: { enabled: false, text: "" } }]) {
+      expect((await request(app).put(`/api/automations/${a.id}`).send(routing(h))).status).toBe(200);
+    }
+  });
+  it("★ only an active member of this workspace: inactive, another tenant's, a non-member, or unknown is 422 and nothing stored", async () => {
+    const a = await create(routing(undefined));
+    for (const userId of ["gone", "elsewhere", "svc", "nobody"]) {
+      const r = await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "user", userId } }));
+      expect(r.status).toBe(422);
+      expect(r.body).toMatchObject({ error: expect.stringMatching(/not an active member/), field: "nodes", code: "handover_invalid", nodeId: "ai", reason: "inactive_user" });
+    }
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toBeUndefined();
+    for (const departmentId of ["old", "missing"]) {
+      const d = await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "department", departmentId } }));
+      expect(d.status).toBe(422);
+      expect(d.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "inactive_department" });
+    }
+  });
+  it("on create too", async () => {
+    const r = await request(app).post("/api/automations").send({ name: "Who answers", ...routing({ assign: { kind: "user", userId: "gone" } }) });
+    expect(r.status).toBe(422);
+  });
+  it("★ the first message is capped, and on needs a text", async () => {
+    const a = await create();
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1001) } }))).body).toMatchObject({ error: expect.stringMatching(/at most 1000/), code: "text_too_long", nodeId: "ai" });
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "x".repeat(1000) } }))).status).toBe(200);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: true, text: "  " } }))).body).toMatchObject({ code: "missing_config", nodeId: "ai" });
+    // Off after being on keeps its text: a valid "send nothing here".
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ firstMessage: { enabled: false, text: "kept" } }))).status).toBe(200);
+  });
+  it("★ outsideHours: handover or defer save; anything else is 422 handover_invalid with reason outside_hours", async () => {
+    const a = await create();
+    for (const v of ["handover", "defer"]) expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "none" }, outsideHours: v }))).status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual({ assign: { kind: "none" }, outsideHours: "defer" });
+    const r = await request(app).put(`/api/automations/${a.id}`).send(routing({ outsideHours: "later" }));
+    expect(r.status).toBe(422);
+    expect(r.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "outside_hours" });
+  });
+  it("★ the hand-over message (2026-11-29, Omer): saved as written up to 500 characters; longer is 422 text_too_long; not text is unreadable", async () => {
+    const a = await create();
+    const line = "תודה! חני מהצוות תמשיך איתך כאן.";
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ assign: { kind: "none" }, handoverMessage: line }))).status).toBe(200);
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).nodes[1].data.handover).toEqual({ assign: { kind: "none" }, handoverMessage: line });
+    expect((await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: "x".repeat(500) }))).status).toBe(200);
+    const long = await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: "x".repeat(501) }));
+    expect(long.status).toBe(422);
+    expect(long.body).toMatchObject({ error: expect.stringMatching(/at most 500/), code: "text_too_long", nodeId: "ai", reason: "handover_message" });
+    const bad = await request(app).put(`/api/automations/${a.id}`).send(routing({ handoverMessage: { he: line } }));
+    expect(bad.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "unreadable" });
+  });
+  it("an unreadable shape is refused, and the go-live check names it on the step", async () => {
+    const a = await create();
+    for (const h of [{ assign: { kind: "user" } }, { assign: { kind: "robot" } }, { firstMessage: { enabled: "yes", text: "x" } }, "Chani", [1]]) {
+      const r = await request(app).put(`/api/automations/${a.id}`).send(routing(h));
+      expect(r.status).toBe(422);
+      expect(r.body).toMatchObject({ code: "handover_invalid", nodeId: "ai", reason: "unreadable" });
+    }
+    const g = routing({ assign: { kind: "robot" } });
+    expect(validateAutomation(g.trigger, g.nodes, g.edges).errors).toEqual([expect.objectContaining({ code: "handover_invalid", nodeId: "ai" })]);
+  });
+});
+
+describe("★ a trigger on chosen connected accounts (2026-11-29, Omer: a number's label as a chip)", () => {
+  beforeEach(() => {
+    H.db.channelAccount = [
+      { id: "wa_matan", tenantId: "T", channel: "WHATSAPP" }, { id: "wa_omer", tenantId: "T", channel: "WHATSAPP" },
+      { id: "gm1", tenantId: "T", channel: "GMAIL" }, { id: "fb1", tenantId: "T", channel: "MESSENGER" }, { id: "ig1", tenantId: "T", channel: "INSTAGRAM" },
+      { id: "wa_other", tenantId: "X", channel: "WHATSAPP" },
+    ];
+  });
+  const route = (config: any, type = "conversation_started") => ({ trigger: { type, config } });
+
+  it("★ old type-only automations save and read exactly as before", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    expect(a.trigger).toEqual({ type: "conversation_started", config: { channels: ["WEBCHAT"] } });
+    expect(normalizeTrigger({ type: "message_received", config: { channels: ["WHATSAPP"], keywords: ["x"] } }).config).toEqual({ channels: ["WHATSAPP"], keywords: ["x"], match: "contains" });
+  });
+  it("★ chosen accounts are kept and decide alone: the channel types go", async () => {
+    const a = await create(route({ channelAccountIds: ["wa_matan"], channels: ["WHATSAPP"] }));
+    expect(a.trigger.config).toEqual({ channelAccountIds: ["wa_matan"] });
+    expect(normalizeTrigger({ type: "message_received", config: { channelAccountIds: [], channels: ["EMAIL"] } }).config).toMatchObject({ channels: ["EMAIL"] });
+  });
+  it("ai_handover's single account becomes a list of one; the list wins over it; a comment's page stays as it was", () => {
+    expect(normalizeTrigger({ type: "ai_handover", config: { channelAccountId: "wa_omer" } }).config).toEqual({ channelAccountIds: ["wa_omer"] });
+    expect(normalizeTrigger({ type: "ai_handover", config: { channelAccountId: "wa_omer", channelAccountIds: ["wa_matan"] } }).config).toEqual({ channelAccountIds: ["wa_matan"] });
+    const comment = normalizeTrigger({ type: "comment_received", config: { channelAccountId: "ig1" } }).config;
+    expect(comment).toMatchObject({ channelAccountId: "ig1" });
+    expect(comment).not.toHaveProperty("channelAccountIds");
+    expect(normalizeTrigger({ type: "comment_received", config: { channelAccountId: "ig1", channelAccountIds: ["ig1"] } }).config).toMatchObject({ channelAccountIds: ["ig1"] });
+  });
+  it("★ only this workspace's accounts, of a channel the trigger takes: 422 with the reason, nothing stored", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    const put = (config: any, type = "conversation_started") => request(app).put(`/api/automations/${a.id}`).send(route(config, type));
+    for (const [config, type, reason] of [
+      [{ channelAccountIds: ["wa_other"] }, "conversation_started", "unknown_account"],
+      [{ channelAccountIds: ["nope"] }, "conversation_started", "unknown_account"],
+      [{ channelAccountIds: ["fb1"] }, "message_received", "unsupported_channel"],
+      [{ channelAccountIds: ["wa_matan"] }, "comment_received", "unsupported_channel"],
+    ] as const) {
+      const r = await put(config, type);
+      expect(r.status, `${type} ${JSON.stringify(config)}`).toBe(422);
+      expect(r.body).toMatchObject({ field: "trigger.config.channelAccountIds", code: "trigger_invalid", reason });
+    }
+    expect(H.db.chatbotFlow.find((f) => f.id === a.id).triggerConfig).toEqual({ channels: ["WEBCHAT"] });
+    // A mailbox is an email channel; WhatsApp numbers on a WhatsApp-taking trigger.
+    expect((await put({ channelAccountIds: ["gm1"] }, "message_received")).status).toBe(200);
+    expect((await put({ channelAccountIds: ["wa_matan", "wa_omer"] })).status).toBe(200);
+  });
+  it("an account saved before and gone since stays accepted; a new unknown one does not", async () => {
+    const a = await create(route({ channelAccountIds: ["wa_matan"] }));
+    H.db.channelAccount = H.db.channelAccount.filter((x) => x.id !== "wa_matan");
+    expect((await request(app).put(`/api/automations/${a.id}`).send(route({ channelAccountIds: ["wa_matan", "wa_omer"] }))).status).toBe(200);
+    expect((await request(app).put(`/api/automations/${a.id}`).send(route({ channelAccountIds: ["wa_gone"] }))).status).toBe(422);
+  });
+  it("/validate reports the same on the trigger step", async () => {
+    const a = await create(route({ channels: ["WEBCHAT"] }));
+    const r = await request(app).post(`/api/automations/${a.id}/validate`).send({ trigger: { type: "message_received", config: { channelAccountIds: ["fb1"] } } });
+    expect(r.body.errors).toContainEqual(expect.objectContaining({ code: "trigger_invalid", reason: "unsupported_channel" }));
+  });
+  it("the catalogue says the builder may show account chips", async () => {
+    const r = await request(app).get("/api/automations/catalog");
+    expect(r.body.data.context.channelAccounts).toBe(true);
+  });
+});
+
+describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12-01)", () => {
+  const trig = { type: "message_received", config: { channels: ["WHATSAPP"] } };
+  const ig = { type: "message_received", config: { channels: ["INSTAGRAM"] } };
+  const graph = (buttons: any[], edges: any[] = [], data: any = {}) => ({
+    nodes: [
+      { id: "t", type: "automation_trigger", data: {} },
+      { id: "b", type: "send_buttons", data: { text: "Pick", buttons, ...data } },
+      { id: "x", type: "send_message_text", data: { text: "ok" } },
+      { id: "y", type: "send_message_text", data: { text: "other" } },
+      { id: "z", type: "send_message_text", data: { text: "late" } },
+    ],
+    edges: [{ id: "e0", source: "t", target: "b" }, ...edges],
+  });
+  const codes = (t: any, g: any) => validateAutomation(t, g.nodes, g.edges).errors.map((e: any) => [e.code, e.buttonId ?? null]);
+  it("the step offers btn:<id> per reply button, other, and timeout only with timeoutMinutes", () => {
+    const g = graph([{ id: "a", title: "A" }, { id: "u", type: "url", title: "Site", url: "https://x.co" }]);
+    expect(outputsOf(g.nodes[1] as any, g.nodes as any, g.edges as any)).toEqual(["next", "btn:a", "other"]);
+    const t = graph([{ id: "a", title: "A" }], [], { timeoutMinutes: 30 });
+    expect(outputsOf(t.nodes[1] as any, t.nodes as any, t.edges as any)).toEqual(["next", "btn:a", "other", "timeout"]);
+  });
+  it("branch edges on the step are valid; a timeout edge without timeoutMinutes is not", () => {
+    const edges = [{ id: "e1", source: "b", target: "x", sourceHandle: "btn:a" }, { id: "e2", source: "b", target: "y", sourceHandle: "other" }];
+    expect(codes(trig, graph([{ id: "a", title: "A" }], edges))).toEqual([]);
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e3", source: "b", target: "z", sourceHandle: "timeout" }])).map((c) => c[0])).toContain("unknown_branch");
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e3", source: "b", target: "z", sourceHandle: "timeout" }], { timeoutMinutes: 30 }))).toEqual([]);
+    expect(codes(trig, graph([{ id: "a", title: "A" }], edges, { timeoutMinutes: 0 })).map((c) => c[0])).toContain("invalid_delay");
+    // A plain next step beside the branches would never be taken.
+    expect(codes(trig, graph([{ id: "a", title: "A" }], [...edges, { id: "e4", source: "b", target: "z" }])).map((c) => c[0])).toContain("buttons_next_with_branches");
+  });
+  it("WhatsApp: one URL button alone; two, or beside a reply button, refused; the link must be https", () => {
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://drive.google.com/x" }]))).toEqual([]);
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }])).map((c) => c[0])).toContain("too_many_url_buttons");
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "a", title: "A" }])).map((c) => c[0])).toContain("mixed_button_types");
+    expect(codes(trig, graph([{ id: "u", type: "url", title: "Site", url: "http://a.co" }]))).toEqual([["invalid_button_url", "u"]]);
+  });
+  it("Instagram: up to three, mixed; a channel without link buttons, and a reply to a comment, refused", () => {
+    expect(codes(ig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }, { id: "a", title: "A" }]))).toEqual([]);
+    expect(codes({ type: "message_received", config: { channels: ["WEBCHAT"] } }, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }])).map((c) => c[0])).toContain("url_buttons_not_supported");
   });
 });

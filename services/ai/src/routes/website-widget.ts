@@ -8,10 +8,13 @@ import {
   authenticate,
   resolveTenant,
   requireActiveTenant,
+  requireOnboardingOrActiveTenant,
   requirePermission,
   requireRole,
   asksToHidePoweredBy,
   POWERED_BY_LOCKED_CODE,
+  WEBCHAT_NAME_SOURCES,
+  handleEntitlementError,
 } from "@chatcenter/shared";
 import { getWidget, putWidget, installOf, WidgetInputError, connectedWooStore, type WidgetSettings } from "../services/website-widget.service";
 import { storeCoupons, personalCouponIds } from "../services/widget-promotions.service";
@@ -19,6 +22,19 @@ import { resolveWooCurrency } from "../services/discovery-integration.service";
 import { readAssignment, writeAssignment, AssignmentError } from "../services/widget-assignment.service";
 
 const router = Router();
+
+// Before the gate below, with its own: onboarding's channels step shows the
+// install code before the workspace is ACTIVE. Read-only; the widget answers
+// no one until the tenant is ACTIVE (the inbound worker drops it before then).
+router.get("/install", authenticate, resolveTenant, requireOnboardingOrActiveTenant(), requirePermission("channels:manage:read"), async (req: Request & { tenantId?: string }, res: Response) => {
+  try {
+    res.json({ data: await installOf(req.tenantId!) });
+  } catch (err) {
+    console.error("[website-widget] install failed:", (err as Error)?.message);
+    res.status(500).json({ error: "Could not load the install state" });
+  }
+});
+
 router.use(authenticate, resolveTenant, requireActiveTenant());
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -33,6 +49,8 @@ function patchOf(body: unknown): Partial<WidgetSettings> {
   if (isObj(body.offline) && typeof body.offline.message === "string") out.offline = { message: body.offline.message };
   // The website widget's products (W9); normalised against the stored value.
   if (isObj(body.commerce)) out.commerce = body.commerce as any;
+  // Where the header's name comes from; anything else is dropped like the rest.
+  if ((WEBCHAT_NAME_SOURCES as readonly string[]).includes(String(body.nameSource))) out.nameSource = body.nameSource as any;
   return out;
 }
 
@@ -81,6 +99,8 @@ router.put("/", requirePermission("channels:manage:update"), async (req: Request
       res.status(422).json({ error, code: err.code, field: err.field });
       return;
     }
+    // The plan's channel limit, from creating the web chat on a first save.
+    if (handleEntitlementError(err, res)) return;
     console.error("[website-widget] put failed:", (err as Error)?.message);
     res.status(500).json({ error: "Could not save the widget" });
   }
@@ -136,7 +156,7 @@ router.put("/assignment", requireRole("ADMIN"), async (req: Request & { tenantId
         WIDGET_NOT_CREATED: "Create the widget first",
         EMPLOYEE_NOT_FOUND: "Choose an active employee of this workspace",
         NO_WIDGET_CHANNEL: "None of these channels is one of the widget's",
-        PLAYBOOK_CONDITIONAL: "Conditions in the playbook decide who answers this channel: change it in the playbook",
+        PLAYBOOK_CONDITIONAL: "Conditions in this channel's automation decide who answers it: change it in Automations",
         PLAYBOOK_SHARED: "This also changes who answers other channels",
       };
       res.status(err.status).json({ error: words[err.code] ?? err.code, code: err.code, ...err.extra });
@@ -144,15 +164,6 @@ router.put("/assignment", requireRole("ADMIN"), async (req: Request & { tenantId
     }
     console.error("[website-widget] assignment write failed:", (err as Error)?.message);
     res.status(500).json({ error: "Could not change who answers the widget" });
-  }
-});
-
-router.get("/install", requirePermission("channels:manage:read"), async (req: Request & { tenantId?: string }, res: Response) => {
-  try {
-    res.json({ data: await installOf(req.tenantId!) });
-  } catch (err) {
-    console.error("[website-widget] install failed:", (err as Error)?.message);
-    res.status(500).json({ error: "Could not load the install state" });
   }
 });
 

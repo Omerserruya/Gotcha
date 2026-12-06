@@ -20,6 +20,15 @@ import { prisma } from "./prisma";
  * business number, not to one conversation.
  */
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+/**
+ * Meta's Human Agent window (2026-12-01, for the App Review): on Instagram and Messenger a message a PERSON typed in the
+ * inbox may go out for 7 days after the customer's last message, sent with messaging_type MESSAGE_TAG and tag
+ * HUMAN_AGENT. Never an AI, automation, broadcast or system send: those keep the 24 hours. Behind HUMAN_AGENT_TAG
+ * (default off).
+ */
+export const HUMAN_AGENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const HUMAN_AGENT_CHANNELS = new Set(["INSTAGRAM", "MESSENGER"]);
+export const humanAgentTagOn = (env: NodeJS.ProcessEnv = process.env): boolean => /^(on|true|1)$/i.test(String(env.HUMAN_AGENT_TAG ?? "").trim());
 
 export type ReplyWindowMode = "free" | "template_only" | "closed";
 
@@ -30,6 +39,13 @@ export interface ReplyWindow {
   /** When free text stops being allowed; null when the window is closed or there is none. */
   closesAt: string | null;
   mode: ReplyWindowMode;
+  /**
+   * Open only through Meta's Human Agent tag (a person in the inbox, 24 hours to 7 days after the customer's last
+   * message; HUMAN_AGENT_TAG on). closesAt is then the end of the 7 days.
+   */
+  humanAgent?: true;
+  /** Closed because the 7 days of the Human Agent window are over too (a person's send; HUMAN_AGENT_TAG on). */
+  humanAgentExpired?: true;
 }
 
 /** What each windowed channel allows once the window has closed. */
@@ -43,16 +59,24 @@ export function hasReplyWindow(channel: string | null | undefined): boolean {
   return !!channel && channel in AFTER_WINDOW;
 }
 
-export function replyWindowFor(channel: string, lastInboundAt: Date | null, now: Date = new Date()): ReplyWindow {
+/**
+ * The window for a send. `opts.human`: a message a person types in the inbox (the composer, the inbox send routes);
+ * only such a send may use the Human Agent window, and only with HUMAN_AGENT_TAG on.
+ */
+export function replyWindowFor(channel: string, lastInboundAt: Date | null, now: Date = new Date(), opts: { human?: boolean; env?: NodeJS.ProcessEnv } = {}): ReplyWindow {
   if (!hasReplyWindow(channel)) return { channel, open: true, closesAt: null, mode: "free" };
   if (lastInboundAt) {
     const closes = lastInboundAt.getTime() + REPLY_WINDOW_MS;
     if (now.getTime() < closes) return { channel, open: true, closesAt: new Date(closes).toISOString(), mode: "free" };
   }
-  return { channel, open: false, closesAt: null, mode: AFTER_WINDOW[channel]! };
+  const closed: ReplyWindow = { channel, open: false, closesAt: null, mode: AFTER_WINDOW[channel]! };
+  if (!opts.human || !HUMAN_AGENT_CHANNELS.has(channel) || !humanAgentTagOn(opts.env) || !lastInboundAt) return closed;
+  const humanCloses = lastInboundAt.getTime() + HUMAN_AGENT_WINDOW_MS;
+  if (now.getTime() < humanCloses) return { channel, open: true, closesAt: new Date(humanCloses).toISOString(), mode: "free", humanAgent: true };
+  return { ...closed, humanAgentExpired: true };
 }
 
-export type ReplyWindowRefusal = "TEMPLATE_REQUIRED" | "REPLY_WINDOW_CLOSED";
+export type ReplyWindowRefusal = "TEMPLATE_REQUIRED" | "REPLY_WINDOW_CLOSED" | "HUMAN_AGENT_WINDOW_CLOSED";
 
 /** May a message of this type be sent through this window? */
 export function sendAllowed(
@@ -66,6 +90,13 @@ export function sendAllowed(
       ok: false,
       code: "TEMPLATE_REQUIRED",
       message: "More than 24 hours since the customer last wrote: WhatsApp allows only an approved template until they reply.",
+    };
+  }
+  if (window.humanAgentExpired) {
+    return {
+      ok: false,
+      code: "HUMAN_AGENT_WINDOW_CLOSED",
+      message: `More than 7 days since the customer last wrote: ${window.channel === "INSTAGRAM" ? "Instagram" : "Messenger"} allows no further message, even from a person, until they write again.`,
     };
   }
   return {
@@ -103,6 +134,8 @@ export async function replyWindowsFor(
   conversationIds: string[],
   db: Db = prisma,
   now: Date = new Date(),
+  /** For the inbox composer (a person writes there): the Human Agent window counts. */
+  opts: { human?: boolean } = {},
 ): Promise<Map<string, ReplyWindow>> {
   const out = new Map<string, ReplyWindow>();
   if (conversationIds.length === 0) return out;
@@ -121,6 +154,6 @@ export async function replyWindowsFor(
       FROM conversations c
      WHERE c.tenant_id = ${tenantId}
        AND c.id = ANY(${conversationIds}::text[])`;
-  for (const r of rows) out.set(r.id, replyWindowFor(r.channel, r.last ? new Date(r.last) : null, now));
+  for (const r of rows) out.set(r.id, replyWindowFor(r.channel, r.last ? new Date(r.last) : null, now, { human: opts.human }));
   return out;
 }

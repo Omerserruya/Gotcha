@@ -1,6 +1,24 @@
-import { describe, expect, it } from 'vitest';
+/*
+ * @vitest-environment node
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { productCallbackUrl } from './oidc';
+const discovery = vi.hoisted(() => vi.fn());
+vi.mock('server-only', () => ({}));
+vi.mock('openid-client', async (load) => ({
+  ...(await load<typeof import('openid-client')>()),
+  discovery,
+}));
+vi.mock('@/config/env.server', () => ({
+  serverEnv: () => ({
+    OIDC_ISSUER: 'https://auth.example.test/application/o/gotcha/',
+    OIDC_CLIENT_ID: 'gotcha',
+    OIDC_CLIENT_SECRET: undefined,
+    APP_ORIGIN: 'https://app.example.test',
+  }),
+}));
+
+const { productCallbackUrl } = await import('./oidc');
 
 /**
  * ════════════════════════════════════════════════════════════════════════════
@@ -55,5 +73,51 @@ describe('⚠⚠ the product’s callback, from the only thing this container kn
     ]) {
       expect(productCallbackUrl(bad as string | undefined), String(bad)).toBeNull();
     }
+  });
+});
+
+describe('★★ a failed discovery is not kept (dev 02.12: sign-in dead until a restart)', () => {
+  // A fresh module each time: the cache is the module's own.
+  const fresh = async () => {
+    vi.resetModules();
+    return (await import('./oidc')).oidcConfiguration;
+  };
+  beforeEach(() => {
+    discovery.mockReset();
+  });
+
+  it('★★ the provider answered 502 once: the next sign-in asks again, and succeeds', async () => {
+    const read = await fresh();
+    const config = { issuer: 'ok' };
+    discovery
+      .mockRejectedValueOnce(Object.assign(new Error('502 Bad Gateway'), { status: 502 }))
+      .mockResolvedValue(config);
+    await expect(read()).rejects.toThrow('502');
+    await expect(read()).resolves.toBe(config);
+    expect(discovery).toHaveBeenCalledTimes(2);
+  });
+
+  it('★ a success is read once, and requests at the same moment share one discovery', async () => {
+    const read = await fresh();
+    const config = { issuer: 'ok' };
+    discovery.mockResolvedValue(config);
+    const [a, b] = await Promise.all([read(), read()]);
+    expect(a).toBe(config);
+    expect(b).toBe(config);
+    await read();
+    expect(discovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('⚠ requests that shared the failed one all hear it, from one discovery; the next asks again', async () => {
+    const read = await fresh();
+    const config = { issuer: 'ok' };
+    discovery
+      .mockRejectedValueOnce(Object.assign(new Error('502 Bad Gateway'), { status: 502 }))
+      .mockResolvedValue(config);
+    const both = await Promise.allSettled([read(), read()]);
+    expect(both.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect(discovery).toHaveBeenCalledTimes(1);
+    await expect(read()).resolves.toBe(config);
+    expect(discovery).toHaveBeenCalledTimes(2);
   });
 });

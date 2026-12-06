@@ -80,6 +80,8 @@ async function boot(
     onDock?: (docked: boolean) => void;
     /** A host that completes Add to cart its own way (the web chat's store, W9c). */
     addToCart?: (line: any) => Promise<{ cartPage: string | null }>;
+    /** The server's word that a person has the conversation (on open). */
+    isHandedOver?: boolean;
   } = {},
 ): Promise<Harness> {
   const host = document.createElement("div");
@@ -89,7 +91,7 @@ async function boot(
 
   const post = vi.fn(async (path: string) => {
     if (path.endsWith("/conversation")) {
-      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: false, messages: options.messages ?? [] } };
+      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: options.isHandedOver ?? false, messages: options.messages ?? [] } };
     }
     if (path.endsWith("/cart/validate")) {
       // The server hands back the variant it is willing to stand behind.
@@ -240,6 +242,31 @@ describe("welcome polish", () => {
     // No logo: the brand's wordmark, sized by its longest word (frontend-v2 brandMark/logoFit).
     expect(disc.querySelector(".disc-wm")!.textContent).toBe("URBAN SUPPLY");
     expect(disc.querySelector(".disc-wm")!.getAttribute("data-fit")).toBe("m");
+  });
+
+  it("★ one logo: the disc draws appearance.logoUrl; a legacy welcome.avatarUrl still wins; an empty one is no logo", async () => {
+    const logo = await boot({ messages: [], ux: hero(), appearance: { logoUrl: "https://cdn.example.com/logo.png" } });
+    expect(logo.shadow.querySelector(".disc img")!.getAttribute("src")).toBe("https://cdn.example.com/logo.png");
+    const legacy = await boot({
+      messages: [],
+      ux: { ...hero(), welcome: { avatarUrl: "https://cdn.example.com/legacy.png" } },
+      appearance: { logoUrl: "https://cdn.example.com/logo.png" },
+    });
+    expect(legacy.shadow.querySelector(".disc img")!.getAttribute("src")).toBe("https://cdn.example.com/legacy.png");
+    // "" is not a link to this page: the wordmark, never an <img> of the storefront's own URL.
+    const empty = await boot({ messages: [], ux: hero(), appearance: { logoUrl: "" }, brand: { name: "Urban Supply", initial: "U" } });
+    expect(empty.shadow.querySelector(".disc img")).toBeNull();
+    expect(empty.shadow.querySelector(".disc-wm")!.textContent).toBe("URBAN SUPPLY");
+  });
+
+  it("★ a Hebrew wordmark is never letter-spaced; a Latin one keeps its tracking", async () => {
+    const he = await boot({ messages: [], ux: hero(), brand: { name: "נועה", initial: "נ" } });
+    const mark = he.shadow.querySelector(".disc-wm")!;
+    expect(mark.textContent).toBe("נועה");
+    expect(mark.getAttribute("data-script")).toBe("rtl");
+    expect(css(he.shadow)).toContain(".disc-wm[data-script='rtl']{letter-spacing:0;}");
+    const latin = await boot({ messages: [], ux: hero(), brand: { name: "Urban Supply", initial: "U" } });
+    expect(latin.shadow.querySelector(".disc-wm")!.hasAttribute("data-script")).toBe(false);
   });
 
   it("★ design 7 opens on the questions: no title, the assistant's name under the disc", async () => {
@@ -606,6 +633,119 @@ describe("welcome state", () => {
     const link = shadow.querySelector(".lnk") as HTMLElement;
     expect(link.hidden).toBe(true);
   });
+
+  /*
+   * ★★ "Talk to a person" says "connecting you" only when the handover
+   * happened (2026-10-26). The website widget's adapter answered /handoff
+   * locally with an empty success, so the visitor was told and nobody was.
+   */
+  describe("★★ talk to a person: handed over only when the server said so", () => {
+    const press = async (h: Harness) => {
+      (h.shadow.querySelector(".lnk") as HTMLButtonElement).click();
+      await new Promise((r) => setTimeout(r, 20));
+      return h.shadow.querySelector(".banner") as HTMLElement;
+    };
+    const answering = (h: Harness, handoff: () => Promise<unknown>) => {
+      const original = h.post.getMockImplementation()!;
+      h.post.mockImplementation((path: string, ...rest: unknown[]) =>
+        path.endsWith("/handoff") ? handoff() : original(path, ...rest),
+      );
+    };
+
+    it("handed over: the banner says the team is being connected", async () => {
+      const h = await boot();
+      answering(h, async () => ({ data: { handedOver: true } }));
+      const banner = await press(h);
+      expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/handoff"))).toBe(true);
+      expect(banner.hidden).toBe(false);
+      expect(banner.getAttribute("data-kind")).toBe("info");
+      expect(banner.textContent).toBe("Connecting you with someone from the team…");
+    });
+
+    it.each([
+      ["403 (the button is off)", 403],
+      ["404 (not this visitor's session)", 404],
+    ])("★★ %s: the widget's error, never \"connecting you\"", async (_name, status) => {
+      const h = await boot();
+      answering(h, async () => {
+        throw Object.assign(new Error("refused"), { status });
+      });
+      const banner = await press(h);
+      expect(banner.hidden).toBe(false);
+      expect(banner.getAttribute("data-kind")).toBe("err");
+      expect(banner.textContent).toBe("Something went wrong. Try again.");
+      expect(banner.textContent).not.toContain("Connecting you");
+    });
+
+    it("pressing again clears the error before it asks", async () => {
+      const h = await boot();
+      answering(h, async () => {
+        throw new Error("refused");
+      });
+      await press(h);
+      answering(h, async () => ({ data: { handedOver: true } }));
+      const banner = await press(h);
+      expect(banner.getAttribute("data-kind")).toBe("info");
+    });
+  });
+});
+
+// ─── Typing after a hand-over (Omer, 28.11) ─────────────────
+
+describe("★★ once a person has the conversation, nothing says the bot is typing", () => {
+  const dots = (h: Harness) => h.shadow.querySelector(".typ");
+  const status = (h: Harness) => (h.shadow.querySelector(".hd-st span:last-child") as HTMLElement).textContent;
+  const send = async (h: Harness, text: string) => {
+    (h.shadow.querySelector("textarea") as HTMLTextAreaElement).value = text;
+    h.shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const history = [
+    { id: "m1", direction: "INBOUND", body: "hi", messageType: "text", author: null, authorKind: "visitor", createdAt: "2026-11-28T17:00:00.000Z", commerce: null },
+    { id: "m2", direction: "OUTBOUND", body: "Hello!", messageType: "text", author: null, authorKind: "ai", createdAt: "2026-11-28T17:00:05.000Z", commerce: null },
+  ];
+
+  it("with the bot: a message draws the dots and \"Typing…\" (the control)", async () => {
+    const h = await boot({ messages: history });
+    await send(h, "one more question");
+    expect(dots(h)).not.toBeNull();
+    expect(status(h)).toBe("Typing…");
+  });
+
+  it("★★ after \"talk to a person\": the next message draws no dots and no \"Typing…\"", async () => {
+    const h = await boot({ messages: history });
+    const original = h.post.getMockImplementation()!;
+    h.post.mockImplementation((p: string, ...rest: unknown[]) =>
+      String(p).endsWith("/handoff") ? Promise.resolve({ data: { handedOver: true } }) : original(p, ...rest),
+    );
+    (h.shadow.querySelector(".lnk") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    await send(h, "are you there?");
+    expect(dots(h)).toBeNull();
+    expect(status(h)).toBe("Replies right away");
+  });
+
+  it("★★ a conversation the server says is with a person: no dots after a message", async () => {
+    const h = await boot({ messages: history, isHandedOver: true });
+    await send(h, "hello?");
+    expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/message"))).toBe(true);
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
+  });
+
+  it("★★ the dots already showing go when a poll finds the conversation with a person", async () => {
+    const h = await boot({ messages: history });
+    // The poll after a send (1.5 s): the server says a person has it, with no new message.
+    h.fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ data: { conversationId: "conv1", status: "WAITING", isHandedOver: true, messages: [] } }),
+    }));
+    await send(h, "still there?");
+    expect(dots(h)).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
+  });
 });
 
 // ─── Escaping ───────────────────────────────────────────────
@@ -707,6 +847,25 @@ describe("product card", () => {
     expect(chip.disabled).toBe(true);
   });
 
+  it("no Add to Cart on a card nothing can be bought from (Smoovee 4057: variable, no variants read, available false)", async () => {
+    const broken = makeProduct({ available: false, selectedVariantId: null, optionNames: ["Color"], variants: [] });
+    const { shadow } = await cardHarness(broken);
+    expect(Array.from(shadow.querySelectorAll("button")).some((b) => b.textContent === "Add to cart")).toBe(false);
+    expect(Array.from(shadow.querySelectorAll("a")).some((a) => a.textContent === "View product")).toBe(true);
+  });
+
+  it("no Add to Cart when every option is sold out", async () => {
+    const soldOut = makeProduct({
+      available: false,
+      variants: [
+        { variantId: "9001", title: "41", price: "120.00", compareAtPrice: null, available: false, options: ["41"], requiresSellingPlan: false },
+        { variantId: "9002", title: "42", price: "120.00", compareAtPrice: null, available: false, options: ["42"], requiresSellingPlan: false },
+      ],
+    });
+    const { shadow } = await cardHarness(soldOut);
+    expect(Array.from(shadow.querySelectorAll("button")).some((b) => b.textContent === "Add to cart")).toBe(false);
+  });
+
   it("auto-selects the only variant of a single-variant product", async () => {
     const single = makeProduct({
       optionNames: [],
@@ -747,6 +906,47 @@ describe("product card", () => {
     const { shadow } = await cardHarness();
     expect(shadow.querySelector(".pr-was")).toBeTruthy();
     expect(shadow.querySelector(".tag-sale")!.textContent).toBe("-20%");
+  });
+
+  // Smoovee 2026-11-14 21:26: the store prices by rules at render time, its
+  // pages could not be read, and the full price was shown during a 37% sale.
+  // Such a card carries priceOnSite and no number: the link says where it is.
+  it("a price the store sets on its site: no number, no sale badge, a link to the product", async () => {
+    const product = makeProduct({
+      price: null, compareAtPrice: null, priceOnSite: true,
+      variants: [{ variantId: "9001", title: "Default", price: null, compareAtPrice: null, available: true, options: [], requiresSellingPlan: false }],
+      optionNames: [],
+    });
+    const { shadow } = await cardHarness(product);
+    const site = shadow.querySelector(".pr-site") as HTMLAnchorElement;
+    expect(site).toBeTruthy();
+    expect(site.textContent).toBe("Current price on the site");
+    expect(site.getAttribute("href")).toBe(`https://${SHOP}/products/cloud-pro`);
+    expect(shadow.querySelector(".card-pr .pr")).toBeNull();
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".tag-sale")).toBeNull();
+    expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\$|120/);
+  });
+
+  // 2026-11-23: an in-stock WooCommerce product with no price (price on
+  // request) came as available:false and read "Sold out". The server now
+  // sends it in stock and not cartable (requiresSellingPlan), the shape
+  // projectWooCommerce emits; this bundle must show neither label nor button.
+  it("price on request: in stock, not cartable: no Sold out, no Add to Cart, no number", async () => {
+    const product = makeProduct({
+      price: null, compareAtPrice: null, available: true, optionNames: [], selectedVariantId: "9001",
+      variants: [{ variantId: "9001", title: "Default", price: null, compareAtPrice: null, available: true, options: [], requiresSellingPlan: true }],
+    });
+    const { shadow } = await cardHarness(product);
+    expect(shadow.querySelector(".tag-out")).toBeNull();
+    expect(Array.from(shadow.querySelectorAll("button")).some((b) => b.textContent === "Add to cart")).toBe(false);
+    expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\d/);
+  });
+
+  it("a card without priceOnSite keeps its price, even when the flag is absent", async () => {
+    const { shadow } = await cardHarness(makeProduct({ priceOnSite: undefined }));
+    expect(shadow.querySelector(".pr-site")).toBeNull();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/120/);
   });
 });
 
@@ -1058,11 +1258,115 @@ describe("carousel", () => {
     const labels = cards.map((c) =>
       Array.from(c.querySelectorAll(".btn")).map((b) => b.textContent),
     );
-    // Card 1 has real sizes to pick, so it links out rather than
-    // pretending it can add something.
-    expect(labels[0]).toEqual(["View product"]);
+    // Card 1 has real sizes to pick: no Add to Cart that would pick one
+    // for the shopper, but a way into the sizes (Omer, 2026-10-25).
+    expect(labels[0]).toEqual(["Choose a size", "View product"]);
     // Cards 2 and 3 are single-variant: Add to Cart is honest there.
     expect(labels[1]).toContain("Add to cart");
+  });
+
+  it("★ \"Choose a size\" opens that card's sizes in place, and Add to Cart waits for one", async () => {
+    const { shadow } = await carouselHarness();
+    const first = shadow.querySelector(".car-tr .card")!;
+    (first.querySelector("[data-act='choose-options']") as HTMLButtonElement).click();
+    expect(first.querySelectorAll(".chip")).toHaveLength(2);
+    expect(first.querySelector(".opts")!.getAttribute("data-need")).toBe("1");
+    expect(first.querySelector(".opt-l")!.textContent).toBe("Pick a size");
+    const add = Array.from(first.querySelectorAll("button")).find((b) => b.textContent === "Add to cart")!;
+    expect(add.disabled).toBe(true);
+    (first.querySelector(".chip") as HTMLButtonElement).click();
+    expect(first.querySelector(".opts")!.hasAttribute("data-need")).toBe(false);
+    expect((Array.from(first.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement).disabled).toBe(false);
+    // The other cards are untouched.
+    expect(shadow.querySelectorAll(".car-tr .card")[2].querySelectorAll(".chip")).toHaveLength(0);
+  });
+
+  it("★ in Hebrew, by what the store asks for: size, colour, both, or an option", async () => {
+    const words = async (optionNames: string[]) => {
+      const { shadow } = await boot({
+        appearance: { language: "he" },
+        messages: [
+          {
+            id: "c9",
+            direction: "OUTBOUND",
+            body: "x",
+            createdAt: new Date().toISOString(),
+            commerce: { addToCartEnabled: true, products: [makeProduct({ optionNames }), makeProduct({ productId: "444", optionNames })] },
+          },
+        ],
+      });
+      const card = shadow.querySelector(".car-tr .card")!;
+      const open = card.querySelector("[data-act='choose-options']") as HTMLButtonElement;
+      const label = open.textContent;
+      open.click();
+      return [label, card.querySelector(".opt-l")!.textContent];
+    };
+    expect(await words(["Size"])).toEqual(["בחירת מידה", "בחרו מידה"]);
+    expect(await words(["Size", "Color"])).toEqual(["בחירת מידה", "בחרו מידה וצבע"]);
+    expect(await words(["צבע"])).toEqual(["בחירת צבע", "בחרו צבע"]);
+    expect(await words(["Material"])).toEqual(["בחירת אפשרות", "בחרו אפשרות"]);
+  });
+
+  it("no way in when nothing can be bought, or the store's cart is off", async () => {
+    const soldOut = makeProduct({
+      variants: makeProduct().variants.map((v: any) => ({ ...v, available: false })),
+    });
+    const { shadow } = await boot({
+      messages: [{ id: "c8", direction: "OUTBOUND", body: "x", createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [soldOut, makeProduct({ productId: "555" })] } }],
+    });
+    const cards = shadow.querySelectorAll(".car-tr .card");
+    expect(cards[0].querySelector("[data-act='choose-options']")).toBeNull();
+    expect(cards[1].querySelector("[data-act='choose-options']")).toBeTruthy();
+    const off = await boot({
+      messages: [{ id: "c7", direction: "OUTBOUND", body: "x", createdAt: new Date().toISOString(), commerce: { addToCartEnabled: false, products: [makeProduct(), makeProduct({ productId: "555" })] } }],
+    });
+    expect(off.shadow.querySelector("[data-act='choose-options']")).toBeNull();
+  });
+
+  it("★ RTL (Omer, 2026-10-25): two whole cards share the strip, and a link button never outgrows its card", async () => {
+    const { shadow } = await carouselHarness();
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    expect(sheet).toContain(".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);");
+    expect(sheet).not.toContain("flex:0 0 186px");
+    // Halves of a full-width strip, not of a shrink-to-fit one.
+    expect(sheet).toContain(".car{position:relative;width:100%;");
+    // An <a> is content-box by default: width:100% plus padding cut its edge.
+    expect(sheet).toMatch(/\.btn\{box-sizing:border-box;/);
+  });
+
+  it("★ the fade and the arrows only while the strip has somewhere to go", async () => {
+    const { shadow } = await carouselHarness();
+    const car = shadow.querySelector(".car") as HTMLElement;
+    const strip = shadow.querySelector(".car-tr") as HTMLElement;
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(strip, "scrollWidth", { configurable: true, value: scroll });
+      Object.defineProperty(strip, "clientWidth", { configurable: true, value: client });
+    };
+    size(360, 360);
+    strip.dispatchEvent(new Event("scroll"));
+    expect(car.getAttribute("data-scroll")).toBe("0");
+    expect(car.getAttribute("data-more")).toBe("0");
+    size(545, 360);
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event("scroll"));
+    expect([car.getAttribute("data-scroll"), car.getAttribute("data-more")]).toEqual(["1", "1"]);
+    // Scrolled to the end (negative in RTL: the distance is what counts).
+    strip.scrollLeft = -185;
+    strip.dispatchEvent(new Event("scroll"));
+    expect(car.getAttribute("data-more")).toBe("0");
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    expect(sheet).toContain(".car[data-more='1']::after{");
+    expect(sheet).toContain(".car[data-scroll='0'] .car-nav{display:none;}");
+  });
+
+  it("★ in the GOTCHA look a disabled Add to cart is an outline, never the enabled beige", async () => {
+    const { shadow } = await carouselHarness();
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    const enabled = sheet.indexOf(".panel[data-look='gotcha'] .btn-p{");
+    const disabled = sheet.indexOf(".panel[data-look='gotcha'] .btn-p:disabled{background:#fff;");
+    expect(enabled).toBeGreaterThan(-1);
+    // Same specificity plus the pseudo-class, and after it: it wins.
+    expect(disabled).toBeGreaterThan(enabled);
   });
 
   it("keeps Add to Cart on a shortlist entry whose first variant is sold out", async () => {
@@ -1516,8 +1820,9 @@ describe("★★ design 7's panel (live widget L2)", () => {
   it("400 × min(680), radius 22, 96px up and 22px in, on #FBF8F3 - whatever corner radius was configured", async () => {
     const h = await boot({ appearance: { cornerRadius: 8 } });
     const sheet = sheetOf(h.shadow);
-    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:96px;right:22px;width:400px;");
-    expect(sheet).toContain("height:min(680px, calc(100vh - 120px));border-radius:22px;");
+    // 96px up and 22px in at the launcher's default place (--gotcha-*, 22px).
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);width:400px;");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;");
     expect(sheet).toContain(".panel[data-look='gotcha']{background:#FBF8F3;");
   });
 
@@ -1527,6 +1832,25 @@ describe("★★ design 7's panel (live widget L2)", () => {
     expect(av.textContent).toBe("U");
     expect(av.querySelector(".hd-dot")).toBeTruthy();
     expect(h.shadow.querySelector(".hd-st")!.textContent).toBe("Replies right away");
+  });
+
+  it("★ one logo (Omer, 2026-10-25): the header draws appearance.logoUrl on white; a dead link falls back to the initial", async () => {
+    const h = await boot({
+      messages: [{ id: "m1", direction: "OUTBOUND", body: "Hello", createdAt: "2026-10-14T08:00:00Z" }],
+      brand: { name: "Urban Supply", initial: "U" },
+      appearance: { logoUrl: "https://cdn.example.com/logo.png" },
+    });
+    const av = h.shadow.querySelector(".hd .hd-av")!;
+    const img = av.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("https://cdn.example.com/logo.png");
+    expect(av.getAttribute("data-logo")).toBe("1");
+    expect(av.querySelector(".hd-dot")).toBeTruthy();
+    expect(sheetOf(h.shadow)).toContain(".panel[data-look='gotcha'] .hd-av[data-logo]{background:#fff;");
+    img.dispatchEvent(new Event("error"));
+    expect(av.querySelector("img")).toBeNull();
+    expect(av.textContent).toBe("U");
+    expect(av.hasAttribute("data-logo")).toBe(false);
+    expect(av.querySelector(".hd-dot")).toBeTruthy();
   });
 
   it("while a reply is on its way the status says so", async () => {
@@ -1679,6 +2003,18 @@ describe("★★ design 7's docking (live widget L3)", () => {
   });
 });
 
+describe("★ the panel sits above the launcher, wherever the host put it (Omer, 2026-11-24)", () => {
+  it("both looks read --gotcha-bottom / --gotcha-side, with today's place as the fallback", async () => {
+    const { shadow } = await boot({ messages: [] });
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    // The WhatsApp look (the base panel): 80px up and 16px in at the default 22.
+    expect(sheet).toContain("position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);right:max(0px, calc(var(--gotcha-side, 22px) - 6px));");
+    // Design 7: 96px up and 22px in at the default; a raised launcher shortens the panel.
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)))");
+  });
+});
+
 describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () => {
   const card = {
     id: "w1",
@@ -1706,12 +2042,104 @@ describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () =>
     expect(Array.from(shadow.querySelectorAll("button")).some((b) => b.textContent === "Keep shopping")).toBe(true);
   });
 
+  it("★ a cart page the host names is offered after the add (a WooCommerce store's /cart/)", async () => {
+    const addToCart = vi.fn(async () => ({ cartPage: "https://shop.example/cart/" }));
+    const { shadow } = await boot({ messages: [card], addToCart });
+    addBtn(shadow).click();
+    await new Promise((r) => setTimeout(r, 20));
+    const view = Array.from(shadow.querySelectorAll("a")).find((a) => a.textContent === "View cart")!;
+    expect(view.getAttribute("href")).toBe("https://shop.example/cart/");
+    expect(view.getAttribute("target")).toBe("_top");
+  });
+
+  it("★ a single card with nothing chosen says what to pick, over chips that read as choices", async () => {
+    const { shadow } = await boot({
+      messages: [{ ...card, commerce: { addToCartEnabled: true, products: [makeProduct({ optionNames: ["Size", "Colour"] })] } }],
+    });
+    expect(shadow.querySelector(".opt-l")!.textContent).toBe("Pick a size and colour");
+    // One line, not a generic label plus a hint repeating it.
+    expect(shadow.querySelectorAll(".opts .opt-l")).toHaveLength(1);
+    expect(shadow.querySelector(".opts")!.getAttribute("data-need")).toBe("1");
+    expect(addBtn(shadow).disabled).toBe(true);
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    expect(sheet).toContain(".opts[data-need='1'] .chip{border-color:");
+    (shadow.querySelector(".chip") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".opts")!.hasAttribute("data-need")).toBe(false);
+  });
+
   it("the storefront keeps its cart page", async () => {
     const { shadow } = await boot({ messages: [card] });
     addBtn(shadow).click();
     await new Promise((r) => setTimeout(r, 20));
     const view = Array.from(shadow.querySelectorAll("a")).find((a) => a.textContent === "View cart")!;
     expect(view.getAttribute("href")).toBe("/cart");
+  });
+
+  describe("★★ an add that never answers says so (Teva Market, 2026-11-24)", () => {
+    const BUSY = "The store did not answer. Please try again in a moment.";
+
+    it("after 10 seconds: the store-did-not-answer line, and Add to cart can be pressed again", async () => {
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>(() => {}));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(9900);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        expect(addBtn(shadow).disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a validate that never answers: the same line", async () => {
+      const { shadow, post } = await boot({ messages: [card], addToCart: vi.fn() as any });
+      post.mockImplementation((p: string) =>
+        String(p).includes("/cart/validate") ? new Promise(() => {}) : Promise.resolve({ data: {} }),
+      );
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the store answers late: the card turns to added, never 'failed' over a line in the cart", async () => {
+      let answer: (v: { cartPage: string | null }) => void = () => {};
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>((r) => { answer = r; }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        answer({ cartPage: null });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a quick add stays added: the deadline does not fire later", async () => {
+      const addToCart = vi.fn(async () => ({ cartPage: null }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it.each([
@@ -1811,5 +2239,54 @@ describe("★★ the visitor's language (live widget L7, W10)", () => {
       expect(h.shadow.querySelector(".panel")!.getAttribute("lang")).toBe("en");
       expect(textsCalls(h)).toHaveLength(0);
     }
+  });
+});
+
+describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-11-08)", () => {
+  // The card as prod's metadata had it: the product at the page's 147.55 / 227,
+  // its variants at their full prices with no compareAtPrice.
+  const alexa = (variants: any[]) => ({
+    id: "w-alexa",
+    direction: "OUTBOUND",
+    body: "Alexa",
+    messageType: "woo_product",
+    author: "AI",
+    authorKind: "ai",
+    createdAt: new Date().toISOString(),
+    commerce: {
+      addToCartEnabled: true,
+      products: [makeProduct({
+        productId: "1433", title: "Alexa", currency: "ILS", price: "147.55", compareAtPrice: "227",
+        selectedVariantId: null, optionNames: ["Colour"],
+        productUrl: "https://shop.example/he/product/alexa/", variants,
+      })],
+    },
+  });
+  const pick = (shadow: ShadowRoot, title: string) =>
+    (Array.from(shadow.querySelectorAll("button.chip")).find((b) => b.textContent === title) as HTMLButtonElement).click();
+  const priceText = (shadow: ShadowRoot) => shadow.querySelector(".card-pr")!.textContent;
+
+  it("before: picking a colour jumps the card back to the full price, the discount gone", async () => {
+    const { shadow } = await boot({ messages: [alexa([
+      { variantId: "1501", title: "White", price: "227", compareAtPrice: null, available: true, options: ["White"], requiresSellingPlan: false },
+      { variantId: "1502", title: "Bamboo", price: "237", compareAtPrice: null, available: true, options: ["Bamboo"], requiresSellingPlan: false },
+    ])] });
+    expect(priceText(shadow)).toContain("147.55");
+    expect(shadow.querySelector(".pr-was")).toBeTruthy();
+    pick(shadow, "White");
+    expect(priceText(shadow)).toContain("227");
+    expect(priceText(shadow)).not.toContain("147.55");
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+  });
+
+  it("with the server's variants carrying the same 35%: the picked colour keeps its discount", async () => {
+    const { shadow } = await boot({ messages: [alexa([
+      { variantId: "1501", title: "White", price: "147.55", compareAtPrice: "227", available: true, options: ["White"], requiresSellingPlan: false },
+      { variantId: "1502", title: "Bamboo", price: "154.05", compareAtPrice: "237", available: true, options: ["Bamboo"], requiresSellingPlan: false },
+    ])] });
+    pick(shadow, "Bamboo");
+    expect(priceText(shadow)).toContain("154.05");
+    expect(shadow.querySelector(".pr-was")!.textContent).toContain("237");
+    expect(priceText(shadow)).toContain("-35%");
   });
 });

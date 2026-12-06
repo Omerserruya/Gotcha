@@ -8,6 +8,10 @@
  *   - a Coexistence echo carries the same facts
  *   - no provider URL or token ever lands in metadata
  */
+// The old inline path and no relevance call, as these tests were written for (v3 and labelling became every
+// tenant's default on 2026-11-29; the switch itself is tested in v3-turn.test.ts and relevance-inline.test.ts).
+process.env.ENGINE_V3_EXCLUDE ??= "*";
+process.env.RELEVANCE_CLASSIFY_EXCLUDE ??= "*";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { get, head, prisma } = vi.hoisted(() => {
@@ -36,6 +40,10 @@ vi.mock("fs", () => {
 });
 
 vi.mock("@chatcenter/shared", () => ({
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
+  assignSoleMemberOnHandoff: async () => null,
+  // The echo takes over through recordHandover (human_replied); the facts are what this file checks.
+  recordHandover: async () => null,
   probeUploadsDir: () => ({ ok: true, dir: "/tmp/uploads" }),
   describeUploadsProbe: () => "uploads ok",
   classifyMediaFailure: () => "download_failed",

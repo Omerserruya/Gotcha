@@ -49,32 +49,9 @@ import {
   type PublishPreview,
   type EstimationPreview,
 } from "@/lib/api-pricing-admin";
+import { adminOptionEstimate as optionEstimate } from "@/lib/chat-estimate";
 
 type Tab = "plans" | "estimation" | "packages" | "currency" | "evaluation";
-
-/** The default chat tier a visitor lands on, or null when none is offered. */
-function defaultChatTier(p: AdminPlan) {
-  if (!p.chatVolumeEnabled) return null;
-  const offered = p.volumeOptions.filter((o) => o.channel === "CHAT" && o.enabled);
-  return offered.find((o) => o.isDefault) ?? offered[0] ?? null;
-}
-
-/**
- * Credits per conversation the plan's own numbers imply: the chat allowance
- * divided by the volume the default tier advertises.
- *
- * This is the reconciliation an operator cannot do in their head. A plan that
- * includes 750 credits while advertising 250 conversations a month is implicitly
- * promising 3 credits per conversation - and if the configured assumption says
- * 8, one of the two numbers is wrong.
- */
-function impliedRatioFor(p: AdminPlan): number | null {
-  const tier = defaultChatTier(p);
-  const monthly = tier?.monthlyVolume ?? 0;
-  const chatCredits = Math.max(0, p.includedCredits - p.voiceCredits);
-  if (!(monthly > 0) || !(chatCredits > 0)) return null;
-  return Math.round((chatCredits / monthly) * 10) / 10;
-}
 
 const STATUS_STYLE: Record<string, string> = {
   DRAFT: "bg-amber-50 text-amber-700 border-amber-200",
@@ -288,6 +265,9 @@ export default function SystemPlansPage() {
                 globalChatRatio={
                   estimations.find((c) => c.scope === "GLOBAL" && c.active)?.chatCreditsPerEstimatedConversation ?? null
                 }
+                globalBusinessDays={
+                  estimations.find((c) => c.scope === "GLOBAL" && c.active)?.businessDaysPerMonth ?? null
+                }
                 onCreateVersion={doCreateVersion}
                 onPreview={doPreview}
                 onDiscard={doDiscardDraft}
@@ -361,12 +341,14 @@ const SCOPE_EMPTY: Record<PlanScope, string> = {
 };
 
 function PlansTab({
-  plans, features, globalChatRatio, onCreateVersion, onPreview, onDiscard, onCreatePlan, onSetRecommended,
+  plans, features, globalChatRatio, globalBusinessDays, onCreateVersion, onPreview, onDiscard, onCreatePlan, onSetRecommended,
 }: {
   plans: AdminPlan[];
   features: AdminFeature[];
   /** The assumption a plan follows when it has no ratio of its own. */
   globalChatRatio: number | null;
+  /** The global assumption's business days, for the same plans. */
+  globalBusinessDays: number | null;
   onCreateVersion: (key: string) => void;
   onPreview: (id: string) => void;
   onDiscard: (id: string, key: string, version: number) => void;
@@ -632,7 +614,20 @@ function PlansTab({
                       )}
                       dir="ltr"
                     >
-                      {o.channel.toLowerCase()} {o.dailyVolume}/day · +{o.additionalCredits.toLocaleString()} cr · +
+                      {o.channel === "CHAT" ? (
+                        // The key names the option; the figure is the credit estimate.
+                        <>
+                          {o.key} · {(() => {
+                            const n = optionEstimate(p, o, { chat: globalChatRatio, days: globalBusinessDays });
+                            return n == null ? "estimate unknown" : `~${n.toLocaleString()}/day`;
+                          })()}
+                        </>
+                      ) : (
+                        <>
+                          {o.channel.toLowerCase()} {o.dailyVolume}/day
+                        </>
+                      )}{" "}
+                      · +{o.additionalCredits.toLocaleString()} cr · +
                       {o.currency} {o.additionalPrice}
                       {o.isDefault ? " · default" : ""}
                     </span>
@@ -649,35 +644,6 @@ function PlansTab({
               </p>
             )}
 
-            {/* What the plan's own numbers imply, next to what is configured.
-                The pricing page shows the advertised volume, so a divergence
-                here is a margin decision, not a display bug - and it has to be
-                visible to be decided. */}
-            {(() => {
-              const implied = impliedRatioFor(p);
-              if (implied == null) return null;
-              const configured = p.estimation?.chatCreditsPerEstimatedConversation ?? globalChatRatio;
-              const diverges = configured != null && Math.abs(configured - implied) > 0.05;
-              return (
-                <p className={clsx("mt-1 text-[11px]", diverges ? "text-amber-700" : "text-gray-400")}>
-                  Advertised {defaultChatTier(p)!.dailyVolume}/day implies{" "}
-                  <span className="font-medium tabular-nums" dir="ltr">
-                    {implied}
-                  </span>{" "}
-                  credits per conversation
-                  {diverges && (
-                    <>
-                      {" "}
-                      - the configured assumption says{" "}
-                      <span className="font-medium tabular-nums" dir="ltr">
-                        {configured}
-                      </span>
-                      . Give this plan its own ratio, or change its allowance.
-                    </>
-                  )}
-                </p>
-              );
-            })()}
           </div>
         ))}
       </div>
@@ -876,16 +842,6 @@ function EstimationTab({
             {activeForTarget
               ? `${targetPlan.key} already has its own ratio (v${activeForTarget.version}). Publishing replaces it.`
               : `${targetPlan.key} currently follows the global assumption. Publishing gives it its own.`}
-            {impliedRatioFor(targetPlan) != null && (
-              <>
-                {" "}
-                Its default chat tier implies{" "}
-                <span className="font-medium tabular-nums" dir="ltr">
-                  {impliedRatioFor(targetPlan)}
-                </span>{" "}
-                credits per conversation.
-              </>
-            )}
           </p>
         )}
 

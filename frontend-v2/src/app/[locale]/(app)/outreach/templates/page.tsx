@@ -7,6 +7,7 @@ import type { SendingAccount } from '@/features/outreach/CampaignForm';
 import { loadTemplates } from '@/features/outreach/load-templates';
 import { wabaConnected } from '@/features/outreach/waba';
 import { TemplateForm } from '@/features/outreach/TemplateForm';
+import { TemplateEditForm } from '@/features/outreach/TemplateEditForm';
 import { Link } from '@/i18n/navigation';
 import { Drawer } from '@/shell/Drawer';
 import styles from '@/features/outreach/Outreach.module.css';
@@ -40,11 +41,13 @@ export default async function Page({
     readonly template?: string;
     /** 05c's "New template": the draft drawer. */
     readonly create?: string;
+    /** I5: the shown template's edit drawer. */
+    readonly editing?: string;
   }>;
 }) {
   const t = await getTranslations('templates');
   const tch = await getTranslations('channels');
-  const { template: wanted, create } = (await searchParams) ?? {};
+  const { template: wanted, create, editing: editParam } = (await searchParams) ?? {};
   const creating = create === '1';
   const [{ templates }, channelData] = await Promise.all([
     loadTemplates(),
@@ -64,6 +67,11 @@ export default async function Page({
     }));
   const groups = templates === null ? null : templateGroups(templates);
   const selected = groups === null ? null : selectedGroup(groups, wanted);
+  // I5: the template being edited is the one shown, and only one Meta takes an edit for.
+  const editing =
+    editParam === '1' && !creating && selected && selected.primary.status !== 'PENDING_APPROVAL'
+      ? selected.primary
+      : null;
 
   return (
     <PageContainer
@@ -101,6 +109,17 @@ export default async function Page({
           testId="drawer-template"
         >
           <TemplateForm accounts={accounts} />
+        </Drawer>
+      ) : null}
+      {editing ? (
+        <Drawer
+          title={t('edit.title')}
+          line={t('edit.line')}
+          closeHref={`/outreach/templates?template=${encodeURIComponent(editing.id)}`}
+          width={560}
+          testId="drawer-template-edit"
+        >
+          <TemplateEditForm key={editing.id} template={editing} />
         </Drawer>
       ) : null}
     </PageContainer>

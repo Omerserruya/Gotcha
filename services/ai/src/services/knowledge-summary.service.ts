@@ -11,6 +11,7 @@
  * Never fails the document: a summary that cannot be made is simply absent.
  */
 import { createHash } from "crypto";
+import { businessLanguage } from "./business-language";
 import { prisma } from "@chatcenter/shared";
 import { generateResponse, getMicroModel } from "./ai.service";
 
@@ -74,10 +75,8 @@ export function cleanSummary(raw: string): string {
   return t;
 }
 
-async function systemLanguage(tenantId: string): Promise<"he" | "en"> {
-  const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
-  return String(t?.defaultLocale ?? "").toLowerCase().startsWith("he") ? "he" : "en";
-}
+/** The business's language (business-language.ts; Omer 2026-11-25), its own text first, then Tenant.defaultLocale. */
+const systemLanguage = (tenantId: string): Promise<"he" | "en"> => businessLanguage(tenantId);
 
 /**
  * Make (or keep) the stored summary for one document. Returns what happened,

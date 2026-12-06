@@ -54,6 +54,20 @@ const PERMANENT_FAILURES = new Set([
   "volume_option_not_enabled",
   "billing_interval_mismatch",
   "client_supplied_commercial_value",
+  // Console plan (2026-12-05): the selection itself is wrong; a retry cannot fix it.
+  "poc_retired",
+  "plan_not_found",
+  "plan_not_active",
+  "interval_invalid",
+  "trial_days_out_of_range",
+  "first_charge_in_past",
+  "first_charge_invalid",
+  "trial_dates_disagree",
+  "credits_override_out_of_range",
+  "discount_value_invalid",
+  "discount_duration_invalid",
+  "discount_duration_invalid_for_annual",
+  "currency_not_chargeable",
 ]);
 
 export function classifyFailure(code: string | undefined): BillingProvisioningState {
@@ -62,7 +76,7 @@ export function classifyFailure(code: string | undefined): BillingProvisioningSt
 
 export interface BillingSelection {
   /** Defaults to PAID_PLAN, which is what every caller meant before POC existed. */
-  mode?: "PAID_PLAN" | "POC";
+  mode?: "PAID_PLAN" | "POC" | "CONSOLE_PLAN";
   planVersionId?: string | null;
   chatVolumeOptionKey?: string | null;
   voiceVolumeOptionKey?: string | null;
@@ -72,6 +86,8 @@ export interface BillingSelection {
   pocCredits?: number | null;
   pocExpiresAt?: Date | null;
   pocFeatureAreas?: string[] | null;
+  /** CONSOLE_PLAN only: the first charge date already resolved to a date, the credits override and the discount. */
+  consoleTerms?: { monthlyCreditsOverride: number | null; firstChargeAt: string; discount: { type: "PERCENT" | "FIXED"; value: number; durationMonths: number | null } | null } | null;
 }
 
 /** Persist the request BEFORE billing is called, so a failure is recoverable. */
@@ -94,6 +110,7 @@ export async function createProvisioningRequest(args: {
       pocCredits: args.selection.pocCredits ?? null,
       pocExpiresAt: args.selection.pocExpiresAt ?? null,
       pocFeatureAreas: args.selection.pocFeatureAreas ?? [],
+      consoleTerms: (args.selection.consoleTerms ?? undefined) as any,
       // Placeholder, replaced below with a key derived from the row's own id
       // so it is deterministic for this request and nothing else.
       idempotencyKey: `provisioning:pending:${args.tenantId}:${Date.now()}`,
@@ -166,8 +183,24 @@ export async function runProvisioning(requestId: string): Promise<ProvisioningOu
   // does, not in how a cross-service failure is made recoverable, so both run
   // through the same claim, retry classification and repair path.
   const poc = request.mode === "POC";
-  const endpoint = poc ? "setup-poc" : "provision-paid-tenant";
-  const payload = poc
+  const consolePlan = request.mode === "CONSOLE_PLAN";
+  const endpoint = consolePlan ? "console-billing" : poc ? "setup-poc" : "provision-paid-tenant";
+  const terms = (request.consoleTerms ?? {}) as any;
+  const payload = consolePlan
+    ? {
+        tenantId: request.tenantId,
+        action: "create",
+        actor: request.requestedBy ?? "system",
+        planVersionId: request.planVersionId,
+        billingInterval: request.billingInterval ?? "MONTHLY",
+        chatVolumeOptionKey: request.chatVolumeOptionKey,
+        voiceVolumeOptionKey: request.voiceVolumeOptionKey,
+        monthlyCreditsOverride: terms.monthlyCreditsOverride ?? null,
+        // A date, not days: a repair tomorrow keeps the same first charge date.
+        firstChargeAt: terms.firstChargeAt ?? null,
+        discount: terms.discount ?? null,
+      }
+    : poc
     ? {
         tenantId: request.tenantId,
         credits: request.pocCredits,
@@ -249,6 +282,7 @@ export async function runProvisioning(requestId: string): Promise<ProvisioningOu
 /** Operator-safe message. Never a raw transport or provider string. */
 function safeMessage(code: string, state: BillingProvisioningState, mode = "PAID_PLAN"): string {
   if (state === "FAILED_PERMANENT") {
+    if (mode === "CONSOLE_PLAN") return "The plan, first charge date or discount is not valid any more. Correct it and set the billing again.";
     return mode === "POC"
       ? "The POC settings are not valid. Correct the credit budget, expiry or feature areas and provision again."
       : "The selected plan or volume option is no longer valid. Choose a different plan and provision again.";

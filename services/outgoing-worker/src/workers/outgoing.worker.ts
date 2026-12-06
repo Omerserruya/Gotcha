@@ -1,10 +1,17 @@
 import { Job } from "bullmq";
-import { prisma, createWorker, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
+import { prisma, createWorker, V3_SEND_JOB, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed, type OutboundSendOptions } from "@chatcenter/shared";
 import type { ChannelCredentials, ProviderSendError } from "@chatcenter/shared";
 import { recordBroadcastResult } from "./broadcast.worker";
 import { outboundMediaUrl } from "../lib/outbound-media-url";
 // Deep import: the pure rule, because this service's tests mock the barrel.
 import { listUnsubscribeHeaders } from "@chatcenter/shared/src/lib/list-unsubscribe";
+import * as sharedIndex from "@chatcenter/shared";
+import { PHONE_HANDOFF_SOURCE, isPaymentBlockError, recordPaymentBlock } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
+/** The payment signal's durable setting, through the shared reader and writer (read when used). */
+const PAYMENT_SETTINGS = {
+  read: (t: string, k: string) => sharedIndex.readDurableSetting(t, k),
+  write: (t: string, k: string, v: string | null, by?: string) => sharedIndex.writeDurableSetting(t, k, v, by),
+};
 
 const MEDIA_MESSAGE_TYPES = ["image", "video", "document"];
 
@@ -37,7 +44,16 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   if (!channelAccount) {
     const errMsg = `Channel account not found: ${channelAccountId}`;
     console.error(errMsg);
-    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED" } });
+    // Every failed row says why (2026-11-30, prod: FAILED idle messages with an empty error).
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
+    await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
+    return;
+  }
+  // An account switched off carries nothing: refused here, with the reason, before any provider call.
+  if ((channelAccount as any).isActive === false) {
+    const errMsg = `Channel account is not active: ${channelAccountId}`;
+    console.warn(`[outgoing] ${errMsg}`);
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
     await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
     return;
   }
@@ -64,6 +80,13 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     emailThread = resolveEmailThread(history) || undefined;
   }
 
+  // Who is answering, for the channel's email template ({{agent_name}}). Only
+  // data: the template itself is applied once, in the email adapter wrapper.
+  if (EMAIL_CHANNELS.has(channel) && messageId) {
+    const sender = await prisma.message.findUnique({ where: { id: messageId }, select: { senderName: true } }).catch(() => null);
+    if (sender?.senderName) emailThread = { ...(emailThread ?? { subject: "" }), senderName: sender.senderName };
+  }
+
   // An email broadcast is marketing: it names how to unsubscribe in its
   // headers too (RFC 2369 / 8058), for the recipient's contact on this channel.
   if (EMAIL_CHANNELS.has(channel) && broadcastId && broadcastRecipientId) {
@@ -87,11 +110,20 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   // and the retry below sent it three more times. A refusal is final: FAILED
   // with a reason, never retried. If the window cannot be read, the send goes
   // ahead and Meta decides, as before.
+  //
+  // A message a person typed in the inbox (job.humanAgent) may go out on Instagram and Messenger 24 hours to 7 days
+  // after the customer's last message with Meta's HUMAN_AGENT tag (HUMAN_AGENT_TAG on). Nothing else is ever tagged.
+  let sendOpts: OutboundSendOptions | undefined;
   if (hasReplyWindow(channel) && recipientExternalId) {
     let verdict: ReturnType<typeof sendAllowed> = { ok: true };
     try {
       const last = await lastInboundAtForRecipient({ tenantId, channel, channelAccountId, customerExternalId: recipientExternalId });
-      verdict = sendAllowed(replyWindowFor(channel, last), messageType);
+      const window = replyWindowFor(channel, last, new Date(), { human: job.data.humanAgent === true });
+      verdict = sendAllowed(window, messageType);
+      if (verdict.ok && window.humanAgent) {
+        sendOpts = { tag: "HUMAN_AGENT" };
+        console.log(`[outgoing] ${channel} human reply after 24h: sent with the HUMAN_AGENT tag message=${messageId}`);
+      }
     } catch (err: any) {
       console.warn(`[outgoing] reply window unreadable, sending anyway: ${err?.message}`);
     }
@@ -105,7 +137,7 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
   if (!adapter) {
     const errMsg = `No outbound adapter for channel: ${channel}`;
     console.error(errMsg);
-    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED" } });
+    await prisma.message.update({ where: { id: messageId }, data: { status: "FAILED", errorMessage: errMsg } });
     await recordBroadcastResult({ tenantId, broadcastId, broadcastRecipientId, success: false, errorMessage: errMsg });
     return;
   }
@@ -135,7 +167,8 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         outboundMediaUrl({ mediaUrl, messageId, tenantId, publicBaseUrl: job.data.publicBaseUrl }),
         messageType as "image" | "video" | "document",
         fileName,
-        body || undefined
+        body || undefined,
+        sendOpts,
       );
     } else {
       externalMessageId = await adapter.sendTextMessage(
@@ -150,6 +183,7 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
         // Email only: which thread this answers. Absent means a fresh email,
         // which is what every non-mail adapter reads it as anyway.
         emailThread,
+        sendOpts,
       );
     }
   } catch (err: any) {
@@ -175,6 +209,11 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     const base = (existing?.metadata && typeof existing.metadata === "object")
       ? (existing.metadata as Record<string, any>)
       : {};
+    // "Leave your number" (W2): the business's WABA could not pay for the template (Meta 131042).
+    // The widget goes back to the WhatsApp link for a day; logged without the visitor's number.
+    if (sendErrorDetail && base.source === PHONE_HANDOFF_SOURCE && isPaymentBlockError(sendErrorDetail) && channelAccountId) {
+      await recordPaymentBlock(tenantId, channelAccountId, Number(sendErrorDetail.code), "send", new Date(), PAYMENT_SETTINGS);
+    }
     metadataUpdate = {
       ...base,
       ...(sendErrorDetail ? { sendError: sendErrorDetail } : {}),
@@ -200,7 +239,8 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     data: {
       status,
       externalMessageId,
-      errorMessage: sendError || undefined,
+      // A provider failure that came back with no detail still says it failed, and where.
+      errorMessage: sendError || (status === "FAILED" ? `${channel} send failed with no error detail from the provider` : undefined),
       ...(metadataUpdate ? { metadata: metadataUpdate } : {}),
     },
   });
@@ -372,7 +412,17 @@ async function refuseOutsideWindow(data: OutgoingMessageJob, why: { code: string
 }
 
 let worker: any;
+/** Job name "v3-reply" is a reply engine v3 outbox send (v3-outbox.ts); every other job is the send as before. */
+export async function outgoingDispatch(job: Job<OutgoingMessageJob>): Promise<void> {
+  if (job.name === V3_SEND_JOB) {
+    const { processV3Reply } = await import("./v3-outbox");
+    await processV3Reply(job);
+    return;
+  }
+  await processOutgoingMessage(job);
+}
 export function startOutgoingWorker() {
-  worker = createWorker<OutgoingMessageJob>("outgoing-messages", processOutgoingMessage, 5);
+  worker = createWorker<OutgoingMessageJob>("outgoing-messages", outgoingDispatch, 5);
   console.log("[outgoing-worker] Outgoing message worker started");
+  return worker;
 }

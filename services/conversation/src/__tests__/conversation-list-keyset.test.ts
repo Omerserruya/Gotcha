@@ -154,9 +154,13 @@ describe("★ the visibility clause survives the keyset", () => {
     // QUERY: if a keyset predicate had been assigned to `where.OR`, this array
     // would be gone and every row-level assertion would still pass.
     expect(state.seenWhere.OR).toEqual([
-      { departmentId: "d1", assignedAgentId: null },
-      { departmentId: null, assignedAgentId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccountId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccount: { handlerUserId: null } },
+      { departmentId: null, assignedAgentId: null, channelAccountId: null },
+      { departmentId: null, assignedAgentId: null, channelAccount: { handlerUserId: null } },
       { assignedAgentId: "u1" },
+      // The channel handler (2026-11-29): the agent also sees the accounts they handle.
+      { channelAccount: { handlerUserId: "u1" } },
     ]);
   });
 
@@ -167,9 +171,13 @@ describe("★ the visibility clause survives the keyset", () => {
     await list("t1", { ...AGENT, cursor: (first as any).page.nextCursor, limit: 1 });
 
     expect(state.seenWhere.OR).toEqual([
-      { departmentId: "d1", assignedAgentId: null },
-      { departmentId: null, assignedAgentId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccountId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccount: { handlerUserId: null } },
+      { departmentId: null, assignedAgentId: null, channelAccountId: null },
+      { departmentId: null, assignedAgentId: null, channelAccount: { handlerUserId: null } },
       { assignedAgentId: "u1" },
+      // The channel handler (2026-11-29): the agent also sees the accounts they handle.
+      { channelAccount: { handlerUserId: "u1" } },
     ]);
     // And the keyset went into AND, never over OR.
     expect(Array.isArray(state.seenWhere.AND)).toBe(true);
@@ -373,9 +381,13 @@ describe("★ the undated count", () => {
     // whatever it likes regardless of the filter.
     expect(state.undatedWheres).toHaveLength(1);
     expect(state.undatedWheres[0].OR).toEqual([
-      { departmentId: "d1", assignedAgentId: null },
-      { departmentId: null, assignedAgentId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccountId: null },
+      { departmentId: "d1", assignedAgentId: null, channelAccount: { handlerUserId: null } },
+      { departmentId: null, assignedAgentId: null, channelAccountId: null },
+      { departmentId: null, assignedAgentId: null, channelAccount: { handlerUserId: null } },
       { assignedAgentId: "u1" },
+      // The channel handler (2026-11-29): the agent also sees the accounts they handle.
+      { channelAccount: { handlerUserId: "u1" } },
     ]);
     expect(state.undatedWheres[0].tenantId).toBe("t1");
   });

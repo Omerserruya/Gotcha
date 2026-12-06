@@ -75,6 +75,15 @@
     padding-inline-end: 64px;
   }
 
+  /*
+   * Focus resets both inline paddings (above, and more specific): without
+   * this the field lost its room for the button while typed in, so the text
+   * ran under it and the field shrank 50px, moving its row.
+   */
+  .inputWithTrailing:focus {
+    padding-inline-end: 63.5px;
+  }
+
   .trailing {
     position: absolute;
     inset-block: 0;

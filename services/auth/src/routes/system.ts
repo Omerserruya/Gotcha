@@ -9,7 +9,6 @@ import {
   PLATFORM_PERMISSIONS,
   validate,
   ensureIdentity,
-  publishEvent,
   crossTenantMiddleware,
   AI_MODEL_PRICING,
   resolveModelPricing,
@@ -20,31 +19,21 @@ import {
   type AiFeatureCategory,
   writeAudit,
   AuditAction,
-  seedTenantRbac,
-  ALL_LICENSE_KEYS,
   resolveTenantPlanAccess,
   resolveTenantPlanAccessBatch,
 } from "@chatcenter/shared";
-import { eraseTenant } from "../services/gdpr.service";
+import { eraseTenant, tenantDeletionRefusal } from "../services/gdpr.service";
 import { sendOnboardingEmail, sendPaidOnboardingEmail} from "../services/notification.service";
 import { createProvisioningRequest, runProvisioning, provisioningStatusForTenant } from "../services/billing-provisioning.service";
 import { scheduleOnboardingNudge, triggerNudgeNow } from "../services/nudge-engine.service";
 import { listOnboardingSnapshots, getOnboardingSnapshot } from "../services/onboarding-state.service";
-import { inviteUser, syncIdentityNameByUser, syncMembershipAccess, tenantAdminEntry } from "../services/invitation.service";
+import { InviteRefused, inviteUser, revokeUserAccess, syncIdentityNameByUser, syncMembershipAccess, tenantAdminEntry } from "../services/invitation.service";
 import { issueSetupLink } from "../services/setup-link.service";
+import { createTenantWithAdmin, LICENSE_DOMAINS } from "../services/tenant-creation.service";
+import { checkConsoleCustomApp, attachConsoleCustomApp, type ConsoleCustomAppInput } from "../services/console-custom-app.service";
+import { callBilling, callBillingGet } from "../lib/billing-internal";
 
 const router = Router();
-
-/**
- * The license domains a POC's feature areas are chosen from.
- *
- * Derived from the permission catalog, not listed, so a domain added to the
- * product cannot go missing here - and under default-ALLOW license semantics, a
- * missing domain is a GRANTED one.
- */
-const LICENSE_DOMAINS: string[] = Array.from(
-  new Set(ALL_LICENSE_KEYS.map((k) => k.split(":")[0] as string)),
-).sort();
 
 // System-admin routes legitimately need cross-tenant reads (list all
 // tenants, aggregate usage across tenants, create new tenant admins,
@@ -139,6 +128,10 @@ router.get("/tenants", authenticate, requireSystemAdmin(), async (req: Request, 
     // which meant an ACTIVE tenant with no plan at all looked exactly like a
     // paying one - the single most expensive thing this screen can get wrong.
     const access = await resolveTenantPlanAccessBatch(tenants.map((t) => t.id));
+    // The billing columns Omer sets first charge dates from (2026-12-05): from the billing service, never its tables.
+    // A billing outage leaves them null; the list still loads.
+    const summaries = await callBilling("billing-summaries", { tenantIds: tenants.map((t) => t.id) });
+    const billingOf = new Map<string, any>(summaries.ok && Array.isArray(summaries.body?.data) ? summaries.body.data.map((r: any) => [r.tenantId, r]) : []);
 
     res.json({
       data: tenants.map((t) => {
@@ -157,6 +150,12 @@ router.get("/tenants", authenticate, requireSystemAdmin(), async (req: Request, 
                 reviewReason: v.reviewReason ?? null,
               }
             : null,
+          billing: (() => {
+            const b = billingOf.get(t.id);
+            if (!b) return null;
+            const { tenantId: _id, ...rest } = b;
+            return rest;
+          })(),
         };
       }),
       meta: { total, page, limit },
@@ -239,45 +238,6 @@ router.get("/tenants/:id", authenticate, requireSystemAdmin(), async (req: Reque
   }
 });
 
-const BILLING_SERVICE_URL = process.env.BILLING_SERVICE_URL || "http://billing:4009";
-
-/** Internal GET against the billing service. Never throws. */
-async function callBillingGet(path: string): Promise<{ ok: boolean; body: any }> {
-  try {
-    const res = await fetch(`${BILLING_SERVICE_URL}/api/internal/billing/${path}`, {
-      headers: { "X-Internal-Key": process.env.INTERNAL_SERVICE_KEY || "" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    return { ok: res.ok, body: await res.json().catch(() => ({})) };
-  } catch (err: any) {
-    return { ok: false, body: { error: "billing_unreachable", message: err?.message } };
-  }
-}
-
-/** One internal call to the billing service. Never throws; returns a verdict. */
-async function callBilling(
-  path: string,
-  body: Record<string, unknown>,
-): Promise<{ ok: boolean; body: any }> {
-  try {
-    const res = await fetch(`${BILLING_SERVICE_URL}/api/internal/billing/${path}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Internal-Key": process.env.INTERNAL_SERVICE_KEY || "",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const parsed = await res.json().catch(() => ({}));
-    return { ok: res.ok, body: parsed };
-  } catch (err: any) {
-    // A billing outage must not silently produce a tenant with no billing
-    // state, so this is reported as a failure rather than swallowed.
-    return { ok: false, body: { error: "billing_unreachable", message: err?.message } };
-  }
-}
-
 // ─── Create Tenant ───────────────────────────────────────────
 
 /**
@@ -299,40 +259,59 @@ async function callBilling(
  * different in kind - it is not a price, it is the allowance an operator is
  * choosing to give away - so it is accepted, bounded, and audited.
  */
-const billingSchema = z
+// The console's billing for a new or existing organization (2026-12-05, Omer): always a plan, monthly or annual, with
+// a first charge date (trial days or a date), an optional monthly credits override and an optional discount. POC is
+// retired from creation; existing POCs live on until they expire. Prices are never accepted: the server quotes.
+const discountSchema = z
   .object({
-    mode: z.enum(["PAID_PLAN", "POC"]),
+    type: z.enum(["PERCENT", "FIXED"]),
+    value: z.number().positive(),
+    durationMonths: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(6), z.literal(12), z.null()]),
+  })
+  .strict();
+
+export const consoleBillingSchema = z
+  .object({
+    // Accepted only to answer a stale client: PAID_PLAN is what this is; POC gets 400 poc_retired.
+    mode: z.enum(["PAID_PLAN", "POC"]).optional(),
     planVersionId: z.string().min(1).optional(),
+    billingInterval: z.enum(["MONTHLY", "ANNUAL"]).optional(),
     chatVolumeOptionKey: z.string().min(1).nullable().optional(),
     voiceVolumeOptionKey: z.string().min(1).nullable().optional(),
-    billingInterval: z.enum(["MONTHLY", "ANNUAL"]).optional(),
-    paymentRequiredBeforeAccess: z.boolean().optional(),
+    monthlyCreditsOverride: z.number().int().nullable().optional(),
+    trialDays: z.number().int().nullable().optional(),
+    firstChargeAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "firstChargeAt is a date, YYYY-MM-DD").nullable().optional(),
+    discount: discountSchema.nullable().optional(),
     commercialNote: z.string().max(2000).optional(),
-    // ── POC ──
-    pocCredits: z.number().int().positive().max(1_000_000).optional(),
-    pocExpiresAt: z.string().datetime().optional(),
-    pocFeatureAreas: z.array(z.string().min(1)).optional(),
+    // Sent by the previous console form; ignored (no payment is required before the first charge date).
+    paymentRequiredBeforeAccess: z.boolean().optional(),
+    // Old POC fields: present only to be refused as poc_retired rather than as unknown keys.
+    pocCredits: z.unknown().optional(),
+    pocExpiresAt: z.unknown().optional(),
+    pocFeatureAreas: z.unknown().optional(),
   })
-  // strict() BEFORE refine(): a stray `price` or `credits` is rejected, not
-  // silently ignored, so a caller cannot keep sending one believing it works.
-  .strict()
-  .refine((b) => b.mode !== "PAID_PLAN" || !!b.planVersionId, {
-    message: "planVersionId is required for PAID_PLAN",
-    path: ["planVersionId"],
-  })
-  .refine((b) => b.mode !== "POC" || typeof b.pocCredits === "number", {
-    message: "pocCredits is required for POC",
-    path: ["pocCredits"],
-  })
-  .refine((b) => b.mode !== "POC" || !!b.pocExpiresAt, {
-    // An evaluation with no end is not an evaluation, it is free product.
-    message: "pocExpiresAt is required for POC",
-    path: ["pocExpiresAt"],
-  })
-  .refine((b) => b.mode !== "POC" || (b.pocFeatureAreas?.length ?? 0) > 0, {
-    message: "pocFeatureAreas must name at least one feature area",
-    path: ["pocFeatureAreas"],
-  });
+  .strict();
+
+/** POC is retired, and the plan version is required. Null when the selection may go to billing. */
+export function consoleBillingRefusal(b: z.infer<typeof consoleBillingSchema>): string | null {
+  if (b.mode === "POC" || b.pocCredits !== undefined || b.pocExpiresAt !== undefined || b.pocFeatureAreas !== undefined) return "poc_retired";
+  if (!b.planVersionId) return "plan_not_found";
+  return null;
+}
+
+/** The billing terms as billing takes them (the volume keys, interval, trial, credits and discount). */
+function consoleTermsBody(b: z.infer<typeof consoleBillingSchema>) {
+  return {
+    planVersionId: b.planVersionId,
+    billingInterval: b.billingInterval ?? "MONTHLY",
+    chatVolumeOptionKey: b.chatVolumeOptionKey ?? null,
+    voiceVolumeOptionKey: b.voiceVolumeOptionKey ?? null,
+    monthlyCreditsOverride: b.monthlyCreditsOverride ?? null,
+    trialDays: b.trialDays ?? null,
+    firstChargeAt: b.firstChargeAt ?? null,
+    discount: b.discount ?? null,
+  };
+}
 
 /** Exported so the policy can be tested as the rule it is, not via a mock. */
 export const createTenantSchema = z.object({
@@ -340,321 +319,107 @@ export const createTenantSchema = z.object({
   slug: z.string().min(2).max(50).regex(/^[a-z0-9-]+$/, "Slug must be lowercase alphanumeric with hyphens"),
   adminEmail: z.string().email(),
   adminName: z.string().min(1),
+  // The workspace's language: its emails and its onboarding. "he" when absent,
+  // so a console without the field keeps working (2026-10-24).
+  locale: z.enum(["he", "en"]).default("he"),
   // Required. An organization without a commercial decision is the thing this
   // whole route now exists to prevent.
-  billing: billingSchema,
+  billing: consoleBillingSchema,
+  // Optional (2026-12-06): the store's Shopify custom app, already made in the console. Its values are checked by the
+  // shared custom-app checks (each wrong one has its own code), so here they are only carried.
+  shopifyCustomApp: z
+    .object({
+      shopDomain: z.unknown().optional(),
+      clientId: z.unknown().optional(),
+      clientSecret: z.unknown().optional(),
+      installLink: z.unknown().optional(),
+      linkExpiresAt: z.unknown().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenantSchema), async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, slug, adminEmail, adminName, billing } = req.body;
-    const paid = billing.mode === "PAID_PLAN";
-    const isPoc = billing.mode === "POC";
-    const actorId = (req as any).user?.userId as string | undefined;
-
-    // Validate the POC selection BEFORE anything is created, for the same
-    // reason the paid one is: a rejected expiry or an unknown feature area must
-    // fail while there is still no tenant to roll back.
-    const pocExpiresAt = isPoc ? new Date(billing.pocExpiresAt) : null;
-    if (isPoc) {
-      if (!pocExpiresAt || Number.isNaN(pocExpiresAt.getTime()) || pocExpiresAt <= new Date()) {
-        res.status(400).json({ error: "Invalid billing selection", code: "expiry_must_be_in_the_future" });
-        return;
-      }
-      const unknown = (billing.pocFeatureAreas as string[]).filter((f) => !LICENSE_DOMAINS.includes(f));
-      if (unknown.length) {
-        res.status(400).json({ error: "Invalid billing selection", code: "unknown_feature_domain", domains: unknown });
-        return;
-      }
-    }
-
-    // Validate the commercial selection BEFORE anything is created. A bad plan
-    // or volume key must fail while there is still no tenant to roll back.
-    if (paid) {
-      const check = await callBilling("validate-paid-plan", {
-        planVersionId: billing.planVersionId,
-        chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
-        voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
-        billingInterval: billing.billingInterval,
-      });
-      if (!check.ok) {
-        res.status(400).json({ error: "Invalid billing selection", code: check.body?.error });
-        return;
-      }
-      void writeAudit({
-        tenantId: null as any, actorType: "user", actorId,
-        action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
-        targetType: "plan_version", targetId: billing.planVersionId,
-        metadata: { slug, chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null, voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null },
-      });
-    }
-
-    // Check slug uniqueness
-    const existing = await prisma.tenant.findUnique({ where: { slug } });
-    if (existing) {
-      res.status(409).json({ error: "A tenant with this slug already exists" });
+    // Every step lives in createTenantWithAdmin, which the public sign-up
+    // shares. This route only says who is asking, and that the console's
+    // selection is a plan with a first charge date: POC is retired here
+    // (2026-12-05), refused before anything is created.
+    const { billing, shopifyCustomApp, ...who } = req.body;
+    const refused = consoleBillingRefusal(billing);
+    if (refused) {
+      res.status(400).json({ error: "Invalid billing selection", code: refused });
       return;
     }
-
-    // Provision the identity BEFORE the transaction. Authentik is a remote
-    // system and cannot participate in a database transaction; doing it first
-    // means a failure here aborts cleanly with no tenant created, rather than
-    // leaving a tenant whose admin can never log in.
-    const identity = await ensureIdentity(adminEmail, adminName);
-
-    // Create tenant + admin membership + onboarding tracker in transaction.
-    // The Identity row is upserted first (outside the tx is fine - it is
-    // keyed by the immutable subject and safe to leave behind on rollback).
-    const localIdentity = await prisma.identity.upsert({
-      where: { authentikSubject: identity.subject },
-      update: {},
-      create: {
-        authentikSubject: identity.subject,
-        email: adminEmail.toLowerCase(),
-        name: adminName,
-      },
-    });
-
-    const result = await prisma.$transaction(async (tx) => {
-      const tenant = await tx.tenant.create({
-        // A paid tenant starts owing money. PENDING_PAYMENT denies the paid
-        // product at the shared access matrix while still permitting identity
-        // onboarding and payment setup.
-        data: { name, slug, status: paid ? "PENDING_PAYMENT" : "PENDING_ADMIN_SETUP" },
-      });
-
-      const admin = await tx.user.create({
-        data: {
-          tenantId: tenant.id,
-          identityId: localIdentity.id,
-          email: adminEmail,
-          name: adminName,
-          role: "ADMIN",
-        },
-      });
-
-      // Initialize onboarding tracker
-      await tx.tenantOnboarding.create({
-        data: { tenantId: tenant.id, currentStep: "BUSINESS_PROFILE" },
-      });
-
-      return { tenant, admin };
-    });
-
-    // Seed the built-in TenantRole rows + the admin's role assignment so the
-    // Users page role picker and fine-grained permissions work from day one.
-    // Degrade-soft: the boot-time sweep re-covers any tenant this misses.
-    await seedTenantRbac(result.tenant.id).catch((err) =>
-      console.error("[system] rbac seed for new tenant failed:", err?.message),
-    );
-
-    void writeAudit({
-      tenantId: result.tenant.id, actorType: "user", actorId: (req as any).user?.userId,
-      action: AuditAction.TENANT_CREATED, targetType: "tenant", targetId: result.tenant.id,
-      metadata: { name, slug, adminEmail },
-    });
-    void writeAudit({
-      tenantId: result.tenant.id, actorType: "user", actorId: (req as any).user?.userId,
-      action: AuditAction.USER_CREATED, targetType: "user", targetId: result.admin.id,
-      metadata: { email: adminEmail, role: "ADMIN" },
-    });
-
-    // Publish TenantCreated event
-    await publishEvent({
-      event: "tenant:created",
-      tenantId: result.tenant.id,
-      data: {
-        tenantName: name,
-        tenantSlug: slug,
-        adminEmail,
-        adminName,
-      },
-    });
-
-    // Billing scaffolding. The REQUEST is made durable first, so a billing
-    // failure leaves a recoverable state rather than a tenant whose requested
-    // plan is recorded nowhere. Both modes go through this: a POC that failed
-    // halfway is exactly as stuck as a paid one, and just as repairable.
-    let paidProvisioning: any = null;
-    let pocProvisioning: any = null;
-    {
-      const provRequest = await createProvisioningRequest({
-        tenantId: result.tenant.id,
-        requestedBy: actorId ?? null,
-        selection: paid
-          ? {
-              mode: "PAID_PLAN",
-              planVersionId: billing.planVersionId,
-              chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
-              voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
-              billingInterval: billing.billingInterval ?? null,
-              commercialNote: billing.commercialNote ?? null,
-            }
-          : {
-              mode: "POC",
-              planVersionId: null,
-              commercialNote: billing.commercialNote ?? null,
-              pocCredits: billing.pocCredits,
-              pocExpiresAt,
-              pocFeatureAreas: billing.pocFeatureAreas ?? [],
-            },
-      });
-
-      const outcome = await runProvisioning(provRequest.id);
-      const prov = { ok: outcome.ok, body: outcome.body ?? { error: outcome.failureCode } };
-
-      if (!prov.ok) {
-        // The tenant exists but plan setup did not complete. It is inert: a
-        // PENDING_PAYMENT tenant is denied the paid product by the access
-        // matrix, and a POC tenant that never got its subscription has no
-        // access source, which the same matrix now also denies. The durable
-        // provisioning request holds exactly what was requested, so REPAIR can
-        // finish the job without the operator re-entering anything. No email is
-        // sent, because there is nothing yet to send anyone to.
-        void writeAudit({
-          tenantId: result.tenant.id, actorType: "user", actorId,
-          action: AuditAction.PAID_TENANT_PROVISIONING_FAILED,
-          targetType: "tenant", targetId: result.tenant.id,
-          metadata: { mode: billing.mode, failureCode: prov.body?.error ?? "unknown" },
-        });
-        res.status(502).json({
-          error: "Tenant created but plan setup did not complete",
-          code: outcome.failureCode ?? "provisioning_failed",
-          data: {
-            tenant: { id: result.tenant.id, name, slug, status: result.tenant.status },
-            admin: { id: result.admin.id, email: adminEmail, name: adminName },
-            billing: {
-              mode: billing.mode,
-              provisioningState: outcome.state,
-              // Repair, not "create the tenant again".
-              canRepair: outcome.state === "FAILED_RETRYABLE" || outcome.state === "PENDING",
-              paidAccessGranted: false,
-              emailSent: false,
-            },
-          },
-        });
+    // A Shopify custom app attached at creation: checked before anything is created.
+    let customApp: ConsoleCustomAppInput | null = null;
+    if (shopifyCustomApp) {
+      const check = await checkConsoleCustomApp(shopifyCustomApp);
+      if (!check.ok) {
+        res.status(400).json({ error: "Invalid custom app", code: check.code });
         return;
       }
-
-      if (isPoc) {
-        pocProvisioning = prov.body;
-        void writeAudit({
-          tenantId: result.tenant.id, actorType: "user", actorId,
-          action: AuditAction.POC_PROVISIONED,
-          targetType: "tenant", targetId: result.tenant.id,
-          metadata: {
-            credits: billing.pocCredits,
-            expiresAt: pocExpiresAt?.toISOString() ?? null,
-            featuresEnabled: pocProvisioning?.featuresEnabled ?? billing.pocFeatureAreas,
-            note: billing.commercialNote ?? null,
-          },
-        });
-      } else {
-        paidProvisioning = prov.body;
-      }
+      customApp = check.value;
     }
-
-    if (paid) {
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PAID_TENANT_CREATED,
-        targetType: "tenant", targetId: result.tenant.id,
-        metadata: { planKey: paidProvisioning.summary?.planKey, planVersion: paidProvisioning.summary?.planVersion },
-      });
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PENDING_CHECKOUT_CREATED,
-        targetType: "checkout", targetId: paidProvisioning.checkoutReference,
-        metadata: { amount: paidProvisioning.summary?.amount, currency: paidProvisioning.summary?.currency },
-      });
-      // The link id is audited; the raw token never is.
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PAYMENT_CONTINUATION_LINK_CREATED,
-        targetType: "continuation_link", targetId: paidProvisioning.link?.id,
-        metadata: { expiresAt: paidProvisioning.link?.expiresAt },
-      });
-    }
-
-    // Send onboarding email with magic link (non-blocking).
-    if (paid && paidProvisioning) {
-      // Password FIRST, payment second. Without this the email carried only a
-      // checkout link, which authorizes a checkout and not a person - so the
-      // customer bought the product without ever authenticating and then hit a
-      // sign-in wall for a password nobody had set, with the repair route
-      // gated behind permissions they could not yet hold.
-      const entry = await tenantAdminEntry(result.tenant.id).catch(() => null);
-      sendPaidOnboardingEmail({
-        tenantId: result.tenant.id,
-        adminEmail,
-        adminName,
-        tenantName: name,
-        adminUserId: result.admin.id,
-        continuationToken: paidProvisioning.link.token,
-        checkoutReference: paidProvisioning.checkoutReference,
-        linkExpiresAt: new Date(paidProvisioning.link.expiresAt),
-        // Rendered from the IMMUTABLE snapshot, never the live plan row.
-        planName: paidProvisioning.summary.planName,
-        amount: paidProvisioning.summary.amount,
-        currency: paidProvisioning.summary.currency,
-        includedCredits: paidProvisioning.summary.includedCredits,
-        setupUrl: entry?.needsPassword ? entry.actionUrl : null,
-      }).catch((err) => {
-        // Delivery failure must not activate anything. Resend is the repair.
-        console.error("Failed to send paid onboarding email:", err?.message ?? err);
-      });
-    } else {
-      sendOnboardingEmail(result.tenant.id, adminEmail, adminName, name, slug, result.admin.id).catch((err) => {
-        console.error("Failed to send onboarding email:", err);
-      });
-    }
-
-    // Arm the onboarding nudge so a tenant that never starts gets a follow-up.
-    scheduleOnboardingNudge(result.tenant.id, "1d").catch(() => {});
-
-    res.status(201).json({
-      data: {
-        tenant: { id: result.tenant.id, name: result.tenant.name, slug: result.tenant.slug, status: result.tenant.status },
-        admin: { id: result.admin.id, email: result.admin.email, name: result.admin.name },
-        // Safe summary only. The raw continuation token is never returned by
-        // any API - it exists solely for the one email that carries it.
-        ...(pocProvisioning
-          ? {
-              billing: {
-                mode: "POC",
-                credits: pocProvisioning.credits,
-                expiresAt: pocProvisioning.expiresAt,
-                featuresEnabled: pocProvisioning.featuresEnabled,
-                featuresDenied: pocProvisioning.featuresDenied,
-                // Said plainly, because the operator is giving product away and
-                // should be certain nothing will ever be charged for it.
-                charges: "none",
-                renewal: "none",
-                paidAccessGranted: true,
-              },
-            }
-          : {}),
-        ...(paidProvisioning
-          ? {
-              billing: {
-                mode: "PAID_PLAN",
-                checkoutReference: paidProvisioning.checkoutReference,
-                planName: paidProvisioning.summary.planName,
-                amount: paidProvisioning.summary.amount,
-                currency: paidProvisioning.summary.currency,
-                includedCredits: paidProvisioning.summary.includedCredits,
-                billingInterval: paidProvisioning.summary.billingInterval,
-                linkExpiresAt: paidProvisioning.link.expiresAt,
-                paidAccessGranted: false,
-              },
-            }
-          : {}),
-      },
+    const outcome = await createTenantWithAdmin({
+      ...who,
+      billing: { ...consoleTermsBody(billing), mode: "CONSOLE_PLAN", commercialNote: billing.commercialNote },
+      actor: { type: "user", id: ((req as any).user?.userId as string | undefined) ?? null },
     });
+    if (customApp && outcome.status === 201 && outcome.created && outcome.body?.data) {
+      Object.assign(outcome.body.data, await attachConsoleCustomApp(outcome.created.tenantId, outcome.created.adminUserId, customApp, (req as any).user?.userId));
+    }
+    res.status(outcome.status).json(outcome.body);
   } catch (err) {
     console.error("Create tenant error:", err);
     res.status(500).json({ error: "Failed to create tenant" });
   }
+});
+
+// ─── Edit billing (first charge date) ───────────────────────
+
+/**
+ * Set an existing organization's billing from the console (2026-12-05, Omer): the plan (default: the tenant's current
+ * plan, AI Workforce for a POC or a tenant with none), monthly or annual, the first charge date, a credits override and a
+ * discount. The subscription becomes TRIALING until that date:
+ *   - a POC: replaced by the plan; its credits stay until the next credit month, then the plan's allowance;
+ *   - NONE: a plan subscription is created;
+ *   - a paying plan: its charges pause until the date (no charge, no renewal before it); the current credit month keeps
+ *     what it has.
+ * Only this action and create ever set a first charge date; a tenant without one runs exactly as today.
+ */
+router.patch("/tenants/:id/billing", authenticate, requireSystemAdmin(), validate(consoleBillingSchema), async (req: Request, res: Response): Promise<void> => {
+  const tenantId = req.params.id as string;
+  const actorId = (req as any).user?.userId as string | undefined;
+  const b = req.body as z.infer<typeof consoleBillingSchema>;
+  if (b.mode === "POC" || b.pocCredits !== undefined || b.pocExpiresAt !== undefined || b.pocFeatureAreas !== undefined) {
+    res.status(400).json({ error: "Invalid billing selection", code: "poc_retired" });
+    return;
+  }
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
+  if (!tenant) {
+    res.status(404).json({ error: "Tenant not found", code: "tenant_not_found" });
+    return;
+  }
+  if (!actorId) {
+    res.status(401).json({ error: "No actor", code: "unauthenticated" });
+    return;
+  }
+  const result = await callBilling("console-billing", { tenantId, action: "edit", actor: actorId, ...consoleTermsBody(b), planVersionId: b.planVersionId ?? null });
+  if (!result.ok) {
+    const code = result.body?.code ?? result.body?.error ?? "provisioning_failed";
+    const status = code === "billing_unreachable" ? 502 : code === "tenant_not_found" ? 404 : code === "provisioning_failed" ? 502 : 400;
+    res.status(status).json({ error: "Billing not set", code, ...(result.body?.max !== undefined ? { max: result.body.max } : {}) });
+    return;
+  }
+  void writeAudit({
+    tenantId, actorType: "user", actorId,
+    action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
+    targetType: "subscription", targetId: result.body?.subscriptionId ?? tenantId,
+    metadata: { edit: true, firstChargeAt: result.body?.firstChargeAt, interval: result.body?.interval, plan: result.body?.quote?.plan ?? null, monthlyCreditsOverride: b.monthlyCreditsOverride ?? null, discount: b.discount ?? null },
+  });
+  const { ok: _ok, ...data } = result.body ?? {};
+  res.json({ data });
 });
 
 // ─── Manual External Contract ───────────────────────────────
@@ -760,7 +525,7 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
 
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
-    select: { id: true, name: true, status: true },
+    select: { id: true, name: true, slug: true, status: true },
   });
   if (!tenant) {
     res.status(404).json({ error: "Tenant not found" });
@@ -777,7 +542,8 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
   // anything. A POC tenant is never PENDING_PAYMENT at all - it owes nothing -
   // so applying the same guard to it would make a half-provisioned POC
   // permanently unrepairable, which is the exact state repair exists for.
-  if (status.mode !== "POC" && tenant.status !== "PENDING_PAYMENT") {
+  // A console plan (2026-12-05) never waits on a payment page either: same exemption as a POC.
+  if (status.mode === "PAID_PLAN" && tenant.status !== "PENDING_PAYMENT") {
     res.status(409).json({ error: "TENANT_NOT_PENDING_PAYMENT", tenantStatus: tenant.status });
     return;
   }
@@ -807,6 +573,15 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
   });
 
   let emailSent = false;
+  // A console create that failed returned before its onboarding email; the repair sends it now.
+  if (admin && status.mode === "CONSOLE_PLAN") {
+    try {
+      await sendOnboardingEmail(tenantId, admin.email, admin.name ?? admin.email, tenant.name, tenant.slug, admin.id);
+      emailSent = true;
+    } catch (err: any) {
+      console.error("Failed to send onboarding email after repair:", err?.message ?? err);
+    }
+  }
   if (admin && outcome.body?.link?.token) {
     try {
       await sendPaidOnboardingEmail({
@@ -855,7 +630,16 @@ router.post("/tenants/:id/repair-billing-provisioning", authenticate, requireSys
       billing: {
         mode: status.mode,
         provisioningState: "COMPLETED",
-        ...(status.mode === "POC"
+        ...(status.mode === "CONSOLE_PLAN"
+          ? {
+              status: outcome.body?.status ?? "TRIALING",
+              trialEndsAt: outcome.body?.trialEndsAt ?? null,
+              firstChargeAt: outcome.body?.firstChargeAt ?? null,
+              interval: outcome.body?.interval ?? null,
+              quote: outcome.body?.quote ?? null,
+              emailSent,
+            }
+          : status.mode === "POC"
           ? {
               credits: outcome.body?.credits,
               expiresAt: outcome.body?.expiresAt,
@@ -1224,35 +1008,57 @@ router.post("/tenants/:id/resend-onboarding", authenticate, requireSystemAdmin()
 });
 
 // ─── Delete Tenant (hierarchical cascade) ──────────────────
-router.delete("/tenants/:id", authenticate, requireSystemAdmin(), async (req: Request, res: Response): Promise<void> => {
+/**
+ * Delete an organization permanently, now (Omer, 2026-10-23). No soft delete.
+ *
+ * The operator retypes the slug, and gives a reason that is kept in the one
+ * audit row that survives the delete. Refused for the System tenant, for the
+ * operator's own tenant, and whenever money could still move afterwards (see
+ * tenantDeletionRefusal). Never calls a payment provider and never disconnects
+ * anything on a provider's side; what is left there comes back in
+ * providerLeftovers for the operator to clean up.
+ */
+const deleteTenantSchema = z.object({
+  confirmSlug: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+}).strict();
+
+router.delete("/tenants/:id", authenticate, requireSystemAdmin(), validate(deleteTenantSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const tenantId = req.params.id as string;
-    const force = req.query.force === "true";
+    const { confirmSlug, reason } = req.body as { confirmSlug: string; reason: string };
 
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, name: true, status: true },
+      select: { id: true, name: true, slug: true },
     });
-
     if (!tenant) {
-      res.status(404).json({ error: "Tenant not found" });
+      res.status(404).json({ error: "Tenant not found", code: "TENANT_NOT_FOUND" });
+      return;
+    }
+    if (confirmSlug !== tenant.slug) {
+      res.status(400).json({ error: "The slug typed does not match this organization", code: "CONFIRM_SLUG_MISMATCH" });
+      return;
+    }
+    const refusal = await tenantDeletionRefusal(tenantId, { callerTenantId: (req as any).user?.tenantId ?? null });
+    if (refusal) {
+      const message = {
+        SYSTEM_TENANT: "The System organization cannot be deleted",
+        OWN_TENANT: "You cannot delete the organization you are signed in to",
+        ACTIVE_PAID_SUBSCRIPTION: "This organization has a subscription that can still charge",
+        OPEN_CHECKOUT: "This organization has a checkout the customer could still complete",
+        SHOPIFY_BILLED: "Shopify bills this organization; uninstall the app on the Shopify side first",
+      }[refusal.code];
+      res.status(409).json({ error: message, code: refusal.code, ...(refusal.detail ? { detail: refusal.detail } : {}) });
       return;
     }
 
-    // Must be disabled unless force
-    if (tenant.status === "ACTIVE" && !force) {
-      res.status(400).json({ error: "Tenant must be disabled before deletion. Use ?force=true to override." });
-      return;
-    }
+    // Comprehensive purge: every tenant-scoped row (tenant-erasure-tables.ts),
+    // Qdrant vectors, Authentik identities with no other membership, tokens,
+    // and the uploads - with a surviving audit row. See eraseTenant.
+    const purge = await eraseTenant(tenantId, (req as any).user?.userId, { reason });
 
-    // Comprehensive GDPR off-boarding purge: DB (all tenant-scoped rows,
-    // including UsageLog/AuditLog/consent/retention that the FK cascade misses)
-    // + Qdrant vectors + Authentik identities, with a DataSubjectRequest and
-    // audit trail recorded before the tenant row is removed. Replaces the old
-    // partial cascade that orphaned Qdrant, UsageLog, AuditLog, and IdP data.
-    const purge = await eraseTenant(tenantId, (req as any).user?.userId);
-
-    res.json({ data: { deleted: true, tenantId, tenantName: tenant.name, ...purge } });
+    res.json({ data: { ...purge, tenantName: tenant.name } });
   } catch (err: any) {
     console.error("Delete tenant error:", err);
     res.status(500).json({ error: "Failed to delete tenant" });
@@ -1413,6 +1219,9 @@ const createUserSchema = z.object({
   email: z.string().email(),
   name: z.string().min(1),
   role: z.enum(["ADMIN", "AGENT"]).optional().default("AGENT"),
+  // The operator's reason, for the audit row. Optional so callers that predate
+  // the console's manual-edit flow keep working.
+  reason: z.string().trim().min(1).max(500).optional(),
 });
 
 router.post("/tenants/:id/users", authenticate, requireSystemAdmin(), validate(createUserSchema), async (req: Request, res: Response): Promise<void> => {
@@ -1423,16 +1232,32 @@ router.post("/tenants/:id/users", authenticate, requireSystemAdmin(), validate(c
       return;
     }
 
-    const { email, name, role } = req.body;
+    const { email, name, role, reason } = req.body;
 
     const result = await inviteUser(tenant.id, email, name, role);
     void writeAudit({
       tenantId: tenant.id, actorType: "user", actorId: (req as any).user?.userId,
       action: AuditAction.USER_CREATED, targetType: "user", targetId: result.user.id,
-      metadata: { email, role },
+      metadata: {
+        email, role,
+        before: null,
+        after: { id: result.user.id, email: result.user.email, name: result.user.name, role: result.user.role },
+        reason: reason ?? null,
+      },
     });
     res.status(201).json({ data: result.user, setupLink: result.setupLink });
-  } catch (err) {
+  } catch (err: any) {
+    // Already a member (by this email, or the same person under another one):
+    // a 409 the console can explain, never a bare 500.
+    if (err instanceof InviteRefused) {
+      res.status(409).json({ error: err.message, code: err.code });
+      return;
+    }
+    // A unique clash at the row: the email is held by another login.
+    if (err?.code === "P2002") {
+      res.status(409).json({ error: "Another login already uses that email", code: "EMAIL_TAKEN" });
+      return;
+    }
     console.error("Create user error:", err);
     res.status(500).json({ error: "Failed to create user" });
   }
@@ -1526,7 +1351,7 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
     const currentUserId = (req as any).user?.userId as string | undefined;
     const user = await prisma.user.findFirst({
       where: { id: req.params.userId as string, tenantId: req.params.id as string },
-      select: { id: true, role: true, name: true },
+      select: { id: true, role: true, name: true, email: true, isActive: true },
     });
     if (!user) {
       res.status(404).json({ error: "User not found" });
@@ -1541,6 +1366,19 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
       return;
     }
 
+    // The same rule PATCH applies: removing the last Owner leaves a workspace
+    // nobody can run.
+    if (user.role === "ADMIN" && !(await ownerRemainsWithout(req.params.id as string, user.id))) {
+      res.status(409).json({ error: "This would leave the workspace without an Owner", code: "LAST_ADMIN" });
+      return;
+    }
+
+    // Revoke BEFORE the row goes: revokeUserAccess resolves the identity
+    // through this membership, disables it in Authentik and ends its live
+    // sessions when no other active membership remains. A plain delete left
+    // the Authentik login enabled and its sessions open.
+    await revokeUserAccess(user.id);
+
     // User relations cascade / SetNull at the DB level (conversations →
     // assignedAgentId SetNull, departmentMember → Cascade), so a single
     // delete cleans up cleanly.
@@ -1548,7 +1386,12 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
     void writeAudit({
       tenantId: req.params.id as string, actorType: "user", actorId: (req as any).user?.userId,
       action: AuditAction.USER_DELETED, targetType: "user", targetId: user.id,
-      metadata: { name: user.name, role: user.role },
+      metadata: {
+        name: user.name, role: user.role,
+        before: { id: user.id, email: user.email, name: user.name, role: user.role, isActive: user.isActive },
+        after: null,
+        reason: typeof req.body?.reason === "string" && req.body.reason.trim() ? req.body.reason.trim().slice(0, 500) : null,
+      },
     });
     res.json({ data: { deleted: true, userId: user.id, name: user.name } });
   } catch (err) {
@@ -1698,6 +1541,97 @@ router.post("/seed", validate(seedSchema), async (req: Request, res: Response): 
 });
 
 // ─── System Admin: Usage Stats (all tenants) ───────────────
+
+/**
+ * GET /api/system/ai-actions/alerts (2026-11-18): the console nav badge. The tool and error groups that failed at
+ * least AI_ACTION_ALERT_THRESHOLD times (default 5) in the last hour, across tenants. No mail, no WhatsApp.
+ */
+export const aiActionAlertThreshold = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.AI_ACTION_ALERT_THRESHOLD); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 5; };
+router.get("/ai-actions/alerts", authenticate, requireSystemAdmin(), async (_req: Request, res: Response) => {
+  try {
+    const threshold = aiActionAlertThreshold();
+    const rows = await prisma.auditLog.findMany({
+      where: {
+        action: { startsWith: "ai.tool_call." },
+        createdAt: { gte: new Date(Date.now() - 3600_000) },
+        OR: [
+          { metadata: { path: ["outcome"], equals: "timeout" } },
+          { metadata: { path: ["outcome"], equals: "error" } },
+          { metadata: { path: ["decision"], equals: "deny" } },
+        ],
+      },
+      take: 5000,
+      select: { action: true, metadata: true },
+    });
+    const counts = new Map<string, number>();
+    for (const r of rows as any[]) {
+      const m = (r.metadata ?? {}) as Record<string, any>;
+      const k = `${String(m.tool ?? r.action.replace(/^ai\.tool_call\./, ""))}|${m.errorCode ?? m.outcome ?? m.decision ?? ""}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const over = [...counts.entries()].filter(([, n]) => n >= threshold).map(([k, n]) => ({ tool: k.split("|")[0], errorCode: k.split("|")[1] || null, count: n }));
+    res.json({ threshold, count: over.length, groups: over.sort((a, b) => b.count - a.count) });
+  } catch (err: any) {
+    console.error("[system] ai-actions alerts failed:", err?.message);
+    res.status(500).json({ error: "Failed to load AI action alerts" });
+  }
+});
+
+/**
+ * GET /api/system/ai-actions/failures?hours=24&tenantId=&tool= (2026-11-18, Omer: SYSTEM_ADMIN only, nothing in a
+ * tenant's inbox). The AI's tool calls that failed, timed out or were refused, across tenants, from the reply
+ * engine's audit rows (action "ai.tool_call.<tool>"): grouped by tool and error, and the latest 100. Arguments
+ * as their short summary only; never a result body (it may hold a customer's data).
+ */
+router.get("/ai-actions/failures", authenticate, requireSystemAdmin(), async (req: Request, res: Response) => {
+  try {
+    const hours = Math.min(Math.max(Number(req.query.hours ?? 24) || 24, 1), 24 * 14);
+    const since = new Date(Date.now() - hours * 3600_000);
+    const tenantId = typeof req.query.tenantId === "string" && req.query.tenantId.trim() ? req.query.tenantId.trim() : undefined;
+    const tool = typeof req.query.tool === "string" && req.query.tool.trim() ? req.query.tool.trim() : undefined;
+    const rows = await prisma.auditLog.findMany({
+      where: {
+        action: tool ? `ai.tool_call.${tool}` : { startsWith: "ai.tool_call." },
+        createdAt: { gte: since },
+        ...(tenantId ? { tenantId } : {}),
+        OR: [
+          { metadata: { path: ["outcome"], equals: "timeout" } },
+          { metadata: { path: ["outcome"], equals: "error" } },
+          { metadata: { path: ["decision"], equals: "deny" } },
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 2000,
+      select: { id: true, tenantId: true, action: true, targetId: true, createdAt: true, metadata: true },
+    });
+    const items = rows.map((r: any) => {
+      const m = (r.metadata ?? {}) as Record<string, any>;
+      return {
+        id: r.id, tenantId: r.tenantId, conversationId: r.targetId, at: r.createdAt,
+        tool: String(m.tool ?? r.action.replace(/^ai\.tool_call\./, "")),
+        errorCode: m.errorCode ?? (m.outcome === "timeout" ? "timeout" : m.decision === "deny" ? "denied" : m.outcome ?? null),
+        argsSummary: typeof m.argsSummary === "string" ? m.argsSummary : "",
+        ms: typeof m.ms === "number" ? m.ms : null,
+      };
+    });
+    const groups = new Map<string, { tool: string; errorCode: string | null; count: number; tenants: Set<string>; lastAt: Date }>();
+    for (const it of items) {
+      const k = `${it.tool}|${it.errorCode}`;
+      const g = groups.get(k) ?? { tool: it.tool, errorCode: it.errorCode, count: 0, tenants: new Set<string>(), lastAt: it.at };
+      g.count++; g.tenants.add(it.tenantId); if (it.at > g.lastAt) g.lastAt = it.at;
+      groups.set(k, g);
+    }
+    res.json({
+      hours,
+      total: items.length,
+      groups: [...groups.values()].sort((a, b) => b.count - a.count).map((g) => ({ tool: g.tool, errorCode: g.errorCode, count: g.count, tenants: g.tenants.size, lastAt: g.lastAt })),
+      recent: items.slice(0, 100),
+    });
+  } catch (err: any) {
+    console.error("[system] ai-actions failures failed:", err?.message);
+    res.status(500).json({ error: "Failed to load AI action failures" });
+  }
+});
 
 router.get("/usage/stats", authenticate, requireSystemAdmin(), async (req: Request, res: Response) => {
   try {

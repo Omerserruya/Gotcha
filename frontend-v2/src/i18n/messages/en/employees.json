@@ -360,6 +360,8 @@
     "apply": "Changes apply from its next reply",
     "applyOpen": "Changes apply from its next reply - in {count, plural, one {its # open conversation} other {its # open conversations}} too",
     "edited": "Last edited {when}",
+    "name": "Name",
+    "nameNeeded": "It needs a name.",
     "responsible": "Responsible for",
     "responsiblePlaceholder": "What this employee is responsible for - e.g. questions after a purchase",
     "how": "How it answers",
@@ -389,8 +391,8 @@
       "mayUse": "This employee may use {name}"
     },
     "limits": {
-      "title": "Limits",
-      "lead": "Rules it always keeps, in your words. For example: “Never promise a delivery date.”",
+      "title": "Rules",
+      "lead": "Rules it always keeps, in your words. You can write what not to do and also what to do, for example: when a customer asks about delivery, mention that self-pickup is available too.",
       "none": "No rules yet.",
       "unread": "Its rules couldn't be read just now, so they can't be changed here. Reload to try again.",
       "add": "Add a rule",
@@ -429,12 +431,16 @@
       "saving": "Saving…"
     },
     "field": {
+      "name": "Its name",
       "responsibility": "What it is responsible for",
       "tone": "Its tone",
       "disclosesAi": "Whether it says it's AI",
       "handover": "When it hands over",
       "access": "The business systems it may use",
-      "limits": "Its rules"
+      "limits": "Its rules",
+      "whatsapp": "Whether it offers to continue on WhatsApp",
+      "address": "Addressing customers",
+      "orderVerification": "Whether it sends a code before showing an order"
     },
     "saveProblem": {
       "limits": {
@@ -446,7 +452,68 @@
       "gone": "This employee isn't here any more.",
       "invalid_access": "One of the business systems isn't connected here any more. Reload and choose again.",
       "failed": "Not saved. Try again in a moment.",
-      "invalid_rules": "A condition couldn't be saved: each needs words, up to {max} characters."
+      "invalid_rules": "A condition couldn't be saved: each needs words, up to {max} characters.",
+      "invalid_whatsapp": "The continue on WhatsApp setting wasn’t saved. Check that you wrote when to offer it."
+    },
+    "whatsapp": {
+      "title": "Continue on WhatsApp",
+      "lead": "The employee offers the website visitor to continue the conversation on WhatsApp, in the same thread.",
+      "on": "Offers to continue on WhatsApp",
+      "off": "Doesn’t offer",
+      "when": "When to offer",
+      "whenOption": {
+        "on_handover": "When the conversation goes to a person",
+        "visitor_asks": "When the visitor asks",
+        "custom": "By your own rule"
+      },
+      "rule": "The rule",
+      "rulePlaceholder": "For example: when the customer asks about delivery",
+      "ruleNeeded": "Write when to offer it.",
+      "why": {
+        "no_website_chat": "There’s no website chat here. The offer to continue on WhatsApp comes up only in a website conversation.",
+        "no_whatsapp_number": "No WhatsApp number is connected here. Once you connect one, you can turn this on.",
+        "unavailable": "This can’t be turned on right now.",
+        "other": "This can’t be turned on right now."
+      },
+      "ruleTooLong": "Up to {max} characters.",
+      "moved": "Continuing on WhatsApp is now set for each channel, in <channels>Channels</channels>."
+    },
+    "address": {
+      "title": "Addressing customers",
+      "option": {
+        "neutral": "Neutral",
+        "feminine": "Feminine"
+      }
+    },
+    "orderVerify": {
+      "title": "Order verification",
+      "lead": "Website chat, Instagram, Messenger and email don’t prove who the customer is. With this on, a customer who asks about an order gets a code at the phone or email saved on that order, and sees the order only after typing it in. WhatsApp is unchanged.",
+      "on": "Sends a code before showing an order",
+      "off": "Doesn’t share order details on these channels",
+      "how": "How the code is sent",
+      "whatsapp": {
+        "missing": "On WhatsApp: the code template needs Meta’s approval. Meta writes its text itself.",
+        "pending": "On WhatsApp: the template is waiting for Meta’s approval.",
+        "approved": "On WhatsApp: the template is approved. The code goes to the phone on the order, and by email when the order has no phone.",
+        "rejected": "On WhatsApp: Meta rejected the template."
+      },
+      "reason": "Meta’s reason:",
+      "emailUntil": "Until the template is approved, codes go by email only, to the address saved on the order.",
+      "noWhatsapp": "No WhatsApp number is connected, so codes go by email only, to the address saved on the order. <channels>Connect a number</channels>",
+      "neither": "When an order has neither a phone nor an email, your team gets a notification and the customer doesn’t see the order.",
+      "submit": "Send to Meta for approval",
+      "resubmit": "Send to Meta again",
+      "confirm": "Send the code template to Meta for approval? Meta writes the text itself, and the submission can’t be taken back.",
+      "confirmYes": "Send to Meta",
+      "confirmNo": "Cancel",
+      "sending": "Sending…",
+      "outcome": {
+        "submitted": "Sent to Meta for review.",
+        "refused": "Meta didn’t accept the template. Try again, or check it in <templates>the number’s templates</templates>.",
+        "not_connected": "The number isn’t connected yet, so this can’t be sent now. Once it is, you can send it from here.",
+        "forbidden": "Only an Owner can send templates to Meta.",
+        "failed": "It wasn’t sent. Try again in a moment."
+      }
     }
   },
   "knowsTab": {

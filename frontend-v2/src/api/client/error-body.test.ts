@@ -199,6 +199,25 @@ describe('★★ the entitlement gate’s own fields survive the envelope', () =
     ]);
   });
 
+  it('★★ keeps the step an automation’s refusal is about (Backend 39ebfd7f)', async () => {
+    respond(422, {
+      error: 'handover user is not an active member',
+      field: 'nodes',
+      code: 'handover_invalid',
+      nodeId: 'ai',
+      reason: 'inactive_user',
+    });
+    const api = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect([api.code, api.nodeId, api.reason, api.field]).toEqual([
+      'handover_invalid',
+      'ai',
+      'inactive_user',
+      'nodes',
+    ]);
+    respond(422, { code: 'handover_invalid', nodeId: 7 });
+    expect(((await buy().catch((e: unknown) => e)) as ApiError).nodeId).toBeUndefined();
+  });
+
   it('★ W3: keeps an image refusal’s bounds and its own size', async () => {
     respond(422, {
       code: 'IMAGE_DIMENSIONS_TOO_LARGE',
@@ -338,5 +357,42 @@ describe('★★ 30d610da - ROLE_CEILING keeps the keys the role can never hold'
     const bad = (await buy().catch((e: unknown) => e)) as ApiError;
     expect(bad.code).toBe('ROLE_CEILING');
     expect(bad.blocked).toBeUndefined();
+  });
+});
+
+describe('a `detail` sent as a sentence', () => {
+  it('reaches the error as detailText, and the rest of the body with it', async () => {
+    // The email template's test send: the provider's own refusal, in words.
+    respond(502, { error: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', detail: 'Mailbox unavailable' });
+
+    const api = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect(api.detailText).toBe('Mailbox unavailable');
+    expect(api.developerMessage).toBe('EMAIL_TEMPLATE_TEST_SEND_FAILED');
+    expect(api.failureDetail).toBeUndefined();
+  });
+
+  it('is absent when `detail` is a record', async () => {
+    respond(402, { failureCode: 'quantity_exceeds_maximum', detail: { max: 10 } });
+
+    const api = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect(api.detailText).toBeUndefined();
+    expect(api.failureDetail?.max).toBe(10);
+  });
+});
+
+describe('★★ db73826b - NOTHING_FOUND names the kinds a file had that were already learned', () => {
+  it('`{ error, code, skipped }` → code and skipped, through the real client; a bad one costs only itself', async () => {
+    respond(422, {
+      error: 'That file could not be used',
+      code: 'NOTHING_FOUND',
+      skipped: { policies: ['returns', 'shipping'] },
+    });
+    const caught = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect(caught.code).toBe('NOTHING_FOUND');
+    expect(caught.skipped).toEqual({ policies: ['returns', 'shipping'] });
+    respond(422, { error: 'x', code: 'NOTHING_FOUND', skipped: 'returns' });
+    const bad = (await buy().catch((e: unknown) => e)) as ApiError;
+    expect(bad.code).toBe('NOTHING_FOUND');
+    expect(bad.skipped).toBeUndefined();
   });
 });

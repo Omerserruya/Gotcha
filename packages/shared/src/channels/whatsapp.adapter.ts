@@ -568,6 +568,20 @@ function extractWhatsAppContent(msg: any): NormalizedInboundMessage["content"] {
           title: msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || "",
         },
       };
+    // A tap on a TEMPLATE's quick-reply button (a campaign's, or GOTCHA's own
+    // approval request) is type "button", not "interactive" (2026-11-02). It
+    // used to fall to the default case, so "Button tapped" never saw a
+    // template's buttons.
+    case "button":
+      return {
+        type: "interactive",
+        text: "",
+        interactiveReply: {
+          type: "button",
+          payload: msg.button?.payload || "",
+          title: msg.button?.text || "",
+        },
+      };
     case "image":
       return {
         type: "image",
@@ -633,53 +647,85 @@ function extractWhatsAppContent(msg: any): NormalizedInboundMessage["content"] {
           : `${cards[0].name || "[Contact]"} +${cards.length - 1}`;
       return { type: "contact", text: summary, contacts: cards };
     }
-    default: {
-      // A type this adapter does not model. Two very different things land
-      // here and both used to be reduced to a placeholder string:
-      //
-      //   * `unsupported` - Meta itself could not represent the message. It
-      //     sends NO content and an `errors[]` array saying why. That array is
-      //     the only explanation that will ever exist for this message, and
-      //     dropping it left a support question permanently unanswerable.
-      //   * everything else Meta may add later (revoke, edit, reaction, …).
-      //
-      // The reason travels on the content so the worker can persist it. The
-      // body stays a readable placeholder, because an agent still has to see
-      // that something arrived.
-      const errors = Array.isArray((msg as any).errors)
-        ? ((msg as any).errors as Array<Record<string, unknown>>).map((e) => ({
-            code: typeof e?.code === "number" ? e.code : undefined,
-            title: typeof e?.title === "string" ? e.title : undefined,
-            message: typeof e?.message === "string" ? e.message : undefined,
-            details:
-              typeof (e as any)?.error_data?.details === "string"
-                ? (e as any).error_data.details
-                : typeof e?.details === "string"
-                  ? (e.details as string)
-                  : undefined,
-          }))
-        : [];
-
-      const providerType = String(msg.type || "unknown");
-      // Loud, and untruncated. The 500-char cap on the payload log is what
-      // made the last one undiagnosable.
-      console.warn(
-        `[whatsapp] message type "${providerType}" is not modelled; wamid=${msg.id ?? "?"} errors=${JSON.stringify(errors)} raw=${JSON.stringify(msg).slice(0, 2000)}`,
-      );
-
-      return {
-        type: "text",
-        text: `[${providerType} message]`,
-        unsupported: { providerType, errors, raw: msg },
-      };
+    case "edit": {
+      // The customer edited an earlier message: its new text is the customer's
+      // latest words. An edit with no text (a caption on media, a type Meta
+      // adds later) is kept as unmodelled, below.
+      const edit = (msg as any).edit;
+      const inner = edit?.message;
+      const text = typeof inner?.text?.body === "string" ? inner.text.body.trim() : "";
+      if (inner?.type === "text" && text) {
+        const original = typeof edit?.original_message_id === "string" ? edit.original_message_id : null;
+        return { type: "text", text, edited: { originalExternalId: original } };
+      }
+      return unmodelled(msg);
     }
+    default:
+      return unmodelled(msg);
   }
+}
+
+function unmodelled(msg: any): NormalizedInboundMessage["content"] {
+  // A type this adapter does not model. Two very different things land
+  // here and both used to be reduced to a placeholder string:
+  //
+  //   * `unsupported` - Meta itself could not represent the message. It
+  //     sends NO content and an `errors[]` array saying why. That array is
+  //     the only explanation that will ever exist for this message, and
+  //     dropping it left a support question permanently unanswerable.
+  //   * everything else Meta may add later (revoke, edit, reaction, …).
+  //
+  // The reason travels on the content so the worker can persist it. The
+  // body stays a readable placeholder, because an agent still has to see
+  // that something arrived.
+  const errors = Array.isArray((msg as any).errors)
+    ? ((msg as any).errors as Array<Record<string, unknown>>).map((e) => ({
+        code: typeof e?.code === "number" ? e.code : undefined,
+        title: typeof e?.title === "string" ? e.title : undefined,
+        message: typeof e?.message === "string" ? e.message : undefined,
+        details:
+          typeof (e as any)?.error_data?.details === "string"
+            ? (e as any).error_data.details
+            : typeof e?.details === "string"
+              ? (e.details as string)
+              : undefined,
+      }))
+    : [];
+
+  const providerType = String(msg.type || "unknown");
+  // Loud, and untruncated. The 500-char cap on the payload log is what
+  // made the last one undiagnosable.
+  console.warn(
+    `[whatsapp] message type "${providerType}" is not modelled; wamid=${msg.id ?? "?"} errors=${JSON.stringify(errors)} raw=${JSON.stringify(msg).slice(0, 2000)}`,
+  );
+
+  return {
+    type: "text",
+    text: `[${providerType} message]`,
+    unsupported: { providerType, errors, raw: msg },
+  };
 }
 
 // ─── Outbound Adapter ────────────────────────────────────────
 
 export const whatsAppOutboundAdapter: OutboundAdapter = {
   channel: "WHATSAPP",
+
+  // The typing indicator is part of the read receipt on WhatsApp Cloud API: the message is marked read too.
+  async sendTypingIndicator(credentials, accountExternalId, _recipientId, inboundExternalMessageId): Promise<boolean> {
+    if (!inboundExternalMessageId) return false;
+    try {
+      await axios.post(
+        `${WA_API_URL}/${accountExternalId}/messages`,
+        { messaging_product: "whatsapp", status: "read", message_id: inboundExternalMessageId, typing_indicator: { type: "text" } },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[whatsapp] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
 
   async sendTextMessage(
     credentials: ChannelCredentials,
@@ -725,6 +771,34 @@ export const whatsAppOutboundAdapter: OutboundAdapter = {
           interactive: {
             type: "button", body: { text: formatWhatsAppText(bodyText) },
             action: { buttons: buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
+          },
+        },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+      );
+      return response.data?.messages?.[0]?.id || null;
+    } catch (err: any) {
+      throw new ChannelSendError(buildWaSendError(err));
+    }
+  },
+
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // WhatsApp: one URL button alone (interactive cta_url); reply buttons go through sendInteractiveMessage.
+    const links = buttons.filter((b) => b.type === "url" && b.url);
+    if (links.length !== 1 || buttons.length !== 1) throw new Error("whatsapp_invalid_buttons: WhatsApp sends exactly one URL button, alone");
+    try {
+      const response = await axios.post(
+        `${WA_API_URL}/${accountExternalId}/messages`,
+        {
+          messaging_product: "whatsapp", to: recipientId, type: "interactive",
+          interactive: {
+            type: "cta_url", body: { text: formatWhatsAppText(bodyText) },
+            action: { name: "cta_url", parameters: { display_text: links[0].title.slice(0, 20), url: links[0].url } },
           },
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }

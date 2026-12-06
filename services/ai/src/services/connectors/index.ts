@@ -38,3 +38,6 @@ import "./aws-rds.adapter";
 import "./google-calendar.adapter";
 
 export { listAdapters, getAdapter, executeAdapterTool, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
+import "./baldar.adapter";
+import "./konimbo.adapter";
+import "./yaadpay.adapter";

@@ -221,7 +221,7 @@ export async function checkPaidAccess(query: PaidAccessQuery): Promise<PaidAcces
 
   let tenant: { status: string } | null = null;
   let subscription:
-    | { status: string; enforcementEnabled: boolean; trialEndsAt: Date | null; currentPeriodEnd: Date | null; planKey: string; planVersion: number }
+    | { status: string; enforcementEnabled: boolean; trialEndsAt: Date | null; currentPeriodEnd: Date | null; planKey: string; planVersion: number; chargeDateSetAt?: Date | null }
     | null = null;
 
   try {
@@ -242,6 +242,7 @@ export async function checkPaidAccess(query: PaidAccessQuery): Promise<PaidAcces
           currentPeriodEnd: sub.currentPeriodEnd,
           planKey: sub.planKey,
           planVersion: sub.planVersion,
+          chargeDateSetAt: (sub as any).chargeDateSetAt ?? null,
         }
       : null;
   } catch {
@@ -266,6 +267,11 @@ export async function checkPaidAccess(query: PaidAccessQuery): Promise<PaidAcces
   // at all is not a customer signing up, it is a tenant that should not be
   // served. And the blanket allow was reachable by background workers, which do
   // not pass through the HTTP matrix at all.
+  // A first charge date set in the console that has passed unpaid stops the AI whatever the organization's setup
+  // stage (2026-12-05, Omer): the account stays open, the AI does not run. Only with that explicit date.
+  if (subscription?.chargeDateSetAt && subscription.status === "TRIALING" && subscription.trialEndsAt && subscription.trialEndsAt <= now) {
+    return deny(mode, "trial_expired", { detail: subscription.trialEndsAt.toISOString() });
+  }
   if (tenant && tenant.status !== "ACTIVE") {
     return subscription ? ALLOW(mode) : deny(mode, "no_subscription");
   }

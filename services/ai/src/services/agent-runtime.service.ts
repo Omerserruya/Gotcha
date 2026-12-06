@@ -50,6 +50,8 @@ export type AgentRuntimeEvent =
   | { type: "tool_end"; toolCallId: string; name: string; ok: boolean; resultSummary: string; label: string }
   | { type: "plan_proposed"; approvalRequestId: string; summary: string; steps?: unknown[] }
   | { type: "awaiting_approval"; approvalRequestId: string; tool: string }
+  /** A live action proposed to the user (item 6): the stored block, confirmed or declined in the chat. */
+  | { type: "action_proposed"; toolCallId: string; block: unknown }
   | { type: "denied"; tool: string; reason: string }
   | { type: "round_end"; round: number; hadToolCalls: boolean }
   | { type: "done"; usage: { input_tokens: number; output_tokens: number; total_tokens: number }; rounds: number }
@@ -149,6 +151,8 @@ export async function runAgent(
     aiAgentId: input.aiAgentId ?? null,
     commerce,
     knowledge: !!input.operator.canReadKnowledge,
+    // Live actions are blocks of a saved Home answer: never offered where nothing saves them.
+    actionKinds: (input.surface ?? "command_bar") === "home" ? input.operator.actionKinds ?? [] : [],
   });
   input.onTools?.(tools.map((t: any) => String(t?.function?.name ?? "")).filter(Boolean));
 
@@ -286,6 +290,7 @@ export async function runAgent(
         userName: input.operator.userName,
         surface: input.surface ?? "command_bar",
         contextApprovalId: input.contextApprovalId,
+        actionKinds: (input.surface ?? "command_bar") === "home" ? input.operator.actionKinds ?? [] : [],
       });
       // Other words, same query (a default spelled out): the first card stands.
       const sourceKey = r.artifacts ? canonical((r.artifacts.source as any)?.query ?? null) : null;
@@ -316,6 +321,8 @@ export async function runAgent(
           approvalRequestId: r.sideEffect.approvalRequestId,
           tool: r.sideEffect.tool,
         };
+      } else if (r.sideEffect?.kind === "proposed_action") {
+        await onEvent({ type: "action_proposed", toolCallId: tc.id, block: r.sideEffect.block });
       } else if (r.sideEffect?.kind === "denied") {
         await onEvent({ type: "denied", tool: r.sideEffect.tool, reason: r.sideEffect.reason });
       }

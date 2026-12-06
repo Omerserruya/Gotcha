@@ -7,10 +7,10 @@ import { isApiError } from '@/api/client/api-error';
 import { isNotConfigured } from '@/api/client/not-configured';
 import { serverApi } from '@/api/client/server-api';
 import { integrationsSchema } from '@/api/contracts/integrations';
-import { integrationEndpoints } from '@/api/endpoints/registry';
+import { CONNECT_FLOWS, integrationEndpoints, type ConnectFlow } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
-import { credentialsFor } from './connect-form';
+import { configFor, credentialsFor } from './connect-form';
 import { OAUTH_HERE, SALESFORCE_HOSTS, storeAddressOf } from './oauth';
 import { signInIfSignedOut } from '@/api/client/signed-out';
 
@@ -23,7 +23,8 @@ export type ConnectResult =
        * `not_here` - this system connects at its provider (OAuth) or not by a
        * form at all; `entitlement` · `forbidden` · `failed`.
        */
-      readonly reason: 'missing' | 'not_here' | 'entitlement' | 'forbidden' | 'failed';
+      readonly reason:
+        'missing' | 'not_here' | 'entitlement' | 'forbidden' | 'unavailable' | 'failed';
     }
   /**
    * 422: the keys did not work; nothing was written. `code` says which way
@@ -44,6 +45,17 @@ const VALIDATION_CODES = {
 } as const;
 export type ValidationCode = (typeof VALIDATION_CODES)[keyof typeof VALIDATION_CODES];
 
+/**
+ * The backend's sentence for the merchant, never a code. An adapter's own
+ * refusal can reach the 422 as `invalid_token` or `baldar_400: ...`
+ * (e6e18f94); those read as the form's own "didn't accept those details".
+ */
+function merchantSentence(text: string | undefined): string | null {
+  const t = text?.trim() ?? '';
+  if (t === '' || /^[a-z][a-z0-9]*(_[a-z0-9]+)+(:|$)/.test(t)) return null;
+  return t;
+}
+
 function validationCodeOf(code: string | undefined): ValidationCode | null {
   return code && Object.hasOwn(VALIDATION_CODES, code)
     ? VALIDATION_CODES[code as keyof typeof VALIDATION_CODES]
@@ -60,6 +72,8 @@ function validationCodeOf(code: string | undefined): ValidationCode | null {
 export async function connectIntegration(
   slug: string,
   values: Readonly<Record<string, string>>,
+  /** The catalogue's `configFields`, typed (Konimbo's store address). */
+  configValues: Readonly<Record<string, string>> = {},
 ): Promise<ConnectResult> {
   const api = serverApi();
   try {
@@ -74,11 +88,14 @@ export async function connectIntegration(
     }
     const credentials = credentialsFor(entry.authSchema.fields, values);
     if (credentials === null) return { ok: false, reason: 'missing' };
+    // `?? []`: an entry read without the contract (or before configFields) has none.
+    const config = configFor(entry.authSchema.configFields ?? [], configValues);
+    if (config === null) return { ok: false, reason: 'missing' };
 
     await api.post({
       endpoint: integrationEndpoints.connect(slug),
       payload: z.object({ id: z.string() }),
-      body: { credentials },
+      body: Object.keys(config).length > 0 ? { credentials, config } : { credentials },
     });
     revalidatePath('/[locale]/(app)/studio/capabilities', 'page');
     revalidatePath('/[locale]/(app)/settings/systems', 'page');
@@ -87,13 +104,20 @@ export async function connectIntegration(
     await signInIfSignedOut(cause);
     logger.warn('capabilities.connect_failed', { slug, cause });
     if (isApiError(cause)) {
+      // Baldar and Konimbo (Backend 2026-11-27): a refused token or an
+      // unreachable server is 400 invalid_credentials; its `detail` is a code, never shown.
+      if (cause.status === 400 && cause.developerMessage === 'invalid_credentials') {
+        return { ok: false, reason: 'validation', code: 'credentials_invalid', message: null };
+      }
       if (cause.status === 400) return { ok: false, reason: 'missing' };
+      // Ours, not the merchant's (KONIMBO_WEBHOOK_BASE_MISSING): "not right now, we're on it".
+      if (cause.status === 503) return { ok: false, reason: 'unavailable' };
       if (cause.status === 422) {
         return {
           ok: false,
           reason: 'validation',
           code: validationCodeOf(cause.code),
-          message: cause.userMessage?.trim() || null,
+          message: merchantSentence(cause.userMessage),
         };
       }
       if (cause.status === 402) return { ok: false, reason: 'entitlement' };
@@ -123,14 +147,21 @@ export type OAuthStart =
  * is connected until the person approves there; the way back lands on this
  * system's screen with `connected=1` or `error=<code>`.
  */
-export async function startOAuth(slug: string, loginHost?: string): Promise<OAuthStart> {
+export async function startOAuth(
+  slug: string,
+  loginHost?: string,
+  /** Where the way back lands: Studio (default) or onboarding's step 2. */
+  flow: ConnectFlow = 'redesign_studio',
+): Promise<OAuthStart> {
   if (!OAUTH_HERE[slug]) return { ok: false, reason: 'not_here' };
+  // A server action's arguments are the browser's to send: only a flow we name.
+  if (!isConnectFlow(flow)) return { ok: false, reason: 'failed' };
   if (loginHost !== undefined && (slug !== 'salesforce' || !SALESFORCE_HOSTS.includes(loginHost))) {
     return { ok: false, reason: 'failed' };
   }
   try {
     const { url } = await serverApi().get({
-      endpoint: integrationEndpoints.oauthInit(slug, loginHost),
+      endpoint: integrationEndpoints.oauthInit(slug, loginHost, flow),
       payload: z.object({ url: z.string().url() }),
       raw: true,
     });
@@ -194,12 +225,16 @@ export type WooStart =
   | { readonly ok: false; readonly reason: 'invalid_store' | 'forbidden' | 'failed' };
 
 /** B: WooCommerce through the store's own approval page. Nothing is connected before it. */
-export async function startWooOAuth(raw: string): Promise<WooStart> {
+export async function startWooOAuth(
+  raw: string,
+  flow: ConnectFlow = 'redesign_studio',
+): Promise<WooStart> {
+  if (!isConnectFlow(flow)) return { ok: false, reason: 'failed' };
   const storeUrl = storeAddressOf(raw, process.env.NODE_ENV === 'production');
   if (!storeUrl) return { ok: false, reason: 'invalid_store' };
   try {
     const { url } = await serverApi().get({
-      endpoint: integrationEndpoints.wooOAuthInit(storeUrl),
+      endpoint: integrationEndpoints.wooOAuthInit(storeUrl, flow),
       payload: z.object({ url: z.string().url() }),
       raw: true,
     });
@@ -218,4 +253,8 @@ export async function startWooOAuth(raw: string): Promise<WooStart> {
     }
     return { ok: false, reason: 'failed' };
   }
+}
+
+function isConnectFlow(flow: unknown): flow is ConnectFlow {
+  return (CONNECT_FLOWS as readonly unknown[]).includes(flow);
 }

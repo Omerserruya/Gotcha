@@ -13,9 +13,10 @@
  * `ChannelAccount` is tenant-scoped. The platform number belongs to no tenant,
  * and giving it a row under some tenant id would put it in every query that
  * lists "your channels" - including the ones a merchant sees and the ones
- * billing counts. It is deployment configuration, so it lives in the
- * environment, and `getPlatformWhatsAppSender()` returns null when it is absent
- * rather than falling back to a tenant's number. There is no fallback on
+ * billing counts. Since 2026-11-15 it lives in its own table
+ * (platform_whatsapp_senders, set by a SYSTEM_ADMIN in the console) with the
+ * env pair as the fallback, and `getPlatformWhatsAppSender()` returns null when
+ * neither is set rather than falling back to a tenant's number. There is no fallback on
  * purpose: sending a platform alert from a merchant's number is the failure this
  * module exists to prevent, so it must never be the degraded path.
  *
@@ -49,100 +50,112 @@
  * comment wrong.
  * ════════════════════════════════════════════════════════════════════════════
  */
-export type TemplateLocale = "en" | "he";
+// The definitions live in @chatcenter/shared (platform-templates.ts) since
+// 2026-11-15, so auth's console routes read the same ones; re-exported here so
+// every existing import keeps working.
+import {
+  resolvePlatformWhatsAppSender,
+  platformTemplateSendable,
+  markPlatformTokenInvalid,
+  TEMPLATE_LOCALES,
+  PLATFORM_TEMPLATES,
+  APPROVAL_REVIEW_TEMPLATE,
+  VERIFICATION_TEMPLATE_NAME,
+  type TemplateLocale,
+  type PlatformTemplate,
+} from "@chatcenter/shared";
+export { TEMPLATE_LOCALES, PLATFORM_TEMPLATES, APPROVAL_REVIEW_TEMPLATE, VERIFICATION_TEMPLATE_NAME };
+export type { TemplateLocale, PlatformTemplate };
 
-/** The languages a platform notification can be sent in. */
-export const TEMPLATE_LOCALES: readonly TemplateLocale[] = ["en", "he"];
+/** The opt-in code (AUTHENTICATION): the code as the body parameter and as the copy-code button's. */
+export function verificationComponents(code: string): any[] {
+  return [
+    { type: "body", parameters: [{ type: "text", text: code }] },
+    { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: code }] },
+  ];
+}
 
-export interface PlatformTemplate {
-  /**
-   * The name registered with Meta. Sent verbatim; a mismatch is a send failure,
-   * not a fallback.
-   */
-  name: string;
-  /**
-   * The submitted body per language, with `{{1}}`-style placeholders.
-   *
-   * Kept here to be reviewable against the Meta console, and to make the
-   * parameter count checkable rather than remembered.
-   */
-  body: Record<TemplateLocale, string>;
-  /** How many body parameters the template takes, derived from the text. */
-  parameterCount: number;
+const CHANNEL_NAME: Record<TemplateLocale, Record<string, string>> = {
+  en: { WHATSAPP: "WhatsApp", INSTAGRAM: "Instagram", FACEBOOK: "Messenger", WEBCHAT: "the website chat", SHOPIFY_LIVE_CHAT: "the store chat", EMAIL: "email", SMS: "SMS", VOICE: "a phone call" },
+  he: { WHATSAPP: "וואטסאפ", INSTAGRAM: "אינסטגרם", FACEBOOK: "מסנג'ר", WEBCHAT: "צ'אט האתר", SHOPIFY_LIVE_CHAT: "צ'אט החנות", EMAIL: "מייל", SMS: "SMS", VOICE: "שיחת טלפון" },
+};
+const channelName = (ch: unknown, locale: TemplateLocale) =>
+  CHANNEL_NAME[locale][String(ch ?? "").toUpperCase()] ?? (locale === "he" ? "אחד הערוצים" : "a channel");
+const clip = (v: unknown, n = 60) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+/**
+ * The share of the AI Units used, as billing sends it: `pct` (the usage
+ * threshold route, the same key the in-app and email texts read). This read
+ * `percent` and `threshold`, which nothing sends, so every WhatsApp alert said
+ * 80 whatever the real number was (2026-11-22). 80, the lowest threshold, only
+ * when the event carries no usable number at all.
+ */
+function usedPercent(data: Record<string, unknown>): number {
+  const n = Math.round(Number(data.pct ?? data.percent ?? data.threshold));
+  return Number.isFinite(n) && n > 0 ? n : 80;
 }
 
 /**
- * One template per notification event that may be delivered on WhatsApp.
- *
- * ★ KEYED BY EVENT TYPE ON PURPOSE. An event offered on the WhatsApp column
- * with no template here cannot be delivered outside the 24-hour window, so
- * `templateFor()` returning null is what a caller must check BEFORE offering
- * the channel - the same shape as a tool that must not be surfaced when it
- * cannot execute.
+ * The body parameters for an event, in the recipient's language. Never the
+ * customer's personal data: a channel, a number, an action's name.
  */
-export const PLATFORM_TEMPLATES: Record<string, PlatformTemplate> = {
-  "tool.approval_required": {
-    name: "gotcha_approval_required",
-    body: {
-      en: "An action is waiting for your approval in GOTCHA: {{1}}. Open the app to review and decide.",
-      he: "פעולה ממתינה לאישור שלך ב-GOTCHA: {{1}}. פתחו את האפליקציה כדי לבדוק ולהחליט.",
-    },
-    parameterCount: 1,
-  },
-  "conversation.escalated": {
-    name: "gotcha_conversation_escalated",
-    body: {
-      en: "A conversation was passed to a person in GOTCHA and is waiting: {{1}}.",
-      he: "שיחה הועברה לטיפול אנושי ב-GOTCHA וממתינה: {{1}}.",
-    },
-    parameterCount: 1,
-  },
-  "tool.action_failed": {
-    name: "gotcha_action_failed",
-    body: {
-      en: "An action your AI employee tried to take did not complete: {{1}}. Open GOTCHA to see what happened.",
-      he: "פעולה שהעובד ה-AI שלכם ניסה לבצע לא הושלמה: {{1}}. היכנסו ל-GOTCHA כדי לראות מה קרה.",
-    },
-    parameterCount: 1,
-  },
-  "credit.threshold": {
-    name: "gotcha_credit_low",
-    body: {
-      en: "You have used {{1}}% of your AI credit for this period. Open GOTCHA to review or top up.",
-      he: "השתמשתם ב-{{1}}% מקרדיט ה-AI לתקופה הזו. היכנסו ל-GOTCHA כדי לבדוק או לטעון.",
-    },
-    parameterCount: 1,
-  },
-  "credit.exhausted": {
-    name: "gotcha_credit_exhausted",
-    body: {
-      en: "Your AI credit for this period is used up, so your AI employees have stopped replying. Open GOTCHA to top up.",
-      he: "קרדיט ה-AI לתקופה הזו נגמר, ולכן העובדים ה-AI הפסיקו לענות. היכנסו ל-GOTCHA כדי לטעון.",
-    },
-    // No parameter: the message is the same every time it fires, and a number
-    // in it would only ever be 100.
-    parameterCount: 0,
-  },
-};
+export function templateParams(eventType: string, data: Record<string, unknown>, locale: TemplateLocale): string[] {
+  switch (eventType) {
+    case "tool.approval_required": return [clip(data.toolLabel ?? data.tool, 60) || (locale === "he" ? "פעולה" : "an action")];
+    case "conversation.escalated": {
+      const reason = clip(data.reason, 60);
+      return [`${channelName(data.channel, locale)}${reason ? `, ${reason}` : ""}`];
+    }
+    case "tool.action_failed": return [clip(data.toolLabel ?? data.tool ?? data.action, 60) || (locale === "he" ? "פעולה" : "an action")];
+    case "credit.threshold": return [String(usedPercent(data))];
+    case "credit.exhausted": return [];
+    case "conversation.waiting": return [String(Math.max(1, Math.round(Number(data.minutes) || 1))), channelName(data.channel, locale)];
+    default: return [];
+  }
+}
 
 export interface PlatformSender {
   /** The phone number id Meta sends from. */
   externalId: string;
   accessToken: string;
+  /** "db": the console's number; "env": the deployment's env pair. */
+  source: "db" | "env";
 }
 
 /**
  * GOTCHA's own sending number, or null when the deployment has none.
  *
+ * Since 2026-11-15 the console's number (platform_whatsapp_senders) wins and
+ * the env pair is the fallback; see packages/shared/src/whatsapp/platform-sender.ts.
+ *
  * Null is a real answer and must not be worked around. A caller that cannot get
  * a platform sender must skip WhatsApp and say so - never borrow the tenant's
  * channel, which is the failure this module exists to prevent.
  */
-export function getPlatformWhatsAppSender(): PlatformSender | null {
-  const externalId = (process.env.PLATFORM_WHATSAPP_PHONE_NUMBER_ID ?? "").trim();
-  const accessToken = (process.env.PLATFORM_WHATSAPP_ACCESS_TOKEN ?? "").trim();
-  if (!externalId || !accessToken) return null;
-  return { externalId, accessToken };
+export async function getPlatformWhatsAppSender(): Promise<PlatformSender | null> {
+  const s = await resolvePlatformWhatsAppSender();
+  return s ? { externalId: s.externalId, accessToken: s.accessToken, source: s.source } : null;
+}
+
+/**
+ * The platform sender for one template, or null when it may not send it now:
+ * no number, or (for the console's number) the template is not APPROVED in
+ * both languages or its alert is switched off. `governedBy` is the alert whose
+ * switch applies (null for the verification code, which has none).
+ */
+export async function platformSenderFor(templateKey: string, governedBy: string | null): Promise<PlatformSender | null> {
+  const sender = await getPlatformWhatsAppSender();
+  if (!sender) return null;
+  const gate = await platformTemplateSendable(templateKey, governedBy, sender.source);
+  return gate.ok ? sender : null;
+}
+
+/**
+ * A send from the platform number failed: when the console's token is dead,
+ * the row becomes TOKEN_INVALID so the console says so and sends stop.
+ */
+export async function notePlatformSendFailure(sender: PlatformSender, err: unknown): Promise<void> {
+  if (sender.source === "db") await markPlatformTokenInvalid(err).catch(() => false);
 }
 
 /** The template for an event, or null when that event has none. */
@@ -153,20 +166,22 @@ export function templateFor(eventType: string): PlatformTemplate | null {
 /**
  * Whether an event can be delivered on WhatsApp at all.
  *
- * Both halves are required: a template AND a configured platform number.
- * Reported as a reason rather than a boolean, because "we have no number yet"
- * and "this event has no template" need different sentences and neither should
- * surface as a silently missing notification.
+ * All are required: a template, a platform number, and for the console's
+ * number the template APPROVED in both languages with its alert switched on.
+ * Reported as a reason rather than a boolean, because each needs its own
+ * sentence and none should surface as a silently missing notification.
  */
 export type WhatsAppReadiness =
   | { ready: true; template: PlatformTemplate; sender: PlatformSender }
-  | { ready: false; reason: "no_platform_number" | "no_template_for_event" };
+  | { ready: false; reason: "no_platform_number" | "no_template_for_event" | "alert_disabled" | "template_not_approved" };
 
-export function whatsAppReadiness(eventType: string): WhatsAppReadiness {
+export async function whatsAppReadiness(eventType: string): Promise<WhatsAppReadiness> {
   const template = templateFor(eventType);
   if (!template) return { ready: false, reason: "no_template_for_event" };
-  const sender = getPlatformWhatsAppSender();
+  const sender = await getPlatformWhatsAppSender();
   if (!sender) return { ready: false, reason: "no_platform_number" };
+  const gate = await platformTemplateSendable(eventType, eventType, sender.source);
+  if (!gate.ok) return { ready: false, reason: gate.reason };
   return { ready: true, template, sender };
 }
 
@@ -177,19 +192,32 @@ export function whatsAppReadiness(eventType: string): WhatsAppReadiness {
  * parameter mismatch with a generic failure, so a caller would learn only that
  * "WhatsApp failed" - and the count is knowable here, before the request.
  */
-export function buildComponents(template: PlatformTemplate, params: string[]): any[] {
+export function buildComponents(
+  template: PlatformTemplate,
+  params: string[],
+  buttons: { urlSuffix?: string; quickReplyPayloads?: string[] } = {},
+): any[] {
   if (params.length !== template.parameterCount) {
     throw new Error(
       `template ${template.name} takes ${template.parameterCount} parameter(s), received ${params.length}`,
     );
   }
-  if (template.parameterCount === 0) return [];
-  return [
+  const out: any[] = template.parameterCount === 0 ? [] : [
     {
       type: "body",
       parameters: params.map((text) => ({ type: "text", text })),
     },
   ];
+  if (template.urlButton) {
+    if (!buttons.urlSuffix) throw new Error(`template ${template.name} needs its URL button's suffix`);
+    out.push({ type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: buttons.urlSuffix }] });
+  }
+  if (template.quickReplies) {
+    const payloads = buttons.quickReplyPayloads ?? [];
+    if (payloads.length !== template.quickReplies) throw new Error(`template ${template.name} takes ${template.quickReplies} quick-reply payload(s)`);
+    payloads.forEach((payload, i) => out.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload }] }));
+  }
+  return out;
 }
 
 /**

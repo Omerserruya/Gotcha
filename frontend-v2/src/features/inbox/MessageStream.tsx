@@ -1,4 +1,6 @@
+import { Check, CheckCheck, Clock } from 'lucide-react';
 import { getFormatter, getTranslations } from 'next-intl/server';
+import type { ReactNode } from 'react';
 
 import {
   quotedState,
@@ -18,8 +20,12 @@ import styles from './Inbox.module.css';
 import { ContactCards, LocationCard, MessageMedia, ProductCards } from './MessageMedia';
 import { isLocationMessage, isPlaceholderCaption, mediaKind, quoteOf } from './media';
 import { ReplyButton } from './ReplyButton';
+import { SwipeReply } from './SwipeReply';
 import { STREAM_SCROLLER } from './stream-scroller';
+import { sendFailure } from './send-failure';
+import { streamUndelivered } from './undelivered';
 import { plainDashes } from '@/lib/plain-dashes';
+import { LinkedText } from '@/design-system/primitives/text/LinkedText';
 import { UserText } from '@/design-system/primitives/text/UserText';
 
 /**
@@ -44,18 +50,21 @@ import { UserText } from '@/design-system/primitives/text/UserText';
 export async function MessageStream({
   messages,
   channel,
+  variant,
 }: {
   /** `null` when the read failed. Never an empty conversation. */
   readonly messages: readonly InboxMessage[] | null;
   /** Drives nothing here yet; carried so the caller cannot forget it exists. */
   readonly channel: string | null;
+  /** The phone app's look (`/m`); the same messages, drawn its way. */
+  readonly variant?: 'phone';
 }) {
   const t = await getTranslations('inbox');
   const format = await getFormatter();
 
   if (messages === null) {
     return (
-      <div className={styles.stream} data-testid="stream-unavailable">
+      <div className={styles.stream} data-variant={variant} data-testid="stream-unavailable">
         <p className={styles.note}>{t('stream.unavailable')}</p>
       </div>
     );
@@ -63,49 +72,98 @@ export async function MessageStream({
 
   if (messages.length === 0) {
     return (
-      <div className={styles.stream} data-testid="stream-empty">
+      <div className={styles.stream} data-variant={variant} data-testid="stream-empty">
         <p className={styles.note}>{t('stream.empty')}</p>
       </div>
     );
   }
 
+  /*
+   * The phone's day chips ("Today", "Yesterday", a date) where the day turns,
+   * as a chat draws them. The website's stream reads the time on each message.
+   */
+  const dayStarts = new Map<string, string>();
+  if (variant === 'phone') {
+    const dayOf = (at: Date) =>
+      format.dateTime(at, { year: 'numeric', month: '2-digit', day: '2-digit' });
+    const now = new Date();
+    const today = dayOf(now);
+    const yesterday = dayOf(new Date(now.getTime() - 86_400_000));
+    let last: string | null = null;
+    for (const message of messages) {
+      const at = new Date(message.createdAt);
+      if (Number.isNaN(at.getTime())) continue;
+      const day = dayOf(at);
+      if (day === last) continue;
+      last = day;
+      dayStarts.set(
+        message.id,
+        day === today
+          ? t('stream.day.today')
+          : day === yesterday
+            ? t('stream.day.yesterday')
+            : format.dateTime(at, { day: 'numeric', month: 'long' }),
+      );
+    }
+  }
+
+  /*
+   * W1: a web chat that moved to WhatsApp reads as ONE thread - the web rows
+   * (originChannel "WEBCHAT"), the divider, then WhatsApp. In such a thread
+   * the divider says the move; an old linked pair keeps its own line.
+   */
+  const merged = messages.some((m) => m.originChannel === 'WEBCHAT');
+
   return (
     <ol
       className={styles.stream}
+      data-variant={variant}
       data-testid="message-stream"
       data-channel={channel ?? 'unknown'}
       /* What `StreamPin` scrolls to the latest message. */
       {...{ [STREAM_SCROLLER]: '' }}
     >
-      {messages.map((message) => {
-        /*
-         * ════════════════════════════════════════════════════════════════
-         * ★★ A COLLEAGUE'S ACTION IS NOT A MESSAGE, AND NOT THE CUSTOMER'S
-         * ════════════════════════════════════════════════════════════════
-         * `createSystemMessage` writes `direction: "INBOUND"` with an empty
-         * body, so a claim, a transfer and a return to the AI all arrive
-         * looking like the customer sent nothing. Rendered as a bubble they
-         * sit on the customer's side of the thread and read as theirs.
-         *
-         * A divider instead: no side, no timestamp bubble, and it names who
-         * did what. This is the visible consequence of the three buttons
-         * below the stream - pressing "take control" writes one of these.
-         */
-        const systemEvent = systemEventOf(message);
-        if (systemEvent) {
-          return (
-            <li
-              key={message.id}
-              className={styles.divider}
-              data-testid={`system-${message.id}`}
-              data-event={systemEvent}
-            >
-              <span className={styles.dividerText}>{systemDivider(t, message, systemEvent)}</span>
-            </li>
-          );
-        }
+      {messages.map((message) => [
+        variant === 'phone' && dayStarts.has(message.id) ? (
+          <li
+            key={`day-${message.id}`}
+            className={styles.dayChip}
+            data-testid={`day-${message.id}`}
+          >
+            {dayStarts.get(message.id)}
+          </li>
+        ) : null,
+        ((): ReactNode => {
+          /*
+           * ════════════════════════════════════════════════════════════════
+           * ★★ A COLLEAGUE'S ACTION IS NOT A MESSAGE, AND NOT THE CUSTOMER'S
+           * ════════════════════════════════════════════════════════════════
+           * `createSystemMessage` writes `direction: "INBOUND"` with an empty
+           * body, so a claim, a transfer and a return to the AI all arrive
+           * looking like the customer sent nothing. Rendered as a bubble they
+           * sit on the customer's side of the thread and read as theirs.
+           *
+           * A divider instead: no side, no timestamp bubble, and it names who
+           * did what. This is the visible consequence of the three buttons
+           * below the stream - pressing "take control" writes one of these.
+           */
+          const systemEvent = systemEventOf(message);
+          if (systemEvent) {
+            return (
+              <li
+                key={message.id}
+                className={styles.divider}
+                data-testid={`system-${message.id}`}
+                data-event={systemEvent}
+              >
+                <span className={styles.dividerText}>
+                  {systemDivider(t, message, systemEvent, merged)}
+                </span>
+              </li>
+            );
+          }
 
-        /*
+          /*
           ════════════════════════════════════════════════════════════════
           ★★ A REACTION IS NOT A MESSAGE, AND IT ARRIVES AS ONE
           ════════════════════════════════════════════════════════════════
@@ -124,29 +182,29 @@ export async function MessageStream({
           Inbound only, and not by restraint: `whatsAppOutboundAdapter` has
           no reaction send, so there is nothing a picker could call.
         */
-        const reaction = reactionOf(message);
-        if (reaction) {
-          const target = resolveExternal(reaction.toExternalId, messages);
-          const preview = target ? target.body.trim().slice(0, 40) : '';
-          return (
-            <li
-              key={message.id}
-              className={styles.reaction}
-              data-testid={`reaction-${message.id}`}
-              data-kind={reaction.kind}
-            >
-              {reaction.kind === 'removed'
-                ? t('stream.reaction.removed')
-                : preview !== ''
-                  ? t('stream.reaction.toMessage', { emoji: reaction.emoji, preview })
-                  : t('stream.reaction.toEarlier', { emoji: reaction.emoji })}
-            </li>
-          );
-        }
+          const reaction = reactionOf(message);
+          if (reaction) {
+            const target = resolveExternal(reaction.toExternalId, messages);
+            const preview = target ? target.body.trim().slice(0, 40) : '';
+            return (
+              <li
+                key={message.id}
+                className={styles.reaction}
+                data-testid={`reaction-${message.id}`}
+                data-kind={reaction.kind}
+              >
+                {reaction.kind === 'removed'
+                  ? t('stream.reaction.removed')
+                  : preview !== ''
+                    ? t('stream.reaction.toMessage', { emoji: reaction.emoji, preview })
+                    : t('stream.reaction.toEarlier', { emoji: reaction.emoji })}
+              </li>
+            );
+          }
 
-        const type = renderableType(message);
-        const quoted = quotedState(message);
-        /*
+          const type = renderableType(message);
+          const quoted = quotedState(message);
+          /*
           ★ AND ANYTHING ELSE THE PROVIDER COULD NOT GIVE US PROPERLY.
           `[revoke message]`, `[edit message]`, `[unsupported message]` - an
           agent reading a bracketed token cannot tell whether it is the
@@ -154,25 +212,27 @@ export async function MessageStream({
           can honestly do: for every type but `reaction`, we do not know what
           happened.
         */
-        const unsupported = unsupportedType(message);
-        /*
-         * Did any branch above draw the message's content? Recognising a
-         * type and rendering it are different things, and only the second
-         * one means the agent can see what was sent.
-         */
-        const products = message.metadata?.commerce?.products.length ?? 0;
-        const rendered =
-          products > 0 ||
-          mediaKind(message) !== null ||
-          (message.metadata?.contacts?.length ?? 0) > 0 ||
-          isLocationMessage(message);
-        return (
-          <li
-            key={message.id}
-            className={styles.message}
-            data-testid={`message-${message.id}`}
-            data-direction={message.direction}
-            /*
+          const unsupported = unsupportedType(message);
+          /* Meta's "unsupported": the reason in plain words, by its code; an album's part softly. */
+          const undelivered = streamUndelivered(message, messages);
+          /*
+           * Did any branch above draw the message's content? Recognising a
+           * type and rendering it are different things, and only the second
+           * one means the agent can see what was sent.
+           */
+          const products = message.metadata?.commerce?.products.length ?? 0;
+          const rendered =
+            products > 0 ||
+            mediaKind(message) !== null ||
+            (message.metadata?.contacts?.length ?? 0) > 0 ||
+            isLocationMessage(message);
+          return (
+            <li
+              key={message.id}
+              className={styles.message}
+              data-testid={`message-${message.id}`}
+              data-direction={message.direction}
+              /*
               ★ THE TYPE WE COULD ACCOUNT FOR, OR NOTHING.
               `messageType` is an unconstrained String - the observed values
               are whatever writers have written. `renderableType` returns
@@ -180,45 +240,54 @@ export async function MessageStream({
               than a wrong one: a styling hook that said "system" for the
               next type somebody adds would mislabel it silently.
             */
-            {...(type ? { 'data-type': type } : {})}
-          >
-            {/*
+              {...(type ? { 'data-type': type } : {})}
+            >
+              {/*
               ★★ 02 DRAWS THE BUBBLE AND ITS TIME LINE AS TWO THINGS: the
               message in a card, and `09:12 · Support AI · read` underneath it
               in the open. The time was inside the bubble, so every message
               carried a footer 02 does not have.
             */}
-            <div className={styles.bubble}>
-              {/*
+              <div className={styles.bubble}>
+                {/* The phone names who answered at the top of the bubble, as the design does. */}
+                {variant === 'phone' && senderLabel(message) !== null ? (
+                  <span
+                    className={styles.bubbleBy}
+                    data-gotcha={senderLabel(message) === 'GOTCHA' ? '' : undefined}
+                  >
+                    {senderLabel(message)}
+                  </span>
+                ) : null}
+                {/*
               ★★ THE QUOTE ITSELF, FROM THE REPLY. 02 draws who said it and a
               line of what they said, inside the bubble above the reply.
               `replyTo` travels with the message, so the quote shows whether
               or not the quoted message is on this page.
             */}
-              {message.replyTo ? (
-                <div className={styles.quote} data-testid={`quote-${message.id}`}>
-                  <span className={styles.quoteWho}>
-                    {message.replyTo.direction === 'INBOUND'
-                      ? t('stream.quote.customer')
-                      : (senderLabel(message.replyTo) ?? t('stream.quote.team'))}
-                  </span>
-                  <span className={styles.quoteText}>
-                    {(() => {
-                      // The adapter's filler ("[Image]") is not what they wrote: say what it was.
-                      const quoted = quoteOf(message.replyTo);
-                      return quoted === null ? (
-                        t('stream.quote.noText')
-                      ) : 'text' in quoted ? (
-                        <UserText>{quoted.text}</UserText>
-                      ) : (
-                        t(`stream.quote.kind.${quoted.kind}`)
-                      );
-                    })()}
-                  </span>
-                </div>
-              ) : null}
+                {message.replyTo ? (
+                  <div className={styles.quote} data-testid={`quote-${message.id}`}>
+                    <span className={styles.quoteWho}>
+                      {message.replyTo.direction === 'INBOUND'
+                        ? t('stream.quote.customer')
+                        : (senderLabel(message.replyTo) ?? t('stream.quote.team'))}
+                    </span>
+                    <span className={styles.quoteText}>
+                      {(() => {
+                        // The adapter's filler ("[Image]") is not what they wrote: say what it was.
+                        const quoted = quoteOf(message.replyTo);
+                        return quoted === null ? (
+                          t('stream.quote.noText')
+                        ) : 'text' in quoted ? (
+                          <UserText>{quoted.text}</UserText>
+                        ) : (
+                          t(`stream.quote.kind.${quoted.kind}`)
+                        );
+                      })()}
+                    </span>
+                  </div>
+                ) : null}
 
-              {/*
+                {/*
               ★★ A REPLY WHOSE QUOTE WE NEVER STORED IS STILL A REPLY.
               `replyToMessageId` can fail to resolve - the quoted message may
               predate GOTCHA or have been deleted - while
@@ -226,40 +295,40 @@ export async function MessageStream({
               nothing would lose the fact that the customer was answering
               something, which is often what makes the message legible.
             */}
-              {quoted === 'unresolved' ? (
-                <p className={styles.quoted} data-testid={`quoted-missing-${message.id}`}>
-                  {t('stream.quotedMissing')}
-                </p>
-              ) : null}
+                {quoted === 'unresolved' ? (
+                  <p className={styles.quoted} data-testid={`quoted-missing-${message.id}`}>
+                    {t('stream.quotedMissing')}
+                  </p>
+                ) : null}
 
-              {/*
+                {/*
                 ★ The attachment itself, as 02 draws it - a photo to see, a voice
                 note to play, a file to download - or, when it could not be
                 fetched, a sentence saying so. (Was "A photo." in words.)
               */}
-              <MessageMedia message={message} t={(key, values) => t(`stream.${key}`, values)} />
-              <ContactCards message={message} t={(key) => t(`stream.${key}`)} />
-              <LocationCard message={message} t={(key) => t(`stream.${key}`)} />
-              <ProductCards
-                message={message}
-                t={(key) => t(`stream.${key}`)}
-                money={(amount, currency) => {
-                  const n = Number(amount);
-                  if (!Number.isFinite(n)) return amount;
-                  if (!currency) return format.number(n, { maximumFractionDigits: 2 });
-                  try {
-                    return format.number(n, {
-                      style: 'currency',
-                      currency,
-                      maximumFractionDigits: 2,
-                    });
-                  } catch {
-                    return format.number(n, { maximumFractionDigits: 2 });
-                  }
-                }}
-              />
+                <MessageMedia message={message} t={(key, values) => t(`stream.${key}`, values)} />
+                <ContactCards message={message} t={(key) => t(`stream.${key}`)} />
+                <LocationCard message={message} t={(key) => t(`stream.${key}`)} />
+                <ProductCards
+                  message={message}
+                  t={(key) => t(`stream.${key}`)}
+                  money={(amount, currency) => {
+                    const n = Number(amount);
+                    if (!Number.isFinite(n)) return amount;
+                    if (!currency) return format.number(n, { maximumFractionDigits: 2 });
+                    try {
+                      return format.number(n, {
+                        style: 'currency',
+                        currency,
+                        maximumFractionDigits: 2,
+                      });
+                    } catch {
+                      return format.number(n, { maximumFractionDigits: 2 });
+                    }
+                  }}
+                />
 
-              {/*
+                {/*
               ════════════════════════════════════════════════════════════════
               ★★ "NOTHING TO SHOW" IS ABOUT WHAT WE RENDERED, NOT ABOUT THE
                  TYPE BEING UNRECOGNISED
@@ -274,46 +343,59 @@ export async function MessageStream({
               no body and no branch - location, template, interactive,
               system, and whatever is added next - lands here and says so.
             */}
-              {unsupported !== null ? (
-                <p className={styles.mediaNote} data-testid={`unsupported-${message.id}`}>
-                  {t('stream.unsupported', { type: unsupported })}
-                </p>
-              ) : products === 0 && message.body.trim() !== '' && !isPlaceholderCaption(message) ? (
-                /* With cards drawn, the body is their plain-text fallback: not said twice. */
-                /* Isolated: a customer writes in their language, not the page's. */
-                <p className={styles.body}>
-                  {/* Our side's words (the AI's, mostly): plain hyphens. The customer's are theirs. */}
-                  <UserText>
-                    {message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body}
-                  </UserText>
-                </p>
-              ) : !rendered ? (
-                <p className={styles.mediaNote} data-testid={`unknown-${message.id}`}>
-                  {t('stream.unknownType')}
-                </p>
-              ) : null}
-            </div>
+                {undelivered !== null ? (
+                  <p className={styles.mediaNote} data-testid={`undelivered-${message.id}`}>
+                    {t(`stream.undelivered.${undelivered}`)}
+                  </p>
+                ) : unsupported !== null ? (
+                  <p className={styles.mediaNote} data-testid={`unsupported-${message.id}`}>
+                    {t('stream.unsupported', { type: unsupported })}
+                  </p>
+                ) : products === 0 &&
+                  message.body.trim() !== '' &&
+                  !isPlaceholderCaption(message) ? (
+                  /* With cards drawn, the body is their plain-text fallback: not said twice. */
+                  /* Isolated: a customer writes in their language, not the page's. */
+                  <p className={styles.body}>
+                    {/* Our side's words (the AI's, mostly): plain hyphens. The customer's are theirs. */}
+                    {/* Links open, said in a few words, on both sides (Omer, 29.11). */}
+                    <LinkedText
+                      text={
+                        message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body
+                      }
+                    />
+                  </p>
+                ) : !rendered ? (
+                  <p className={styles.mediaNote} data-testid={`unknown-${message.id}`}>
+                    {t('stream.unknownType')}
+                  </p>
+                ) : null}
+                {variant === 'phone' ? (
+                  <PhoneStamp message={message} format={format} t={t} />
+                ) : null}
+              </div>
 
-            <p className={styles.meta}>
-              <time dateTime={message.createdAt}>
-                {format.dateTime(new Date(message.createdAt), {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  /* 02 writes `09:12` in both languages; see the queue's time. */
-                  hour12: false,
-                })}
-              </time>
-              {/* 02's middle slot - "Support AI" - when there is a name to put there. */}
-              {senderLabel(message) === null ? null : (
-                <span data-testid={`sender-${message.id}`}>{senderLabel(message)}</span>
-              )}
-              {/*
+              {variant === 'phone' && deliveryOf(message) !== 'failed' ? null : (
+                <p className={styles.meta}>
+                  <time dateTime={message.createdAt}>
+                    {format.dateTime(new Date(message.createdAt), {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      /* 02 writes `09:12` in both languages; see the queue's time. */
+                      hour12: false,
+                    })}
+                  </time>
+                  {/* 02's middle slot - "Support AI" - when there is a name to put there. */}
+                  {senderLabel(message) === null ? null : (
+                    <span data-testid={`sender-${message.id}`}>{senderLabel(message)}</span>
+                  )}
+                  {/*
                 ★ THE CUSTOMER READ IT. Labelled as theirs, because the same
                 word means the agent's queue elsewhere in this product and
                 collapsing them would empty a queue as customers open their
                 phones.
               */}
-              {/*
+                  {/*
                 ══════════════════════════════════════════════════════════════
                 ★★ A FAILED MESSAGE USED TO RENDER AS NOTHING AT ALL
                 ══════════════════════════════════════════════════════════════
@@ -332,69 +414,90 @@ export async function MessageStream({
                 this is the one field where the reassuring default would tell
                 somebody a customer has their answer.
               */}
-              {(() => {
-                const delivery = deliveryOf(message);
-                if (delivery === null) return null;
-                if (delivery === 'read')
-                  return <span data-testid={`read-${message.id}`}>{t('stream.customerRead')}</span>;
-                if (delivery === 'delivered')
-                  return (
-                    <span data-testid={`delivered-${message.id}`}>{t('stream.delivered')}</span>
-                  );
-                if (delivery === 'failed')
-                  return (
-                    <span className={styles.streamFailed} data-testid={`failed-${message.id}`}>
-                      {/*
+                  {(() => {
+                    const delivery = deliveryOf(message);
+                    if (delivery === null) return null;
+                    if (delivery === 'read')
+                      return (
+                        <span data-testid={`read-${message.id}`}>{t('stream.customerRead')}</span>
+                      );
+                    if (delivery === 'delivered')
+                      return (
+                        <span data-testid={`delivered-${message.id}`}>{t('stream.delivered')}</span>
+                      );
+                    if (delivery === 'failed')
+                      return (
+                        <span className={styles.streamFailed} data-testid={`failed-${message.id}`}>
+                          {/*
                         ★ The window's two refusals are said in words (Backend
                           47e376a4): the reason is the 24 hours, not a fault.
                       */}
-                      {message.metadata?.sendError?.type === 'TEMPLATE_REQUIRED'
-                        ? t('stream.failedTemplateRequired')
-                        : message.metadata?.sendError?.type === 'REPLY_WINDOW_CLOSED'
-                          ? t('stream.failedWindowClosed')
-                          : t('stream.failed')}
-                    </span>
-                  );
-                if (delivery === 'sent')
-                  return <span data-testid={`sent-${message.id}`}>{t('stream.sent')}</span>;
-                if (delivery === 'pending')
-                  return <span data-testid={`pending-${message.id}`}>{t('stream.pending')}</span>;
-                return (
-                  <span data-testid={`delivery-unknown-${message.id}`}>
-                    {t('stream.deliveryUnknown')}
-                  </span>
-                );
-              })()}
-            </p>
+                          {/* And Meta's refusal of a file's format, by its code (`sendFailure`). */}
+                          {t(`stream.${sendFailure(message)}`)}
+                        </span>
+                      );
+                    if (delivery === 'sent')
+                      return <span data-testid={`sent-${message.id}`}>{t('stream.sent')}</span>;
+                    if (delivery === 'pending')
+                      return (
+                        <span data-testid={`pending-${message.id}`}>{t('stream.pending')}</span>
+                      );
+                    return (
+                      <span data-testid={`delivery-unknown-${message.id}`}>
+                        {t('stream.deliveryUnknown')}
+                      </span>
+                    );
+                  })()}
+                </p>
+              )}
 
-            {/*
+              {/*
               ★ 02's hover bar, with Reply - the one of its four actions with
                 a backend. The target is described here, where the quote's
                 words already are, so the composer can show what is being
                 answered before anything is sent.
             */}
-            <ReplyButton
-              target={{
-                id: message.id,
-                who:
-                  message.direction === 'INBOUND'
-                    ? t('stream.quote.customer')
-                    : (senderLabel(message) ?? t('stream.quote.team')),
-                preview: (() => {
-                  const quoted = quoteOf(message);
-                  return quoted === null
-                    ? t('stream.quote.noText')
-                    : 'text' in quoted
-                      ? quoted.text.slice(0, 140)
-                      : t(`stream.quote.kind.${quoted.kind}`);
-                })(),
-              }}
-              label={t('stream.reply')}
-              description={t('stream.replyTo')}
-            />
-          </li>
-        );
-      })}
+              {/*
+                W1: a website row merged into the WhatsApp thread is not in
+                this conversation - the send route refuses a quote of it
+                (400, Backend). No Reply on it.
+              */}
+              {message.originChannel
+                ? null
+                : (() => {
+                    const target = {
+                      id: message.id,
+                      who:
+                        message.direction === 'INBOUND'
+                          ? t('stream.quote.customer')
+                          : (senderLabel(message) ?? t('stream.quote.team')),
+                      preview: (() => {
+                        const quoted = quoteOf(message);
+                        return quoted === null
+                          ? t('stream.quote.noText')
+                          : 'text' in quoted
+                            ? quoted.text.slice(0, 140)
+                            : t(`stream.quote.kind.${quoted.kind}`);
+                      })(),
+                    };
+                    /*
+                      The phone has no hover bar: the message is swiped to
+                      reply, WhatsApp's way (SwipeReply, 2026-11-24).
+                    */
+                    return variant === 'phone' ? (
+                      <SwipeReply target={target} />
+                    ) : (
+                      <ReplyButton
+                        target={target}
+                        label={t('stream.reply')}
+                        description={t('stream.replyTo')}
+                      />
+                    );
+                  })()}
+            </li>
+          );
+        })(),
+      ])}
     </ol>
   );
 }
@@ -412,7 +515,10 @@ function systemDivider(
   t: Awaited<ReturnType<typeof getTranslations<'inbox'>>>,
   message: InboxMessage,
   event: SystemEvent | 'other',
+  merged = false,
 ): string {
+  // The one divider of a merged web-to-WhatsApp thread (Backend W1).
+  if (event === 'continued_from_website' && merged) return t('stream.system.moved_to_whatsapp');
   if (event === 'ai_bot_escalation') {
     const reason = escalationReasonOf(message);
     return reason
@@ -433,4 +539,54 @@ function systemDivider(
     from: message.metadata?.fromAgentName ?? '',
     to: message.metadata?.toAgentName ?? '',
   });
+}
+
+/**
+ * The phone's time and delivery, inside the bubble at its end: `09:41` and a
+ * tick - one for sent, two for delivered, two in colour once the customer read
+ * it, a clock while it is on its way. A failure is not a tick: it is said in
+ * words under the bubble, where the website says it.
+ */
+function PhoneStamp({
+  message,
+  format,
+  t,
+}: {
+  readonly message: InboxMessage;
+  readonly format: Awaited<ReturnType<typeof getFormatter>>;
+  readonly t: Awaited<ReturnType<typeof getTranslations<'inbox'>>>;
+}) {
+  const delivery = message.direction === 'OUTBOUND' ? deliveryOf(message) : null;
+  return (
+    <span className={styles.bubbleStamp}>
+      <time dateTime={message.createdAt}>
+        {format.dateTime(new Date(message.createdAt), {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })}
+      </time>
+      {delivery === 'read' ? (
+        <span className={styles.bubbleTick} data-read="">
+          <CheckCheck aria-hidden size={14} strokeWidth={2} />
+          <span className="srOnly">{t('stream.customerRead')}</span>
+        </span>
+      ) : delivery === 'delivered' ? (
+        <span className={styles.bubbleTick}>
+          <CheckCheck aria-hidden size={14} strokeWidth={2} />
+          <span className="srOnly">{t('stream.delivered')}</span>
+        </span>
+      ) : delivery === 'sent' ? (
+        <span className={styles.bubbleTick}>
+          <Check aria-hidden size={14} strokeWidth={2} />
+          <span className="srOnly">{t('stream.sent')}</span>
+        </span>
+      ) : delivery === 'pending' ? (
+        <span className={styles.bubbleTick}>
+          <Clock aria-hidden size={12} strokeWidth={2} />
+          <span className="srOnly">{t('stream.pending')}</span>
+        </span>
+      ) : null}
+    </span>
+  );
 }

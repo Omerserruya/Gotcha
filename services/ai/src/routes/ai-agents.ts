@@ -1,4 +1,8 @@
+import { escalationMessageFor } from "../services/ai-agent-defaults";
+import { businessLanguage } from "../services/business-language";
 import { Router, Request, Response } from "express";
+import { continueAvailability, readWhatsappContinue, parseWhatsappContinue } from "../services/whatsapp-continue.service";
+import { readOrderVerification, parseOrderVerification, orderVerificationAvailability } from "../services/order-verification.service";
 import { Prisma } from "@prisma/client";
 import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboardingOrActiveTenant, requirePermissionOrRole, requireEntitlement, requireCapacity, defaultIntegrationAccess, validateIntegrationAccess, integrationAccessChoices, readAgentToolLevels, writeAgentToolLevel, stricterLevel, allowedEmployeeLevels, writeAudit, AuditAction, normalizeGuardrails, readGuardrails, GuardrailsError, type ToolLevel } from "@chatcenter/shared";
 import { listWorkspaceTools } from "./tool-permissions";
@@ -8,7 +12,8 @@ import { answerReadinessQuestion, ReadinessAnswerError, MAX_QUESTION } from "../
 import { GapAnswerError, MAX_ANSWER } from "../services/knowledge-gap-answer.service";
 import { readQuestionSet } from "../services/agent-readiness.service";
 import { readerLocale } from "../lib/reader-locale";
-import { whereEmployeeAnswers } from "../services/employee-reach.service";
+import { whereEmployeeAnswers, routingAutomations } from "../services/employee-reach.service";
+import { grantConnectedSafeTools } from "../services/agent-builder.service";
 
 /**
  * Columns that still exist but are no longer part of the API. `channels`
@@ -29,6 +34,7 @@ import { loadToolGrants, deriveAllowedOperations } from "../services/agent-loop/
 import { ensureCapabilitiesRegistered, describeAllWorlds } from "../services/capability-plane";
 import { withoutWideDashes } from "../lib/wide-dash";
 import { readReadinessStatus } from "../services/readiness-status";
+import { styleCustomerAddress } from "../services/reply-style-check.service";
 
 const router = Router();
 
@@ -208,6 +214,8 @@ router.get("/", authenticate, resolveTenant, requireActiveTenant(), requirePermi
         // Always a list ([] when there are none): the employee's own rules (B4).
         customGuardrails: readGuardrails(agent.customGuardrails),
         knowledgeSources: agent.knowledgeBases.map((ak: any) => ak.knowledgeBase),
+        // As on the one-employee read: the profile reads the employee from this list (Frontend, 2026-11-29).
+        customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",
         toolCount,
         departmentName: agent.departmentId ? deptById.get(agent.departmentId) ?? null : null,
         lastTestedAt: sandbox ? (sandbox.lastMessageAt ?? sandbox.updatedAt) : null,
@@ -435,6 +443,11 @@ router.get("/:id", authenticate, resolveTenant, requireActiveTenant(), requirePe
     const calendarCapability = await computeCalendarCapability(req.tenantId! as string, agent.id);
     // Is the readiness report being made now? Read, never guessed (H7).
     const readiness = await readReadinessStatus(req.tenantId! as string, agent.id).catch(() => null);
+    // "Offer to continue on WhatsApp" (2026-11-27, item E): the setting and whether the workspace can do it.
+    const whatsappContinueAvailable = await continueAvailability(req.tenantId! as string).then(({ ok, why }) => (ok ? { ok } : { ok, why })).catch(() => ({ ok: false, why: "unavailable" }));
+    // Order verification by code (2026-12-04): the setting, and what carries the code (the WhatsApp template's
+    // state, submitted from the templates screen; email until it is approved).
+    const orderVerificationAvailable = await orderVerificationAvailability(req.tenantId! as string).catch(() => ({ whatsapp: null, email: true as const }));
 
     res.json({
       data: {
@@ -448,6 +461,12 @@ router.get("/:id", authenticate, resolveTenant, requireActiveTenant(), requirePe
         readinessStartedAt: readiness?.startedAt ?? null,
         readinessFinishedAt: readiness?.finishedAt ?? null,
         readinessError: readiness?.error ?? null,
+        whatsappContinue: readWhatsappContinue((agent as any).interactiveMessages),
+        whatsappContinueAvailable,
+        orderVerification: readOrderVerification((agent as any).interactiveMessages),
+        orderVerificationAvailable,
+        // How it speaks to the customer (style.customerAddress, 2026-11-29): read here, so no client parses style.
+        customerAddress: styleCustomerAddress((agent as any).style) ?? "neutral",
       },
     });
   } catch (err) {
@@ -474,6 +493,27 @@ function requiresFunnel(role: string | undefined | null): boolean {
 //   requireCapacity("limit:ai_employees") - is there headroom under the limit?
 // Both return a structured 402 the frontend can act on. Hiding the "New
 // employee" button is not enforcement; this is.
+/** The hire sheet's bound on an employee's name (HireSheet maxLength). */
+const MAX_AGENT_NAME = 120;
+
+/**
+ * An employee's name as the hire and a rename store it: trimmed, never empty,
+ * at most MAX_AGENT_NAME. Returns the name, or the 400 body that refuses it.
+ */
+function checkAgentName(raw: unknown): { name: string } | { refusal: Record<string, unknown> } {
+  const name = typeof raw === "string" ? raw.trim() : "";
+  if (name && name.length <= MAX_AGENT_NAME) return { name };
+  return {
+    refusal: {
+      error: name ? `The name is longer than ${MAX_AGENT_NAME} characters` : "A name is required",
+      field: "name",
+      code: "INVALID_NAME",
+      reason: name ? "too_long" : "empty",
+      max: MAX_AGENT_NAME,
+    },
+  };
+}
+
 router.post(
   "/",
   authenticate,
@@ -488,7 +528,7 @@ router.post(
   async (req: Request, res: Response) => {
   try {
     const {
-      name, role, description, avatarColor, status,
+      role, description, avatarColor, status,
       tone, languages, style, escalationRules,
       interactiveMessages, systemPrompt, model, provider,
       temperature, maxTokens, identity, goals, toneConfig,
@@ -499,10 +539,14 @@ router.post(
       knowledgeBaseIds, toolIds, integrationAccess,
     } = req.body;
 
-    if (!name) {
-      res.status(400).json({ error: "Name is required" });
+    // The hire sheet's rules, kept by the API too: trimmed, never empty, at
+    // most MAX_AGENT_NAME. A blank or 5000-character name was stored as sent.
+    const checkedName = checkAgentName(req.body?.name);
+    if ("refusal" in checkedName) {
+      res.status(400).json(checkedName.refusal);
       return;
     }
+    const name = checkedName.name;
 
     // The employee's own rules: a list of text within the limits, or refused (B4).
     let rules: string[] | null = null;
@@ -577,7 +621,9 @@ router.post(
         escalationRules: escalationRules || [],
         interactiveMessages: interactiveMessages || {},
         systemPrompt: systemPrompt || "",
-        model: model || getDefaultModel(),
+        // No per-employee model (Omer, 2026-11-11): every employee runs on the
+        // platform model; a "model" in the body is ignored.
+        model: "default",
         provider: provider || "openai",
         temperature: temperature ?? 0.7,
         maxTokens: maxTokens ?? 1024,
@@ -589,7 +635,8 @@ router.post(
         maxAutonomousMessages: maxAutonomousMessages ?? 30,
         maxAutonomousMinutes: maxAutonomousMinutes ?? 15,
         confidenceThreshold: confidenceThreshold ?? 0.6,
-        escalationMessage: escalationMessage || "Let me connect you with a team member who can help further.",
+        // The owner's own text as written; with none, the default in the business's language.
+        escalationMessage: escalationMessage || escalationMessageFor(await businessLanguage(req.tenantId! as string).catch(() => "en" as const)),
         conversationFlow: conversationFlow || null,
         customGuardrails: rules && rules.length ? rules : Prisma.DbNull,
         departmentId: departmentId || null,
@@ -613,7 +660,12 @@ router.post(
       });
     }
 
-    // Assign tools
+    // Assign tools: the ones named, else the same day-one defaults the hiring
+    // builder grants (safe tools of connected integrations).
+    if (!Array.isArray(toolIds)) {
+      const n = await grantConnectedSafeTools(req.tenantId! as string, agent.id);
+      console.log(`[ai-agents] created ${agent.id} with ${n} default tool permission(s)`);
+    }
     if (toolIds && Array.isArray(toolIds)) {
       // toolIds are TenantTool IDs
       await prisma.agentToolPermission.createMany({
@@ -730,7 +782,9 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     const AGENT_EDITABLE_FIELDS = [
       "name", "role", "avatarColor", "status", "tone", "languages", "style",
       "escalationRules", "interactiveMessages", "systemPrompt",
-      "model", "provider", "temperature",
+      // No model field: every employee runs on the platform model (2026-11-11);
+      // a client still sending one is ignored, not refused.
+      "provider", "temperature",
       "maxTokens", "persona", "identity", "goals", "toneConfig", "behavioral",
       "salesContext", "goal", "successCriteria", "maxAutonomousMessages",
       "maxAutonomousMinutes", "confidenceThreshold", "escalationMessage",
@@ -741,6 +795,18 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     const updateData: Record<string, any> = {};
     for (const k of AGENT_EDITABLE_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(bodySrc, k)) updateData[k] = bodySrc[k];
+    }
+
+    // The name keeps the hire's rules on a rename: trimmed, never empty, at
+    // most MAX_AGENT_NAME (HireSheet's limit). An empty name was stored as
+    // sent, and the inbox and routing showed an employee with no name.
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "name")) {
+      const checked = checkAgentName(bodySrc.name);
+      if ("refusal" in checked) {
+        res.status(400).json(checked.refusal);
+        return;
+      }
+      updateData.name = checked.name;
     }
 
     // "Says it's AI when asked" (A3b): a boolean kept inside persona, merged so
@@ -758,6 +824,65 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
     } else if (updateData.persona && typeof updateData.persona === "object" && !Array.isArray(updateData.persona) && !("disclosesAi" in updateData.persona)) {
       const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { persona: true } }))?.persona as any;
       if (prev && typeof prev.disclosesAi === "boolean") updateData.persona = { ...updateData.persona, disclosesAi: prev.disclosesAi };
+    }
+
+    // "Offer to continue on WhatsApp" (2026-11-27, item E): kept inside interactiveMessages, merged so an
+    // interactiveMessages edit that does not mention it keeps it, and a partial body of only this works.
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "whatsappContinue")) {
+      const parsed = parseWhatsappContinue(bodySrc.whatsappContinue);
+      if (!parsed.ok) { res.status(400).json({ error: parsed.error, field: "whatsappContinue", code: "INVALID_WHATSAPP_CONTINUE" }); return; }
+      const current = updateData.interactiveMessages === undefined
+        ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages
+        : updateData.interactiveMessages;
+      const base = current && typeof current === "object" && !Array.isArray(current) ? (current as Record<string, unknown>) : {};
+      updateData.interactiveMessages = { ...base, whatsappContinue: parsed.value };
+    } else if (updateData.interactiveMessages && typeof updateData.interactiveMessages === "object" && !Array.isArray(updateData.interactiveMessages) && !("whatsappContinue" in updateData.interactiveMessages)) {
+      const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages as any;
+      if (prev?.whatsappContinue) updateData.interactiveMessages = { ...updateData.interactiveMessages, whatsappContinue: prev.whatsappContinue };
+    }
+
+    // Order verification by code (2026-12-04): kept inside interactiveMessages beside whatsappContinue, merged the
+    // same way (a body of only this works; an interactiveMessages edit that does not mention it keeps it).
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "orderVerification")) {
+      const parsed = parseOrderVerification(bodySrc.orderVerification);
+      if (!parsed.ok) { res.status(400).json({ error: parsed.error, field: "orderVerification", code: "INVALID_ORDER_VERIFICATION" }); return; }
+      const current = updateData.interactiveMessages === undefined
+        ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages
+        : updateData.interactiveMessages;
+      const base = current && typeof current === "object" && !Array.isArray(current) ? (current as Record<string, unknown>) : {};
+      updateData.interactiveMessages = { ...base, orderVerification: parsed.value };
+    } else if (updateData.interactiveMessages && typeof updateData.interactiveMessages === "object" && !Array.isArray(updateData.interactiveMessages) && !("orderVerification" in updateData.interactiveMessages)) {
+      const prev = (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { interactiveMessages: true } }))?.interactiveMessages as any;
+      if (prev?.orderVerification) updateData.interactiveMessages = { ...updateData.interactiveMessages, orderVerification: prev.orderVerification };
+    }
+
+    // "How it speaks to the customer" (2026-11-29, Frontend's ask): style.customerAddress, merged so a body of only this
+    // works, and a style edit that does not mention it keeps it. "neutral" or null takes it out (the neutral default).
+    const styleObject = (v: unknown): Record<string, unknown> => {
+      let x: any = v;
+      if (typeof x === "string") { try { x = JSON.parse(x); } catch { x = null; } }
+      return x && typeof x === "object" && !Array.isArray(x) ? { ...x } : {};
+    };
+    if (Object.prototype.hasOwnProperty.call(bodySrc, "customerAddress")) {
+      const ca = bodySrc.customerAddress;
+      if (ca !== null && ca !== "feminine" && ca !== "neutral") {
+        res.status(400).json({ error: 'customerAddress must be "feminine", "neutral" or null', field: "customerAddress", code: "INVALID_CUSTOMER_ADDRESS" });
+        return;
+      }
+      const current = updateData.style === undefined
+        ? (await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { style: true } }))?.style
+        : updateData.style;
+      const next = styleObject(current);
+      // "neutral" is kept as the owner's choice (it overrides an address learned from the business's people, Omer
+      // 2026-11-30); null clears the choice, so the learned one applies.
+      if (ca === "feminine" || ca === "neutral") next.customerAddress = ca; else delete next.customerAddress;
+      updateData.style = next;
+    } else if (updateData.style !== undefined) {
+      const sent = styleObject(updateData.style);
+      if (!("customerAddress" in sent)) {
+        const prev = styleObject((await prisma.aIAgent.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! as string }, select: { style: true } }))?.style);
+        if (prev.customerAddress === "feminine") updateData.style = { ...sent, customerAddress: "feminine" };
+      }
     }
 
     // The employee's own rules (B4): a list of text within the limits; a string
@@ -1198,7 +1323,9 @@ router.get("/:id/reachability", authenticate, resolveTenant, requireActiveTenant
     const reachable = nodes.some((n) => {
       const routeType = n?.data?.routeType ?? "agent";
       return routeType === "agent" && n?.data?.targetId === agent.id;
-    });
+    }) || (await routingAutomations(req.tenantId! as string)).some((a) =>
+      // An automation's "hand to AI" to this employee (2026-10-22).
+      a.nodes.some((n) => n?.type === "hand_to_ai" && n?.data?.aiAgentId === agent.id));
     // Where it answers, per channel the workspace has (the playbook decides;
     // AIAgent.channels is display-only and does not).
     const channels = await whereEmployeeAnswers(req.tenantId! as string, agent.id);

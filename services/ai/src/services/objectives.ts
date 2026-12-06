@@ -61,6 +61,8 @@ export interface ObjectiveModule {
   blockPassiveClose: boolean;
   /** The tool whose success truly completes this objective, if any. */
   completionTool?: string;
+  /** Other tools whose success completes it just the same (another store's search). */
+  completionToolAlternatives?: string[];
   /**
    * When true, this objective is NOT complete until its `completionTool` has
    * actually SUCCEEDED this conversation - having the required INFO is not
@@ -226,11 +228,14 @@ const PRODUCT_RECOMMENDATION: ObjectiveModule = {
   mission: "Understand what the customer wants, then search the connected store and show REAL products with exact links.",
   requiredInformation: [
     { key: "product_category", label: "what kind of product", importance: "required", priority: 1, sourceHints: ["category", "product", "item"] },
-    { key: "budget", label: "approximate budget", importance: "required", priority: 2, sourceHints: ["budget", "price"] },
-    { key: "riding_style", label: "general use / style", importance: "required", priority: 3, sourceHints: ["use", "style", "terrain"] },
+    // Budget and use are never required in a shop (2026-10-25, eval R1): a
+    // named product, a size or a colour is enough to search and show, and
+    // "מה התקציב?" after every answer was the first thing that read as a bot.
+    { key: "budget", label: "approximate budget", importance: "preferred", priority: 2, sourceHints: ["budget", "price"] },
+    { key: "riding_style", label: "general use / style", importance: "preferred", priority: 3, sourceHints: ["use", "style", "terrain"] },
   ],
   completionCriteria: [
-    "The minimum criteria (category, budget, use) are known",
+    "What kind of product they want is known",
     "A real catalog search executed and real candidates were shown with exact links",
   ],
   nextStepLogic:
@@ -238,6 +243,9 @@ const PRODUCT_RECOMMENDATION: ObjectiveModule = {
   failureCriteria: ["Presented generic/imaginary products as store inventory", "Kept asking questions when enough info existed to search"],
   blockPassiveClose: true,
   completionTool: "shopify.search_products",
+  // Any connected store's search: on a WooCommerce store this objective could
+  // never complete, so the engine kept collecting (2026-10-25).
+  completionToolAlternatives: ["search_products", "woocommerce.list_products"],
   // The search IS the outcome: stay active until a real catalog search runs, so
   // the resolver keeps demanding "search now" rather than clarifying forever.
   requiresActionSuccess: true,
@@ -421,7 +429,8 @@ export function commitObjective(
   };
 }
 
-function objectiveComplete(
+/** Exported for tests. */
+export function objectiveComplete(
   obj: ObjectiveModule,
   prospectState: ProspectState,
   factText: string,
@@ -443,7 +452,7 @@ function objectiveComplete(
   // when the agent can't perform the action (falls through to info-complete so a
   // non-bookable agent never stalls).
   if (obj.requiresActionSuccess && canCompleteActions && obj.completionTool) {
-    return completedActionTools.includes(obj.completionTool);
+    return [obj.completionTool, ...(obj.completionToolAlternatives ?? [])].some((t) => completedActionTools.includes(t));
   }
   // Info-mandatory objectives: complete when every required field is present.
   const ledger = computeKnowledgeLedger(obj.requiredInformation, factText);
@@ -1074,11 +1083,17 @@ export function isNonAdvancingReply(reply: string | null | undefined): boolean {
 
 // Genuine customer farewell → a close is legitimate, do NOT force a regenerate.
 // Note: "לא" / "no" is NOT a farewell - it's a non-answer the agent must lead past.
-const CUSTOMER_FAREWELL = /\b(bye|goodbye|that'?s all|thanks,? bye|no thanks)\b|ביי|להתראות|יום טוב|תודה רבה ביי|סגור תודה|זהו תודה/i;
+// Hebrew alternatives as whole words: "גרביים" (socks) contains "ביי", and "יש
+// גרביים?" was read as a goodbye (eval e6 A05: answered "בכיף 🙂").
+const CUSTOMER_FAREWELL = /\b(bye|goodbye|that'?s all|thanks,? bye|no thanks)\b|(?<![\u0590-\u05FF])(?:ביי|להתראות|יום טוב|תודה רבה ביי|סגור תודה|זהו תודה)(?![\u0590-\u05FF])/i;
+
+// A bare thank-you closes the exchange too (2026-10-25, eval E04): after
+// "תודה רבה!" the gate forced another question. A human says "בכיף 🙂" and stops.
+const BARE_THANKS = /^\s*(?:(?:ממש |אחלה |מעולה,? |סבבה,? |סופר )?תודה(?: רבה| ענקית| לך| לכם)?|thanks?(?: a lot| so much)?|thank you(?: so much)?|ty)[\s!.,🙏❤️🙂😊🌸]*$/iu;
 
 export function customerIsClosing(lastCustomerMessage: string | null | undefined): boolean {
   if (!lastCustomerMessage) return false;
-  return CUSTOMER_FAREWELL.test(lastCustomerMessage);
+  return CUSTOMER_FAREWELL.test(lastCustomerMessage) || BARE_THANKS.test(lastCustomerMessage);
 }
 
 /**
@@ -1101,4 +1116,16 @@ export function buildCloserCorrective(status: ObjectiveStatus): string {
     `(2) then make ONE genuine, natural move toward the objective - ${obj.nextStepLogic} ` +
     `Lead the conversation. Reply in the customer's language. One move only.`
   );
+}
+
+/**
+ * A shopping turn under a support persona (2026-11-02): for THIS turn the
+ * objective is PRODUCT_RECOMMENDATION, so the model searches and shows rather
+ * than asking for [issue, environment]. Turn-level only: the committed goal
+ * (and the snapshot persisted for the next turn) stays the persona's, so an
+ * issue raised later is handled as support. Other personas are untouched.
+ */
+export function shoppingTurnObjective<S extends ObjectiveStatus | null>(status: S, shopping: boolean): S | ObjectiveStatus {
+  if (!shopping || !status || status.objective.id !== "RESOLVE_ISSUE") return status;
+  return { objective: PRODUCT_RECOMMENDATION, stepIndex: 0, chain: ["PRODUCT_RECOMMENDATION"], missingRequired: [] };
 }

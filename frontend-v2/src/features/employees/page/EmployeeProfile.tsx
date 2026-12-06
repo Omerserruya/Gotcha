@@ -5,6 +5,7 @@ import { useState, useTransition, type ReactNode } from 'react';
 
 import { humaniseCode } from '@/api/contracts/capabilities';
 import {
+  CUSTOMER_ADDRESSES,
   accessState,
   EMPLOYEE_TONES,
   type Employee,
@@ -12,7 +13,7 @@ import {
 } from '@/api/contracts/employees';
 import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
 import tab from '@/features/skills/EmployeeSkills.module.css';
-import { useRouter } from '@/i18n/navigation';
+import { Link, useRouter } from '@/i18n/navigation';
 import { typedDir } from '@/lib/typed-dir';
 
 import { saveEmployeeEdits, type EmployeeEditResult } from '../actions';
@@ -22,12 +23,16 @@ import {
   draftOf,
   editPatch,
   limitsProblem,
+  MAX_NAME,
   MAX_RULE_LABEL,
+  nameProblem,
   rulesProblem,
+  whatsappProblem,
   type ProfileDraft,
 } from './profile-plan';
 import { EmployeeLimits } from './EmployeeLimits';
 import { HandoverRules } from './HandoverRules';
+import { OrderVerification } from './OrderVerification';
 import styles from './EmployeePage.module.css';
 import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
 
@@ -35,9 +40,11 @@ import { EmployeeToolLevels, type ToolLevelRow } from './EmployeeToolLevels';
  * The employee page's Profile tab (Omer, 2026-10-13, E3/E6): every regular
  * setting as ONE list, top to bottom, and one Save for all of it.
  *
+ *   Name                `name` (Omer, 2026-11-23): the hire's rules
  *   Responsible for     `identity.responsibility`
  *   How it answers      tone; the language line (a rule, never a choice);
  *                       "Says it's AI when asked" as a real switch
+ *   Order verification  a code before an order is shown (03.12)
  *   Limits              what it may do (the business's, read here) and the
  *                       business systems it may use (its own, switched here)
  *   Handoff to a person the conditions, added, reworded, switched, removed -
@@ -76,7 +83,12 @@ export function EmployeeProfile({
   const [draft, setDraft] = useState<ProfileDraft>(() => draftOf(employee, stored));
   const set = (patch: Partial<ProfileDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const changes = changesIn(employee, draft, stored);
-  const problem = rulesProblem(draft.rules) ?? limitsProblem(draft.limits);
+  const named = nameProblem(draft.name);
+  const problem =
+    named ??
+    rulesProblem(draft.rules) ??
+    limitsProblem(draft.limits) ??
+    whatsappProblem(draft.whatsapp);
   const [confirming, setConfirming] = useState(false);
   const [refused, setRefused] = useState<Exclude<EmployeeEditResult, { ok: true }> | null>(null);
   const [saved, setSaved] = useState(false);
@@ -146,6 +158,26 @@ export function EmployeeProfile({
             ) : null}
           </p>
 
+          {/* Its name (Omer, 2026-11-23): the hire's rules - required, at most MAX_NAME. */}
+          <section className={styles.section} data-testid="profile-name-section">
+            <h2 className={styles.title}>{t('name')}</h2>
+            <input
+              className={styles.field}
+              value={draft.name}
+              maxLength={MAX_NAME}
+              aria-label={t('name')}
+              aria-invalid={named === null ? undefined : true}
+              dir={typedDir(draft.name)}
+              data-testid="profile-name"
+              onChange={(e) => set({ name: e.target.value })}
+            />
+            {named === 'empty' ? (
+              <p className={styles.problem} data-testid="profile-name-needed">
+                {t('nameNeeded')}
+              </p>
+            ) : null}
+          </section>
+
           <section className={styles.section} data-testid="profile-responsible">
             <h2 className={styles.title}>{t('responsible')}</h2>
             <textarea
@@ -183,6 +215,38 @@ export function EmployeeProfile({
                   </span>
                 </dd>
               </div>
+              {/*
+                "פנייה ללקוח" (Omer; Backend 5faaf3e9 sets it for beauty and
+                women's fashion at onboarding, so it is shown and changeable).
+                Not drawn when the employee's style could not be read.
+              */}
+              {draft.address !== null ? (
+                <div className={styles.pair}>
+                  <dt>{t('address.title')}</dt>
+                  <dd>
+                    <span
+                      className={hire.segmented}
+                      role="radiogroup"
+                      aria-label={t('address.title')}
+                      data-testid="profile-address"
+                    >
+                      {CUSTOMER_ADDRESSES.map((address) => (
+                        <button
+                          key={address}
+                          type="button"
+                          role="radio"
+                          aria-checked={draft.address === address}
+                          className={hire.segment}
+                          data-testid={`profile-address-${address}`}
+                          onClick={() => set({ address })}
+                        >
+                          {t(`address.option.${address}`)}
+                        </button>
+                      ))}
+                    </span>
+                  </dd>
+                </div>
+              ) : null}
               {/* A rule, not a choice (Omer, 2026-10-13, E6): nothing to pick. */}
               <div className={styles.pair}>
                 <dt>{t('language')}</dt>
@@ -279,6 +343,18 @@ export function EmployeeProfile({
             </div>
           </section>
 
+          {/*
+            Order verification by code (Omer, 03.12), beside what it may read:
+            not drawn when the service does not send the setting.
+          */}
+          {draft.orderVerification !== null ? (
+            <OrderVerification
+              enabled={draft.orderVerification}
+              available={employee.orderVerificationAvailable}
+              onChange={(orderVerification) => set({ orderVerification })}
+            />
+          ) : null}
+
           {/* ★★ E4 (2026-10-14): its own rules, in the owner's words - see EmployeeLimits. */}
           <section className={styles.section} data-testid="profile-limits">
             <h2 className={styles.title}>{t('limits.title')}</h2>
@@ -299,6 +375,26 @@ export function EmployeeProfile({
             <p className={styles.quiet}>{t('handover.lead')}</p>
             <HandoverRules id="profile" rules={draft.rules} onChange={(rules) => set({ rules })} />
           </section>
+
+          {/*
+            Continue on WhatsApp is set per channel now (Omer, 30.11; Backend):
+            the account's hand-over replaces this employee's own switch, whose
+            stored value is left as read and never sent. Said where it was.
+          */}
+          {draft.whatsapp ? (
+            <section className={styles.section} data-testid="profile-whatsapp-section">
+              <h2 className={styles.title}>{t('whatsapp.title')}</h2>
+              <p className={styles.quiet} data-testid="profile-whatsapp-moved">
+                {t.rich('whatsapp.moved', {
+                  channels: (chunks) => (
+                    <Link href="/settings/channels" className={styles.inlineLink}>
+                      {chunks}
+                    </Link>
+                  ),
+                })}
+              </p>
+            </section>
+          ) : null}
         </div>
       </div>
 

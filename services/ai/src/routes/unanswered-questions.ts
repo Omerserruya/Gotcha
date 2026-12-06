@@ -37,6 +37,7 @@ import {
   requirePermissionOrRole,
 } from "@chatcenter/shared";
 import { answerUnansweredQuestion, GapAnswerError, MAX_ANSWER } from "../services/knowledge-gap-answer.service";
+import { gapReasonsFor, type GapReasonResult } from "../services/knowledge-gap-reason.service";
 
 const router = Router();
 
@@ -62,9 +63,14 @@ router.get("/knowledge/unanswered-questions", async (req: Request, res: Response
       details.push({ field: f, message: `${f} must be an ISO-8601 date` });
     }
   }
-  const reason = typeof req.query.reason === "string" ? req.query.reason.trim() : "";
+  // Filters on the retrieval miss (`reason` in the response; `missReason` is
+  // accepted as a clearer name). The computed "why" (`gapReason`) is not
+  // filterable, because it is decided per page, not stored.
+  const missParam = typeof req.query.missReason === "string" ? "missReason" : "reason";
+  const rawMiss = req.query[missParam];
+  const reason = typeof rawMiss === "string" ? rawMiss.trim() : "";
   if (reason && !VALID_REASONS.has(reason)) {
-    details.push({ field: "reason", message: `must be one of ${[...VALID_REASONS].join(", ")}` });
+    details.push({ field: missParam, message: `must be one of ${[...VALID_REASONS].join(", ")}` });
   }
   const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
   if (statusParam && statusParam !== "open" && statusParam !== "answered") {
@@ -119,11 +125,29 @@ router.get("/knowledge/unanswered-questions", async (req: Request, res: Response
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
 
+    // WHY the AI did not know (knowledge-gap-reason.service.ts), for the open
+    // ones only: an answered question has been learned, and a reason like
+    // "a person answered it but it was not learned" would no longer be true.
+    // Never fails the list: without the evidence the reason is null, which the
+    // screen reads as "not known", never as "nowhere".
+    let reasons = new Map<string, GapReasonResult>();
+    try {
+      reasons = await gapReasonsFor(tenantId, page.filter((r) => !r.resolvedAt).map((r) => ({ id: r.id, question: r.question })));
+    } catch (err) {
+      console.warn("unanswered-questions reasons unavailable:", (err as Error).message);
+    }
+
     res.json({
       data: page.map((r) => ({
         id: r.id,
         question: r.question,
+        // How retrieval missed, as recorded at the time: no_knowledge | low_confidence | conflicting (unchanged).
         reason: r.reason,
+        // Why the AI did not know (2026-11-30): in_import_not_approved | answered_by_person_not_learned
+        // | on_site_not_scanned | nowhere, or null (answered, or not computable). New fields, so no caller breaks.
+        gapReason: reasons.get(r.id)?.reason ?? null,
+        // { candidateId, topic } | { count } | { url } | null, by gapReason.
+        gapReasonDetail: reasons.get(r.id)?.reasonDetail ?? null,
         // Named for what each one is. `askCount` and `askedBy` are different
         // facts and a screen that collapses them cannot tell a confused
         // customer from a missing page.

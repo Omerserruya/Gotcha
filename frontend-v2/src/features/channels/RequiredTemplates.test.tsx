@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requiredTemplatesSchema } from '@/api/contracts/required-templates';
 import en from '@/i18n/messages/en/channels.json';
 import he from '@/i18n/messages/he/channels.json';
+import templatesEn from '@/i18n/messages/en/templates.json';
+import templatesHe from '@/i18n/messages/he/templates.json';
 
 /* ★ Nothing here reaches a server: both actions are spies. A submit is a real Meta write. */
 const actions = vi.hoisted(() => ({
@@ -58,7 +60,14 @@ const data = (over: Record<string, unknown> = {}) =>
 
 const show = (initial = data(), locale: 'en' | 'he' = 'en') =>
   render(
-    <NextIntlClientProvider locale={locale} messages={{ channels: locale === 'en' ? en : he }}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={
+        locale === 'en'
+          ? { channels: en, templates: templatesEn }
+          : { channels: he, templates: templatesHe }
+      }
+    >
       <RequiredTemplates initial={initial} />
     </NextIntlClientProvider>,
   );
@@ -133,7 +142,7 @@ describe('★★ each role: its purpose, its text, its state', () => {
   it('a rejected one: Meta’s reason, its text to fix', () => {
     show(data({ items: [item({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
     expect(screen.getByTestId('required-reason-reopen-en')).toHaveTextContent(
-      "Meta's reason: INVALID_FORMAT",
+      "Meta's reason: The template’s format isn’t valid, for example its variables or buttons.",
     );
     expect(screen.getByTestId('required-body-reopen-en')).toBeEnabled();
   });
@@ -187,7 +196,8 @@ describe('★★ Save keeps drafts; nothing is sent', () => {
     await waitFor(() =>
       expect(screen.getByTestId('required-state-reopen-en')).toHaveTextContent('Draft'),
     );
-    expect(actions.loadRequiredTemplates).toHaveBeenCalledWith('ca1');
+    // Read again in the language on screen, not the workspace's default.
+    expect(actions.loadRequiredTemplates).toHaveBeenCalledWith('ca1', 'en');
   });
 });
 
@@ -309,5 +319,150 @@ describe('★★ refusals, in words', () => {
     expect(await screen.findByTestId('required-outcome-reopen-en')).toHaveTextContent(
       "Saved as a draft, but Meta didn't accept it. Fix the text and send it again.",
     );
+  });
+});
+
+describe('★★ the language: chosen above the cards, he or en (Omer, 2026-11-10)', () => {
+  const heItems = [item({ language: 'he', body: 'שלום {{1}}' }), followup({ language: 'he' })];
+
+  it('starts on the language the items came in, the workspace default named by the route', () => {
+    show(data({ defaultLanguage: 'en' }));
+    expect(screen.getByTestId('required-language-en')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('required-language-he')).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('another language: read in it, its own drafts shown, and Save writes in it', async () => {
+    actions.loadRequiredTemplates.mockResolvedValue({
+      ok: true,
+      data: data({ languages: ['he'], defaultLanguage: 'en', items: heItems }),
+    });
+    show(data({ defaultLanguage: 'en' }));
+    await userEvent.type(screen.getByTestId('required-body-reopen-en'), ' typed');
+    await userEvent.click(screen.getByTestId('required-language-he'));
+    expect(actions.loadRequiredTemplates).toHaveBeenCalledWith('ca1', 'he');
+    expect(await screen.findByTestId('required-body-reopen-he')).toHaveValue('שלום {{1}}');
+    expect(screen.queryByTestId('required-body-reopen-en')).toBeNull();
+    expect(screen.getByTestId('required-language-he')).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(screen.getByTestId('required-save'));
+    await waitFor(() => expect(actions.saveRequiredTemplate).toHaveBeenCalledTimes(2));
+    for (const [call] of actions.saveRequiredTemplate.mock.calls) {
+      expect(call).toMatchObject({ language: 'he', submit: false });
+    }
+  });
+
+  it('what was typed stays with its language: not in Hebrew, back in English', async () => {
+    actions.loadRequiredTemplates
+      .mockResolvedValueOnce({
+        ok: true,
+        data: data({ languages: ['he'], defaultLanguage: 'en', items: heItems }),
+      })
+      .mockResolvedValueOnce({ ok: true, data: data({ defaultLanguage: 'en' }) });
+    show(data({ defaultLanguage: 'en' }));
+    await userEvent.clear(screen.getByTestId('required-body-reopen-en'));
+    await userEvent.type(screen.getByTestId('required-body-reopen-en'), 'Mine');
+    await userEvent.click(screen.getByTestId('required-language-he'));
+    expect(await screen.findByTestId('required-body-reopen-he')).toHaveValue('שלום {{1}}');
+    await userEvent.click(screen.getByTestId('required-language-en'));
+    expect(await screen.findByTestId('required-body-reopen-en')).toHaveValue('Mine');
+  });
+
+  it('★ a backend that ignored the choice: said, and the screen stays truthfully on English', async () => {
+    actions.loadRequiredTemplates.mockResolvedValue({ ok: true, data: data() });
+    show(data({ defaultLanguage: 'en' }));
+    await userEvent.click(screen.getByTestId('required-language-he'));
+    expect(await screen.findByTestId('required-language-problem')).toHaveTextContent(
+      "Choosing the language isn't available here yet.",
+    );
+    expect(screen.getByTestId('required-language-en')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('required-body-reopen-en')).toBeInTheDocument();
+  });
+
+  it('a failed read: said, nothing swapped', async () => {
+    show(data({ defaultLanguage: 'en' }));
+    await userEvent.click(screen.getByTestId('required-language-he'));
+    expect(await screen.findByTestId('required-language-problem')).toHaveTextContent(
+      "The templates in this language couldn't be read. Try again.",
+    );
+    expect(screen.getByTestId('required-body-reopen-en')).toBeInTheDocument();
+  });
+
+  it('the language on screen again: nothing is read', async () => {
+    show(data({ defaultLanguage: 'en' }));
+    await userEvent.click(screen.getByTestId('required-language-en'));
+    expect(actions.loadRequiredTemplates).not.toHaveBeenCalled();
+  });
+
+  it('in Hebrew: its own words', () => {
+    show(data({ defaultLanguage: 'en' }), 'he');
+    expect(screen.getByTestId('required-language')).toHaveAccessibleName('שפת התבניות');
+    expect(screen.getByTestId('required-language-he')).toHaveTextContent('עברית');
+    expect(screen.getByTestId('required-language-en')).toHaveTextContent('אנגלית');
+  });
+});
+
+/** order_code as Backend 11258ef5e lists it: AUTHENTICATION, editable:false, an OTP button. */
+const orderCode = (over: Record<string, unknown> = {}) =>
+  item({
+    role: 'order_code',
+    name: 'gotcha_order_code',
+    category: 'AUTHENTICATION',
+    editable: false,
+    body: '{{1}} is your verification code. For your security, do not share this code.',
+    buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: 'Copy code' }],
+    ...over,
+  });
+
+describe('★★ order_code (03.12): Meta writes its text - shown, never edited, still sent from here', () => {
+  it('its title, Meta’s text with no text box, the fixed note, the code line and the copy-code button', () => {
+    show(data({ items: [orderCode()] }));
+    const row = screen.getByTestId('required-order_code-en');
+    expect(row).toHaveTextContent('Order verification code');
+    expect(row).toHaveTextContent('is your verification code');
+    expect(screen.queryByTestId('required-body-order_code-en')).toBeNull();
+    expect(screen.getByTestId('required-fixed-order_code-en')).toHaveTextContent(
+      'Meta writes the text of a verification template itself',
+    );
+    expect(row).toHaveTextContent('{{1}} is the code the customer gets.');
+    expect(row).not.toHaveTextContent("customer's name");
+    expect(row).toHaveTextContent('Button: Copy code');
+  });
+
+  it('an older server without `editable` still reads AUTHENTICATION as fixed', () => {
+    const { editable: _gone, ...older } = orderCode() as Record<string, unknown>;
+    show(data({ items: [older] }));
+    expect(screen.queryByTestId('required-body-order_code-en')).toBeNull();
+    expect(screen.getByTestId('required-fixed-order_code-en')).toBeInTheDocument();
+  });
+
+  it('★ Send, after the confirm, sends it with no body and no button; the editable one keeps its text', async () => {
+    actions.saveRequiredTemplate.mockResolvedValue({ ok: true, submitted: true });
+    show(data({ items: [item(), orderCode({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
+    expect(screen.getByTestId('required-reason-order_code-en')).toHaveTextContent(
+      'The template’s format isn’t valid',
+    );
+    await userEvent.click(screen.getByTestId('required-submit'));
+    expect(actions.saveRequiredTemplate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId('required-confirm-yes'));
+    await waitFor(() => expect(actions.saveRequiredTemplate).toHaveBeenCalledTimes(2));
+    const sent = actions.saveRequiredTemplate.mock.calls.map(
+      (c) => c[0] as Record<string, unknown>,
+    );
+    expect(sent[0]).toMatchObject({ role: 'reopen', submit: true, button: 'Continue' });
+    expect(typeof sent[0]!.body).toBe('string');
+    expect(sent[1]).toStrictEqual({
+      channelAccountId: 'ca1',
+      role: 'order_code',
+      language: 'en',
+      submit: true,
+    });
+  });
+
+  it('alone, it still offers Save and Send (no dead end), and an approved one offers neither', () => {
+    const { unmount } = show(data({ items: [orderCode()] }));
+    expect(screen.getByTestId('required-submit')).toBeEnabled();
+    unmount();
+    show(data({ items: [orderCode({ state: 'approved' })] }));
+    expect(screen.queryByTestId('required-submit')).toBeNull();
   });
 });

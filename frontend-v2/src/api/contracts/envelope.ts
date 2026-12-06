@@ -74,6 +74,8 @@ export const errorEnvelopeSchema = z.object({
    * (Backend c0cd7fbc): which rule, and the limit it broke.
    */
   reason: z.string().optional().catch(undefined),
+  /** The step a refusal is about (an automation's save, Backend 39ebfd7f). */
+  nodeId: z.string().optional().catch(undefined),
   max: z.number().optional().catch(undefined),
   index: z.number().int().nonnegative().optional().catch(undefined),
   /**
@@ -93,6 +95,17 @@ export const errorEnvelopeSchema = z.object({
    */
   errors: z.array(z.unknown()).optional().catch(undefined),
   warnings: z.array(z.unknown()).optional().catch(undefined),
+  /**
+   * An email change that failed after the Google connection was already
+   * removed (`502 { error: 'idp_sync_failed', googleDisconnected: true }`,
+   * auth account.ts). Declared, or `z.object` strips it.
+   */
+  googleDisconnected: z.boolean().optional().catch(undefined),
+  /**
+   * A validator's per-field reasons (`400 { error: 'validation', fields:
+   * { email: 'invalid' } }` - self sign-up). Declared, or `z.object` strips it.
+   */
+  fields: z.record(z.string(), z.unknown()).optional().catch(undefined),
   /**
    * The billing services' machine-readable reason, which is **not** `code`.
    *
@@ -133,6 +146,15 @@ export const errorEnvelopeSchema = z.object({
    * 30d610da). A sibling of `code`, like `missing`; a bad value is no list.
    */
   blocked: z.array(z.string()).optional().catch(undefined),
+  /**
+   * The kinds a refused upload had that were already learned - a 422
+   * `NOTHING_FOUND` from `POST /onboarding/learned/upload` (auth db73826b). A
+   * sibling of `code`, like `blocked`; a bad value is no list.
+   */
+  skipped: z
+    .object({ policies: z.array(z.string()).catch([]).default([]) })
+    .optional()
+    .catch(undefined),
   /**
    * ★★ PRESENT ON A FAILURE ONLY WHEN THE CARD WAS ACTUALLY REACHED.
    *

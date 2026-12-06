@@ -12,7 +12,9 @@ import {
   ListChecks,
   MapPin,
   Megaphone,
+  MessageCircleMore,
   MessageSquare,
+  MessageSquarePlus,
   MessagesSquare,
   Reply,
   MessageSquareReply,
@@ -35,12 +37,15 @@ import {
   Bot,
   CircleCheck,
   Webhook,
+  UserRoundCheck,
   type LucideIcon,
 } from 'lucide-react';
 
 /** One mark per step, as 09d's library draws them. */
 export const NODE_ICON: Readonly<Record<string, LucideIcon>> = {
   'trigger:message_received': MessageSquare,
+  'trigger:conversation_started': MessageSquarePlus,
+  'trigger:ai_handover': UserRoundCheck,
   'trigger:message_from_ad': Megaphone,
   'trigger:button_tapped': MousePointerClick,
   'trigger:comment_received': MessagesSquare,
@@ -74,6 +79,7 @@ export const NODE_ICON: Readonly<Record<string, LucideIcon>> = {
   send_sms: Smartphone,
   assign: UserCog,
   hand_to_ai: Bot,
+  continue_on_whatsapp: MessageCircleMore,
   run_skill: Sparkles,
   add_tag: Tag,
   update_customer: Hand,

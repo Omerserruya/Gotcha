@@ -26,6 +26,7 @@
  * implemented here too - with real behaviour, not a 200 stub.
  */
 
+import { attributeShopifyOrder } from "../services/commerce-measure/attribution";
 import { Router, Request, Response } from "express";
 import {
   prisma,
@@ -35,6 +36,7 @@ import {
   verifyShopifyWebhookHmac,
   getShopifyAppIdentity,
   normalizeShopifyShopDomain,
+  isShopifyAuthorized,
 } from "@chatcenter/shared";
 import {
   markUninstalledByShop,
@@ -42,6 +44,8 @@ import {
   disableChatForUninstalledShop,
 } from "../services/shopify-chat-install.service";
 import { notifyShopifyUninstalled } from "../services/shopify-billing-bridge.service";
+import { webhookSecretForShop } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
 import { cartEventFromShopifyCheckout, cartCompletionFromShopifyOrder, orderEventFromShopifyOrder } from "../services/shopify-cart-events";
 import { withErrorCode } from "../lib/error-code";
 import {
@@ -71,8 +75,17 @@ interface VerifiedWebhook {
   body: any;
 }
 
-function verify(req: Request, res: Response, secret: string, expectedTopic: Topic): VerifiedWebhook | null {
-  if (!secret) {
+/**
+ * A delivery for this shop: verified with the secrets of the apps that serve it (its per-merchant custom
+ * app, 2026-11-22, and the official app). `secret` is the official secret the caller names; a custom app's
+ * is added for its own shop only. A signature of an app we do not know is never accepted.
+ */
+async function verify(req: Request, res: Response, secret: string, expectedTopic: Topic): Promise<VerifiedWebhook | null> {
+  const shopHeader = normalizeShopifyShopDomain(req.get("x-shopify-shop-domain") ?? (req.body as any)?.shop_domain);
+  // The shop's own app, also after a console revoke (its uninstall and shop/redact still come; audit F gap 2).
+  const customSecret = await webhookSecretForShop(shopHeader).catch(() => null);
+  const secrets = [customSecret, secret].filter((s): s is string => !!s);
+  if (!secrets.length) {
     // Refusing is the only safe answer: without the secret we cannot tell a
     // real Shopify delivery from a forged one, and processing an unverified
     // uninstall would let anyone disable any merchant's chat.
@@ -81,7 +94,7 @@ function verify(req: Request, res: Response, secret: string, expectedTopic: Topi
     return null;
   }
   const raw = (req as any).rawBody as Buffer | undefined;
-  if (!verifyShopifyWebhookHmac(raw, req.get("x-shopify-hmac-sha256"), secret)) {
+  if (!secrets.some((s) => verifyShopifyWebhookHmac(raw, req.get("x-shopify-hmac-sha256"), s))) {
     console.warn(`[shopify-webhook] ${expectedTopic} rejected: bad hmac`);
     res.status(401).json({ error: "unverified" });
     return null;
@@ -166,6 +179,16 @@ async function alreadyProcessed(app: "chat" | "core", webhookId: string | null):
   }
 }
 
+/** Give the claim back after a failed attempt, so Shopify's redelivery is processed. */
+async function releaseProcessed(app: "chat" | "core", webhookId: string | null): Promise<void> {
+  if (!webhookId) return;
+  try {
+    await getRedis().del(`shopify:webhook:seen:${app}:${webhookId}`);
+  } catch (err) {
+    console.warn("[shopify-webhook] replay claim release failed:", (err as Error)?.message);
+  }
+}
+
 // ═══ CHAT APP ════════════════════════════════════════════════
 
 
@@ -181,7 +204,7 @@ const chat = Router();
  * GOTCHA for orders and refunds, that keeps working.
  */
 chat.post("/app-uninstalled", async (req: Request, res: Response) => {
-  const hook = verify(req, res, getShopifyAppIdentity().clientSecret, "app/uninstalled");
+  const hook = await verify(req, res, getShopifyAppIdentity().clientSecret, "app/uninstalled");
   if (!hook) return;
 
   // Answer first, work second: Shopify's delivery timeout is short and a
@@ -211,7 +234,7 @@ chat.post("/app-uninstalled", async (req: Request, res: Response) => {
  * which is exactly what this handler produces.
  */
 chat.post("/customers-data-request", async (req: Request, res: Response) => {
-  const hook = verify(req, res, getShopifyAppIdentity().clientSecret, "customers/data_request");
+  const hook = await verify(req, res, getShopifyAppIdentity().clientSecret, "customers/data_request");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("chat", hook.webhookId)) return;
@@ -226,7 +249,7 @@ chat.post("/customers-data-request", async (req: Request, res: Response) => {
 
 /** Mandatory compliance: erase a shopper's data. */
 chat.post("/customers-redact", async (req: Request, res: Response) => {
-  const hook = verify(req, res, getShopifyAppIdentity().clientSecret, "customers/redact");
+  const hook = await verify(req, res, getShopifyAppIdentity().clientSecret, "customers/redact");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("chat", hook.webhookId)) return;
@@ -245,7 +268,7 @@ chat.post("/customers-redact", async (req: Request, res: Response) => {
  * one storefront may never reach another tenant's data.
  */
 chat.post("/shop-redact", async (req: Request, res: Response) => {
-  const hook = verify(req, res, getShopifyAppIdentity().clientSecret, "shop/redact");
+  const hook = await verify(req, res, getShopifyAppIdentity().clientSecret, "shop/redact");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("chat", hook.webhookId)) return;
@@ -309,129 +332,116 @@ const core = Router();
  * to serve NEW storefront chat stops.
  */
 core.post("/app-uninstalled", async (req: Request, res: Response) => {
-  const hook = verify(req, res, process.env.SHOPIFY_API_SECRET || "", "app/uninstalled");
+  const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", "app/uninstalled");
   if (!hook) return;
-  res.status(200).json({ ok: true });
-
-  if (await alreadyProcessed("core", hook.webhookId)) return;
+  if (await alreadyProcessed("core", hook.webhookId)) {
+    res.status(200).json({ ok: true });
+    return;
+  }
+  // The work first, then the answer (split billing 2026-10-28). This used to
+  // answer 200 and then work, so a failure was never retried and a removed
+  // store could keep its Shopify-funded access. Every step is idempotent, so
+  // a redelivery after a partial run finishes the job: Shopify retries a
+  // non-2xx for up to 48 hours.
   try {
-    const shop = hook.shopDomain;
-    if (!shop) return;
-
-    const connections = await withCrossTenantAccess(async () =>
-      prisma.tenantIntegration.findMany({
-        where: { integration: { slug: "shopify" }, status: { in: ["CONNECTED", "ERROR"] } },
-        select: { id: true, tenantId: true, config: true },
-      }),
-    );
-    const match = connections.find(
-      (c: any) => normalizeShopifyShopDomain((c.config as any)?.shopDomain) === shop,
-    );
-
-    // Billing FIRST, and deliberately before the `!match` early return below.
-    //
-    // This used to sit after it. The legacy `tenant_integrations` lookup only
-    // considers CONNECTED/ERROR rows, so a store whose legacy row was already
-    // DISCONNECTED - or that only ever had a `CommerceConnection` - produced
-    // `no_connection`, returned, and never told billing anything. The commerce
-    // connection stayed CONNECTED and the Shopify-funded entitlements survived
-    // an uninstall indefinitely, which is the exact opposite of the scoped
-    // revocation this handler exists to perform.
-    //
-    // The two records have different lifecycles, so one being absent must not
-    // suppress the other. Billing's handler is idempotent and answers
-    // `revoked: 0` for a shop it does not know, so calling it unconditionally
-    // is safe and is the only ordering that cannot silently skip revocation.
-    //
-    // The shop id comes from the verified payload; the domain is the fallback,
-    // because the token is already revoked and there is no way to look the id
-    // up afterwards.
-    await notifyShopifyUninstalled({
-      externalShopId: (hook.body as any)?.id ? String((hook.body as any).id) : null,
-      shopDomain: shop,
-    });
-
-    if (!match) {
-      // No legacy row. Billing has already been told. The storefront chat
-      // still goes with the app (2026-10-10): a store disconnected here first
-      // has no CONNECTED row, and this return used to skip the chat shutdown,
-      // leaving the chat on after the merchant removed the app.
-      let chatDisabled = false;
-      try {
-        chatDisabled = (await disableChatForUninstalledShop(shop)).disabled;
-      } catch (err) {
-        console.error("[shopify-webhook] chat disable on unmatched uninstall failed:", (err as Error)?.message);
-      }
-      await recordDelivery({ app: "core", hook, outcome: chatDisabled ? "no_connection+chat_disabled" : "no_connection" });
-      return;
-    }
-
-    await withCrossTenantAccess(async () =>
-      prisma.tenantIntegration.update({
-        where: { id: match.id },
-        data: {
-          status: "DISCONNECTED",
-          // The token is revoked on Shopify's side the moment the app is
-          // removed. Keeping the ciphertext would only be a liability.
-          credentials: {},
-          // Two things at once, both about not leaving stale claims behind:
-          //
-          // `uninstallRequestedAt` is dropped because this webhook is the
-          // answer to that request, and it is cleared HERE rather than in the
-          // route that made it because only the webhook knows the uninstall
-          // actually happened.
-          //
-          // `useAsCrm` and `capabilityState` are dropped because they are
-          // claims about a live connection. Left in place they told the
-          // Business systems screen that Shopify was still the active source
-          // of truth with writeback on, beside a card already reading
-          // Disconnected. `shopDomain` is KEPT: which store this was is
-          // history worth having, and the screens label it disconnected.
-          config: stripLiveConnectionClaims(match.config),
-          lastError: withErrorCode("SHOPIFY_APP_UNINSTALLED"),
-        },
-      }),
-    );
-    // Tool assignments for a store that no longer exists, idempotent so a
-    // duplicate webhook is safe. The in-product Disconnect keeps them on
-    // purpose (they hold the admin's per-tool choices, and only a CONNECTED
-    // integration's tools are offered); a reinstall re-creates any missing.
-    // Best-effort like the chat step below: a failure here must not skip the
-    // storefront chat or the delivery record (they are only offered while
-    // CONNECTED, which the update above already ended).
-    try {
-      const toolsRemoved = await withCrossTenantAccess(async () =>
-        removeTenantToolAssignments({ tenantId: match.tenantId, tenantIntegrationId: match.id }),
-      );
-      if (toolsRemoved.removed > 0) {
-        console.log(
-          `[shopify-webhook] removed ${toolsRemoved.removed} tenant tool assignment(s) ` +
-            `for tenant=${match.tenantId} after uninstall`,
-        );
-      }
-    } catch (err) {
-      console.error("[shopify-webhook] tool assignment removal on uninstall failed:", (err as Error)?.message);
-    }
-
-    // The extension left with the app, so the storefront chat goes too.
-    // Best-effort and ordered second: a chat-side failure must not leave the
-    // commerce connection wrongly marked CONNECTED with a revoked token.
-    let chatDisabled = false;
-    try {
-      chatDisabled = (await disableChatForUninstalledShop(shop)).disabled;
-    } catch (err) {
-      console.error("[shopify-webhook] chat disable on core uninstall failed:", (err as Error)?.message);
-    }
-    await recordDelivery({
-      app: "core",
-      hook,
-      tenantId: match.tenantId,
-      outcome: chatDisabled ? "disconnected+chat_disabled" : "disconnected",
-    });
+    const outcome = await completeShopifyUninstall(hook);
+    await recordDelivery({ app: "core", hook, tenantId: outcome.tenantId, outcome: outcome.outcome });
+    res.status(200).json({ ok: true });
   } catch (err) {
-    console.error("[shopify-webhook] core uninstall failed:", (err as Error)?.message);
+    console.error("[shopify-webhook] core uninstall failed, Shopify will redeliver:", (err as Error)?.message);
+    await releaseProcessed("core", hook.webhookId);
+    res.status(500).json({ error: "uninstall_failed" });
   }
 });
+
+/**
+ * Everything an uninstall means, each step idempotent:
+ *   - billing: the commerce connection DISCONNECTED, the subscription
+ *     cancelled, the Shopify-funded entitlements revoked;
+ *   - the shopify integration DISCONNECTED, its credentials and live claims
+ *     (the uninstall request marker included) cleared;
+ *   - the tenant's Shopify tool assignments removed (the global catalog
+ *     tools stay);
+ *   - the storefront chat switched off.
+ * Core, conversations and every other integration are untouched.
+ */
+export async function completeShopifyUninstall(hook: {
+  shopDomain: string | null;
+  body: unknown;
+  /**
+   * A Replace (App Review 132211, 2026-11-22): this workspace retires its own store before attaching
+   * another. Only its own row is touched, and billing also spends the grandfather grant.
+   */
+  replacedBy?: { tenantId: string };
+}): Promise<{ tenantId: string | null; outcome: string }> {
+  const shop = hook.shopDomain;
+  if (!shop) return { tenantId: null, outcome: "no_shop" };
+
+  // Billing FIRST, and before the `!match` return: the integration row and
+  // the commerce connection have different lifecycles, so one being absent
+  // must not suppress the other. The shop id comes from the verified payload;
+  // the domain is the fallback, because the token is already revoked.
+  await notifyShopifyUninstalled({
+    externalShopId: (hook.body as any)?.id ? String((hook.body as any).id) : null,
+    shopDomain: shop,
+    ...(hook.replacedBy ? { replaced: true, tenantId: hook.replacedBy.tenantId } : {}),
+  });
+
+  // Any status: a redelivery after a partial run finds the row this handler
+  // already marked DISCONNECTED and finishes the rest. A live row wins.
+  const connections = await withCrossTenantAccess(async () =>
+    prisma.tenantIntegration.findMany({
+      where: { integration: { slug: "shopify" } },
+      select: { id: true, tenantId: true, config: true, status: true },
+    }),
+  );
+  const forShop = connections.filter(
+    (c: any) => normalizeShopifyShopDomain((c.config as any)?.shopDomain) === shop
+      && (!hook.replacedBy || c.tenantId === hook.replacedBy.tenantId),
+  );
+  const match = forShop.find((c: any) => c.status !== "DISCONNECTED") ?? forShop[0];
+
+  if (!match) {
+    // No integration row. The storefront chat still goes with the app.
+    const chatDisabled = (await disableChatForUninstalledShop(shop)).disabled;
+    return { tenantId: null, outcome: chatDisabled ? "no_connection+chat_disabled" : "no_connection" };
+  }
+
+  await withCrossTenantAccess(async () =>
+    prisma.tenantIntegration.update({
+      where: { id: match.id },
+      data: {
+        status: "DISCONNECTED",
+        // The token is revoked on Shopify's side the moment the app is
+        // removed. Keeping the ciphertext would only be a liability.
+        credentials: {},
+        // `uninstallRequestedAt` (this webhook is its answer), `useAsCrm` and
+        // `capabilityState` are claims about a live connection. `shopDomain`
+        // is KEPT: which store this was is history worth having.
+        config: stripLiveConnectionClaims(match.config),
+        lastError: withErrorCode("SHOPIFY_APP_UNINSTALLED"),
+      },
+    }),
+  );
+  // Tool assignments for a store that no longer exists. A reinstall
+  // re-creates any missing.
+  const toolsRemoved = await withCrossTenantAccess(async () =>
+    removeTenantToolAssignments({ tenantId: match.tenantId, tenantIntegrationId: match.id }),
+  );
+  if (toolsRemoved.removed > 0) {
+    console.log(`[shopify-webhook] removed ${toolsRemoved.removed} tenant tool assignment(s) for tenant=${match.tenantId} after uninstall`);
+  }
+  // A store on a per-merchant custom app (2026-11-22): GOTCHA's own grant of the Shopify capabilities
+  // goes with the store, as Shopify's subscription does for the official app. Nothing else held it.
+  const revokedCustom = await revokeCustomAppEntitlements(match.tenantId).catch((err: any) => {
+    console.warn(`[shopify-webhook] custom-app grant not revoked for tenant=${match.tenantId}:`, err?.message);
+    return 0;
+  });
+  if (revokedCustom > 0) console.log(`[shopify-webhook] revoked the custom-app grant (${revokedCustom}) for tenant=${match.tenantId}`);
+  // The extension left with the app, so the storefront chat goes too.
+  const chatDisabled = (await disableChatForUninstalledShop(shop)).disabled;
+  return { tenantId: match.tenantId, outcome: chatDisabled ? "disconnected+chat_disabled" : "disconnected" };
+}
 
 /**
  * Core's compliance topics. The Core integration DOES hold Shopify customer
@@ -439,7 +449,7 @@ core.post("/app-uninstalled", async (req: Request, res: Response) => {
  * the tenant that owns the shop and recorded for the erasure pipeline.
  */
 core.post("/customers-data-request", async (req: Request, res: Response) => {
-  const hook = verify(req, res, process.env.SHOPIFY_API_SECRET || "", "customers/data_request");
+  const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", "customers/data_request");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("core", hook.webhookId)) return;
@@ -447,7 +457,7 @@ core.post("/customers-data-request", async (req: Request, res: Response) => {
 });
 
 core.post("/customers-redact", async (req: Request, res: Response) => {
-  const hook = verify(req, res, process.env.SHOPIFY_API_SECRET || "", "customers/redact");
+  const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", "customers/redact");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("core", hook.webhookId)) return;
@@ -455,7 +465,7 @@ core.post("/customers-redact", async (req: Request, res: Response) => {
 });
 
 core.post("/shop-redact", async (req: Request, res: Response) => {
-  const hook = verify(req, res, process.env.SHOPIFY_API_SECRET || "", "shop/redact");
+  const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", "shop/redact");
   if (!hook) return;
   res.status(200).json({ ok: true });
   if (await alreadyProcessed("core", hook.webhookId)) return;
@@ -487,16 +497,27 @@ type CommerceJob = { name: "cart-event" | "order-event"; data: any };
 
 function commerceRoute(topic: Topic, toJobs: (tenantId: string, body: any) => Array<CommerceJob | null>) {
   return async (req: Request, res: Response) => {
-    const hook = verify(req, res, process.env.SHOPIFY_API_SECRET || "", topic);
+    const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", topic);
     if (!hook) return;
     res.status(200).json({ ok: true });
     if (await alreadyProcessed("core", hook.webhookId)) return;
     try {
       const tenantId = await tenantForShop(hook.shopDomain);
       if (!tenantId) return;
+      // Order and checkout data is the Connector's order reading, billed by
+      // Shopify (split billing 2026-10-28): without it, acknowledged and dropped.
+      if (!(await isShopifyAuthorized(tenantId, "shopify_order_read"))) {
+        await recordDelivery({ app: "core", hook, tenantId, outcome: "not_entitled" });
+        return;
+      }
       for (const job of toJobs(tenantId, hook.body)) {
         if (!job?.data) continue;
         await incomingMessageQueue.add(job.name, job.data, { attempts: 3, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true, removeOnFail: 100 });
+      }
+      // Purchase attribution (commerce-measure): a new order, once.
+      if (topic === "orders/create") {
+        await withCrossTenantAccess(() => attributeShopifyOrder(tenantId, hook.body))
+          .catch((err: any) => console.warn(`[shopify-webhook] attribution failed:`, err?.message));
       }
     } catch (err: any) {
       console.error(`[shopify-webhook] ${topic} handling failed:`, err?.message ?? err);

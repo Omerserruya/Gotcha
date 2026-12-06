@@ -62,6 +62,7 @@ vi.mock("@chatcenter/shared", () => {
     auditUser: vi.fn().mockResolvedValue(undefined),
     AuditAction: new Proxy({}, { get: (_t, p) => String(p) }),
     publishEvent: vi.fn().mockResolvedValue(undefined),
+    recordHandover: vi.fn().mockResolvedValue({ id: "h1" }),
     outgoingMessageQueue: { add: vi.fn().mockResolvedValue(undefined) },
     createServiceApp: (config: any) => {
       const app = express();
@@ -148,17 +149,24 @@ describe("Conversation Service", () => {
 
   describe("POST /api/conversations/:id/claim", () => {
     it("should claim an unassigned conversation", async () => {
-      (prisma.conversation.findFirst as any).mockResolvedValue({ id: "c1", assignedAgentId: null });
-      (prisma.conversation.update as any).mockResolvedValue({
-        id: "c1", assignedAgentId: "user-1", isHandedOver: true,
-        assignedAgent: { id: "user-1", name: "Admin", email: "admin@test.com" },
-      });
+      (prisma.conversation.findFirst as any)
+        .mockResolvedValueOnce({ id: "c1", assignedAgentId: null })
+        .mockResolvedValueOnce({
+          id: "c1", assignedAgentId: "user-1", isHandedOver: true, handledBy: "human",
+          assignedAgent: { id: "user-1", name: "Admin", email: "admin@test.com" },
+        });
 
       const app = createTestApp();
       const res = await request(app).post("/api/conversations/c1/claim");
 
       expect(res.status).toBe(200);
       expect(res.body.data.assignedAgentId).toBe("user-1");
+      // A claim is a takeover with a history row: handled_by says a person drives it (prod Alea 2026-11-23).
+      const { recordHandover } = await import("@chatcenter/shared") as any;
+      expect(recordHandover).toHaveBeenCalledWith({
+        tenantId: "tenant-1", conversationId: "c1", to: "human", actorUserId: "user-1", reason: "takeover",
+        data: { assignedAgentId: "user-1", isHandedOver: true },
+      });
     });
   });
 

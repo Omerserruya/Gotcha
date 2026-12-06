@@ -36,8 +36,10 @@ import {
   assertPublicUrl,
   getRedis,
 } from "@chatcenter/shared";
+import { isRedesignSystemsFlow, redesignSystemsPath } from "../services/redesign-return";
 import { findCatalog, upsertConnection } from "../services/connector-connection.service";
 import { normalizeStoreUrl, validateWooKeys } from "../services/connectors/woocommerce.adapter";
+import { rememberPendingStore } from "../services/woo-store-probe.service";
 
 export { normalizeStoreUrl, validateWooKeys };
 
@@ -51,7 +53,7 @@ const resultKey = (jti: string) => `woo_oauth:result:${jti}`;
 
 // wp_plugin: the "GOTCHA for WooCommerce" plugin's Connect page (docs/api/
 // woocommerce-plugin-v1.md §2) runs the key flow first and comes back to it.
-const WOO_FLOWS = new Set(["redesign_studio", "wp_plugin"]);
+const WOO_FLOWS = new Set(["redesign_studio", "onboarding_systems", "wp_plugin"]);
 function parseWooFlow(raw: unknown): string | undefined {
   return typeof raw === "string" && WOO_FLOWS.has(raw) ? raw : undefined;
 }
@@ -65,6 +67,8 @@ export const WOO_ERROR_CODES = new Set([
   "callback_not_received",
   "invalid_state",
   "callback_error",
+  // A firewall (Cloudflare's bot challenge) answered instead of the store.
+  "store_firewall_challenge",
 ]);
 
 const canConnectSystems = requirePermission("integrations:connections:connect", "business-systems:connections:connect");
@@ -74,17 +78,23 @@ function publicApiBase(): string {
 }
 
 /** Where the browser lands. Fixed paths; nothing from the request. */
+/**
+ * The return carries the error code only, never GOTCHA's address (Frontend,
+ * 2026-11-15): a URL anyone can craft must not tell a merchant, under GOTCHA's
+ * name, which IP to let through. The address comes only from signed-in server
+ * answers (probe-store, the pasted-keys 422).
+ */
 export function wooReturnUrl(flow: string | undefined, result: { error?: string }): string {
   const origin = resolveAppPublicUrl(process.env);
   if (flow === "wp_plugin") {
     const p = new URLSearchParams(result.error ? { error: WOO_ERROR_CODES.has(result.error) ? result.error : "callback_error" } : { connected: "1" });
     return `${origin}/connect/woocommerce?${p.toString()}`;
   }
-  if (flow === "redesign_studio") {
+  if (isRedesignSystemsFlow(flow)) {
     const p = new URLSearchParams({ system: PROVIDER });
     if (result.error) p.set("error", WOO_ERROR_CODES.has(result.error) ? result.error : "callback_error");
     else p.set("connected", "1");
-    return `${origin}/studio/capabilities?${p.toString()}`;
+    return `${origin}${redesignSystemsPath(flow)}?${p.toString()}`;
   }
   // The legacy marketplace page is gone (2026-10-21): same landing as above.
   const p = new URLSearchParams({ system: PROVIDER });
@@ -131,6 +141,8 @@ router.get(
       res.status(500).json({ error: "woocommerce_catalog_missing" });
       return;
     }
+    // The store being connected may be probed ("Test GOTCHA access") for an hour.
+    await rememberPendingStore(req.tenantId!, storeUrl);
 
     const { state } = mintOAuthState(
       {
@@ -202,7 +214,7 @@ router.post(
       const valid = await validateWooKeys(claims.storeUrl, consumerKey, consumerSecret);
       if (!valid.ok) {
         console.warn(`[woocommerce oauth] key validation failed: ${valid.reason}`);
-        await record("error:validation_failed");
+        await record(valid.reason === "store_firewall_challenge" ? "error:store_firewall_challenge" : "error:validation_failed");
         // 200 on purpose: the store then sends the merchant to the return URL,
         // which explains what happened. A non-200 strands them on a WordPress
         // error page with nowhere to go.

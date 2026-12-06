@@ -20,6 +20,8 @@ const H = vi.hoisted(() => ({
   seq: 0,
   sent: [] as Array<{ kind: string; body: string; extra?: any }>,
   failPrivateReply: false,
+  failTemplate: false,
+  failGeneric: false,
   queued: [] as any[],
 }));
 
@@ -33,11 +35,14 @@ vi.mock("../services/identity-link.service", () => ({ tryLinkIdentifierFromInbou
 function m(row: any, where: any): boolean {
   if (!where) return true;
   return Object.entries(where).every(([k, v]: [string, any]) => {
+    if (k === "AND" && Array.isArray(v)) return v.every((w) => m(row, w));
     if (v instanceof Date) return +row[k] === +v;
     if (v && typeof v === "object") {
+      if ("path" in v) return (row[k] ?? {})[v.path[0]] === v.equals;
       if ("in" in v) return v.in.includes(row[k]);
       if ("not" in v) return v.not === null ? row[k] != null : row[k] !== v.not;
       if ("gte" in v) return row[k] >= v.gte;
+      if ("gt" in v) return row[k] != null && row[k] > v.gt;
       return true;
     }
     return (row[k] ?? null) === v;
@@ -103,6 +108,11 @@ vi.mock("@chatcenter/shared", () => ({
       H.sent.push({ kind: "private_reply", body, extra: { commentId, buttons } });
       return { messageId: `mid.${++H.seq}`, recipientPsid: "psid-dana" };
     },
+    sendPrivateReplyTemplate: async (_c: any, _a: any, commentId: string, card: any, buttons: any[]) => {
+      if (H.failPrivateReply || H.failTemplate || (H.failGeneric && !("text" in card))) return null;
+      H.sent.push({ kind: "private_template", body: "text" in card ? card.text : [card.title, card.subtitle].filter(Boolean).join(" "), extra: { commentId, buttons, template: "text" in card ? "button" : "generic" } });
+      return { messageId: `mid.${++H.seq}`, recipientPsid: "psid-dana" };
+    },
     sendCommentReply: async (_c: any, _a: any, commentId: string, body: string) => {
       H.sent.push({ kind: "comment_reply", body, extra: { commentId } });
       return `cmt.${++H.seq}`;
@@ -118,7 +128,8 @@ vi.mock("@chatcenter/shared", () => ({
   safeFetch: vi.fn(),
 }));
 
-import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS } from "../services/comment-trigger.service";
+import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes } from "../services/comment-trigger.service";
+import { generateOneShotReply } from "../services/ai-bot.service";
 import { automationsForInbound, triggerMatches } from "../services/automation-runner.service";
 
 const T = "T";
@@ -158,7 +169,7 @@ const legacyCanvas = () => ({
 });
 
 beforeEach(() => {
-  H.seq = 0; H.sent = []; H.queued = []; H.failPrivateReply = false;
+  H.seq = 0; H.sent = []; H.queued = []; H.failPrivateReply = false; H.failTemplate = false; H.failGeneric = false;
   H.db = {
     tenant: [{ id: T, status: "ACTIVE", name: "Urban Supply" }],
     channelAccount: [{ id: "ca1", tenantId: T, isActive: true, externalId: "ig-biz", credentials: {} }],
@@ -170,11 +181,12 @@ beforeEach(() => {
 describe("★ one run per comment", () => {
   it("runs once; a redelivered comment runs nothing; the playbook does not answer it too", async () => {
     await processCommentTrigger(job());
-    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_reply"]);
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_template"]);
     expect(H.sent[0]).toMatchObject({ body: "Sent you a DM, @dana", extra: { commentId: "cm1" } });
     // A username is not a first name: {{first_name}} is empty on a comment.
+    // Instagram's private reply carries real buttons as a generic template (2026-12-01, probed on prod).
     expect(H.sent[1]).toMatchObject({ body: "Hi @dana, want the Urban Supply price list?" });
-    expect(H.sent[1]!.extra.buttons).toEqual([{ id: "yes", title: "Yes please" }]);
+    expect(H.sent[1]!.extra.buttons).toEqual([{ type: "postback", id: "yes", title: "Yes please" }]);
     expect(H.db.automationRun).toHaveLength(1);
     expect(H.db.automationRun![0]).toMatchObject({ triggerType: "comment_received", eventKey: "comment:cm1", answeredInbound: true });
 
@@ -271,7 +283,7 @@ describe("★ 2026-10-14: page, message waits, file names", () => {
     H.sent = [];
     H.db.chatbotFlow = [commentFlow({ triggerConfig: { channelAccountId: "ca1" } })];
     await processCommentTrigger(job({ commentId: "cm2" }));
-    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_reply"]);
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_template"]);
   });
 
   it("a file's v2 fileName reaches the customer (it opens the DM when there is no caption)", async () => {
@@ -297,5 +309,209 @@ describe("★ 2026-10-14: page, message waits, file names", () => {
     expect(H.db.automationRun![0].status).toBe("waiting");
     expect(H.queued[0]).toMatchObject({ data: { resumeNodeId: "m", timeout: true } });
     expect(H.queued[0].opts.delay).toBeLessThan(24 * 3_600_000);
+  });
+});
+
+describe("★ the comment reply step: where it goes and the AI's instructions (2026-12-01, Omer)", () => {
+  const one = (data: any) => [commentFlow({ nodes: [{ ...trig, data: { ...trig.data, postCaption: "משטח הזזה חדש" } }, { id: "r", type: "send_comment_reply", data }], edges: [e("t", "r")] })];
+  it("ai, both: two generations, each told its target, the instructions and the post's caption; public then the private reply", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    gen.mockImplementationOnce(async () => "short public").mockImplementationOnce(async () => "fuller private");
+    H.db.chatbotFlow = one({ mode: "ai", agentId: "maya", replyIn: "both", instructions: "invite to DM, no discounts" });
+    await processCommentTrigger(job());
+    expect(gen.mock.calls.map((c) => (c[3] as any).comment)).toEqual([
+      { target: "public", instructions: "invite to DM, no discounts", postCaption: "משטח הזזה חדש" },
+      { target: "dm", instructions: "invite to DM, no discounts", postCaption: "משטח הזזה חדש" },
+    ]);
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "short public"], ["private_reply", "fuller private"]]);
+    const step = H.db.automationRunStep!.find((s) => s.nodeId === "r");
+    expect(step.output).toMatchObject({ generated: true, usedFallback: false, public: { text: "short public", ok: true }, dm: { text: "fuller private", ok: true } });
+  });
+  it("text, dm: the DM text as Meta's private reply, no public reply", async () => {
+    H.db.chatbotFlow = one({ mode: "text", replyIn: "dm", text: "public text", dmText: "Hi {{comment.from.username}}, details inside" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["private_reply", "Hi dana, details inside"]]);
+  });
+  it("absent replyIn is today's public reply; a failed generation sends the fallback, marked", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockImplementationOnce(async () => null);
+    H.db.chatbotFlow = one({ mode: "ai", agentId: "maya", fallbackText: "Thanks! Sent you a DM" });
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks! Sent you a DM"]]);
+    expect(H.db.automationRunStep!.find((s) => s.nodeId === "r").output).toMatchObject({ usedFallback: true });
+  });
+});
+
+describe("★ Omer's comment flow on Instagram (2026-12-01): reply, Buttons with a branch per button, then a message", () => {
+  const omer = (channel = "INSTAGRAM") => [commentFlow({
+    nodes: [
+      trig,
+      { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "Thanks!" } },
+      { id: "b", type: "send_buttons", data: { text: "thanks for commenting, would you like to talk with us?", timeoutMinutes: 1440, buttons: [{ id: "yes", type: "reply", title: "yes!" }, { id: "site", type: "url", title: "Our site", url: "https://shop.example/" }] } },
+      { id: "go", type: "send_message_text", data: { text: "Go Ahead!" } },
+    ],
+    edges: [e("t", "pub"), e("pub", "b"), e("b", "go", "btn:yes")],
+    triggerConfig: {},
+  })];
+  it("★ the private reply is a template with a real button and the link button; the run waits on the buttons step", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([
+      ["comment_reply", "Thanks!"],
+      ["private_template", "thanks for commenting, would you like to talk with us?"],
+    ]);
+    expect(H.sent[1].extra.buttons).toEqual([{ type: "postback", id: "yes", title: "yes!" }, { type: "web_url", url: "https://shop.example/", title: "Our site" }]);
+    const conv = H.db.conversation![0];
+    expect(conv).toMatchObject({ chatbotNodeId: "b", customerExternalId: "psid-dana" });
+    expect(H.db.automationRun![0]).toMatchObject({ status: "waiting", currentNodeId: "b" });
+    // Its own timeout (a day), inside Meta's 24 h bridge.
+    expect(H.queued[0].data).toMatchObject({ resumeNodeId: "b", timeout: true });
+    expect(H.queued[0].opts.delay).toBe(Math.min(1440 * 60_000, COMMENT_BRIDGE_WAIT_MAX_MS));
+  });
+  it("★ a tap on the button (postback, payload = its id) takes btn:yes and 'Go Ahead!' is sent", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    expect(await automationsForInbound({ tenantId: T, conversation: { ...conv }, messageId: "m1", message: "yes!", channel: "instagram", replyPayload: "yes" })).toBe(true);
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "Go Ahead!"]]);
+  });
+  it("Meta refuses the template: the text with the buttons as lines, nothing lost", async () => {
+    H.failTemplate = true;
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([
+      ["comment_reply", "Thanks!"],
+      ["private_reply", "thanks for commenting, would you like to talk with us?\n\nOur site https://shop.example/\n\nyes!"],
+    ]);
+  });
+  it("★ shani-social's ~250-character message: a button template (text up to 640) with the real button", async () => {
+    const long = "היי! תודה על התגובה 💛 ".repeat(11).trim();
+    expect(long.length).toBeGreaterThan(160);
+    H.db.chatbotFlow = [commentFlow({ nodes: [trig, { id: "b", type: "send_buttons", data: { text: long, buttons: [{ id: "b1", title: "שלחי לי !" }] } }, { id: "w", type: "wait_for_reply", data: { timeoutMs: 60_000 } }], edges: [e("t", "b"), e("b", "w")] })];
+    await processCommentTrigger(job());
+    expect(H.sent[0]).toMatchObject({ kind: "private_template", body: long, extra: { template: "button", buttons: [{ type: "postback", id: "b1", title: "שלחי לי !" }] } });
+  });
+  it("a short message whose generic card Meta refuses: the button template next", async () => {
+    H.failGeneric = true;
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    expect(H.sent[1]).toMatchObject({ kind: "private_template", extra: { template: "button" } });
+  });
+  it("the shapes: the generic card when it fits, then the button template up to 640; longer goes as text lines", async () => {
+    const long = "א".repeat(60) + " " + "ב".repeat(60) + " " + "ג".repeat(60);
+    expect(templateShapes("short").map((x) => x.kind)).toEqual(["generic", "button"]);
+    expect(templateShapes(long).map((x) => x.kind)).toEqual(["button"]);
+    expect(templateShapes("א".repeat(700))).toEqual([]);
+    expect(templateCard(long)).toBeNull();
+    expect(templateCard("short")).toEqual({ title: "short" });
+    expect(templateCard("מילה ".repeat(25).trim())).toMatchObject({ title: expect.any(String), subtitle: expect.any(String) });
+  });
+  it("★ the typed 'yes!' takes btn:yes and 'Go Ahead!' is sent", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    const answered = await automationsForInbound({ tenantId: T, conversation: { ...conv }, messageId: "m1", message: "yes!", channel: "instagram" });
+    expect(answered).toBe(true);
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "Go Ahead!"]]);
+    expect(H.db.automationRun![0]).toMatchObject({ status: "completed" });
+  });
+  it("Messenger keeps real quick replies on the private reply", async () => {
+    H.db.chatbotFlow = omer();
+    await processCommentTrigger({ data: { ...job().data, channel: "MESSENGER" } } as any);
+    const pr = H.sent.find((s) => s.kind === "private_reply")!;
+    expect(pr.extra.buttons).toEqual([{ id: "yes", title: "yes!" }]);
+  });
+});
+
+describe("★ the AI employee takes the DM after the comment steps (2026-12-01, Omer)", () => {
+  it("right after the public reply: the employee writes the first DM (the private reply) and owns the conversation, with the comment's story", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    gen.mockImplementationOnce(async () => "Hi Dana! Happy to help with the price");
+    H.db.chatbotFlow = [commentFlow({
+      nodes: [{ ...trig, data: { postCaption: "New stand" } }, { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "Thanks! Sent you a DM" } }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+      edges: [e("t", "pub"), e("pub", "ai")],
+    })];
+    await processCommentTrigger(job());
+    expect((gen.mock.calls[0][3] as any).comment).toMatchObject({ target: "dm", postCaption: "New stand" });
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["comment_reply", "Thanks! Sent you a DM"], ["private_reply", "Hi Dana! Happy to help with the price"]]);
+    const conv = H.db.conversation![0];
+    expect(conv).toMatchObject({ customerExternalId: "psid-dana", assignedAiAgentId: "maya", handledBy: "ai_agent", chatbotNodeId: null, automationRunId: null });
+    expect(conv.flowVariables.__commentContext).toMatchObject({ commentText: "price please?", postCaption: "New stand", publicReply: "Thanks! Sent you a DM", dms: ["Hi Dana! Happy to help with the price"] });
+    expect(H.db.message!.filter((m) => m.conversationId === conv.id).map((m) => [m.direction, m.body])).toEqual([["OUTBOUND", "Hi Dana! Happy to help with the price"]]);
+    expect(H.db.automationRun![0]).toMatchObject({ status: "completed" });
+  });
+  it("after a DM was sent: no second DM (Meta allows none before the customer answers); the employee answers their next message", async () => {
+    const gen = vi.mocked(generateOneShotReply);
+    gen.mockClear();
+    H.db.chatbotFlow = [commentFlow({
+      nodes: [trig, { id: "dm", type: "send_message_text", data: { text: "Hi! What would you like to know?" } }, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+      edges: [e("t", "dm"), e("dm", "ai")],
+    })];
+    await processCommentTrigger(job());
+    expect(gen).not.toHaveBeenCalled();
+    expect(H.sent.map((s) => s.kind)).toEqual(["private_reply"]);
+    expect(H.db.conversation![0]).toMatchObject({ assignedAiAgentId: "maya", handledBy: "ai_agent" });
+    expect(H.db.conversation![0].flowVariables.__commentContext.dms).toEqual(["Hi! What would you like to know?"]);
+  });
+  it("a parked DM keeps the story for whoever answers next", async () => {
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    expect(conv.flowVariables.__commentContext).toMatchObject({ commentText: "price please?", publicReply: expect.any(String) });
+    expect(conv.flowVariables.__commentContext.dms.length).toBe(1);
+  });
+});
+
+
+describe("★ prod shani-social (2026-12-01): a playbook comment flow, Buttons then Wait for reply, and the guide link", () => {
+  // The playbook's comment_trigger in a flow (no automation run), an older graph: one edge out of the wait, no handle.
+  const playbook = () => ({
+    id: "f_legacy", tenantId: T, isActive: true, triggerType: null, triggerConfig: null,
+    nodes: [
+      { id: "ct", type: "comment_trigger", data: { channelId: "ca1" } },
+      { id: "pub", type: "send_comment_reply", data: { mode: "text", text: "שלחתי לך הודעה" } },
+      { id: "b", type: "send_buttons", data: { text: "רוצה את המדריך?", buttons: [{ id: "b1", title: "שלחי לי !" }] } },
+      { id: "w", type: "wait_for_reply", data: { timeoutMs: 432000000 } },
+      { id: "link", type: "send_message_text", data: { text: "הנה המדריך: https://guide.example/x" } },
+    ],
+    edges: [e("ct", "pub"), e("pub", "b"), e("b", "w"), { id: "w-link", source: "w", target: "link" }],
+  });
+  it("the walk parks on the wait in the DM conversation: the flow and the node are on it", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_template"]);
+    expect(H.db.conversation![0]).toMatchObject({ chatbotFlowId: "f_legacy", chatbotNodeId: "w", customerExternalId: "psid-dana" });
+  });
+  it("★ her typed 'שלחי לי' (the title without its '!') resumes it down the wait's one edge: the link is sent", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    const { executeSubFlow } = await import("../services/flow-executor.service");
+    await executeSubFlow({ tenantId: T, conversationId: conv.id, message: "שלחי לי", channel: "instagram", flowId: "f_legacy", resumeNodeId: "w" });
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "הנה המדריך: https://guide.example/x"]]);
+  });
+  it("★ her tap on the template's button (payload b1) resumes down the wait's one edge: the link is sent", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    expect(H.sent[1]).toMatchObject({ kind: "private_template", extra: { buttons: [{ type: "postback", id: "b1", title: "שלחי לי !" }] } });
+    const conv = H.db.conversation![0];
+    H.sent = [];
+    const { executeSubFlow } = await import("../services/flow-executor.service");
+    await executeSubFlow({ tenantId: T, conversationId: conv.id, message: "שלחי לי !", channel: "instagram", flowId: "f_legacy", resumeNodeId: "w", replyPayload: "b1" });
+    expect(H.sent.map((s) => [s.kind, s.body])).toEqual([["dm", "הנה המדריך: https://guide.example/x"]]);
+  });
+  it("★ a second comment by her on the same post while it waits sends nothing again", async () => {
+    H.db.chatbotFlow = [playbook()]; H.db.flowCanvas = [];
+    await processCommentTrigger(job());
+    H.sent = [];
+    await processCommentTrigger(job({ commentId: "cm2" }));
+    expect(H.sent).toEqual([]);
+    // Another commenter is answered as usual.
+    await processCommentTrigger(job({ commentId: "cm3", fromUserId: "ig-noa", fromUsername: "noa" }));
+    expect(H.sent.map((s) => s.kind)).toEqual(["comment_reply", "private_template"]);
   });
 });

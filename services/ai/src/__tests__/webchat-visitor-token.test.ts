@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const H = vi.hoisted(() => ({ conversations: [] as any[], queued: [] as any[], messageReads: 0, created: [] as any[], raw: [] as any[] }));
+const H = vi.hoisted(() => ({ conversations: [] as any[], queued: [] as any[], messageReads: 0, created: [] as any[], raw: [] as any[], rows: null as any[] | null, lastWhere: null as any, lastInboundAt: null as Date | null }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -32,7 +32,11 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
           && (a.where.channelAccountId === undefined || c.channelAccountId === a.where.channelAccountId)) ?? null,
         create: async (a: any) => { const c = { id: `conv_${H.created.length + 1}`, ...a.data }; H.created.push(c); H.conversations.push(c); return c; },
       },
-      message: { findMany: async () => { H.messageReads++; return [{ id: "m1", direction: "OUTBOUND", body: "hi", senderName: "AI", createdAt: new Date(0) }]; } },
+      message: { findFirst: async () => (H.lastInboundAt ? { createdAt: H.lastInboundAt } : null), findMany: async (a: any) => { H.lastWhere = a?.where; H.messageReads++; return H.rows ?? [{ id: "m1", direction: "OUTBOUND", body: "hi", senderName: "AI", createdAt: new Date(0) }]; } },
+      user: {
+        findMany: async (a: any) =>
+          a.where.tenantId === "T" && a.where.email.in.includes("tehila@shop.co.il") ? [{ email: "tehila@shop.co.il", name: "תהילה רוזן" }] : [],
+      },
       $executeRaw: async (strings: TemplateStringsArray, ...values: any[]) => { H.raw.push({ sql: strings.join("?"), values }); return 1; },
     },
   };
@@ -43,7 +47,7 @@ import router from "../routes/embedded-chat";
 const app = () => { const a = express(); a.use(express.json()); a.use("/api/embedded-chat", router); return a; };
 
 beforeEach(() => {
-  H.queued = []; H.messageReads = 0; H.created = []; H.raw = [];
+  H.queued = []; H.messageReads = 0; H.created = []; H.raw = []; H.rows = null; H.lastInboundAt = null;
   H.conversations = [
     { id: "conv_web", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_secret_abc", customerName: "Visitor", status: "OPEN" },
     { id: "conv_other", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_other_xyz", customerName: "Other", status: "OPEN" },
@@ -68,6 +72,28 @@ describe("★ reading a conversation needs its visitor token", () => {
     const r = await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
     expect(r.status).toBe(200);
     expect(r.body.data).toHaveLength(1);
+  });
+});
+
+describe("★ who wrote it, as the widget draws it", () => {
+  // One Of A Kind, 2026-11-02: the owner's replies were drawn as the
+  // assistant's, under a "connecting you" banner only an agent's message closes.
+  it("a reply typed in the inbox is a person's, by their first name; the assistant's stays unlabelled", async () => {
+    H.rows = [
+      { id: "m1", direction: "OUTBOUND", body: "hi", senderName: "AI Bot", createdAt: new Date(0) },
+      { id: "m2", direction: "OUTBOUND", body: "זאת תהילה", senderName: "tehila@shop.co.il", createdAt: new Date(1) },
+      { id: "m3", direction: "INBOUND", body: "תודה", senderName: "Visitor", createdAt: new Date(2) },
+    ];
+    const r = await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
+    expect(r.status).toBe(200);
+    expect(r.body.data.map((m: any) => [m.authorKind, m.author])).toEqual([["ai", null], ["agent", "תהילה"], ["visitor", null]]);
+    expect(JSON.stringify(r.body)).not.toContain("@");
+  });
+
+  // A handoff's system row drew as an EMPTY shopper bubble in the widget (dev walk, 2026-11-03).
+  it("the team's system rows are never read for the shopper", async () => {
+    await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
+    expect(H.lastWhere.messageType).toEqual({ not: "system" });
   });
 });
 
@@ -122,5 +148,44 @@ describe("/bootstrap records where the snippet runs (Install's last seen + host)
     await request(app()).post("/api/embedded-chat/bootstrap").set("Origin", "https://x.com").send({ widgetId: "nope" });
     await new Promise((ok) => setImmediate(ok));
     expect(H.raw).toEqual([]);
+  });
+});
+
+describe("★ the hand-over state, for the widget's typing dots (2026-11-28, Teva)", () => {
+  it("the poll answers it beside the list; data stays the array", async () => {
+    H.conversations[0].isHandedOver = true;
+    const r = await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc");
+    expect(r.status).toBe(200);
+    expect(Array.isArray(r.body.data)).toBe(true);
+    expect(r.body.conversation).toEqual({ isHandedOver: true, aiReplies: false });
+    H.conversations[0].isHandedOver = false;
+    expect((await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation).toEqual({ isHandedOver: false, aiReplies: true });
+  });
+  it("/init answers it on a resume, and false on a new chat", async () => {
+    H.conversations[0].isHandedOver = true;
+    const resumed = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1", sessionToken: "sess_secret_abc" });
+    expect(resumed.body.data).toMatchObject({ sessionId: "conv_web", isHandedOver: true, aiReplies: false });
+    const fresh = await request(app()).post("/api/embedded-chat/init").send({ widgetId: "widget-1" });
+    expect(fresh.body.data.isHandedOver).toBe(false);
+    expect(fresh.body.data.aiReplies).toBe(true);
+  });
+});
+
+describe("★ aiReplies: whether the bot answers here, per conversation (2026-12-02, prod: typing for 15 minutes)", () => {
+  const poll = async () => (await request(app()).get("/api/embedded-chat/messages/conv_web?token=sess_secret_abc")).body.conversation.aiReplies;
+  it("routed to nobody: false once her message is past the routing grace; true while the worker decides", async () => {
+    H.lastInboundAt = new Date(Date.now() - 60_000);
+    expect(await poll()).toBe(false);
+    H.lastInboundAt = new Date(Date.now() - 2_000);
+    expect(await poll()).toBe(true);
+  });
+  it("an AI employee or a flow holds it: true; a person: false", async () => {
+    H.lastInboundAt = new Date(Date.now() - 60_000);
+    H.conversations[0].assignedAiAgentId = "emp1";
+    expect(await poll()).toBe(true);
+    H.conversations[0].assignedAiAgentId = null; H.conversations[0].chatbotNodeId = "n1";
+    expect(await poll()).toBe(true);
+    H.conversations[0].chatbotNodeId = null; H.conversations[0].handledBy = "ai_agent"; H.conversations[0].assignedAgentId = "u1";
+    expect(await poll()).toBe(false);
   });
 });

@@ -38,6 +38,14 @@ import { z } from 'zod';
  */
 
 export const EMPLOYEE_STATUSES = ['ACTIVE', 'DRAFT', 'PAUSED'] as const;
+
+/** When the employee offers to continue on WhatsApp (Backend). */
+/** "פנייה ללקוח": how an employee addresses the customer; absent is neutral (Backend 5faaf3e9). */
+export const CUSTOMER_ADDRESSES = ['neutral', 'feminine'] as const;
+export type CustomerAddress = (typeof CUSTOMER_ADDRESSES)[number];
+
+export const WHATSAPP_CONTINUE_WHEN = ['on_handover', 'visitor_asks', 'custom'] as const;
+export type WhatsappContinueWhen = (typeof WHATSAPP_CONTINUE_WHEN)[number];
 export type EmployeeStatus = (typeof EMPLOYEE_STATUSES)[number];
 
 /** One question of a readiness test, and how well the employee can answer it. */
@@ -120,6 +128,95 @@ export const employeeSchema = z.object({
    * sends the whole list, and an empty one would erase rules nobody saw.
    */
   customGuardrails: z.array(z.string()).nullable().catch(null).default(null),
+  /**
+   * How it writes (`style`, a JSON column the route stores whole): read so a
+   * save can send it back with only `customerAddress` changed (Omer, "פנייה
+   * ללקוח"; Backend 5faaf3e9). An object, or the same as a JSON string.
+   * `null`: absent or unreadable - then the control is not drawn and `style`
+   * is never sent, since sending it replaces every key in it.
+   */
+  /**
+   * The same setting, top-level and merged into `style` by the route (Backend,
+   * after 5faaf3e9). Read and written in preference to `style` when the
+   * service sends it; absent on an older service.
+   */
+  customerAddress: z.enum(CUSTOMER_ADDRESSES).optional().catch(undefined),
+  style: z
+    .unknown()
+    .optional()
+    .transform((raw): Readonly<Record<string, unknown>> | null => {
+      let value: unknown = raw;
+      if (typeof raw === 'string') {
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      }
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+    }),
+  /**
+   * Offer the visitor to continue on WhatsApp (Omer, 2026-11-27; Backend).
+   * `null`: a service that does not send it - the section is not drawn and
+   * nothing is saved. `when`: on a hand-over, when the visitor asks, or the
+   * owner's own rule.
+   */
+  whatsappContinue: z
+    .object({
+      enabled: z.boolean().catch(false),
+      when: z.enum(WHATSAPP_CONTINUE_WHEN).catch('visitor_asks'),
+      rule: z.string().nullable().optional().catch(null),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /** Whether it can be offered, and why not: Backend's own answer. `null`: not said. */
+  whatsappContinueAvailable: z
+    .object({
+      ok: z.boolean().catch(false),
+      why: z
+        .enum(['no_website_chat', 'no_whatsapp_number', 'unavailable'])
+        .optional()
+        .catch(undefined),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /**
+   * Order verification by code (Omer, 03.12; Backend 929aa4ce3): on channels
+   * that prove no identity, a code to the phone or email stored on the order
+   * before the order is shown. `null`: a service that does not send it - the
+   * section is not drawn and nothing is saved.
+   */
+  orderVerification: z
+    .object({ enabled: z.boolean().catch(false) })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /**
+   * What carries the code: the WhatsApp number's order_code template (`null`:
+   * no WhatsApp number connected), and email always. `null` here: not said.
+   */
+  orderVerificationAvailable: z
+    .object({
+      whatsapp: z
+        .object({
+          channelAccountId: z.string(),
+          /** The required-templates states; anything else reads as `unknown`. */
+          template: z.string().catch('unknown'),
+          templateReason: z.string().nullable().catch(null).default(null),
+          ready: z.boolean().catch(false),
+        })
+        .nullable()
+        .catch(null)
+        .default(null),
+      email: z.boolean().catch(true).default(true),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
   /** `{ role, responsibility, … }` - the responsibility is 07's subline. */
   identity: z
     .object({ responsibility: z.string().nullable().catch(null).default(null) })
@@ -198,6 +295,17 @@ export type Employee = z.infer<typeof employeeSchema>;
  * tells the two apart, so neither defaults to the other. A run left
  * "running" for 10 minutes the server already reads as failed `timed_out`.
  */
+/**
+ * Order verification from the employee's own read (`GET /api/ai-agents/:id`,
+ * Backend 929aa4ce3): the list route does not carry either field, so the
+ * profile page reads them here and lays them over the listed employee.
+ */
+export const orderVerificationReadSchema = employeeSchema.pick({
+  orderVerification: true,
+  orderVerificationAvailable: true,
+});
+export type OrderVerificationRead = z.infer<typeof orderVerificationReadSchema>;
+
 export const readinessRunStatusSchema = z.object({
   readinessStatus: z.enum(['running', 'done', 'failed']).nullable().optional().catch(undefined),
   readinessStartedAt: z.string().nullable().optional().catch(null),
@@ -351,13 +459,14 @@ export function openConversationsAtRisk(employee: Employee): number {
 
 /**
  * One system the workspace has set up, in any state: an integration by its
- * catalog slug, or a custom API tool / DB query as `custom:<id>`. `status`
+ * catalog slug, a custom API tool / DB query as `custom:<id>`, or an MCP
+ * server as `mcp:<id>` (Backend (c), 2026-11-16, provisional). `status`
  * is the connection's (`CONNECTED`, `ERROR`...) or a custom tool's
  * (`ACTIVE` / `INACTIVE`) - read as text, said in words by the screen.
  */
 export const accessChoiceSchema = z.object({
   key: z.string(),
-  kind: z.enum(['integration', 'custom_api', 'custom_db']).catch('integration'),
+  kind: z.enum(['integration', 'custom_api', 'custom_db', 'mcp']).catch('integration'),
   name: z.string(),
   status: z.string(),
 });
@@ -385,8 +494,10 @@ export function accessState(
   switch (choice.status) {
     case 'CONNECTED':
     case 'ACTIVE':
+    case 'READY': // an MCP server with its tools read
       return 'working';
     case 'ERROR':
+    case 'FAILED': // an MCP server we could not reach
       return 'failing';
     case 'DISCONNECTED':
       return 'disconnected';

@@ -4,10 +4,17 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { handleApprovalButtonReply } from "../services/whatsapp-approval-inbound.service";
+// Deep import: the v3 pure helpers, because this file's tests mock the barrel.
+import { v3QueueEnabled, v3InflightKey, markInboundInflight, clearInboundInflight } from "@chatcenter/shared/src/lib/v3-turn";
 import { prisma, createWorker, type AutomationEventJob, IncomingMessageJob, IncomingCommentJob, OutboundEchoJob, WebhookTriggerJob, HistoricalImportChunkJob, analyticsQueue, outgoingMessageQueue, publishEvent, decryptCredentials, metaGraphBaseUrl, suggestBySameName, isInboundExcluded, probeUploadsDir, describeUploadsProbe, classifyMediaFailure, reportOperationalFailure, ERROR_CODES, type MediaFailureReason, type InboundReferral } from "@chatcenter/shared";
 import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
+import { attachConversationAccount, conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
 import { processCommentTrigger } from "../services/comment-trigger.service";
 import { claimInboundMessage, releaseInboundClaim, findOrCreateOpenConversation } from "../services/inbound-dedupe";
+// A subpath, not the package root: this worker's tests mock "@chatcenter/shared" whole.
+import { emitInboundMessage } from "@chatcenter/shared/src/lib/notifications/inbound-push";
+import { logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
+import { BOT_CLOSE_REOPEN_DAYS } from "@chatcenter/shared/src/lib/bot-idle";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // Intentionally OUTSIDE central Meta versioning: graph.instagram.com
@@ -430,11 +437,23 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // (assignment, handoff, chatbot flow, escalation clock) and causes the
   // customer to hit whatever the previous session's terminal state was
   // instead of being routed fresh.
+  // One exception (2026-11-19): a conversation the BOT closed (idle, or the
+  // customer ended it) is reopened by the customer's next message inside
+  // BOT_CLOSE_REOPEN_DAYS. It carried none of that state when it closed (the
+  // bot closes only what nobody holds), and its close message says "write here
+  // again any time". A conversation a person closed stays closed, as before.
+  //
+  // With two numbers of one channel on the tenant, the number is part of the
+  // key: a customer writing to number B gets B's conversation, and the inbox
+  // answers from B (prod GOTCHA 2026-11-16: Matan's new number landed in the
+  // sales number's thread and the reply went out from the sales number).
+  const accountScope = await conversationAccountScope(prisma as any, { tenantId, channel, channelAccountId });
   let conversation = await prisma.conversation.findFirst({
     where: {
       tenantId,
       channel,
       customerExternalId: senderId,
+      ...accountScope,
       status: { not: "CLOSED" },
     },
     orderBy: { createdAt: "desc" },
@@ -502,13 +521,27 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     } catch { /* silent */ }
   }
 
+  // This inbound opened the conversation (its first message): its label gets the longer wait.
+  let openedNow = false;
   if (!conversation) {
+    // The owner wrote to this customer from the phone in the last 24 hours:
+    // the new conversation is theirs, not the bot's (services/owner-recent).
+    // Read only when a conversation is about to be created, so it costs one
+    // query per new conversation and nothing per message.
+    const { ownerWroteRecently } = await import("../services/owner-recent.service");
+    const ownerOwns = await ownerWroteRecently({ tenantId, channel, customerExternalId: senderId, accountScope }).catch((err) => {
+      console.warn("[incoming-worker] owner-recent check failed, the conversation starts as usual:", err?.message);
+      return false;
+    });
     // Race-safe: a concurrent message from the same customer may have created
     // it since the read above; then that one is used (services/inbound-dedupe.ts).
-    ({ conversation } = await findOrCreateOpenConversation<NonNullable<typeof conversation>>({
+    const opened = await findOrCreateOpenConversation<NonNullable<typeof conversation>>({
       tenantId,
       channel,
       customerExternalId: senderId,
+      accountScope,
+      // The owner's own conversation starts new; otherwise the one the bot closed is carried on.
+      reopenBotClosedDays: ownerOwns ? null : BOT_CLOSE_REOPEN_DAYS,
       create: {
         tenantId,
         channel,
@@ -517,9 +550,48 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         customerName: displayName,
         customerAvatarUrl: avatarUrl || undefined,
         status: "OPEN",
+        // The same latch a phone echo sets (outbound-echo.service): every AI
+        // entry point reads it. It stays until someone hands the conversation back.
+        ...(ownerOwns ? { isHandedOver: true, handledBy: "human" } : {}),
         ...referralFields(referral),
       },
-    }));
+    });
+    conversation = opened.conversation;
+    openedNow = !!opened.created;
+    // Inside this branch TypeScript has narrowed `conversation` to null, so
+    // NonNullable<typeof conversation> is never: the id is read through the row shape.
+    const openedId = (opened.conversation as { id: string }).id;
+    if (opened.reopened) {
+      console.log(`[incoming-worker] conv=${openedId} reopened: the bot had closed it and the customer wrote again`);
+      publishEvent({ event: "conversation:updated", tenantId, data: { id: openedId, status: "OPEN" } }).catch(() => {});
+    }
+    if (opened.created && ownerOwns) {
+      console.log(`[incoming-worker] owner wrote from the phone within 24h: conv=${openedId} starts human-owned`);
+      // In a workspace of one, the owner's (sole-member.ts).
+      const { assignSoleMemberOnHandoff } = await import("@chatcenter/shared");
+      const soleMember = await assignSoleMemberOnHandoff(tenantId, openedId);
+      // The same row object as `conversation` (opened.conversation), so later reads see it.
+      if (soleMember) (opened.conversation as { assignedAgentId?: string | null }).assignedAgentId = soleMember;
+      // The customer wrote, not the owner: tell the owner it is theirs (conversation.assigned).
+      if (soleMember) {
+        const { emitAssigned } = await import("../services/notifications-emit");
+        emitAssigned({ tenantId, conversationId: openedId, userId: soleMember, customerName: displayName || senderId, channel });
+      }
+      // The timeline says why the AI is not answering (the phone-takeover divider).
+      await prisma.message.create({
+        data: {
+          tenantId,
+          conversationId: openedId,
+          channel,
+          direction: "INBOUND",
+          body: "",
+          messageType: "system",
+          senderName: "System",
+          status: "DELIVERED",
+          metadata: { systemEvent: "whatsapp_app_takeover", reason: "owner_wrote_recently" },
+        },
+      }).catch((err: any) => console.warn("[incoming-worker] takeover divider failed:", err?.message));
+    }
   } else {
     const updates: any = {};
     if (displayName && !conversation.customerName) updates.customerName = displayName;
@@ -530,6 +602,22 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     if (referral) Object.assign(updates, referralFields(referral));
     if (Object.keys(updates).length > 0) {
       await prisma.conversation.update({ where: { id: conversation.id }, data: updates });
+    }
+    // A conversation whose account was deleted (SET NULL on a number's
+    // removal) takes the account this message arrived on: it is the number
+    // the customer is writing to now, so the inbox can answer from it
+    // (prod GOTCHA 2026-11-14). Guarded on NULL; never moves an attached one.
+    if (!conversation.channelAccountId && channelAccountId) {
+      const attached = await attachConversationAccount(prisma as any, {
+        tenantId, conversationId: conversation.id, channelAccountId,
+      }).catch((err: any) => {
+        console.warn("[incoming-worker] re-attaching a detached conversation failed:", err?.message);
+        return false;
+      });
+      if (attached) {
+        (conversation as any).channelAccountId = channelAccountId;
+        console.log(`[incoming-worker] detached conv=${conversation.id} re-attached to account=${channelAccountId}`);
+      }
     }
   }
 
@@ -679,6 +767,12 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         whatsappConversationId: conversation.id,
         whatsappContact: savedContact ? { id: savedContact.id, personId: (savedContact as any).personId ?? null } : null,
         body,
+        // The divider is dated just before this message (one thread, 2026-11-22).
+        whatsappMessageAt: message.createdAt,
+        // "Leave your number" (W2): the template's button carries the code, and a template sent to
+        // this number waits for its first message.
+        buttonPayload: interactiveReply?.payload ?? null,
+        senderId,
       });
       if (linked.linked) console.log(linked.websiteConversationId
         ? `[incoming] website chat ${linked.websiteConversationId} continued on WhatsApp ${conversation.id} (identity ${linked.identity})`
@@ -687,6 +781,20 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       console.warn("[incoming] website handoff link failed (message kept):", err?.message);
     }
   }
+
+  // The relevance label BEFORE anything acts (2026-11-22): a conversation
+  // labelled personal, notice, marketing, auto_reply or internal, or marked
+  // personal by a person, gets no automation, no push, no routing and no AI.
+  // A first inbound is labelled now (at most 3 s); a timeout or an error goes
+  // on as before (services/relevance-inline.service.ts).
+  const { relevanceBeforeDispatch } = await import("../services/relevance-inline.service");
+  const labelling = relevanceBeforeDispatch(tenantId, conversation as any, { newConversation: openedNow });
+  // Reply engine v3 queue path, existing conversation: the label does not hold up the turn. A new
+  // conversation waits for it in full, as today (services/v3-relevance.ts).
+  const relevance = v3QueueEnabled(tenantId)
+    ? await (await import("../services/v3-relevance")).dispatchRelevance(conversation.id, labelling, { queuePath: true, newConversation: !!openedNow })
+    : await labelling;
+  const hidden = relevance.hidden;
 
   // Contact.lastInteractionAt - the column the customer list sorts and filters
   // on, which until now had exactly ONE writer: the merge carry-forward at
@@ -730,6 +838,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // and fire-and-forget; subsequent inbounds short-circuit at the read.
   void (async () => {
     try {
+      // A placeholder ("[unsupported message]") is not the customer's language.
+      if ((producerMetadata as any)?.unsupported) return;
       const { recordDetectedLocaleIfMissing } = await import("../services/locale-detect.service");
       await recordDetectedLocaleIfMissing({
         conversationId: conversation.id,
@@ -744,8 +854,9 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // same email/phone bridging works for AI bot, FlowCanvas, AND human-handled
   // chats (co-pilot mode). The conversation service owns idempotency, so a
   // duplicate fire from the flow-executor's Collect-Input call is a no-op.
-  console.log(`[incoming] identity-link hook firing for msg=${message.id} body=${(body || "").slice(0, 60)}`);
-  void (async () => {
+  if (hidden) logHiddenSkip("identity_link", conversation.id);
+  else console.log(`[incoming] identity-link hook firing for msg=${message.id} body=${(body || "").slice(0, 60)}`);
+  if (!hidden) void (async () => {
     try {
       const { tryLinkIdentifierFromInbound } = await import("../services/identity-link.service");
       await tryLinkIdentifierFromInbound({
@@ -759,6 +870,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       console.warn("[incoming] identity-link hook failed:", err?.message);
     }
   })();
+
+  // The 2-minute relevance job is enqueued by relevanceBeforeDispatch above (every inbound, as since 2026-11-17).
 
   // Update conversation timestamp
   await prisma.conversation.update({
@@ -786,6 +899,44 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     timestamp: new Date().toISOString(),
   });
 
+  // The assignee's phone hears every customer message in a conversation a
+  // person owns (mobile push, 2026-11-03). Before the opt-out intercept on
+  // purpose: a "STOP" is still the customer writing to them. Never while the
+  // bot handles it - the same test as the bot branch below (no assignee, or
+  // handledBy is the bot's) - and fire-and-forget like the analytics above.
+  if (hidden) logHiddenSkip("inbound_push", conversation.id);
+  let announced = hidden ? true : emitInboundMessage({
+    tenantId,
+    conversation: conversation as any,
+    messageId: message.id,
+    body,
+    messageType,
+    channel,
+    customerName: conversation.customerName || displayName || senderDisplayName || null,
+  });
+  // The same message once routing has run and NO bot answers it (no AI
+  // employee, no flow, routing ended with a person or the team): a brand-new
+  // conversation is not person-owned yet at the emit above, so without this its
+  // FIRST message never reached a phone (prod GOTCHA App Review, 2026-11-16).
+  // Once per message; never while a bot or a parked flow holds it.
+  const announceConvId = conversation.id;
+  const announceFallback = conversation;
+  const announceNoBotAnswers = async () => {
+    if (announced) return;
+    // A hidden conversation: no team push (the assignee push above is skipped the same way).
+    const fresh = (await prisma.conversation.findFirst({ where: { id: announceConvId, tenantId } }).catch(() => null)) ?? announceFallback;
+    announced = emitInboundMessage({
+      tenantId,
+      conversation: fresh as any,
+      messageId: message.id,
+      body,
+      messageType,
+      channel,
+      customerName: (fresh as any).customerName || displayName || senderDisplayName || null,
+      noBotAnswers: true,
+    });
+  };
+
   // A "הסר" / "STOP" reply opts the customer out of marketing on this channel
   // (marketing works by opt-out: the customer's one control, so it is checked
   // before anything can answer, whoever owns the conversation). Its
@@ -795,6 +946,24 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     const handled = await interceptOptOutReply({
       tenantId, contactId: savedContact?.id ?? "", channel, conversationId: conversation.id,
       channelAccountId, recipientExternalId: senderId, messageId: message.id, messageType, body,
+      // Hidden: the opt-out is still recorded, the confirmation is not sent.
+      silent: hidden,
+    });
+    if (handled) return;
+  }
+
+  // A message WhatsApp could not deliver (no content, only a placeholder body):
+  // never the AI's input. The customer is asked once to resend it as text,
+  // while no person owns the conversation. See undeliverable-message.service.
+  if (hidden) logHiddenSkip("undeliverable_ask", conversation.id);
+  else {
+    const { handleUndeliverable } = await import("../services/undeliverable-message.service");
+    const handled = await handleUndeliverable({
+      tenantId, conversationId: conversation.id, channel, channelAccountId,
+      recipientExternalId: senderId, metadata: producerMetadata,
+      detectedLocale: (conversation as any).detectedLocale ?? null,
+      humanOwned: !!(conversation.assignedAgentId || conversation.isHandedOver || (conversation as any).handledBy === "human"),
+      conversation: { ...(conversation as any), tenantId, channel },
     });
     if (handled) return;
   }
@@ -804,6 +973,14 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // the AI as "[Shared location: ...]" with its details in metadata. Anything
   // the AI or a person cannot use is theirs to answer, in the workspace's
   // language, never a fixed English line.
+
+  // A hidden conversation (relevance-hidden.ts): no automation, no flow, no
+  // routing or auto-assignment, no AI. The message is stored and shown in the
+  // inbox's "not relevant" view; that is all.
+  if (hidden) {
+    logHiddenSkip("responders", conversation.id);
+    return;
+  }
 
   // Process bot if no agent assigned
   if (!conversation.assignedAgentId && !conversation.isHandedOver) {
@@ -828,7 +1005,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       // An automation may have moved ownership while it ran (hand to AI,
       // assign); the branches below read the current row.
       conversation = (await prisma.conversation.findFirst({ where: { id: conversation.id, tenantId } })) ?? conversation;
-      if (conversation.assignedAgentId || conversation.isHandedOver) return;
+      if (conversation.assignedAgentId || conversation.isHandedOver) {
+        // An automation gave it to a person or the team: they hear this message.
+        await announceNoBotAnswers();
+        return;
+      }
 
       // Department / role picker override (deterministic safety net).
       // When the customer taps a department-picker button ("מכירה" / "שירות"),
@@ -855,7 +1036,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         });
         if (picked.handled && picked.assignedAiAgentId) {
           const { processAIBot } = await import("../services/ai-bot.service");
-          await processAIBot(tenantId, conversation.id, body, picked.assignedAiAgentId);
+          const took = await processAIBot(tenantId, conversation.id, body, picked.assignedAiAgentId, null, message.id);
+          if (!took) await announceNoBotAnswers();
           return;
         }
       }
@@ -877,6 +1059,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         }
         if (routing.departmentId) {
           // Routed to department, conversation is WAITING for human
+          await announceNoBotAnswers();
           return;
         }
         // No rule matched - conversation stays in inbox for manual pickup
@@ -892,7 +1075,10 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         // duplicate ApprovalRequest rows. Dedupe in the dispatcher is the
         // belt-and-suspenders second line of defense.
         const { processAIBot } = await import("../services/ai-bot.service");
-        await processAIBot(tenantId, conversation.id, body);
+        const took = await processAIBot(tenantId, conversation.id, body, null, null, message.id);
+        // The AI did not take it (its routing automation was turned off, the
+        // employee is gone): the message waits for a person, who hears it.
+        if (!took) await announceNoBotAnswers();
         return;
       } else if ((conversation as any).chatbotNodeId) {
         // Main FlowCanvas paused at Collect Input / Quick Reply.
@@ -954,6 +1140,9 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
         });
         return;
       }
+      // Nothing answers this message (no rule matched, routing ended with a
+      // person, or a later message in a conversation nobody has taken).
+      await announceNoBotAnswers();
     } catch (err) {
       console.error("Bot processing error:", err);
     }
@@ -1025,6 +1214,13 @@ async function processAutomationEvent(job: Job<AutomationEventJob>): Promise<voi
 // Exported for unit tests that exercise the job-name routing without standing
 // up a real BullMQ worker.
 export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob | WebhookTriggerJob | OutboundEchoJob | HistoricalImportChunkJob>): Promise<void> {
+  // A manager's Approve / Reject on GOTCHA's own WhatsApp number (2026-11-02):
+  // no workspace channel received it, so it is only ever an approval reply.
+  if (job.name === "platform-approval-reply") {
+    const { payload, senderId } = (job.data ?? {}) as { payload?: string; senderId?: string };
+    if (payload && senderId) await handleApprovalButtonReply(payload, senderId, { viaPlatform: true });
+    return;
+  }
   if (job.name === "process-comment") {
     await processCommentTrigger(job as Job<IncomingCommentJob>);
     return;
@@ -1080,11 +1276,19 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     console.log(`[incoming-worker] duplicate delivery dropped channel=${data.channel} tenant=${data.tenantId} mid=...${String(claimArgs.externalMessageId).slice(-12)}`);
     return;
   }
+  // Reply engine v3 queue path: the inbound is "in flight" until it reaches the turn queue or is dropped, so
+  // a turn about to start waits for it (lib/v3-turn markInboundInflight). Never blocks the inbound.
+  const inflight = v3QueueEnabled(data.tenantId) && data.normalizedMessage?.senderId && data.normalizedMessage?.externalMessageId
+    ? { key: v3InflightKey(data.tenantId, data.channelAccountId, data.normalizedMessage.senderId), member: String(data.normalizedMessage.externalMessageId) }
+    : null;
+  if (inflight) await markInboundInflight(inflight.key, inflight.member).catch(() => undefined);
   try {
     await processIncomingMessage(job as Job<IncomingMessageJob>);
   } catch (err) {
     if (claim === "claimed") await releaseInboundClaim(claimArgs);
     throw err;
+  } finally {
+    if (inflight) await clearInboundInflight(inflight.key, inflight.member).catch(() => undefined);
   }
 }
 
@@ -1092,4 +1296,5 @@ let worker: any;
 export function startIncomingWorker() {
   worker = createWorker<IncomingMessageJob | IncomingCommentJob | WebhookTriggerJob | OutboundEchoJob | HistoricalImportChunkJob>("incoming-messages", dispatch, 3);
   console.log("[incoming-worker] Incoming message worker started (handles: process, process-comment, process-echo, webhook-trigger, process-history)");
+  return worker;
 }

@@ -1,3 +1,4 @@
+import { relevanceChannel } from "@chatcenter/shared/src/lib/conversation-relevance";
 import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import { z } from "zod";
@@ -6,12 +7,20 @@ import jwt from "jsonwebtoken";
 import { splitErrorCode, withErrorCode } from "../lib/error-code";
 // Every row a route answers with goes through this one serializer (2026-10-10).
 import { publicChannelAccount } from "../lib/channel-account-dto";
+import { parseHandlerInput, handlerView } from "../lib/channel-handler";
+import emailTemplateRouter, { deleteEmailTemplateFor } from "./email-template";
 import {
   prisma,
   // The website widget shares its experience config with the Shopify
   // storefront widget - see packages/shared/src/lib/webchat-widget.ts.
   normalizeWebchatConfig,
   isLegacyWebchatSettings,
+  readChannelHandovers,
+  writeChannelHandover,
+  parseHandoverInput,
+  handoverView,
+  liveHandoverModes,
+  primaryWhatsAppState,
   authenticate,
   resolveTenant,
   requirePermission,
@@ -28,15 +37,30 @@ import {
   buildEmbeddedSignupLaunch,
   embeddedSignupDialogUrl,
   EMBEDDED_SIGNUP_DIALOG_VERSION,
+  exchangeSignupCode,
+  signupTokenWabaIds,
+  subscribeSignupWaba,
+  listSignupPhoneIds,
+  getSignupPhoneDetails,
+  registerSignupPhone,
+  isPlatformPhoneNumberId,
+  isPlatformWaba,
   resolveAppPublicUrl,
   hasPermission,
   assertWithinLimit,
   handleEntitlementError,
   EntitlementDeniedError,
+  webchatSeedConfig,
+  WEBCHAT_COPY,
+  releasePrimaryIfRemoved,
+  writeAudit,
 } from "@chatcenter/shared";
 import { startPageSession, readPageSession, endPageSession, type PageCandidate } from "../services/messenger/page-session";
 
 const router = Router();
+
+// A channel's HTML email template: /api/channels/:channelAccountId/email-template.
+router.use(emailTemplateRouter);
 
 /**
  * What a WhatsApp number's account remembers about it: its WABA, and the
@@ -236,6 +260,8 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
         lastError: true,
         lastHealthCheck: true,
         platformMeta: true,
+        relevanceFilterEnabled: true,
+        handlerUserId: true,
         createdAt: true,
         updatedAt: true,
         _count: { select: { conversations: { where: { status: { not: "CLOSED" } } } } },
@@ -243,10 +269,38 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       orderBy: { createdAt: "asc" },
     });
 
+    // Each account's handler (2026-11-29): the team, or one member with their display name (one lookup, only
+    // when an account has one).
+    const handlerIds = [...new Set(accounts.map((a) => a.handlerUserId).filter((x): x is string => !!x))];
+    const handlerNames = new Map<string, string>(
+      handlerIds.length
+        ? (await prisma.user.findMany({ where: { tenantId: req.tenantId!, id: { in: handlerIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name] as [string, string])
+        : [],
+    );
+
+    // Each account's hand-over (2026-11-30): the saved mode, else the webchat widget's allowHumanHandoff, else inbox.
+    // Credentials are read only for that one flag and never returned.
+    const handovers = await readChannelHandovers(req.tenantId!);
+    const waAvailable = await whatsappContinuationAvailable(req.tenantId!);
+    const webchatIds = accounts.filter((a) => String(a.channel) === "WEBCHAT" && !handovers[a.id]).map((a) => a.id);
+    const widgetAllows = new Map<string, boolean>(
+      webchatIds.length
+        ? (await prisma.channelAccount.findMany({ where: { tenantId: req.tenantId!, id: { in: webchatIds } }, select: { id: true, credentials: true } }))
+          .map((w) => [w.id, normalizeWebchatConfig(w.credentials).behaviour.allowHumanHandoff] as [string, boolean])
+        : [],
+    );
+    const handoverOf = (a: { id: string; channel: unknown }) => handoverView(handovers[a.id], { widgetAllowsHandoff: widgetAllows.get(a.id) ?? null }, String(a.channel) !== "WHATSAPP" && waAvailable);
+
     // The code a writer stored beside the sentence (lib/error-code), served apart.
-    const withCode = <T extends { lastError: string | null; platformMeta: unknown }>(a: T) => ({
+    // The relevance filter only means something on a message channel (null elsewhere: no switch to show).
+    const withCode = <T extends { lastError: string | null; platformMeta: unknown; channel: unknown; relevanceFilterEnabled?: boolean; handlerUserId: string | null }>({ handlerUserId, ...a }: T) => ({
       ...publicChannelAccount(a),
       ...splitErrorCode(a.lastError),
+      relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
+      handler: handlerView(handlerUserId, handlerNames),
+      handover: handoverOf(a as any),
+      // The number's reopen template (Omer I4); null: GOTCHA's own (gotcha_reopen). WhatsApp only.
+      ...(String(a.channel) === "WHATSAPP" ? { reopenTemplateId: typeof (a.platformMeta as any)?.reopenTemplateId === "string" ? (a.platformMeta as any).reopenTemplateId : null } : {}),
     });
     if (!windowed) {
       res.json({ data: accounts.map(withCode) });
@@ -399,6 +453,21 @@ router.get("/summary", authenticate, resolveTenant, async (req: Request, res: Re
   }
 });
 
+/**
+ * One post as the trigger picker reads it. The old keys stay (caption "", createdAt, source) beside the new ones:
+ * platform, mediaType (IMAGE, VIDEO, CAROUSEL_ALBUM, REEL; a page post PHOTO or TEXT) and timestamp. The id is the
+ * one the comment webhook carries (an IG media id; a page post's "<page>_<post>"), so a stored postIds matches it.
+ */
+export function postItem(channel: "MESSENGER" | "INSTAGRAM", x: any) {
+  if (channel === "MESSENGER") {
+    return { id: String(x?.id ?? ""), platform: "MESSENGER" as const, caption: x?.message || "", mediaType: x?.full_picture ? "PHOTO" : "TEXT", thumbnailUrl: x?.full_picture || null, permalink: x?.permalink_url || null, createdAt: x?.created_time || null, timestamp: x?.created_time || null, source: "page" as const };
+  }
+  const mediaType = x?.media_product_type === "REELS" ? "REEL" : String(x?.media_type || "IMAGE");
+  // A video or reel shows its thumbnail; an image its own media.
+  const thumbnailUrl = x?.media_type === "VIDEO" ? (x?.thumbnail_url || x?.media_url || null) : (x?.media_url || null);
+  return { id: String(x?.id ?? ""), platform: "INSTAGRAM" as const, caption: x?.caption || "", mediaType, thumbnailUrl, permalink: x?.permalink || null, createdAt: x?.timestamp || null, timestamp: x?.timestamp || null, source: "instagram" as const };
+}
+
 // ─── List recent posts for a connected page (Comment Trigger picker) ─────
 //
 // Returns a normalized list of the page's own posts so flow authors can
@@ -426,57 +495,25 @@ router.get("/:id/posts", authenticate, resolveTenant, requirePermission("channel
     if (!accessToken) return res.status(400).json({ error: "Channel is missing an access token" });
 
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-
-    if (account.channel === "MESSENGER") {
-      const pageId = creds.pageId || account.externalId;
-      const url = `${FB_API_URL}/${pageId}/posts`;
-      const resp = await axios.get(url, {
-        params: {
-          fields: "id,message,full_picture,permalink_url,created_time",
-          limit,
-          access_token: accessToken,
-        },
-        timeout: 10_000,
-      });
-      const items = (resp.data?.data || []).map((p: any) => ({
-        id: p.id,
-        caption: p.message || "",
-        thumbnailUrl: p.full_picture || null,
-        permalink: p.permalink_url || null,
-        createdAt: p.created_time || null,
-        source: "page" as const,
-      }));
-      return res.json({ data: items });
+    // The next page (Meta's own cursor, opaque to us) and a lookup of chosen posts by id, for a saved trigger's
+    // picker to show its posts with fresh thumbnails (Meta's CDN links expire). 2026-12-01, A1.
+    const cursor = typeof req.query.cursor === "string" && /^[\w=-]{1,512}$/.test(req.query.cursor) ? req.query.cursor : null;
+    const ids = typeof req.query.ids === "string" ? req.query.ids.split(",").map((x) => x.trim()).filter((x) => /^[\w-]{1,64}$/.test(x)).slice(0, 20) : [];
+    const isIg = account.channel === "INSTAGRAM";
+    const host = isIg && creds.igLogin ? IG_API_URL : FB_API_URL;
+    const fields = isIg ? "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type,media_product_type" : "id,message,full_picture,permalink_url,created_time";
+    const shape = (x: any) => postItem(account.channel as "MESSENGER" | "INSTAGRAM", x);
+    if (ids.length) {
+      const got = await Promise.all(ids.map((id) => axios.get(`${host}/${id}`, { params: { fields, access_token: accessToken }, timeout: 10_000 }).then((r) => r.data).catch(() => null)));
+      return res.json({ data: got.filter(Boolean).map(shape), nextCursor: null });
     }
-
-    // Instagram
-    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com
-    // can parse; legacy Facebook-Login accounts hold a Page token for
-    // graph.facebook.com. The `igLogin` credential flag selects the host, exactly
-    // as the inbound adapter and the health worker do. Sending an IG-user token
-    // to graph.facebook.com fails with "Cannot parse access token".
-    const igUserId = creds.igBusinessId || account.externalId;
-    const url = creds.igLogin
-      ? `${IG_API_URL}/me/media`
-      : `${FB_API_URL}/${igUserId}/media`;
-    const resp = await axios.get(url, {
-      params: {
-        fields: "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type",
-        limit,
-        access_token: accessToken,
-      },
-      timeout: 10_000,
-    });
-    const items = (resp.data?.data || []).map((m: any) => ({
-      id: m.id,
-      caption: m.caption || "",
-      // VIDEO posts use thumbnail_url; IMAGE posts use media_url.
-      thumbnailUrl: m.media_type === "VIDEO" ? (m.thumbnail_url || m.media_url || null) : (m.media_url || null),
-      permalink: m.permalink || null,
-      createdAt: m.timestamp || null,
-      source: "page" as const,
-    }));
-    return res.json({ data: items });
+    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com can parse; legacy Facebook-Login
+    // accounts hold a Page token for graph.facebook.com. The `igLogin` credential flag selects the host, as the
+    // inbound adapter and the health worker do ("Cannot parse access token" otherwise).
+    const url = isIg ? (creds.igLogin ? `${IG_API_URL}/me/media` : `${FB_API_URL}/${creds.igBusinessId || account.externalId}/media`) : `${FB_API_URL}/${creds.pageId || account.externalId}/posts`;
+    const resp = await axios.get(url, { params: { fields, limit, ...(cursor ? { after: cursor } : {}), access_token: accessToken }, timeout: 10_000 });
+    const nextCursor = resp.data?.paging?.next ? (resp.data?.paging?.cursors?.after ?? null) : null;
+    return res.json({ data: (resp.data?.data || []).map(shape), nextCursor });
   } catch (err: any) {
     const detail = err?.response?.data?.error?.message || err?.message;
     console.error(`[channels] GET /${String(req.params.id)}/posts failed:`, detail);
@@ -496,6 +533,21 @@ router.get("/:id/posts", authenticate, resolveTenant, requirePermission("channel
 
 // ─── WhatsApp Embedded Signup Connect ────────────────────────
 
+/**
+ * GOTCHA's own alerts number (platform_whatsapp_senders, or the env one) and
+ * its WABA belong to no workspace: a tenant connect of either is refused
+ * before anything changes at Meta (2026-11-15).
+ */
+const NUMBER_IS_PLATFORM = {
+  error: "number_is_platform",
+  message: "This number is GOTCHA's own alerts number and cannot be connected to a workspace.",
+};
+async function touchesPlatformNumber(wabaId: string | null | undefined, phoneNumberIds: string[]): Promise<boolean> {
+  if (await isPlatformWaba(wabaId)) return true;
+  for (const id of phoneNumberIds) if (await isPlatformPhoneNumberId(id)) return true;
+  return false;
+}
+
 const whatsappConnectSchema = z.object({
   code: z.string().min(1),
   wabaId: z.string().optional(),       // From Embedded Signup session info
@@ -507,58 +559,18 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
     const { code, wabaId: sessionWabaId, phoneNumberId: sessionPhoneNumberId } = req.body;
     console.log("[WA-CONNECT] Starting. Session WABA:", sessionWabaId, "Session Phone:", sessionPhoneNumberId);
 
-    // Step 1: Exchange code for business token
-    // Per Meta Tech Provider docs: GET /oauth/access_token with client_id, client_secret, code
-    // FB.login popup may require redirect_uri matching, so try multiple approaches
-    let accessToken: string | undefined;
-
-    // Try exchanging the popup code with various redirect_uri values and API versions.
-    //
-    // The second URL is deliberately NOT our configured Graph version: the FB
-    // JavaScript SDK mints the popup code against its OWN version, and the
-    // exchange can fail if the versions disagree. So this is a genuine
-    // SDK-compatibility fallback, not version drift - it tracks whatever the
-    // loaded SDK uses, independently of META_GRAPH_VERSION.
-    //
-    // Review together with the SDK version in the frontend when either moves.
-    // Tracks the SDK, from the one constant the SDK version is asserted against.
-    // Named `v25` historically; the value now comes from shared so the exchange
-    // cannot fall behind the dialog that minted the code.
-    const FB_JS_SDK_GRAPH_VERSION = EMBEDDED_SIGNUP_DIALOG_VERSION;
-    const v25 = `https://graph.facebook.com/${FB_JS_SDK_GRAPH_VERSION}`;
-    const exchangeAttempts: Array<{ label: string; method: "get" | "post"; url: string; data: any }> = [
-      // Official docs method: GET, no redirect_uri
-      { label: "GET no redirect_uri", method: "get", url: `${FB_API_URL}/oauth/access_token`, data: { client_id: META_APP_ID, client_secret: META_APP_SECRET, code } },
-      // Same but v25.0 (SDK uses v25.0)
-      { label: "GET no redirect_uri v25", method: "get", url: `${v25}/oauth/access_token`, data: { client_id: META_APP_ID, client_secret: META_APP_SECRET, code } },
-      // POST no redirect_uri
-      { label: "POST no redirect_uri", method: "post", url: `${FB_API_URL}/oauth/access_token`, data: { client_id: META_APP_ID, client_secret: META_APP_SECRET, code } },
-      // POST with grant_type
-      { label: "POST grant_type v25", method: "post", url: `${v25}/oauth/access_token`, data: { client_id: META_APP_ID, client_secret: META_APP_SECRET, grant_type: "authorization_code", code } },
-    ];
-
-    for (const attempt of exchangeAttempts) {
-      try {
-        console.log(`[WA-CONNECT] Trying: ${attempt.label}`);
-        let tokenResponse;
-        if (attempt.method === "get") {
-          tokenResponse = await axios.get(attempt.url, { params: attempt.data });
-        } else {
-          tokenResponse = await axios.post(attempt.url, attempt.data, {
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        const tokenData = tokenResponse.data;
-        accessToken = typeof tokenData === "string" ? tokenData : tokenData.access_token;
-        if (accessToken && typeof accessToken === "string" && accessToken.length > 10) {
-          console.log(`[WA-CONNECT] Business token obtained with: ${attempt.label}`);
-          break;
-        }
-        accessToken = undefined;
-      } catch (err: any) {
-        console.warn(`[WA-CONNECT] Failed ${attempt.label}:`, err.response?.data?.error?.message);
-      }
-    }
+    // Step 1: Exchange code for business token (four attempts; see
+    // exchangeSignupCode). The SDK-version URL tracks the dialog that minted
+    // the code, from the one constant the SDK version is asserted against.
+    const signup = {
+      http: axios,
+      graphUrl: FB_API_URL,
+      sdkGraphUrl: `https://graph.facebook.com/${EMBEDDED_SIGNUP_DIALOG_VERSION}`,
+      appId: META_APP_ID,
+      appSecret: META_APP_SECRET,
+      tag: "[WA-CONNECT]",
+    };
+    const accessToken = await exchangeSignupCode(signup, code);
 
     if (!accessToken) {
       res.status(400).json({ error: "Failed to exchange code for business token. Check Facebook App redirect_uri settings." });
@@ -572,19 +584,8 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
     if (!wabaId) {
       // Fallback: debug_token to discover WABA IDs from granular_scopes
       console.log("[WA-CONNECT] No session WABA ID, trying debug_token...");
-      try {
-        const debugResponse = await axios.get(`${FB_API_URL}/debug_token`, {
-          params: { input_token: accessToken },
-          headers: { Authorization: `Bearer ${META_APP_ID}|${META_APP_SECRET}` },
-        });
-        console.log("[WA-CONNECT] debug_token:", JSON.stringify(debugResponse.data?.data?.granular_scopes, null, 2));
-        const granularScopes = debugResponse.data?.data?.granular_scopes || [];
-        const wabaScope = granularScopes.find((s: any) => s.scope === "whatsapp_business_management");
-        const wabaIds = wabaScope?.target_ids || [];
-        if (wabaIds.length > 0) wabaId = wabaIds[0];
-      } catch (debugErr: any) {
-        console.warn("[WA-CONNECT] debug_token failed:", debugErr.response?.data?.error?.message);
-      }
+      const wabaIds = await signupTokenWabaIds(signup, accessToken);
+      if (wabaIds.length > 0) wabaId = wabaIds[0];
     }
 
     if (!wabaId) {
@@ -592,35 +593,29 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
       return;
     }
 
+    if (await touchesPlatformNumber(wabaId, phoneNumberIds)) {
+      res.status(409).json(NUMBER_IS_PLATFORM);
+      return;
+    }
+
     // Step 2: Subscribe app to webhooks on customer's WABA. This is what
     // makes inbound messages actually arrive - if it fails, the channel is
     // NOT usable and must not be presented as CONNECTED.
     console.log("[WA-CONNECT] Subscribing app to WABA webhooks:", wabaId);
-    let webhookSubscribed = false;
-    let webhookError: string | null = null;
-    try {
-      await axios.post(
-        `${FB_API_URL}/${wabaId}/subscribed_apps`,
-        {},
-        { headers: { Authorization: `Bearer ${accessToken}` } }
-      );
-      webhookSubscribed = true;
-    } catch (subErr: any) {
-      webhookError = subErr.response?.data?.error?.message || subErr.message || "webhook subscription failed";
-      console.warn(`[WA-CONNECT] Webhook subscription FAILED for WABA ${wabaId}:`, webhookError);
-    }
+    const { subscribed: webhookSubscribed, error: webhookError } = await subscribeSignupWaba(signup, wabaId, accessToken);
 
     // If we don't have phone number IDs from session info, fetch them from the WABA
     if (phoneNumberIds.length === 0) {
       console.log("[WA-CONNECT] Fetching phone numbers for WABA:", wabaId);
-      const phonesResponse = await axios.get(`${FB_API_URL}/${wabaId}/phone_numbers`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      phoneNumberIds = (phonesResponse.data?.data || []).map((p: any) => p.id);
+      phoneNumberIds = await listSignupPhoneIds(signup, wabaId, accessToken);
     }
 
     if (phoneNumberIds.length === 0) {
       res.status(400).json({ error: "No phone numbers found in the WhatsApp Business Account." });
+      return;
+    }
+    if (await touchesPlatformNumber(null, phoneNumberIds)) {
+      res.status(409).json(NUMBER_IS_PLATFORM);
       return;
     }
 
@@ -629,31 +624,13 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
 
     for (const phoneNumberId of phoneNumberIds) {
       // Get phone number details
-      let phoneDetails: any = { id: phoneNumberId };
-      try {
-        const phoneResponse = await axios.get(`${FB_API_URL}/${phoneNumberId}`, {
-          params: { fields: "id,display_phone_number,verified_name,quality_rating" },
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        phoneDetails = phoneResponse.data;
-      } catch (err: any) {
-        console.warn(`[WA-CONNECT] Failed to get details for phone ${phoneNumberId}:`, err.response?.data?.error?.message);
-      }
+      const phoneDetails: any = await getSignupPhoneDetails(signup, phoneNumberId, accessToken);
 
       const displayPhone = phoneDetails.display_phone_number || phoneDetails.verified_name || phoneNumberId;
 
-      // Step 3: Register customer's phone number
-      try {
-        await axios.post(
-          `${FB_API_URL}/${phoneNumberId}/register`,
-          { messaging_product: "whatsapp", pin: "000000" },
-          { headers: { Authorization: `Bearer ${accessToken}` } }
-        );
-        console.log(`[WA-CONNECT] Registered phone ${phoneNumberId}`);
-      } catch (regErr: any) {
-        // Phone may already be registered - that's OK
-        console.warn(`[WA-CONNECT] Phone registration note for ${phoneNumberId}:`, regErr.response?.data?.error?.message);
-      }
+      // Step 3: Register customer's phone number. A failure (often "already
+      // registered") is a note, not an error.
+      await registerSignupPhone(signup, phoneNumberId, accessToken, "000000");
 
       // Check if already connected. findUnique on the (channel, externalId)
       // compound unique index - TenantGuard exempts single-row lookups by
@@ -752,6 +729,10 @@ router.post("/connect/whatsapp-session", authenticate, resolveTenant, requirePer
     await redis.del(`wa_pending_token:${req.tenantId!}`);
 
     console.log("[WA-SESSION] Completing setup with WABA:", wabaId, "Phone:", phoneNumberId);
+    if (await touchesPlatformNumber(wabaId, phoneNumberId ? [phoneNumberId] : [])) {
+      res.status(409).json(NUMBER_IS_PLATFORM);
+      return;
+    }
 
     // Subscribe app to WABA webhooks
     try {
@@ -769,6 +750,10 @@ router.post("/connect/whatsapp-session", authenticate, resolveTenant, requirePer
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       phoneNumberIds = (phonesResponse.data?.data || []).map((p: any) => p.id);
+    }
+    if (await touchesPlatformNumber(null, phoneNumberIds)) {
+      res.status(409).json(NUMBER_IS_PLATFORM);
+      return;
     }
 
     const connectedAccounts: any[] = [];
@@ -880,11 +865,20 @@ const CHANNEL_PLATFORMS = ["messenger", "instagram", "whatsapp", "gmail", "outlo
 
 /**
  * Allow-listed `flow` values, signed into the state - never a return URL from
- * the browser. `redesign_studio` lands in the redesigned app (/v2).
+ * the browser. Each names a fixed landing page in the redesigned app (/v2):
+ * `redesign_studio` the channels settings, `onboarding_channels` onboarding's
+ * channels step. No flow keeps the legacy landing.
  */
-const CHANNEL_FLOWS = new Set(["redesign_studio"]);
+const CHANNEL_FLOW_PATHS: Record<string, string> = {
+  redesign_studio: "/settings/channels",
+  onboarding_channels: "/onboarding/channels",
+};
 function parseChannelFlow(raw: unknown): string | undefined {
-  return typeof raw === "string" && CHANNEL_FLOWS.has(raw) ? raw : undefined;
+  return typeof raw === "string" && Object.hasOwn(CHANNEL_FLOW_PATHS, raw) ? raw : undefined;
+}
+/** Whether a flow lands in the redesigned app (and so speaks its query). */
+function isRedesignFlow(flow: unknown): flow is string {
+  return typeof flow === "string" && Object.hasOwn(CHANNEL_FLOW_PATHS, flow);
 }
 
 type ChannelInitOutcome =
@@ -1045,7 +1039,7 @@ const CHANNEL_ERROR_ALIASES: Record<string, string> = {
 /** The reasons a connect can land as connected-but-pending (closed list). */
 const PENDING_REASONS = new Set(["SUBSCRIBE_FAILED"]);
 
-export function redesignChannelsUrl(origin: string, platform: string | undefined, legacyQuery: string): string {
+export function redesignChannelsUrl(origin: string, platform: string | undefined, legacyQuery: string, flow = "redesign_studio"): string {
   const legacy = new URLSearchParams(legacyQuery);
   const out = new URLSearchParams();
   const err = legacy.get("error");
@@ -1072,7 +1066,8 @@ export function redesignChannelsUrl(origin: string, platform: string | undefined
       }
     }
   }
-  return `${origin}${REDESIGN_BASE_PATH}/settings/channels?${out.toString()}`;
+  const path = CHANNEL_FLOW_PATHS[isRedesignFlow(flow) ? flow : "redesign_studio"];
+  return `${origin}${REDESIGN_BASE_PATH}${path}?${out.toString()}`;
 }
 
 /**
@@ -1283,8 +1278,8 @@ router.get("/oauth/init", async (req: Request, res: Response) => {
     }
     if (outcome.kind === "not_configured") {
       res.redirect(
-        flow === "redesign_studio"
-          ? redesignChannelsUrl(FRONTEND_URL, outcome.platform, "error=not_configured")
+        isRedesignFlow(flow)
+          ? redesignChannelsUrl(FRONTEND_URL, outcome.platform, "error=not_configured", flow)
           : `${FRONTEND_URL}/settings/channels?error=not_configured&platform=${outcome.platform}`,
       );
       return;
@@ -1342,8 +1337,8 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
   let flow: string | undefined;
   let platformForReturn: string | undefined;
   const back = (legacyQuery: string) =>
-    flow === "redesign_studio"
-      ? redesignChannelsUrl(frontendUrl, platformForReturn, legacyQuery)
+    isRedesignFlow(flow)
+      ? redesignChannelsUrl(frontendUrl, platformForReturn, legacyQuery, flow)
       : `${frontendUrl}/settings/channels?${legacyQuery}`;
 
   try {
@@ -1355,8 +1350,8 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       // every other flow gets exactly the answer it always had.
       if (typeof state === "string" && state) {
         const consumed = await consumeOAuthState<{ flow?: string; platform?: string }>(state, "meta_channels");
-        if (consumed.ok && consumed.claims.flow === "redesign_studio") {
-          res.redirect(redesignChannelsUrl(frontendUrl, consumed.claims.platform, "error=denied"));
+        if (consumed.ok && isRedesignFlow(consumed.claims.flow)) {
+          res.redirect(redesignChannelsUrl(frontendUrl, consumed.claims.platform, "error=denied", consumed.claims.flow));
           return;
         }
       }
@@ -1703,7 +1698,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       // The redesigned app lets the customer choose when the grant holds more
       // than one Page; connecting every Page a person can manage was never
       // their choice (2026-10-09). v1 has no picker and keeps connecting all.
-      if (flow === "redesign_studio" && usable.length > 1) {
+      if (isRedesignFlow(flow) && usable.length > 1) {
         let sessionId: string;
         try {
           sessionId = await startPageSession(tenantId, userId, { tokenExpiresAt: tokenExpiresAt.toISOString(), pages: usable });
@@ -2220,7 +2215,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
     res.redirect(back(
       `connected=${platform}&count=${connectedAccounts.length}` +
         // v1's pending copy is WhatsApp's; only the redesign says this one.
-        (subscribeGap && flow === "redesign_studio" ? `&pending=true&reason=SUBSCRIBE_FAILED` : ""),
+        (subscribeGap && isRedesignFlow(flow) ? `&pending=true&reason=SUBSCRIBE_FAILED` : ""),
     ));
   } catch (err: any) {
     console.error("OAuth callback error:", err.response?.data || err.message);
@@ -2328,6 +2323,152 @@ router.post("/messenger/select", authenticate, resolveTenant, requireChannelConn
 
 // ─── Disconnect Channel ──────────────────────────────────────
 
+/**
+ * PATCH /api/channels/:id/relevance-filter { relevanceFilterEnabled: boolean } -> { data: { id, relevanceFilterEnabled } }
+ * The business decides, per connected account, whether the relevance filter runs on it (2026-11-18, Omer).
+ * Off: no classification, no AI hold by a label, and none of its conversations show as not relevant; the labels
+ * are kept and come back when it is on. The same permission as the other channel settings.
+ */
+router.patch("/:id/relevance-filter", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const enabled = req.body?.relevanceFilterEnabled;
+    if (typeof enabled !== "boolean") { res.status(400).json({ error: "relevanceFilterEnabled must be true or false", code: "INVALID_RELEVANCE_FILTER" }); return; }
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId: req.tenantId! }, select: { id: true, channel: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    // A site or store chat and voice have no relevance filter.
+    if (!relevanceChannel(found.channel)) { res.status(400).json({ error: "This channel has no relevance filter.", code: "RELEVANCE_FILTER_NOT_APPLICABLE" }); return; }
+    const row = await prisma.channelAccount.update({ where: { id: found.id }, data: { relevanceFilterEnabled: enabled }, select: { id: true, relevanceFilterEnabled: true } });
+    res.json({ data: row });
+  } catch (err: any) {
+    console.error("[channels] relevance filter failed:", err?.message);
+    res.status(500).json({ error: "We could not save the setting.", code: "RELEVANCE_FILTER_SAVE_FAILED" });
+  }
+});
+
+/**
+ * PATCH /api/channels/:id/reopen-template { templateId: string | null }
+ *   -> 200 { data: { id, reopenTemplateId } }
+ * The template a WhatsApp number reopens a conversation with past the 24 h window (Omer I4, 2026-12-01): the inbox's
+ * template picker starts on it. null puts back GOTCHA's own (gotcha_reopen). Kept in platformMeta (no migration).
+ *   404 CHANNEL_NOT_FOUND; 400 REOPEN_TEMPLATE_NOT_APPLICABLE (not WhatsApp);
+ *   422 { code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" | "not_found" | "not_approved" | "wrong_category" | "other_number" }
+ */
+router.patch("/:id/reopen-template", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true, platformMeta: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    if (String(found.channel) !== "WHATSAPP") { res.status(400).json({ error: "Only a WhatsApp number reopens a conversation with a template.", code: "REOPEN_TEMPLATE_NOT_APPLICABLE" }); return; }
+    const raw = req.body?.templateId;
+    if (raw !== null && (typeof raw !== "string" || !raw.trim() || raw.length > 64)) { res.status(422).json({ error: "The template could not be read.", code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" }); return; }
+    if (typeof raw === "string") {
+      const t = await prisma.messageTemplate.findFirst({ where: { id: raw, tenantId }, select: { status: true, category: true, channel: true, channelAccountId: true, isActive: true } });
+      const reject = (reason: string, error: string) => res.status(422).json({ error, code: "REOPEN_TEMPLATE_INVALID", reason });
+      if (!t || (t.channel && String(t.channel) !== "WHATSAPP")) { reject("not_found", "There is no such WhatsApp template."); return; }
+      if (t.channelAccountId && t.channelAccountId !== found.id) { reject("other_number", "This template belongs to another number."); return; }
+      if (String(t.status) !== "APPROVED" || t.isActive === false) { reject("not_approved", "Only a template Meta approved can reopen a conversation."); return; }
+      if (!["UTILITY", "MARKETING"].includes(String(t.category).toUpperCase())) { reject("wrong_category", "A reopen template is a utility or marketing template."); return; }
+    }
+    const meta = found.platformMeta && typeof found.platformMeta === "object" && !Array.isArray(found.platformMeta) ? { ...(found.platformMeta as Record<string, unknown>) } : {};
+    if (raw === null) delete meta.reopenTemplateId; else meta.reopenTemplateId = raw;
+    await prisma.channelAccount.update({ where: { id: found.id }, data: { platformMeta: meta as any } });
+    res.json({ data: { id: found.id, reopenTemplateId: raw } });
+  } catch (err: any) {
+    console.error("[channels] reopen template failed:", err?.message);
+    res.status(500).json({ error: "We could not save the setting.", code: "REOPEN_TEMPLATE_SAVE_FAILED" });
+  }
+});
+
+/**
+ * PATCH /api/channels/accounts/:id/handler { handler: { kind: "team" } | { kind: "user", userId } }
+ *   -> 200 { data: { id, handler: { kind: "team" } | { kind: "user", userId, name } } }
+ * The account's handler (2026-11-29): one workspace member sees its conversations (and gets the AI's hand-over),
+ * or the whole team. The same permission as the other channel settings (an admin's). A change applies at once to
+ * what people see; conversations already assigned stay with their person.
+ *   404 { error, code: "CHANNEL_NOT_FOUND" }  not an account of this workspace
+ *   422 { error, field: "handler", code: "handler_invalid", reason: "inactive_user" | "unreadable" }
+ */
+router.patch("/accounts/:id/handler", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true, handlerUserId: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    const input = parseHandlerInput(req.body);
+    if (!input) { res.status(422).json({ error: "The handler could not be read.", field: "handler", code: "handler_invalid", reason: "unreadable" }); return; }
+    let handlerUserId: string | null = null;
+    const names = new Map<string, string>();
+    if (input.kind === "user") {
+      const member = await prisma.user.findFirst({ where: { id: input.userId, tenantId, kind: "member", isActive: true }, select: { id: true, name: true } });
+      if (!member) { res.status(422).json({ error: "The handler must be an active member of this workspace.", field: "handler", code: "handler_invalid", reason: "inactive_user" }); return; }
+      handlerUserId = member.id;
+      names.set(member.id, member.name);
+    }
+    const row = await prisma.channelAccount.update({ where: { id: found.id }, data: { handlerUserId }, select: { id: true, handlerUserId: true } });
+    void writeAudit({
+      tenantId, actorType: "user", actorId: req.user?.userId ?? null,
+      action: "channel.handler_updated", targetType: "channel_account", targetId: found.id,
+      metadata: { channel: found.channel, from: found.handlerUserId ?? null, to: row.handlerUserId ?? null },
+    });
+    res.json({ data: { id: row.id, handler: handlerView(row.handlerUserId, names) } });
+  } catch (err: any) {
+    console.error("[channels] handler save failed:", err?.message);
+    res.status(500).json({ error: "We could not save the handler.", code: "HANDLER_SAVE_FAILED" });
+  }
+});
+
+/** The tenant's primary WhatsApp number is connected and active: a non-WhatsApp account can hand over to it. */
+async function whatsappContinuationAvailable(tenantId: string): Promise<boolean> {
+  try {
+    const { channelAccountId } = await primaryWhatsAppState(tenantId);
+    if (!channelAccountId) return false;
+    const wa = await prisma.channelAccount.findFirst({ where: { id: channelAccountId, tenantId, channel: "WHATSAPP" as any, isActive: true, connectionStatus: "CONNECTED" as any }, select: { id: true } });
+    return !!wa;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PATCH /api/channels/accounts/:id/handover { mode: "inbox" | "message" | "none" | "whatsapp", message? }
+ *   -> 200 { data: { mode, message, whatsappAvailable } }
+ * What a hand-over does on this account (2026-11-30). The same permission as the handler. A webchat account's
+ * widget allowHumanHandoff is written as a mirror ("none" off, any other mode on) for readers of the widget config.
+ *   404 { error, code: "CHANNEL_NOT_FOUND" }
+ *   422 { error: "handover_invalid", reason: "mode_invalid" | "mode_unavailable" | "message_empty" | "message_too_long" | "whatsapp_unavailable" }
+ */
+router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    const isWhatsApp = String(found.channel) === "WHATSAPP";
+    const available = !isWhatsApp && (await whatsappContinuationAvailable(tenantId));
+    const before = (await readChannelHandovers(tenantId))[found.id] ?? null;
+    const liveModes = liveHandoverModes();
+    const parsed = parseHandoverInput(req.body, { saved: before, isWhatsAppAccount: isWhatsApp, whatsappAvailable: available, liveModes });
+    if (!parsed.ok) { res.status(422).json({ error: "handover_invalid", reason: parsed.reason }); return; }
+    await writeChannelHandover(tenantId, found.id, parsed.saved, req.user?.userId);
+    if (String(found.channel) === "WEBCHAT") {
+      const w = await prisma.channelAccount.findFirst({ where: { id: found.id, tenantId }, select: { credentials: true } });
+      const current = normalizeWebchatConfig(w?.credentials);
+      const allow = parsed.saved.mode !== "none";
+      if (current.behaviour.allowHumanHandoff !== allow) {
+        const next = normalizeWebchatConfig({ ...current, behaviour: { ...current.behaviour, allowHumanHandoff: allow } }, current);
+        await prisma.channelAccount.update({ where: { id: found.id }, data: { credentials: next as any } });
+      }
+    }
+    void writeAudit({
+      tenantId, actorType: "user", actorId: req.user?.userId ?? null,
+      action: "channel.handover_updated", targetType: "channel_account", targetId: found.id,
+      metadata: { channel: found.channel, from: before?.mode ?? null, to: parsed.saved.mode },
+    });
+    res.json({ data: handoverView(parsed.saved, {}, available, liveModes) });
+  } catch (err: any) {
+    console.error("[channels] handover save failed:", err?.message);
+    res.status(500).json({ error: "We could not save the hand-over setting.", code: "HANDOVER_SAVE_FAILED" });
+  }
+});
+
 router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
   try {
     const account = await prisma.channelAccount.findFirst({
@@ -2411,6 +2552,10 @@ router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("c
     // Invalidate Redis cache
     const redis = getRedis();
     await redis.del(`channel_account:${account.channel}:${account.externalId}`);
+    // A disconnected primary stops being the choice; the next number takes over.
+    if (account.channel === "WHATSAPP") {
+      await releasePrimaryIfRemoved(req.tenantId!, account.id, prisma).catch(() => {});
+    }
 
     res.json({ success: true });
   } catch (err) {
@@ -2443,10 +2588,17 @@ router.delete("/:id", authenticate, resolveTenant, requirePermission("channels:m
       await tx.channelAccount.delete({ where: { id: channelAccountId } });
       return { deletedMessages, deletedConversations };
     });
+    if (account.channel === "WHATSAPP") {
+      await releasePrimaryIfRemoved(req.tenantId!, channelAccountId, prisma).catch(() => {});
+    }
 
     // Invalidate Redis cache
     const redis = getRedis();
     await redis.del(`channel_account:${account.channel}:${account.externalId}`);
+
+    // Its email template goes with it (a no-op for non-email channels).
+    await deleteEmailTemplateFor(req.tenantId!, channelAccountId).catch((e: any) =>
+      console.warn("[channels] email template cleanup failed:", e?.message));
 
     res.json({
       data: {
@@ -2643,7 +2795,9 @@ router.post("/connect/email", authenticate, resolveTenant, requirePermission("ch
 
 // ─── Create Embedded Chat Widget ─────────────────────────────
 
-router.post("/webchat/create", authenticate, resolveTenant, requirePermission("channels:manage:update"), requireChannelCapacity, async (req: Request, res: Response) => {
+// No channel-capacity gate: the workspace's one website chat is part of every
+// plan, the same rule as its first widget save (Omer, 2026-11-01).
+router.post("/webchat/create", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
   try {
     const widgetId = `widget_${crypto.randomBytes(12).toString("hex")}`;
 
@@ -2677,14 +2831,18 @@ router.post("/webchat/create", authenticate, resolveTenant, requirePermission("c
     // runtime flips it to CONNECTED on the first real widget load - that is
     // the installation verification, and only then does it count as a
     // connected channel anywhere in the product.
+    // Its copy in the workspace's language: a Hebrew workspace's widget was
+    // created all in English, and the first Settings save stored it (2026-10-25).
+    const tenant = await prisma.tenant.findUnique({ where: { id: req.tenantId! }, select: { defaultLocale: true } });
+    const locale = tenant?.defaultLocale;
     const account = await prisma.channelAccount.create({
       data: {
         tenantId: req.tenantId!,
         channel: "WEBCHAT",
         externalId: widgetId,
-        displayName: req.body.name || "Website Chat Widget",
+        displayName: req.body.name || (locale === "he" ? WEBCHAT_COPY.he.channelName : "Website Chat Widget"),
         connectionStatus: "PENDING",
-        credentials: {},
+        credentials: webchatSeedConfig(locale) as any,
       },
     });
 

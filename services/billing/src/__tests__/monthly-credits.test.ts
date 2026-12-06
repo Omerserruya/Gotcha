@@ -133,6 +133,22 @@ describe("★ rollMonthlyCredits", () => {
     expect(Number(H.balance.get("T").purchasedRemaining)).toBeCloseTo(1964.919099, 5);
   });
 
+  it("a console trial: the first month is provisioning's, then monthly, with the credits override", async () => {
+    // Edited 5 Dec with a first charge date of 15 Feb: TRIALING, period = the trial.
+    H.subs = [{ id: "s2", status: "TRIALING", billableEntityId: "E", planKey: "ai_workforce", planVersion: 4,
+      currentPeriodStart: new Date("2026-12-05T08:00:00Z"), currentPeriodEnd: new Date("2027-02-15T21:59:59.999Z"),
+      snapshotIncludedCredits: 1250, creditsOverride: 3000 }];
+    // The month it was set keeps what the tenant held: no grant from the roll.
+    expect(await rollMonthlyCredits(new Date("2026-12-20T00:00:00Z"))).toBe(0);
+    // The next credit month grants the override, not the plan's 1,250.
+    expect(await rollMonthlyCredits(new Date("2027-01-06T00:00:00Z"))).toBe(1);
+    expect(remainingIncluded()).toBe(3000);
+    // The last part-month before the date (5 to 15 Feb) is a credit month too.
+    expect(await rollMonthlyCredits(new Date("2027-02-06T00:00:00Z"))).toBe(1);
+    // A month starting after the first charge date is renewal's, not the roll's.
+    expect(await rollMonthlyCredits(new Date("2027-03-06T00:00:00Z"))).toBe(0);
+  });
+
   it("a one-month period is left to its renewal (no extra grant)", async () => {
     H.subs[0].currentPeriodEnd = new Date("2026-10-08T14:19:24Z");
     expect(await rollMonthlyCredits(new Date("2026-09-20T00:00:00Z"))).toBe(0);

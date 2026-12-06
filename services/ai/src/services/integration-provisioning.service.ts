@@ -178,3 +178,34 @@ export async function enableReadToolsForIntegration(
     throw err;
   }
 }
+
+/**
+ * A system connected for the FIRST time opens to the workspace's working employees (2026-11-30, prod, Teva: Baldar was
+ * connected, the employee שקדי had neither its grants nor "baldar" in integration_access, and the bot never saw a
+ * courier tool; the failed question was "my order has not arrived"). Two gates, both opened: the per-employee
+ * allowlist (AIAgent.integrationAccess) gets the slug, and the system's READ tools are granted. Writes and actions
+ * stay an explicit decision on a first connect.
+ *
+ * First connect only: on a reconnect the allowlist is the owner's own setting, and a system someone turned off for an
+ * employee stays off. Employees in DRAFT are left to their wizard, which sets their allowlist when it finishes.
+ * Never throws: the connection stands whatever happens here.
+ */
+export async function openNewSystemToEmployees(
+  tenantId: string,
+  tenantIntegrationId: string,
+  catalogIntegrationId: string,
+  slug: string,
+): Promise<{ opened: number; granted: number }> {
+  try {
+    const { count: opened } = await prisma.aIAgent.updateMany({
+      where: { tenantId, status: { in: ["ACTIVE", "PAUSED"] }, NOT: { integrationAccess: { has: slug } } },
+      data: { integrationAccess: { push: slug } },
+    });
+    const r = await provisionIntegrationTools(tenantId, tenantIntegrationId, catalogIntegrationId, { categories: ["READ"], reason: "first_connect" });
+    console.log("[integrations] new system opened to employees", JSON.stringify({ tenantId, slug, opened, granted: r.granted }));
+    return { opened, granted: r.granted };
+  } catch (err: any) {
+    console.error("[integrations] opening a new system to employees failed:", err?.message);
+    return { opened: 0, granted: 0 };
+  }
+}

@@ -7,14 +7,41 @@ import { z } from 'zod';
 import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
 import { signInIfSignedOut } from '@/api/client/signed-out';
-import { integrationEndpoints } from '@/api/endpoints/registry';
+import {
+  claimAnswerSchema,
+  claimRefusalOf,
+  type ClaimRefusal,
+} from '@/api/contracts/shopify-install';
+import { shopifyConnectorSchema, uninstallAnswerSchema } from '@/api/contracts/shopify-connector';
+import {
+  billingEndpoints,
+  CONNECT_FLOWS,
+  integrationEndpoints,
+  type ConnectFlow,
+} from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
 import { cookieFrom, INTENT_COOKIE, PENDING_COOKIE } from './shopify-cookies';
 
 export type ShopifyStart =
   | { readonly ok: true; readonly url: string }
-  | { readonly ok: false; readonly reason: 'forbidden' | 'failed' };
+  | {
+      readonly ok: false;
+      readonly reason: 'forbidden' | 'core_plan_required' | 'not_published' | 'failed';
+    };
+
+/**
+ * Where the start sends the browser (Backend 165bbe05). `listing`,
+ * `reconnect` (Shopify's authorize page for the store this workspace holds)
+ * and `install_link` (the Partner Dashboard link) all carry a `url` and are
+ * followed alike; `not_published` carries none and is said in words.
+ */
+/** custom_app_link: the workspace's own custom-app install link (Backend 2026-11-27), opened like install_link. */
+const START_MODES = ['listing', 'reconnect', 'install_link', 'custom_app_link'] as const;
+const startAnswer = z.looseObject({
+  url: z.string().url().nullable().catch(null).default(null),
+  mode: z.string().nullable().catch(null).default(null),
+});
 
 /**
  * "Connect Shopify": the backend mints an install intent and answers with
@@ -22,18 +49,30 @@ export type ShopifyStart =
  * browser - same name, `/`, HttpOnly, Lax - or the way back from Shopify
  * would not know which workspace started it.
  */
-export async function startShopifyInstall(): Promise<ShopifyStart> {
+export async function startShopifyInstall(
+  /** Where Shopify's way back lands: Studio (default) or onboarding's step 2. */
+  flow: ConnectFlow = 'redesign_studio',
+): Promise<ShopifyStart> {
+  if (!(CONNECT_FLOWS as readonly unknown[]).includes(flow)) return { ok: false, reason: 'failed' };
   let intent: ReturnType<typeof cookieFrom> = null;
   try {
-    const { url } = await serverApi().get({
-      endpoint: integrationEndpoints.shopifyStart(),
-      payload: z.object({ url: z.string().url() }),
+    const { url, mode } = await serverApi().get({
+      endpoint: integrationEndpoints.shopifyStart(flow),
+      payload: startAnswer,
       raw: true,
       onResponseHeaders: (headers) => {
         intent = cookieFrom(headers.getSetCookie(), INTENT_COOKIE);
       },
     });
-    if (new URL(url).protocol !== 'https:') return { ok: false, reason: 'failed' };
+    if (mode === 'not_published' || (url === null && mode !== null)) {
+      return { ok: false, reason: 'not_published' };
+    }
+    // An absent mode is the older answer, a listing; a mode we do not know is not followed.
+    if (mode !== null && !(START_MODES as readonly string[]).includes(mode)) {
+      logger.warn('capabilities.shopify_start_unknown_mode', { mode });
+      return { ok: false, reason: 'failed' };
+    }
+    if (url === null || new URL(url).protocol !== 'https:') return { ok: false, reason: 'failed' };
     const relayed = intent as ReturnType<typeof cookieFrom>;
     if (!relayed) {
       logger.warn('capabilities.shopify_no_intent', {});
@@ -51,67 +90,102 @@ export async function startShopifyInstall(): Promise<ShopifyStart> {
     await signInIfSignedOut(cause);
     logger.warn('capabilities.shopify_start_failed', { cause });
     if (isApiError(cause) && cause.status === 403) return { ok: false, reason: 'forbidden' };
+    // GOTCHA Core first (fix/split-billing-be): the server's refusal is the answer.
+    if (isApiError(cause) && cause.developerMessage === 'core_plan_required') {
+      return { ok: false, reason: 'core_plan_required' };
+    }
     return { ok: false, reason: 'failed' };
   }
 }
 
 export type ShopifyClaim =
-  /** `planSelectionUrl`: a plan is owed, and Shopify's page is where to choose it. */
-  | { readonly ok: true; readonly planSelectionUrl: string | null }
+  | {
+      readonly ok: true;
+      readonly planSelectionUrl: string | null;
+      readonly awaitingGrant: boolean;
+    }
   | {
       readonly ok: false;
-      readonly reason:
-        | 'another_store_connected'
-        | 'shop_connected_to_another_workspace'
-        | 'gone'
-        | 'forbidden'
-        | 'failed';
+      readonly reason: ClaimRefusal;
+      /** On `replace_required`: the store connected here now, when the server names it. */
       readonly currentShop?: string | null;
     };
 
 /**
- * Binds the store approved in Shopify to this workspace - and, with
- * `replace`, disconnects the one connected now. The pending install is the
- * browser's cookie, sent on; nothing in the URL or the page holds it.
+ * Claims the pending install (App Review 132211). The pending cookie rides
+ * along; it is dropped once the claim is done, expired or refused for good.
  */
 export async function claimShopifyInstall(replace: boolean): Promise<ShopifyClaim> {
   const store = await cookies();
   const pending = store.get(PENDING_COOKIE)?.value;
-  if (!pending) return { ok: false, reason: 'gone' };
+  if (!pending) return { ok: false, reason: 'expired' };
   try {
     const answer = await serverApi().post({
       endpoint: integrationEndpoints.shopifyClaim(),
-      payload: claimAnswer,
+      payload: claimAnswerSchema,
       body: { replace },
       headers: { cookie: `${PENDING_COOKIE}=${encodeURIComponent(pending)}` },
       raw: true,
     });
     store.delete(PENDING_COOKIE);
-    revalidatePath('/[locale]/(app)/studio/capabilities', 'page');
-    return { ok: true, planSelectionUrl: answer.data.planSelectionUrl };
+    revalidatePath('/[locale]', 'layout');
+    return {
+      ok: true,
+      planSelectionUrl: answer.planSelectionUrl,
+      awaitingGrant: answer.awaitingGrant,
+    };
   } catch (cause) {
     await signInIfSignedOut(cause);
-    logger.warn('capabilities.shopify_claim_failed', { cause });
-    if (isApiError(cause)) {
-      const current = cause.errorData?.currentShopDomain;
-      if (cause.status === 404) return { ok: false, reason: 'gone' };
-      if (cause.status === 403) return { ok: false, reason: 'forbidden' };
-      if (cause.status === 409 && cause.developerMessage === 'another_store_connected') {
-        return {
-          ok: false,
-          reason: 'another_store_connected',
-          currentShop: typeof current === 'string' ? current : null,
-        };
-      }
-      if (
-        cause.status === 409 &&
-        cause.developerMessage === 'shop_connected_to_another_workspace'
-      ) {
-        return { ok: false, reason: 'shop_connected_to_another_workspace' };
-      }
-      if (cause.status === 409) return { ok: false, reason: 'gone' };
+    logger.warn('capabilities.shopify_claim_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
+    if (!isApiError(cause)) return { ok: false, reason: 'failed' };
+    const reason = claimRefusalOf(cause.status, cause.developerMessage);
+    if (
+      reason === 'expired' ||
+      reason === 'held_by_other_workspace' ||
+      reason === 'custom_app_for_another_workspace'
+    ) {
+      store.delete(PENDING_COOKIE);
     }
-    return { ok: false, reason: 'failed' };
+    if (reason === 'replace_required') {
+      const named = cause.errorData?.current ?? cause.errorData?.currentShopDomain;
+      const shop =
+        typeof named === 'string'
+          ? named
+          : named && typeof named === 'object' && 'shopDomain' in named
+            ? String((named as { shopDomain: unknown }).shopDomain)
+            : null;
+      return { ok: false, reason, currentShop: shop };
+    }
+    return { ok: false, reason };
+  }
+}
+
+/**
+ * "Not now", or Cancel on the Replace question: the pending install is
+ * forgotten and no store is touched (204). The cookie goes either way - a
+ * prompt the person dismissed must not return on the next page.
+ */
+export async function dismissShopifyPending(): Promise<void> {
+  const store = await cookies();
+  const pending = store.get(PENDING_COOKIE)?.value;
+  store.delete(PENDING_COOKIE);
+  revalidatePath('/[locale]', 'layout');
+  if (!pending) return;
+  try {
+    await serverApi().post({
+      endpoint: integrationEndpoints.shopifyPendingDismiss(),
+      payload: z.unknown(),
+      body: {},
+      headers: { cookie: `${PENDING_COOKIE}=${encodeURIComponent(pending)}` },
+      raw: true,
+    });
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('capabilities.shopify_dismiss_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
   }
 }
 
@@ -122,12 +196,6 @@ const shopifyPage = z
   .refine((url) => new URL(url).protocol === 'https:')
   .nullable()
   .catch(null);
-
-const claimAnswer = z.object({
-  data: z.object({ planSelectionUrl: shopifyPage.optional().default(null) }).catch({
-    planSelectionUrl: null,
-  }),
-});
 
 const accessSnapshot = z.object({
   grantsAccess: z.boolean().catch(false),
@@ -187,4 +255,69 @@ export async function verifyShopifyBilling(shop: string | null): Promise<Shopify
     }
     return { ok: false, reason: 'failed' };
   }
+}
+
+export type ShopifyUninstall =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'not_connected'
+        | 'no_token'
+        | 'no_shop_domain'
+        | 'shopify_refused'
+        | 'forbidden'
+        | 'failed';
+    };
+
+const UNINSTALL_REFUSALS = [
+  'not_connected',
+  'no_token',
+  'no_shop_domain',
+  'shopify_refused',
+] as const;
+
+/**
+ * Disconnect Shopify for real: ask Shopify to uninstall the GOTCHA app.
+ *
+ * The answer is "asked", never "disconnected" (`awaiting_webhook`): only
+ * Shopify's signed `app/uninstalled` webhook finishes it, and until then the
+ * snapshot's `connector.status` is `uninstall_pending`. The old local
+ * disconnect left the app installed and Shopify billing, while telling the
+ * merchant they had disconnected.
+ */
+export async function uninstallShopify(): Promise<ShopifyUninstall> {
+  try {
+    await serverApi().post({
+      endpoint: integrationEndpoints.shopifyUninstall(),
+      payload: uninstallAnswerSchema,
+      body: {},
+    });
+    return { ok: true };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('capabilities.shopify_uninstall_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
+    if (isApiError(cause)) {
+      if (cause.status === 403) return { ok: false, reason: 'forbidden' };
+      const code = UNINSTALL_REFUSALS.find((r) => r === cause.developerMessage);
+      if (code) return { ok: false, reason: code };
+    }
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+/**
+ * The Connector's status as the server has it now, for the screen that is
+ * waiting on Shopify's confirmation. `null` is a failed read: keep waiting.
+ */
+export async function readShopifyConnectorStatus(): Promise<string | null> {
+  return serverApi()
+    .get({ endpoint: billingEndpoints.shopifyState(), payload: shopifyConnectorSchema })
+    .then((snapshot) => snapshot.connector?.status ?? null)
+    .catch((cause: unknown) => {
+      logger.warn('capabilities.shopify_state_failed', { cause });
+      return null;
+    });
 }

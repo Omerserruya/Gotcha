@@ -59,12 +59,16 @@ export const PROTECTED_WOO_TOOLS = new Set([
   "create_coupon",
 ]);
 
+/** Konimbo orders (2026-11-27, item C): an order is the customer's own only (its phone or email), as on Woo. */
+export const PROTECTED_KONIMBO_TOOLS = new Set(["get_order", "add_order_status"]);
+
 export type GuardedProvider = "shopify" | "woocommerce";
 
 /** The protected set for a provider, or null when the provider is not guarded. */
 export function protectedToolsFor(provider: string): Set<string> | null {
   if (provider === "shopify") return PROTECTED_SHOPIFY_TOOLS;
   if (provider === "woocommerce") return PROTECTED_WOO_TOOLS;
+  if (provider === "konimbo") return PROTECTED_KONIMBO_TOOLS;
   return null;
 }
 
@@ -93,6 +97,44 @@ export interface RequesterIdentity {
   customerIds: Set<string>;
   conversationId: string;
   channelSenderId: string | null;
+  /**
+   * The channel sender is a phone the channel proved (WhatsApp). An Instagram
+   * or Messenger sender id is a long number too, and is no phone at all
+   * (2026-12-04): it never counts as one. Absent means not proven.
+   */
+  senderIsPhone?: boolean;
+  /**
+   * Orders opened by an order-scoped code (OTP to the order's STORED phone or
+   * email), as "provider:ref" keys. Such a grant opens that order only: not
+   * every order or customer that shares its phone.
+   */
+  grantedOrders?: Set<string>;
+}
+
+/** The channels whose sender id is a phone the channel itself proved. */
+export const PHONE_PROVING_CHANNELS = new Set(["WHATSAPP"]);
+
+/** An order's grant key: provider plus its number or id, without "#" or spaces. */
+export function orderGrantKey(provider: string, ref: unknown): string | null {
+  const r = String(ref ?? "").replace(/^#/, "").replace(/\s+/g, "").toLowerCase();
+  if (!r || r.length > 40) return null;
+  return `${String(provider).toLowerCase()}:${r}`;
+}
+
+/** The scope stored on an order-scoped verification row. */
+export function orderGrantScope(provider: string, ref: unknown): string | null {
+  const k = orderGrantKey(provider, ref);
+  return k ? `order:${k}` : null;
+}
+
+/** The refs an order object answers to: Woo id and number, Shopify id, name ("#1001") and order_number. */
+function orderRefsOf(obj: Record<string, any>): string[] {
+  return [obj.id, obj.number, obj.order_number, obj.name, obj.order_id, obj.order_name].filter((x) => x != null && x !== "").map(String);
+}
+
+function grantedOrder(identity: RequesterIdentity, provider: string, obj: Record<string, any>): boolean {
+  if (!identity.grantedOrders?.size) return false;
+  return orderRefsOf(obj).some((r) => { const k = orderGrantKey(provider, r); return !!k && identity.grantedOrders!.has(k); });
 }
 
 export function phoneSuffix(v: unknown): string | null {
@@ -121,17 +163,20 @@ export async function resolveRequesterIdentity(
 ): Promise<RequesterIdentity | null> {
   const conv = await (prisma as any).conversation.findFirst({
     where: { id: conversationId, tenantId },
-    select: { customerExternalId: true },
+    select: { customerExternalId: true, channel: true },
   });
   if (!conv) return null;
+  const senderIsPhone = PHONE_PROVING_CHANNELS.has(String(conv.channel ?? "").toUpperCase());
   const identity: RequesterIdentity = {
     phoneSuffixes: new Set(),
     emails: new Set(),
     customerIds: new Set(),
     conversationId,
     channelSenderId: conv.customerExternalId ?? null,
+    senderIsPhone,
+    grantedOrders: new Set(),
   };
-  const senderSuffix = phoneSuffix(conv.customerExternalId);
+  const senderSuffix = senderIsPhone ? phoneSuffix(conv.customerExternalId) : null;
   if (senderSuffix) identity.phoneSuffixes.add(senderSuffix);
 
   const contact = conv.customerExternalId
@@ -167,9 +212,14 @@ export async function resolveRequesterIdentity(
         verifiedAt: { not: null },
         expiresAt: { gt: new Date() },
       },
-      select: { targetCustomerId: true, targetPhone: true, targetEmail: true },
+      select: { targetCustomerId: true, targetPhone: true, targetEmail: true, scope: true },
     });
     for (const g of grants) {
+      // An order-scoped grant opens its order, and nothing that shares its phone or email.
+      if (typeof g.scope === "string" && g.scope.startsWith("order:")) {
+        identity.grantedOrders!.add(g.scope.slice("order:".length));
+        continue;
+      }
       if (g.targetCustomerId) identity.customerIds.add(String(g.targetCustomerId));
       const s = phoneSuffix(g.targetPhone);
       if (s) identity.phoneSuffixes.add(s);
@@ -242,7 +292,7 @@ export function deriveSelfSelector(identity: RequesterIdentity): Record<string, 
   if (identity.customerIds.size === 1) {
     return { customer_id: [...identity.customerIds][0] };
   }
-  if (identity.channelSenderId && phoneSuffix(identity.channelSenderId)) {
+  if (identity.senderIsPhone && identity.channelSenderId && phoneSuffix(identity.channelSenderId)) {
     const raw = String(identity.channelSenderId);
     return { phone: raw.startsWith("+") ? raw : `+${raw}` };
   }
@@ -259,7 +309,7 @@ export function deriveSelfSelector(identity: RequesterIdentity): Record<string, 
 export function withOwnOrderSelectors(identity: RequesterIdentity, args: Record<string, any>): Record<string, any> {
   if (args.customer_id != null || args.phone != null || args.email != null) return args;
   const out: Record<string, any> = { ...args };
-  if (identity.channelSenderId && phoneSuffix(identity.channelSenderId)) out.phone = String(identity.channelSenderId);
+  if (identity.senderIsPhone && identity.channelSenderId && phoneSuffix(identity.channelSenderId)) out.phone = String(identity.channelSenderId);
   if (identity.emails.size === 1) out.email = [...identity.emails][0];
   return out;
 }
@@ -356,6 +406,7 @@ export async function rememberShopifyCustomer(
  * identity's customer ids are Shopify's, and a guest order has customer_id 0.
  */
 function wooOwnerMatches(identity: RequesterIdentity, obj: Record<string, any>): boolean {
+  if (grantedOrder(identity, "woocommerce", obj)) return true;
   const phones = [obj.billing?.phone, obj.shipping?.phone, obj.phone];
   const emails = [obj.billing?.email, obj.email];
   return phones.some((p) => ownsPhone(identity, p)) || emails.some((e) => ownsEmail(identity, e));
@@ -375,7 +426,8 @@ function wooHasOwnerFields(obj: Record<string, any>): boolean {
 }
 
 /** Extract owner identifiers from a Shopify order/customer-shaped object. */
-function ownerMatches(identity: RequesterIdentity, obj: Record<string, any>): boolean {
+function ownerMatches(identity: RequesterIdentity, obj: Record<string, any>, provider: string = "shopify"): boolean {
+  if (grantedOrder(identity, provider, obj)) return true;
   const phones = [obj.phone, obj.customer?.phone, obj.customer?.default_address?.phone,
     obj.shipping_address?.phone, obj.billing_address?.phone];
   const emails = [obj.email, obj.contact_email, obj.customer?.email];

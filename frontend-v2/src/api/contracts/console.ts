@@ -61,6 +61,29 @@ export const planAccessSchema = z.object({
 export type PlanAccess = z.infer<typeof planAccessSchema>;
 
 /**
+ * A tenant's billing, for the console list (PLAN.md 3.7) - what Omer goes
+ * through one by one to set first charge dates. `mode`: POC (a POC or trial
+ * plan), PLAN (any other plan), NONE (no subscription). `firstChargeAt` is an
+ * Israel date, set only by the console (`chargeDateSet`); a tenant never
+ * edited runs as before. `aiStopped`: the date passed with no card.
+ */
+export const tenantBillingSchema = z.object({
+  mode: z.string(),
+  planName: nullableString,
+  status: nullableString,
+  interval: nullableString,
+  monthlyCredits: count,
+  creditsLeft: z.number().nullable().catch(null).default(null),
+  hasCard: z.boolean().nullable().catch(null).default(null),
+  chargeDateSet: z.boolean().catch(false).default(false),
+  firstChargeAt: nullableString,
+  trialEndsAt: nullableString,
+  currentPeriodEnd: nullableString,
+  aiStopped: z.boolean().catch(false).default(false),
+});
+export type TenantBilling = z.infer<typeof tenantBillingSchema>;
+
+/**
  * One row of `GET /api/system/tenants` (system.ts:101). `_count` counts open
  * conversations and CONNECTED channels only - the route's own `where`s.
  */
@@ -77,6 +100,8 @@ export const tenantRowSchema = z.object({
     .default({ users: null, conversations: null, channelAccounts: null }),
   /** Null when the resolver had no verdict - drawn as "plan unknown", never as fine. */
   planAccess: planAccessSchema.nullable().catch(null).default(null),
+  /** The row's billing (PLAN.md 3.7). Null when billing could not be reached: "-", never "none". */
+  billing: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type TenantRow = z.infer<typeof tenantRowSchema>;
 
@@ -110,6 +135,17 @@ export const provisioningStatusSchema = z
   })
   .nullable();
 export type ProvisioningStatus = z.infer<typeof provisioningStatusSchema>;
+
+/** One member of a tenant, as the detail route selects it (system.ts:196). */
+export const tenantMemberSchema = z.object({
+  id: z.string(),
+  name: z.string().catch('').default(''),
+  email: z.string(),
+  /** ADMIN · AGENT · SYSTEM_ADMIN (a role this build does not know is kept as sent). */
+  role: z.string(),
+  isActive: z.boolean().catch(true).default(true),
+});
+export type TenantMember = z.infer<typeof tenantMemberSchema>;
 
 /**
  * One tenant - `GET /api/system/tenants/:id` (system.ts:172) → `{ data }`.
@@ -158,11 +194,116 @@ export const tenantDetailSchema = z.object({
     .default([]),
   /** Always sent on the detail (system.ts:211), with `planName`. */
   planAccess: planAccessSchema,
+  /**
+   * The tenant's members (system.ts:196), oldest first. `undefined` when the
+   * list could not be read: never drawn as "no members".
+   */
+  users: z.array(tenantMemberSchema).optional().catch(undefined),
 });
 export type TenantDetail = z.infer<typeof tenantDetailSchema>;
 
-/** A plan's volume option: KEY and daily volume - the route prices it (`safeOption`). */
-const volumeOptionSchema = z.object({ key: z.string(), dailyVolume: z.number() });
+/**
+ * A manual edit's answer (Backend's contract, 2026-10-23): `{ data: { before,
+ * after, planAccess, warnings } }`. The screen re-reads the page after, so it
+ * keeps only the warnings - codes the write succeeded WITH, said beside it.
+ * Read leniently: a done write is never turned into "failed" by a field.
+ */
+export const manualEditSchema = z
+  .object({ warnings: z.array(z.string()).catch([]).default([]) })
+  .catch({ warnings: [] });
+
+/** A count the route read before deleting; unreadable is `null`, said as nothing. */
+const removedCount = z.number().int().nonnegative().nullable().catch(null).default(null);
+
+/** What a delete removed, counted before the rows went (eraseTenant's `counts`). */
+const DELETED_EMPTY = {
+  users: null,
+  conversations: null,
+  messages: null,
+  channelAccounts: null,
+  contacts: null,
+} as const;
+
+/**
+ * A deleted tenant (DELETE /api/system/tenants/:id, Backend 2026-10-23) →
+ * `{ data: { ..., counts, identitiesDeleted, uploadFiles, uploadsRemoved,
+ * uploadsLeftBehind, providerLeftovers } }`. The screen says what went, and
+ * keeps what the operator must act on: what is still connected on a
+ * provider's side, and the files left in storage (the tenant is deleted
+ * either way). Lenient: a delete that happened is never reported as
+ * "failed" by a field.
+ */
+export const deletedTenantSchema = z
+  .object({
+    counts: z
+      .object({
+        users: removedCount,
+        conversations: removedCount,
+        messages: removedCount,
+        channelAccounts: removedCount,
+        contacts: removedCount,
+      })
+      .catch(DELETED_EMPTY)
+      .default(DELETED_EMPTY),
+    identitiesDeleted: removedCount,
+    uploadFiles: removedCount,
+    providerLeftovers: z.array(z.string()).catch([]).default([]),
+    uploadsRemoved: z.boolean().catch(true).default(true),
+    uploadsLeftBehind: z.array(z.string()).catch([]).default([]),
+  })
+  .catch({
+    counts: DELETED_EMPTY,
+    identitiesDeleted: null,
+    uploadFiles: null,
+    providerLeftovers: [],
+    uploadsRemoved: true,
+    uploadsLeftBehind: [],
+  });
+export type DeletedTenant = z.infer<typeof deletedTenantSchema>;
+
+/**
+ * A manual plan, date, POC or credit edit's answer (billing
+ * `ManualEditResult`, through auth). The screen says the renewal plainly and
+ * when access ends, from what the route answered: `renewal` "off" after every
+ * plan or date edit, "unchanged" after credits. An unreadable renewal is
+ * `null`: said as nothing, never guessed.
+ */
+export const manualBillingSchema = z
+  .object({
+    renewal: z.enum(['off', 'unchanged']).nullable().catch(null).default(null),
+    after: z.object({ currentPeriodEnd: nullableString }).nullable().catch(null).default(null),
+    warnings: z.array(z.string()).catch([]).default([]),
+  })
+  .catch({ renewal: null, after: null, warnings: [] });
+export type ManualBilling = z.infer<typeof manualBillingSchema>;
+
+/** The statuses a SYSTEM_ADMIN may set by hand (the route's enum). */
+export const SETTABLE_STATUSES = [
+  'ACTIVE',
+  'PENDING_ONBOARDING',
+  'PENDING_PAYMENT',
+  'SUSPENDED',
+] as const;
+export type SettableStatus = (typeof SETTABLE_STATUSES)[number];
+
+/**
+ * About how many chat conversations an option's credits last (billing
+ * 280bea284, `chatFigures`): (the plan's chat credits + the option's) / the
+ * rate. Display only, never a limit (Omer 06.12). Monthly is whole, daily to
+ * one decimal; the screen rounds both down.
+ */
+const chatFiguresSchema = z.object({ monthly: z.number(), daily: z.number() });
+
+/**
+ * A plan's volume option: KEY and daily volume - the route prices it
+ * (`safeOption`). `dailyVolume` is the key's number, never a figure to show.
+ * `estimate`: chat only; null for voice and from a billing that predates it.
+ */
+const volumeOptionSchema = z.object({
+  key: z.string(),
+  dailyVolume: z.number(),
+  estimate: chatFiguresSchema.nullable().catch(null).default(null),
+});
 
 /**
  * Plans a paid plan can be given from - ACTIVE, PUBLIC, not sales-only
@@ -179,6 +320,12 @@ export const provisionablePlansSchema = z.array(
     voiceVolumeEnabled: z.boolean().catch(false).default(false),
     chatOptions: z.array(volumeOptionSchema).catch([]).default([]),
     voiceOptions: z.array(volumeOptionSchema).catch([]).default([]),
+    /**
+     * The plan's own credits a month: the create form's prefill (AI Workforce
+     * v4: 1,250, Omer 05.12). One version serves both periods (PLAN.md 1): the
+     * period is chosen on the create, not by the plan.
+     */
+    includedCredits: z.number().int().nonnegative().nullable().catch(null).default(null),
   }),
 );
 export type ProvisionablePlan = z.infer<typeof provisionablePlansSchema>[number];
@@ -243,23 +390,48 @@ export type CouponRefusalCode = (typeof COUPON_REFUSALS)[number];
 
 /**
  * The quote for a selection - `POST /api/admin/pricing/provisioning/quote`
- * (billing admin-pricing.ts:1125) → `{ data }`. Every figure is the server's:
- * the screen computes no total, and what the operator approves is what
- * provisioning freezes. `chargeableToday` false: the plan's currency has no
- * verified charge contract yet - the tenant can be created, not charged.
+ * (PLAN.md 3.2) → `{ data }`. Every figure is the server's: the screen
+ * computes no total, and what the operator approves is what provisioning
+ * freezes. Per charge: monthly, or 12 months less `annualDiscountPercent`.
+ * `discountedAmount` equals `fullAmount` with no discount; a discount's
+ * `endsAt` null is forever. `chargeable` false: a currency that cannot be
+ * charged yet - the create is refused.
  */
 export const provisioningQuoteSchema = z.object({
-  planName: z.string(),
-  basePrice: z.string(),
-  totalAmount: z.string(),
+  plan: z.object({ id: z.string(), name: z.string(), nameHe: nullableString }),
+  interval: z.string(),
   currency: z.string(),
+  monthlyPrice: z.string(),
+  fullAmount: z.string(),
+  annualDiscountPercent: z.number().catch(0).default(0),
+  discountedAmount: z.string(),
+  discount: z
+    .object({ type: z.string(), value: z.number(), endsAt: nullableString })
+    .nullable()
+    .catch(null)
+    .default(null),
   includedCredits: z.number(),
-  estimatedChatsMonthly: z.number().catch(0).default(0),
-  estimatedCallsMonthly: z.number().catch(0).default(0),
-  billingInterval: z.string(),
-  chargeableToday: z.boolean().catch(false).default(false),
+  trialDays: z.number().int(),
+  firstChargeAt: z.string(),
+  chargeable: z.boolean().catch(false).default(false),
+  /**
+   * About how many chat conversations the selection's credits last, the
+   * credits override counted (billing 280bea284). Null from a billing that
+   * predates it: the row is not drawn.
+   */
+  estimatedChatsMonthly: z.number().nullable().catch(null).default(null),
+  estimatedChatsDaily: z.number().nullable().catch(null).default(null),
+  /** An edit's quote only (PLAN.md 3.8): the tenant's billing today, the list's row. */
+  current: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type ProvisioningQuote = z.infer<typeof provisioningQuoteSchema>;
+
+/** `PATCH /api/system/tenants/:id/billing` (PLAN.md 3.8) → `{ data }`: what was set. */
+export const tenantTermsSetSchema = z.object({
+  status: nullableString,
+  firstChargeAt: nullableString,
+  trialDays: z.number().int().nullable().catch(null).default(null),
+});
 
 /** `GET /api/system/poc-feature-domains` (system.ts:1028) → `{ data: string[] }`. */
 export const pocDomainsSchema = z.array(z.string());
@@ -272,3 +444,27 @@ export const pocDomainsSchema = z.array(z.string());
 export const createdTenantSchema = z.object({
   tenant: z.object({ id: z.string(), name: z.string() }),
 });
+
+/**
+ * A support session (auth `routes/support-sessions.ts` `view()`): a GOTCHA
+ * admin working inside `tenantId` as its admin until `expiresAt`. Loose, and
+ * only the fields the console and the banner draw are required.
+ */
+export const supportSessionSchema = z.looseObject({
+  id: z.string().min(1),
+  tenantId: z.string().min(1),
+  tenantName: z
+    .string()
+    .nullish()
+    .transform((name) => name ?? null),
+  reason: z
+    .string()
+    .nullish()
+    .transform((reason) => reason ?? null),
+  startedAt: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+export type SupportSession = z.infer<typeof supportSessionSchema>;
+
+/** The `current` read: `{ data: null }` is no live session, never an unread one. */
+export const currentSupportSessionSchema = supportSessionSchema.nullable();

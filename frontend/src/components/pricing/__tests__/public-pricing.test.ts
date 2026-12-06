@@ -157,14 +157,14 @@ describe("price per conversation", () => {
 });
 
 /**
- * The summary sits directly under the selector the visitor just moved. If it
- * answers with a different number, the page argues with itself - which is what
- * happened while capacity was re-derived from credits divided by the global
- * credits-per-conversation ratio.
+ * Omer 2026-12-06 (Backend 3980334d6): chat is always an estimate from the
+ * credits, never the option's key. "chat_10" is not a promise of 10 a day;
+ * credits are a monthly pool. So the chat basis is always CREDIT_RATIO, and
+ * the configurator's "~" always applies to chat.
  */
-describe("the summary repeats the volume the visitor chose", () => {
-  // A plan whose credit allowance does NOT divide into what it advertises:
-  // 750 credits against 10 conversations a day is 3 credits each, not 8.
+describe("chat is always estimated from credits, never from the option", () => {
+  // A plan whose credit allowance does NOT divide into its option's number:
+  // 750 credits against "chat_10" is 3 credits each, not 8.
   const mismatched = () =>
     plan({
       includedCredits: 750,
@@ -174,34 +174,85 @@ describe("the summary repeats the volume the visitor chose", () => {
       voiceOptions: [],
     });
 
-  it("shows the chosen conversations per day, not credits over the ratio", () => {
+  it("a chosen option reports credits over the ratio, not its dailyVolume", () => {
     const q = quoteSelection(mismatched(), { chat: "chat_10", voice: null });
-    expect(q.estimatedChatsDaily).toBe(10);
-    expect(q.estimatedChatsMonthly).toBe(250); // NOT 750 / 8 = 94
-    expect(q.chatBasis).toBe("DECLARED_VOLUME");
+    expect(q.chatBasis).toBe("CREDIT_RATIO");
+    expect(q.estimatedChatsMonthly).toBe(94); // 750 / 8, NOT the option's 250
+    expect(q.estimatedChatsDaily).toBe(3.8); // 93.75 / 25, NOT the option's 10
   });
 
-  it("follows the selector when the visitor moves it", () => {
+  it("follows the option's added credits when the visitor moves the selector", () => {
     const q = quoteSelection(mismatched(), { chat: "chat_50", voice: null });
-    expect(q.estimatedChatsDaily).toBe(50);
-    expect(q.estimatedChatsMonthly).toBe(1250);
+    expect(q.estimatedChatsMonthly).toBe(469); // (750 + 3,000) / 8
+    expect(q.estimatedChatsDaily).toBe(18.8);
+    expect(q.chatBasis).toBe("CREDIT_RATIO");
   });
 
-  it("prices per conversation against the volume sold", () => {
-    const q = quoteSelection(mismatched(), { chat: "chat_10", voice: null });
-    // $1,499 over the 250 it sells.
-    expect(formatMinor(q.pricePerChatMinor!, "USD", 2)).toBe("$6.00");
+  it("voice is unchanged: a chosen voice option still reports its volume", () => {
+    const q = quoteSelection(plan(), { chat: "chat_10", voice: "voice_25" });
+    expect(q.voiceBasis).toBe("DECLARED_VOLUME");
+    expect(q.estimatedCallsDaily).toBe(25);
   });
 
-  it("falls back to the ratio only where nothing is sold", () => {
-    const fixed = plan({
-      creditSplit: { chat: 2000, voice: 0 },
-      chatVolumeEnabled: false,
-      voiceVolumeEnabled: false,
-    });
+  it("a plan with no selector still divides by the ratio", () => {
+    const fixed = plan({ creditSplit: { chat: 2000, voice: 0 }, chatVolumeEnabled: false, voiceVolumeEnabled: false });
     const q = quoteSelection(fixed, { chat: null, voice: null });
     expect(q.chatBasis).toBe("CREDIT_RATIO");
     expect(q.estimatedChatsMonthly).toBe(250); // 2,000 / 8
+  });
+
+  /** AI Workforce v4 as Omer priced it: 1,250 credits, 5 a conversation, 25 business days. */
+  const workforce = () =>
+    plan({
+      key: "ai_workforce",
+      includedCredits: 1250,
+      creditSplit: { chat: 1250, voice: 0 },
+      voiceVolumeEnabled: false,
+      voiceOptions: [],
+      chatOptions: [
+        volume("chat_10", "CHAT", 10, 0, "0.00", true),
+        volume("chat_25", "CHAT", 25, 3000, "100.00"),
+        volume("chat_50", "CHAT", 50, 8000, "200.00"),
+        volume("chat_100", "CHAT", 100, 18000, "400.00"),
+        volume("chat_200", "CHAT", 200, 38000, "800.00"),
+      ],
+      estimate: {
+        chat: { credits: 1250, monthly: 250, daily: 10, basis: "CREDIT_RATIO", creditsPerUnit: 5 },
+        voice: { credits: 0, monthly: 0, daily: 0, basis: "CREDIT_RATIO", creditsPerUnit: 20 },
+        totalInteractions: 250,
+        pricePerChat: "6.00", pricePerCall: null, pricePerInteraction: "6.00",
+        currency: "USD",
+        ratios: { chatCreditsPerEstimatedConversation: 5, voiceCreditsPerEstimatedCall: 20, businessDaysPerMonth: 25 },
+      } as PublicPlan["estimate"],
+    });
+
+  it.each([
+    ["chat_10", 1250, 250, 10],
+    ["chat_25", 4250, 850, 34],
+    ["chat_50", 9250, 1850, 74],
+    ["chat_100", 19250, 3850, 154],
+    ["chat_200", 39250, 7850, 314],
+  ])("★★ %s: %i credits are about %i a month, %i a day (Omer 06.12)", (key, credits, monthly, daily) => {
+    const q = quoteSelection(workforce(), { chat: key, voice: null });
+    expect(q.chatCredits).toBe(credits);
+    expect(q.estimatedChatsMonthly).toBe(monthly);
+    expect(q.estimatedChatsDaily).toBe(daily);
+    expect(q.chatBasis).toBe("CREDIT_RATIO");
+  });
+
+  it("★ the default selection answers what the API's own estimate says", () => {
+    const p = workforce();
+    const q = quoteSelection(p, defaultSelection(p));
+    expect(q.estimatedChatsMonthly).toBe(p.estimate.chat.monthly);
+    expect(q.estimatedChatsDaily).toBe(p.estimate.chat.daily);
+    expect(q.chatBasis).toBe(p.estimate.chat.basis);
+  });
+
+  it("★ the configurator marks every chat figure as approximate", () => {
+    const ui = read("components/pricing/VolumeConfigurator.tsx");
+    // approx() prefixes "~" for CREDIT_RATIO; chat is always that basis now.
+    expect(ui).toMatch(/approx\(q\.estimatedChatsMonthly\.toLocaleString\(\), q\.chatBasis\)/);
+    expect(read("lib/api-public-pricing.ts")).toMatch(/chatBasis: "CREDIT_RATIO",/);
   });
 });
 

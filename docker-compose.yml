@@ -224,6 +224,10 @@ services:
       # nginx template has no /api/docs location, so the spec is unreachable in
       # production by construction rather than by a runtime check.
       - ./docs:/usr/share/nginx/api-docs:ro
+      # Demo pages (/demo/<id>): the same location as prod, from a dev folder.
+      # DEMO_PAGES_DIR names another one; the default is ./demo-pages, kept in
+      # the repo empty so docker never creates it owned by root.
+      - ${DEMO_PAGES_DIR:-./demo-pages}:/srv/demo-pages:ro
     environment:
       AUTH_PORT: ${AUTH_PORT:-4001}
       CONVERSATION_PORT: ${CONVERSATION_PORT:-4002}
@@ -266,6 +270,12 @@ services:
       context: .
       dockerfile: services/auth/Dockerfile
     environment:
+      # Bot idle default: the settings GET shows a business with no row as on only when this is on.
+      # Same value as `incoming-worker`, which is the service that acts on it.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
+      # Public self sign-up (POST /api/auth/signup). Anything but "on" keeps the door shut,
+      # whatever the console setting says. Only the auth service reads it.
+      SELF_SIGNUP: ${SELF_SIGNUP:-off}
       # ── Data retention (GDPR Art. 5(1)(e)) ──
       #
       # DELETE SCHEDULES. Every one of these is empty, and that is the
@@ -302,6 +312,11 @@ services:
       # service gets this token - no other service may create identities.
       AUTHENTIK_URL: ${AUTHENTIK_URL:-http://authentik-server:9000}
       AUTHENTIK_API_TOKEN: ${AUTHENTIK_API_TOKEN:-${AUTHENTIK_BOOTSTRAP_TOKEN:-}}
+      # Sign in with Google. The slug of the Google source in Authentik (empty =
+      # the feature is off), and the pk of the unbound "has a usable password"
+      # expression policy the disconnect rule asks (empty = nobody can disconnect).
+      AUTHENTIK_GOOGLE_SOURCE_SLUG: ${AUTHENTIK_GOOGLE_SOURCE_SLUG:-}
+      AUTHENTIK_USABLE_PASSWORD_POLICY_PK: ${AUTHENTIK_USABLE_PASSWORD_POLICY_PK:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-gotcha-app}
       # BFF app-session (migration §A5). INERT unless SESSION_COOKIE_CREATE=true.
       # Server-side token exchange reuses AUTHENTIK_URL (internal DNS) above.
@@ -340,6 +355,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # Per-merchant Shopify custom apps (2026-11-22): where "a store is waiting for a link" is emailed. Unset: the console list only.
+      SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL: ${SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL:-}
       INTEGRATION_REQUEST_EMAIL: ${INTEGRATION_REQUEST_EMAIL:-}
       SYSTEM_ADMIN_SETUP_SECRET: ${SYSTEM_ADMIN_SETUP_SECRET:-change-me-in-production}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -526,6 +543,10 @@ services:
       args:
         BUILD_SHA: ${BUILD_SHA:-dev}
     environment:
+      # Bot idle default: with it on, the reply engine defers the model's own close after a customer goodbye to
+      # the quiet close the sweep does (services/ai reply-engine/end-mark.ts). Off: that close goes through at
+      # once, as before. Same value as `incoming-worker`, which is the service that does the quiet close.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       # ── Data retention (GDPR Art. 5(1)(e)) ──
       #
       # DELETE SCHEDULES. Every one of these is empty, and that is the
@@ -568,6 +589,18 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:-gpt-5-mini}
+      # History import knowledge stages (2026-11-18): the strongest model; platform-paid only when set.
+      HISTORICAL_IMPORT_MODEL: ${HISTORICAL_IMPORT_MODEL:-gpt-6.2-sol}
+      HISTORICAL_IMPORT_PLATFORM_PAID: ${HISTORICAL_IMPORT_PLATFORM_PAID:-false}
+      # The strong candidates go straight into the knowledge base (approve path, decidedBy "auto"); off by default.
+      HISTORICAL_IMPORT_AUTO_APPROVE: ${HISTORICAL_IMPORT_AUTO_APPROVE:-false}
+      # The micro tier (per-turn helper calls); unset keeps gpt-5-nano. Any model
+      # works: the request shape comes from packages/shared lib/model-caps.
+      OPENAI_MICRO_MODEL: ${OPENAI_MICRO_MODEL:-gpt-5-nano}
+      # The address our store calls leave from, for a store behind a firewall
+      # (lib/egress). Each environment sets its own; empty = path rule only.
+      PUBLIC_EGRESS_IP: ${PUBLIC_EGRESS_IP:-}
+      PUBLIC_EGRESS_IP_STABLE: ${PUBLIC_EGRESS_IP_STABLE:-false}
       # ── Paid-access gate: off|audit|enforce (hard/soft/observe still accepted).
       # Checks BOTH halves of the question - is the organization commercially in
       # good standing, AND does their plan include the capability being used.
@@ -658,6 +691,10 @@ services:
       #
       # Flip this to "true" on approval day. No rebuild, no code change.
       SHOPIFY_APP_STORE_LISTING_LIVE: ${SHOPIFY_APP_STORE_LISTING_LIVE:-false}
+      # App Review 132211 (2026-11-22): the app's install link from the Partner Dashboard, used by
+      # "Connect Shopify" in a workspace with no store while the listing is not live (an https
+      # admin.shopify.com / apps.shopify.com URL; anything else is ignored). Unset: as before.
+      SHOPIFY_INSTALL_LINK_URL: ${SHOPIFY_INSTALL_LINK_URL:-}
       # Optional. Where to point a merchant while the listing is not public -
       # during App Store review, the install link from the Shopify dashboard.
       # Shown as HELP beside the explanation, never as the install path, and
@@ -709,6 +746,10 @@ services:
       # this token and authenticate() accepts either. Empty default desyncs them.
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-chatcenter-internal-2026}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-chatcenter-internal-2026}
+      # Relevance (docs/architecture/conversation-relevance.md). RELEVANCE_GATE: off (default) | shadow (labels only)
+      # | on (holds the AI back). RELEVANCE_CLASSIFY_TENANTS: the async labels, empty = no tenant, * = all.
+      RELEVANCE_GATE: ${RELEVANCE_GATE:-off}
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:-}
     # Debug-only: provides the inspect-deep preload referenced by NODE_OPTIONS.
     # Harmless when NODE_OPTIONS is unset (the file just isn't loaded).
@@ -748,6 +789,16 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # Mobile push (FCM HTTP v1, a Google service account). Empty = push off.
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_CLIENT_EMAIL: ${FCM_CLIENT_EMAIL:-}
+      FCM_PRIVATE_KEY: ${FCM_PRIVATE_KEY:-}
+      # iOS push straight to Apple (APNs token auth, a .p8 key). Empty = iOS push off.
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_PRIVATE_KEY: ${APNS_PRIVATE_KEY:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-il.co.gotcha.app}
+      APNS_ENV: ${APNS_ENV:-sandbox}
     depends_on:
       db:
         condition: service_healthy
@@ -1031,6 +1082,10 @@ services:
       context: .
       dockerfile: services/incoming-worker/Dockerfile
     environment:
+      # Bot idle default (packages/shared/src/lib/bot-idle.ts). Unset or off: only a business with its own
+      # botIdleAutomation row gets the reminder and the close, as before. on: every business with no row gets
+      # the defaults, and a conversation the customer ended is closed quietly. Same value on `auth`.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/whatsapp_cc}
       # Paid-access gate - see the `ai` service for the full note. Present here
       # because this service can produce billable work on its own, and a service
@@ -1050,6 +1105,8 @@ services:
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-chatcenter-internal-2026}
+      # Relevance labels on every inbound (docs/architecture/conversation-relevance.md): empty = no tenant, * = all.
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-chatcenter-internal-2026}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai:4006}
       CONVERSATION_SERVICE_URL: ${CONVERSATION_SERVICE_URL:-http://conversation:4002}
@@ -1266,6 +1323,13 @@ services:
       # goes through this app's own BFF, because the platform API allows only
       # its own origin through CORS.
       API_BASE_URL: ${V2_API_BASE_URL:-https://dev.gotcha.co.il}
+      # `on` only together with API_BASE_URL=http://gateway:80 (the internal
+      # gateway): server calls then carry the browser's address, so a looping
+      # tab fills only its own rate-limit bucket. Anything else means off.
+      API_FORWARD_CLIENT: ${V2_API_FORWARD_CLIENT:-off}
+      # The inbox's "personal and not relevant" view (frontend-v2 INBOX_RELEVANCE).
+      # Only `on` turns it on; it needs the conversation routes' relevance contract.
+      INBOX_RELEVANCE: ${V2_INBOX_RELEVANCE:-off}
       # The browser talks to Authentik directly, so this is the PUBLIC issuer,
       # not internal service DNS. Defaulted from the platform's own value so
       # there is one place to change it.

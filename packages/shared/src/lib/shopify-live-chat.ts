@@ -1,3 +1,4 @@
+import { visitorMediaUrl } from "./media-url";
 /**
  * Shopify Live Chat - shared domain module.
  *
@@ -303,7 +304,8 @@ export function defaultShopifyLiveChatConfig(): ShopifyLiveChatConfig {
       offlineConsentText: "",
     },
     routing: {
-      allowHumanHandoff: true,
+      // Opt-in (Omer, 2026-10-26): unset is off, a stored true stays true.
+      allowHumanHandoff: false,
       allowReturnToAi: true,
     },
     commerce: {
@@ -1016,17 +1018,23 @@ export interface VisitorMessageView {
    * a Hebrew conversation render correctly.
    */
   locale?: string;
+  /** An image's link, relative to the API origin: a short-lived signed path (visitorMediaUrl). */
+  mediaUrl?: string;
   createdAt: string;
   commerce: {
     addToCartEnabled: boolean;
     products: Array<Record<string, unknown>>;
   } | null;
+  /** Options to tap after the bot's narrowing question (web chat): the widget sends one as the visitor's message. */
+  quickReplies?: string[];
 }
 
 export interface VisitorProjectionContext {
   assistantName: string;
   shopDomain: string;
   channelAccountId: string;
+  /** The conversation's tenant: signs a stored image's visitor link (visitorMediaUrl). Without it no image link goes out. */
+  tenantId?: string;
 }
 
 /**
@@ -1063,6 +1071,7 @@ export function projectVisitorMessage(
   const body = message.body ?? "";
   if (!body && !message.mediaUrl && !commerce) return null;
 
+  const mediaUrl = message.mediaUrl ? visitorMediaUrl({ id: message.id, mediaUrl: message.mediaUrl }, ctx.tenantId) : null;
   const direction = message.direction === "INBOUND" ? "INBOUND" : "OUTBOUND";
   const isAgent = direction === "OUTBOUND" && meta.source !== "ai_bot";
 
@@ -1077,7 +1086,8 @@ export function projectVisitorMessage(
   return {
     id: message.id,
     direction,
-    body,
+    // An image with no caption keeps the placeholder every channel stores ("[Image]"): not text for the shopper.
+    body: mediaUrl && body.trim() === "[Image]" ? "" : body,
     messageType,
     ...(declaredLocale ? { locale: declaredLocale } : {}),
     author:
@@ -1090,7 +1100,75 @@ export function projectVisitorMessage(
     createdAt:
       typeof message.createdAt === "string" ? message.createdAt : message.createdAt.toISOString(),
     commerce,
+    // An image's link for the shopper: a short-lived signed path (2026-12-02, widget images), never the stored one.
+    ...(mediaUrl ? { mediaUrl } : {}),
+    ...visitorQuickReplies(direction, meta),
   };
+}
+
+/**
+ * The quick replies a visitor may see on a message (2026-12-03, async parity): only on the bot's own outbound message,
+ * as stored by the reply engine (metadata.quickReplies), re-checked here: strings, one line, 1 to 40 characters, no
+ * repeats, at most 5. Nothing else of the metadata goes out. Absent: no field at all.
+ */
+export const VISITOR_QUICK_REPLIES_MAX = 5;
+export function visitorQuickReplies(direction: string, metadata: unknown): { quickReplies?: string[] } {
+  const meta = (metadata ?? {}) as Record<string, any>;
+  if (direction !== "OUTBOUND" || meta.source !== "ai_bot" || !Array.isArray(meta.quickReplies)) return {};
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of meta.quickReplies) {
+    if (typeof x !== "string") continue;
+    const t = x.replace(/\s+/g, " ").trim();
+    if (!t || t.length > 40 || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    out.push(t);
+    if (out.length >= VISITOR_QUICK_REPLIES_MAX) break;
+  }
+  return out.length ? { quickReplies: out } : {};
+}
+
+/**
+ * The sender a web-chat visitor may see (2026-11-02): a person's first name,
+ * never their email; an employee's own name as is; nothing for internal
+ * markers ("AI Bot", "System"), where the widget shows its own name. The website chat used to pass senderName through as stored,
+ * so a reply typed in the inbox carried the agent's email to the shopper.
+ */
+const INTERNAL_SENDERS = new Set(["ai bot", "system", "broadcast", "voice flow", "bot"]);
+export function visitorSenderName(senderName: string | null | undefined): string | null {
+  const s = String(senderName ?? "").trim();
+  if (!s || INTERNAL_SENDERS.has(s.toLowerCase())) return null;
+  if (s.includes("@")) return displayAgentName(s);
+  // An employee's own name ("Maya") is what the visitor should see.
+  return sanitizeToken(s, 40) || null;
+}
+
+/**
+ * Who wrote a website-chat message, as the widget draws it (2026-11-03).
+ *
+ * ★ A reply typed in the inbox is the ONLY outbound row whose senderName is
+ *   an email (the composer stamps `req.user.email`); the AI, flows and system
+ *   rows carry a marker or an employee's own name. So that is what makes a
+ *   row a person's.
+ *
+ * ⚠ Without `authorKind: "agent"` the widget drew a person's reply as the
+ *   assistant's, with no name, under a "connecting you with someone" banner
+ *   that only an agent's message closes. A shopper read the store owner's
+ *   answers and wrote that nobody human had replied (One Of A Kind, 2026-11-02).
+ *
+ * `staffName` is the person's own name when the caller looked it up; without
+ * it, the email's local part, never the email.
+ */
+export function visitorAuthor(
+  message: { direction: string; senderName?: string | null },
+  staffName?: string | null,
+): { author: string | null; authorKind: "visitor" | "agent" | "ai" } {
+  if (message.direction === "INBOUND") return { author: null, authorKind: "visitor" };
+  const sender = String(message.senderName ?? "").trim();
+  // The assistant's rows stay unlabelled, as the widget has always drawn them.
+  if (!sender.includes("@")) return { author: null, authorKind: "ai" };
+  const first = String(staffName ?? "").trim().split(/\s+/)[0] ?? "";
+  return { author: sanitizeToken(first, 40) || displayAgentName(sender), authorKind: "agent" };
 }
 
 /**
@@ -1274,4 +1352,28 @@ export function providerRecordsFromShopifySnapshots(
         !!selected && selected.available && !selected.requiresSellingPlan && snapshot.status === "active",
     };
   });
+}
+
+/**
+ * Whether the bot answers the visitor's messages in this conversation, as the widget needs it (2026-12-02, prod
+ * GOTCHA webchat: the widget showed "typing" for 15 minutes on a conversation no bot would ever answer, because it
+ * assumed a reply unless handed over). Who answers is decided per conversation (the routing flow, on the first
+ * message, then the row), never by the channel; the old response_mode column is read by nothing.
+ *
+ *   false  a person or the team holds it (handed over, assigned, handledBy "human"), or nothing holds it and her
+ *          latest message is older than the routing grace (routed to nobody or to a department)
+ *   true   an AI employee, a flow or an automation holds it; or she has not written yet; or her latest message is
+ *          still within the grace (the worker is deciding: an AI employee is assigned before it writes)
+ */
+export const AI_REPLIES_ROUTING_GRACE_MS = 15_000;
+const BOT_HOLDERS = new Set(["ai_agent", "awaiting_approval", "bot", "chatbot", "flow", "automation"]);
+export function visitorAiReplies(
+  c: { handledBy?: string | null; isHandedOver?: boolean | null; assignedAgentId?: string | null; assignedAiAgentId?: string | null; chatbotNodeId?: string | null; automationRunId?: string | null },
+  latestVisitorMessageAt: Date | null,
+  now: number = Date.now(),
+): boolean {
+  if (c.isHandedOver || c.assignedAgentId || c.handledBy === "human") return false;
+  if (BOT_HOLDERS.has(String(c.handledBy ?? "")) || c.assignedAiAgentId || c.chatbotNodeId || c.automationRunId) return true;
+  if (!latestVisitorMessageAt) return true;
+  return now - latestVisitorMessageAt.getTime() < AI_REPLIES_ROUTING_GRACE_MS;
 }

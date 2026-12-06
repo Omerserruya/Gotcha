@@ -12,9 +12,11 @@ import type {
 } from '@/api/contracts/automations';
 
 import { UnavailableItem } from '@/design-system/primitives/unavailable/Unavailable';
+import { Link } from '@/i18n/navigation';
 
 import { provisionWebhook } from './automation-actions';
 import {
+  buttonsOf,
   cartFirstSend,
   changeRefusal,
   changeType,
@@ -22,20 +24,77 @@ import {
   TRIGGER_NODE,
   UNREACHABLE_HANDLE,
   VIA_TYPES,
-  onlyThrough,
+  outputsOf,
   removeStep,
   viaOf,
+  withButtonStep,
   type ChangeRefusal,
   type Graph,
+  type StepButton,
 } from './graph';
 import styles from './Builder.module.css';
+import { assigneePreview } from './assignee-words';
+import { PostPicker } from './PostPicker';
+import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
+import {
+  ASSIGN_CHOICES,
+  MAX_HANDOVER_TEXT,
+  OUTSIDE_HOURS,
+  outsideHoursOf,
+  withOutsideHours,
+  assignChoiceOf,
+  firstMessageProblem,
+  handledAccounts,
+  handoverMessageProblem,
+  type HandledAccount,
+  MAX_HANDOVER_MESSAGE,
+  withHandoverMessage,
+  readHandover,
+  withAssignChoice,
+  withDepartment,
+  withFirstMessage,
+  withPerson,
+} from './handover-section';
 
 /** The route's limits (`LIMITS`): enforced here, where they are typed. */
 const LIMITS = { buttons: 3, buttonTitle: 20, listOptions: 10, listTitle: 24 } as const;
 const TRIGGER_CHANNELS = ['WHATSAPP', 'INSTAGRAM', 'MESSENGER', 'EMAIL', 'WEBCHAT'] as const;
+/** The triggers scoped by connected account when the service can (Backend f501fb6b). */
+const ACCOUNT_TRIGGERS = new Set([
+  'message_received',
+  'conversation_started',
+  'new_customer',
+  'ai_handover',
+  'message_from_ad',
+  'button_tapped',
+]);
 /** Each trigger's channels, as the route accepts them (`normalizeTrigger`). */
 const CHANNELS_OF: Readonly<Record<string, readonly string[]>> = {
   message_received: TRIGGER_CHANNELS,
+  // Every conversation channel the route's catalogue names for it.
+  conversation_started: [
+    'WHATSAPP',
+    'INSTAGRAM',
+    'MESSENGER',
+    'EMAIL',
+    'GMAIL',
+    'OUTLOOK',
+    'WEBCHAT',
+    'SHOPIFY_LIVE_CHAT',
+    'SLACK',
+  ],
+  // A hand-over can happen on any conversation channel an AI employee answers.
+  ai_handover: [
+    'WHATSAPP',
+    'INSTAGRAM',
+    'MESSENGER',
+    'EMAIL',
+    'GMAIL',
+    'OUTLOOK',
+    'WEBCHAT',
+    'SHOPIFY_LIVE_CHAT',
+    'SLACK',
+  ],
   new_customer: TRIGGER_CHANNELS,
   message_from_ad: ['WHATSAPP', 'MESSENGER', 'INSTAGRAM'],
   button_tapped: ['WHATSAPP', 'MESSENGER', 'INSTAGRAM'],
@@ -67,6 +126,18 @@ export interface Choices {
   readonly teams: readonly Named[] | null;
   readonly members: readonly Named[] | null;
   readonly skills: readonly Named[] | null;
+  /** The workspace's numbers and accounts (the hand-over trigger's filter). Optional: older callers. */
+  readonly numbers?: readonly Named[] | null;
+  /** Business hours, for the hand-over's "outside business hours"; `null`: unread. */
+  readonly hours?: { readonly configured: boolean; readonly aiSilent: boolean } | null;
+  /** Connected, active accounts with their channel: the trigger's channel list. Optional: older callers. */
+  readonly accounts?: readonly ChannelAccountRow[] | null;
+  /**
+   * Who a hand-over may land on: active members and active departments only
+   * (Backend 39ebfd7f refuses anyone else). Optional: older callers.
+   */
+  readonly activeMembers?: readonly Named[] | null;
+  readonly activeTeams?: readonly Named[] | null;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -93,6 +164,7 @@ export function Inspector({
   types = [],
   reach = null,
   automationName = '',
+  channelAccounts = false,
   onNode,
   onGraph,
   onTrigger,
@@ -101,6 +173,8 @@ export function Inspector({
   readonly reach?: { readonly whatsapp: boolean; readonly email: boolean } | null;
   /** AU4: an email's subject starts as the automation's name. */
   readonly automationName?: string;
+  /** The service scopes a trigger by account (the catalogue's `channelAccounts`). */
+  readonly channelAccounts?: boolean;
   readonly node: AutomationNode;
   readonly graph: Graph;
   readonly trigger: Trigger;
@@ -125,7 +199,13 @@ export function Inspector({
     node.type === TRIGGER_NODE
       ? t(`nodes.trigger.${trigger.type ?? 'unknown'}` as 'nodes.trigger.webhook')
       : t(`nodes.${node.type}` as 'nodes.wait');
-  const after = onlyThrough(graph, node.id).length - 1;
+  // What Remove takes with it: removeStep's own result, never a second rule. A
+  // step with one way on goes alone (its neighbours are joined); only a
+  // branching step takes what only it leads to.
+  const after =
+    node.type === TRIGGER_NODE
+      ? 0
+      : graph.nodes.length - removeStep(graph, node.id).nodes.length - 1;
 
   return (
     <div className={styles.inspector} data-testid="inspector">
@@ -183,6 +263,8 @@ export function Inspector({
           automationId={automationId}
           webhook={webhook}
           onTrigger={onTrigger}
+          choices={choices}
+          channelAccounts={channelAccounts}
         />
       ) : NOT_HERE.has(node.type) ? (
         <p className={styles.why} data-testid="inspector-not-here">
@@ -197,7 +279,15 @@ export function Inspector({
             automationName={automationName}
             set={set}
           />
-          <StepFields node={node} set={set} variables={variables} choices={choices} />
+          <StepFields
+            node={node}
+            set={set}
+            variables={variables}
+            choices={choices}
+            trigger={trigger}
+            graph={graph}
+            onGraph={onGraph}
+          />
         </>
       )}
 
@@ -365,19 +455,38 @@ function Pick({
   readonly testid: string;
 }) {
   const t = useTranslations('automations');
+  /*
+   * ★★ A SAVED ID THAT NO OPTION CARRIES (F2, Omer, 2026-11-09). A <select>
+   *   whose value matches no <option> shows the first one, "Choose…": the
+   *   setup route's employee read as "nothing selected" while the step kept
+   *   the id and the runner handed every conversation to it. Say that a
+   *   choice is kept, and keep it selected, until someone picks another.
+   */
+  const notListed = options !== null && value !== '' && !options.some((o) => o.id === value);
   return (
     <Field label={label}>
       {options === null ? (
         <span className={styles.quiet}>{t('inspector.unread')}</span>
       ) : (
-        <select value={value} onChange={(e) => onChange(e.target.value)} data-testid={testid}>
-          <option value="">{t('inspector.choose')}</option>
-          {options.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.name}
-            </option>
-          ))}
-        </select>
+        <>
+          <select value={value} onChange={(e) => onChange(e.target.value)} data-testid={testid}>
+            {notListed ? (
+              <option value={value}>{t('inspector.notListed')}</option>
+            ) : (
+              <option value="">{t('inspector.choose')}</option>
+            )}
+            {options.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+          {notListed ? (
+            <span className={styles.quiet} data-testid={`${testid}-not-listed`}>
+              {t('inspector.notListedNote')}
+            </span>
+          ) : null}
+        </>
       )}
     </Field>
   );
@@ -429,6 +538,102 @@ function Duration({
 }
 
 /** Message text; variables go in as chips' words, at the cursor. */
+/** Who a message step speaks as (Backend): the automation (today), or the person it was assigned to. */
+function SentAs({
+  value,
+  onChange,
+}: {
+  readonly value: 'flow' | 'assignee';
+  readonly onChange: (sender: 'flow' | 'assignee') => void;
+}) {
+  const t = useTranslations('automations');
+  return (
+    <div
+      className={styles.checks}
+      role="radiogroup"
+      aria-label={t('inspector.sentAs')}
+      data-testid="inspector-sent-as"
+    >
+      <span className={styles.fieldLabel}>{t('inspector.sentAs')}</span>
+      {(['flow', 'assignee'] as const).map((sender) => (
+        <label key={sender} className={styles.check}>
+          <input
+            type="radio"
+            name="sent-as"
+            checked={value === sender}
+            onChange={() => onChange(sender)}
+            data-testid={`inspector-sent-as-${sender}`}
+          />
+          {t(`inspector.sentAsOption.${sender}`)}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The assigned person's message: its two placeholders and what the customer
+ * will read. The server keeps {agentName} {businessName} and also reads the
+ * Hebrew and snake-case forms, so a Hebrew screen inserts the Hebrew ones.
+ * The preview fills every form with a sample, never the raw token.
+ */
+function AssigneeWords({
+  text,
+  onChange,
+  hint = true,
+}: {
+  readonly text: string;
+  readonly onChange: (text: string) => void;
+  /** The send-message step's "sent only when…" line; the hand-over says its own. */
+  readonly hint?: boolean;
+}) {
+  const t = useTranslations('automations');
+  const locale = useLocale();
+  const token = (which: 'agent' | 'business') =>
+    locale === 'he'
+      ? which === 'agent'
+        ? '{שם הנציג}'
+        : '{שם העסק}'
+      : which === 'agent'
+        ? '{agent_name}'
+        : '{business_name}';
+  const insert = (which: 'agent' | 'business') => {
+    const gap = text === '' || /\s$/.test(text) ? '' : ' ';
+    onChange(`${text}${gap}${token(which)}`);
+  };
+  const preview = assigneePreview(text, t('inspector.sampleAgent'), t('inspector.sampleBusiness'));
+  return (
+    <>
+      {hint ? (
+        <p className={styles.quiet} data-testid="inspector-sent-as-hint">
+          {t('inspector.sentAsHint')}
+        </p>
+      ) : null}
+      <span className={styles.variables}>
+        {(['agent', 'business'] as const).map((which) => (
+          <button
+            key={which}
+            type="button"
+            className={styles.variable}
+            onClick={() => insert(which)}
+            data-testid={`inspector-insert-${which}`}
+          >
+            {t(`inspector.insert.${which}`)}
+          </button>
+        ))}
+      </span>
+      {text.trim() !== '' ? (
+        <div className={styles.field} data-testid="inspector-assignee-preview">
+          <span className={styles.fieldLabel}>{t('inspector.preview')}</span>
+          <p className={styles.quiet} dir="auto">
+            {preview}
+          </p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function Message({
   value,
   onChange,
@@ -485,7 +690,15 @@ function StepFields({
   set,
   variables,
   choices,
+  trigger,
+  graph,
+  onGraph,
 }: {
+  /** The automation's trigger: which accounts a hand-over here can come from. */
+  readonly trigger?: Trigger;
+  /** The canvas, for a step whose settings change its branches (buttons, A5). */
+  readonly graph?: Graph;
+  readonly onGraph?: (graph: Graph) => void;
   readonly node: AutomationNode;
   readonly set: (patch: Record<string, unknown>) => void;
   readonly variables: readonly string[];
@@ -497,9 +710,29 @@ function StepFields({
   switch (node.type) {
     case 'send_message_text':
       return (
-        <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+        <>
+          <SentAs
+            value={d.sender === 'assignee' ? 'assignee' : 'flow'}
+            onChange={(sender) => set({ sender: sender === 'flow' ? undefined : sender })}
+          />
+          <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+          {d.sender === 'assignee' ? (
+            <AssigneeWords text={str(d.text)} onChange={(text) => set({ text })} />
+          ) : null}
+        </>
       );
     case 'send_buttons':
+      // A5/A7 (Omer, 01.12): its own branches, a type per button, each channel's limits.
+      return (
+        <>
+          <Message value={str(d.text)} onChange={(text) => set({ text })} variables={variables} />
+          {graph && onGraph ? (
+            <ButtonsEditor node={node} graph={graph} onGraph={onGraph} trigger={trigger} />
+          ) : null}
+          <Off label={t('inspector.smsFallback')} />
+          <Off label={t('inspector.headerImage')} />
+        </>
+      );
     case 'send_list': {
       const isList = node.type === 'send_list';
       const key = isList ? 'options' : 'buttons';
@@ -683,15 +916,79 @@ function StepFields({
           )}
         </>
       );
+    case 'continue_on_whatsapp': {
+      // How the visitor is reached on WhatsApp, as the widget's hand-off does it.
+      const mode = d.mode === 'code' ? 'code' : 'phone';
+      return (
+        <>
+          <div
+            className={styles.checks}
+            role="radiogroup"
+            aria-label={t('inspector.waMode')}
+            data-testid="inspector-wa-mode"
+          >
+            <span className={styles.fieldLabel}>{t('inspector.waMode')}</span>
+            {(['phone', 'code'] as const).map((m) => (
+              <label key={m} className={styles.check}>
+                <input
+                  type="radio"
+                  name="wa-mode"
+                  checked={mode === m}
+                  onChange={() => set({ mode: m })}
+                  data-testid={`inspector-wa-mode-${m}`}
+                />
+                {t(`inspector.waModeOption.${m}`)}
+              </label>
+            ))}
+          </div>
+          {mode === 'phone' ? (
+            <Field label={t('inspector.waPhoneVariable')}>
+              <input
+                value={str(d.phoneVariable) || 'phone'}
+                maxLength={64}
+                dir="ltr"
+                spellCheck={false}
+                onChange={(e) => set({ phoneVariable: e.target.value.trim() })}
+                data-testid="inspector-wa-phone-variable"
+              />
+            </Field>
+          ) : null}
+          {/* Backend 8d8efa43: phone moves the run to WhatsApp; code keeps it in the website chat. */}
+          <p className={styles.quiet} data-testid="inspector-wa-next">
+            {mode === 'phone'
+              ? t('inspector.waNext')
+              : t('inspector.waNextCode', { token: '{{whatsapp_link}}' })}
+          </p>
+        </>
+      );
+    }
     case 'hand_to_ai':
       return (
-        <Pick
-          label={t('inspector.employee')}
-          value={str(d.aiAgentId)}
-          options={choices.employees}
-          onChange={(aiAgentId) => set({ aiAgentId })}
-          testid="inspector-employee"
-        />
+        <>
+          <Pick
+            label={t('inspector.employee')}
+            value={str(d.aiAgentId)}
+            options={choices.employees}
+            onChange={(aiAgentId) => set({ aiAgentId })}
+            testid="inspector-employee"
+          />
+          <HandoverSection
+            value={d.handover}
+            onChange={(handover) => set({ handover })}
+            members={choices.activeMembers ?? choices.members}
+            teams={choices.activeTeams ?? choices.teams}
+            hours={choices.hours ?? null}
+            handled={
+              trigger && choices.accounts
+                ? handledAccounts(
+                    choices.accounts,
+                    trigger.config,
+                    trigger.type ? CHANNELS_OF[trigger.type] : undefined,
+                  )
+                : []
+            }
+          />
+        </>
       );
     case 'run_skill':
       return (
@@ -883,6 +1180,15 @@ function StepFields({
             onChange={(departmentId) => set({ departmentId: departmentId || undefined })}
             testid="inspector-notify-team"
           />
+          <label className={styles.check}>
+            <input
+              type="checkbox"
+              checked={d.toAssignee === true}
+              onChange={(e) => set({ toAssignee: e.target.checked ? true : undefined })}
+              data-testid="inspector-notify-assignee"
+            />
+            {t('inspector.notifyAssignee')}
+          </label>
         </>
       );
     case 'close_conversation':
@@ -912,11 +1218,15 @@ function TriggerFields({
   automationId,
   webhook: initialWebhook,
   onTrigger,
+  choices,
+  channelAccounts = false,
 }: {
   readonly trigger: Trigger;
   readonly automationId: string;
   readonly webhook: WebhookTrigger | null;
   readonly onTrigger: (trigger: Trigger) => void;
+  readonly choices?: Choices;
+  readonly channelAccounts?: boolean;
 }) {
   const t = useTranslations('automations');
   const c = trigger.config;
@@ -940,27 +1250,88 @@ function TriggerFields({
       .filter(Boolean);
 
   const channelList = trigger.type ? CHANNELS_OF[trigger.type] : undefined;
-  const channelPicker = channelList ? (
-    <div className={styles.checks} role="group" aria-label={t('inspector.channels')}>
-      <span className={styles.fieldLabel}>{t('inspector.channels')}</span>
-      {channelList.map((ch) => (
-        <label key={ch} className={styles.check}>
-          <input
-            type="checkbox"
-            checked={channels.includes(ch)}
-            onChange={(e) =>
-              set({
-                channels: e.target.checked ? [...channels, ch] : channels.filter((x) => x !== ch),
-              })
-            }
-            data-testid={`inspector-channel-${ch}`}
-          />
-          {t(`channels.${ch}` as 'channels.WHATSAPP')}
-        </label>
-      ))}
-      <span className={styles.quiet}>{t('inspector.anyChannel')}</span>
-    </div>
-  ) : null;
+  /*
+   * ★★ BY CONNECTED ACCOUNT (Omer, 29.11): a list of the business's own
+   *   channels, by name, "any channel" first - only when the service scopes by
+   *   account (the catalogue's flag), the accounts were read, and the trigger
+   *   takes them (a comment trigger keeps its own page picker, Backend).
+   *   Otherwise the channel-type checkboxes below, as before.
+   * ★ Saved by type (an older automation): those types' accounts read as
+   *   chosen, with the note; written as accounts only when changed. A hand-
+   *   over's single number reads as a list of one.
+   */
+  const accounts = choices?.accounts ?? null;
+  const byAccount =
+    channelAccounts &&
+    accounts !== null &&
+    channelList !== undefined &&
+    ACCOUNT_TRIGGERS.has(trigger.type ?? '');
+  const offered = byAccount ? accounts.filter((a) => channelList.includes(a.channel)) : [];
+  const savedIds = strs(c.channelAccountIds);
+  const single = str(c.channelAccountId);
+  const byType = savedIds.length === 0 && single === '' && channels.length > 0;
+  const chosenIds =
+    savedIds.length > 0
+      ? savedIds
+      : single !== ''
+        ? [single]
+        : offered.filter((a) => byType && channels.includes(a.channel)).map((a) => a.id);
+  const kindOf = (ch: string) => t(`channels.${ch}` as 'channels.WHATSAPP');
+  const accountList = !byAccount ? null : offered.length === 0 && chosenIds.length === 0 ? (
+    <p className={styles.quiet} data-testid="trigger-channels-none">
+      {t('inspector.channelList.none')}
+    </p>
+  ) : (
+    <TriggerChannelList
+      accounts={offered}
+      selected={chosenIds}
+      onChange={(ids) => {
+        // Accounts replace the type list and a hand-over's single number;
+        // none chosen saves neither key: any channel.
+        const rest = Object.fromEntries(
+          Object.entries(c).filter(
+            ([key]) => !['channels', 'channelAccountId', 'channelAccountIds'].includes(key),
+          ),
+        );
+        onTrigger({
+          ...trigger,
+          config: ids.length > 0 ? { ...rest, channelAccountIds: [...ids] } : rest,
+        });
+      }}
+      words={{
+        label: t('inspector.channels'),
+        any: t('inspector.channelList.any'),
+        anyHint: t('inspector.channelList.anyHint'),
+        kind: kindOf,
+        note: byType
+          ? t('inspector.channelList.byType', { kinds: channels.map(kindOf).join(', ') })
+          : null,
+      }}
+    />
+  );
+  const channelPicker =
+    accountList ??
+    (channelList ? (
+      <div className={styles.checks} role="group" aria-label={t('inspector.channels')}>
+        <span className={styles.fieldLabel}>{t('inspector.channels')}</span>
+        {channelList.map((ch) => (
+          <label key={ch} className={styles.check}>
+            <input
+              type="checkbox"
+              checked={channels.includes(ch)}
+              onChange={(e) =>
+                set({
+                  channels: e.target.checked ? [...channels, ch] : channels.filter((x) => x !== ch),
+                })
+              }
+              data-testid={`inspector-channel-${ch}`}
+            />
+            {t(`channels.${ch}` as 'channels.WHATSAPP')}
+          </label>
+        ))}
+        <span className={styles.quiet}>{t('inspector.anyChannel')}</span>
+      </div>
+    ) : null);
   /** A list typed with commas, kept as written while typing and saved as its items. */
   const listField = (key: string, label: string, hint: string, testid: string) => (
     <Field label={label}>
@@ -1003,8 +1374,65 @@ function TriggerFields({
           {matchField}
         </>
       );
+    case 'conversation_started':
     case 'new_customer':
       return channelPicker;
+    case 'ai_handover': {
+      // Optional filters on the trigger itself (Backend): channels, one
+      // number, which AI employees. None chosen: any.
+      const agents = strs(c.aiAgentIds);
+      const employees = choices?.employees ?? null;
+      return (
+        <>
+          {channelPicker}
+          {/* By account, the list above already names the number. */}
+          {byAccount ? null : (
+            <>
+              <Pick
+                label={t('inspector.handoverNumber')}
+                value={str(c.channelAccountId)}
+                options={choices?.numbers ?? null}
+                onChange={(channelAccountId) =>
+                  set({ channelAccountId: channelAccountId || undefined })
+                }
+                testid="inspector-handover-number"
+              />
+              <span className={styles.quiet}>{t('inspector.handoverAnyNumber')}</span>
+            </>
+          )}
+          <div
+            className={styles.checks}
+            role="group"
+            aria-label={t('inspector.handoverEmployees')}
+            data-testid="inspector-handover-employees"
+          >
+            <span className={styles.fieldLabel}>{t('inspector.handoverEmployees')}</span>
+            {employees === null ? (
+              <span className={styles.quiet}>{t('inspector.unread')}</span>
+            ) : (
+              employees.map((e) => (
+                <label key={e.id} className={styles.check}>
+                  <input
+                    type="checkbox"
+                    checked={agents.includes(e.id)}
+                    onChange={(ev) =>
+                      set({
+                        aiAgentIds: ev.target.checked
+                          ? [...agents, e.id]
+                          : agents.filter((x) => x !== e.id),
+                      })
+                    }
+                    data-testid={`inspector-handover-employee-${e.id}`}
+                  />
+                  {e.name}
+                </label>
+              ))
+            )}
+            <span className={styles.quiet}>{t('inspector.handoverAnyEmployee')}</span>
+          </div>
+        </>
+      );
+    }
     case 'message_from_ad':
       return (
         <>
@@ -1024,15 +1452,34 @@ function TriggerFields({
           )}
         </>
       );
-    case 'comment_received':
+    case 'comment_received': {
+      /*
+        ★★ A1 (Omer, 01.12): the posts are picked from the account's own, by
+        thumbnail. Its accounts: the connected Instagram and Messenger ones,
+        those of the chosen channel types when any are. Unread accounts: the
+        ids typed, as before.
+      */
+      const commentAccounts = (accounts ?? []).filter(
+        (a) =>
+          (a.channel === 'INSTAGRAM' || a.channel === 'MESSENGER') &&
+          (channels.length === 0 || channels.includes(a.channel)),
+      );
       return (
         <>
           {channelPicker}
-          {listField(
-            'postIds',
-            t('inspector.postIds'),
-            t('inspector.postIdsHint'),
-            'inspector-post-ids',
+          {commentAccounts.length > 0 ? (
+            <PostPicker
+              accounts={commentAccounts}
+              postIds={strs(c.postIds)}
+              onChange={(ids) => set({ postIds: ids.length > 0 ? [...ids] : undefined })}
+            />
+          ) : (
+            listField(
+              'postIds',
+              t('inspector.postIds'),
+              t('inspector.postIdsHint'),
+              'inspector-post-ids',
+            )
           )}
           {listField(
             'keywords',
@@ -1043,6 +1490,7 @@ function TriggerFields({
           {matchField}
         </>
       );
+    }
     case 'cart_abandoned': {
       const minutes = typeof c.delayMinutes === 'number' ? c.delayMinutes : 120;
       return (
@@ -1189,4 +1637,429 @@ function TriggerFields({
     default:
       return <p className={styles.quiet}>{t('inspector.triggerAsIs')}</p>;
   }
+}
+
+/**
+ * The hand_to_ai step's "when the employee hands over to a person" (Omer,
+ * 29.11): who gets the conversation, and an optional first message to the
+ * customer in that person's name. The shape and its rules: handover-section.ts.
+ */
+function HandoverSection({
+  value,
+  onChange,
+  members,
+  teams,
+  hours,
+  handled = [],
+}: {
+  /** The trigger's accounts one person handles: who a hand-over there goes to. */
+  readonly handled?: readonly HandledAccount[];
+  readonly value: unknown;
+  readonly onChange: (handover: unknown) => void;
+  readonly members: readonly Named[] | null;
+  readonly teams: readonly Named[] | null;
+  readonly hours: { readonly configured: boolean; readonly aiSilent: boolean } | null;
+}) {
+  const t = useTranslations('automations');
+  const h = readHandover(value);
+  const choice = assignChoiceOf(h);
+  const message = h.firstMessage;
+  const problem = firstMessageProblem(h);
+  const line = h.handoverMessage ?? '';
+  const lineProblem = handoverMessageProblem(h);
+  return (
+    <section className={styles.field} data-testid="inspector-handover">
+      <span className={styles.fieldLabel}>{t('inspector.handover.title')}</span>
+      <div
+        className={styles.checks}
+        role="radiogroup"
+        aria-label={t('inspector.handover.who')}
+        data-testid="inspector-handover-who"
+      >
+        <span className={styles.fieldLabel}>{t('inspector.handover.who')}</span>
+        {ASSIGN_CHOICES.map((option) => (
+          <label key={option} className={styles.check}>
+            <input
+              type="radio"
+              name="handover-who"
+              checked={choice === option}
+              onChange={() => onChange(withAssignChoice(h, option))}
+              data-testid={`inspector-handover-who-${option}`}
+            />
+            {t(`inspector.handover.option.${option}`)}
+          </label>
+        ))}
+      </div>
+      {/* A handled account's person wins for who gets it (Backend); said beside the choice. */}
+      {handled.map((account) => (
+        <p
+          key={account.id}
+          className={styles.quiet}
+          data-testid={`inspector-handover-handled-${account.id}`}
+        >
+          {t.rich(
+            account.channel === 'WHATSAPP'
+              ? 'inspector.handover.handledNumber'
+              : 'inspector.handover.handledAccount',
+            {
+              account: () => (
+                <bdi dir={account.channel === 'WHATSAPP' ? 'ltr' : 'auto'}>{account.name}</bdi>
+              ),
+              person: () => <bdi dir="auto">{account.person}</bdi>,
+            },
+          )}
+        </p>
+      ))}
+      {choice === 'none' || choice === 'department' ? (
+        <p className={styles.quiet} data-testid="inspector-handover-hint">
+          {t(`inspector.handover.hint.${choice}`)}
+        </p>
+      ) : null}
+      {h.assign?.kind === 'user' ? (
+        <Pick
+          label={t('inspector.handover.person')}
+          value={h.assign.userId}
+          options={members}
+          onChange={(userId) => onChange(withPerson(h, userId))}
+          testid="inspector-handover-person"
+        />
+      ) : null}
+      {h.assign?.kind === 'department' ? (
+        <Pick
+          label={t('inspector.handover.department')}
+          value={h.assign.departmentId}
+          options={teams}
+          onChange={(departmentId) => onChange(withDepartment(h, departmentId))}
+          testid="inspector-handover-department"
+        />
+      ) : null}
+
+      <div
+        className={styles.checks}
+        role="radiogroup"
+        aria-label={t('inspector.handover.outsideHours.title')}
+        data-testid="inspector-handover-outside"
+      >
+        <span className={styles.fieldLabel}>{t('inspector.handover.outsideHours.title')}</span>
+        {OUTSIDE_HOURS.map((option) => (
+          <label key={option} className={styles.check}>
+            <input
+              type="radio"
+              name="handover-outside"
+              checked={outsideHoursOf(h) === option}
+              onChange={() => onChange(withOutsideHours(h, option))}
+              data-testid={`inspector-handover-outside-${option}`}
+            />
+            {t(`inspector.handover.outsideHours.option.${option}`)}
+          </label>
+        ))}
+      </div>
+      {/* Why it might not apply here: the AI is silent when closed, or no hours are set (Backend). */}
+      {hours?.aiSilent ? (
+        <p className={styles.quiet} data-testid="inspector-handover-outside-note">
+          {t('inspector.handover.outsideHours.silent')}
+        </p>
+      ) : hours && !hours.configured ? (
+        <p className={styles.quiet} data-testid="inspector-handover-outside-note">
+          {t('inspector.handover.outsideHours.noHours')}
+        </p>
+      ) : null}
+      <p className={styles.quiet} data-testid="inspector-handover-outside-hint">
+        {t.rich('inspector.handover.outsideHours.hint', {
+          link: (chunks) => (
+            <Link href="/settings/workspace" data-testid="inspector-handover-hours-link">
+              {chunks}
+            </Link>
+          ),
+        })}
+      </p>
+
+      {/* The line at the moment of the hand-over (Omer, 29.11): empty is today's. */}
+      <label className={styles.fieldLabel} htmlFor="inspector-handover-line">
+        {t('inspector.handover.line.title')}
+      </label>
+      <textarea
+        id="inspector-handover-line"
+        value={line}
+        rows={2}
+        maxLength={MAX_HANDOVER_MESSAGE}
+        dir="auto"
+        onChange={(e) => onChange(withHandoverMessage(h, e.target.value))}
+        data-testid="inspector-handover-line"
+      />
+      <span className={styles.quiet} data-testid="inspector-handover-line-count">
+        {t('inspector.handover.count', { count: line.trim().length, max: MAX_HANDOVER_MESSAGE })}
+      </span>
+      <p className={styles.quiet} data-testid="inspector-handover-line-hint">
+        {line.trim() === ''
+          ? t('inspector.handover.line.empty')
+          : t('inspector.handover.line.outsideHours')}
+      </p>
+      {lineProblem ? (
+        <p className={styles.problem} role="alert" data-testid="inspector-handover-line-problem">
+          {t('inspector.handover.tooLong', { max: MAX_HANDOVER_MESSAGE })}
+        </p>
+      ) : null}
+
+      <label className={styles.check}>
+        <input
+          type="checkbox"
+          checked={message?.enabled === true}
+          onChange={(e) => onChange(withFirstMessage(h, e.target.checked, message?.text ?? ''))}
+          data-testid="inspector-handover-message-on"
+        />
+        {t('inspector.handover.firstMessage')}
+      </label>
+      {message?.enabled ? (
+        <>
+          <textarea
+            value={message.text}
+            rows={3}
+            maxLength={MAX_HANDOVER_TEXT}
+            dir="auto"
+            aria-label={t('inspector.handover.firstMessage')}
+            onChange={(e) => onChange(withFirstMessage(h, true, e.target.value))}
+            data-testid="inspector-handover-text"
+          />
+          <span className={styles.quiet} data-testid="inspector-handover-count">
+            {t('inspector.handover.count', {
+              count: message.text.length,
+              max: MAX_HANDOVER_TEXT,
+            })}
+          </span>
+          <AssigneeWords
+            text={message.text}
+            onChange={(text) => onChange(withFirstMessage(h, true, text))}
+            hint={false}
+          />
+          <p className={styles.quiet} data-testid="inspector-handover-only-person">
+            {choice === 'none'
+              ? t('inspector.handover.noSender')
+              : t('inspector.handover.onlyPerson')}
+          </p>
+          {problem ? (
+            <p className={styles.problem} role="alert" data-testid="inspector-handover-problem">
+              {t(`inspector.handover.${problem}`, { max: MAX_HANDOVER_TEXT })}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+/** What a buttons step may hold on the channels its trigger can reach (A7, Backend). */
+export function buttonRules(trigger: Trigger | undefined): {
+  /** WhatsApp is not ruled out: up to 3 replies, or one link alone. */
+  readonly whatsapp: boolean;
+  /** Instagram or Messenger: up to 3, replies and links together. */
+  readonly meta: boolean;
+  /** A link button can go at all: WhatsApp, Instagram or Messenger, and not a comment's private reply. */
+  readonly links: boolean;
+} {
+  const named = strs(trigger?.config.channels);
+  const type = trigger?.type ?? '';
+  const reach = named.length > 0 ? named : (CHANNELS_OF[type] ?? TRIGGER_CHANNELS);
+  const whatsapp = reach.includes('WHATSAPP');
+  const meta = reach.includes('INSTAGRAM') || reach.includes('MESSENGER');
+  return { whatsapp, meta, links: (whatsapp || meta) && type !== 'comment_received' };
+}
+
+const HTTPS = /^https:\/\/[^\s/$.?#].[^\s]*$/i;
+
+/**
+ * ★★ A5/A7 (Omer, 01.12; Backend 7ce4bb3f, 3d364b64): a buttons step's
+ * buttons. Each is a reply (its own branch on the canvas) or a link (opens
+ * it; Meta sends no tap, so no branch). The limits of every channel the
+ * trigger can reach are said, and broken ones are said at the button - the
+ * route refuses them on publish too. While it waits for a tap: a set time,
+ * after which "No reply" is a branch of its own.
+ *
+ * A step with a plain line on (every existing one, to a "wait for reply")
+ * keeps that shape and says so: its branches are on the wait. Anything that
+ * would drop a branch with steps on it (a button removed, made a link, the
+ * wait cleared) asks first, naming how many steps go with it.
+ */
+function ButtonsEditor({
+  node,
+  graph,
+  onGraph,
+  trigger,
+}: {
+  readonly node: AutomationNode;
+  readonly graph: Graph;
+  readonly onGraph: (graph: Graph) => void;
+  readonly trigger?: Trigger;
+}) {
+  const t = useTranslations('automations');
+  const [pending, setPending] = useState<{ readonly graph: Graph; readonly lost: number } | null>(
+    null,
+  );
+  const buttons = buttonsOf(node);
+  const rules = buttonRules(trigger);
+  const legacy = outputsOf(node, graph).join() === 'next';
+  const links = buttons.filter((b) => b.type === 'url');
+  const replies = buttons.filter((b) => b.type !== 'url');
+  const minutes = typeof node.data.timeoutMinutes === 'number' ? node.data.timeoutMinutes : 0;
+
+  const change = (patch: Parameters<typeof withButtonStep>[2]) => {
+    const made = withButtonStep(graph, node.id, patch);
+    if (made.lost > 0) setPending(made);
+    else {
+      setPending(null);
+      onGraph(made.graph);
+    }
+  };
+  const replace = (id: string, next: Partial<StepButton>) =>
+    change({ buttons: buttons.map((b) => (b.id === id ? { ...b, ...next } : b)) });
+
+  return (
+    <>
+      <span className={styles.fieldLabel}>{t('inspector.buttons', { max: LIMITS.buttons })}</span>
+      {buttons.map((b, i) => {
+        const isLink = b.type === 'url';
+        const badUrl = isLink && (b.url ?? '').trim() !== '' && !HTTPS.test((b.url ?? '').trim());
+        return (
+          <div key={b.id} className={styles.buttonRow} data-testid={`inspector-button-${i}`}>
+            <span className={styles.option}>
+              {rules.links ? (
+                <select
+                  value={isLink ? 'url' : 'reply'}
+                  aria-label={t('inspector.buttonType', { n: i + 1 })}
+                  onChange={(e) =>
+                    replace(
+                      b.id,
+                      e.target.value === 'url'
+                        ? { type: 'url', url: b.url ?? '' }
+                        : { type: 'reply', url: undefined },
+                    )
+                  }
+                  data-testid={`inspector-button-type-${i}`}
+                >
+                  <option value="reply">{t('inspector.buttonKind.reply')}</option>
+                  <option value="url">{t('inspector.buttonKind.url')}</option>
+                </select>
+              ) : null}
+              <input
+                value={b.title ?? ''}
+                maxLength={LIMITS.buttonTitle}
+                aria-label={t('inspector.optionTitle', { n: i + 1 })}
+                onChange={(e) => replace(b.id, { title: e.target.value })}
+                dir="auto"
+                data-testid={`inspector-option-${i}`}
+              />
+              <button
+                type="button"
+                className={styles.iconButton}
+                onClick={() => change({ buttons: buttons.filter((x) => x.id !== b.id) })}
+                aria-label={t('inspector.removeOption', { n: i + 1 })}
+                data-testid={`inspector-button-remove-${i}`}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+            {isLink ? (
+              <input
+                value={b.url ?? ''}
+                placeholder="https://"
+                dir="ltr"
+                inputMode="url"
+                aria-label={t('inspector.buttonUrl', { n: i + 1 })}
+                aria-invalid={badUrl || undefined}
+                onChange={(e) => replace(b.id, { url: e.target.value })}
+                data-testid={`inspector-button-url-${i}`}
+              />
+            ) : null}
+            <span
+              className={badUrl ? styles.buttonProblem : styles.quiet}
+              data-testid={`inspector-button-note-${i}`}
+            >
+              {badUrl
+                ? t('inspector.buttonRules.badUrl')
+                : isLink
+                  ? t('inspector.buttonRules.linkNoBranch')
+                  : legacy
+                    ? t('inspector.newBranch')
+                    : t('inspector.buttonRules.ownBranch')}
+            </span>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className={styles.textButton}
+        disabled={buttons.length >= LIMITS.buttons}
+        title={
+          buttons.length >= LIMITS.buttons
+            ? t('inspector.atMost', { max: LIMITS.buttons })
+            : undefined
+        }
+        onClick={() =>
+          change({ buttons: [...buttons, { id: crypto.randomUUID(), type: 'reply', title: '' }] })
+        }
+        data-testid="inspector-add-option"
+      >
+        {t('inspector.addButton')}
+      </button>
+
+      {/* A7: what each channel the trigger reaches allows, then what breaks it here. */}
+      <ul className={styles.buttonRules} data-testid="inspector-button-rules">
+        {rules.whatsapp ? <li>{t('inspector.buttonRules.whatsapp')}</li> : null}
+        {rules.meta ? <li>{t('inspector.buttonRules.meta')}</li> : null}
+        {!rules.links ? <li>{t('inspector.buttonRules.noLinks')}</li> : null}
+      </ul>
+      {rules.whatsapp && links.length > 1 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.oneLink')}
+        </p>
+      ) : rules.whatsapp && links.length > 0 && replies.length > 0 ? (
+        <p className={styles.buttonProblem} role="alert" data-testid="inspector-button-problem">
+          {t('inspector.buttonRules.linkAlone')}
+        </p>
+      ) : null}
+
+      {legacy ? (
+        <p className={styles.quiet} data-testid="inspector-buttons-legacy">
+          {t('inspector.buttonRules.legacy')}
+        </p>
+      ) : (
+        <Duration
+          label={t('inspector.buttonRules.waitUpTo')}
+          ms={minutes * UNITS.minutes}
+          onChange={(ms) => {
+            const next = Math.round(ms / UNITS.minutes);
+            change({ timeoutMinutes: next > 0 ? Math.min(next, 7 * 24 * 60) : undefined });
+          }}
+          testid="inspector-button-timeout"
+        />
+      )}
+      {!legacy && minutes === 0 ? (
+        <p className={styles.quiet} data-testid="inspector-button-timeout-note">
+          {t('inspector.buttonRules.noTimeout')}
+        </p>
+      ) : null}
+
+      {pending ? (
+        <div className={styles.confirm} role="alert" data-testid="inspector-button-confirm">
+          <p>{t('inspector.buttonRules.dropBranch', { count: pending.lost })}</p>
+          <span className={styles.confirmActions}>
+            <button type="button" className={styles.secondary} onClick={() => setPending(null)}>
+              {t('inspector.keep')}
+            </button>
+            <button
+              type="button"
+              className={styles.danger}
+              onClick={() => {
+                onGraph(pending.graph);
+                setPending(null);
+              }}
+              data-testid="inspector-button-confirm-yes"
+            >
+              {t('inspector.remove')}
+            </button>
+          </span>
+        </div>
+      ) : null}
+    </>
+  );
 }

@@ -8,7 +8,7 @@ import type {
   NormalizedCommentEvent,
   ChannelCredentials,
 } from "./types";
-import { sharedLocationContent } from "./types";
+import { sharedLocationContent, metaMessagingType, type OutboundSendOptions } from "./types";
 import { metaGraphBaseUrl } from "../lib/meta-graph-version";
 
 const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
@@ -203,11 +203,28 @@ function extractMessengerContent(message: any): NormalizedInboundMessage["conten
 export const messengerOutboundAdapter: OutboundAdapter = {
   channel: "MESSENGER",
 
+  async sendTypingIndicator(credentials, _accountExternalId, recipientId): Promise<boolean> {
+    try {
+      await axios.post(
+        `${FB_API_URL}/me/messages`,
+        { recipient: { id: recipientId }, sender_action: "typing_on" },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[messenger] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
+
   async sendTextMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,
     recipientId: string,
-    text: string
+    text: string,
+    _replyToExternalId?: string,
+    _emailThread?: unknown,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const response = await axios.post(
@@ -215,7 +232,7 @@ export const messengerOutboundAdapter: OutboundAdapter = {
         {
           recipient: { id: recipientId },
           message: { text },
-          messaging_type: "RESPONSE",
+          ...metaMessagingType(send, "RESPONSE"),
         },
         { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
       );
@@ -258,6 +275,37 @@ export const messengerOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // A button template: up to three, a link (web_url) or an answer (postback, its payload the button id).
+    const response = await axios.post(
+      `${FB_API_URL}/me/messages`,
+      {
+        recipient: { id: recipientId },
+        messaging_type: "RESPONSE",
+        message: {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: bodyText.slice(0, 640),
+              buttons: buttons.slice(0, 3).map((b) => (b.type === "url" && b.url
+                ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+                : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
+            },
+          },
+        },
+      },
+      { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+    );
+    return response.data?.message_id || null;
+  },
+
   async sendMediaMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,
@@ -265,7 +313,8 @@ export const messengerOutboundAdapter: OutboundAdapter = {
     mediaUrl: string,
     mediaType: "image" | "video" | "document",
     _fileName?: string,
-    _caption?: string
+    _caption?: string,
+    send?: OutboundSendOptions,
   ): Promise<string | null> {
     try {
       const attachmentType = mediaType === "document" ? "file" : mediaType;
@@ -273,7 +322,7 @@ export const messengerOutboundAdapter: OutboundAdapter = {
         `${FB_API_URL}/me/messages`,
         {
           recipient: { id: recipientId },
-          messaging_type: "RESPONSE",
+          ...metaMessagingType(send, "RESPONSE"),
           message: {
             attachment: {
               type: attachmentType,

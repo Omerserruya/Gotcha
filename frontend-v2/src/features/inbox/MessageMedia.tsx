@@ -10,7 +10,10 @@ import {
   mediaKind,
   messageLocation,
   safeMediaUrl,
+  transcriptOf,
 } from './media';
+import { InboxVideo } from './InboxVideo';
+import { PhotoLink } from './PhotoLink';
 import { VoicePlayer } from './VoicePlayer';
 import styles from './Inbox.module.css';
 
@@ -24,11 +27,14 @@ import styles from './Inbox.module.css';
 type T = (
   key:
     | 'mediaUnavailable'
+    | 'videoGone'
     | 'openPhoto'
+    | 'closePhoto'
     | 'file'
     | 'contact'
     | 'call'
     | 'voiceNoTranscript'
+    | 'transcript'
     | 'play'
     | 'pause'
     | 'media.image'
@@ -138,7 +144,13 @@ export function MessageMedia({ message, t }: { readonly message: InboxMessage; r
       );
     }
     // No file came with it and none failed: say what it was, in words.
-    if (kind === 'audio') return <VoiceNote id={message.id} t={t} />;
+    if (kind === 'audio') {
+      return transcriptOf(message) ? (
+        <Transcript message={message} t={t} />
+      ) : (
+        <VoiceNote id={message.id} t={t} />
+      );
+    }
     if (kind === 'image' || kind === 'sticker' || kind === 'video' || kind === 'document') {
       return (
         <p className={styles.mediaNote} data-testid={`media-${message.id}`}>
@@ -151,35 +163,22 @@ export function MessageMedia({ message, t }: { readonly message: InboxMessage; r
 
   if (kind === 'image' || kind === 'sticker') {
     return (
-      <a
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
+      <PhotoLink
+        url={url}
+        alt={message.fileName ?? ''}
         className={kind === 'sticker' ? styles.sticker : styles.photo}
-        aria-label={t('openPhoto')}
-        data-testid={`photo-${message.id}`}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element -- a customer's file, from our host or theirs */}
-        <img src={url} alt={message.fileName ?? ''} loading="lazy" />
-      </a>
-    );
-  }
-  if (kind === 'video') {
-    return (
-      <video
-        className={styles.video}
-        src={url}
-        controls
-        preload="metadata"
-        data-testid={`video-${message.id}`}
+        openLabel={t('openPhoto')}
+        closeLabel={t('closePhoto')}
+        testId={`photo-${message.id}`}
       />
     );
   }
+  if (kind === 'video') return <InboxVideo src={url} id={message.id} gone={t('videoGone')} />;
   if (kind === 'audio') {
     return (
       <>
         <VoicePlayer src={url} id={message.id} playLabel={t('play')} pauseLabel={t('pause')} />
-        <VoiceNote id={message.id} t={t} />
+        <Transcript message={message} t={t} />
       </>
     );
   }
@@ -194,6 +193,8 @@ export function MessageMedia({ message, t }: { readonly message: InboxMessage; r
       download={name ?? undefined}
       className={styles.file}
       data-testid={`file-${message.id}`}
+      // The native app opens it with a signed link (shell `NativeBridge`).
+      data-signed-file=""
     >
       <FileText size={16} aria-hidden="true" />
       <span className={styles.fileName}>
@@ -249,9 +250,25 @@ export function ContactCards({ message, t }: { readonly message: InboxMessage; r
 }
 
 /**
- * Nothing transcribes audio yet (the Deepgram key exists without a client),
- * so a voice note says it cannot be read out - never an empty transcript an
- * agent would take for a failed one.
+ * A voice note's automatic transcript under its player (Omer, 2026-11-30):
+ * "תמליל אוטומטי" and what was said, small and muted. Nothing at all while
+ * there is none or it is blank: never an empty transcript area an agent would
+ * take for a failed one.
+ */
+function Transcript({ message, t }: { readonly message: InboxMessage; readonly t: T }) {
+  const text = transcriptOf(message);
+  if (!text) return null;
+  return (
+    <div className={styles.transcript} data-testid={`transcript-${message.id}`}>
+      <span className={styles.transcriptLabel}>{t('transcript')}</span>
+      <UserText className={styles.transcriptText}>{text}</UserText>
+    </div>
+  );
+}
+
+/**
+ * A voice note that came without its file and has no transcript: said in
+ * words, so the bubble is not empty.
  */
 function VoiceNote({ id, t }: { readonly id: string; readonly t: T }) {
   return (

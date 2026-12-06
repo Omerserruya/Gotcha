@@ -271,12 +271,11 @@ describe("public catalog contents", () => {
   });
 
   /**
-   * The bug this guards: the plan SELLS "10 conversations per business day" in
-   * its selector, and separately carries a credit allowance. Editing the
-   * allowance to 750 without touching the tiers made the catalog answer ~94 a
-   * month - contradicting the very tier the visitor is choosing from.
+   * Omer 2026-12-06: the per-day figure is display only and always comes from the credits. An option's key
+   * ("chat_10", dailyVolume 10) is not a promise of 10 a day, so even a plan with a chat selector reports
+   * credits / the configured ratio / business days. (The old rule repeated the option's dailyVolume back.)
    */
-  it("advertises the volume the plan sells, not the volume its credits imply", async () => {
+  it("derives the chat figure from the credits even when the plan has a chat option", async () => {
     plans.push(
       plan({
         includedAiUnits: 750,
@@ -294,11 +293,38 @@ describe("public catalog contents", () => {
     );
 
     const p = (await request(app()).get("/api/public/pricing")).body.plans[0];
-    expect(p.estimate.chat.monthly).toBe(250);
-    expect(p.estimate.chat.daily).toBe(10);
-    expect(p.estimate.chat.basis).toBe("DECLARED_VOLUME");
-    // And it says what that costs per conversation: 750 / 250.
-    expect(p.estimate.chat.creditsPerUnit).toBe(3);
+    expect(p.estimate.chat.basis).toBe("CREDIT_RATIO");
+    expect(p.estimate.chat.monthly).toBe(94); // 750 / 8, rounded - not the option's 250
+    expect(p.estimate.chat.daily).toBe(3.8); // 93.75 / 25 business days - not the option's 10
+  });
+
+  // Omer 2026-12-06, rate 5: each chat option carries its figures, so the legacy page stops deriving them.
+  it("each chat option carries about-how-many figures at 5 credits a conversation", async () => {
+    estimationRows[0].chatCreditsPerEstimatedConversation = 5;
+    const opt = (key: string, daily: number, add: number, price: string, isDefault = false) => ({
+      id: `vo-${key}`, key, channel: "CHAT", dailyVolume: daily, monthlyVolume: daily * 25, businessDaysPerMonth: 25,
+      creditsPerUnit: "8.0000", additionalCredits: add, additionalPrice: price, currency: "USD", isDefault,
+      enabled: true, sortOrder: daily, activeFrom: null, activeTo: null,
+    });
+    plans.push(
+      plan({
+        key: "ai_workforce", includedAiUnits: 1250, basePrice: "499.00", chatVolumeEnabled: true,
+        entitlements: [{ entitlementKey: "config:credit_split", valueType: "CONFIG", value: { chat: 1250, voice: 0 } }],
+        volumeOptions: [
+          opt("chat_10", 10, 0, "0.00", true), opt("chat_25", 25, 3000, "79.00"), opt("chat_50", 50, 8000, "179.00"),
+          opt("chat_100", 100, 18000, "349.00"), opt("chat_200", 200, 38000, "649.00"),
+        ],
+      }),
+    );
+    const p = (await request(app()).get("/api/public/pricing")).body.plans[0];
+    expect(p.chatOptions.map((o: any) => [o.key, o.estimate])).toEqual([
+      ["chat_10", { monthly: 250, daily: 10 }],
+      ["chat_25", { monthly: 850, daily: 34 }],
+      ["chat_50", { monthly: 1850, daily: 74 }],
+      ["chat_100", { monthly: 3850, daily: 154 }],
+      ["chat_200", { monthly: 7850, daily: 314 }],
+    ]);
+    expect(p.chatOptions[1].dailyVolume).toBe(25); // the key, unchanged
   });
 
   it("still divides by the ratio for a plan that sells no declared volume", async () => {

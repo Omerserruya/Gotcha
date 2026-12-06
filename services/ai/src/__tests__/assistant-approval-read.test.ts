@@ -15,6 +15,8 @@ const H = vi.hoisted(() => ({ approvals: [] as any[], convs: [] as any[], rules:
 function test(row: any, w: any): boolean {
   return Object.entries(w ?? {}).every(([k, v]: [string, any]) => {
     if (k === "OR") return v.some((x: any) => test(row, x));
+    // The channel handler (2026-11-29): a to-one relation; an account a fixture names without one has no handler.
+    if (k === "channelAccount") { const ca = row.channelAccount ?? (row.channelAccountId ? { handlerUserId: null } : null); return ca != null && test(ca, v); }
     return (row[k] ?? null) === v;
   });
 }

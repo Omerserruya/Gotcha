@@ -1,19 +1,15 @@
 import { getTranslations } from 'next-intl/server';
 
-import {
-  SkeletonCards,
-  SkeletonRows,
-  SkeletonStats,
-} from '@/design-system/primitives/skeleton/Skeleton';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 
 import { PageContainer } from './PageContainer';
-
-export type RoutePreset = 'rows' | 'cards' | 'stats';
 
 /**
  * A route's `loading.tsx` (Omer, 2026-10-07): what Next shows the moment a
  * navigation starts - it is prefetched with the route - so the page's real
- * title is there at once and its content is placeholders until it streams.
+ * title is there at once and, under it, the GOTCHA loader until it streams
+ * (Omer, 29.11: a whole page on its way draws the loader; placeholders stay
+ * only where a list refreshes in place).
  *
  * ★ PER ROUTE, NOT ONE FOR ALL. A `loading.tsx` covers a navigation INTO its
  *   own segment; one at `(app)` sat above Studio's and Settings' shared
@@ -26,29 +22,15 @@ export type RoutePreset = 'rows' | 'cards' | 'stats';
  */
 export async function RouteLoading({
   label,
-  preset = 'rows',
 }: {
   /** The page's `pageMetadata` key, in `navigation`. */
   readonly label: string;
-  readonly preset?: RoutePreset;
 }) {
   const nav = await getTranslations('navigation');
   const common = await getTranslations('common');
-  const loading = common('loading');
   return (
     <PageContainer layout="screen" title={nav(label)}>
-      <div data-testid="route-loading" data-preset={preset}>
-        {preset === 'cards' ? (
-          <SkeletonCards label={loading} count={6} />
-        ) : preset === 'stats' ? (
-          <>
-            <SkeletonStats label={loading} count={4} />
-            <SkeletonRows label={loading} rows={5} />
-          </>
-        ) : (
-          <SkeletonRows label={loading} rows={8} />
-        )}
-      </div>
+      <PageLoader label={common('loading')} testid="route-loading" />
     </PageContainer>
   );
 }

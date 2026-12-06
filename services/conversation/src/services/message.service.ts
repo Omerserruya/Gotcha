@@ -1,6 +1,8 @@
-import { prisma, publishEvent, type ChannelType, withHistoricalRecords } from "@chatcenter/shared";
+import { prisma, publishEvent, type ChannelType, withHistoricalRecords, currentRequestContext } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
 import { presentMessageMedia } from "../lib/message-media";
+import { continuedFromFor } from "../lib/merged-thread";
+import { AI_NOT_OWNER_WHERE, isAiNotOwnerRow } from "@chatcenter/shared/src/lib/ai-ownership";
 
 interface CreateMessageData {
   tenantId: string;
@@ -43,14 +45,42 @@ interface CreateMessageData {
  * inbox, unread counts, routing - not to blank the thread after somebody
  * opens it from the History panel. Without this, an imported conversation
  * opened cleanly and showed zero messages, which reads as data loss.
+ *
+ * One thread across channels (2026-11-22, lib/merged-thread.ts): when this
+ * conversation continued a website chat, that chat's messages are part of the
+ * same list, in time order, the same paging and one total. Those rows carry
+ * `originChannel: "WEBCHAT"` and keep their own conversationId. The website
+ * chat's system rows stay out: this thread has its own divider. If the link
+ * cannot be read, the conversation's own messages are served as before.
  */
 export async function listByConversation(tenantId: string, conversationId: string, options: { page?: number; limit?: number } = {}) {
   const page = Math.max(options.page ?? 1, 1);
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
   const skip = (page - 1) * limit;
+  const webChatIds = await continuedFromFor(tenantId, [conversationId])
+    .then((links) => (links.get(conversationId) ?? []).map((l) => l.conversationId))
+    .catch((err) => {
+      console.warn("[messages] the website chat link was not read, the thread is served unmerged:", (err as Error)?.message);
+      return [] as string[];
+    });
+  const where = webChatIds.length
+    ? { tenantId, OR: [{ conversationId }, { conversationId: { in: webChatIds }, messageType: { not: "system" } }] }
+    : { tenantId, conversationId };
+  /*
+   * ★ A REPLY THE AI WAS NOT ALLOWED TO SEND IS NOT IN THE THREAD (2026-11-24). The v3 outbox marks it
+   *   FAILED with sendError.type AI_NOT_OWNER when a person took the conversation over before the send.
+   *   It never went out, so it is not a failure to show or to resend into a conversation a person now
+   *   has. The row stays in the database for the audit. Read by id first (a positive JSON filter) and
+   *   excluded by id: a NOT on a JSON path would drop every row without metadata. The page and the total
+   *   are counted without them, so no page skips or repeats a row.
+   */
+  const gatedIds = await withHistoricalRecords(() =>
+    prisma.message.findMany({ where: { ...where, ...AI_NOT_OWNER_WHERE }, select: { id: true, status: true, metadata: true } }),
+  ).then((rows) => (rows ?? []).filter(isAiNotOwnerRow).map((r) => r.id));
+  const visibleWhere = gatedIds.length ? { ...where, id: { notIn: gatedIds } } : where;
   const [messages, total] = await withHistoricalRecords(() => Promise.all([
     prisma.message.findMany({
-      where: { tenantId, conversationId },
+      where: visibleWhere,
       orderBy: { createdAt: "asc" },
       skip,
       take: limit,
@@ -76,12 +106,28 @@ export async function listByConversation(tenantId: string, conversationId: strin
         },
       },
     }),
-    prisma.message.count({ where: { tenantId, conversationId } }),
+    prisma.message.count({ where: visibleWhere }),
   ]));
-  return { data: messages.map((m) => presentMessageMedia(m)), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  const data = messages.map((m) => {
+    const shown = presentMessageMedia(m);
+    return m.conversationId === conversationId ? shown : { ...shown, originChannel: "WEBCHAT" as const };
+  });
+  return { data, meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
 export async function create(data: CreateMessageData) {
+  // Support mode (2026-11-01): a message a GOTCHA admin sends from inside the
+  // workspace is staff-marked for the agent UI and keeps no sender name, so an
+  // email's {{agent_name}} never says "support@gotcha.internal" - to the
+  // customer it comes from the business.
+  const support = currentRequestContext();
+  if (support?.supportSessionId && data.direction === "OUTBOUND") {
+    data = {
+      ...data,
+      senderName: undefined,
+      metadata: { ...(data.metadata ?? {}), senderType: "staff", support: { sessionId: support.supportSessionId, adminUserId: support.supportAdminUserId ?? null } },
+    };
+  }
   const message = await prisma.$transaction(async (tx) => {
     const msg = await tx.message.create({
       data: {

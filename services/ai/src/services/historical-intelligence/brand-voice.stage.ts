@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { prisma, withHistoricalRecords } from "@chatcenter/shared";
 import { structuredCall } from "./llm";
-import { analyzeBrandVoice, renderVoiceStats, type VoiceMessage } from "./brand-voice";
+import { analyzeBrandVoice, renderVoiceStats, pairAgentReplies, renderSituationEvidence, type VoiceMessage } from "./brand-voice";
+import { humanBusinessReplies, toRawVoiceMessage, VOICE_MESSAGE_SELECT } from "./brand-voice-input";
+import { pickVoiceExamples, renderVoiceExamples, voiceAddressLine, voiceEmojiLine, voiceGreetingWordsLine, voiceLengthLine, voiceOpeningLine, type VoiceExample } from "./voice-examples";
 import {
   recordEvent,
   tenantPromptLanguage,
@@ -43,6 +45,36 @@ import {
  * correcting things.
  */
 
+/**
+ * Cut an over-long model string at the last whole line, else sentence, that
+ * fits, instead of failing the schema. Prod GOTCHA 2026-11-10: a guidance a
+ * little over its cap failed the parse, and the retry did too, so the whole
+ * voice (summary, rules, situations) was thrown away for a few extra lines.
+ */
+export function trimToBoundary(value: unknown, max: number): unknown {
+  if (typeof value !== "string") return value;
+  const t = value.trim();
+  if (t.length <= max) return t;
+  const head = t.slice(0, max);
+  const floor = Math.floor(max * 0.5);
+  const line = head.lastIndexOf("\n");
+  if (line >= floor) return head.slice(0, line).trimEnd();
+  const sentence = Math.max(...[". ", "! ", "? ", "׃ "].map((m) => head.lastIndexOf(m)));
+  if (sentence >= floor) return head.slice(0, sentence + 1).trimEnd();
+  const space = head.lastIndexOf(" ");
+  return (space >= floor ? head.slice(0, space) : head).trimEnd();
+}
+const capped = (max: number) => z.preprocess((v) => trimToBoundary(v, max), z.string().max(max));
+
+/**
+ * The guidance cap, and what the prompt asks for (below it, so trimming is the
+ * exception). Every cap here equals packages/shared VOICE_LIMITS, which the
+ * voice editor derives its maximum from; voice-limits-contract.test.ts pins
+ * them (not imported at runtime: dev ai runs a baked shared).
+ */
+export const GUIDANCE_MAX = 1800;
+export const GUIDANCE_ASK = 1400;
+
 export const VoiceSchema = z.object({
   /**
    * The prompt block. Instructions to a writer, not a description of a brand -
@@ -50,14 +82,12 @@ export const VoiceSchema = z.object({
    * is a horoscope.
    */
   guidance: z
-    .string()
-    .min(40)
-    .max(1800)
+    .preprocess((v) => trimToBoundary(v, GUIDANCE_MAX), z.string().min(40).max(GUIDANCE_MAX))
     .describe("Direct instructions for writing as this business, as short dash-prefixed lines"),
   /** One line the reviewer can judge at a glance. */
-  summary: z.string().min(10).max(300).describe("One sentence describing the voice"),
+  summary: z.preprocess((v) => trimToBoundary(v, 300), z.string().min(10).max(300)).describe("One sentence describing the voice"),
   /** The emoji an agent may actually use, drawn from the counted palette. */
-  emojiPalette: z.array(z.string()).max(10).describe("Emoji this business genuinely uses"),
+  emojiPalette: z.preprocess((v) => (Array.isArray(v) ? v.slice(0, 10).map((e) => (typeof e === "string" ? e.trim().slice(0, 16) : e)) : v), z.array(z.string().max(16)).max(10)).describe("Emoji this business genuinely uses"),
   // 200 was too small and it failed the whole call twice, losing the guidance
   // while the counted evidence was already stored. This business opens with a
   // multi-line template that runs past 200 characters on its own, and the stage
@@ -65,9 +95,25 @@ export const VoiceSchema = z.object({
   // producing fragments - which makes a long example the expected case, not an
   // error. Trimmed rather than rejected if it still overruns.
   /** A greeting written in their voice, for the agent to open with. */
-  greetingExample: z.string().max(600).describe("One opening line in the business's own voice"),
+  greetingExample: capped(600).describe("One opening line in the business's own voice"),
   /** A sign-off in their voice. */
-  closingExample: z.string().max(600).describe("One closing line in the business's own voice"),
+  closingExample: capped(600).describe("One closing line in the business's own voice"),
+  /**
+   * How the agents handle each moment (P4), as rules. Empty where the evidence
+   * shows nothing. Never a quoted message: the runtime prompt carries rules only.
+   */
+  situations: z
+    .object({
+      opening: capped(300).default(""),
+      price: capped(300).default(""),
+      out_of_stock: capped(300).default(""),
+      shipping: capped(300).default(""),
+      complaint: capped(300).default(""),
+      closing: capped(300).default(""),
+    })
+    .partial()
+    .default({})
+    .describe("One rule per situation, from the agents' own replies; empty when there is no evidence"),
 });
 
 export const VOICE_SYSTEM_PROMPT = `You are given MEASURED statistics about how one business writes to its customers: which emoji it uses and how often, how it opens and closes conversations, which phrases it repeats, and the length and rhythm of its messages. Every number was counted over the business's own sent messages.
@@ -76,14 +122,17 @@ Turn these numbers into instructions that another writer could follow to sound l
 
 RULES
 - Use ONLY what the numbers show. If an emoji is not in the list, it is not in this brand's palette. If no closing line repeats, say that they usually do not sign off. Never add a trait because it is common for shops of this kind.
+- Keep the guidance under ${GUIDANCE_ASK} characters: at most 12 dash-prefixed lines, the most important first. Each situation rule and the summary under 300 characters.
 - Write the guidance as short dash-prefixed lines, each one actionable. "Open with היי followed by the customer's first name" is an instruction. "Friendly and warm" is not.
 - Be specific about frequency. There is a real difference between emoji in 8% of messages and in 22%, and an agent told simply to "use emoji" will overdo it. State roughly how often, in the guidance.
 - Match the length. If the median message is 3 words, say that replies are short and that long paragraphs would be out of character.
 - Some counted lines are automated templates rather than a person writing (an away-message, an order confirmation). Say so when the numbers suggest it, and separate "how the automation sounds" from "how a person here sounds".
 - If a phrase is a fragment of a longer canned message, quote the useful part rather than the fragment.
 - greetingExample and closingExample must be written in the business's own language and style, reusing its actual words where the counts show them.
+- situations: when the input has a section of customer -> agent pairs, write ONE rule per situation (opening, price, out_of_stock, shipping, complaint, closing) describing what these agents DO in it: what they say first, how long, which words, whether they ask anything. A rule, never a quoted message (two or three of their words are fine). Leave a situation empty when it has no evidence.
+- Register is the brand's: warmth, endearments, emoji, slang, length, whatever the agents actually do. The grammatical gender of address is not: the business addresses customers neutrally, so describe endearments and warmth without turning them into gendered verbs.
 
-Reply with ONLY a JSON object: {"guidance":"- ...\\n- ...","summary":"...","emojiPalette":["..."],"greetingExample":"...","closingExample":"..."}`;
+Reply with ONLY a JSON object: {"guidance":"- ...\\n- ...","summary":"...","emojiPalette":["..."],"greetingExample":"...","closingExample":"...","situations":{"opening":"...","price":"...","out_of_stock":"...","shipping":"...","complaint":"...","closing":"..."}}`;
 
 /** Below this there is not enough writing to characterise anyone. */
 export const MIN_VOICE_MESSAGES = 50;
@@ -101,7 +150,12 @@ export async function runBrandVoiceStage(args: {
   // there are still their writing, the register is different and it is not the
   // voice we are trying to reproduce.
   const customers = await prisma.historicalCustomer.findMany({
-    where: { importId, tenantId, conversationId: { not: null } },
+    where: {
+      importId, tenantId, conversationId: { not: null },
+      // Not a contact the import marked personal (relevance.stage, 2026-11-22): the owner writes to
+      // family and friends in another register, which is not the business's voice.
+      NOT: { conversation: { is: { relevanceSource: "import", relevanceCategory: "personal" } } },
+    },
     select: { conversationId: true },
   });
   const conversationIds = customers.map((c) => c.conversationId!).filter(Boolean);
@@ -111,30 +165,28 @@ export async function runBrandVoiceStage(args: {
     return { ok: true, detail: { skipped: "no conversations" } };
   }
 
-  const outbound = await withHistoricalRecords(() =>
+  // Both directions, with what says who wrote each one: the voice is learned
+  // from the business's PEOPLE only (brand-voice-input.ts). Prod Alea 2026-11-23
+  // learned the app's away message as its voice.
+  const rows = await withHistoricalRecords(() =>
     prisma.message.findMany({
-      where: {
-        tenantId,
-        conversationId: { in: conversationIds },
-        // Outbound only. This is the same direction rule the knowledge
-        // extractor enforces: everything inbound is somebody else's voice.
-        direction: "OUTBOUND",
-        NOT: { body: "" },
-      },
-      select: { body: true, conversationId: true, createdAt: true },
+      where: { tenantId, conversationId: { in: conversationIds }, NOT: { body: "" } },
+      select: VOICE_MESSAGE_SELECT,
     }),
   );
-
-  const messages: VoiceMessage[] = outbound.map((m) => ({
-    body: m.body,
-    conversationId: m.conversationId!,
-    at: m.createdAt,
-  }));
-  const stats = analyzeBrandVoice(messages, 15);
+  const input = humanBusinessReplies(rows.map(toRawVoiceMessage));
+  const messages: VoiceMessage[] = input.outbound;
+  // The customer message before each reply: the per-situation evidence (P4).
+  const pairs = pairAgentReplies([
+    ...messages.map((m) => ({ ...m, direction: "OUTBOUND" as const })),
+    ...input.inbound.map((m) => ({ ...m, direction: "INBOUND" as const })),
+  ]);
+  const stats = { ...analyzeBrandVoice(messages, 15), excluded: input.excluded };
 
   if (stats.messagesAnalyzed < MIN_VOICE_MESSAGES) {
     await recordEvent(importId, "BRAND_VOICE", "SKIPPED", "too little writing to characterise", {
       messagesAnalyzed: stats.messagesAnalyzed,
+      excluded: input.excluded,
       required: MIN_VOICE_MESSAGES,
     });
     return { ok: true, detail: { skipped: "too few messages", messagesAnalyzed: stats.messagesAnalyzed } };
@@ -153,7 +205,7 @@ export async function runBrandVoiceStage(args: {
     importId,
     schema: VoiceSchema,
     system: VOICE_SYSTEM_PROMPT + languageDirective(language),
-    user: renderVoiceStats(stats),
+    user: `${renderVoiceStats(stats)}\n\n${renderSituationEvidence(pairs)}`,
     feature: "historical_brand_voice",
     maxTokens: 2000,
   });
@@ -165,12 +217,13 @@ export async function runBrandVoiceStage(args: {
     return { ok: true, detail: { stats: true, guidance: false } };
   }
 
+  const examples = pickVoiceExamples(pairs, stats.emojiMessageShare);
   await prisma.historicalImport.update({
     where: { id: importId },
-    data: { brandVoice: { ...stats, ...voice } as unknown as object },
+    data: { brandVoice: { ...stats, ...voice, examples } as unknown as object },
   });
 
-  const applied = await applyObservedVoice(tenantId, voice);
+  const applied = await applyObservedVoice(tenantId, voice, examples, { medianWords: stats.medianWords, openingLine: voiceOpeningLine(pairs), addressLine: voiceAddressLine(pairs.map((p) => p.agent)), emojiLine: voiceEmojiLine(pairs.map((p) => p.agent)), greetingWordsLine: voiceGreetingWordsLine(pairs) });
 
   await recordEvent(
     importId,
@@ -180,6 +233,7 @@ export async function runBrandVoiceStage(args: {
     {
       messagesAnalyzed: stats.messagesAnalyzed,
       conversationsAnalyzed: stats.conversationsAnalyzed,
+      excluded: input.excluded,
       emojiPalette: stats.emojis.length,
       appliedToProfile: applied,
     },
@@ -198,6 +252,8 @@ export async function runBrandVoiceStage(args: {
 async function applyObservedVoice(
   tenantId: string,
   voice: z.infer<typeof VoiceSchema>,
+  examples: VoiceExample[],
+  measured: { medianWords?: number; openingLine?: string | null; addressLine?: string | null; emojiLine?: string | null; greetingWordsLine?: string | null } = {},
 ): Promise<boolean> {
   const profile = await prisma.businessProfile.findUnique({
     where: { tenantId },
@@ -208,7 +264,7 @@ async function applyObservedVoice(
 
   await prisma.businessProfile.update({
     where: { tenantId },
-    data: { observedVoice: renderObservedVoice(voice) },
+    data: { observedVoice: renderObservedVoice(voice, examples, measured) },
   });
   return true;
 }
@@ -225,18 +281,35 @@ export function renderObservedVoice(voice: {
   guidance: string;
   summary: string;
   emojiPalette: string[];
-  greetingExample: string;
-  closingExample: string;
-}): string {
+  greetingExample?: string;
+  closingExample?: string;
+  situations?: Partial<Record<"opening" | "price" | "out_of_stock" | "shipping" | "complaint" | "closing", string>>;
+}, examples: VoiceExample[] = [], measured: { medianWords?: number; openingLine?: string | null; addressLine?: string | null; emojiLine?: string | null; greetingWordsLine?: string | null } = {}): string {
+  // The learner's own example opening and closing stay unrendered (2026-10-25: the agent opened every chat with
+  // them). Real short replies by the business's people are shown instead, labelled style-only (voice-examples.ts,
+  // Omer 2026-11-24).
   const lines = [voice.summary.trim(), "", voice.guidance.trim()];
+  // The people's own median, as a target the reply is checked against (gate3 too_long_for_voice).
+  const length = measured.medianWords ? voiceLengthLine(measured.medianWords) : null;
+  if (length) lines.push(length);
+  if (measured.openingLine) lines.push(measured.openingLine);
+  // Singular when the people write it (Omer, 2026-11-30); the employee's own setting still wins in the engine.
+  if (measured.addressLine) lines.push(measured.addressLine);
+  // How often an emoji, and which greeting words (2026-12-01): held in code on the final reply.
+  if (measured.emojiLine) lines.push(measured.emojiLine);
+  if (measured.greetingWordsLine) lines.push(measured.greetingWordsLine);
   if (voice.emojiPalette.length) {
     lines.push(`- Emoji this business actually uses: ${voice.emojiPalette.join(" ")}. Use only these, and only as often as the guidance says.`);
   }
-  if (voice.greetingExample.trim()) {
-    lines.push(`- Example opening in their voice: "${voice.greetingExample.trim()}"`);
+  const LABEL: Record<string, string> = {
+    opening: "Opening a conversation", price: "A price question", out_of_stock: "Out of stock",
+    shipping: "Shipping and delivery", complaint: "A complaint", closing: "The close",
+  };
+  const situations = Object.entries(voice.situations ?? {}).filter(([, v]) => typeof v === "string" && v.trim());
+  if (situations.length) {
+    lines.push("", "How this business handles each moment (its agents' practice, as rules):");
+    for (const [k, v] of situations) lines.push(`- ${LABEL[k] ?? k}: ${String(v).trim()}`);
   }
-  if (voice.closingExample.trim()) {
-    lines.push(`- Example closing in their voice: "${voice.closingExample.trim()}"`);
-  }
-  return lines.join("\n").trim();
+  lines.push(...renderVoiceExamples(examples));
+  return lines.join("\n");
 }

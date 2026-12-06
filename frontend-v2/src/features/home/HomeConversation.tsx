@@ -19,6 +19,7 @@ import { Link } from '@/i18n/navigation';
 import { typedDir } from '@/lib/typed-dir';
 
 import { AnswerBlocks, SourceChips } from './AnswerBlocks';
+import { ActionCard } from './ActionCard';
 import { ProposalCard } from './ProposalCard';
 import { AnswerText } from './AnswerText';
 import { AskContext } from './home-ask';
@@ -32,6 +33,7 @@ import {
   type AnswerWords,
 } from './turn-words';
 import { useAssistantThread } from './use-assistant-thread';
+import { Loader } from '@/design-system/primitives/loader/Loader';
 
 /** A title the route keeps: 1-120 characters (§2). */
 const TITLE_MAX = 120;
@@ -526,6 +528,15 @@ function TurnAnswer({
         {turn.proposals.map((proposal) => (
           <ProposalCard key={proposal.approvalRequestId} proposal={proposal} />
         ))}
+        {/* The Command Center (Omer, 29.11): an action, decided here; nothing goes to Approvals. */}
+        {turn.actions.map((action) => (
+          <ActionCard
+            key={action.actionId}
+            action={action}
+            threadId={threadId}
+            messageId={turn.messageId}
+          />
+        ))}
         {turn.problem ? (
           <Problem problem={turn.problem} />
         ) : turn.status === 'failed' ? (
@@ -571,7 +582,7 @@ function StepLine({ step }: { readonly step: ThreadStep }) {
     <li className={styles.step} data-status={step.status} data-testid={`step-${step.id}`}>
       <span className={styles.stepMark} aria-hidden="true">
         {step.status === 'running' ? (
-          <span className={styles.spinner} />
+          <Loader size={14} label={step.text} />
         ) : step.status === 'done' ? (
           '✓'
         ) : step.status === 'waiting_approval' ? (

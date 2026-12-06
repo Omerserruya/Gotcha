@@ -35,7 +35,7 @@ vi.mock("../services/connectors/part-systems", () => ({
     { part: "returns", slug: null, source: "unmapped", reason: "Nothing has been chosen for returns. shopify would be inferred, but its connection status is ERROR, so it does not serve this part.", reasonCode: "inference_not_working", reasonParams: { slug: "shopify", status: "ERROR" } },
     { part: "crm", slug: null, source: "unmapped", reason: "No customer system of record is configured.", reasonCode: "none_chosen" },
     { part: "payments", slug: null, source: "unmapped", reason: "No system has been chosen for payments.", reasonCode: "none_chosen" },
-    { part: "shipping", slug: null, source: "unavailable", reason: "No shipping integration exists.", reasonCode: "no_integrations_exist" },
+    { part: "shipping", slug: null, source: "unmapped", reason: "No system has been chosen for shipping.", reasonCode: "none_chosen" },
   ],
 }));
 
@@ -46,12 +46,12 @@ app.use(express.json());
 app.use("/api/integrations", router);
 
 describe("★ business-core: codes beside the prose", () => {
-  it("the two catalogue notes, as codes in the same order; the sentences still there", async () => {
+  it("the catalogue notes, as codes in the same order; the sentences still there (no shipping note once a courier serves it, 2026-11-30)", async () => {
     const r = await request(app).get("/api/integrations/business-core");
     expect(r.status).toBe(200);
-    expect(r.body.data.catalogueNoteCodes).toEqual(["shipping_category_empty", "returngo_listed_under_returns"]);
-    expect(r.body.data.catalogueNotes).toHaveLength(2);
-    expect(r.body.data.catalogueNotes[0]).toMatch(/shipping category/);
+    expect(r.body.data.catalogueNoteCodes).toEqual(["returngo_listed_under_returns"]);
+    expect(r.body.data.catalogueNotes).toHaveLength(1);
+    expect(r.body.data.catalogueNotes[0]).toMatch(/ReturnGo/);
   });
 
   it("each role's reason as a code with what it names; the prose unchanged", async () => {
@@ -60,6 +60,7 @@ describe("★ business-core: codes beside the prose", () => {
     expect(byPart.ecommerce).toMatchObject({ reasonCode: "elected", reasonParams: { slug: "shopify" }, reason: "shopify was chosen for ecommerce." });
     expect(byPart.returns).toMatchObject({ reasonCode: "inference_not_working", reasonParams: { slug: "shopify", status: "ERROR" } });
     expect(byPart.crm).toMatchObject({ reasonCode: "none_chosen", reasonParams: {} });
-    expect(byPart.shipping).toMatchObject({ reasonCode: "no_integrations_exist", unavailableReason: "no_integrations_exist" });
+    expect(byPart.shipping).toMatchObject({ reasonCode: "none_chosen" });
+    expect(byPart.shipping.unavailableReason ?? null).toBeNull();
   });
 });

@@ -1,0 +1,108 @@
+@layer features {
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .label {
+    font-size: var(--font-size-meta);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+  }
+
+  /* One under the other (Omer, 29.11): a list, not a grid of chips. */
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+    inline-size: 100%;
+    padding-block: var(--space-8);
+    padding-inline: var(--space-10);
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: var(--radius-item);
+    background-color: var(--panel-field);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .row:hover {
+    border-color: var(--border-strong);
+  }
+
+  /* Chosen as a step card is on the canvas (Builder.module.css .card). */
+  .row[aria-pressed='true'] {
+    border-color: var(--ai-avatar-text);
+    box-shadow: 0 0 0 3px var(--ai-avatar-surface);
+  }
+
+  .row:focus-visible {
+    outline: var(--focus-ring-width) solid var(--action-base);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .anyMark {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    flex: none;
+    color: var(--text-secondary);
+  }
+
+  .words {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-inline-size: 0;
+  }
+
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-meta);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .kind {
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+  }
+
+  /* The check: an empty ring, filled with a check when chosen. */
+  .tick {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 20px;
+    block-size: 20px;
+    flex: none;
+    border: var(--border-width-thin) solid var(--border-strong);
+    border-radius: 50%;
+    color: transparent;
+  }
+
+  .row[aria-pressed='true'] .tick {
+    border-color: var(--ai-avatar-text);
+    background-color: var(--ai-avatar-text);
+    color: var(--panel-field);
+  }
+
+  .note {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+  }
+}

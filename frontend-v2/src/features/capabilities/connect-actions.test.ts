@@ -223,6 +223,43 @@ describe('★★ B - the store address, and the start at the wire', () => {
   });
 });
 
+describe('★★ onboarding step 2: the way back lands on /onboarding/systems (flow=onboarding_systems)', () => {
+  it.each([
+    ['hubspot', '/api/connectors/hubspot/oauth/init?flow=onboarding_systems'],
+    ['zoho_crm', '/api/integrations/oauth/zoho_crm/init?flow=onboarding_systems'],
+    ['google_calendar', '/api/integrations/oauth/google_calendar/init?flow=onboarding_systems'],
+    ['calendly', '/api/integrations/oauth/calendly/init?flow=onboarding_systems'],
+  ])('%s: %s', async (slug, path) => {
+    get.mockResolvedValue({ url: 'https://provider.example/authorize' });
+    expect(await startOAuth(slug, undefined, 'onboarding_systems')).toEqual({
+      ok: true,
+      url: 'https://provider.example/authorize',
+    });
+    expect((get.mock.calls.at(-1)![0] as { endpoint: { path: string } }).endpoint.path).toBe(path);
+  });
+
+  it('WooCommerce: the store address, the onboarding flow, as JSON', async () => {
+    get.mockResolvedValue({ url: 'https://shop.example.com/wc-auth/v1/authorize?a=1' });
+    await startWooOAuth('shop.example.com', 'onboarding_systems');
+    expect((get.mock.calls.at(-1)![0] as { endpoint: { path: string } }).endpoint.path).toBe(
+      '/api/integrations/woocommerce/oauth/init?storeUrl=https%3A%2F%2Fshop.example.com&flow=onboarding_systems&format=json',
+    );
+  });
+
+  it('a flow the backend does not sign is never sent (the browser chooses the argument)', async () => {
+    get.mockClear();
+    expect(await startOAuth('hubspot', undefined, 'evil' as never)).toEqual({
+      ok: false,
+      reason: 'failed',
+    });
+    expect(await startWooOAuth('shop.example.com', 'evil' as never)).toEqual({
+      ok: false,
+      reason: 'failed',
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
 describe('★★ 1aaaefe4 - 422 from a key form', () => {
   it('carries the backend’s merchant sentence', async () => {
     get.mockResolvedValue([
@@ -350,5 +387,110 @@ describe('★ NOT_CONFIGURED by its code, whatever the words', () => {
       throw new ApiError({ kind: 'conflict', status: 409, code: 'NOT_CONFIGURED' });
     });
     expect(await startOAuth('shopify')).toEqual({ ok: false, reason: 'not_configured' });
+  });
+});
+
+describe('★★ Baldar and Konimbo answers (Backend, 2026-11-27)', () => {
+  const konimbo = {
+    id: 'k',
+    slug: 'konimbo',
+    name: 'Konimbo',
+    authType: 'API_KEY',
+    authSchema: {
+      fields: [{ key: 'apiToken', type: 'password', label: 'API token', required: true }],
+      configFields: [{ key: 'storeUrl', type: 'url', label: 'Store URL', required: false }],
+    },
+  };
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+    get.mockResolvedValue([konimbo]);
+  });
+
+  it('the store address goes in config, trimmed; left empty, no config at all', async () => {
+    post.mockResolvedValue({ id: 'c' });
+    await connectIntegration('konimbo', { apiToken: 't' }, { storeUrl: ' https://shop.example ' });
+    expect(post.mock.calls[0]![0].body).toEqual({
+      credentials: { apiToken: 't' },
+      config: { storeUrl: 'https://shop.example' },
+    });
+    await connectIntegration('konimbo', { apiToken: 't' }, {});
+    expect(post.mock.calls[1]![0].body).toEqual({ credentials: { apiToken: 't' } });
+  });
+
+  it('a field the catalogue does not list is never sent in config', async () => {
+    post.mockResolvedValue({ id: 'c' });
+    await connectIntegration('konimbo', { apiToken: 't' }, { webhookBase: 'https://evil' });
+    expect(post.mock.calls[0]![0].body).toEqual({ credentials: { apiToken: 't' } });
+  });
+
+  it('400 invalid_credentials: "the details aren’t right", the detail code never shown', async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 400,
+        developerMessage: 'invalid_credentials',
+        detailText: 'invalid_token',
+      }),
+    );
+    expect(await connectIntegration('konimbo', { apiToken: 't' })).toEqual({
+      ok: false,
+      reason: 'validation',
+      code: 'credentials_invalid',
+      message: null,
+    });
+  });
+
+  it('503 (KONIMBO_WEBHOOK_BASE_MISSING, ours): "not right now"', async () => {
+    post.mockRejectedValue(
+      new ApiError({ kind: 'server', status: 503, code: 'KONIMBO_WEBHOOK_BASE_MISSING' }),
+    );
+    expect(await connectIntegration('konimbo', { apiToken: 't' })).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
+});
+
+describe('★ an adapter’s code is never the sentence (e6e18f94: 422 validation_failed, no code)', () => {
+  beforeEach(() => {
+    get.mockReset();
+    post.mockReset();
+    get.mockResolvedValue(catalogue);
+  });
+  const values = { clientId: 'a', clientSecret: 'b', environment: 'live' };
+
+  it.each([
+    'invalid_token',
+    'baldar_400: the server URL must start with http:// or https://',
+    'baldar_fault: x',
+  ])('%s: the form’s own words', async (message) => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 422,
+        developerMessage: 'validation_failed',
+        userMessage: message,
+      }),
+    );
+    expect(await connectIntegration('paypal', values)).toEqual({
+      ok: false,
+      reason: 'validation',
+      code: null,
+      message: null,
+    });
+  });
+
+  it('a sentence is still the backend’s', async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        kind: 'validation',
+        status: 422,
+        userMessage: 'The credentials were rejected.',
+      }),
+    );
+    expect(await connectIntegration('paypal', values)).toMatchObject({
+      message: 'The credentials were rejected.',
+    });
   });
 });

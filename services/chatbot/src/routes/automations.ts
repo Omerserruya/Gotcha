@@ -10,12 +10,14 @@
  * `isActive` is never taken from a request body.
  */
 import { Router, type Request, type Response } from "express";
+import { isSetupRoute, SETUP_ORIGIN, ROUTING_TRIGGER } from "@chatcenter/shared";
+import { workflowsTowardLimit } from "../lib/workflow-limit";
 import {
   prisma, authenticate, resolveTenant, requirePermissionOrRole, requireEntitlement, requireCapacity,
   visibilityClause, viewerOf,
 } from "@chatcenter/shared";
 import {
-  AutomationInputError, normalizeTrigger, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, cartPlanOf, type Via,
+  AutomationInputError, handoverIssues, normalizeTrigger, triggerTakesAccount, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, waitsForReply, cartPlanOf, type Via,
   TRIGGER_TYPES, CHANNELS, type Channel, type TriggerType, type ANode, type AEdge,
 } from "../lib/automation-catalog";
 
@@ -76,6 +78,9 @@ async function present(tenantId: string, flows: FlowRow[], full: boolean) {
       where: { tenantId, flowId: id }, orderBy: { startedAt: "desc" }, select: { flowId: true, startedAt: true, status: true },
     }))),
   ]);
+  // Who each "hand to AI" / "assign" step hands to, by name (the list row
+  // used to say only "Hand to AI employee": nothing showed who answers).
+  const targets = await stepTargetNames(tenantId, flows);
   const weekBy = new Map((week as any[]).map((w) => [w.flowId, w._count._all as number]));
   const nameBy = new Map((users as any[]).map((u) => [u.id, u.name as string]));
   const lastBy = new Map(lastRuns.filter(Boolean).map((r: any) => [r.flowId, r]));
@@ -85,15 +90,59 @@ async function present(tenantId: string, flows: FlowRow[], full: boolean) {
     return {
       id: f.id, name: f.name, description: f.description,
       trigger: { type: f.triggerType, config: f.triggerConfig ?? {} },
+      // The setup route (onboarding's "who answers"): the UI words it; it cannot be deleted.
+      origin: isSetupRoute(f.triggerConfig) ? SETUP_ORIGIN : null,
       status: statusOf(f), isActive: f.isActive,
       activatedAt: f.activatedAt, activatedBy: who(f.activatedBy),
       pausedAt: f.pausedAt, pausedBy: who(f.pausedBy),
       ...(full ? { nodes: arr(f.nodes), edges: arr(f.edges) } : {}),
-      path: pathOf(arr(f.nodes), arr(f.edges), f.triggerType),
+      path: pathOf(arr(f.nodes), arr(f.edges), f.triggerType).map((step) => {
+        const target = stepTarget(arr(f.nodes).find((n: any) => n.id === step.nodeId), targets);
+        return target ? { ...step, target } : step;
+      }),
       stats: { runsThisWeek: weekBy.get(f.id) ?? 0, lastRunAt: last?.startedAt ?? null, lastRunStatus: last?.status ?? null },
       createdAt: f.createdAt, updatedAt: f.updatedAt,
     };
   });
+}
+
+type StepTarget = { kind: "ai" | "person" | "team"; id: string | null; name: string | null };
+type TargetNames = { ai: Map<string, string>; person: Map<string, string>; team: Map<string, string> };
+
+/** The names of every AI employee, person and department the flows' steps hand to (this tenant's only). */
+async function stepTargetNames(tenantId: string, flows: FlowRow[]): Promise<TargetNames> {
+  const ai = new Set<string>(), person = new Set<string>(), team = new Set<string>();
+  for (const f of flows) for (const n of arr(f.nodes) as any[]) {
+    const d = n?.data ?? {};
+    if ((n?.type === "hand_to_ai" || n?.type === "run_skill") && typeof d.aiAgentId === "string") ai.add(d.aiAgentId);
+    if (n?.type === "assign" && d.to === "person" && typeof d.userId === "string") person.add(d.userId);
+    if (n?.type === "assign" && d.to === "team" && typeof d.departmentId === "string") team.add(d.departmentId);
+  }
+  const [agents, users, departments] = await Promise.all([
+    ai.size ? prisma.aIAgent.findMany({ where: { tenantId, id: { in: [...ai] } }, select: { id: true, name: true } }) : Promise.resolve([]),
+    person.size ? prisma.user.findMany({ where: { tenantId, id: { in: [...person] } }, select: { id: true, name: true } }) : Promise.resolve([]),
+    team.size ? (prisma as any).department.findMany({ where: { tenantId, id: { in: [...team] } }, select: { id: true, name: true } }) : Promise.resolve([]),
+  ]);
+  const m = (rows: any[]) => new Map(rows.map((r) => [r.id as string, r.name as string]));
+  return { ai: m(agents as any[]), person: m(users as any[]), team: m(departments as any[]) };
+}
+
+/** A step's target: { kind, id, name } (name null when that employee/person/department is gone). */
+function stepTarget(node: any, names: TargetNames): StepTarget | null {
+  const d = node?.data ?? {};
+  if (node?.type === "hand_to_ai" || node?.type === "run_skill") {
+    const id = typeof d.aiAgentId === "string" ? d.aiAgentId : null;
+    return { kind: "ai", id, name: id ? names.ai.get(id) ?? null : null };
+  }
+  if (node?.type === "assign" && d.to === "person") {
+    const id = typeof d.userId === "string" ? d.userId : null;
+    return { kind: "person", id, name: id ? names.person.get(id) ?? null : null };
+  }
+  if (node?.type === "assign" && d.to === "team") {
+    const id = typeof d.departmentId === "string" ? d.departmentId : null;
+    return { kind: "team", id, name: id ? names.team.get(id) ?? null : null };
+  }
+  return null;
 }
 
 async function findAutomation(tenantId: string, id: string): Promise<FlowRow | null> {
@@ -101,7 +150,7 @@ async function findAutomation(tenantId: string, id: string): Promise<FlowRow | n
 }
 
 function fail(res: Response, err: unknown, what: string) {
-  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field }); return; }
+  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field, ...err.detail }); return; }
   console.error(`[automations] ${what}:`, err);
   res.status(500).json({ error: `Failed to ${what}` });
 }
@@ -135,6 +184,62 @@ function editable(body: any, partial: boolean): Record<string, unknown> {
     out.edges = body.edges;
   }
   return out;
+}
+
+/**
+ * A step's "when the AI employee hands over" (2026-11-29), checked on every save, draft or live: readable, the text
+ * capped, and a person who is an active member of this workspace (a department: an active one of it). Throws the
+ * first problem as a 422.
+ */
+async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<void> {
+  const handing = arr(nodes).filter((n: any) => (n?.type === "hand_to_ai" || n?.type === "run_skill") && n?.data?.handover != null);
+  if (!handing.length) return;
+  const userIds = new Set<string>(), deptIds = new Set<string>();
+  for (const n of handing) {
+    const issue = handoverIssues(n.data.handover)[0];
+    if (issue) throw new AutomationInputError("nodes", issue.message, { code: issue.code, nodeId: n.id, ...(issue.reason ? { reason: issue.reason } : {}) });
+    const a = n.data.handover.assign;
+    if (a?.kind === "user") userIds.add(a.userId);
+    if (a?.kind === "department") deptIds.add(a.departmentId);
+  }
+  const [users, depts] = await Promise.all([
+    userIds.size ? prisma.user.findMany({ where: { tenantId, id: { in: [...userIds] }, kind: "member", isActive: true }, select: { id: true } }) : Promise.resolve([]),
+    deptIds.size ? (prisma as any).department.findMany({ where: { tenantId, id: { in: [...deptIds] }, isActive: true }, select: { id: true } }) : Promise.resolve([]),
+  ]);
+  const okUsers = new Set((users as any[]).map((u) => u.id)), okDepts = new Set((depts as any[]).map((d) => d.id));
+  for (const n of handing) {
+    const a = n.data.handover.assign;
+    if (a?.kind === "user" && !okUsers.has(a.userId)) {
+      throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_user" });
+    }
+    if (a?.kind === "department" && !okDepts.has(a.departmentId)) {
+      throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_department" });
+    }
+  }
+}
+
+/**
+ * A trigger's chosen accounts (channelAccountIds, 2026-11-29): each one a channel account of this workspace, of a
+ * channel the trigger takes. One already saved on this automation stays accepted when it is gone or switched off since
+ * (a run simply never matches it). Throws the first problem as a 422 { code: "trigger_invalid", reason }.
+ */
+async function checkTriggerAccounts(tenantId: string, type: unknown, config: unknown, saved: unknown): Promise<void> {
+  const ids: string[] = Array.isArray((config as any)?.channelAccountIds) ? (config as any).channelAccountIds : [];
+  if (!ids.length) return;
+  const before = new Set<string>(Array.isArray((saved as any)?.channelAccountIds) ? (saved as any).channelAccountIds.map(String) : (saved as any)?.channelAccountId ? [String((saved as any).channelAccountId)] : []);
+  const rows = await prisma.channelAccount.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, channel: true } });
+  const byId = new Map(rows.map((r: any) => [String(r.id), String(r.channel)]));
+  const field = "trigger.config.channelAccountIds";
+  for (const id of ids) {
+    const ch = byId.get(id);
+    if (!ch) {
+      if (before.has(id)) continue;
+      throw new AutomationInputError(field, "A chosen account is not one of this workspace's connected channels.", { code: "trigger_invalid", reason: "unknown_account" });
+    }
+    if (!triggerTakesAccount(type as any, ch)) {
+      throw new AutomationInputError(field, "This trigger does not run on one of the chosen accounts' channels.", { code: "trigger_invalid", reason: "unsupported_channel" });
+    }
+  }
 }
 
 /** A new automation starts with its trigger step on the canvas. */
@@ -179,7 +284,8 @@ router.get("/catalog", CAN_READ, async (req: Request, res: Response) => {
         afterNodeType = n?.type ?? null;
         firstStep = false;
         // A step added after this one runs on the comment while no Wait for reply came before it.
-        onComment = triggerType === "comment_received" && !!n && n.type !== "wait_for_reply"
+        // After a step that waits for the reply (a branched buttons step too), the customer is in the DM.
+        onComment = triggerType === "comment_received" && !!n && !waitsForReply(n as ANode, arr(f.edges) as AEdge[])
           && beforeFirstWait(arr(f.nodes) as ANode[], arr(f.edges) as AEdge[]).has(n.id);
       } else {
         firstStep = !arr(f.nodes).some((n: any) => n?.type === "automation_trigger") || !triggerType;
@@ -218,10 +324,12 @@ router.post(
   "/",
   CAN_WRITE,
   requireEntitlement("communication.automations"),
-  requireCapacity("limit:workflows", (tenantId) => prisma.chatbotFlow.count({ where: { tenantId } })),
+  requireCapacity("limit:workflows", workflowsTowardLimit),
   async (req: Request, res: Response) => {
     try {
       const data = editable(req.body, false);
+      if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
+      await checkTriggerAccounts(req.tenantId!, data.triggerType, data.triggerConfig, null);
       const graph = starterGraph();
       const flow = await prisma.chatbotFlow.create({
         data: {
@@ -245,6 +353,17 @@ router.put("/:id", CAN_WRITE, async (req: Request, res: Response) => {
       return;
     }
     const data = editable(req.body, true);
+    if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
+    if (data.triggerConfig !== undefined) await checkTriggerAccounts(req.tenantId!, data.triggerType ?? existing.triggerType, data.triggerConfig, existing.triggerConfig);
+    if (isSetupRoute(existing.triggerConfig)) {
+      // The setup route stays the "New conversation" route, and keeps its marker
+      // (normalizeTrigger rebuilds the config without it).
+      if (data.triggerType !== undefined && data.triggerType !== ROUTING_TRIGGER) {
+        res.status(422).json({ error: "The setup route always starts on a new conversation.", code: "setup_route_trigger_fixed" });
+        return;
+      }
+      if (data.triggerConfig !== undefined) data.triggerConfig = { ...((data.triggerConfig as any) ?? {}), origin: SETUP_ORIGIN };
+    }
     // A live automation stays live only if the new version can go live.
     if (existing.isActive) {
       const next = { ...existing, ...data } as FlowRow;
@@ -266,7 +385,14 @@ router.post("/:id/validate", CAN_READ, async (req: Request, res: Response) => {
     const trigger = req.body?.trigger ? normalizeTrigger(req.body.trigger) : { type: existing.triggerType ?? "", config: existing.triggerConfig };
     const nodes = Array.isArray(req.body?.nodes) ? req.body.nodes : arr(existing.nodes);
     const edges = Array.isArray(req.body?.edges) ? req.body.edges : arr(existing.edges);
-    res.json(validateAutomation(trigger, nodes, edges, await validationCtx(req.tenantId!)));
+    const result = validateAutomation(trigger, nodes, edges, await validationCtx(req.tenantId!));
+    // The chosen accounts, as a save checks them: reported on the trigger.
+    try { await checkTriggerAccounts(req.tenantId!, trigger.type, trigger.config, existing.triggerConfig); } catch (err) {
+      if (!(err instanceof AutomationInputError)) throw err;
+      const trig = arr(nodes).find((n: any) => n?.type === "automation_trigger");
+      result.errors.push({ severity: "error", code: err.detail.code ?? "trigger_invalid", ...(trig?.id ? { nodeId: trig.id } : {}), message: err.message, ...(err.detail.reason ? { reason: err.detail.reason } : {}) } as any);
+    }
+    res.json(result);
   } catch (err) { fail(res, err, "validate the automation"); }
 });
 
@@ -303,6 +429,12 @@ router.delete("/:id", CAN_WRITE, async (req: Request, res: Response) => {
   try {
     const existing = await findAutomation(req.tenantId!, String(req.params.id));
     if (!existing) { res.status(404).json({ error: "Automation not found" }); return; }
+    // Omer, 2026-11-02: the setup route can be paused, not deleted. Without it
+    // no one answers a new conversation.
+    if (isSetupRoute(existing.triggerConfig)) {
+      res.status(422).json({ error: "The setup route can be paused but not deleted.", code: "setup_route_required" });
+      return;
+    }
     // A conversation parked on one of its runs is released, not left on a dead cursor.
     const runIds = (await prisma.automationRun.findMany({ where: { tenantId: req.tenantId!, flowId: existing.id, status: "waiting" }, select: { id: true } })).map((r: any) => r.id);
     if (runIds.length) {

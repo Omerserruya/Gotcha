@@ -6,6 +6,7 @@
     "empty": "Nothing has been said here yet.",
     "quotedMissing": "Replying to an earlier message we don't have.",
     "voiceNoTranscript": "A voice note. GOTCHA can't read it out for you - you'll need to listen.",
+    "transcript": "Automatic transcript",
     "unknownType": "Something was sent here that we can't show yet.",
     "customerRead": "read",
     "delivered": "delivered",
@@ -39,12 +40,19 @@
         "ai_inactive": "the AI employee is not active",
         "ai_failed": "the AI could not produce a reply",
         "message_limit": "the AI reached its message limit for this conversation"
-      }
+      },
+      "moved_to_whatsapp": "The conversation moved to WhatsApp"
     },
     "reaction": {
       "toMessage": "They reacted {emoji} to “{preview}”",
       "toEarlier": "They reacted {emoji} to an earlier message",
       "removed": "They took their reaction back"
+    },
+    "undelivered": {
+      "phoneOnly": "This message shows only in the WhatsApp app on the phone.",
+      "notForwarded": "The customer sent a kind of message WhatsApp doesn't pass on to GOTCHA (a poll or a view-once photo, for example). You can see it on the phone.",
+      "notArrived": "This message didn't reach GOTCHA. You can see it in the WhatsApp app.",
+      "albumPart": "Part of this message shows only in the app on the phone."
     },
     "unsupported": "They sent something GOTCHA can't show. WhatsApp calls it a “{type}”.",
     "pending": "Still sending",
@@ -52,6 +60,8 @@
     "failed": "This did not send. The customer never received it.",
     "failedTemplateRequired": "This did not send: 24 hours had passed since the customer last wrote, and WhatsApp then allows only an approved template.",
     "failedWindowClosed": "This did not send: 24 hours had passed since the customer last wrote, and nothing more can go out until they write again.",
+    "failedImageFormat": "This did not send: WhatsApp did not accept the image in this format.",
+    "failedMediaFormat": "This did not send: WhatsApp did not accept the file in this format.",
     "deliveryUnknown": "We can’t tell whether this arrived.",
     "quote": {
       "customer": "Customer",
@@ -64,13 +74,17 @@
         "voice": "Voice message",
         "file": "File",
         "location": "Location",
-        "contact": "Contact"
+        "contact": "Contact",
+        "undelivered": "A message that didn't reach GOTCHA",
+        "undeliveredPhoneOnly": "A message shown only on the phone"
       }
     },
     "reply": "Reply",
     "replyTo": "Reply to this message",
     "mediaUnavailable": "This attachment couldn't be fetched - WhatsApp keeps media only a few days.",
     "openPhoto": "Open the photo",
+    "closePhoto": "Close the photo",
+    "bannerClose": "Dismiss",
     "file": "Download the file",
     "fileSize": {
       "kb": "{size, number} KB",
@@ -89,9 +103,15 @@
     "product": {
       "view": "View product",
       "soldOut": "Out of stock"
-    }
+    },
+    "day": {
+      "today": "Today",
+      "yesterday": "Yesterday"
+    },
+    "videoGone": "This video is no longer available"
   },
   "queue": {
+    "daysAgo": "{days, plural, =1 {Yesterday} other {# days ago}}",
     "cap": "Showing the {count} most recent.",
     "empty": "Nothing is waiting.",
     "unavailable": "We couldn't read the queue just now.",
@@ -111,7 +131,8 @@
     },
     "tag": {
       "you": "You",
-      "flow": "Flow"
+      "flow": "Flow",
+      "approval": "Waiting for approval"
     },
     "heading": "Waiting in queue",
     "filter": {
@@ -126,7 +147,12 @@
         "title": "No conversations opened in this period",
         "all": "Show every date"
       },
-      "wooChat": "WooCommerce chat"
+      "wooChat": "WooCommerce chat",
+      "unread": "Unread",
+      "emptyUnread": {
+        "title": "Nothing unread here",
+        "all": "Show every conversation"
+      }
     },
     "menu": {
       "label": "Actions on this conversation",
@@ -141,10 +167,10 @@
       "partial": "Done for {done} of {total}. The rest didn’t go through - reload to see where things stand.",
       "failed": "That didn’t go through, and nothing changed. Try again in a moment.",
       "confirmTitle": "{count, plural, one {Delete this conversation?} other {Delete # conversations?}}",
-      "confirmBody": "{count, plural, one {It and every message in it are deleted for everyone. This can’t be undone.} other {They and every message in them are deleted for everyone. This can’t be undone.}}",
+      "confirmBody": "{count, plural, one {The conversation and all its messages and files will be deleted permanently. This can’t be undone.} other {The conversations and all their messages and files will be deleted permanently. This can’t be undone.}}",
       "confirmActive": "{count, plural, one {It is still open - deleting it ends it now.} other {# of them are still open - deleting them ends them now.}}",
       "confirm": "Delete",
-      "cancel": "Keep it",
+      "cancel": "Cancel",
       "selected": "{count} selected - right-click for actions",
       "clearSelection": "Clear the selection",
       "stopAi": "Stop AI",
@@ -169,6 +195,18 @@
       "late": "Past SLA",
       "warningTitle": "Close to the {minutes} min response target.",
       "lateTitle": "Waiting longer than the {minutes} min response target."
+    },
+    "continuedFrom": "Started on the website, continues on WhatsApp",
+    "swipeDelete": {
+      "title": "Delete this conversation?",
+      "body": "The conversation and all its messages and files will be deleted permanently. This can’t be undone.",
+      "confirm": "Delete",
+      "cancel": "Cancel",
+      "deleted": "The conversation was deleted."
+    },
+    "swipeRead": {
+      "unread": "Mark as unread",
+      "read": "Mark as read"
     }
   },
   "identity": {
@@ -206,7 +244,6 @@
       "CLOSED": "Closed"
     },
     "waitingUnknown": "No last-message time, so we can’t say how long they have waited.",
-    "noName": "No name yet",
     "waitingUnknownShort": "wait unknown",
     "orders": {
       "returning": "Returning · {count} orders",
@@ -239,12 +276,16 @@
     "providerFailed": "GOTCHA couldn’t draft a reply just now. Nothing is wrong with the conversation, and this is our side rather than yours.",
     "noProvider": "GOTCHA has no AI provider set up, so it cannot draft replies yet. Someone with an admin role can connect one.",
     "switchedOff": "Suggested replies are switched off for this workspace. Someone with an admin role can turn them on.",
-    "noEmployee": "There is no AI employee to draft with. One can be created under Studio · Employees."
+    "noEmployee": "There is no AI employee to draft with. One can be created under Studio · Employees.",
+    "aiOrClosed": "The AI or an automated flow has this conversation, or it's closed, so there are no new suggestions now."
   },
   "composer": {
     "label": "Your reply",
     "labelOn": "Your reply, on {channel}",
+    "labelFrom": "Your reply, from {account} on {channel}",
     "placeholder": "Write the reply. Enter makes a new line.",
+    "placeholderPhone": "Write a message",
+    "placeholderPhoneFrom": "Reply from {account}",
     "send": "Send to the customer",
     "sending": "Sending…",
     "queued": "Queued. It will show above as it goes out, and say so if it fails.",
@@ -258,6 +299,10 @@
     },
     "attachImage": "Attach a photo",
     "attachFile": "Attach a file",
+    "attach": "Attach",
+    "attachPhotos": "Photos",
+    "attachCamera": "Camera",
+    "attachFiles": "Files",
     "removeFile": "Remove {name}",
     "attached": "Will be sent with your reply",
     "compose": {
@@ -284,7 +329,9 @@
       "closing": "Closing…",
       "closeFailed": "The conversation wasn’t closed. Try again in a moment.",
       "closesInHours": "The reply window closes in {count, plural, one {# hour} other {# hours}}",
-      "closesInMinutes": "The reply window closes in {count, plural, one {# minute} other {# minutes}}"
+      "closesInMinutes": "The reply window closes in {count, plural, one {# minute} other {# minutes}}",
+      "humanAgent": "More than 24 hours since the customer wrote: you can still reply as a human agent until {until}.",
+      "closedHumanAgent": "This conversation can’t continue: 7 days have passed since the customer’s last message. It’s best to close it."
     },
     "template": {
       "open": "Send a template",
@@ -335,6 +382,8 @@
   },
   "wall": {
     "name": "Copilot",
+    "hide": "Hide Copilot",
+    "show": "Show Copilot",
     "previous": "Previous",
     "next": "Next",
     "carousel": "carousel",
@@ -479,16 +528,49 @@
     "ask": {
       "placeholder": "Ask Copilot anything…",
       "label": "Ask Copilot",
-      "title": "GOTCHA answers by writing a reply into the box below. Nothing is sent to the customer.",
+      "title": "A private chat with Copilot about this conversation. Nothing is sent to the customer.",
       "nothingOpen": "Open a conversation to ask about it.",
       "send": "Ask",
-      "asking": "Asking…",
+      "asking": "Sending…",
       "failed": {
         "empty": "Write a question first.",
         "blank": "GOTCHA had nothing to write for that.",
         "units_exhausted": "The workspace has used its AI units. Someone with an admin role can top up.",
-        "failed": "Couldn’t reach GOTCHA just now. Nothing was sent."
-      }
+        "failed": "Couldn’t reach GOTCHA just now. Nothing was sent.",
+        "busy": "The last answer is still on its way. Your message is kept here; try again in a moment.",
+        "too_long": "That message is too long. Up to {max, number} characters.",
+        "no_ai_employee": "There's no AI employee yet. Set one up in Studio, and Copilot can help.",
+        "not_on_plan": "Copilot isn't on this workspace's plan.",
+        "read_failed": "We couldn't load the earlier chat. You can still ask.",
+        "clear_failed": "We couldn't start over. The chat is as it was."
+      },
+      "private": "Only you see this chat. Nothing in it reaches the customer.",
+      "startOver": "Start over",
+      "thinking": "Looking into it…",
+      "draftLabel": "A reply for the customer",
+      "useAsReply": "Use as reply",
+      "retry": "Try again"
+    }
+  },
+  "relevance": {
+    "label": "Conversation type",
+    "tag": {
+      "personal": "Personal",
+      "notice": "Invoice or notification",
+      "marketing": "Newsletter or ad",
+      "auto_reply": "Automatic reply",
+      "internal": "Team"
+    },
+    "markBusiness": "This is a business enquiry",
+    "markIrrelevant": "Mark as not relevant",
+    "problem": {
+      "not_found": "This conversation is no longer here. Refresh to see where things stand.",
+      "not_allowed": "Only someone who can reply in this conversation can change its type, so nothing changed.",
+      "failed": "That didn't go through, and nothing changed. Try again in a moment."
+    },
+    "sender": {
+      "applied": "From now on, new conversations from this sender on this channel come in as personal.",
+      "lifted": "From now on, new conversations from this sender on this channel come in as usual."
     }
   }
 }

@@ -12,14 +12,20 @@ import {
   requireEntitlement,
   getRedis,
   requireVisibleConversation,
+  requireSystemAdmin,
 } from "@chatcenter/shared";
 import * as aiService from "../services/ai-assist.service";
 import { runDeduped } from "../services/copilot-dedup.service";
+import * as copilotChat from "../services/copilot-chat.service";
+import { ownerLanguage } from "../services/business-language";
+import { questionLanguage } from "../lib/reader-locale";
 import {
   generateAndStore,
   readStoredSuggestions,
   latestInboundId,
   isGenerating,
+  isCopilotConversation,
+  type ModeFields,
 } from "../services/copilot-suggestions.service";
 import { getCustomerMemory } from "../services/customer-memory.service";
 import { getAiActivity } from "../services/ai-activity.service";
@@ -35,9 +41,15 @@ import { generateFollowup } from "../services/followup-generator.service";
 import { buildCustomerState } from "../services/customer-state.service";
 import { getPolicy, setPolicy, validatePolicyPatch, PolicyValidationError } from "../services/policy.service";
 import voiceRouter from "./ai-assist-voice";
+import multer from "multer";
+import { parseFile, resolveMimeType } from "../services/file-parser.service";
 import { buildAgentPrompt } from "../services/prompt-builder.service";
 import { computeBehaviorState } from "../services/behavior-engine.service";
 import { discoverBusiness, withoutWideDashes } from "../services/business-discovery.service";
+import { extractOnboarding, withoutControlChars, type ExtractKind } from "../services/onboarding-extract.service";
+import { prefillWidget, previewWidget, previewResponse } from "../services/widget-prefill.service";
+import { goLiveEmployee, GoLiveRefused, resyncEmployeePolicies } from "../services/onboarding-employee.service";
+import { testOnboardingEmployee, EmployeeTestRefused } from "../services/onboarding-employee-test.service";
 import { previewAnswer, previewQuestions, PREVIEW_STATUSES, QUESTION_MAX, type PreviewLocale } from "../services/onboarding-preview.service";
 import { tuneEmployeeChat } from "../services/employee-tuning.service";
 
@@ -79,6 +91,182 @@ router.post("/discover-business", authenticate, resolveTenant, requireRole("ADMI
   } catch (err) {
     console.error("Discover business error:", err);
     res.status(500).json({ error: "Failed to run business discovery" });
+  }
+});
+
+// Onboarding v2: structured facts for one kind (policies terms, FAQ pairs,
+// profile and contact, brand) from the pages the scan read. Called by the auth
+// scan job with the internal key; returns { ok: false } when the model gave
+// nothing usable, never invented content. See onboarding-extract.service.
+const EXTRACT_KINDS = new Set<ExtractKind>(["policies", "faq", "profile", "brand"]);
+router.post("/onboarding-extract", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const { kind, locale, pages } = req.body as { kind?: ExtractKind; locale?: string; pages?: Array<{ url: string; title?: string; text: string }> };
+    if (!kind || !EXTRACT_KINDS.has(kind) || !Array.isArray(pages) || pages.length === 0) {
+      res.status(400).json({ error: "kind and pages are required", code: "BAD_REQUEST" });
+      return;
+    }
+    const result = await extractOnboarding({ tenantId: req.tenantId!, kind, locale, pages });
+    res.json({ data: result ? { ok: true, result } : { ok: false } });
+  } catch (err: any) {
+    console.error("Onboarding extract error:", err?.message ?? err);
+    res.status(500).json({ error: "Extraction failed", code: "EXTRACT_FAILED" });
+  }
+});
+
+// The console's widget preview (Omer, 2026-11-11): any site, platform admin
+// only, NOTHING written. Auth reads the page and its brand candidates (the
+// same extractor as the scan); this runs the same vetting and vision call as
+// the fill (platform-paid) and answers the widget it would produce.
+router.post("/widget-prefill/preview", authenticate, requireSystemAdmin(), async (req: Request, res: Response) => {
+  try {
+    const authUrl = (process.env.AUTH_SERVICE_URL || "http://auth:4001").replace(/\/$/, "");
+    const r = await fetch(`${authUrl}/api/system/widget-brand-candidates`, {
+      method: "POST",
+      headers: { Authorization: String(req.headers.authorization || ""), "Content-Type": "application/json" },
+      body: JSON.stringify({ url: (req.body as any)?.url }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const body: any = await r.json().catch(() => null);
+    if (!r.ok || !body?.data) {
+      const code = body?.code ?? "SITE_UNREACHABLE";
+      res.status(r.status === 400 || r.status === 403 || r.status === 401 ? r.status : 422).json({ error: body?.error ?? "The site could not be read", code });
+      return;
+    }
+    const read = body.data;
+    const preview = await previewWidget({
+      tenantId: (req as any).user?.tenantId ?? "platform",
+      authorization: "",
+      domain: read.url,
+      language: read.candidates?.language === "he" || read.candidates?.language === "en" ? read.candidates.language : null,
+      logos: Array.isArray(read.candidates?.logos) ? read.candidates.logos : [],
+      heroes: Array.isArray(read.candidates?.heroes) ? read.candidates.heroes : [],
+      colors: Array.isArray(read.candidates?.colors) ? read.candidates.colors : [],
+      context: read.context ?? {},
+    });
+    res.json({ data: previewResponse(read, preview) });
+  } catch (err: any) {
+    console.error("Widget prefill preview error:", err?.message ?? err);
+    res.status(422).json({ error: "The preview could not be made", code: "PREVIEW_FAILED" });
+  }
+});
+
+// Onboarding: the website widget designed from the merchant's own site
+// (2026-11-11). Auth's scan sends the deterministic brand candidates and what
+// it learned; this fills ONLY the fields still at their defaults and copies the
+// chosen images into our media store. Never refused for a weak read: the
+// answer says what was filled ("done"), that nothing was ("none"), or that a
+// step failed ("failed"), and the widget keeps its defaults in both of those.
+router.post("/widget-prefill", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const b = (req.body ?? {}) as any;
+    const urls = (v: unknown) => (Array.isArray(v) ? v : []).filter((c: any) => c && typeof c.url === "string" && c.url.length <= 2048).slice(0, 6);
+    const domain = typeof b.domain === "string" ? b.domain.slice(0, 300) : "";
+    if (!domain) { res.status(400).json({ error: "domain is required", code: "BAD_REQUEST" }); return; }
+    const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.slice(0, max) : null);
+    const result = await prefillWidget({
+      tenantId: req.tenantId!,
+      authorization: String(req.headers.authorization || ""),
+      domain,
+      language: b.language === "he" || b.language === "en" ? b.language : null,
+      logos: urls(b.logos),
+      heroes: urls(b.heroes),
+      colors: (Array.isArray(b.colors) ? b.colors : []).filter((c: any) => c && typeof c.hex === "string").slice(0, 6),
+      context: {
+        businessName: str(b.context?.businessName, 120),
+        summary: str(b.context?.summary, 800),
+        products: str(b.context?.products, 500),
+        voice: str(b.context?.voice, 400),
+        tone: str(b.context?.tone, 300),
+        greetingExample: str(b.context?.greetingExample, 300),
+      },
+    });
+    res.json({ data: result });
+  } catch (err: any) {
+    console.error("Widget prefill error:", err?.message ?? err);
+    res.json({ data: { status: "failed", filled: {}, reason: "error" } });
+  }
+});
+
+// Onboarding v2: the text of ONE file the owner gives when their site blocks
+// automatic reading (PDF, DOCX, TXT, MD; 5MB). Text only: auth runs the same
+// extraction the scan runs and writes the knowledge. Called by auth's
+// POST /api/onboarding/learned/upload with the internal key.
+export const ONBOARDING_FILE_MAX = 5 * 1024 * 1024;
+const ONBOARDING_FILE_TYPES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "text/markdown",
+  "text/x-markdown",
+]);
+const onboardingFile = multer({ storage: multer.memoryStorage(), limits: { fileSize: ONBOARDING_FILE_MAX, files: 1 } }).single("file");
+router.post("/onboarding-file-text", authenticate, resolveTenant, requireRole("ADMIN"), (req: Request, res: Response) => {
+  onboardingFile(req, res, async (err: any) => {
+    if (err) {
+      const tooLarge = err?.code === "LIMIT_FILE_SIZE";
+      res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? "File too large" : "Bad upload", code: tooLarge ? "FILE_TOO_LARGE" : "BAD_UPLOAD" });
+      return;
+    }
+    const file = (req as any).file as { buffer: Buffer; mimetype: string; originalname: string } | undefined;
+    if (!file) {
+      res.status(400).json({ error: "A file is required", code: "FILE_REQUIRED" });
+      return;
+    }
+    const mime = resolveMimeType(file.mimetype, file.originalname);
+    if (!ONBOARDING_FILE_TYPES.has(mime)) {
+      res.status(415).json({ error: "PDF, DOCX, TXT or MD only", code: "UNSUPPORTED_TYPE" });
+      return;
+    }
+    let text: string;
+    try {
+      text = withoutControlChars(await parseFile(file.buffer, mime));
+    } catch {
+      res.status(422).json({ error: "The file could not be read", code: "UNREADABLE_FILE" });
+      return;
+    }
+    if (!text.trim()) {
+      res.status(422).json({ error: "No text in this file", code: "NOTHING_FOUND" });
+      return;
+    }
+    res.json({ data: { filename: file.originalname.slice(0, 200), text } });
+  });
+});
+
+// Onboarding v2 go-live: hire (or update) the first employee from what the scan
+// learned, give it every knowledge base and the platform's READ order tools,
+// route the channels to it and set it live. Idempotent. Called by auth's
+// POST /api/onboarding/go-live with the internal key; sends nothing.
+router.post("/onboarding-employee", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const { employeeName, actor } = (req.body ?? {}) as { employeeName?: string; actor?: string };
+    const result = await goLiveEmployee({
+      tenantId: req.tenantId!,
+      actor: typeof actor === "string" ? actor : null,
+      employeeName: typeof employeeName === "string" ? employeeName : null,
+    });
+    res.json({ data: result });
+  } catch (err: any) {
+    if (err instanceof GoLiveRefused) {
+      res.status(409).json({ error: "Cannot go live yet", code: err.code });
+      return;
+    }
+    console.error("Onboarding go-live error:", err?.message ?? err);
+    res.status(500).json({ error: "Go-live failed", code: "GO_LIVE_FAILED" });
+  }
+});
+
+// Onboarding v2: after a policy edit, paste or upload, rewrite the go-live
+// employee's "Store policy" lines from the current policies (never over a
+// studio edit). Called by auth's /learned routes with the internal key.
+router.post("/onboarding-employee-policies", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const actor = (req.body ?? {}).actor;
+    const sync = await resyncEmployeePolicies({ tenantId: req.tenantId!, actor: typeof actor === "string" ? actor : null });
+    res.json({ data: { sync } });
+  } catch (err: any) {
+    console.error("Onboarding employee policy sync error:", err?.message ?? err);
+    res.status(500).json({ error: "Policy sync failed", code: "POLICY_SYNC_FAILED" });
   }
 });
 
@@ -145,6 +333,40 @@ router.post("/onboarding-preview-answer", authenticate, resolveTenant, requireRo
     }
     console.error("[onboarding-preview] answer failed:", err);
     res.status(500).json({ error: "Failed to answer" });
+  }
+});
+
+// Onboarding v2 step 4: ask the go-live employee one question through the REAL
+// runtime, sandboxed - read-only order tools, store reads as the asking admin,
+// nothing sent, nothing kept but the sandbox's 2 messages. The answer goes
+// back to the caller only. Same tenant gate and rate limit as the preview.
+router.post("/onboarding-employee-test", authenticate, resolveTenant, requireRole("ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const question = typeof req.body?.question === "string" ? req.body.question.trim() : "";
+    if (!question) { res.status(422).json({ error: "Write a question", code: "QUESTION_REQUIRED" }); return; }
+    if (question.length > QUESTION_MAX) { res.status(422).json({ error: "The question is too long", code: "QUESTION_TOO_LONG", max: QUESTION_MAX }); return; }
+    const userId = (req as any).user?.userId as string | undefined;
+    // A person asks; the internal service identity has no one to act for.
+    if (!userId || (req as any).user?.isInternal) { res.status(403).json({ error: "Only a signed-in admin can test", code: "ADMIN_ONLY" }); return; }
+    if (!(await previewTenantOk(req, res))) return;
+    const wait = await previewRateLimit(req.tenantId!);
+    if (wait !== null) {
+      res.setHeader("Retry-After", String(wait));
+      res.status(429).json({ error: "Too many questions. Try again in a moment.", code: "PREVIEW_RATE_LIMITED", retryAfterSeconds: wait });
+      return;
+    }
+    const data = await testOnboardingEmployee({ tenantId: req.tenantId!, userId, question });
+    res.json({ data });
+  } catch (err: any) {
+    if (err instanceof EmployeeTestRefused) {
+      const error = err.code === "AI_PAUSED" ? "AI answers are paused for this workspace"
+        : err.code === "NO_ANSWER" ? "The employee did not answer"
+        : "The employee is not live yet";
+      res.status(409).json({ error, code: err.code, ...(err.reason ? { reason: err.reason } : {}) });
+      return;
+    }
+    console.error("[onboarding-employee-test] failed:", err?.message ?? err);
+    res.status(500).json({ error: "The test could not run", code: "EMPLOYEE_TEST_FAILED" });
   }
 });
 
@@ -570,8 +792,21 @@ router.post("/:conversationId/suggestions/refresh", requireEntitlement("ai.copil
   const tenantId = req.tenantId!;
   const startedAt = Date.now();
   try {
-    const exists = await prisma.conversation.findFirst({ where: { id: convId, tenantId }, select: { id: true } });
+    const exists = await prisma.conversation.findFirst({
+      where: { id: convId, tenantId },
+      select: { id: true, status: true, channel: true, assignedAgentId: true, isHandedOver: true, handledBy: true, chatbotNodeId: true, assignedAiAgentId: true },
+    });
     if (!exists) { res.status(404).json({ error: "Conversation not found" }); return; }
+
+    // The same rule as the inbound trigger: a conversation the AI employee, a
+    // flow or the sandbox answers gets no suggestions, asked for or not. The
+    // read shape is unchanged; `skipped` says why nothing was generated.
+    if (!isCopilotConversation(exists as unknown as ModeFields)) {
+      const out = await readSuggestionsPayload(tenantId, convId);
+      console.log(JSON.stringify({ tag: "copilot.suggestions.refresh", tenantId, conversationId: convId, requestInstanceId, skipped: "ai_or_closed" }));
+      res.status(out.status).json(out.status === 200 ? { ...out.body, skipped: "ai_or_closed" } : out.body);
+      return;
+    }
 
     const wait = await refreshRateLimit(tenantId, convId, req.user?.userId);
     if (wait !== null) {
@@ -682,19 +917,55 @@ router.get("/:conversationId/summary", requireEntitlement("communication.crm_sum
   } catch (err) { console.error("AI summary error:", err); res.status(500).json({ error: "Failed to get summary" }); }
 });
 
-// ─── Agent Chat with AI (CHAT mode) ──────────────────────────
-router.post("/:conversationId/chat", async (req: Request, res: Response) => {
-  try {
-    const convId = req.params.conversationId as string;
-    const { message, history, locale } = req.body;
+// ─── Copilot side chat (CHAT mode) ───────────────────────────
+//
+// A private conversation between the agent and the Copilot about this
+// customer conversation; see services/copilot-chat.service.ts. The thread is
+// stored per agent on the server: GET reads it, POST adds one exchange, DELETE
+// starts over. The client's `history` is ignored: it was the old panel's, and a
+// client-held history let anyone script the Copilot's previous answers.
+//
+// Paid feature, like the suggestions. Read-only tools; an answer may carry a
+// `draft`, which reaches the composer only through "use as reply" in the UI.
 
-    if (!message || typeof message !== "string") {
-      res.status(400).json({ error: "message is required" });
+/** The transcript the side chat reasons over: the newest messages, oldest first. */
+const SIDE_CHAT_TRANSCRIPT = 50;
+
+router.get("/:conversationId/chat", requireEntitlement("ai.copilot"), async (req: Request, res: Response) => {
+  try {
+    const turns = await copilotChat.readThread(req.tenantId!, req.params.conversationId as string, req.user!.userId);
+    res.json({ data: { turns, maxTurns: copilotChat.MAX_TURNS } });
+  } catch (err: any) {
+    console.error("copilot chat read error:", err?.message ?? err);
+    res.status(500).json({ error: "Failed to read the Copilot chat" });
+  }
+});
+
+router.delete("/:conversationId/chat", requireEntitlement("ai.copilot"), async (req: Request, res: Response) => {
+  try {
+    await copilotChat.clearThread(req.tenantId!, req.params.conversationId as string, req.user!.userId);
+    res.json({ data: { turns: [] } });
+  } catch (err: any) {
+    console.error("copilot chat clear error:", err?.message ?? err);
+    res.status(500).json({ error: "Failed to clear the Copilot chat" });
+  }
+});
+
+router.post("/:conversationId/chat", requireEntitlement("ai.copilot"), async (req: Request, res: Response) => {
+  const tenantId = req.tenantId!;
+  const convId = req.params.conversationId as string;
+  const userId = req.user!.userId;
+  let release: (() => Promise<void>) | null = null;
+  try {
+    const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+    if (!message) { res.status(400).json({ error: "message is required", code: "MESSAGE_REQUIRED" }); return; }
+    if (message.length > copilotChat.MAX_MESSAGE_CHARS) {
+      res.status(400).json({ error: `message is longer than ${copilotChat.MAX_MESSAGE_CHARS} characters`, code: "MESSAGE_TOO_LONG" });
       return;
     }
 
     const conversation = await prisma.conversation.findFirst({
-      where: { id: convId, tenantId: req.tenantId! },
+      where: { id: convId, tenantId },
       include: {
         department: { select: { id: true, name: true } },
         assignedAgent: { select: { name: true } },
@@ -702,30 +973,46 @@ router.post("/:conversationId/chat", async (req: Request, res: Response) => {
     });
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
 
-    const messages = await prisma.message.findMany({
-      where: { conversationId: convId, tenantId: req.tenantId! },
-      orderBy: { createdAt: "asc" },
-      select: { direction: true, body: true, senderName: true, createdAt: true },
-    });
-
-    const copilotConfig = await aiService.getEffectiveCopilotConfig(req.tenantId!, (conversation as any).departmentId);
-
+    const copilotConfig = await aiService.getEffectiveCopilotConfig(tenantId, (conversation as any).departmentId);
     if (!copilotConfig) {
-      res.status(400).json({ error: "No AI Employee configured. Set up an AI Employee in AI Studio." });
+      res.status(400).json({ error: "No AI Employee configured. Set up an AI Employee in AI Studio.", code: "NO_AI_EMPLOYEE" });
       return;
     }
 
-    const reply = await aiService.chatWithAgent({
-      tenantId: req.tenantId!,
+    release = await copilotChat.acquireRound(tenantId, convId, userId);
+    if (!release) {
+      res.status(409).json({ error: "The Copilot is still answering your previous message.", code: "COPILOT_CHAT_BUSY" });
+      return;
+    }
+
+    const [recent, thread, draftLocale] = await Promise.all([
+      prisma.message.findMany({
+        where: { conversationId: convId, tenantId },
+        orderBy: { createdAt: "desc" },
+        take: SIDE_CHAT_TRANSCRIPT,
+        select: { direction: true, body: true, senderName: true, createdAt: true },
+      }),
+      copilotChat.readThread(tenantId, convId, userId),
+      // A draft is for the customer, so it is in the CUSTOMER's language.
+      resolveConversationLocale({ tenantId, conversationId: convId, fallbackUserId: userId }).catch(() => undefined),
+    ]);
+    // The Copilot answers the business's person: in the language they wrote in, else their own setting, else the
+    // business's (2026-11-26, Omer: "There's no AI employee on this conversation..." in English to a Hebrew owner).
+    // Never the page's locale, never English by default. Drafts for the customer keep the customer's (draftLocale).
+    const agentLocale = questionLanguage(message) ?? (await ownerLanguage(tenantId, userId, prisma));
+
+    const answer = await aiService.chatWithAgentStructured({
+      tenantId,
       conversationId: conversation.id,
       customerName: conversation.customerName || undefined,
-      messages: messages.map((m: any) => ({
+      messages: recent.reverse().map((m: any) => ({
         direction: m.direction, body: m.body, senderName: m.senderName || undefined, createdAt: m.createdAt.toISOString(),
       })),
       copilotConfig,
-      locale: locale || undefined,
+      locale: agentLocale,
       agentMessage: message,
-      chatHistory: Array.isArray(history) ? history : [],
+      chatHistory: copilotChat.asModelHistory(thread),
+      sidePanel: { draftLocale: draftLocale || undefined },
       customerData: {
         externalId: conversation.customerExternalId,
         name: conversation.customerName || undefined,
@@ -739,10 +1026,43 @@ router.post("/:conversationId/chat", async (req: Request, res: Response) => {
       },
     });
 
-    res.json({ data: { reply } });
+    // Names and sizes only: the words stay in the agent's thread.
+    prisma.auditLog.create({
+      data: {
+        tenantId, actorType: "user", actorId: userId, action: "ai.copilot_chat",
+        targetType: "conversation", targetId: convId,
+        metadata: {
+          toolsCalled: answer.toolsCalled, hasDraft: !!answer.draft, failed: !!answer.failed,
+          messageChars: message.length, threadTurns: thread.length,
+        },
+      },
+    }).catch((err: any) => console.warn("[copilot-chat] audit failed:", err?.message));
+
+    // A failed round is shown, not stored: it would be history the model then
+    // reads as something it said.
+    if (answer.failed) {
+      res.status(502).json({ error: answer.text, code: "COPILOT_CHAT_FAILED" });
+      return;
+    }
+
+    const agentTurn = copilotChat.newTurn("agent", message);
+    const copilotTurn = copilotChat.newTurn("copilot", answer.text, answer.draft);
+    const turns = await copilotChat.appendTurns(tenantId, convId, userId, [agentTurn, copilotTurn]);
+    res.json({
+      data: {
+        // `reply` is the old panel's field.
+        reply: answer.text,
+        text: answer.text,
+        ...(answer.draft ? { draft: answer.draft } : {}),
+        turn: copilotTurn,
+        turns,
+      },
+    });
   } catch (err) {
     console.error("AI chat error:", err);
-    res.status(500).json({ error: "Failed to get AI response" });
+    if (!res.headersSent) res.status(500).json({ error: "Failed to get AI response" });
+  } finally {
+    if (release) await release().catch(() => undefined);
   }
 });
 

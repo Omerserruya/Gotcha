@@ -14,7 +14,7 @@
  */
 
 import { prisma } from "@chatcenter/shared";
-import { provisionIntegrationTools } from "./integration-provisioning.service";
+import { provisionIntegrationTools, openNewSystemToEmployees } from "./integration-provisioning.service";
 
 export async function findCatalog(slug: string | string[] | undefined) {
   const s = Array.isArray(slug) ? slug[0] : slug;
@@ -66,6 +66,8 @@ export async function upsertConnection(opts: {
     config: opts.config ?? {},
     connectedBy: opts.connectedBy ?? null,
   };
+  // First connect or not: only a first connect opens the system to the employees (openNewSystemToEmployees).
+  const before = await prisma.tenantIntegration.findFirst({ where: { tenantId: opts.tenantId, integrationId: opts.catalogId }, select: { id: true } }).catch(() => null);
   const row = await (prisma as any).tenantIntegration.upsert({
     where: { tenantId_integrationId: { tenantId: opts.tenantId, integrationId: opts.catalogId } },
     update: data,
@@ -113,6 +115,12 @@ export async function upsertConnection(opts: {
       }
     } catch (err: any) {
       console.error("[connectors] tool provisioning failed on connect:", err?.message);
+    }
+    // The per-employee allowlist too, on a first connect (2026-11-30, Teva/Baldar): grants alone reach no employee
+    // whose integration_access lacks the system.
+    if (!before) {
+      const slug = await prisma.integrationCatalog.findUnique({ where: { id: opts.catalogId }, select: { slug: true } }).then((c) => c?.slug ?? null).catch(() => null);
+      if (slug) await openNewSystemToEmployees(opts.tenantId, row.id, opts.catalogId, slug);
     }
   }
   return row;

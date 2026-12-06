@@ -35,6 +35,8 @@ describe('★ the employee page’s Save at the wire', () => {
     expect(await saveEmployeeEdits('a', {})).toEqual({ ok: false, reason: 'invalid_access' });
     refuse({ kind: 'validation', status: 400, code: 'INVALID_ESCALATION_RULES' });
     expect(await saveEmployeeEdits('a', {})).toEqual({ ok: false, reason: 'invalid_rules' });
+    refuse({ kind: 'validation', status: 400, code: 'INVALID_WHATSAPP_CONTINUE' });
+    expect(await saveEmployeeEdits('a', {})).toEqual({ ok: false, reason: 'invalid_whatsapp' });
     refuse({ kind: 'server', status: 500 });
     expect(await saveEmployeeEdits('a', {})).toEqual({ ok: false, reason: 'failed' });
   });

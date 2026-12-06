@@ -189,6 +189,9 @@ function parse(result: unknown): Record<string, any> {
 
 /** A tool that ran for real, as opposed to one a gate refused or parked. */
 function reallyExecuted(t: ToolCallRecord): boolean {
+  // The hand-over's own decision is "escalate" (ai-bot.service): it ran, and the turn hands over (2026-11-23, Medina
+  // dev: "העברתי לצוות" was cut as unsupported beside escalate_to_human).
+  if (t.decision === "escalate" && bareName(String(t.tool ?? "")) === "escalate_to_human") return true;
   if (t.decision !== "executed" && t.decision !== "executed_on_retry") return false;
   return t.sideEffect !== "awaiting_approval" && t.sideEffect !== "denied";
 }
