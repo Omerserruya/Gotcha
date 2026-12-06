@@ -205,10 +205,11 @@ describe("production configuration", () => {
     expect(active.some((l) => /^\s*handle\s*=/.test(l))).toBe(false);
   });
 
-  it("declares all 26 approved scopes", () => {
+  it("declares all 26 approved scopes, plus write_app_proxy for the app proxy (2026-12-06)", () => {
     const scopes = (toml().match(/^scopes = "([^"]+)"/m) ?? [])[1] ?? "";
-    expect(scopes.split(",").filter(Boolean)).toHaveLength(26);
+    expect(scopes.split(",").filter(Boolean)).toHaveLength(27);
     expect(scopes).toContain("write_merchant_managed_fulfillment_orders");
+    expect(scopes.split(",")).toContain("write_app_proxy");
   });
 
   it("never sends Shopify traffic to a dev or localhost ENDPOINT", () => {

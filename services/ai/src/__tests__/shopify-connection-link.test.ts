@@ -119,6 +119,15 @@ describe("SHOPIFY_OAUTH_SCOPES", () => {
     expect(SHOPIFY_OAUTH_SCOPES).not.toMatch(/\s/);
     expect(SHOPIFY_OAUTH_SCOPES.split(",").length).toBeGreaterThan(5);
   });
+  it("asks for write_app_proxy, which the official app's [app_proxy] needs, and the production config declares it (2026-12-06)", async () => {
+    expect(SHOPIFY_OAUTH_SCOPES.split(",")).toContain("write_app_proxy");
+    const fs = await import("fs");
+    const path = await import("path");
+    const toml = fs.readFileSync(path.resolve(__dirname, "../../../../shopify-app/shopify.app.production.toml"), "utf8");
+    const declared = (/^scopes = "([^"]*)"/m.exec(toml)?.[1] ?? "").split(",");
+    // Every scope the authorize URL asks for is one the app's version declares.
+    for (const s of SHOPIFY_OAUTH_SCOPES.split(",")) expect(declared, s).toContain(s);
+  });
 
   it("still requests the scopes whose absence caused live failures", () => {
     // Each of these is here because a tool failed on a real store without it.

@@ -198,15 +198,17 @@ export const PRELOAD_ORDERS_MS = 6000;
 export function preloadOrderTool(surfaceNames: string[], incoming: string, history: any[], who: { channel: string; email?: string | null }): string | null {
   const tool = surfaceNames.find((n) => n === "woocommerce.list_customer_orders" || n === "shopify.find_latest_order") ?? null;
   if (!tool) return null;
-  if (refuseOrderRead(tool, incoming, history)) return null;
+  // Before the model, only for a message that is itself about an order (never volunteered on a follow-up "thanks").
+  if (refuseOrderRead(tool, incoming, history, false)) return null;
   const identifiable = /^WHATSAPP$/i.test(who.channel) || !!String(who.email ?? "").trim();
   return identifiable ? tool : null;
 }
 
-export function refuseOrderRead(toolFunctionName: string, incoming: string, history: any[]): string | null {
+export function refuseOrderRead(toolFunctionName: string, incoming: string, history: any[], conversation = true): string | null {
   if (!ORDER_READ.test(toolFunctionName)) return null;
   const lastOut = [...(history ?? [])].reverse().find((m: any) => m?.direction === "OUTBOUND")?.body ?? null;
-  return orderTurn(incoming, lastOut) ? null : "not_asked: the customer's message is not about an order or a payment; do not look up or mention orders";
+  // Order talk already on in the conversation counts (2026-12-06): a follow-up need not repeat the word "order".
+  return orderTurn(incoming, lastOut, conversation ? history : undefined) ? null : "not_asked: the customer's message is not about an order or a payment; do not look up or mention orders";
 }
 export function ordersAsOf(toolFunctionName: string, result: any, asOf: Date): any {
   if (!ORDER_READ.test(toolFunctionName) || !result?.ok) return result;
