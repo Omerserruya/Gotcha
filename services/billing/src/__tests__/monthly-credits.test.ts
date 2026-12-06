@@ -156,3 +156,27 @@ describe("★ rollMonthlyCredits", () => {
     expect(await rollMonthlyCredits(new Date("2026-10-09T00:00:00Z"))).toBe(0);
   });
 });
+
+describe("★ 2026-12-06: a 0 grant never blocks or wipes", () => {
+  it("a 0-unit PLAN lot for the month does not block the month's real grant (the console edit's)", async () => {
+    const { rolloverIncludedOnce } = await import("@chatcenter/shared");
+    H.lots.push({ id: "poczero", tenantId: "T", bucket: "INCLUDED", grantType: "PLAN", unitsGranted: "0", unitsRemaining: "0", periodKey: "2026-12", expiresAt: null });
+    expect(await rolloverIncludedOnce("T", "2026-12", 1250, new Date("2026-12-20T00:00:00Z"), "console:ai_workforce")).toBe(true);
+    expect(included().find((l) => l.source === "console:ai_workforce" || Number(l.unitsGranted) === 1250)).toBeTruthy();
+    // Once granted (even if later spent to 0), the month is granted.
+    expect(await rolloverIncludedOnce("T", "2026-12", 1250, new Date("2026-12-20T00:00:00Z"), "console:ai_workforce")).toBe(false);
+  });
+  it("a poc subscription is not rolled: its one POC grant stays", async () => {
+    H.lots = [{ id: "pocgrant", tenantId: "T", bucket: "INCLUDED", grantType: "PLAN", unitsGranted: "5000", unitsRemaining: "3100", periodKey: "2026-11", expiresAt: new Date("2027-05-31T00:00:00Z") }];
+    H.subs = [{ id: "p1", status: "ACTIVE", billableEntityId: "E", planKey: "poc", planVersion: 1, currentPeriodStart: new Date("2026-11-01T00:00:00Z"), currentPeriodEnd: new Date("2027-05-31T00:00:00Z"), snapshotIncludedCredits: null }];
+    expect(await rollMonthlyCredits(new Date("2026-12-06T12:00:00Z"))).toBe(0);
+    expect(remainingIncluded()).toBe(3100);
+    expect(H.ledger).toEqual([]);
+  });
+  it("a 0 allowance never expires what the tenant holds", async () => {
+    H.lots = [{ id: "m", tenantId: "T", bucket: "INCLUDED", grantType: "PLAN", unitsGranted: "900", unitsRemaining: "400", periodKey: "2026-11", expiresAt: null }];
+    H.subs = [{ id: "z", status: "ACTIVE", billableEntityId: "E", planKey: "custom_zero", planVersion: 1, currentPeriodStart: new Date("2026-09-08T14:19:24Z"), currentPeriodEnd: new Date("2027-09-08T14:19:24Z"), snapshotIncludedCredits: 0 }];
+    expect(await rollMonthlyCredits(new Date("2026-12-09T00:00:00Z"))).toBe(0);
+    expect(remainingIncluded()).toBe(400);
+  });
+});
