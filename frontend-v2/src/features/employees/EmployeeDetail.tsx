@@ -122,7 +122,7 @@ export async function EmployeeDetail({
         </div>
       </header>
 
-      <dl className={styles.strip} data-testid="detail-strip">
+      <dl className={styles.strip} data-testid="detail-strip" data-tour="employee-who">
         <div className={styles.cell}>
           {/* 02 says "today"; the count has no clock, so it says "in all". */}
           <dt>{t('detail.strip.handled')}</dt>
@@ -179,7 +179,7 @@ export async function EmployeeDetail({
             employee's conversations by topic, so the card only ever said so,
             and its purpose was unclear.
           */}
-          <section className={styles.card} data-testid="card-may-do">
+          <section className={styles.card} data-testid="card-may-do" data-tour="employee-may-do">
             <h3 className={styles.cardHead}>{t('detail.mayDo.title')}</h3>
             {levels === null ? (
               <p className={styles.none}>{t('detail.mayDo.unavailable')}</p>
@@ -211,7 +211,7 @@ export async function EmployeeDetail({
             <p className={styles.cardFoot}>{t('detail.mayDo.everyone')}</p>
           </section>
 
-          <section className={styles.card} data-testid="card-knows">
+          <section className={styles.card} data-testid="card-knows" data-tour="employee-knows">
             <h3 className={styles.cardHead}>{t('detail.knows.title')}</h3>
             {employee.knowledgeSources.length === 0 ? (
               <p className={styles.none}>{t('knowledge.none')}</p>
@@ -253,7 +253,11 @@ export async function EmployeeDetail({
             )}
           </section>
 
-          <section className={styles.card} data-testid="card-handover">
+          <section
+            className={styles.card}
+            data-testid="card-handover"
+            data-tour="employee-handover"
+          >
             <h3 className={styles.cardHead}>{t('detail.handover.title')}</h3>
             {rules.length > 0 ? (
               <ul className={styles.rows}>

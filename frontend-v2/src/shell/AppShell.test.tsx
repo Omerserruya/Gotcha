@@ -21,6 +21,8 @@ vi.mock('@/api/client/server-api', () => ({
     }),
   }),
 }));
+// The tours read their own store; not this test's.
+vi.mock('./tours/TourHost', () => ({ TourHost: () => null }));
 vi.mock('@/i18n/navigation', () => ({
   Link: ({
     href,

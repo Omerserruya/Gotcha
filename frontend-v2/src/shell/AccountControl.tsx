@@ -10,10 +10,12 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from '@/design-system/primitives/overlay/Menu';
+import { useSupport } from '@/support/support-context';
 import { useTenant } from '@/tenant/tenant-context';
 
 import styles from './AppShell.module.css';
 import { LocaleMenuItems } from './LocaleMenuItems';
+import { TOUR_RESTART_EVENT } from './tours/tour-events';
 
 /**
  * Person and workspace, at the foot of the rail.
@@ -27,13 +29,18 @@ import { LocaleMenuItems } from './LocaleMenuItems';
 export function AccountControl({
   name,
   workspace,
+  tours = false,
 }: {
   /** The person, from `/auth/me`; `null` when unread. */
   readonly name: string | null;
   /** The business's own name. */
   readonly workspace: string | null;
+  /** The guided tours run here (not the console alone): offer to take them again. */
+  readonly tours?: boolean;
 }) {
   const t = useTranslations('navigation');
+  const tour = useTranslations('tours');
+  const { active: support } = useSupport();
   const { tenantId } = useTenant();
   const initials = name
     ? name
@@ -62,6 +69,11 @@ export function AccountControl({
       </MenuTrigger>
       <MenuContent align="start" side="top">
         <LocaleMenuItems />
+        {tours && !support ? (
+          <MenuItem onSelect={() => window.dispatchEvent(new Event(TOUR_RESTART_EVENT))}>
+            {tour('controls.restart')}
+          </MenuItem>
+        ) : null}
         <MenuSeparator />
         <MenuItem tone="danger" onSelect={() => void signOut()}>
           {t('account.signOut')}

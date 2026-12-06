@@ -83,6 +83,7 @@ export function NewMessage() {
         type="button"
         className={styles.trigger}
         data-testid="new-message"
+        data-tour="inbox-new"
         aria-label={t('open')}
         title={t('open')}
         onClick={() => setOpen(true)}

@@ -73,7 +73,7 @@ export async function MetricStrip({
     isQuiet && overview.totalConversations > 0 && overview.humanHandledCount === 0;
 
   return (
-    <div className={styles.strip}>
+    <div className={styles.strip} data-tour="home-figures">
       <Metric
         label={isQuiet ? t('conversationsSoFar') : t('conversations')}
         value={format.number(overview.totalConversations)}

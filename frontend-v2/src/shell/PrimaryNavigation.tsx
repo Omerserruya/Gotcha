@@ -79,6 +79,8 @@ export function PrimaryNavigation() {
         prefetch={false}
         href={item.href}
         className={styles.navLink}
+        // The guided tour's anchor (shell/tours/tour-registry.ts).
+        data-tour={`nav-${item.id}`}
         // `aria-current` rather than a class alone: it is how a screen reader
         // announces where the user is.
         aria-current={isCurrentDestination(item) ? 'page' : undefined}
@@ -102,7 +104,11 @@ export function PrimaryNavigation() {
       </nav>
 
       {active && children.length > 0 ? (
-        <nav className={styles.subNavGroup} aria-label={groupLabel}>
+        <nav
+          className={styles.subNavGroup}
+          aria-label={groupLabel}
+          data-tour={`nav-${active.id}-children`}
+        >
           {/* `aria-hidden`: the label already names the nav landmark above, and
               announcing it twice is noise for a screen-reader user. */}
           <span className={styles.subNavLabel} aria-hidden="true">
@@ -139,6 +145,7 @@ export function PrimaryNavigation() {
                      */
                     prefetch={false}
                     className={styles.subNavLink}
+                    data-tour={`nav-child-${child.id}`}
                     aria-current={isCurrentChild(active, child) ? 'page' : undefined}
                   >
                     <span className={styles.subNavText} title={t(child.labelKey)}>
@@ -193,6 +200,7 @@ export function SettingsNavigation() {
       href={SETTINGS_NAVIGATION.href}
       className={styles.navLink}
       aria-current={isCurrent ? 'page' : undefined}
+      data-tour="nav-settings"
     >
       <span className={styles.navDot} aria-hidden="true" />
       <span>{t(SETTINGS_NAVIGATION.labelKey)}</span>

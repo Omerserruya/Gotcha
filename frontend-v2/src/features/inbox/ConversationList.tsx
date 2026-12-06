@@ -630,7 +630,7 @@ export async function ConversationList({
   };
 
   return (
-    <div className={styles.queue} data-testid="conversation-list">
+    <div className={styles.queue} data-testid="conversation-list" data-tour="inbox-list">
       {/*
         ════════════════════════════════════════════════════════════════════
         ★★ THE PANEL'S OWN HEADER. 02: `padding:14px 18px`, a bottom hairline,
@@ -691,6 +691,7 @@ export async function ConversationList({
           className={styles.queueFilters}
           aria-label={t('queue.filter.label')}
           data-testid="queue-filters"
+          data-tour="inbox-filters"
         >
           <Link
             href={{

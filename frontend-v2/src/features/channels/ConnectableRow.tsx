@@ -40,6 +40,7 @@ export function ConnectableRow({
       // Closed, the whole row is its Connect; open, the panel's controls are the row's.
       className={[styles.row, styles.rowOpen, rowLink.row].join(' ')}
       data-testid={`channel-connectable-${channel}`}
+      data-tour="channels-connect"
       data-kind="connectable"
     >
       <ChannelTile channel={channel} />

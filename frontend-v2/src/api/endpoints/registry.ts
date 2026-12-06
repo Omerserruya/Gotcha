@@ -880,6 +880,12 @@ export const onboardingEndpoints = {
   integrationSuggestions: () => endpoint('/api/onboarding/integration-suggestions'),
   /** POST `{ employeeName?, confirm: true }` - the first employee, live on the connected channels. Idempotent. */
   goLive: () => endpoint('/api/onboarding/go-live'),
+  /**
+   * The person's own guide state, any role: GET → `{ data: { guides } }`; PATCH `{ feature, state }`
+   * (feature ≤ 64 characters; unseen | snoozed | done) → the same. The server reads, merges and writes
+   * the whole map, so two PATCHes at once can lose one: send them one after another.
+   */
+  guides: () => endpoint('/api/onboarding/guides'),
 } as const;
 
 /**
