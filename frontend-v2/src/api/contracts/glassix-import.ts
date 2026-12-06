@@ -88,10 +88,7 @@ const listOf = <T extends z.ZodType>(item: T) =>
 
 const summarySchema = z
   .object({
-    /*
-     * "The same counts as above": flat beside `users`, or under `counts` - read either way.
-     */
-    counts: glassixCountsSchema.optional().catch(undefined),
+    /* The counts sit flat on `summary`, beside `users` (Backend 06.12: no `summary.counts`). */
     ...countsShape,
     users: listOf(
       z.object({
@@ -108,8 +105,8 @@ const summarySchema = z
       .default([])
       .transform((keys) => GLASSIX_MANUAL.filter((key) => keys.includes(key))),
   })
-  .transform(({ counts, users, cannedReplies, manual, ...flat }) => ({
-    counts: counts ?? glassixCountsSchema.parse(flat),
+  .transform(({ users, cannedReplies, manual, ...flat }) => ({
+    counts: glassixCountsSchema.parse(flat),
     users,
     cannedReplies,
     manual,

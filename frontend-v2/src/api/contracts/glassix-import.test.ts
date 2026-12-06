@@ -57,7 +57,7 @@ describe('★★ the Glassix View', () => {
     expect(view({ failure: { code: 'copy_failed' } }).failure?.resumable).toBe(false);
   });
 
-  it('★ the summary: counts flat or under `counts`; manual keys ours only, in our order', () => {
+  it('★ the summary: counts flat on it; manual keys ours only, in our order', () => {
     const flat = view({
       phase: 'ready',
       summary: {
@@ -77,8 +77,6 @@ describe('★★ the Glassix View', () => {
       cannedReplies: { count: 31 },
       manual: ['whatsapp_number', 'invite_users'],
     });
-    const nested = view({ phase: 'ready', summary: { counts: { conversations: 5 }, users: [] } });
-    expect(nested.summary?.counts.conversations).toBe(5);
   });
 
   it('a percent outside 0-100 is no percent', () => {

@@ -1458,7 +1458,7 @@
       "windows": "{done} of {total} months copied, newest first",
       "soFar": "{conversations, plural, one {# conversation} other {# conversations}} and {messages, plural, one {# message} other {# messages}} so far",
       "waiting": "Glassix paused the copy until {time}. It carries on by itself.",
-      "slow": "Glassix lets other systems copy only slowly, about one conversation a minute on most plans, so a long history can take days. You can close this panel: the copy carries on."
+      "slow": "The copy runs at the pace your Glassix plan allows, so a large history can take from a few hours to several days. You can close this panel: the copy carries on."
     },
     "failure": {
       "title": "The import stopped",
