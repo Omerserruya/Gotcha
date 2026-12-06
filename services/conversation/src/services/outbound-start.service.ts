@@ -151,7 +151,8 @@ function decodeCursor(c?: string | null): [Date | null, string | null] {
 export type ReachRefusal = "OPTED_OUT" | "BROWSER_ONLY" | "NO_CONNECTED_ACCOUNT";
 
 export interface ReachOption {
-  contactId: string;
+  /** Null only for a typed address that is no contact yet (reachForAddress). */
+  contactId: string | null;
   channel: string;
   address: string;
   channelAccountId: string | null;
@@ -230,6 +231,39 @@ export async function reachFor(tenantId: string, contactId: string, now = new Da
     }
   }
   return out;
+}
+
+/**
+ * What may be sent to a typed address from one account (2026-12-06): the same option /reach gives a found customer,
+ * so the compose shows one row either way and the server alone decides. An address that is already a contact on this
+ * channel is that contact (its window, its open conversation, its opt-out); a new one has never written.
+ */
+export async function reachForAddress(tenantId: string, channelAccountId: string, address: string, now = new Date()): Promise<ReachOption> {
+  if (!channelAccountId) throw new OutboundError("CHANNEL_ACCOUNT_REQUIRED");
+  const account = await prisma.channelAccount.findFirst({
+    where: { id: channelAccountId, tenantId },
+    select: { id: true, channel: true, displayName: true, isActive: true, connectionStatus: true },
+  });
+  if (!account) throw new OutboundError("CHANNEL_ACCOUNT_NOT_FOUND", 404);
+  const channel = String(account.channel);
+  const typed = addressFor(channel, address);
+  let contact: any = await prisma.contact.findFirst({ where: { tenantId, channel: account.channel as any, externalId: typed.externalId } });
+  if (contact?.mergedIntoId) contact = (await prisma.contact.findFirst({ where: { id: contact.mergedIntoId, tenantId } })) ?? contact;
+  const base = { contactId: contact?.id ?? null, channel, address: typed.externalId };
+  const none = { channelAccountId: account.id, accountName: account.displayName, mode: null, window: null, openConversationId: null };
+  if (!account.isActive || String(account.connectionStatus) !== "CONNECTED") return { ...base, ...none, refusal: "NO_CONNECTED_ACCOUNT" };
+  if (contact && optedOut(contact, channel)) return { ...base, ...none, refusal: "OPTED_OUT" };
+  let window: ReplyWindow | null = null;
+  if (hasReplyWindow(channel)) {
+    // A new address has never written: WhatsApp's window is closed, a template only.
+    const last = contact ? await lastInboundAtForRecipient({ tenantId, channel, channelAccountId: account.id, customerExternalId: typed.externalId }).catch(() => null) : null;
+    window = replyWindowFor(channel, last, now, { human: true });
+  }
+  const open = contact ? await openConversation(tenantId, channel, account.id, typed.externalId) : null;
+  const option: ReachOption = { ...base, channelAccountId: account.id, accountName: account.displayName, mode: window?.mode ?? "free", window, refusal: null, openConversationId: open?.id ?? null };
+  if (channel === "WHATSAPP") option.templates = (await usableTemplates(tenantId, account.id)).map(templateView);
+  if (EMAIL_CHANNELS.has(channel) && !open) option.needsSubject = true;
+  return option;
 }
 
 // ─── start ─────────────────────────────────────────────────

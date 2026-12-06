@@ -259,6 +259,34 @@ describe("★ a customer who is no contact yet (typed address)", () => {
   });
 });
 
+describe("★ reach for a typed address", () => {
+  const reach = (q: string) => request(app).get(`/api/contacts/reach-for-address?${q}`);
+  it("a new WhatsApp number: no contact, template only, the templates with their text", async () => {
+    const r = await reach("channelAccountId=wa1&address=%2B972%2054-999-0000");
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ contactId: null, channel: "WHATSAPP", address: "972549990000", channelAccountId: "wa1", mode: "template_only", refusal: null, openConversationId: null });
+    expect(r.body.data.templates[0]).toMatchObject({ id: "tp1", body: "שלום {{1}}", placeholders: [{ key: "1", sample: null }] });
+    expect(H.contacts.find((c) => c.externalId === "972549990000")).toBeUndefined();
+  });
+  it("an address that is a contact: its window and its open conversation", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - HOUR));
+    H.conversations.push({ id: "openwa", tenantId: "T", channel: "WHATSAPP", channelAccountId: "wa1", customerExternalId: "972521234567", status: "OPEN" });
+    const r = await reach("channelAccountId=wa1&address=%2B972521234567");
+    expect(r.body.data).toMatchObject({ contactId: "k_wa", mode: "free", openConversationId: "openwa" });
+  });
+  it("email: free, a subject asked for when nothing is open; an opted-out contact is refused", async () => {
+    expect((await reach("channelAccountId=gm1&address=New%40Shop.test")).body.data).toMatchObject({ contactId: null, address: "new@shop.test", mode: "free", needsSubject: true });
+    expect((await reach("channelAccountId=wa1&address=%2B972500000000")).body.data).toMatchObject({ contactId: "k_out", refusal: "OPTED_OUT", mode: null });
+    expect((await reach("channelAccountId=wa_off&address=%2B972549990000")).body.data).toMatchObject({ refusal: "NO_CONNECTED_ACCOUNT" });
+  });
+  it("the initiate codes: a bad address, a channel that can't be typed, an unknown account", async () => {
+    expect((await reach("channelAccountId=wa1&address=0541234567")).body.code).toBe("ADDRESS_INVALID");
+    expect((await reach("channelAccountId=ig1&address=someone")).body.code).toBe("ADDRESS_CHANNEL_UNSUPPORTED");
+    const r = await reach("channelAccountId=nope&address=%2B972549990000");
+    expect([r.status, r.body.code]).toEqual([404, "CHANNEL_ACCOUNT_NOT_FOUND"]);
+  });
+});
+
 describe("★ email on an open conversation", () => {
   beforeEach(() => { H.conversations.push({ id: "open1", tenantId: "T", channel: "GMAIL", channelAccountId: "gm1", customerExternalId: "dana@example.test", status: "OPEN", assignedAgentId: "u9" }); });
   it("replies in its thread: no subject needed, a subject sent is not used", async () => {

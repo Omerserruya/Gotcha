@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { contactLabel } from "../lib/contact-label";
-import { OutboundError, reachFor, searchPeople, startOutbound, type StartInput } from "../services/outbound-start.service";
+import { OutboundError, reachFor, reachForAddress, searchPeople, startOutbound, type StartInput } from "../services/outbound-start.service";
 import { contactTagRefs, setContactTag } from "../services/tag.service";
 import { sendTagError } from "../lib/tag-http";
 import {
@@ -142,6 +142,19 @@ router.get("/:id/reach", requirePermissionOrRole("conversation:messages:reply", 
     res.json({ data: await reachFor(req.tenantId!, String(req.params.id)) });
   } catch (err) {
     sendOutboundError(res, err, "Failed to read where the contact can be reached");
+  }
+});
+
+// GET /reach-for-address?channelAccountId=&address= - a typed customer (no contact yet, or found by address): one
+// option, the shape /:id/reach gives. Declared before /:id.
+router.get("/reach-for-address", async (req: Request, res: Response) => {
+  try {
+    const channelAccountId = typeof req.query.channelAccountId === "string" ? req.query.channelAccountId : "";
+    const address = typeof req.query.address === "string" ? req.query.address : "";
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await reachForAddress(req.tenantId!, channelAccountId, address) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to read what may be sent");
   }
 });
 
