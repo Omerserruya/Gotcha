@@ -16,6 +16,8 @@ import {
 import { initials } from './initials';
 import { quoteOf } from './media';
 import { QueueMenu } from './QueueMenu';
+import { NewMessage } from './NewMessage';
+import newMessage from './NewMessage.module.css';
 import { QueueRowLink } from './QueueRowLink';
 import { slaTargetFor, type SlaClock } from './sla-clock';
 import { SlaMark } from './SlaMark';
@@ -625,16 +627,20 @@ export async function ConversationList({
             route's total when it sends one; the page's count when the page is
             all there is; otherwise what is shown, and that more follow.
           */}
-          <span
-            className={styles.queueCount}
-            data-testid="queue-count"
-            data-partial={viewTotal === undefined && hasMore ? '' : undefined}
-          >
-            {viewTotal !== undefined
-              ? viewTotal
-              : hasMore
-                ? t('queue.shownMore', { count: rows?.length ?? 0 })
-                : (rows?.length ?? 0)}
+          <span className={newMessage.headEnd}>
+            <span
+              className={styles.queueCount}
+              data-testid="queue-count"
+              data-partial={viewTotal === undefined && hasMore ? '' : undefined}
+            >
+              {viewTotal !== undefined
+                ? viewTotal
+                : hasMore
+                  ? t('queue.shownMore', { count: rows?.length ?? 0 })
+                  : (rows?.length ?? 0)}
+            </span>
+            {/* Writing to one customer (Backend 8a8adeefc): a person's press, then a sheet. */}
+            <NewMessage />
           </span>
         </div>
 

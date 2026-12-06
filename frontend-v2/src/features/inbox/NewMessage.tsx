@@ -1,0 +1,632 @@
+'use client';
+
+import { SquarePen } from 'lucide-react';
+import { useFormatter, useTranslations } from 'next-intl';
+import { useEffect, useState } from 'react';
+
+import { fillTemplate } from '@/api/contracts/inbox';
+import {
+  OUTBOUND_BODY_MAX,
+  OUTBOUND_SUBJECT_MAX,
+  SEARCH_MIN,
+  sendableAs,
+  type PersonHit,
+  type ReachOption,
+  type ReachTemplate,
+} from '@/api/contracts/outbound';
+import { ChannelMark } from '@/design-system/brand/channel-marks';
+import { Button } from '@/design-system/primitives/button/Button';
+import { Input } from '@/design-system/primitives/input/Input';
+import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
+import { UserText } from '@/design-system/primitives/text/UserText';
+import { useRouter } from '@/i18n/navigation';
+import { ltr } from '@/lib/bidi';
+import { typedDir } from '@/lib/typed-dir';
+
+import { initials } from './initials';
+import {
+  readReach,
+  searchCustomers,
+  startConversation,
+  type ReachResult,
+  type SearchResult,
+  type Draft,
+  type StartRefusal,
+} from './outbound-actions';
+import { prefillValue } from './reply-window';
+
+import inbox from './Inbox.module.css';
+import styles from './NewMessage.module.css';
+
+/** How long typing rests before the search is asked. */
+export const SEARCH_REST_MS = 250;
+
+/** A window the server moved while the sheet was open: re-read, never resend. */
+const WINDOW_MOVED: readonly StartRefusal[] = [
+  'template_required',
+  'window_closed',
+  'human_agent_closed',
+];
+
+const keyOf = (option: ReachOption) => `${option.contactId}|${option.channelAccountId ?? ''}`;
+
+/** The option to write on when the person has not chosen: the only one that can take a message. */
+export function defaultOption(options: readonly ReachOption[]): ReachOption | null {
+  const open = options.filter((option) => sendableAs(option) !== null);
+  return open.length === 1 ? open[0]! : null;
+}
+
+/**
+ * "New message" in the inbox: find a customer you already have, choose where to write, write, send.
+ * A successful send opens the conversation.
+ *
+ * ⚠⚠ SEND IS A REAL MESSAGE TO A REAL PERSON, on the business's own WhatsApp, email, Instagram or
+ *    Messenger. Only a press sends; the tests mock `outbound-actions`.
+ */
+export function NewMessage() {
+  const t = useTranslations('inbox.newMessage');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.trigger}
+        data-testid="new-message"
+        aria-label={t('open')}
+        title={t('open')}
+        onClick={() => setOpen(true)}
+      >
+        <SquarePen size={16} aria-hidden />
+      </button>
+      {/* Mounted only while open: every opening starts from an empty draft. */}
+      {open ? <NewMessageSheet onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
+export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
+  const t = useTranslations('inbox.newMessage');
+  const router = useRouter();
+  const [person, setPerson] = useState<PersonHit | null>(null);
+  const [sent, setSent] = useState(false);
+
+  return (
+    <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
+      <DialogContent
+        title={t('title')}
+        description={t('description')}
+        data-testid="new-message-sheet"
+      >
+        <div className={styles.sheet}>
+          {person === null ? (
+            <FindCustomer onPick={setPerson} />
+          ) : (
+            <>
+              <Chosen person={person} onChange={() => setPerson(null)} disabled={sent} />
+              <Write
+                key={person.id}
+                person={person}
+                onCancel={onClose}
+                onSending={setSent}
+                onSent={(conversationId) => {
+                  onClose();
+                  router.push({ pathname: '/inbox', query: { c: conversationId } });
+                }}
+              />
+            </>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function FindCustomer({ onPick }: { readonly onPick: (person: PersonHit) => void }) {
+  const t = useTranslations('inbox.newMessage');
+  const [q, setQ] = useState('');
+  const [answer, setAnswer] = useState<{
+    readonly q: string;
+    readonly result: SearchResult;
+  } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const words = q.trim();
+
+  useEffect(() => {
+    if (words.length < SEARCH_MIN) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void searchCustomers(words)
+        .catch((): SearchResult => ({ ok: false }))
+        .then((result) => {
+          if (live) setAnswer({ q: words, result });
+        });
+    }, SEARCH_REST_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [words, attempt]);
+
+  // Only the answer to what is typed now: an older answer is never shown as this one.
+  const result = words.length < SEARCH_MIN ? null : answer?.q === words ? answer.result : 'asking';
+
+  return (
+    <div className={styles.step}>
+      <Input
+        label={t('searchLabel')}
+        hint={t('searchHint')}
+        value={q}
+        dir={typedDir(q)}
+        autoFocus
+        autoComplete="off"
+        data-testid="new-message-search"
+        onChange={(event) => setQ(event.target.value)}
+      />
+      {result === null ? null : result === 'asking' ? (
+        <p className={inbox.composerNote} role="status" data-testid="new-message-searching">
+          {t('searching')}
+        </p>
+      ) : !result.ok ? (
+        <p className={inbox.composerProblem} role="alert" data-testid="new-message-search-failed">
+          {t('searchFailed')}{' '}
+          <button
+            type="button"
+            className={inbox.composerChip}
+            onClick={() => setAttempt((n) => n + 1)}
+          >
+            {t('retry')}
+          </button>
+        </p>
+      ) : result.people.length === 0 ? (
+        <p className={inbox.composerNote} role="status" data-testid="new-message-none">
+          {t('noneFound')}
+        </p>
+      ) : (
+        <>
+          <ul className={styles.people} data-testid="new-message-people">
+            {result.people.map((hit) => (
+              <li key={hit.id}>
+                <button
+                  type="button"
+                  className={styles.person}
+                  data-testid={`new-message-person-${hit.id}`}
+                  onClick={() => onPick(hit)}
+                >
+                  <Who person={hit} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {result.more ? (
+            <p className={inbox.composerNote} data-testid="new-message-more">
+              {t('more')}
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A name, or the phone or address that stands for one; and the channels they are on. */
+function Who({ person }: { readonly person: PersonHit }) {
+  const line = [person.phone ? ltr(person.phone) : null, person.email].filter(Boolean).join(' · ');
+  const shown = person.displayName ?? (person.phone ? ltr(person.phone) : person.email) ?? '';
+  return (
+    <>
+      <span className={styles.avatar} aria-hidden>
+        {initials(person.displayName)}
+      </span>
+      <span className={styles.personText}>
+        <span className={styles.personName}>
+          <UserText>{shown}</UserText>
+        </span>
+        {line && line !== shown ? (
+          <span className={styles.personLine}>
+            <UserText>{line}</UserText>
+          </span>
+        ) : null}
+      </span>
+      <span className={styles.marks}>
+        {[...new Set(person.channels.map((row) => row.channel))].map((channel) => (
+          <ChannelMark key={channel} channel={channel} size={14} decorative />
+        ))}
+      </span>
+    </>
+  );
+}
+
+function Chosen({
+  person,
+  onChange,
+  disabled,
+}: {
+  readonly person: PersonHit;
+  readonly onChange: () => void;
+  readonly disabled: boolean;
+}) {
+  const t = useTranslations('inbox.newMessage');
+  return (
+    <div className={styles.chosen} data-testid="new-message-chosen">
+      <span className={styles.chosenLabel}>{t('searchLabel')}</span>
+      <span className={styles.person} data-static="">
+        <Who person={person} />
+      </span>
+      <button
+        type="button"
+        className={inbox.composerChip}
+        data-testid="new-message-change"
+        disabled={disabled}
+        onClick={onChange}
+      >
+        {t('change')}
+      </button>
+    </div>
+  );
+}
+
+function Write({
+  person,
+  onCancel,
+  onSending,
+  onSent,
+}: {
+  readonly person: PersonHit;
+  readonly onCancel: () => void;
+  readonly onSending: (sending: boolean) => void;
+  readonly onSent: (conversationId: string) => void;
+}) {
+  const t = useTranslations('inbox.newMessage');
+  const tt = useTranslations('inbox.composer.template');
+  const [attempt, setAttempt] = useState(0);
+  const [reach, setReach] = useState<{
+    readonly attempt: number;
+    readonly result: ReachResult;
+  } | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [body, setBody] = useState('');
+  const [subject, setSubject] = useState('');
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [values, setValues] = useState<Readonly<Record<string, string>>>({});
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<StartRefusal | null>(null);
+  const [request, setRequest] = useState<{ readonly key: string; readonly id: string } | null>(
+    null,
+  );
+
+  const contactId = person.channels[0]!.contactId;
+  useEffect(() => {
+    let live = true;
+    void readReach(contactId)
+      .catch((): ReachResult => ({ ok: false, reason: 'failed' }))
+      .then((result) => {
+        if (live) setReach({ attempt, result });
+      });
+    return () => {
+      live = false;
+    };
+  }, [contactId, attempt]);
+
+  const result = reach?.attempt === attempt ? reach.result : null;
+  const options = result?.ok ? result.options : [];
+  const option =
+    options.find((each) => keyOf(each) === picked && sendableAs(each) !== null) ??
+    defaultOption(options);
+  const kind = option ? sendableAs(option) : null;
+  const shown = option?.templates.filter((each) => each.body !== null) ?? [];
+  const template =
+    kind === 'template' ? (shown.find((each) => each.id === templateId) ?? null) : null;
+  const askSubject = kind === 'text' && option!.needsSubject && option!.openConversationId === null;
+
+  const edit = () => setRefusal(null);
+  const choose = (next: ReachOption) => {
+    setPicked(keyOf(next));
+    setTemplateId(null);
+    setRefusal(null);
+  };
+  const chooseTemplate = (next: ReachTemplate) => {
+    setTemplateId(next.id);
+    setRefusal(null);
+    setValues(
+      Object.fromEntries(
+        next.placeholders.map((p) => [p.key, prefillValue(p, person.displayName)] as const),
+      ),
+    );
+  };
+
+  const draft = (): Draft | null => {
+    if (!option?.channelAccountId) return null;
+    const base = { contactId: option.contactId, channelAccountId: option.channelAccountId };
+    // Nothing to send until it is all written: the words, a new email's subject, every variable.
+    if (kind === 'text') {
+      if (!body.trim() || (askSubject && !subject.trim())) return null;
+      return { ...base, kind: 'text', body, subject: askSubject ? subject : null };
+    }
+    if (kind === 'template' && template) {
+      if (template.placeholders.some((p) => !values[p.key]?.trim())) return null;
+      return { ...base, kind: 'template', templateId: template.id, variables: values };
+    }
+    return null;
+  };
+
+  const send = () => {
+    const next = draft();
+    if (next === null || sending) return;
+    // The same draft keeps its id, so a second press - or a retry after a cut - sends once.
+    const key = JSON.stringify(next);
+    const id = request?.key === key ? request.id : crypto.randomUUID();
+    setRequest({ key, id });
+    setSending(true);
+    onSending(true);
+    setRefusal(null);
+    void startConversation({ ...next, requestId: id })
+      .catch((): Awaited<ReturnType<typeof startConversation>> => ({ ok: false, reason: 'failed' }))
+      .then((outcome) => {
+        if (outcome.ok) {
+          onSent(outcome.conversationId);
+          return;
+        }
+        setRefusal(outcome.reason);
+        if (WINDOW_MOVED.includes(outcome.reason)) setAttempt((n) => n + 1);
+      })
+      .finally(() => {
+        setSending(false);
+        onSending(false);
+      });
+  };
+
+  return (
+    <div className={styles.step}>
+      <p className={styles.stepLabel}>{t('where')}</p>
+      {result === null ? (
+        <p className={inbox.composerNote} role="status" data-testid="new-message-reach-loading">
+          {t('reachLoading')}
+        </p>
+      ) : !result.ok ? (
+        <p className={inbox.composerProblem} role="alert" data-testid="new-message-reach-failed">
+          {result.reason === 'forbidden'
+            ? t('reachForbidden')
+            : result.reason === 'not_found'
+              ? t('reachGone')
+              : t('reachFailed')}{' '}
+          {result.reason === 'failed' ? (
+            <button
+              type="button"
+              className={inbox.composerChip}
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              {t('retry')}
+            </button>
+          ) : null}
+        </p>
+      ) : options.length === 0 ? (
+        <p className={inbox.composerNote} role="status" data-testid="new-message-reach-none">
+          {t('reachNone')}
+        </p>
+      ) : (
+        <ul className={styles.options} data-testid="new-message-options">
+          {options.map((each) => (
+            <li key={keyOf(each)}>
+              <OptionRow
+                option={each}
+                chosen={option !== null && keyOf(option) === keyOf(each)}
+                disabled={sending}
+                onChoose={() => choose(each)}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {kind === 'text' ? (
+        <div className={styles.fields}>
+          {askSubject ? (
+            <Input
+              label={t('subject')}
+              value={subject}
+              dir={typedDir(subject)}
+              maxLength={OUTBOUND_SUBJECT_MAX}
+              disabled={sending}
+              data-testid="new-message-subject"
+              onChange={(event) => {
+                setSubject(event.target.value);
+                edit();
+              }}
+            />
+          ) : null}
+          <label className={styles.label} htmlFor="new-message-body">
+            {t('body')}
+          </label>
+          <textarea
+            id="new-message-body"
+            className={styles.body}
+            value={body}
+            dir={typedDir(body)}
+            rows={5}
+            maxLength={OUTBOUND_BODY_MAX}
+            disabled={sending}
+            data-testid="new-message-body"
+            onChange={(event) => {
+              setBody(event.target.value);
+              edit();
+            }}
+          />
+        </div>
+      ) : kind === 'template' ? (
+        shown.length === 0 ? (
+          <p className={inbox.composerNote} data-testid="new-message-templates-unshown">
+            {option!.templates.length > 0 ? t('templatesUnshown') : tt('none')}
+          </p>
+        ) : (
+          <div className={styles.fields}>
+            <p className={styles.stepLabel}>{tt('title')}</p>
+            <ul className={inbox.templateList} data-testid="new-message-templates">
+              {shown.map((each) => (
+                <li key={each.id}>
+                  <button
+                    type="button"
+                    className={inbox.composerChip}
+                    data-testid={`new-message-template-${each.id}`}
+                    aria-pressed={template?.id === each.id}
+                    disabled={sending}
+                    onClick={() => chooseTemplate(each)}
+                  >
+                    <UserText>{each.name}</UserText>
+                    {each.language ? ` · ${each.language}` : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {template === null ? null : (
+              <>
+                <p className={inbox.templatePreviewLabel}>{tt('preview')}</p>
+                <p className={inbox.templatePreview} data-testid="new-message-template-preview">
+                  {template.headerType === 'TEXT' && template.headerContent ? (
+                    <>
+                      <strong>
+                        <UserText>{fillTemplate(template.headerContent, values)}</UserText>
+                      </strong>
+                      {'\n'}
+                    </>
+                  ) : null}
+                  <UserText>{fillTemplate(template.body ?? '', values)}</UserText>
+                  {template.footer ? (
+                    <span className={inbox.templateFooter}>
+                      <UserText>{template.footer}</UserText>
+                    </span>
+                  ) : null}
+                </p>
+                {template.placeholders.map((p) => (
+                  <label key={p.key} className={inbox.templateField}>
+                    <span>{tt('field', { key: p.key })}</span>
+                    <input
+                      type="text"
+                      dir={typedDir(values[p.key] ?? '')}
+                      data-testid={`new-message-var-${p.key}`}
+                      value={values[p.key] ?? ''}
+                      disabled={sending}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setValues((now) => ({ ...now, [p.key]: value }));
+                        edit();
+                      }}
+                    />
+                  </label>
+                ))}
+              </>
+            )}
+          </div>
+        )
+      ) : null}
+
+      {kind !== null && option?.openConversationId === null ? (
+        <p className={inbox.composerNote} data-testid="new-message-owned">
+          {t('owned')}
+        </p>
+      ) : null}
+
+      {refusal ? (
+        <p className={inbox.composerProblem} role="alert" data-testid="new-message-refused">
+          {t(`error.${WINDOW_MOVED.includes(refusal) ? 'window' : refusal}`)}
+        </p>
+      ) : null}
+
+      <div className={styles.actions}>
+        <Button
+          variant="ghost"
+          onClick={onCancel}
+          disabled={sending}
+          data-testid="new-message-cancel"
+        >
+          {t('cancel')}
+        </Button>
+        <Button
+          variant="primary"
+          onClick={send}
+          disabled={sending || draft() === null}
+          data-testid="new-message-send"
+        >
+          {sending ? t('sending') : t('send')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function OptionRow({
+  option,
+  chosen,
+  disabled,
+  onChoose,
+}: {
+  readonly option: ReachOption;
+  readonly chosen: boolean;
+  readonly disabled: boolean;
+  readonly onChoose: () => void;
+}) {
+  const t = useTranslations('inbox.newMessage');
+  const names = useTranslations('channels.name');
+  const format = useFormatter();
+  const channel = names.has(option.channel) ? names(option.channel) : names('other');
+  const can = sendableAs(option) !== null;
+  const until = option.window?.closesAt
+    ? format.dateTime(new Date(option.window.closesAt), {
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      })
+    : null;
+  const status =
+    option.refusal === 'OPTED_OUT'
+      ? t('status.optedOut')
+      : option.refusal === 'BROWSER_ONLY'
+        ? t('status.browserOnly')
+        : option.refusal === 'NO_CONNECTED_ACCOUNT'
+          ? t('status.noAccount', { channel })
+          : option.refusal !== null || option.mode === null
+            ? t('status.unknown')
+            : option.mode === 'template_only'
+              ? t('status.templateOnly')
+              : option.mode === 'closed'
+                ? t('status.closed', { channel })
+                : until === null
+                  ? null
+                  : option.window?.humanAgent
+                    ? t('status.humanAgentUntil', { until })
+                    : t('status.freeUntil', { until });
+  return (
+    <button
+      type="button"
+      className={styles.option}
+      data-testid={`new-message-option-${option.contactId}-${option.channelAccountId ?? 'none'}`}
+      aria-pressed={chosen}
+      data-can={can ? '' : undefined}
+      disabled={disabled || !can}
+      onClick={onChoose}
+    >
+      <ChannelMark channel={option.channel} size={16} decorative />
+      <span className={styles.optionText}>
+        <span className={styles.optionName}>
+          {channel}
+          {option.accountName ? (
+            <>
+              {' · '}
+              <UserText>{option.accountName}</UserText>
+            </>
+          ) : null}
+        </span>
+        <span className={styles.optionLine}>{t('optionTo', { address: ltr(option.address) })}</span>
+        {status ? (
+          <span className={styles.optionStatus} data-testid="new-message-option-status">
+            {status}
+          </span>
+        ) : null}
+        {can && option.openConversationId ? (
+          <span className={styles.optionStatus}>{t('status.continues')}</span>
+        ) : null}
+      </span>
+    </button>
+  );
+}
