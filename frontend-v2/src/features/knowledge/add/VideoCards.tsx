@@ -400,7 +400,7 @@ function ProductSearch({
             <li key={each.productId}>
               <button
                 type="button"
-                className={styles.sourceOpen}
+                className={styles.videoPick}
                 onClick={() => onPick(each)}
                 data-testid={`video-product-pick-${each.productId}`}
               >

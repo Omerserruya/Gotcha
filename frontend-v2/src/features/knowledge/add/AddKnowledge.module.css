@@ -460,18 +460,17 @@
   }
 
   /*
-   * Video v2's cards (06.12): a thumbnail, the name and its status on one line, the form under it when open. The
-   * list scrolls inside the sheet like the other source lists, taller: a card is two lines.
+   * Video v2's cards (06.12): a thumbnail, the name and its status on one line, the form under it when open.
+   * ★ No scroller of its own, unlike the other source lists: an open card is ~550px, and inside a capped list it
+   *   was clipped and scrolled inside the sheet's own scroll (local shots, 06.12). The sheet's body scrolls.
    */
   .videoCards {
     display: flex;
     flex-direction: column;
     gap: var(--space-8);
-    max-block-size: 420px;
     margin: 0;
     padding: 0;
     list-style: none;
-    overflow-y: auto;
   }
 
   .videoCard {
@@ -509,6 +508,12 @@
     min-inline-size: 0;
   }
 
+  /* Each line hugs the start: the length and size are an ltr run and would otherwise stretch and sit at the far end. */
+  .videoText > * {
+    align-self: flex-start;
+    max-inline-size: 100%;
+  }
+
   .videoName {
     overflow: hidden;
     font-size: var(--font-size-label);
@@ -537,9 +542,31 @@
     gap: var(--space-8);
   }
 
+  /* A refusal sits under the fields it is about, not centred like the sheet's own problems. */
+  .videoForm > .problem {
+    align-self: flex-start;
+  }
+
+  /* The same as the Input primitive's label, so the textarea's name reads like the fields under it. */
   .videoLabel {
-    font-size: var(--font-size-caption);
-    color: var(--text-body);
+    font-size: var(--font-size-label);
+    color: var(--text-subtle);
+  }
+
+  /* A product found by search: an option to press, not a caption. */
+  .videoPick {
+    padding: var(--space-4) 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: var(--font-size-label);
+    color: var(--text-primary);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .videoPick:hover {
+    text-decoration: underline;
   }
 
   .videoProduct {
