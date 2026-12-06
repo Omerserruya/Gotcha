@@ -364,8 +364,13 @@
           "title": "On the WhatsApp Business app",
           "body": "Keep using the app on your phone - conversations show up in both places. GOTCHA can import up to 6 months of history to learn from."
         },
+        "other_provider": {
+          "title": "With another provider (Glassix, etc.)",
+          "body": "The number stays where it is and is shared with GOTCHA. Conversations carry on, you can remove the old provider later, and the history can be imported.",
+          "help": "About a number with another provider (opens in a new tab)"
+        },
         "new": {
-          "title": "Not on WhatsApp yet, or with another provider",
+          "title": "Not on WhatsApp yet",
           "body": "The number moves fully to GOTCHA and can't be used in the app afterwards. There's no history to import."
         },
         "note": "A Meta window opens. Finish there and you'll land back here to pick the number.",
