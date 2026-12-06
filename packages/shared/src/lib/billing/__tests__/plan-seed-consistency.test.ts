@@ -64,11 +64,14 @@ describe("seed catalog - advertised capacity matches the allocation", () => {
     expect(e.voice.estimatedMonthly).toBe(0);
   });
 
-  it("AI Workforce base: 2,000 credits is 10 chats a business day, and no voice", () => {
+  it("AI Workforce base: 1,250 credits a month, all chat, and no voice (v4)", () => {
     const p = plan("ai_workforce");
+    expect(p.includedCredits).toBe(1250);
+    expect(p.baseChatCredits).toBe(1250);
     const e = estimatePlanCapacity({ chatCredits: p.baseChatCredits, voiceCredits: p.baseVoiceCredits, ratios: RATIOS });
-    expect(e.chat.estimatedDaily).toBe(10);
-    expect(e.voice.estimatedDaily).toBe(0);
+    // A monthly estimate from credits over the ratio, never a per-day promise.
+    expect(e.chat.estimatedMonthly).toBeCloseTo(1250 / RATIOS.chatCreditsPerEstimatedConversation, 6);
+    expect(e.voice.estimatedMonthly).toBe(0);
   });
 
   it("AI Voice base funds BOTH 10 chats and 10 calls a business day", () => {
@@ -108,13 +111,25 @@ describe("seed catalog - chat volume options", () => {
     expect(def.additionalCredits).toBe(0);
   });
 
+  // Omer 2026-12-06: the add-ons keep their prices and the credits they add.
+  // There is no "conversations a day" any more; an option is an amount of credits.
+  it("keeps every add-on's credits and price exactly as in v3", () => {
+    expect(CHAT_OPTIONS.map((o) => [o.key, o.additionalCredits, o.additionalPrice])).toEqual([
+      ["chat_10", 0, "0.00"],
+      ["chat_25", 3000, "79.00"],
+      ["chat_50", 8000, "179.00"],
+      ["chat_100", 18000, "349.00"],
+      ["chat_200", 38000, "649.00"],
+    ]);
+  });
+
   it.each(CHAT_OPTIONS.map((o) => [o.key, o] as const))(
-    "%s delivers exactly its advertised daily volume",
+    "%s is described by its monthly credits, base plus add-on",
     (_key, o) => {
       const total = base + o.additionalCredits;
       const e = estimateChannel(total, RATIOS.chatCreditsPerEstimatedConversation, RATIOS.businessDaysPerMonth);
-      expect(e.estimatedDaily).toBe(o.dailyVolume);
-      expect(e.estimatedMonthly).toBe(o.dailyVolume * RATIOS.businessDaysPerMonth);
+      expect(e.allocatedCredits).toBe(total);
+      expect(e.estimatedMonthly).toBeCloseTo(total / RATIOS.chatCreditsPerEstimatedConversation, 6);
     },
   );
 

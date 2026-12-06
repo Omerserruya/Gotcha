@@ -131,8 +131,12 @@ export const PLANS: PlanSeed[] = [
     descriptionEn: "Add AI employees that handle conversations, and a copilot for your team.",
     descriptionHe: "הוספת עובדי AI שמטפלים בשיחות, וקופיילוט לצוות שלך.",
     monthlyPriceUsd: "499.00",
-    includedCredits: 2000,
-    baseChatCredits: 2000,
+    // 1,250 a month (v4, Omer 2026-12-06). Credits last as long as they last; the
+    // pricing page shows about how many conversations a month they cover, never a
+    // per-day count. Existing environments get v4 by publishing a version, not by
+    // re-seeding: see org-creation-plan/PLAN.md section 2.
+    includedCredits: 1250,
+    baseChatCredits: 1250,
     baseVoiceCredits: 0,
     features: [...CORE_FEATURES, ...WORKFORCE_FEATURES],
     limits: {
@@ -190,6 +194,9 @@ export const PLANS: PlanSeed[] = [
 // ── Volume options ──────────────────────────────────────────────────────────
 // `additionalCredits` is what the option ADDS to the plan's base allowance.
 // `additionalPrice` is a fixed commercial price, not a derived formula.
+// `dailyVolume` is the option's key and ordering only. It is NOT a promise of
+// conversations a day and is not derived from the credits: the amount an option
+// adds is `additionalCredits`, at `additionalPrice`, unchanged since v3.
 
 export interface VolumeSeed {
   key: string;
