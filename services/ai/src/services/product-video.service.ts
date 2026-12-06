@@ -314,7 +314,7 @@ export function validLink(v: unknown): string | null {
  * A video in the folder only; a product only from the store's index.
  */
 export async function saveVideoEntry(tenantId: string, fileId: string, input: { description?: unknown; whenToSend?: unknown; link?: unknown; productRef?: unknown }): Promise<VideoCard> {
-  if (!/^[A-Za-z0-9_-]{5,200}$/.test(fileId)) throw new VideoEntryError("file_invalid");
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(fileId)) throw new VideoEntryError("file_invalid");
   const integ = await db.findIntegration(tenantId);
   const m = (integ?.config?.videos ?? null) as VideoManifest | null;
   const file = m && m.folderId === integ?.config?.videoFolderId ? m.files.find((f) => f.fileId === fileId) ?? null : null;
