@@ -14,6 +14,7 @@ export type {
   ChannelCredentials,
   InboundAdapter,
   OutboundAdapter,
+  OutboundSendOptions,
   ProviderSendError,
 } from "./types";
 

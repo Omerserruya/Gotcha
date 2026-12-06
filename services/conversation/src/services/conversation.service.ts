@@ -1,14 +1,15 @@
 // A pure module by its own path, so the many tests that mock "@chatcenter/shared" keep the real rule.
 import { irrelevantWhere, notIrrelevantWhere, withRelevance, RELEVANCE_OVERRIDES, RELEVANCE_CATEGORY_VALUES, type ConversationRelevanceView } from "@chatcenter/shared/src/lib/conversation-relevance";
-import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
+import { getInternalServiceKey, readDurableSetting, recordHandover, employeeForChannel, waitingForPersonClause, aiHoldsClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
 import { randomUUID } from "crypto";
 import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
+import { withIdentity } from "../lib/socket-bridge";
 import { visibilityClause } from "../lib/conversation-visibility";
 // The handler's queue clause, deep-imported from its import-free file (as the visibility rule is).
 import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
-import { unreadStates } from "../lib/unread-state";
+import { unreadStates, unreadConversationIds } from "../lib/unread-state";
 import { waitingSinceFor } from "../lib/waiting-since";
 import { continuedFromFor, mergedAwayWhere, type ContinuedFrom } from "../lib/merged-thread";
 import * as messageService from "./message.service";
@@ -127,6 +128,8 @@ export interface ConversationFilters {
    * caller that does not send it sees exactly what it saw before (2026-11-17).
    */
   hideIrrelevant?: boolean;
+  /** Only the conversations unread for the viewer (userId), by the unread rule (lib/unread-state). */
+  unread?: boolean;
   /**
    * A period in the workspace's days (YYYY-MM-DD, `to` inclusive): the
    * conversations STARTED in it, cut at the business-hours time zone's
@@ -192,7 +195,8 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     where.AND = where.AND || [];
     where.AND.push({
       OR: [
-        { handledBy: null },
+        // Unowned and no AI employee taking it (an assigned one is GOTCHA's: aiHoldsClause).
+        { handledBy: null, assignedAiAgentId: null },
         { handledBy: { notIn: AUTOMATED_HANDLERS } },
         { isHandedOver: true },
         { assignedAgentId: { not: null } },
@@ -205,12 +209,10 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     // latch. A conversation failing any of them has a human on it and does
     // not belong in a section whose whole promise is "nobody is waiting on
     // you for these".
+    // Also an AI employee assigned whose first turn has not finished (aiHoldsClause, 2026-11-24): the row is the AI's
+    // from the moment the playbook hands it over, not only once the turn wrote handledBy.
     where.AND = where.AND || [];
-    where.AND.push({
-      handledBy: { in: AUTOMATED_HANDLERS },
-      isHandedOver: false,
-      assignedAgentId: null,
-    });
+    where.AND.push(aiHoldsClause());
     // The section is a live view, not an archive. Without this a closed AI
     // chat sits in it forever, since the caller passes no status.
     if (!status) where.status = { not: "CLOSED" };
@@ -219,7 +221,9 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     where.AND = where.AND || [];
     where.AND.push({
       OR: [
-        { handledBy: null },
+        // Unowned with no AI employee taking it; or one a person claimed before the AI's turn finished.
+        { handledBy: null, assignedAiAgentId: null },
+        { handledBy: null, assignedAgentId: { not: null } },
         { handledBy: "human" },
         { isHandedOver: true },
       ],
@@ -276,6 +280,13 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
         { customerName: { contains: search, mode: "insensitive" } },
       ],
     });
+  }
+  // "לא נקראו" (2026-11-26, Omer): only what is unread for THIS viewer. With no viewer, nothing: a filter that cannot
+  // be applied never shows everything under its name.
+  if (filters.unread) {
+    const ids = filters.userId ? await unreadConversationIds(tenantId, filters.userId) : [];
+    where.AND = where.AND || [];
+    where.AND.push({ id: { in: ids } });
   }
   return where;
 }
@@ -459,7 +470,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
     }),
     // What may be sent now (B7), one query for the page. null if unreadable.
     // Through a promise so even a synchronous throw stays decoration.
-    Promise.resolve().then(() => replyWindowsFor(tenantId, rows.map((c) => c.id))).catch((err) => {
+    Promise.resolve().then(() => replyWindowsFor(tenantId, rows.map((c) => c.id), undefined, undefined, { human: true })).catch((err) => {
       console.warn("[conversations] reply windows unavailable:", (err as Error)?.message);
       return new Map<string, ReplyWindow>();
     }),
@@ -765,8 +776,18 @@ export async function release(tenantId: string, conversationId: string) {
 export async function returnToAi(tenantId: string, conversationId: string) {
   const conversation = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId } });
   if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
-  if (!(conversation as any).assignedAiAgentId) {
-    throw Object.assign(new Error("No AI employee is bound to this conversation"), { status: 409 });
+  // No employee on it (2026-11-26, prod Alea: 9 of 28 WhatsApp conversations, most opened from the business's phone or
+  // taken by a person before any AI turn): the one the channel's routing hands such a conversation to, else the
+  // department's or the workspace's only active employee. Refused only when no employee covers the channel.
+  let assignedAiAgentId: string | null = (conversation as any).assignedAiAgentId ?? null;
+  let assignedVia: string | null = null;
+  if (!assignedAiAgentId) {
+    const found = await employeeForChannel(tenantId, String((conversation as any).channel ?? ""), (conversation as any).departmentId ?? null, prisma);
+    if (!found) {
+      throw Object.assign(new Error("No AI employee covers this conversation's channel"), { status: 409, code: "no_ai_employee_for_channel" });
+    }
+    assignedAiAgentId = found.aiAgentId;
+    assignedVia = found.via;
   }
 
   await recordHandover({
@@ -774,8 +795,14 @@ export async function returnToAi(tenantId: string, conversationId: string) {
     conversationId,
     to: "ai_agent",
     reason: "return_to_ai",
-    data: { assignedAgentId: null, isHandedOver: false, status: "OPEN" },
+    data: {
+      assignedAgentId: null,
+      isHandedOver: false,
+      status: "OPEN",
+      ...(assignedVia ? { assignedAiAgentId } : {}),
+    },
   });
+  if (assignedVia) console.log(`[return-to-ai] conversation=${conversationId} employee=${assignedAiAgentId} via=${assignedVia}`);
   const updated = await prisma.conversation.findUniqueOrThrow({
     where: { id: conversationId },
     include: { assignedAgent: { select: { id: true, name: true, email: true } } },
@@ -1081,8 +1108,15 @@ export async function getHistoryByCustomerExternalId(
   });
 }
 
-function emitToTenant(tenantId: string, event: string, data: any) {
-  try { getIO().to(`tenant:${tenantId}`).emit(event, data); } catch {}
+/**
+ * The direct emit carries the frame's identity too (2026-12-01, I3: a customer had to refresh to see the list move):
+ * the client drops a frame it cannot attribute to its workspace, and only the bus copy got tenantId (socket-bridge
+ * withIdentity), so a bus that failed or lagged left the list stale. Exported for the test.
+ */
+export function emitToTenant(tenantId: string, event: string, data: any) {
+  const frame = { event, tenantId, data: data && typeof data === "object" && !Array.isArray(data) ? { ...data } : data };
+  withIdentity(frame);
+  try { getIO().to(`tenant:${tenantId}`).emit(event, frame.data); } catch {}
   publishEvent({ event, tenantId, data }).catch(() => {});
 }
 

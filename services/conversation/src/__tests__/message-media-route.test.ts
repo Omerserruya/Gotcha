@@ -248,6 +248,8 @@ describe("★ public signed route", () => {
     expect(r.status).toBe(200);
     expectServed(r);
     expect(r.headers["content-disposition"]).toBeUndefined();
+    // Drawn on the merchant's own site by the chat widgets (2026-12-02).
+    expect(r.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     const doc = await get("m_html", signed("m_html"));
     expect(doc.status).toBe(200);
     expect(doc.headers["content-disposition"]).toBe("attachment");

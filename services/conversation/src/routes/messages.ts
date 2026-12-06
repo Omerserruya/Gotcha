@@ -234,6 +234,8 @@ router.post("/:conversationId/messages", validate(sendMessageSchema), async (req
       body,
       messageType: messageType || "text",
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       // The PROVIDER's id, not ours. This is what the channel needs to render
       // the quote on the customer's phone.
@@ -272,16 +274,35 @@ async function usableTemplates(tenantId: string, conversation: { channel: string
   });
 }
 
+/**
+ * The template the number reopens a conversation with (Omer I4, 2026-12-01): its own setting
+ * (channelAccount.platformMeta.reopenTemplateId) when that template is still usable here, else GOTCHA's own reopen
+ * template (gotcha_reopen, in the conversation's language first), else none. The picker starts on it.
+ */
+export async function reopenDefault(tenantId: string, conversation: { channelAccountId: string | null; detectedLocale?: string | null }, templates: Array<{ id: string; name: string; language: string }>): Promise<string | null> {
+  if (!templates.length) return null;
+  const account: any = conversation.channelAccountId
+    ? await prisma.channelAccount.findFirst({ where: { id: conversation.channelAccountId, tenantId }, select: { platformMeta: true } }).catch(() => null)
+    : null;
+  const chosen = typeof account?.platformMeta?.reopenTemplateId === "string" ? account.platformMeta.reopenTemplateId : null;
+  if (chosen && templates.some((t) => t.id === chosen)) return chosen;
+  const own = templates.filter((t) => t.name === "gotcha_reopen");
+  const lang = String(conversation.detectedLocale ?? "").slice(0, 2).toLowerCase();
+  return (own.find((t) => String(t.language).toLowerCase().startsWith(lang) && lang) ?? own[0])?.id ?? null;
+}
+
 router.get("/:conversationId/reply-templates", async (req: Request, res: Response) => {
   try {
     const conversation = await prisma.conversation.findFirst({
       where: { id: req.params.conversationId as string, tenantId: req.tenantId! },
-      select: { channel: true, channelAccountId: true },
+      select: { channel: true, channelAccountId: true, detectedLocale: true } as any,
     });
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     const templates = await usableTemplates(req.tenantId!, conversation as any);
+    const defaultTemplateId = await reopenDefault(req.tenantId!, conversation as any, templates as any[]);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
+      defaultTemplateId,
       data: templates.map((t: any) => ({
         id: t.id,
         name: t.name,
@@ -379,14 +400,22 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     if (!found) { res.status(404).json({ error: "Conversation not found" }); return; }
     const conversation = await ensureChannelAccount(found);
     if (!conversation.channelAccount) { res.status(400).json({ error: "Channel not configured" }); return; }
+    const channel = conversation.channel || "WHATSAPP";
+    // Browser-delivered channels (2026-12-02, Omer: an agent's image into the website chat was refused with
+    // "Channel not configured"): a webchat account's credentials are the widget's config, with no access token,
+    // and there is no provider to call. As in the text route, the row IS the delivery: written SENT, it reaches
+    // the visitor over the visitor socket (signed link) and on her next read. No reply window, no queue.
+    const browserDelivered = channel === "WEBCHAT" || channel === "SHOPIFY_LIVE_CHAT";
 
-    const rawCreds = conversation.channelAccount.credentials;
-    const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
-    if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
+    if (!browserDelivered) {
+      const rawCreds = conversation.channelAccount.credentials;
+      const creds = typeof rawCreds === "string" ? decryptCredentials(rawCreds) : (rawCreds as any);
+      if (!creds?.accessToken) { res.status(400).json({ error: "Channel not configured" }); return; }
 
-    // The window first: a refused send stores no file and no row (B7).
-    const refused = await replyWindowRefusal(conversation as any);
-    if (refused) { res.status(refused.status).json(refused.body); return; }
+      // The window first: a refused send stores no file and no row (B7).
+      const refused = await replyWindowRefusal(conversation as any);
+      if (refused) { res.status(refused.status).json(refused.body); return; }
+    }
 
     // Parse multipart form data manually using built-in approach
     const contentType = req.headers["content-type"] || "";
@@ -437,7 +466,6 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
     fs.writeFileSync(filePath, fileBuffer);
 
     const mediaUrl = `${UPLOADS_BASE_URL}/${savedName}`;
-    const channel = conversation.channel || "WHATSAPP";
 
     // The job carries the STORED path, never a public /api/uploads link: the
     // outgoing worker signs a short-lived /api/media/s link at send time
@@ -447,6 +475,28 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
 
     // A person sent it: the AI stops here until it is returned (human_replied).
     await takeOverOnHumanReply(req.tenantId!, conversation as any, req.user as any, messageType);
+
+    if (browserDelivered) {
+      const reopen = reopenOnSend(conversation, req.user as any);
+      if (reopen) await applyReopenOnSend(req.tenantId!, conversationId, reopen);
+      // create() emits message:new to the inbox and on the bus; the visitor relay signs the media for the widget.
+      const message = await messageService.create({
+        tenantId: req.tenantId!,
+        conversationId,
+        direction: "OUTBOUND",
+        body: caption || "",
+        messageType,
+        channel,
+        senderName: req.user!.email,
+        mediaUrl,
+        fileName: originalName,
+        metadata: { media: uploadMediaFacts(mimeType, (fileBuffer as Buffer).length, originalName) },
+        status: "SENT",
+      });
+      await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date(), updatedAt: new Date() } });
+      res.status(201).json({ data: message });
+      return;
+    }
 
     const message = await messageService.create({
       tenantId: req.tenantId!,
@@ -470,6 +520,8 @@ router.post("/:conversationId/messages/media", async (req: Request, res: Respons
       body: caption || "",
       messageType,
       senderName: req.user!.email,
+      // Typed by a person in the inbox: may use Meta's Human Agent window (Instagram, Messenger; HUMAN_AGENT_TAG).
+      humanAgent: true,
       messageId: message.id,
       mediaUrl,
       publicBaseUrl,

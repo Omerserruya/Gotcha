@@ -134,6 +134,19 @@ async function deleteMetaTemplate(wabaId: string, accessToken: string, name: str
   return { ok: res.ok, status: res.status, data };
 }
 
+/** Meta's refusal as the screen shows it: its own words (error_user_msg, else message), verbatim, with its codes. */
+export function metaRefusal(data: any): { error: "meta_error"; message: string; metaCode: number | null; metaSubcode: number | null } {
+  const e = data?.error ?? {};
+  return { error: "meta_error", message: String(e.error_user_msg || e.message || "Meta refused the request."), metaCode: typeof e.code === "number" ? e.code : null, metaSubcode: typeof e.error_subcode === "number" ? e.error_subcode : null };
+}
+
+/** Edit a template already at Meta (POST /{template-id}): its components, and its category when it changed. */
+async function editMetaTemplate(accessToken: string, metaTemplateId: string, payload: { components: any[]; category?: string }) {
+  const res = await fetch(`${FB_API_URL}/${encodeURIComponent(metaTemplateId)}`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const data: any = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 function normalizeMetaName(raw: string): string {
   return (raw || "")
     .toLowerCase()
@@ -698,6 +711,42 @@ router.patch("/:id", authenticate, resolveTenant, requireActiveTenant(), require
       if (nextBody !== (data.body ?? existing.body)) data.body = nextBody;
     }
 
+    // A template already at Meta is edited there first (Omer I5, 2026-12-01): its name and language are Meta's key
+    // and cannot change; its content goes to POST /{template-id}; a refusal answers 422 with Meta's own words and
+    // changes nothing here. An accepted edit goes back to review (PENDING_APPROVAL; the status webhook follows).
+    const atMeta = existing.channel === "WHATSAPP" && !!existing.metaTemplateId && ["APPROVED", "REJECTED"].includes(String(existing.status));
+    const CONTENT = ["body", "category", "headerType", "headerContent", "footer", "buttons", "variables"] as const;
+    const changes = (k: string) => k in data && JSON.stringify(data[k]) !== JSON.stringify((existing as any)[k]);
+    // In review at Meta: its content cannot change here without leaving Meta's copy behind.
+    if (existing.channel === "WHATSAPP" && existing.metaTemplateId && String(existing.status) === "PENDING_APPROVAL" && CONTENT.some(changes)) {
+      res.status(409).json({ error: "template_in_review", message: "Meta is reviewing this template. Edit it once Meta has approved or rejected it." });
+      return;
+    }
+    if (atMeta && CONTENT.some(changes)) {
+      if (changes("name") || changes("language")) {
+        res.status(422).json({ error: "template_locked_field", message: "A template already at Meta keeps its name and language. Create a new template to change them." });
+        return;
+      }
+      const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
+      if ("error" in resolved) { res.status(409).json({ error: "no_whatsapp_channel", message: resolved.error }); return; }
+      const next: any = { ...existing, ...data };
+      let mediaHeaderHandle: string | null = null;
+      if (next.headerType && next.headerType !== "NONE" && next.headerType !== "TEXT") {
+        mediaHeaderHandle = await uploadMediaForTemplateExample(String(next.headerContent || "").trim(), resolved.accessToken);
+        if (!mediaHeaderHandle) { res.status(400).json({ error: "Failed to upload example media to Meta. Verify the URL is publicly reachable and the file format is supported." }); return; }
+      }
+      let edit: { ok: boolean; status: number; data: any };
+      try {
+        edit = await editMetaTemplate(resolved.accessToken, String(existing.metaTemplateId), { components: buildMetaComponents(next, mediaHeaderHandle), ...(changes("category") ? { category: String(next.category).toUpperCase() } : {}) });
+      } catch (metaErr: any) {
+        console.error("[edit template] Meta edit threw:", metaErr?.message ?? metaErr);
+        res.status(502).json({ error: "meta_unreachable", message: "Meta could not be reached. Nothing was changed; try again." });
+        return;
+      }
+      if (!edit.ok) { res.status(422).json(metaRefusal(edit.data)); return; }
+      data.status = "PENDING_APPROVAL";
+    }
+
     const template = await prisma.messageTemplate.update({
       where: { id: existing.id },
       data,
@@ -725,30 +774,34 @@ router.delete("/:id", authenticate, resolveTenant, requireActiveTenant(), requir
       return;
     }
 
+    // Meta first (Omer I6, 2026-12-01): a refusal there answers 422 with Meta's own words and changes nothing here
+    // (the template and its broadcasts stay); Meta's 404 (already gone there) goes on with the delete.
+    let metaDeleteResult: any = null;
+    if (existing.channel === "WHATSAPP" && existing.status !== "DRAFT") {
+      const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
+      if (!("error" in resolved)) {
+        let del: { ok: boolean; status: number; data: any };
+        try {
+          del = await deleteMetaTemplate(resolved.wabaId, resolved.accessToken, normalizeMetaName(existing.name), existing.metaTemplateId);
+        } catch (metaErr: any) {
+          console.error("[delete template] Meta delete threw:", metaErr?.message ?? metaErr);
+          res.status(502).json({ error: "meta_unreachable", message: "Meta could not be reached. Nothing was deleted; try again." });
+          return;
+        }
+        metaDeleteResult = { ok: del.ok, status: del.status };
+        if (!del.ok && del.status !== 404) {
+          res.status(422).json(metaRefusal(del.data));
+          return;
+        }
+      }
+    }
+
     // Unlink broadcasts before deleting
     if (broadcastCount > 0) {
       await prisma.broadcast.updateMany({
         where: { tenantId: req.tenantId! as string, templateId: existing.id },
         data: { templateId: null },
       });
-    }
-
-    // Cascade delete on Meta for WhatsApp templates that have been submitted
-    let metaDeleteResult: any = null;
-    if (existing.channel === "WHATSAPP" && existing.status !== "DRAFT") {
-      try {
-        const resolved = await resolveWabaCreds(req.tenantId! as string, existing);
-        if (!("error" in resolved)) {
-          const metaName = normalizeMetaName(existing.name);
-          const del = await deleteMetaTemplate(resolved.wabaId, resolved.accessToken, metaName, existing.metaTemplateId);
-          metaDeleteResult = { ok: del.ok, status: del.status };
-          if (!del.ok && del.status !== 404) {
-            console.warn("[delete template] Meta delete non-ok:", del.status, del.data);
-          }
-        }
-      } catch (metaErr) {
-        console.error("[delete template] Meta delete threw:", metaErr);
-      }
     }
 
     await prisma.messageTemplate.delete({ where: { id: existing.id } });

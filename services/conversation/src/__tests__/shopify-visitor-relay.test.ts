@@ -192,6 +192,11 @@ describe("relayConversationState", () => {
     expect(JSON.stringify(H.emit.mock.calls[0][1])).not.toContain("should not travel");
   });
 
+  it("★ tells the web chat too (2026-11-28, Teva: the bot's hand-over never reached it)", () => {
+    relayConversationState({ event: "conversation:updated", tenantId: "t1", data: { id: "conv9", channel: "WEBCHAT", status: "WAITING", isHandedOver: true } } as any);
+    expect(H.emit).toHaveBeenCalledWith("visitor:conversation", { conversationId: "conv9", status: "WAITING", isHandedOver: true });
+  });
+
   it("ignores other channels", () => {
     relayConversationState({
       event: "conversation:updated",
@@ -253,5 +258,17 @@ describe("★ web chat: WooCommerce cards ride the push exactly as the poll proj
     H.integration.current = null;
     await relayToVisitor(webEvent(payload()) as any);
     expect(H.emit.mock.calls.at(-1)![1].message).toMatchObject({ body: "Product 41 - 100 ILS", commerce: null });
+  });
+});
+
+describe("★ quick replies ride the push as the poll gives them (2026-12-03, async parity)", () => {
+  beforeEach(() => { H.conversation.current = { channelAccountId: "ca_web" }; H.integration.current = null; });
+  it("web chat: the bot's options go, re-checked; no metadata; none, no field", async () => {
+    await relayToVisitor(event({ data: { channel: "WEBCHAT" }, message: { channel: "WEBCHAT", direction: "OUTBOUND", messageType: "text", body: "איזה סגנון?", metadata: { source: "ai_bot", quickReplies: ["סניקרס", " מגפיים ", 4] } } }) as any);
+    const sent = H.emit.mock.calls.at(-1)![1].message;
+    expect(sent.quickReplies).toEqual(["סניקרס", "מגפיים"]);
+    expect(sent).not.toHaveProperty("metadata");
+    await relayToVisitor(event({ data: { channel: "WEBCHAT" }, message: { channel: "WEBCHAT", direction: "OUTBOUND", messageType: "text", body: "שלום", metadata: { source: "agent", quickReplies: ["א", "ב"] } } }) as any);
+    expect(H.emit.mock.calls.at(-1)![1].message).not.toHaveProperty("quickReplies");
   });
 });

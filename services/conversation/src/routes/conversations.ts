@@ -95,6 +95,8 @@ router.get("/", async (req: Request, res: Response) => {
       excludeClosed: excludeClosed === "true",
       view: view === "queue" ? "queue" : view === "open" ? "open" : view === "irrelevant" ? "irrelevant" : undefined,
       hideIrrelevant: req.query.hideIrrelevant === "true",
+      // "לא נקראו": only the conversations unread for the requesting person (2026-11-26).
+      unread: req.query.unread === "true",
       // Present-but-invalid is refused (400), not ignored: a link that says
       // "this week" must never open every conversation.
       from: from === undefined ? undefined : String(from),
@@ -231,7 +233,7 @@ router.get("/:id", async (req: Request, res: Response) => {
     if (!conversation) { res.status(404).json({ error: "Conversation not found" }); return; }
     // What may be sent now (B7): free text, a template only, or nothing.
     // null if it cannot be read; the send routes still decide.
-    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id])).catch((err: any) => {
+    const windows = await Promise.resolve().then(() => replyWindowsFor(req.tenantId!, [conversation.id], undefined, undefined, { human: true })).catch((err: any) => {
       console.warn("[conversations] reply window unavailable:", err?.message);
       return new Map();
     });
@@ -267,7 +269,7 @@ router.post("/:id/return-to-ai", async (req: Request, res: Response) => {
     const conversation = await conversationService.returnToAi(req.tenantId!, req.params.id as string);
     res.json({ data: conversation });
   } catch (err: any) {
-    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI" });
+    res.status(err.status || 500).json({ error: err.message || "Failed to return conversation to AI", ...(err.code ? { code: err.code } : {}) });
   }
 });
 

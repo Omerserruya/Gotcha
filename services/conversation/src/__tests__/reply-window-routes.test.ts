@@ -5,13 +5,14 @@
  * composer can offer a template or say why. No message row, no queued send,
  * no stored upload. The rule is packages/shared lib/reply-window.ts.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
 const H = vi.hoisted(() => ({
   prisma: {
     conversation: { findFirst: vi.fn(), update: vi.fn() },
+    channelAccount: { findFirst: vi.fn(async () => ({ platformMeta: H.platformMeta })) },
     message: { findFirst: vi.fn(), findMany: vi.fn() },
     messageTemplate: {
       // Honours what the route asks for: approved, active, WhatsApp, this number or none.
@@ -23,6 +24,7 @@ const H = vi.hoisted(() => ({
     },
   },
   templates: [] as any[],
+  platformMeta: {} as any,
   queue: { add: vi.fn() },
   messageCreate: vi.fn(async (d: any) => ({ id: "m1", ...d })),
   lastInbound: null as Date | null,
@@ -72,7 +74,7 @@ const send = (body: any = { body: "Hi again" }) => request(app).post("/api/conve
 
 beforeEach(() => {
   vi.clearAllMocks();
-  H.lastInbound = null; H.lookupFails = false; H.lookups = [];
+  H.lastInbound = null; H.lookupFails = false; H.lookups = []; H.platformMeta = {};
   const t = (id: string, over: any = {}) => ({ id, tenantId: "t1", name: `tpl_${id}`, language: "he", category: "UTILITY", channel: "WHATSAPP", channelAccountId: "ca1", status: "APPROVED", isActive: true,
     body: "Hi {{1}}, we have a reply for you", headerType: null, headerContent: null, footer: null, buttons: [{ type: "QUICK_REPLY", text: "Continue" }], variables: [{ key: "1", sample: "there" }], ...over });
   H.templates = [
@@ -158,6 +160,19 @@ describe("★ templates in a conversation", () => {
     expect(r.body.data.find((x: any) => x.id === "ok")).toMatchObject({ name: "tpl_ok", language: "he", placeholders: [{ key: "1", sample: "there" }] });
   });
 
+  it("★ the number's reopen template is the picker's default; else GOTCHA's own (the conversation's language first); else none", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("WHATSAPP"));
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBeNull();
+    H.templates.push({ ...H.templates[0], id: "gr_en", name: "gotcha_reopen", language: "en" }, { ...H.templates[0], id: "gr_he", name: "gotcha_reopen", language: "he" });
+    H.prisma.conversation.findFirst.mockResolvedValue({ ...on("WHATSAPP"), detectedLocale: "he-IL" });
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("gr_he");
+    H.platformMeta = { reopenTemplateId: "unbound" };
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("unbound");
+    // A setting no longer usable here (another number's): GOTCHA's own again.
+    H.platformMeta = { reopenTemplateId: "other_number" };
+    expect((await request(app).get("/api/conversations/c1/reply-templates")).body.defaultTemplateId).toBe("gr_he");
+  });
+
   it("not WhatsApp: an empty list", async () => {
     H.prisma.conversation.findFirst.mockResolvedValue(on("INSTAGRAM", "1031990639501705"));
     expect((await request(app).get("/api/conversations/c1/reply-templates")).body.data).toEqual([]);
@@ -187,5 +202,30 @@ describe("★ templates in a conversation", () => {
   it("Instagram: 400, templates are WhatsApp only", async () => {
     H.prisma.conversation.findFirst.mockResolvedValue(on("INSTAGRAM", "1031990639501705"));
     expect((await sendTpl({ templateId: "ok" })).body.code).toBe("TEMPLATES_WHATSAPP_ONLY");
+  });
+});
+
+describe("★ Meta's Human Agent window (HUMAN_AGENT_TAG on, 2026-12-01)", () => {
+  beforeEach(() => { process.env.HUMAN_AGENT_TAG = "on"; });
+  afterEach(() => { delete process.env.HUMAN_AGENT_TAG; });
+  it("a person's reply on Instagram at 30h is accepted and queued as a person's (humanAgent)", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("INSTAGRAM", "1031990639501705"));
+    H.lastInbound = hoursAgo(30);
+    const r = await send();
+    expect(r.status).toBe(201);
+    expect(H.queue.add.mock.calls[0][1]).toMatchObject({ channel: "INSTAGRAM", humanAgent: true });
+  });
+  it("Messenger after 8 days: 409 HUMAN_AGENT_WINDOW_CLOSED, nothing written", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("MESSENGER", "psid_1"));
+    H.lastInbound = hoursAgo(8 * 24);
+    const r = await send();
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "HUMAN_AGENT_WINDOW_CLOSED", replyWindow: { open: false, humanAgentExpired: true } });
+    expect(H.messageCreate).not.toHaveBeenCalled();
+  });
+  it("WhatsApp is unchanged: a template is still required at 30h", async () => {
+    H.prisma.conversation.findFirst.mockResolvedValue(on("WHATSAPP"));
+    H.lastInbound = hoursAgo(30);
+    expect((await send()).body.code).toBe("TEMPLATE_REQUIRED");
   });
 });

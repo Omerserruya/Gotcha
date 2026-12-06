@@ -322,6 +322,11 @@ export interface OutgoingMessageJob {
    */
   replyToExternalId?: string;
   /**
+   * A message a person typed in the inbox (the inbox send routes set it; never the AI, an automation, a broadcast or
+   * the system). Only such a send may use Meta's Human Agent window on Instagram and Messenger (reply-window.ts).
+   */
+  humanAgent?: true;
+  /**
    * Email threading for this send.
    *
    * Present when the agent is answering an existing email thread, absent when
