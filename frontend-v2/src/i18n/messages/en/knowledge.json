@@ -232,7 +232,56 @@
           "save": "Saving failed, please try again",
           "refresh": "Refresh failed, please try again"
         },
-        "unread": "We couldn't read the videos folder just now."
+        "unread": "We couldn't read the videos folder just now.",
+        "cards": {
+          "explain": "One folder in Google Drive. On each video, write what it shows and when to send it, and GOTCHA sends it to a customer when it fits.",
+          "count": "{ready} of {total} videos active",
+          "unnamed": "Untitled video",
+          "status": {
+            "ready": "Active",
+            "needs_description": "Not active yet: say what the video shows, or choose a product",
+            "too_large": "Over 100MB, so it is never sent",
+            "missing": "No longer in the folder, so it is not sent"
+          },
+          "fill": "Fill in",
+          "edit": "Edit",
+          "close": "Close",
+          "forProduct": "Sent for:",
+          "asLink": "These channels get a link instead of the video: {channels}",
+          "channel": {
+            "whatsapp": "WhatsApp",
+            "instagram": "Instagram",
+            "messenger": "Messenger"
+          },
+          "description": "What the video shows",
+          "descriptionHint": "For example: how to open and fold the stroller",
+          "whenToSend": "When to send it",
+          "whenToSendHint": "For example: when a customer asks how to fold it",
+          "link": "Link (optional)",
+          "linkHint": "Sent to the customer with the video, for example the product page",
+          "product": "Product (optional)",
+          "productSearch": "Search the store's products",
+          "productRemove": "Remove",
+          "productsNone": "No product found",
+          "productsUnread": "We couldn't search the products just now",
+          "isThis": "Is this",
+          "yes": "Yes",
+          "no": "No",
+          "save": "Save",
+          "saving": "Saving…",
+          "refused": {
+            "file_invalid": "We couldn't identify this video. Refresh the list.",
+            "file_not_in_folder": "This video is no longer in the folder. Refresh the list.",
+            "product_not_found": "That product is no longer in the store. Choose another.",
+            "link_invalid": "That doesn't look like a link. Copy the full address from the browser.",
+            "description_too_long": "The description is too long. Shorten it.",
+            "when_too_long": "\"When to send it\" is too long. Shorten it.",
+            "integration_not_found": "The Google Drive connection no longer exists. Connect it again.",
+            "failed": "Saving failed, try again"
+          },
+          "remove": "Remove",
+          "removeFailed": "Removing failed, try again"
+        }
       }
     },
     "connectedAlready": "Connected",
