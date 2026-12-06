@@ -196,7 +196,9 @@ function checkAgainst(c: V3Claim, s: V3Source): string | null {
     case "stock": {
       // Stock is the store's own read of this turn, never a text (2026-11-29, prod Amazonas: the onboarding's sample
       // products were said to be "in stock now" from the knowledge while the store search timed out).
-      if (s.kind === "knowledge") return `${s.id} is not the store's own read: stock comes only from a product the store returned this turn`;
+      // The business's own stock POLICY in its knowledge ("כל המוצרים באתר במלאי") is its word for every product
+      // (2026-12-06, prod: handed over); a product's stock in a text still is not.
+      if (s.kind === "knowledge") return !/אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value) && stockPolicyIn(s.text) ? null : `${s.id} is not the store's own read: stock comes only from a product the store returned this turn`;
       const out = /אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value);
       if (out) return OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is out of stock`;
       return IN_STOCK.test(s.text) && !OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is in stock`;
@@ -210,6 +212,33 @@ function checkAgainst(c: V3Claim, s: V3Source): string | null {
     default:
       return valueIn(c.value, s.text) ? null : `the ${c.kind} "${c.value}" is not in ${s.id}`;
   }
+}
+
+/** A sentence of the knowledge that says EVERYTHING (on the site) is in stock: the business's policy, not one product. */
+const ALL_WORD = /(?<![\u0590-\u05FF])(?:כל|כלל)(?![\u0590-\u05FF])|\b(?:all|every(?:thing)?)\b/iu;
+export function stockPolicyIn(text: string): boolean {
+  return (String(text ?? "").match(/[^.!?\n]+/g) ?? []).some((x) => ALL_WORD.test(x) && IN_STOCK.test(x) && !OUT_STOCK.test(x));
+}
+
+/**
+ * A sum the reply worked out itself ("quantity: 2 + 3 + 1 = 6"; 2026-12-06, prod): right arithmetic, and every addend
+ * a figure of this turn's sources (or the customer's own message). Its inputs are in context, so it is supported.
+ */
+export function computedSumBacked(value: string, sources: Map<string, V3Source>, customerSaid = ""): boolean {
+  const m = /((?:\d+(?:\.\d+)?\s*[+×x*]\s*)+\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)/u.exec(String(value ?? "").replace(/(\d),(\d{3})/g, "$1$2"));
+  if (!m) return false;
+  const terms = m[1].split(/\s*\+\s*/);
+  let total = 0;
+  const inputs: string[] = [];
+  for (const t of terms) {
+    const f = t.split(/\s*[×x*]\s*/).map(Number);
+    if (f.some((n) => !Number.isFinite(n))) return false;
+    total += f.reduce((a, b) => a * b, 1);
+    inputs.push(...f.map(String));
+  }
+  if (Math.abs(total - Number(m[2])) > 0.005) return false;
+  const have = new Set([...[...sources.values()].filter((x) => !(x.kind === "tool" && x.action)).flatMap((x) => numbers(x.text)), ...numbers(customerSaid)]);
+  return inputs.every((n) => have.has(String(Number(n))));
 }
 
 /** A done-action in the reply's own words. Allowed only with a verified action claim or a real hand-over. */
@@ -436,6 +465,11 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
     const why = checkClaim(c, i.sources);
     if (why && sizeIsTheCustomers(c, String(i.reply ?? ""), i.customerSaid, i.sources)) { verified++; continue; }
     if (why && figureIsFromHerImage(c, String(i.reply ?? ""), i.customerImage)) { verified++; continue; }
+    // A fact read off her own image (sourceId customer_photo): the image is in context, and no text can check it
+    // (2026-12-06, prod: "Powered by Valuecard" from her screenshot was a hand-over). Never a price, stock, status or
+    // an action: those still need a source of this turn.
+    if (why && i.customerImage && c.kind === "fact" && HER_IMAGE_SOURCE.test(String(c.sourceId ?? ""))) { verified++; continue; }
+    if (why && (c.kind === "fact" || c.kind === "size") && computedSumBacked(String(c.value ?? ""), i.sources, i.customerSaid)) { verified++; continue; }
     if (why) failed.push({ claim: c, reason: why }); else verified++;
   }
   const reply = String(i.reply ?? "");

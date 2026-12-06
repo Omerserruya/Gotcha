@@ -862,6 +862,24 @@ export function productsFromRecords(records: Array<{ tool: string; outcome?: str
   return out;
 }
 
+/**
+ * A failed check that may cost the turn a hand-over (Omer, 2026-12-06: "better a mistake from too little control than
+ * control that blocks correct answers"): an invented fact that matters. A price, stock, order status or done-action
+ * nothing backs (declared or not), a material the data contradicts, a promise of a time or visit nothing backs, a
+ * promotion or a link no source gives, and a reply that leaks a source id or is in another script. Everything else (the
+ * length, naming the product by its own name, asking again for what the card holds, a general fact or a computed or
+ * image-read one, a service line no source states) is never a hand-over: after the one re-ask the best draft goes.
+ */
+export function bindingFailure(f: { claim?: { kind?: string } | null; reason?: string }): boolean {
+  const r = String(f?.reason ?? "");
+  if (f?.claim && ["price", "stock", "status", "action"].includes(String(f.claim.kind))) return true;
+  return /^the reply states an? (?:price|stock|status) it did not declare|^the material the reply states is not the one|^the reply says something was done, and no tool did it|^the reply states a commitment|^the reply states a promotion|^the reply states a link|^style: (?:source leak|foreign script)/.test(r);
+}
+/** A draft that may go out as it is: it failed, but on nothing binding. */
+export function sendableDespite(v: { ok: boolean; failed: any[] }): boolean {
+  return !v.ok && v.failed.length > 0 && !v.failed.some((f: any) => bindingFailure(f));
+}
+
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
   return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search|the card already holds|says again what you already told the customer|says the team or a person will check/.test(String(f.reason ?? "")));
 }
@@ -1959,6 +1977,24 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       trace.claims = { declared: claims.length, verified: cv.verified, failed: 0, reasons: [] };
       return cand;
     };
+    // Nothing binding failed (Omer, 2026-12-06: a hand-over only for an invented fact that matters): after the re-ask and
+    // salvage, the best draft goes as it is, the second before the first.
+    // A fact claim nothing backs is not sent: its sentence goes, and the rest is the answer (nothing left: the
+    // hand-over). The loop guard stands: a point said a third time is never sent this way.
+    const bestNonBindingDraft = (cands: Array<{ o: any; v: { ok: boolean; failed: any[] } } | null>) => {
+      for (const x of cands) {
+        if (!x || !x.o || !String(x.o.reply ?? "").trim() || !sendableDespite(x.v)) continue;
+        if (x.v.failed.some((f: any) => /says again what you already told the customer/.test(String(f.reason ?? "")))) continue;
+        const unbacked = x.v.failed.map((f: any) => String(f.claim?.value ?? "").trim().slice(0, 25)).filter((v: string) => v.length >= 2);
+        const pieces = (String(x.o.reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((p) => p.trim()).filter(Boolean);
+        const kept = unbacked.length ? pieces.filter((p) => !unbacked.some((v: string) => p.includes(v))) : pieces;
+        const text = kept.join(" ").trim();
+        if (text.split(/\s+/).filter(Boolean).length < 3) continue;
+        (trace as any).nonBindingSent = x.v.failed.map((f: any) => String(f.reason ?? "").slice(0, 120)).slice(0, 6);
+        return text === String(x.o.reply).trim() ? x.o : { ...x.o, reply: text, claims: (x.o.claims ?? []).filter((c: any) => kept.some((p) => p.includes(String(c?.value ?? "").slice(0, 25)))) };
+      }
+      return null;
+    };
     // The voice-length reason alone: soft (style), the reply goes out after the one re-ask whatever its length.
     // Also soft: a question for a detail the card holds (asksForGiven; 2026-12-04). One re-ask names it; a draft that
     // still asks goes out as it is, never a hand-over for it.
@@ -1980,7 +2016,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (styleOnly) (trace as any).styleOnlyReask = true;
     if (!v.ok && !styleOnly && d.now() >= deadline + 3000) {
       // No time to ask again: never the failing draft (2026-11-23, prod replay: two invented facts SENT this way).
-      out = salvage(out, v);
+      out = salvage(out, v) ?? bestNonBindingDraft([{ o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     } else if (!v.ok) {
       trace.reasked = true;
@@ -2058,6 +2094,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           trace.claims = { declared: 0, verified: 0, failed: 0, reasons: [] };
         }
       }
+      if (!out) out = bestNonBindingDraft([lastSecond && lastV ? { o: lastSecond, v: lastV } : null, { o: firstOut, v: firstV }]);
       if (!out) handoffWhy = `the claims did not check out: ${trace.claims.reasons.join("; ").slice(0, 200)}`;
     }
   }
