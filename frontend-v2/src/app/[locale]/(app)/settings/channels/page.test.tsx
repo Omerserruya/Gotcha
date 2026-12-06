@@ -17,6 +17,8 @@ import { ConnectWhatsApp } from '@/features/channels/ConnectWhatsApp';
 import { WhatsAppPanel } from '@/features/channels/WhatsAppPanel';
 import { TemplatesTab } from '@/features/channels/WhatsAppTabContent';
 import channels from '@/i18n/messages/en/channels.json';
+import { NotPermitted } from '@/shell/NotPermitted';
+import { ChannelList } from '@/features/channels/ChannelList';
 
 /*
  * ★★ THE HEAD AND THE CARD READ THE SAME OBJECT.
@@ -37,8 +39,9 @@ const DEV_NUMBERS = {
   ],
 };
 
+const listed = vi.hoisted(() => ({ channels: [] as unknown[] | null, forbidden: false }));
 vi.mock('@/features/channels/load-channels', () => ({
-  loadChannels: async () => ({ channels: [], voice: [], voiceOffered: false, windowDays: 30 }),
+  loadChannels: async () => ({ ...listed, voice: [], voiceOffered: false, windowDays: 30 }),
 }));
 const { history } = vi.hoisted(() => ({
   history: {
@@ -331,5 +334,18 @@ describe('★★ 13b · ?tab= decides what is read and shown', () => {
   it('an unknown tab is Numbers', async () => {
     const tree = await open('nonsense');
     expect(find<{ tab: string }>(tree, WhatsAppPanel)?.tab).toBe('numbers');
+  });
+});
+
+describe('★★ a role that may not see channels (403, dev 06.12)', () => {
+  it('says so instead of "could not load", and draws no list', async () => {
+    listed.channels = null;
+    listed.forbidden = true;
+    const { default: Page } = await import('./page');
+    const node = await Page({ searchParams: Promise.resolve({}) });
+    expect(find(node, NotPermitted)).not.toBeNull();
+    expect(find(node, ChannelList)).toBeNull();
+    listed.channels = [];
+    listed.forbidden = false;
   });
 });

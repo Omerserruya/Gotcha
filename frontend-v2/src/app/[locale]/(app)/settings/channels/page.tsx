@@ -51,6 +51,7 @@ import { redirect } from '@/i18n/navigation';
 import { pageMetadata } from '@/shell/page-metadata';
 import drawer from '@/design-system/styles/drawer.module.css';
 import { Drawer } from '@/shell/Drawer';
+import { NotPermitted } from '@/shell/NotPermitted';
 import { SettingsSection } from '@/shell/SettingsSection';
 
 /**
@@ -105,20 +106,25 @@ export default async function Page({
   const landing = channelLandingOf(params);
   const pick = messengerPickOf(params);
   const panel = params.panel === 'whatsapp';
-  const [{ channels, voice, voiceOffered, windowDays }, whatsapp, config, install, pages] =
-    await Promise.all([
-      loadChannels(),
-      // 13b's reads only when its panel is open.
-      panel
-        ? Promise.all([loadWhatsAppNumbers(), loadHistoryImport(params.import)])
-        : Promise.resolve(null),
-      // 13c's launches and which providers are set up: one read, every view.
-      loadChannelsConfig(),
-      // The Website widget's one row: live or not is where it is installed.
-      loadWidgetInstall(),
-      // Messenger's Pages to choose from, only on its way back with a session.
-      pick ? loadMessengerPages(pick.session) : Promise.resolve(null),
-    ]);
+  const [
+    { channels, forbidden, voice, voiceOffered, windowDays },
+    whatsapp,
+    config,
+    install,
+    pages,
+  ] = await Promise.all([
+    loadChannels(),
+    // 13b's reads only when its panel is open.
+    panel
+      ? Promise.all([loadWhatsAppNumbers(), loadHistoryImport(params.import)])
+      : Promise.resolve(null),
+    // 13c's launches and which providers are set up: one read, every view.
+    loadChannelsConfig(),
+    // The Website widget's one row: live or not is where it is installed.
+    loadWidgetInstall(),
+    // Messenger's Pages to choose from, only on its way back with a session.
+    pick ? loadMessengerPages(pick.session) : Promise.resolve(null),
+  ]);
   // "Who handles this channel": only read when the server says who does (item 7).
   const members = channels?.some((c) => Boolean(c.handler)) ? await loadActiveMembers() : null;
   const learn = whatsapp?.[1].status ?? null;
@@ -192,6 +198,8 @@ export default async function Page({
           providers={config.providers}
           install={install}
         />
+      ) : forbidden ? (
+        <NotPermitted />
       ) : (
         <p>{t('unavailable')}</p>
       )}

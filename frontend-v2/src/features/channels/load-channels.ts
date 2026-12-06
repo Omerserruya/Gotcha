@@ -57,6 +57,8 @@ export const VOLUME_WINDOW_DAYS = 30;
  */
 export interface ChannelsData {
   readonly channels: readonly Channel[] | null;
+  /** The list was refused (403): this role may not see channels, which is not a failed read. */
+  readonly forbidden: boolean;
   /** Connected voice channels. Empty when voice is offered but unconnected. */
   readonly voice: readonly VoiceChannel[];
   /**
@@ -81,11 +83,13 @@ export async function loadChannels(now: Date = new Date()): Promise<ChannelsData
 
   const api = serverApi();
 
+  let forbidden = false;
   const [channels, voiceResult] = await Promise.all([
     api
       .get({ endpoint: channelEndpoints.list(), payload: channelsSchema, query: { from, to } })
       .catch((cause: unknown) => {
-        logger.warn('channels.list_failed', { cause });
+        if (isApiError(cause) && cause.status === 403) forbidden = true;
+        else logger.warn('channels.list_failed', { cause });
         return null;
       }),
     api
@@ -103,6 +107,7 @@ export async function loadChannels(now: Date = new Date()): Promise<ChannelsData
 
   return {
     channels,
+    forbidden,
     voice: voiceResult.voice,
     voiceOffered: voiceResult.offered,
     windowDays: VOLUME_WINDOW_DAYS,

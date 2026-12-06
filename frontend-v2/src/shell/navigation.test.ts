@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { isCurrentHrefChild, PRIMARY_NAVIGATION, SETTINGS_NAVIGATION } from './navigation';
+import {
+  isCurrentHrefChild,
+  permissionForPath,
+  PRIMARY_NAVIGATION,
+  SETTINGS_NAVIGATION,
+  SETTINGS_SECTIONS,
+} from './navigation';
 
 const current = (pathname: string, id: string) => {
   const parent = [...PRIMARY_NAVIGATION, SETTINGS_NAVIGATION].find((item) => item.id === id)!;
@@ -58,5 +64,39 @@ describe('★★ a bare /inbox is "Assigned to me" (Omer, 2026-10-11)', () => {
     expect(inbox?.href).toBe('/inbox');
     // Mirrors inbox-views' DEFAULT_INBOX_VIEW, which the shell may not import.
     expect(inbox?.defaultView).toBe('mine');
+  });
+});
+
+describe('★★ the key a page needs by its path - the rail’s gate for a typed URL (dev 06.12)', () => {
+  it('★ the two AGENT opened: Channels and Knowledge, by their own keys', () => {
+    expect(permissionForPath('/settings/channels')).toBe('channels:manage:read');
+    expect(permissionForPath('/studio/knowledge')).toBe('ai:knowledge:read');
+    expect(permissionForPath('/studio/knowledge/doc-1')).toBe('ai:knowledge:read');
+  });
+
+  it('★ every destination the rail names, by itself and below it: the rail’s own key', () => {
+    for (const item of PRIMARY_NAVIGATION) {
+      expect(permissionForPath(item.href), item.href).toBe(item.permission);
+      expect(permissionForPath(`${item.href}/x`), item.href).toBe(item.permission);
+      for (const child of item.children ?? []) {
+        if (!child.href) continue;
+        expect(permissionForPath(child.href), child.href).toBe(child.permission ?? item.permission);
+      }
+    }
+    for (const section of SETTINGS_SECTIONS) {
+      expect(permissionForPath(section.href!), section.href).toBe(
+        section.permission ?? SETTINGS_NAVIGATION.permission,
+      );
+    }
+  });
+
+  it('nothing gates Home, the console, or a path no destination names', () => {
+    expect(permissionForPath('/home')).toBeUndefined();
+    expect(permissionForPath('/system/tenants')).toBeUndefined();
+    expect(permissionForPath('/nowhere')).toBeUndefined();
+  });
+
+  it('a prefix of a name is not under it', () => {
+    expect(permissionForPath('/settings/channelsx')).toBe(SETTINGS_NAVIGATION.permission);
   });
 });

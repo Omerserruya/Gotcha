@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
 import {
   knowledgeListSchema,
@@ -27,6 +28,8 @@ import { logger } from '@/observability/logger';
  */
 export interface KnowledgeData {
   readonly sources: readonly KnowledgeSource[] | null;
+  /** Both reads refused (403): this role may not see knowledge, which is not a failed read. */
+  readonly forbidden: boolean;
   readonly unanswered: readonly UnansweredQuestion[] | null;
   /**
    * Questions the business answered more than one way - the screen's hero.
@@ -64,11 +67,16 @@ export interface KnowledgeData {
 export async function loadKnowledge(): Promise<KnowledgeData> {
   const api = serverApi();
 
+  let refused = 0;
+  const refusedOrLogged = (cause: unknown, event: string) => {
+    if (isApiError(cause) && cause.status === 403) refused += 1;
+    else logger.warn(event, { cause });
+  };
   const [sources, unanswered] = await Promise.all([
     api
       .get({ endpoint: knowledgeEndpoints.sources(), payload: knowledgeListSchema })
       .catch((cause: unknown) => {
-        logger.warn('knowledge.sources_failed', { cause });
+        refusedOrLogged(cause, 'knowledge.sources_failed');
         return null;
       }),
     api
@@ -82,7 +90,7 @@ export async function loadKnowledge(): Promise<KnowledgeData> {
       })
       .then((page) => page.data)
       .catch((cause: unknown) => {
-        logger.warn('knowledge.unanswered_failed', { cause });
+        refusedOrLogged(cause, 'knowledge.unanswered_failed');
         return null;
       }),
   ]);
@@ -144,6 +152,7 @@ export async function loadKnowledge(): Promise<KnowledgeData> {
 
   return {
     sources,
+    forbidden: refused === 2,
     unanswered,
     conflicts: candidates === null ? null : conflictsIn(candidates),
     // `imports === null` is a failed read, not an absence of imports. Only
