@@ -39,6 +39,7 @@ import {
 } from './inbox-views';
 import { relevanceTag } from './relevance';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerFace } from './CustomerFace';
 
 /**
  * Screen 02's queue.
@@ -327,7 +328,10 @@ export async function ConversationList({
                 className={styles.avatar}
                 data-settled={conversation.status === 'CLOSED' ? '' : undefined}
               >
-                {initials(conversation.customerName)}
+                <CustomerFace
+                  url={conversation.customerAvatarUrl}
+                  initials={initials(conversation.customerName)}
+                />
               </span>
               {/*
                 ★★ THE BRAND'S OWN MARK (Omer, 2026-10-11), labelled: the badge

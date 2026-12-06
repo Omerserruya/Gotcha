@@ -23,6 +23,7 @@ import {
 } from './customer-info';
 import type { CustomerInfo } from './load-customer-info';
 import styles from './mobile-inbox.module.css';
+import { CustomerFace } from '@/features/inbox/CustomerFace';
 
 /**
  * The phone's "מידע על הלקוח": what the desktop's Copilot wall knows about
@@ -60,7 +61,10 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
     <div className={styles.info} data-testid="mobile-customer-info">
       <header className={styles.infoHead}>
         <span className={ui.avatar} aria-hidden="true">
-          {initials(conversation.customerName)}
+          <CustomerFace
+            url={conversation.customerAvatarUrl}
+            initials={initials(conversation.customerName)}
+          />
         </span>
         <span className={styles.infoWho}>
           <span className={styles.infoName}>
@@ -103,7 +107,11 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
                   />
                   <span className={ui.rowBody}>
                     <span className={styles.infoRowTitle}>
-                      {row.summary === null ? t('history.noSummary') : <UserText>{row.summary}</UserText>}
+                      {row.summary === null ? (
+                        t('history.noSummary')
+                      ) : (
+                        <UserText>{row.summary}</UserText>
+                      )}
                     </span>
                     <span className={ui.rowSub}>
                       {[
@@ -116,7 +124,12 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
                     </span>
                   </span>
                   <DirectionalIcon>
-                    <ChevronRight aria-hidden size={18} strokeWidth={2} className={styles.infoChevron} />
+                    <ChevronRight
+                      aria-hidden
+                      size={18}
+                      strokeWidth={2}
+                      className={styles.infoChevron}
+                    />
                   </DirectionalIcon>
                 </Link>
               </li>
@@ -132,7 +145,9 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
               <li key={order.id} className={`${ui.cardRow} ${styles.infoOrder}`}>
                 <span className={ui.rowBody}>
                   <span className={styles.infoRowTitle}>
-                    {order.number === '' ? t('orders.unnumbered') : t('orders.number', { number: order.number })}
+                    {order.number === ''
+                      ? t('orders.unnumbered')
+                      : t('orders.number', { number: order.number })}
                   </span>
                   <span className={ui.rowSub}>
                     {[date(order.createdAt), order.cancelled ? t('orders.cancelled') : order.status]

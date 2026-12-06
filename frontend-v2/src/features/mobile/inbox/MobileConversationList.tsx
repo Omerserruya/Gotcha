@@ -23,6 +23,7 @@ import ui from '../mobile-ui.module.css';
 import styles from './mobile-inbox.module.css';
 import { rowOwner } from './row-owner';
 import { RowUnreadMark } from './RowUnreadMark';
+import { CustomerFace } from '@/features/inbox/CustomerFace';
 
 /**
  * The conversations, as `GOTCHA Mobile App.dc.html` lists them: the person on
@@ -120,7 +121,10 @@ export async function MobileConversationList({
                       data-settled={row.status === 'CLOSED' ? '' : undefined}
                       aria-hidden="true"
                     >
-                      {initials(row.customerName)}
+                      <CustomerFace
+                        url={row.customerAvatarUrl}
+                        initials={initials(row.customerName)}
+                      />
                     </span>
                     <span className={styles.channelBadge}>
                       <ChannelPlate channel={row.channel} label={channel} size="xs" />
