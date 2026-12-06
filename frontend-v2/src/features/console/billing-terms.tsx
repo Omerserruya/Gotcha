@@ -125,6 +125,9 @@ export function useBillingTerms({
   const daysValid = trialDaysValid(trialDays);
   // Days out of range leave the date at its last good day.
   const firstCharge = trial.date;
+  // The date field's typing, here so every line naming the date can hide while it is wrong.
+  const [dateTyping, setDateTyping] = useState<DateTyping>(null);
+  const dateWrong = draftWrong(currentDraft(dateTyping, firstCharge), today);
 
   const creditsValue = Number(credits);
   const creditsGiven =
@@ -226,6 +229,10 @@ export function useBillingTerms({
     daysValid,
     firstCharge,
     today,
+    dateTyping,
+    setDateTyping,
+    /** Either trial field shows an error: no line may name a first charge date. */
+    trialWrong: !daysValid || dateWrong,
     discountKind,
     setDiscountKind,
     discountValue,
@@ -272,9 +279,6 @@ export function BillingTermsFields({
     format.dateTime(new Date(day), { dateStyle: 'long', timeZone: 'UTC' });
   const per = (q: ProvisioningQuote) => (q.interval === 'ANNUAL' ? 'year' : 'month');
   const showTerms = !!plan || terms.planOptional;
-  // The date field's typing, here so the trial line can hide while it is wrong.
-  const [dateTyping, setDateTyping] = useState<DateTyping>(null);
-  const dateWrong = draftWrong(currentDraft(dateTyping, firstCharge), today);
 
   return (
     <>
@@ -381,13 +385,13 @@ export function BillingTermsFields({
                   today={today}
                   // The date moves the days, and the days move the date.
                   onDate={terms.setFirstCharge}
-                  typing={dateTyping}
-                  onTyping={setDateTyping}
+                  typing={terms.dateTyping}
+                  onTyping={terms.setDateTyping}
                   testid={`${id}-first-charge`}
                 />
               </div>
               {/* Never a date neither field shows: hidden while either says it is wrong. */}
-              {daysValid && !dateWrong ? (
+              {!terms.trialWrong ? (
                 <p className={styles.quiet} data-testid={`${id}-trial-line`}>
                   {days === 0 ? t('trial.none') : t('trial.cardBy', { date: date(firstCharge) })}
                 </p>

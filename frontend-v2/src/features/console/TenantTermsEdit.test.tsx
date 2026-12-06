@@ -158,9 +158,12 @@ describe('★★ edit billing on an existing tenant (PLAN.md 3.8)', () => {
     expect(days).toHaveValue('45');
     expect(screen.getByText(/Write a day from today to/)).toBeInTheDocument();
     expect(screen.queryByTestId('edit-trial-line')).toBeNull();
+    // The effect would name the last good date: hidden too.
+    expect(screen.queryByTestId('terms-effect')).toBeNull();
     await act(async () => fireEvent.change(days, { target: { value: '30' } }));
     expect(date).toHaveValue(dotted(dayAfter(today, 30)));
     expect(screen.getByTestId('edit-trial-line')).toBeInTheDocument();
+    expect(screen.getByTestId('terms-effect')).toBeInTheDocument();
     await act(async () => fireEvent.change(days, { target: { value: '' } }));
     expect(date).toHaveValue('');
     expect(screen.getByTestId('terms-submit-open')).toBeDisabled();

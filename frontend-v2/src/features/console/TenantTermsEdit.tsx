@@ -96,7 +96,8 @@ export function TenantTermsEdit({
 
       <BillingTermsFields terms={terms} id="edit" />
 
-      {quote ? (
+      {/* Never a date the trial fields do not show: hidden while either says it is wrong. */}
+      {quote && !terms.trialWrong ? (
         <p className={styles.quiet} data-testid="terms-effect">
           {terms.days === 0
             ? t('effectToday')
