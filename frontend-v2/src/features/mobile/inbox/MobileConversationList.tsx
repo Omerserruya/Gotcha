@@ -24,7 +24,7 @@ import styles from './mobile-inbox.module.css';
 import { rowOwner } from './row-owner';
 import { RowUnreadMark } from './RowUnreadMark';
 import { CustomerFace } from '@/features/inbox/CustomerFace';
-import { tagsOf } from '@/features/mobile/tags/tag';
+import { tagsOf } from '@/features/tags/tag';
 import tagStyles from '@/features/mobile/tags/tags.module.css';
 
 /**

@@ -85,3 +85,18 @@ export function withTag(
     return query === null ? null : { ...query, tagIds: tagId, tagMode: 'any' };
   };
 }
+
+/** The web's name for the same thing. */
+export type Tag = MobileTag;
+
+/** `meta.palette` of the tags read: the server's colours, `#rrggbb` only, in its order. */
+export function paletteOf(raw: unknown): readonly string[] {
+  const meta = raw && typeof raw === 'object' ? (raw as { meta?: unknown }).meta : undefined;
+  const list =
+    meta && typeof meta === 'object' ? (meta as { palette?: unknown }).palette : undefined;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((c) => {
+    const color = tagColor(c);
+    return color ? [color] : [];
+  });
+}

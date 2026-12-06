@@ -470,6 +470,8 @@ export function inboxQuery(state: {
   readonly period?: InboxPeriod | null;
   /** "לא נקראו": kept by every link in the list, like the channel. */
   readonly unread?: boolean;
+  /** One tag in force (`tagIds`, the phone's parameter too); kept by every link in the list. */
+  readonly tag?: string | null;
 }): Record<string, string> {
   return {
     // The default is the bare address; every other view, the queue included, is named.
@@ -478,6 +480,7 @@ export function inboxQuery(state: {
     ...(state.period?.from ? { from: state.period.from } : {}),
     ...(state.period?.to ? { to: state.period.to } : {}),
     ...(state.unread ? { unread: '1' } : {}),
+    ...(state.tag ? { tagIds: state.tag } : {}),
     ...(state.c ? { c: state.c } : {}),
   };
 }

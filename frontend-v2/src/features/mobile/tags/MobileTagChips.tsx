@@ -2,7 +2,7 @@ import { Link } from '@/i18n/navigation';
 
 import ui from '../mobile-ui.module.css';
 import styles from './tags.module.css';
-import type { MobileTag } from './tag';
+import type { MobileTag } from '@/features/tags/tag';
 
 /**
  * The inbox's tag filter, as WhatsApp Business draws its labels: one sideways row under the view chips, each tag

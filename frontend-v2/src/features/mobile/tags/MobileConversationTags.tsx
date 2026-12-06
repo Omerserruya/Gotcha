@@ -1,17 +1,12 @@
 'use client';
 
 import { useTranslations } from 'next-intl';
-import { useCallback, useRef, useState, useTransition } from 'react';
-
-import { useRouter } from '@/i18n/navigation';
-import type { RealtimeEvent } from '@/realtime/events';
-import { useRealtimeEvent } from '@/realtime/realtime-provider';
 
 import ui from '../mobile-ui.module.css';
 import styles from './tags.module.css';
-import { createTag, setConversationTag } from './tag-actions';
 import { MobileTagSheet } from './MobileTagSheet';
-import { tagsOf, type MobileTag } from './tag';
+import type { MobileTag } from '@/features/tags/tag';
+import { useConversationTags } from '@/features/tags/use-conversation-tags';
 
 /**
  * A conversation's tags on the phone's customer page: what it carries, in its colours, and the sheet to change
@@ -32,66 +27,13 @@ export function MobileConversationTags({
   readonly workspace: readonly MobileTag[] | null;
 }) {
   const t = useTranslations('mobile.tags');
-  const router = useRouter();
-  const [carried, setCarried] = useState<readonly MobileTag[]>(initial);
-  const [all, setAll] = useState<readonly MobileTag[]>(workspace ?? []);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [busy, startTransition] = useTransition();
-  const writing = useRef(0);
-
-  useRealtimeEvent(
-    'conversation.tags',
-    useCallback(
-      (event: RealtimeEvent) => {
-        if (event.type !== 'conversation.tags' || event.conversationId !== conversationId) return;
-        if (writing.current > 0) return;
-        setCarried(tagsOf(event.tags));
-      },
-      [conversationId],
-    ),
-  );
-  useRealtimeEvent(
-    'tag.updated',
-    useCallback((event: RealtimeEvent) => {
-      if (event.type !== 'tag.updated') return;
-      const [tag] = tagsOf([event.tag]);
-      if (!tag) return;
-      // The workspace count is not in the frame: the one already read is kept.
-      const restyle = (list: readonly MobileTag[]) =>
-        list.map((x) => (x.id === tag.id ? { ...tag, count: x.count } : x));
-      setCarried(restyle);
-      setAll((now) =>
-        now.some((x) => x.id === tag.id) ? restyle(now) : tag.archived ? now : [...now, tag],
-      );
-    }, []),
-  );
-
+  const { carried, all, problem, busy, toggle, create } = useConversationTags({
+    conversationId,
+    initial,
+    workspace,
+    failed: t('failed'),
+  });
   if (workspace === null) return null;
-
-  /*
-   * ⚠ The tick is set OUTSIDE the transition: in React 19 a state update inside an async `startTransition` stays
-   *   hidden until the whole action ends, so the "at once" tick only appeared with the server's answer.
-   */
-  const write = (tag: MobileTag, on: boolean) => {
-    setProblem(null);
-    const before = carried;
-    setCarried(
-      on ? [...before.filter((x) => x.id !== tag.id), tag] : before.filter((x) => x.id !== tag.id),
-    );
-    writing.current += 1;
-    startTransition(async () => {
-      const result = await setConversationTag(conversationId, tag.id, on).finally(() => {
-        writing.current -= 1;
-      });
-      if (result.ok) {
-        setCarried(result.tags);
-        router.refresh();
-      } else {
-        setCarried(before);
-        setProblem(t('failed'));
-      }
-    });
-  };
 
   return (
     <div className={styles.carried} data-testid="mobile-conversation-tags">
@@ -121,19 +63,8 @@ export function MobileConversationTags({
         applied={new Set(carried.map((tag) => tag.id))}
         busy={busy}
         problem={problem}
-        onToggle={write}
-        onCreate={(name) =>
-          startTransition(async () => {
-            setProblem(null);
-            const made = await createTag(name);
-            if (!made.ok) {
-              setProblem(t('failed'));
-              return;
-            }
-            setAll((now) => (now.some((x) => x.id === made.tag.id) ? now : [...now, made.tag]));
-            write(made.tag, true);
-          })
-        }
+        onToggle={toggle}
+        onCreate={create}
       />
     </div>
   );

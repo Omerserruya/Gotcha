@@ -9,7 +9,7 @@ import { Sheet, SheetContent, SheetTrigger } from '@/design-system/primitives/ov
 import ui from '../mobile-ui.module.css';
 import inbox from '../inbox/mobile-inbox.module.css';
 import styles from './tags.module.css';
-import { typedTagName, type MobileTag } from './tag';
+import { typedTagName, type MobileTag } from '@/features/tags/tag';
 
 /**
  * A conversation's tags, from the phone: every tag of the workspace with a tick on the ones this chat carries,

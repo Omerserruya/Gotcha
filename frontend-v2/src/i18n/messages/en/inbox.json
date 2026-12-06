@@ -632,5 +632,43 @@
     "addressInvalidPhone": "That number isn't valid. Write it with its country code, for example {example}.",
     "addressInvalidEmail": "That email address isn't valid.",
     "addressNoAccount": "You have no connected account that can write to an address like this."
+  },
+  "tags": {
+    "open": "Tags",
+    "add": "Tag",
+    "title": "Tags on this conversation",
+    "none": "No tags yet. You can create one here.",
+    "newPlaceholder": "New tag",
+    "create": "Add",
+    "failed": "We couldn't save the tag, please try again",
+    "filter": "Filter by tag",
+    "clearFilter": "Clear the {name} filter",
+    "more": "{count} more",
+    "bulk": {
+      "select": "Select",
+      "done": "Done",
+      "tag": "Tag",
+      "title": "Tag {count, plural, one {one conversation} other {# conversations}}",
+      "hint": "Click conversations to select them",
+      "added": "{name} was added to {count, plural, one {one conversation} other {# conversations}}",
+      "partial": "{failed} of {count} conversations were not tagged, please try again"
+    },
+    "manage": {
+      "adminOnly": "Only admins can rename, recolour or archive tags.",
+      "empty": "No tags yet. Your team creates them from a conversation.",
+      "rename": "Rename",
+      "save": "Save",
+      "cancel": "Cancel",
+      "color": "Colour",
+      "colorOf": "Colour {color}",
+      "archive": "Archive",
+      "restore": "Restore",
+      "archived": "Archived",
+      "count": "{count, plural, one {one conversation} other {# conversations}}",
+      "unread": "We couldn't load the tags. Try refreshing.",
+      "exists": "A tag with this name already exists",
+      "saveFailed": "The change wasn't saved, please try again",
+      "forbidden": "Only admins can change tags"
+    }
   }
 }
