@@ -17,13 +17,14 @@
  *   --actor "supervisor (Omer 06.12)"   who the edit records (this is the default)
  *   --tenant <id>                        only this tenant (repeatable)
  *
- * --dry-run writes nothing: it prices each edit with the same quote the edit uses and prints what would change.
+ * --dry-run writes nothing: it prices each edit with the same quote, edit guard and currency check the edit uses, and
+ * prints what would change. (The currency check may store a fresh official USD to ILS rate, as any quote does.)
  * A real run edits one tenant at a time; a failure on one is printed and the rest go on. provisionConsoleBilling is
  * not one database transaction (the console's edit is not either); a tenant that fails part way is printed, and running
  * the script again for it (--tenant) repeats the same edit.
  */
 import { prisma, withCrossTenantAccess } from "@chatcenter/shared";
-import { provisionConsoleBilling, consoleQuote, defaultPlanVersionId, editGuard, israelDate, MAX_TRIAL_DAYS } from "../services/console-billing.service";
+import { provisionConsoleBilling, consoleQuote, defaultPlanVersionId, editGuard, israelDate, chargeableCurrency, ConsoleBillingRefusal, MAX_TRIAL_DAYS } from "../services/console-billing.service";
 
 const DEFAULT_ACTOR = "supervisor (Omer 06.12)";
 export const CLAMP_DAYS = 365;
@@ -121,6 +122,8 @@ export async function run(opts: { dryRun: boolean; actor: string; tenants: strin
         const q = await consoleQuote({ tenantId, planVersionId, firstChargeAt: c.date }, now);
         const before = await prisma.subscription.findUnique({ where: { id: sub.id } });
         editGuard(before, q._trialEndsAt, now);
+        // The edit's own currency check (provisionConsoleBilling), so the dry run refuses what the run would.
+        if (!(await chargeableCurrency(q.currency, q.fullAmount, now))) throw new ConsoleBillingRefusal("currency_not_chargeable", 400, { currency: q.currency });
         row.credits = await creditsOnEdit(tenantId, q.planIncludedCredits, now);
         if (opts.dryRun) { row.outcome = `WOULD SET ${q.plan.key} v${q.plan.version}${c.clamped ? " CLAMPED" : ""}`; return; }
         const r = await deps.provision({ tenantId, actor: opts.actor, action: "edit", planVersionId: null as any, firstChargeAt: c.date });

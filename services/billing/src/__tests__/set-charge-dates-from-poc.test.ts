@@ -26,9 +26,10 @@ vi.mock("../services/console-billing.service", async (orig) => {
     defaultPlanVersionId: vi.fn(async () => "plan_v7"),
     consoleQuote: vi.fn(async (input: any) => {
       if (input.tenantId === "t_refused") throw new real.ConsoleBillingRefusal("subscription_in_dunning", 409);
-      return { plan: { key: "ai_workforce", version: 7 }, planIncludedCredits: 1250, _trialEndsAt: real.israelEndOfDay(input.firstChargeAt) };
+      return { plan: { key: "ai_workforce", version: 7 }, currency: "USD", fullAmount: input.tenantId === "t_norate" ? "no_rate" : "97.00", planIncludedCredits: 1250, _trialEndsAt: real.israelEndOfDay(input.firstChargeAt) };
     }),
     editGuard: vi.fn(),
+    chargeableCurrency: vi.fn(async (_c: string, amount: any) => amount !== "no_rate"),
     provisionConsoleBilling: vi.fn(),
   };
 });
@@ -86,6 +87,11 @@ describe("the run", () => {
       { tenantId: "t_empty", actor: "supervisor (Omer 06.12)", action: "edit", planVersionId: null, firstChargeAt: "2027-12-06" },
     ]);
     expect(rows.map((r) => r.outcome)).toEqual(["SET ai_workforce v7 first charge 2026-12-09", "SET ai_workforce v7 first charge 2027-12-06 CLAMPED", "SKIPPED poc_end_today_or_past", "REFUSED subscription_in_dunning"]);
+  });
+  it("the dry run refuses what the edit's currency check would (no rate to convert the price)", async () => {
+    subs.push({ id: "s5", billableEntityId: "e_s5", status: "ACTIVE", currentPeriodEnd: new Date("2027-02-01T00:00:00Z") }); links.e_s5 = ["t_norate"];
+    const rows = await run({ dryRun: true, actor: "x", tenants: ["t_norate"] }, NOW, { provision: vi.fn() });
+    expect(rows.map((r) => r.outcome)).toEqual(["REFUSED currency_not_chargeable"]);
   });
   it("--tenant limits the run", async () => {
     const rows = await run({ dryRun: true, actor: "x", tenants: ["t_empty"] }, NOW, { provision: vi.fn() });
