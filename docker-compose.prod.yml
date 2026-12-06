@@ -785,6 +785,8 @@ services:
       BILLING_PAST_DUE_GRACE_HOURS: ${BILLING_PAST_DUE_GRACE_HOURS:-72}
       BILLING_ALLOW_UNENFORCED: ${BILLING_ALLOW_UNENFORCED:-}
       DATABASE_URL: ${DATABASE_URL}
+      # The platform WhatsApp sender's stored token is decrypted here (platform-sender, 2026-12-06).
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       NODE_ENV: production
       PORT: ${NOTIFICATIONS_PORT:-4008}
