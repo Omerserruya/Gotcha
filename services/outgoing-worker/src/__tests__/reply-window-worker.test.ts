@@ -7,7 +7,7 @@
  * failed sends in one conversation on dev. The window rule itself is
  * packages/shared lib/reply-window.ts (its SQL checked on the dev Postgres).
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const H = vi.hoisted(() => {
   const adapter = {
@@ -171,5 +171,54 @@ describe("★ every FAILED row says why (2026-11-30, prod: idle messages FAILED 
     await processOutgoingMessage(job()).catch(() => undefined);
     const last = H.updates.filter((u) => u.status === "FAILED").at(-1)!;
     expect(last.errorMessage).toMatch(/send failed with no error detail/);
+  });
+});
+
+describe("★ Meta's Human Agent tag (HUMAN_AGENT_TAG on, 2026-12-01, App Review)", () => {
+  const ig = (data: Record<string, unknown> = {}) => job({ channel: "INSTAGRAM", recipientExternalId: "igsid1", ...data });
+  const lastArg = () => H.adapter.sendTextMessage.mock.calls[0]?.[6];
+  beforeEach(() => { process.env.HUMAN_AGENT_TAG = "on"; });
+  afterEach(() => { delete process.env.HUMAN_AGENT_TAG; });
+
+  it("a person's reply at 30h on Instagram is sent with the HUMAN_AGENT tag", async () => {
+    H.lastInbound = hoursAgo(30);
+    await processOutgoingMessage(ig({ humanAgent: true }));
+    expect(H.adapter.sendTextMessage).toHaveBeenCalledTimes(1);
+    expect(lastArg()).toEqual({ tag: "HUMAN_AGENT" });
+  });
+  it("Messenger too, and a person's image at 30h carries the tag", async () => {
+    H.lastInbound = hoursAgo(30);
+    await processOutgoingMessage(job({ channel: "MESSENGER", recipientExternalId: "psid1", humanAgent: true, messageType: "image", mediaUrl: "https://cdn.example.com/y.png" }));
+    expect(H.adapter.sendMediaMessage).toHaveBeenCalledTimes(1);
+    expect(H.adapter.sendMediaMessage.mock.calls[0][7]).toEqual({ tag: "HUMAN_AGENT" });
+  });
+  it("an AI (or any non-person) send at 30h is refused, never tagged", async () => {
+    H.lastInbound = hoursAgo(30);
+    await processOutgoingMessage(ig());
+    expect(sent()).toBe(0);
+    expect(H.updates.find((u) => u.status === "FAILED")!.metadata.sendError).toMatchObject({ type: "REPLY_WINDOW_CLOSED" });
+  });
+  it("a person's reply after 8 days is refused with HUMAN_AGENT_WINDOW_CLOSED", async () => {
+    H.lastInbound = hoursAgo(8 * 24);
+    await processOutgoingMessage(ig({ humanAgent: true }));
+    expect(sent()).toBe(0);
+    expect(H.updates.find((u) => u.status === "FAILED")!.metadata.sendError).toMatchObject({ type: "HUMAN_AGENT_WINDOW_CLOSED", retryable: false });
+  });
+  it("inside 24h a person's reply is a plain response (no tag)", async () => {
+    H.lastInbound = hoursAgo(2);
+    await processOutgoingMessage(ig({ humanAgent: true }));
+    expect(lastArg()).toBeUndefined();
+  });
+  it("WhatsApp is unchanged: a person's free text at 30h still needs a template", async () => {
+    H.lastInbound = hoursAgo(30);
+    await processOutgoingMessage(job({ humanAgent: true }));
+    expect(sent()).toBe(0);
+    expect(H.updates.find((u) => u.status === "FAILED")!.metadata.sendError).toMatchObject({ type: "TEMPLATE_REQUIRED" });
+  });
+  it("the flag off: a person's reply at 30h is refused as before", async () => {
+    delete process.env.HUMAN_AGENT_TAG;
+    H.lastInbound = hoursAgo(30);
+    await processOutgoingMessage(ig({ humanAgent: true }));
+    expect(sent()).toBe(0);
   });
 });
