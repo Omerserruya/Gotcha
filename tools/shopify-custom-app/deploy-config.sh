@@ -2,7 +2,7 @@
 # Deploy the official GOTCHA Shopify app's configuration to a per-merchant custom distribution app
 # (2026-11-22, Omer, path A, step 3).
 #
-#   tools/shopify-custom-app/deploy-config.sh [--dry-run] [--no-app-proxy] <client_id> [app_name]
+#   tools/shopify-custom-app/deploy-config.sh [--dry-run] [--no-app-proxy] [--without-scope <scope>]... <client_id> [app_name]
 #
 # Renders shopify-app/shopify.app.production.toml with this app's client_id (and an optional name) into
 # a temporary config next to it (the CLI reads configs from the app directory, and the theme app extension
@@ -19,6 +19,10 @@
 # widget's /apps/gotcha-chat/identity call fails and it carries on with no logged-in customer (bootstrap fetchIdentity).
 # Deploy again without this flag once write_app_proxy is in the scopes and in our OAuth request.
 #
+# --without-scope <scope> (repeatable, 2026-12-06): leaves one scope out of [access_scopes]. A new app has no approval
+# for a protected scope yet ("Version couldn't be created. app_access. Validation errors: scopes: read_all_orders"):
+# request it in the app's API access page, then deploy again without this flag.
+#
 # Auth: SHOPIFY_CLI_PARTNERS_TOKEN when it is set (a Partner Dashboard CLI token; NOT our
 # SHOPIFY_PARTNER_API_TOKEN); otherwise the CLI's saved session on this machine (a person who ran
 # `shopify auth login` once). Without either the CLI asks to log in.
@@ -33,10 +37,15 @@ set -euo pipefail
 CLI_VERSION="3.89.0"
 DRY_RUN=0
 NO_PROXY=0
+WITHOUT_SCOPES=()
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --no-app-proxy) NO_PROXY=1 ;;
+    --without-scope)
+      shift
+      if [[ ! "${1:-}" =~ ^[a-z_]{3,80}$ ]]; then echo "--without-scope needs a scope name, got: ${1:-}" >&2; exit 2; fi
+      WITHOUT_SCOPES+=("$1") ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -100,6 +109,15 @@ if [[ "$NO_PROXY" == "1" ]]; then
   fi
   echo "no app proxy in this deploy (--no-app-proxy): the storefront chat runs without the logged-in customer"
 fi
+for SC in "${WITHOUT_SCOPES[@]}"; do
+  # One scope out of the scopes line: as an item of the comma list, wherever it stands.
+  sed -i -E "/^scopes = \"/{s/\"${SC},/\"/; s/,${SC}\"/\"/; s/,${SC},/,/; s/\"${SC}\"/\"\"/}" "$TARGET"
+  if grep -E "^scopes = " "$TARGET" | grep -qE "[\",]${SC}[\",]"; then
+    echo "rendering failed: ${SC} is still in the scopes of $TARGET" >&2
+    exit 7
+  fi
+  echo "scope left out of this deploy (--without-scope): ${SC}"
+done
 if ! grep -q "^client_id = \"${CLIENT_ID}\"$" "$TARGET"; then
   echo "rendering failed: client_id not set in $TARGET" >&2
   exit 7
