@@ -16,6 +16,7 @@ const H = vi.hoisted(() => ({
   aiCalls: [] as any[],
   extract: {} as Record<string, any>,
   sync: "updated" as string,
+  tenants: [] as Array<{ id: string; status: string; defaultLocale: string }>,
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -38,6 +39,17 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       },
       integrationCatalog: { findMany: async ({ where }: any) => H.catalog.filter((c) => where.slug.in.includes(c.slug)) },
       tenantIntegration: { findMany: async () => H.connected },
+      tenant: {
+        updateMany: async ({ where, data }: any) => {
+          let count = 0;
+          for (const t of H.tenants) {
+            if (t.id !== where.id || !where.status.in.includes(t.status) || t.defaultLocale === where.NOT.defaultLocale) continue;
+            Object.assign(t, data);
+            count++;
+          }
+          return { count };
+        },
+      },
     },
   };
 });
@@ -406,5 +418,47 @@ describe("★ the scan's documents in the site's language", () => {
     expect(brandDoc(b, "he").content).toBe("קול: חם ואישי\nאוצר מילים: מפה, פלייסמט");
     expect(brandDoc(b, "he").content).not.toMatch(/[A-Za-z]/);
     expect(brandDoc(b, "en").content).toBe("voice: חם ואישי\nvocabulary: מפה, פלייסמט");
+  });
+});
+
+// Omer, via the Supervisor, 2026-11-25: onboarding sets the workspace's language from the business's own site, so
+// Tenant.defaultLocale is a choice, not the column's "en" default.
+import { declaredSiteLanguage, adoptSiteLanguage } from "../services/onboarding-discover/learn";
+describe("★ onboarding takes the workspace's language from the site", () => {
+  it("only a language the site declares: lang he/iw/en, or dir=rtl; nothing declared is null", () => {
+    expect(declaredSiteLanguage('<html lang="he-IL">')).toBe("he");
+    expect(declaredSiteLanguage("<html lang=iw>")).toBe("he");
+    expect(declaredSiteLanguage('<html dir="rtl">')).toBe("he");
+    expect(declaredSiteLanguage('<html lang="en">')).toBe("en");
+    expect(declaredSiteLanguage('<html lang="fr">')).toBeNull();
+    expect(declaredSiteLanguage("<html>")).toBeNull();
+  });
+  it("★ a Hebrew site sets an onboarding workspace from en to he; an active workspace is never changed", async () => {
+    H.tenants = [{ id: "t1", status: "PENDING_ONBOARDING", defaultLocale: "en" }, { id: "t2", status: "ACTIVE", defaultLocale: "en" }];
+    expect(await adoptSiteLanguage("t1", '<html lang="he">')).toBe("he");
+    expect(H.tenants[0].defaultLocale).toBe("he");
+    expect(await adoptSiteLanguage("t2", '<html lang="he">')).toBeNull();
+    expect(H.tenants[1].defaultLocale).toBe("en");
+  });
+  it("no declared language: nothing written", async () => {
+    H.tenants = [{ id: "t1", status: "PENDING_ONBOARDING", defaultLocale: "en" }];
+    expect(await adoptSiteLanguage("t1", "<html><body>שלום</body></html>")).toBeNull();
+    expect(H.tenants[0].defaultLocale).toBe("en");
+  });
+});
+
+import { siteDeclaredLanguage } from "../services/onboarding-discover/learned";
+describe("★ the confirm step keeps the site's declared language", () => {
+  it("the scan stores what the site declares (siteLang) beside the language it wrote in", async () => {
+    H.tenants = [{ id: "T", status: "PENDING_ONBOARDING", defaultLocale: "en" }];
+    await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: '<html lang="he" dir="rtl"><body>x</body></html>' } : p)) }).ctx as any);
+    expect(H.disc.knowledge.structured.siteLang).toBe("he");
+    expect(H.tenants[0].defaultLocale).toBe("he");
+    expect(await siteDeclaredLanguage("T")).toBe("he");
+  });
+  it("nothing declared: null, so the confirm step's own locale stands", async () => {
+    await learnStages({ ai })(ctx({ pages: PAGES.map((p: any, i: number) => (i === 0 ? { ...p, html: "<html><body>x</body></html>" } : p)) }).ctx as any);
+    expect(H.disc.knowledge.structured.siteLang).toBeNull();
+    expect(await siteDeclaredLanguage("T")).toBeNull();
   });
 });

@@ -18,6 +18,7 @@
  * response, and a repair button only when repair is actually possible.
  */
 
+import { isCallingError, messagingCanSend } from "@chatcenter/shared";
 import {
   prisma,
   decryptCredentials,
@@ -37,6 +38,8 @@ export interface HealthCheck {
   status: "PASS" | "WARN" | "FAIL" | "UNKNOWN";
   /** Plain sentence. Shown under the label when not PASS. */
   detail?: string;
+  /** The sentence in Hebrew, when one is set for it (the card shows it on a Hebrew screen). */
+  detailHe?: string;
   /** Meta's own remediation text, verbatim. Never rewritten. */
   metaSolution?: string;
   metaErrorCode?: number;
@@ -148,7 +151,7 @@ async function clientForNumber(
  * which is not a thing they can act on and not a thing they asked for. Still in
  * the raw snapshot under Details for support.
  */
-const SIP_ERROR_CODES = new Set([138024, 138025]);
+// Matched by isCallingError (shared whatsapp/messaging-health): the 138xxx calling family, or text about calling or SIP.
 
 /** "Not linked to your WhatsApp account" - the number was never registered. */
 const NOT_REGISTERED = 141000;
@@ -159,7 +162,7 @@ function healthEntitiesToChecks(health: MetaHealthStatus | null | undefined): He
   for (const entity of health.entities) {
     if (entity.can_send_message === "AVAILABLE") continue;
     for (const err of entity.errors || []) {
-      if (err.error_code != null && SIP_ERROR_CODES.has(err.error_code)) continue;
+      if (isCallingError(err)) continue;
       out.push({
         id: err.error_code === NOT_REGISTERED ? "REGISTRATION" : "MESSAGING",
         label: entityLabel(entity.entity_type),
@@ -227,6 +230,34 @@ export function channelStatusForNumber(number: {
  * be slow and would burn the customer's rate budget for no new information.
  * `refreshNumberHealth` is the explicit "go and look again" path.
  */
+/**
+ * A block that stops only what the BUSINESS starts (Omer, 2026-11-30: the generic "blocking this number" read as if
+ * nothing worked, while replies inside the 24-hour window kept going). The cause is Meta's own: a payment or billing
+ * problem on the WhatsApp account (141006, "This will block business initiated conversations"; 131042) stops business-initiated conversations only. Wording pending Omer's
+ * OK, so it is served only with WA_BLOCKED_WORDING=business_initiated.
+ */
+export const WA_BLOCKED_BUSINESS_INITIATED = {
+  he: "וואטסאפ חוסם כרגע מהמספר הזה פתיחת שיחות ביוזמת העסק מחוץ לחלון 24 השעות. תשובות ללקוחות שכתבו לכם ב־24 השעות האחרונות ממשיכות לעבוד. הסיבה מ־Meta מופיעה למטה.",
+  en: "WhatsApp is currently blocking this number from starting conversations outside the 24-hour window. Replies to customers who wrote to you in the last 24 hours keep working. Meta's reason is shown below.",
+} as const;
+const BUSINESS_INITIATED_CAUSE = /payment|billing|credit line|business[- ]initiated/i;
+/**
+ * True only when every error on a blocked entity is that cause (SIP calling notices aside): an unregistered number
+ * (141000) blocked beside a payment method stops everything, and the generic sentence stays.
+ */
+export function blockedByBusinessInitiatedCause(health: MetaHealthStatus | null | undefined): boolean {
+  let payment = 0;
+  for (const e of health?.entities ?? []) {
+    if (e.can_send_message !== "BLOCKED") continue;
+    for (const err of e.errors ?? []) {
+      if (isCallingError(err)) continue;
+      if (err.error_code === 141006 || err.error_code === 131042 || BUSINESS_INITIATED_CAUSE.test(`${err.error_description ?? ""} ${err.possible_solution ?? ""}`)) payment++;
+      else return false;
+    }
+  }
+  return payment > 0;
+}
+
 export function buildHealthReport(number: WhatsAppNumber): NumberHealthReport {
   const checks: HealthCheck[] = [];
   const health = (number.healthSnapshot as MetaHealthStatus | null) ?? null;
@@ -250,7 +281,10 @@ export function buildHealthReport(number: WhatsAppNumber): NumberHealthReport {
   });
 
   // 2. Messaging, straight from Meta's own verdict
-  const canSend = number.canSendMessage;
+  // Messaging only, from the stored snapshot when there is one (2026-12-01: 138024, calling via SIP, made every prod
+  // number BLOCKED while messages flowed); a row stored before this reads right at once.
+  const canSend = (messagingCanSend(health) ?? number.canSendMessage) as typeof number.canSendMessage;
+  const blockedByCause = canSend === "BLOCKED" && process.env.WA_BLOCKED_WORDING === "business_initiated" && blockedByBusinessInitiatedCause(health);
   checks.push({
     id: "MESSAGING",
     label: "Messaging enabled",
@@ -266,10 +300,11 @@ export function buildHealthReport(number: WhatsAppNumber): NumberHealthReport {
       canSend === "LIMITED"
         ? "WhatsApp is limiting how many messages this number can send."
         : canSend === "BLOCKED"
-          ? "WhatsApp is blocking this number from sending messages."
+          ? (blockedByCause ? WA_BLOCKED_BUSINESS_INITIATED.en : "WhatsApp is blocking this number from sending messages.")
           : canSend == null
             ? "Not checked yet."
             : undefined,
+    ...(blockedByCause ? { detailHe: WA_BLOCKED_BUSINESS_INITIATED.he } : {}),
   });
 
   // 3. Webhooks. The load-bearing one: without it nothing arrives, however

@@ -20,12 +20,13 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("@chatcenter/shared", () => ({
+vi.mock("@chatcenter/shared", async (orig) => ({
+  ...((await orig()) as any),
   prisma: {},
   decryptCredentials: () => null,
 }));
 
-import { buildHealthReport, channelStatusForNumber } from "../services/whatsapp/health.service";
+import { buildHealthReport, channelStatusForNumber, blockedByBusinessInitiatedCause, WA_BLOCKED_BUSINESS_INITIATED } from "../services/whatsapp/health.service";
 
 const SNAPSHOT = {
   can_send_message: "BLOCKED",
@@ -218,5 +219,55 @@ describe("what the channel status says", () => {
   it("keeps the terminal states terminal", () => {
     expect(channelStatusForNumber({ ...base, state: "FAILED" as never })).toBe("ERROR");
     expect(channelStatusForNumber({ ...base, state: "DISCONNECTED" as never })).toBe("DISCONNECTED");
+  });
+});
+
+describe("★ BLOCKED by a payment method: the business-initiated sentence (Omer, 2026-11-30; served behind WA_BLOCKED_WORDING)", () => {
+  const PAYMENT_ONLY = { ...SNAPSHOT, entities: SNAPSHOT.entities.map((e: any) => e.entity_type === "PHONE_NUMBER" ? { ...e, can_send_message: "AVAILABLE", errors: [] } : e) };
+  const row = (snap: any) => ({ ...(ROW as any), messagingStatus: "REGISTERED", healthSnapshot: snap }) as never;
+  const messaging = (snap: any) => buildHealthReport(row(snap)).checks.find((c: any) => c.id === "MESSAGING" && c.label === "Messaging enabled") as any;
+  it("only when every blocking error is the payment cause; an unregistered number keeps the generic sentence", () => {
+    expect(blockedByBusinessInitiatedCause(PAYMENT_ONLY as any)).toBe(true);
+    expect(blockedByBusinessInitiatedCause(SNAPSHOT as any)).toBe(false);
+    expect(blockedByBusinessInitiatedCause(null)).toBe(false);
+  });
+  it("switch on: the new sentence, and its Hebrew beside it; off: as today", () => {
+    const prev = process.env.WA_BLOCKED_WORDING;
+    try {
+      process.env.WA_BLOCKED_WORDING = "business_initiated";
+      expect(messaging(PAYMENT_ONLY).detail).toBe(WA_BLOCKED_BUSINESS_INITIATED.en);
+      expect(messaging(PAYMENT_ONLY).detailHe).toMatch(/ביוזמת העסק מחוץ לחלון 24 השעות/);
+      expect(messaging(SNAPSHOT).detail).toBe("WhatsApp is blocking this number from sending messages.");
+      expect(messaging(SNAPSHOT).detailHe).toBeUndefined();
+      delete process.env.WA_BLOCKED_WORDING;
+      expect(messaging(PAYMENT_ONLY).detail).toBe("WhatsApp is blocking this number from sending messages.");
+      expect(messaging(PAYMENT_ONLY).detailHe).toBeUndefined();
+    } finally { if (prev === undefined) delete process.env.WA_BLOCKED_WORDING; else process.env.WA_BLOCKED_WORDING = prev; }
+  });
+});
+
+describe("★ calling errors never block messaging (2026-12-01, prod: 8 numbers BLOCKED/LIMITED on 138024 alone)", () => {
+  const CALLING_ONLY = {
+    can_send_message: "BLOCKED",
+    entities: [
+      { id: "p1", entity_type: "PHONE_NUMBER", can_send_message: "BLOCKED", errors: [{ error_code: 138024, error_description: "WhatsApp Business calling cannot use SIP because it is not enabled", possible_solution: "Enable SIP" }] },
+      { id: "w1", entity_type: "WABA", can_send_message: "AVAILABLE" },
+      { id: "a1", entity_type: "APP", can_send_message: "LIMITED", errors: [{ error_code: 138025, error_description: "This app cannot use SIP for WhatsApp Business calling" }] },
+    ],
+  };
+  it("messagingCanSend: calling-only is AVAILABLE; a real messaging error keeps its verdict; no errors listed keeps it", async () => {
+    const { messagingCanSend } = await import("@chatcenter/shared");
+    expect(messagingCanSend(CALLING_ONLY as any)).toBe("AVAILABLE");
+    expect(messagingCanSend(SNAPSHOT as any)).toBe("BLOCKED");
+    const limitedPay = { can_send_message: "LIMITED", entities: [{ entity_type: "WABA", can_send_message: "LIMITED", errors: [{ error_code: 138024, error_description: "calling SIP" }, { error_code: 141006, error_description: "There is an error with the payment method. This will block business initiated conversations." }] }] };
+    expect(messagingCanSend(limitedPay as any)).toBe("LIMITED");
+    expect(messagingCanSend({ can_send_message: "BLOCKED", entities: [{ entity_type: "WABA", can_send_message: "BLOCKED" }] } as any)).toBe("BLOCKED");
+    expect(messagingCanSend(null)).toBeNull();
+  });
+  it("the card: a calling-only snapshot is ready to send, even with BLOCKED stored before the fix", () => {
+    const report = buildHealthReport({ ...(ROW as any), messagingStatus: "REGISTERED", canSendMessage: "BLOCKED", healthSnapshot: CALLING_ONLY } as never);
+    expect(report.sending).toBe(true);
+    expect(report.ready).toBe(true);
+    expect(report.checks.some((c: any) => c.status === "FAIL")).toBe(false);
   });
 });

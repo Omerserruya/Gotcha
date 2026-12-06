@@ -24,6 +24,7 @@ import { prisma, createWorker,
 } from "@chatcenter/shared";
 import { createSetupLink, sendNudgeEmail, renderBrandEmail, emailParagraph, escapeHtml } from "./notification.service";
 import { getOnboardingSnapshot, type OnboardingSnapshot } from "./onboarding-state.service";
+import { normalizeWorkspaceLocale } from "../lib/workspace-locale";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const NUDGE_QUEUE_NAME = "lifecycle-nudges";
@@ -254,7 +255,7 @@ export async function processNudgeRow(row: any): Promise<NudgeResult> {
 
   // The Voice speaks the tenant's language (he/en).
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
-  const locale = tenant?.defaultLocale || "en";
+  const locale = normalizeWorkspaceLocale(tenant?.defaultLocale) ?? "en";
 
   const content = contentForSnapshot(snapshot, locale);
   if (!content) {

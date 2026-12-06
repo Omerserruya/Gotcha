@@ -44,6 +44,7 @@ import {
 import { sendEmailChangeVerification } from "../services/notification.service";
 import { googleSourceSlug, hasAnotherWayIn, emailChangeGoogleStep } from "../lib/google-sign-in";
 import { acceptanceOf, termsConsentRows, TERMS_PURPOSE } from "../lib/terms-consent";
+import { normalizeWorkspaceLocale } from "../lib/workspace-locale";
 
 const router = Router();
 router.use(authenticate);
@@ -86,7 +87,8 @@ router.get("/", async (req: Request, res: Response): Promise<void> => {
     user,
     departmentName: member?.department?.name ?? null,
     tenantName: tenant?.name ?? null,
-    tenantDefaultLocale: tenant?.defaultLocale ?? "en",
+    // he or en only (2026-11-25: a stored "English"/"Hebrew" reached the app raw).
+    tenantDefaultLocale: normalizeWorkspaceLocale(tenant?.defaultLocale) ?? "en",
   });
 });
 
@@ -571,10 +573,29 @@ async function termsAccepted(memberships: { id: string; tenantId: string }[]): P
   return !!row;
 }
 
+/**
+ * The language the app should land in after sign-in (Frontend-Team, 2026-11-25: a Hebrew account on an English browser
+ * worked in /en/ everywhere): the person's own interface language (User.locale, PUT /me/locale), else null, which
+ * leaves the browser's choice. Only "he" or "en".
+ * Not Tenant.defaultLocale (the Supervisor, 2026-11-25): its column default is "en", so a workspace that never chose
+ * would push a Hebrew owner on a Hebrew browser into /en/. It comes back after the default_locale backfill.
+ */
+export function signInLocale(userLocale: unknown): "he" | "en" | null {
+  const l = String(userLocale ?? "").trim().toLowerCase();
+  if (l.startsWith("he")) return "he";
+  if (l.startsWith("en")) return "en";
+  return null;
+}
+
 router.post("/security/sign-in", async (req: Request, res: Response): Promise<void> => {
-  const answer: { method: SignInMethod; google: ConnectVerdict; termsRequired: boolean } = { method: "unknown", google: null, termsRequired: false };
+  const answer: { method: SignInMethod; google: ConnectVerdict; termsRequired: boolean; locale: "he" | "en" | null } = { method: "unknown", google: null, termsRequired: false, locale: null };
   if ((req.user as any)?.isInternal) { res.json(answer); return; }
   const { userId, tenantId } = req.user!;
+  // Best-effort like the rest of the record: a failed read is null, never a failed sign-in.
+  await quietly("locale", async () => {
+    const user = await prisma.user.findFirst({ where: { id: userId, tenantId }, select: { locale: true } });
+    answer.locale = signInLocale(user?.locale);
+  });
   try {
     const { identity, google, signIn, method } = await latestSignInOf(req);
     answer.method = method;

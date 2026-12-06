@@ -15,6 +15,12 @@ import {
   // storefront widget - see packages/shared/src/lib/webchat-widget.ts.
   normalizeWebchatConfig,
   isLegacyWebchatSettings,
+  readChannelHandovers,
+  writeChannelHandover,
+  parseHandoverInput,
+  handoverView,
+  liveHandoverModes,
+  primaryWhatsAppState,
   authenticate,
   resolveTenant,
   requirePermission,
@@ -272,6 +278,19 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
         : [],
     );
 
+    // Each account's hand-over (2026-11-30): the saved mode, else the webchat widget's allowHumanHandoff, else inbox.
+    // Credentials are read only for that one flag and never returned.
+    const handovers = await readChannelHandovers(req.tenantId!);
+    const waAvailable = await whatsappContinuationAvailable(req.tenantId!);
+    const webchatIds = accounts.filter((a) => String(a.channel) === "WEBCHAT" && !handovers[a.id]).map((a) => a.id);
+    const widgetAllows = new Map<string, boolean>(
+      webchatIds.length
+        ? (await prisma.channelAccount.findMany({ where: { tenantId: req.tenantId!, id: { in: webchatIds } }, select: { id: true, credentials: true } }))
+          .map((w) => [w.id, normalizeWebchatConfig(w.credentials).behaviour.allowHumanHandoff] as [string, boolean])
+        : [],
+    );
+    const handoverOf = (a: { id: string; channel: unknown }) => handoverView(handovers[a.id], { widgetAllowsHandoff: widgetAllows.get(a.id) ?? null }, String(a.channel) !== "WHATSAPP" && waAvailable);
+
     // The code a writer stored beside the sentence (lib/error-code), served apart.
     // The relevance filter only means something on a message channel (null elsewhere: no switch to show).
     const withCode = <T extends { lastError: string | null; platformMeta: unknown; channel: unknown; relevanceFilterEnabled?: boolean; handlerUserId: string | null }>({ handlerUserId, ...a }: T) => ({
@@ -279,6 +298,9 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       ...splitErrorCode(a.lastError),
       relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
       handler: handlerView(handlerUserId, handlerNames),
+      handover: handoverOf(a as any),
+      // The number's reopen template (Omer I4); null: GOTCHA's own (gotcha_reopen). WhatsApp only.
+      ...(String(a.channel) === "WHATSAPP" ? { reopenTemplateId: typeof (a.platformMeta as any)?.reopenTemplateId === "string" ? (a.platformMeta as any).reopenTemplateId : null } : {}),
     });
     if (!windowed) {
       res.json({ data: accounts.map(withCode) });
@@ -431,6 +453,21 @@ router.get("/summary", authenticate, resolveTenant, async (req: Request, res: Re
   }
 });
 
+/**
+ * One post as the trigger picker reads it. The old keys stay (caption "", createdAt, source) beside the new ones:
+ * platform, mediaType (IMAGE, VIDEO, CAROUSEL_ALBUM, REEL; a page post PHOTO or TEXT) and timestamp. The id is the
+ * one the comment webhook carries (an IG media id; a page post's "<page>_<post>"), so a stored postIds matches it.
+ */
+export function postItem(channel: "MESSENGER" | "INSTAGRAM", x: any) {
+  if (channel === "MESSENGER") {
+    return { id: String(x?.id ?? ""), platform: "MESSENGER" as const, caption: x?.message || "", mediaType: x?.full_picture ? "PHOTO" : "TEXT", thumbnailUrl: x?.full_picture || null, permalink: x?.permalink_url || null, createdAt: x?.created_time || null, timestamp: x?.created_time || null, source: "page" as const };
+  }
+  const mediaType = x?.media_product_type === "REELS" ? "REEL" : String(x?.media_type || "IMAGE");
+  // A video or reel shows its thumbnail; an image its own media.
+  const thumbnailUrl = x?.media_type === "VIDEO" ? (x?.thumbnail_url || x?.media_url || null) : (x?.media_url || null);
+  return { id: String(x?.id ?? ""), platform: "INSTAGRAM" as const, caption: x?.caption || "", mediaType, thumbnailUrl, permalink: x?.permalink || null, createdAt: x?.timestamp || null, timestamp: x?.timestamp || null, source: "instagram" as const };
+}
+
 // ─── List recent posts for a connected page (Comment Trigger picker) ─────
 //
 // Returns a normalized list of the page's own posts so flow authors can
@@ -458,57 +495,25 @@ router.get("/:id/posts", authenticate, resolveTenant, requirePermission("channel
     if (!accessToken) return res.status(400).json({ error: "Channel is missing an access token" });
 
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-
-    if (account.channel === "MESSENGER") {
-      const pageId = creds.pageId || account.externalId;
-      const url = `${FB_API_URL}/${pageId}/posts`;
-      const resp = await axios.get(url, {
-        params: {
-          fields: "id,message,full_picture,permalink_url,created_time",
-          limit,
-          access_token: accessToken,
-        },
-        timeout: 10_000,
-      });
-      const items = (resp.data?.data || []).map((p: any) => ({
-        id: p.id,
-        caption: p.message || "",
-        thumbnailUrl: p.full_picture || null,
-        permalink: p.permalink_url || null,
-        createdAt: p.created_time || null,
-        source: "page" as const,
-      }));
-      return res.json({ data: items });
+    // The next page (Meta's own cursor, opaque to us) and a lookup of chosen posts by id, for a saved trigger's
+    // picker to show its posts with fresh thumbnails (Meta's CDN links expire). 2026-12-01, A1.
+    const cursor = typeof req.query.cursor === "string" && /^[\w=-]{1,512}$/.test(req.query.cursor) ? req.query.cursor : null;
+    const ids = typeof req.query.ids === "string" ? req.query.ids.split(",").map((x) => x.trim()).filter((x) => /^[\w-]{1,64}$/.test(x)).slice(0, 20) : [];
+    const isIg = account.channel === "INSTAGRAM";
+    const host = isIg && creds.igLogin ? IG_API_URL : FB_API_URL;
+    const fields = isIg ? "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type,media_product_type" : "id,message,full_picture,permalink_url,created_time";
+    const shape = (x: any) => postItem(account.channel as "MESSENGER" | "INSTAGRAM", x);
+    if (ids.length) {
+      const got = await Promise.all(ids.map((id) => axios.get(`${host}/${id}`, { params: { fields, access_token: accessToken }, timeout: 10_000 }).then((r) => r.data).catch(() => null)));
+      return res.json({ data: got.filter(Boolean).map(shape), nextCursor: null });
     }
-
-    // Instagram
-    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com
-    // can parse; legacy Facebook-Login accounts hold a Page token for
-    // graph.facebook.com. The `igLogin` credential flag selects the host, exactly
-    // as the inbound adapter and the health worker do. Sending an IG-user token
-    // to graph.facebook.com fails with "Cannot parse access token".
-    const igUserId = creds.igBusinessId || account.externalId;
-    const url = creds.igLogin
-      ? `${IG_API_URL}/me/media`
-      : `${FB_API_URL}/${igUserId}/media`;
-    const resp = await axios.get(url, {
-      params: {
-        fields: "id,caption,media_url,thumbnail_url,permalink,timestamp,media_type",
-        limit,
-        access_token: accessToken,
-      },
-      timeout: 10_000,
-    });
-    const items = (resp.data?.data || []).map((m: any) => ({
-      id: m.id,
-      caption: m.caption || "",
-      // VIDEO posts use thumbnail_url; IMAGE posts use media_url.
-      thumbnailUrl: m.media_type === "VIDEO" ? (m.thumbnail_url || m.media_url || null) : (m.media_url || null),
-      permalink: m.permalink || null,
-      createdAt: m.timestamp || null,
-      source: "page" as const,
-    }));
-    return res.json({ data: items });
+    // Instagram-Login accounts hold an IG-user token that only graph.instagram.com can parse; legacy Facebook-Login
+    // accounts hold a Page token for graph.facebook.com. The `igLogin` credential flag selects the host, as the
+    // inbound adapter and the health worker do ("Cannot parse access token" otherwise).
+    const url = isIg ? (creds.igLogin ? `${IG_API_URL}/me/media` : `${FB_API_URL}/${creds.igBusinessId || account.externalId}/media`) : `${FB_API_URL}/${creds.pageId || account.externalId}/posts`;
+    const resp = await axios.get(url, { params: { fields, limit, ...(cursor ? { after: cursor } : {}), access_token: accessToken }, timeout: 10_000 });
+    const nextCursor = resp.data?.paging?.next ? (resp.data?.paging?.cursors?.after ?? null) : null;
+    return res.json({ data: (resp.data?.data || []).map(shape), nextCursor });
   } catch (err: any) {
     const detail = err?.response?.data?.error?.message || err?.message;
     console.error(`[channels] GET /${String(req.params.id)}/posts failed:`, detail);
@@ -2341,6 +2346,40 @@ router.patch("/:id/relevance-filter", authenticate, resolveTenant, requirePermis
 });
 
 /**
+ * PATCH /api/channels/:id/reopen-template { templateId: string | null }
+ *   -> 200 { data: { id, reopenTemplateId } }
+ * The template a WhatsApp number reopens a conversation with past the 24 h window (Omer I4, 2026-12-01): the inbox's
+ * template picker starts on it. null puts back GOTCHA's own (gotcha_reopen). Kept in platformMeta (no migration).
+ *   404 CHANNEL_NOT_FOUND; 400 REOPEN_TEMPLATE_NOT_APPLICABLE (not WhatsApp);
+ *   422 { code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" | "not_found" | "not_approved" | "wrong_category" | "other_number" }
+ */
+router.patch("/:id/reopen-template", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true, platformMeta: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    if (String(found.channel) !== "WHATSAPP") { res.status(400).json({ error: "Only a WhatsApp number reopens a conversation with a template.", code: "REOPEN_TEMPLATE_NOT_APPLICABLE" }); return; }
+    const raw = req.body?.templateId;
+    if (raw !== null && (typeof raw !== "string" || !raw.trim() || raw.length > 64)) { res.status(422).json({ error: "The template could not be read.", code: "REOPEN_TEMPLATE_INVALID", reason: "unreadable" }); return; }
+    if (typeof raw === "string") {
+      const t = await prisma.messageTemplate.findFirst({ where: { id: raw, tenantId }, select: { status: true, category: true, channel: true, channelAccountId: true, isActive: true } });
+      const reject = (reason: string, error: string) => res.status(422).json({ error, code: "REOPEN_TEMPLATE_INVALID", reason });
+      if (!t || (t.channel && String(t.channel) !== "WHATSAPP")) { reject("not_found", "There is no such WhatsApp template."); return; }
+      if (t.channelAccountId && t.channelAccountId !== found.id) { reject("other_number", "This template belongs to another number."); return; }
+      if (String(t.status) !== "APPROVED" || t.isActive === false) { reject("not_approved", "Only a template Meta approved can reopen a conversation."); return; }
+      if (!["UTILITY", "MARKETING"].includes(String(t.category).toUpperCase())) { reject("wrong_category", "A reopen template is a utility or marketing template."); return; }
+    }
+    const meta = found.platformMeta && typeof found.platformMeta === "object" && !Array.isArray(found.platformMeta) ? { ...(found.platformMeta as Record<string, unknown>) } : {};
+    if (raw === null) delete meta.reopenTemplateId; else meta.reopenTemplateId = raw;
+    await prisma.channelAccount.update({ where: { id: found.id }, data: { platformMeta: meta as any } });
+    res.json({ data: { id: found.id, reopenTemplateId: raw } });
+  } catch (err: any) {
+    console.error("[channels] reopen template failed:", err?.message);
+    res.status(500).json({ error: "We could not save the setting.", code: "REOPEN_TEMPLATE_SAVE_FAILED" });
+  }
+});
+
+/**
  * PATCH /api/channels/accounts/:id/handler { handler: { kind: "team" } | { kind: "user", userId } }
  *   -> 200 { data: { id, handler: { kind: "team" } | { kind: "user", userId, name } } }
  * The account's handler (2026-11-29): one workspace member sees its conversations (and gets the AI's hand-over),
@@ -2374,6 +2413,59 @@ router.patch("/accounts/:id/handler", authenticate, resolveTenant, requirePermis
   } catch (err: any) {
     console.error("[channels] handler save failed:", err?.message);
     res.status(500).json({ error: "We could not save the handler.", code: "HANDLER_SAVE_FAILED" });
+  }
+});
+
+/** The tenant's primary WhatsApp number is connected and active: a non-WhatsApp account can hand over to it. */
+async function whatsappContinuationAvailable(tenantId: string): Promise<boolean> {
+  try {
+    const { channelAccountId } = await primaryWhatsAppState(tenantId);
+    if (!channelAccountId) return false;
+    const wa = await prisma.channelAccount.findFirst({ where: { id: channelAccountId, tenantId, channel: "WHATSAPP" as any, isActive: true, connectionStatus: "CONNECTED" as any }, select: { id: true } });
+    return !!wa;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PATCH /api/channels/accounts/:id/handover { mode: "inbox" | "message" | "none" | "whatsapp", message? }
+ *   -> 200 { data: { mode, message, whatsappAvailable } }
+ * What a hand-over does on this account (2026-11-30). The same permission as the handler. A webchat account's
+ * widget allowHumanHandoff is written as a mirror ("none" off, any other mode on) for readers of the widget config.
+ *   404 { error, code: "CHANNEL_NOT_FOUND" }
+ *   422 { error: "handover_invalid", reason: "mode_invalid" | "mode_unavailable" | "message_empty" | "message_too_long" | "whatsapp_unavailable" }
+ */
+router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const found = await prisma.channelAccount.findFirst({ where: { id: String(req.params.id), tenantId }, select: { id: true, channel: true } });
+    if (!found) { res.status(404).json({ error: "Channel not found", code: "CHANNEL_NOT_FOUND" }); return; }
+    const isWhatsApp = String(found.channel) === "WHATSAPP";
+    const available = !isWhatsApp && (await whatsappContinuationAvailable(tenantId));
+    const before = (await readChannelHandovers(tenantId))[found.id] ?? null;
+    const liveModes = liveHandoverModes();
+    const parsed = parseHandoverInput(req.body, { saved: before, isWhatsAppAccount: isWhatsApp, whatsappAvailable: available, liveModes });
+    if (!parsed.ok) { res.status(422).json({ error: "handover_invalid", reason: parsed.reason }); return; }
+    await writeChannelHandover(tenantId, found.id, parsed.saved, req.user?.userId);
+    if (String(found.channel) === "WEBCHAT") {
+      const w = await prisma.channelAccount.findFirst({ where: { id: found.id, tenantId }, select: { credentials: true } });
+      const current = normalizeWebchatConfig(w?.credentials);
+      const allow = parsed.saved.mode !== "none";
+      if (current.behaviour.allowHumanHandoff !== allow) {
+        const next = normalizeWebchatConfig({ ...current, behaviour: { ...current.behaviour, allowHumanHandoff: allow } }, current);
+        await prisma.channelAccount.update({ where: { id: found.id }, data: { credentials: next as any } });
+      }
+    }
+    void writeAudit({
+      tenantId, actorType: "user", actorId: req.user?.userId ?? null,
+      action: "channel.handover_updated", targetType: "channel_account", targetId: found.id,
+      metadata: { channel: found.channel, from: before?.mode ?? null, to: parsed.saved.mode },
+    });
+    res.json({ data: handoverView(parsed.saved, {}, available, liveModes) });
+  } catch (err: any) {
+    console.error("[channels] handover save failed:", err?.message);
+    res.status(500).json({ error: "We could not save the hand-over setting.", code: "HANDOVER_SAVE_FAILED" });
   }
 });
 

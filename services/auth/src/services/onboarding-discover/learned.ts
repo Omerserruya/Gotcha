@@ -347,6 +347,17 @@ function pickLists(v: Record<string, any>, keys: string[]): Record<string, strin
   );
 }
 
+/** The language the onboarding scan found the site declaring (learn.ts siteLang), or null. Best-effort. */
+export async function siteDeclaredLanguage(tenantId: string): Promise<"he" | "en" | null> {
+  try {
+    const d: any = await prisma.businessDiscovery.findUnique({ where: { tenantId }, select: { knowledge: true } });
+    const v = d?.knowledge?.structured?.siteLang;
+    return v === "he" || v === "en" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The language the scan wrote its documents in (recorded by the learn stages). */
 async function scanLanguage(tenantId: string): Promise<string> {
   const d = await prisma.businessDiscovery.findUnique({ where: { tenantId }, select: { knowledge: true } });

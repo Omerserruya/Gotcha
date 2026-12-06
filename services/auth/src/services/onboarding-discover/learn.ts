@@ -104,6 +104,39 @@ export function siteLanguage(html: string | undefined, fallback: string): string
   return fallback;
 }
 
+/**
+ * The language the site itself declares (<html lang>, or dir="rtl"), or null when it declares none: the business's
+ * language, unlike the scan's fallback (the onboarding page's).
+ */
+export function declaredSiteLanguage(html: string | undefined): "he" | "en" | null {
+  const m = /<html\b[^>]*\blang=["']?([a-zA-Z]{2})/i.exec(html ?? "");
+  if (m) { const l = m[1]!.toLowerCase(); return l === "he" || l === "iw" ? "he" : l === "en" ? "en" : null; }
+  return /<html\b[^>]*\bdir=["']?rtl/i.test(html ?? "") ? "he" : null;
+}
+
+/** Statuses in which the workspace's language is still the onboarding page's, not a choice anyone made since. */
+const ONBOARDING_STATUSES = ["PENDING_ADMIN_SETUP", "PENDING_ONBOARDING", "PENDING_PAYMENT"];
+
+/**
+ * Onboarding sets the workspace's language from the business's own site (Omer, via the Supervisor, 2026-11-25:
+ * Tenant.defaultLocale defaulted to "en" for Hebrew businesses whose owner signed up on an English page). Only while
+ * the workspace is still onboarding, only from a language the site declares, never a failed scan's guess. Best-effort.
+ */
+export async function adoptSiteLanguage(tenantId: string, html: string | undefined): Promise<"he" | "en" | null> {
+  const lang = declaredSiteLanguage(html);
+  if (!lang) return null;
+  try {
+    const r = await prisma.tenant.updateMany({
+      where: { id: tenantId, status: { in: ONBOARDING_STATUSES as any }, NOT: { defaultLocale: lang } },
+      data: { defaultLocale: lang },
+    });
+    return r.count ? lang : null;
+  } catch (err: any) {
+    console.warn(`[discover] ${tenantId}: the site's language was not saved: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
 // ── knowledge documents ──────────────────────────────────────────────────────
 
 const T: Record<string, Record<string, string>> = {
@@ -286,6 +319,7 @@ export function learnStages(deps: LearnDeps = {}) {
   return async function learn(ctx: LearnContext): Promise<void> {
     const { tenantId, pages, harvest, emit } = ctx;
     const lang = siteLanguage(pages[0]?.html, ctx.locale);
+    await adoptSiteLanguage(tenantId, pages[0]?.html);
     let learned = 0;
     let kbId: string | null = null;
     let documents = 0;
@@ -397,7 +431,8 @@ export function learnStages(deps: LearnDeps = {}) {
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
     await mergeDiscovery(tenantId, (d) => ({
       // The language the documents were written in; an edit writes in it too.
-      knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), lang } },
+      // siteLang: only what the site declares (null otherwise), the workspace's language at the confirm step.
+      knowledge: { ...d.knowledge, structured: { ...(d.knowledge.structured ?? {}), lang, siteLang: declaredSiteLanguage(pages[0]?.html) } },
       technology: normalizeDiscoveryTechnology({
         ...d.technology,
         platform: harvest.platform ? { slug: harvest.platform, name: harvest.platform === "shopify" ? "Shopify" : "WooCommerce" } : d.technology.platform,
