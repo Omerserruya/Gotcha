@@ -18,13 +18,10 @@ import {
 } from '@/api/contracts/onboarding-v2';
 import type { ResumeFacts } from './resume-v2';
 import { readScan } from './scan-actions';
-import { workspaceVoiceSchema, type WorkspaceVoice } from '@/api/contracts/workspace';
 import {
   discoveryReadSchema,
   scannedFacts,
   onboardingStatusSchema,
-  previewQuestionsSchema,
-  type PreviewQuestions,
   siteFromEmail,
   siteHost,
   type Discovery,
@@ -35,7 +32,6 @@ import {
   integrationEndpoints,
   knowledgeEndpoints,
   onboardingEndpoints,
-  workspaceEndpoints,
 } from '@/api/endpoints/registry';
 import {
   loadShopifyAvailability,
@@ -140,30 +136,6 @@ export async function loadScannedFacts(): Promise<readonly ScannedFact[] | null>
   }
 }
 
-export interface LearnedRead {
-  readonly discovery: Discovery | null;
-  readonly facts: readonly ScannedFact[] | null;
-  /** `null`: unread. */
-  readonly voice: WorkspaceVoice | null;
-}
-
-/** 00f: what the read put in Knowledge, what it heard of the brand, the stored voice. */
-export async function loadLearned(): Promise<LearnedRead> {
-  const [discovery, facts, voice] = await Promise.all([
-    loadDiscovery(),
-    loadScannedFacts(),
-    serverApi()
-      .get({ endpoint: workspaceEndpoints.voice(), payload: workspaceVoiceSchema })
-      .catch((cause: unknown) => {
-        logger.warn('onboarding.voice_failed', {
-          status: isApiError(cause) ? cause.status : undefined,
-        });
-        return null;
-      }),
-  ]);
-  return { discovery, facts, voice };
-}
-
 export interface TruthRead {
   /** The catalogue with this workspace's connection on each. `null`: unread. */
   readonly integrations: readonly Integration[] | null;
@@ -223,27 +195,6 @@ export async function loadTruth(): Promise<TruthRead> {
         }
       : null,
   };
-}
-
-/**
- * 00h: what to try GOTCHA on - real unanswered questions, then what
- * customers usually ask (the route chooses, up to three). `null`: unread.
- */
-export async function loadTry(locale: string): Promise<PreviewQuestions | null> {
-  try {
-    const read = await serverApi().get({
-      endpoint: onboardingEndpoints.previewQuestions(),
-      payload: previewQuestionsSchema,
-      raw: true,
-      query: { locale },
-    });
-    return read.data;
-  } catch (cause) {
-    logger.warn('onboarding.preview_questions_failed', {
-      status: isApiError(cause) ? cause.status : undefined,
-    });
-    return null;
-  }
 }
 
 export interface SystemsRead {
