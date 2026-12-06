@@ -715,8 +715,13 @@ export async function rollMonthlyCredits(now = new Date()): Promise<number> {
       // A console trial's first credit month belongs to provisioning: it kept the credits the tenant held, or granted
       // the allowance when there were none (console-billing.service). The roll starts with the next month.
       if (sub.status === "TRIALING" && month.start.getTime() === sub.currentPeriodStart!.getTime()) continue;
+      // A POC has no monthly allowance: its credits are one grant that lasts to the POC end (expireDuePocs and the lot's
+      // own expiry end them). Rolling it wiped that grant and granted 0 (2026-12-06, two orgs' AI silent for days).
+      if (sub.planKey === "poc") continue;
       const plan = await getPlan(sub.planKey, sub.planVersion);
       const allowance = contractedCredits(sub, plan);
+      // A 0 allowance would only expire what the tenant holds.
+      if (!(allowance > 0)) continue;
       for (const tenantId of await tenantsForEntity(sub.billableEntityId)) {
         if (await rolloverIncludedOnce(tenantId, month.key, allowance, month.end, `plan:${sub.planKey}:monthly`)) granted++;
       }
