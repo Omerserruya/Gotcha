@@ -1716,7 +1716,8 @@ export const knowledgeEndpoints = {
   /**
    * PUT `{ description?, whenToSend?, link?, productRef? }` - one video's card (video v2, ai 6ab4785d4); all
    * empty removes it. 400/404 `{ error, code }`: file_invalid, file_not_in_folder, product_not_found,
-   * link_invalid, description_too_long, when_too_long, integration_not_found.
+   * link_invalid, description_too_long, when_too_long, integration_not_found. DELETE (ai cefcacac2): a card
+   * whose file left the folder - `{ data: { fileId, deleted } }`, 404 entry_not_found.
    */
   driveVideo: (intId: string, fileId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/drive/videos/{fileId}', { intId, fileId }),

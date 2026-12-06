@@ -14,6 +14,7 @@ import {
   learnDrive,
   learnSpaces,
   readDriveVideos,
+  removeVideoCard,
   saveVideoCard,
   searchVideoProducts,
 } from './sources';
@@ -146,5 +147,22 @@ describe('★★ a video card at the wire (video v2, ai 6ab4785d4)', () => {
     expect((get.mock.calls[0]![0] as { query: unknown }).query).toEqual({ q: 'st' });
     get.mockRejectedValueOnce(new ApiError({ kind: 'server', status: 502 }));
     expect(await searchVideoProducts('int1', 'st')).toBeNull();
+  });
+});
+
+describe('★ removing a card whose file left the folder', () => {
+  it('DELETEs its own path; 404 (already gone) is done; a 500 is not', async () => {
+    del.mockReset();
+    del.mockResolvedValueOnce({ data: { fileId: 'f1', deleted: true } });
+    expect(await removeVideoCard('int1', 'f1')).toBe(true);
+    expect((del.mock.calls[0]![0] as { endpoint: { path: string } }).endpoint.path).toBe(
+      '/api/knowledge/integrations/int1/drive/videos/f1',
+    );
+    del.mockRejectedValueOnce(
+      new ApiError({ kind: 'not_found', status: 404, code: 'entry_not_found' }),
+    );
+    expect(await removeVideoCard('int1', 'f1')).toBe(true);
+    del.mockRejectedValueOnce(new ApiError({ kind: 'server', status: 500 }));
+    expect(await removeVideoCard('int1', 'f1')).toBe(false);
   });
 });

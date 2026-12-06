@@ -536,6 +536,14 @@
     color: var(--alert-text);
   }
 
+  .videoRemove {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
   .videoForm {
     display: flex;
     flex-direction: column;

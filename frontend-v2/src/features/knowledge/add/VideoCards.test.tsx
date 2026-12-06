@@ -8,6 +8,7 @@ import knowledgeHe from '@/i18n/messages/he/knowledge.json';
 
 const s = vi.hoisted(() => ({
   saveVideoCard: vi.fn(),
+  removeVideoCard: vi.fn(),
   searchVideoProducts: vi.fn(),
   readDriveVideos: vi.fn(),
   saveDriveVideosFolder: vi.fn(),
@@ -49,6 +50,7 @@ const show = (cards: readonly VideoCard[], locale: 'en' | 'he' = 'en') =>
 
 beforeEach(() => {
   s.saveVideoCard.mockReset();
+  s.removeVideoCard.mockReset();
   s.searchVideoProducts.mockReset();
   s.searchVideoProducts.mockResolvedValue([]);
 });
@@ -162,6 +164,29 @@ describe('★★ each card says whether it is sent', () => {
     expect(durationText(null)).toBeNull();
     expect(sizeText(12 * 1024 * 1024, 'en')).toBe('12 MB');
     expect(sizeText(4.5 * 1024 * 1024, 'en')).toBe('4.5 MB');
+  });
+});
+
+describe('★★ a card whose file left the folder can be removed (ai cefcacac2)', () => {
+  it('★★ missing: Remove; too large: none; removed, the card leaves the list', async () => {
+    s.removeVideoCard.mockResolvedValue(true);
+    show([
+      card({ fileId: 'gone', status: 'missing', name: 'old.mp4' }),
+      card({ fileId: 'big', status: 'too_large' }),
+    ]);
+    expect(screen.queryByTestId('video-remove-big')).toBeNull();
+    await userEvent.click(screen.getByTestId('video-remove-gone'));
+    expect(s.removeVideoCard).toHaveBeenCalledWith('int1', 'gone');
+    expect(screen.queryByTestId('video-card-gone')).toBeNull();
+    expect(screen.getByTestId('video-card-big')).toBeInTheDocument();
+  });
+
+  it('★ a failed remove is said, and the card stays', async () => {
+    s.removeVideoCard.mockResolvedValue(false);
+    show([card({ fileId: 'gone', status: 'missing' })]);
+    await userEvent.click(screen.getByTestId('video-remove-gone'));
+    expect(screen.getByTestId('video-remove-failed-gone')).toHaveTextContent('Removing failed');
+    expect(screen.getByTestId('video-card-gone')).toBeInTheDocument();
   });
 });
 

@@ -345,3 +345,22 @@ export function searchVideoProducts(
     })
     .catch(quiet('drive_video_products'));
 }
+
+/**
+ * Removes a card whose file left the folder (ai cefcacac2): its entry, document and vectors - never the Drive
+ * file. 404 entry_not_found: already gone, which is what was asked.
+ */
+export async function removeVideoCard(intId: string, fileId: string): Promise<boolean> {
+  try {
+    await browserApi.delete({
+      endpoint: knowledgeEndpoints.driveVideo(intId, fileId),
+      payload: z.unknown(),
+      raw: true,
+    });
+    return true;
+  } catch (cause) {
+    if (isApiError(cause) && cause.status === 404) return true;
+    quiet('drive_video_remove')(cause);
+    return false;
+  }
+}

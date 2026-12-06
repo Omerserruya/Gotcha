@@ -11,6 +11,7 @@ import { typedDir } from '@/lib/typed-dir';
 
 import styles from './AddKnowledge.module.css';
 import {
+  removeVideoCard,
   saveVideoCard,
   searchVideoProducts,
   type VideoCard,
@@ -43,8 +44,8 @@ export function sizeText(bytes: number | null, locale: string): string | null {
  * to send it, an optional link, and a product it confirms. GOTCHA sends a video only while its card is `ready`.
  *
  * ★ A suggested product is a question ("Is this X?"); only a person's yes puts it on the card, and only Save sends it.
- * ★ Too large (over Backend's limit) and missing (left the folder) are said, never edited: neither can be sent, and
- *   a missing card cannot be saved (the server checks the file first).
+ * ★ Too large (over Backend's limit) and missing (left the folder) are said, never edited: neither can be sent.
+ *   A missing card can be removed (its entry, never a Drive file); it cannot be saved.
  * ★ A channel that gets a link instead of the video is named on the card, so nobody expects the video there.
  */
 export function VideoCards({
@@ -61,7 +62,10 @@ export function VideoCards({
     readonly cards: Readonly<Record<string, VideoCard>>;
   }>({ of: initial, cards: {} });
   if (saved.of !== initial) setSaved({ of: initial, cards: {} });
-  const cards = initial.map((card) => saved.cards[card.fileId] ?? card);
+  const [removed, setRemoved] = useState<readonly string[]>([]);
+  const cards = initial
+    .filter((card) => !removed.includes(card.fileId))
+    .map((card) => saved.cards[card.fileId] ?? card);
   const [open, setOpen] = useState<string | null>(null);
 
   const ready = cards.filter((card) => card.status === 'ready').length;
@@ -80,6 +84,7 @@ export function VideoCards({
             card={card}
             isOpen={open === card.fileId}
             onToggle={() => setOpen((now) => (now === card.fileId ? null : card.fileId))}
+            onRemoved={() => setRemoved((all) => [...all, card.fileId])}
             onSaved={(next) => {
               setSaved((now) => ({ ...now, cards: { ...now.cards, [next.fileId]: next } }));
               setOpen(null);
@@ -97,12 +102,14 @@ function Card({
   isOpen,
   onToggle,
   onSaved,
+  onRemoved,
 }: {
   readonly intId: string;
   readonly card: VideoCard;
   readonly isOpen: boolean;
   readonly onToggle: () => void;
   readonly onSaved: (card: VideoCard) => void;
+  readonly onRemoved: () => void;
 }) {
   const t = useTranslations('knowledge.addSheet.sources.videos.cards');
   const locale = useLocale();
@@ -164,6 +171,8 @@ function Card({
           >
             {isOpen ? t('close') : card.status === 'ready' ? t('edit') : t('fill')}
           </button>
+        ) : card.status === 'missing' ? (
+          <RemoveMissing intId={intId} fileId={card.fileId} onRemoved={onRemoved} />
         ) : null}
       </div>
 
@@ -411,5 +420,45 @@ function ProductSearch({
         </ul>
       ) : null}
     </>
+  );
+}
+
+/** A card whose file left the folder: removed with its entry (never a Drive file); a failure is said. */
+function RemoveMissing({
+  intId,
+  fileId,
+  onRemoved,
+}: {
+  readonly intId: string;
+  readonly fileId: string;
+  readonly onRemoved: () => void;
+}) {
+  const t = useTranslations('knowledge.addSheet.sources.videos.cards');
+  const [failed, setFailed] = useState(false);
+  const [isPending, start] = useTransition();
+  return (
+    <span className={styles.videoRemove}>
+      <button
+        type="button"
+        className={styles.sourceBtn}
+        disabled={isPending}
+        onClick={() =>
+          start(async () => {
+            setFailed(false);
+            const ok = await removeVideoCard(intId, fileId).catch(() => false);
+            if (ok) onRemoved();
+            else setFailed(true);
+          })
+        }
+        data-testid={`video-remove-${fileId}`}
+      >
+        {t('remove')}
+      </button>
+      {failed ? (
+        <span className={styles.problem} role="alert" data-testid={`video-remove-failed-${fileId}`}>
+          {t('removeFailed')}
+        </span>
+      ) : null}
+    </span>
   );
 }

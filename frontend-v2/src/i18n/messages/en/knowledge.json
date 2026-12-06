@@ -278,7 +278,9 @@
             "when_too_long": "\"When to send it\" is too long. Shorten it.",
             "integration_not_found": "The Google Drive connection no longer exists. Connect it again.",
             "failed": "Saving failed, try again"
-          }
+          },
+          "remove": "Remove",
+          "removeFailed": "Removing failed, try again"
         }
       }
     },
