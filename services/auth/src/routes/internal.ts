@@ -13,6 +13,7 @@ import { Router } from "express";
 import { requireInternalKey, prisma, resolveAppPublicUrl } from "@chatcenter/shared";
 import { tenantAdminEntry } from "../services/invitation.service";
 import { sendPaymentSucceededEmail, sendShopifyCustomAppEmail } from "../services/notification.service";
+import { installLinkRecipients, customAppEmailLocale } from "../services/console-custom-app.service";
 
 const router = Router();
 
@@ -78,19 +79,8 @@ router.post("/internal/auth/shopify-custom-app-email", async (req, res) => {
       const notify = (process.env.SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL || "").trim();
       recipients = notify ? [notify] : [];
     } else {
-      const admins = await prisma.user.findMany({
-        where: { tenantId: String(tenantId), role: "ADMIN", isActive: true },
-        select: { email: true },
-        orderBy: { createdAt: "asc" },
-      });
-      const asker = userId
-        ? await prisma.user.findFirst({ where: { id: String(userId), tenantId: String(tenantId), isActive: true }, select: { email: true } })
-        : null;
-      const seen = new Set<string>();
-      for (const e of [...admins.map((a: any) => a.email), asker?.email]) {
-        const k = String(e ?? "").trim().toLowerCase();
-        if (k && !seen.has(k)) { seen.add(k); recipients.push(String(e).trim()); }
-      }
+      // The same recipients the invite acceptance sends a console-made link to (services/console-custom-app.service.ts).
+      recipients = await installLinkRecipients(String(tenantId), userId ? String(userId) : null);
     }
     if (!recipients.length) return res.json({ ok: true, sent: false, reason: "no_recipient" });
     let consoleUrl = "";
@@ -99,7 +89,7 @@ router.post("/internal/auth/shopify-custom-app-email", async (req, res) => {
     for (const to of recipients) {
       await sendShopifyCustomAppEmail({
         kind, tenantId: String(tenantId), tenantName: tenant.name, shopDomain: String(shopDomain), to,
-        locale: String(tenant.defaultLocale ?? "").toLowerCase().startsWith("he") ? "he" : "en",
+        locale: customAppEmailLocale(tenant.defaultLocale),
         installLink: typeof installLink === "string" ? installLink : undefined,
         expiresAt: typeof expiresAt === "string" ? expiresAt : undefined,
         requestedAt: typeof requestedAt === "string" ? requestedAt : undefined,

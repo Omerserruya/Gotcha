@@ -84,7 +84,7 @@ import {
 import { resolveShopifyBillingOutcome, CrossTenantShopError } from "../services/shopify-billing-bridge.service";
 import { retireReplacedStore } from "../services/shopify-store-replace.service";
 import { customAppBillingOutcome, markCustomAppInstalled, revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
-import { customAppForShop, appForClientId, readCustomAppRecord } from "@chatcenter/shared/src/lib/shopify-custom-app";
+import { customAppForShop, appForClientId, readCustomAppRecord, customAppLinkUsable } from "@chatcenter/shared/src/lib/shopify-custom-app";
 
 const router = Router();
 
@@ -266,8 +266,9 @@ router.get(
     // A workspace whose own custom app was made and its link sent (audit F gap 9, 2026-11-27): that app's link,
     // never the official one (which would install the public app and bill it through Shopify).
     const ownApp = await readCustomAppRecord(req.tenantId!).catch(() => null);
-    if (ownApp?.status === "link_sent" && typeof ownApp.installLink === "string" && /^https:\/\/admin\.shopify\.com\//.test(ownApp.installLink)) {
-      res.json({ url: ownApp.installLink, mode: "custom_app_link" });
+    // Only while the link is usable (2026-12-06): an expired one falls through, and the merchant can ask again.
+    if (customAppLinkUsable(ownApp) && typeof ownApp!.installLink === "string" && /^https:\/\/admin\.shopify\.com\//.test(ownApp!.installLink)) {
+      res.json({ url: ownApp!.installLink, mode: "custom_app_link" });
       return;
     }
     // A workspace with no store yet: the app's install link from the Partner Dashboard, when one is set

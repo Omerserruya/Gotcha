@@ -30,6 +30,7 @@ import { listOnboardingSnapshots, getOnboardingSnapshot } from "../services/onbo
 import { InviteRefused, inviteUser, revokeUserAccess, syncIdentityNameByUser, syncMembershipAccess, tenantAdminEntry } from "../services/invitation.service";
 import { issueSetupLink } from "../services/setup-link.service";
 import { createTenantWithAdmin, LICENSE_DOMAINS } from "../services/tenant-creation.service";
+import { checkConsoleCustomApp, attachConsoleCustomApp, type ConsoleCustomAppInput } from "../services/console-custom-app.service";
 import { callBilling, callBillingGet } from "../lib/billing-internal";
 
 const router = Router();
@@ -324,6 +325,18 @@ export const createTenantSchema = z.object({
   // Required. An organization without a commercial decision is the thing this
   // whole route now exists to prevent.
   billing: consoleBillingSchema,
+  // Optional (2026-12-06): the store's Shopify custom app, already made in the console. Its values are checked by the
+  // shared custom-app checks (each wrong one has its own code), so here they are only carried.
+  shopifyCustomApp: z
+    .object({
+      shopDomain: z.unknown().optional(),
+      clientId: z.unknown().optional(),
+      clientSecret: z.unknown().optional(),
+      installLink: z.unknown().optional(),
+      linkExpiresAt: z.unknown().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenantSchema), async (req: Request, res: Response): Promise<void> => {
@@ -332,17 +345,30 @@ router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenan
     // shares. This route only says who is asking, and that the console's
     // selection is a plan with a first charge date: POC is retired here
     // (2026-12-05), refused before anything is created.
-    const { billing, ...who } = req.body;
+    const { billing, shopifyCustomApp, ...who } = req.body;
     const refused = consoleBillingRefusal(billing);
     if (refused) {
       res.status(400).json({ error: "Invalid billing selection", code: refused });
       return;
+    }
+    // A Shopify custom app attached at creation: checked before anything is created.
+    let customApp: ConsoleCustomAppInput | null = null;
+    if (shopifyCustomApp) {
+      const check = await checkConsoleCustomApp(shopifyCustomApp);
+      if (!check.ok) {
+        res.status(400).json({ error: "Invalid custom app", code: check.code });
+        return;
+      }
+      customApp = check.value;
     }
     const outcome = await createTenantWithAdmin({
       ...who,
       billing: { ...consoleTermsBody(billing), mode: "CONSOLE_PLAN", commercialNote: billing.commercialNote },
       actor: { type: "user", id: ((req as any).user?.userId as string | undefined) ?? null },
     });
+    if (customApp && outcome.status === 201 && outcome.created && outcome.body?.data) {
+      Object.assign(outcome.body.data, await attachConsoleCustomApp(outcome.created.tenantId, outcome.created.adminUserId, customApp, (req as any).user?.userId));
+    }
     res.status(outcome.status).json(outcome.body);
   } catch (err) {
     console.error("Create tenant error:", err);

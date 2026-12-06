@@ -1462,6 +1462,8 @@ export {
   parsePrivateAppsSettings, readPrivateAppsSettings, writePrivateAppsSettings, parseCustomAppRecord, readCustomAppRecord,
   writeCustomAppRecord, publicCustomAppRecord, listCustomAppRecords, customAppForShop, customAppByClientId, appForShop,
   appForClientId, signingSecretsForShop, sealClientSecret, validInstallLink,
+  customAppShopDomain, checkCustomAppCredentials, customAppConflict, installLinkExpiry, customAppLinkUsable,
+  type CustomAppInputCode, type CustomAppConflictCode,
   candidateAppsForShop, verifyAppEntryForShop, verifyOAuthCallbackForShop, verifyWebhookForShop,
   type CustomAppStatus, type CustomAppRecord, type PrivateAppsSettings, type ResolvedApp,
 } from "./lib/shopify-custom-app";
