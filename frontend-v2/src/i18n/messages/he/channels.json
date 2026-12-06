@@ -1424,5 +1424,111 @@
       "forbidden": "רק מנהלים יכולים לשנות את זה.",
       "failed": "לא הצלחנו לשמור את זה. אפשר לנסות שוב."
     }
+  },
+  "glassix": {
+    "entry": {
+      "title": "עוברים מ‑Glassix?",
+      "body": "העבירו את היסטוריית השיחות, ההערות, התגיות ואנשי הקשר.",
+      "open": "ייבוא מ‑Glassix"
+    },
+    "drawer": {
+      "title": "ייבוא מ‑Glassix",
+      "line": "ההיסטוריה, ההערות, התגיות ואנשי הקשר שלכם."
+    },
+    "lead": "GOTCHA מעתיקה את השיחות שלכם מ‑Glassix, עם ההערות, התגיות ואנשי הקשר, ואז לומדת מהן.",
+    "ownerOnly": "רק בעלים של סביבת העבודה יכולים לחבר את Glassix ולהתחיל ייבוא.",
+    "unread": "לא הצלחנו לקרוא את הייבוא מ‑Glassix. נסו שוב בעוד רגע.",
+    "unknownPhase": "לא הצלחנו לדעת באיזה שלב הייבוא. פתחו את החלון שוב בעוד רגע.",
+    "form": {
+      "workspace": "סביבת העבודה ב‑Glassix",
+      "workspaceHint": "השם שבכתובת ה‑Glassix שלכם: בכתובת acme.glassix.com השם הוא acme.",
+      "userName": "המייל של המשתמש ב‑Glassix",
+      "userNameHint": "המשתמש שמפתח ה‑API שייך לו.",
+      "apiKey": "מפתח API",
+      "apiSecret": "סוד API",
+      "where": "את המפתח והסוד תמצאו ב‑Glassix: הגדרות, ואז מפתחים, ואז מפתחות API.",
+      "months": "כמה זמן אחורה",
+      "monthsValue": "{count, plural, one {חודש אחד} two {חודשיים} other {# חודשים}}",
+      "check": "בדיקת המפתח",
+      "checking": "בודקים…",
+      "checked": "{count, plural, =0 {המפתח עובד.} one {המפתח עובד. משתמש אחד ב‑Glassix.} other {המפתח עובד. # משתמשים ב‑Glassix.}}",
+      "checkedPlain": "המפתח עובד.",
+      "start": "התחלת הייבוא",
+      "starting": "מתחילים…"
+    },
+    "progress": {
+      "copying": "מעתיקים מ‑Glassix",
+      "analyzing": "לומדים מההיסטוריה",
+      "analyzingSub": "GOTCHA קוראת את השיחות כדי ללמוד את התשובות שלכם ואת הלקוחות שלכם.",
+      "windows": "הועתקו {done} מתוך {total} חודשים, מהחדש לישן",
+      "soFar": "עד עכשיו {conversations, plural, one {שיחה אחת} other {# שיחות}} ו{messages, plural, one {הודעה אחת} other {# הודעות}}",
+      "waiting": "Glassix עצרה את ההעתקה עד {time}. היא תמשיך מעצמה.",
+      "slow": "Glassix מאפשרת למערכות אחרות להעתיק רק לאט, בערך שיחה בדקה ברוב החבילות, כך שהיסטוריה ארוכה יכולה לקחת כמה ימים. אפשר לסגור את החלון: ההעתקה ממשיכה."
+    },
+    "failure": {
+      "title": "הייבוא נעצר",
+      "code": {
+        "auth_failed": "Glassix הפסיקה לקבל את המפתח. ייתכן שהוא הוחלף או בוטל.",
+        "no_api": "בחבילת ה‑Glassix שלכם אין גישת API. בקשו מ‑Glassix להפעיל אותה, או העבירו ידנית את מה שצריך.",
+        "workspace_not_found": "אין ב‑Glassix סביבת עבודה בשם הזה.",
+        "copy_failed": "ההעתקה מ‑Glassix נעצרה באמצע.",
+        "analysis_failed": "ההיסטוריה הועתקה, אבל הלמידה ממנה נעצרה.",
+        "unknown": "הייבוא נעצר לפני שהסתיים."
+      },
+      "resume": "המשך הייבוא",
+      "replaceKey": "שימוש במפתח חדש",
+      "resumeWithKey": "המשך עם המפתח החדש",
+      "keepKey": "חזרה",
+      "startOver": "התחלת ייבוא חדש"
+    },
+    "summary": {
+      "title": "ההיסטוריה יובאה",
+      "count": {
+        "conversations": "שיחות",
+        "messages": "הודעות",
+        "attachments": "קבצים מצורפים",
+        "notes": "הערות צוות",
+        "contactsCreated": "אנשי קשר חדשים",
+        "contactsMatched": "שויכו לאנשי קשר קיימים",
+        "tags": "תגיות"
+      },
+      "attachmentsFailed": "{count, plural, one {קובץ מצורף אחד לא הועתק.} other {# קבצים מצורפים לא הועתקו.}}",
+      "review": "מה GOTCHA למדה",
+      "users": {
+        "title": "הצוות שלכם ב‑Glassix",
+        "here": "כבר ב‑GOTCHA",
+        "invite": "הזמנה",
+        "weSendNothing": "GOTCHA לא מזמינה אף אחד בעצמה. ההזמנה בידיים שלכם."
+      },
+      "canned": "{count, plural, one {תשובה מהירה אחת לא הועברה:} other {# תשובות מהירות לא הועברו:}} עדיין אין להן מקום ב‑GOTCHA.",
+      "cannedPlain": "התשובות המהירות לא הועברו: עדיין אין להן מקום ב‑GOTCHA.",
+      "manual": {
+        "title": "מה מגדירים ידנית",
+        "whatsapp_number": "חיבור מספר ה‑WhatsApp",
+        "whatsapp_templates": "יצירת תבניות ה‑WhatsApp",
+        "business_hours": "הגדרת שעות הפעילות",
+        "away_message": "כתיבת הודעת היעדרות",
+        "bot_flows": "בניית תהליכי הבוט מחדש כאוטומציות",
+        "integrations": "חיבור המערכות האחרות שלכם",
+        "invite_users": "הזמנת הצוות",
+        "canned_replies": "הוספת התשובות המהירות כידע"
+      }
+    },
+    "error": {
+      "incomplete": "מלאו את כל ארבעת השדות.",
+      "invalid_input": "חלק מהשדות לא מולאו נכון. בדקו ונסו שוב.",
+      "invalid_months": "בחרו שוב כמה זמן אחורה.",
+      "auth_failed": "Glassix לא קיבלה את המפתח, הסוד או המשתמש. בדקו את שלושתם ונסו שוב.",
+      "no_api": "בחבילת ה‑Glassix שלכם אין גישת API. בקשו מ‑Glassix להפעיל אותה, או העבירו ידנית את מה שצריך.",
+      "workspace_not_found": "אין ב‑Glassix סביבת עבודה בשם הזה. בדקו את השם בכתובת ה‑Glassix שלכם.",
+      "rate_limited": "Glassix ביקשה שנחכה. נסו שוב בעוד כמה דקות.",
+      "rate_limited_for": "{minutes, plural, one {Glassix ביקשה שנחכה. נסו שוב בעוד דקה.} other {Glassix ביקשה שנחכה. נסו שוב בעוד # דקות.}}",
+      "glassix_unavailable": "Glassix לא עונה כרגע. נסו שוב בקרוב.",
+      "import_running": "ייבוא כבר רץ. סגרו את החלון ופתחו אותו שוב כדי לראות אותו.",
+      "not_resumable": "אי אפשר להמשיך את הייבוא הזה. התחילו ייבוא חדש.",
+      "not_found": "הייבוא הזה לא נמצא.",
+      "forbidden": "רק בעלים של סביבת העבודה יכולים לעשות את זה.",
+      "failed": "משהו השתבש. נסו שוב."
+    }
   }
 }

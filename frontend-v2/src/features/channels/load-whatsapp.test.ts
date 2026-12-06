@@ -7,6 +7,7 @@ vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ get }) }));
 import {
   loadChannelsConfig,
   loadEvidence,
+  loadHistoryImport,
   loadImportedThread,
   loadProfilePreview,
 } from './load-whatsapp';
@@ -120,5 +121,44 @@ describe('★ 13f "Preview five" at the wire', () => {
   it('the customers unread: null', async () => {
     get.mockRejectedValueOnce(new Error('down'));
     expect(await loadProfilePreview('i1')).toBeNull();
+  });
+});
+
+describe('★★ WhatsApp’s current import is never a Glassix one (fe80f343b: same list)', () => {
+  const row = (id: string, source: string | null) => ({
+    id,
+    source,
+    stage: 'ready',
+    status: 'COMPLETED',
+    percent: 100,
+    startedAt: '2026-12-06T10:00:00.000Z',
+  });
+  const answer = (imports: unknown[]) =>
+    get.mockImplementation(
+      async ({
+        payload,
+        endpoint,
+      }: {
+        payload: { parse: (v: unknown) => unknown };
+        endpoint: { path: string };
+      }) =>
+        endpoint.path === '/api/historical-imports'
+          ? payload.parse({ imports })
+          : payload.parse({ candidates: [] }),
+    );
+
+  it('★ the newest that is not Glassix, when none is asked for', async () => {
+    answer([row('g1', 'GLASSIX'), row('w1', 'whatsapp_coexistence'), row('w0', null)]);
+    expect((await loadHistoryImport()).status?.id).toBe('w1');
+  });
+
+  it('★ a Glassix import asked for by id opens (the Glassix report links to it)', async () => {
+    answer([row('g1', 'GLASSIX'), row('w1', 'whatsapp_coexistence')]);
+    expect((await loadHistoryImport('g1')).status?.id).toBe('g1');
+  });
+
+  it('only Glassix imports: no WhatsApp import', async () => {
+    answer([row('g1', 'GLASSIX')]);
+    expect((await loadHistoryImport()).status).toBeNull();
   });
 });

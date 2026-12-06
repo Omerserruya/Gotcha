@@ -55,6 +55,11 @@ const count = z
 
 export const importStatusSchema = z.object({
   id: z.string(),
+  /**
+   * Where the history came from: "GLASSIX" for a Glassix import (Backend fe80f343b); WhatsApp's
+   * own rows send none or their own. Read as said, never guessed.
+   */
+  source: z.string().nullable().catch(null).default(null),
   stage: z.enum(IMPORT_STAGES),
   /*
    * ★★ NULL IS A STATE HERE, NOT A MISSING NUMBER (prod, 2026-11-10).
