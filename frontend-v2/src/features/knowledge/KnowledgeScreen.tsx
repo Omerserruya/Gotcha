@@ -251,7 +251,11 @@ export async function KnowledgeScreen({
 
       <div className={styles.bottom}>
         {/* ── Where it learns from ─────────────────────────────────────── */}
-        <section className={styles.sourcesCard} data-testid="sources-section">
+        <section
+          className={styles.sourcesCard}
+          data-testid="sources-section"
+          data-tour="knowledge-sources"
+        >
           <header className={styles.cardHead}>
             <h2 className={styles.cardTitle}>{t('sources.heading')}</h2>
             {sources !== null ? (
@@ -531,6 +535,7 @@ export async function KnowledgeScreen({
         <section
           className={styles.gapsCard}
           data-testid="gaps-section"
+          data-tour="knowledge-gaps"
           tabIndex={-1}
           aria-labelledby="knowledge-gaps-heading"
         >

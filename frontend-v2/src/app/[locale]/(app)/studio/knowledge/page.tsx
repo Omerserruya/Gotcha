@@ -118,6 +118,7 @@ export default async function Page({
           id={ADD_KNOWLEDGE_OPENER}
           className={styles.add}
           data-testid="add-knowledge"
+          data-tour="knowledge-add"
           scroll={false}
         >
           {t('add')}

@@ -1,0 +1,150 @@
+{
+  "controls": {
+    "start": "Show me around",
+    "later": "Later",
+    "next": "Next",
+    "back": "Back",
+    "done": "Done",
+    "skip": "Skip the tour",
+    "stepOf": "{step} of {total}",
+    "restart": "Guided tour"
+  },
+  "general": {
+    "welcome": {
+      "title": "Welcome to GOTCHA",
+      "body": "A one-minute tour of where things are. You can skip it, and take it again from your account menu."
+    },
+    "home": {
+      "title": "Home",
+      "body": "Your day at a glance: what came in, what GOTCHA handled and what needs you."
+    },
+    "inbox": {
+      "title": "Inbox",
+      "body": "Every conversation from every channel. GOTCHA answers, and you can step in on any conversation at any time."
+    },
+    "approvals": {
+      "title": "Approvals",
+      "body": "What GOTCHA asks you to approve before it acts, like a refund or a discount."
+    },
+    "studio": {
+      "title": "Studio",
+      "body": "Your AI employee: how it works, the rules it follows and the knowledge it answers from."
+    },
+    "settings": {
+      "title": "Settings",
+      "body": "Channels, your team, connected systems and billing."
+    },
+    "search": {
+      "title": "Search or do anything",
+      "body": "Open it from any screen to find a customer, a conversation or a page."
+    }
+  },
+  "home": {
+    "ask": {
+      "title": "Ask GOTCHA",
+      "body": "Ask anything about your business, or tell GOTCHA what to do."
+    },
+    "figures": {
+      "title": "Today in numbers",
+      "body": "How many conversations came in, how many GOTCHA handled, and what is waiting for approval."
+    },
+    "needsYou": {
+      "title": "Needs you",
+      "body": "Conversations waiting for a person. Open one to answer it."
+    },
+    "activity": {
+      "title": "What GOTCHA did",
+      "body": "GOTCHA's recent work, and the time it saved you."
+    }
+  },
+  "inbox": {
+    "views": {
+      "title": "Views",
+      "body": "Switch between conversations waiting for a person, the ones assigned to you, and the ones GOTCHA handles."
+    },
+    "filters": {
+      "title": "Filter",
+      "body": "Show one channel at a time, or only unread conversations."
+    },
+    "list": {
+      "title": "Conversations",
+      "body": "Open a conversation to read it and reply."
+    },
+    "write": {
+      "title": "Write to a customer",
+      "body": "Start a conversation with a customer, or with a new phone number or email address."
+    },
+    "composer": {
+      "title": "Reply",
+      "body": "Write your reply here, or let GOTCHA draft one for you to edit."
+    }
+  },
+  "employees": {
+    "who": {
+      "title": "Your employee",
+      "body": "Who it is, where it answers and how it is doing."
+    },
+    "mayDo": {
+      "title": "What it may do",
+      "body": "For each action: suggest it to you, ask you first, or just do it."
+    },
+    "knows": {
+      "title": "What it knows",
+      "body": "The knowledge it answers from. Add to it in Knowledge."
+    },
+    "handover": {
+      "title": "When it hands over",
+      "body": "The moments it passes a conversation to a person."
+    }
+  },
+  "knowledge": {
+    "sources": {
+      "title": "Sources",
+      "body": "Everything GOTCHA learned from: your website, files and systems."
+    },
+    "add": {
+      "title": "Add knowledge",
+      "body": "Add a file, a page or an answer of your own."
+    },
+    "gaps": {
+      "title": "Unanswered questions",
+      "body": "Questions customers asked that GOTCHA could not answer. Answer one and it is learned."
+    },
+    "learning": {
+      "title": "Daily learning",
+      "body": "What GOTCHA learned each night from your conversations, with an undo for each."
+    }
+  },
+  "channels": {
+    "list": {
+      "title": "Your channels",
+      "body": "What is connected, and how each channel is doing."
+    },
+    "connect": {
+      "title": "Connect another",
+      "body": "Connect another channel from its row."
+    },
+    "website": {
+      "title": "Website chat",
+      "body": "The chat on your website: where it is installed and how many conversations it brings."
+    }
+  },
+  "billing": {
+    "plan": {
+      "title": "Your plan",
+      "body": "The plan you are on, and when it renews."
+    },
+    "credits": {
+      "title": "Credits",
+      "body": "Credits left this month, and about how far they go."
+    },
+    "low": {
+      "title": "Before they run out",
+      "body": "Buy more credits, or turn on automatic top up before they run out."
+    },
+    "card": {
+      "title": "Payment and invoices",
+      "body": "Your card, your billing details and every invoice."
+    }
+  }
+}

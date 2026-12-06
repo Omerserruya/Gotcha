@@ -33,6 +33,7 @@ export function CommandHint() {
 
   return (
     <button
+      data-tour="command-hint"
       type="button"
       className={styles.commandHint}
       data-testid="command-hint"

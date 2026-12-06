@@ -197,7 +197,7 @@ export async function HomeScreen({
 
         {isDayOne ? null : (
           <div className={isQuiet ? styles.columnsQuiet : styles.columns}>
-            <section className={styles.queueColumn}>
+            <section className={styles.queueColumn} data-tour="home-needs-you">
               {isQuiet ? (
                 <QuietWork quietDay={quietDay} conflicts={conflicts} />
               ) : (

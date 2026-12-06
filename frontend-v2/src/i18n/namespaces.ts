@@ -104,6 +104,8 @@ export const NAMESPACES = [
   /** The customer checkout (/checkout/*), signed in or out. */
   'checkout',
   'mobile',
+  /** The guided tours (`shell/tours`). */
+  'tours',
 ] as const;
 
 export type Namespace = (typeof NAMESPACES)[number];

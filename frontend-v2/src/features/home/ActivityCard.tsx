@@ -42,7 +42,7 @@ export async function ActivityCard({
     (timeSaved.basis ? timeSaved.basis.conversationsHandled === 0 : timeSaved.secondsSaved === 0);
 
   return (
-    <section className={styles.activityCard}>
+    <section className={styles.activityCard} data-tour="home-activity">
       <div className={styles.activityTitle}>
         <span className={styles.activityDot} aria-hidden="true" />
         {t('title')}

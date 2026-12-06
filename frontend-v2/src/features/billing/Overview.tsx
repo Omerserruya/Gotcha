@@ -63,7 +63,7 @@ export async function PlanHero({
   const included = credits?.plan.includedCredits ?? 0;
 
   return (
-    <section className={styles.hero} data-testid="plan-hero">
+    <section className={styles.hero} data-testid="plan-hero" data-tour="billing-plan">
       <div className={styles.heroMain}>
         <p className={styles.heroTagRow}>
           <span className={styles.heroTag} data-testid="core-tag">
@@ -188,7 +188,7 @@ export async function RunningLow({
     );
 
   return (
-    <section className={styles.lowCard} data-testid="running-low">
+    <section className={styles.lowCard} data-testid="running-low" data-tour="billing-low">
       <header className={styles.lowHead}>
         <h2 className={styles.cardTitle}>{t('low.title')}</h2>
         <Link
@@ -296,7 +296,7 @@ export async function BillingCard({
         : null;
 
   return (
-    <section className={styles.billingCard} data-testid="billing-card">
+    <section className={styles.billingCard} data-testid="billing-card" data-tour="billing-card">
       <header className={styles.cardHead}>
         <h2 className={styles.cardTitle}>{t('billing.title')}</h2>
         <Link
