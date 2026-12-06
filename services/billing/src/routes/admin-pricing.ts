@@ -34,6 +34,7 @@ import {
   materializeEntitlements,
 } from "@chatcenter/shared";
 import { listCatalogPlans, quote, declaredVolumeOf } from "../services/pricing.service";
+import { syncCreditRows, createPlanVersion, publishPlanVersion } from "../services/plan-versions.service";
 import { resolveAndValidatePlan } from "../services/paid-provisioning.service";
 import { quote as quotePricing } from "../services/pricing.service";
 import { ICOUNT_CAPABILITIES } from "../providers/capabilities";
@@ -61,43 +62,6 @@ async function audit(req: any, action: string, targetType: string, targetId: str
     targetId,
     metadata: { ...metadata, platformPermission: req.platformPermission },
   }).catch((err: any) => console.error("[admin-pricing] audit failed:", err?.message ?? err));
-}
-
-/**
- * Keep every copy of a plan's credit allowance in agreement.
- *
- * `plans.included_ai_units` is the total, and the only number this console asks
- * anyone for. Two rows repeat it: `config:credit_split`, which says how the
- * total is presented per channel, and `limit:included_ai_units`, which the
- * entitlement resolver reads. Both were written once at seed time and never
- * again - so an edited plan kept selling and GRANTING the seeded 2,000 credits
- * no matter what was typed here, because `quoteFor()` totals the split.
- *
- * Called at every site that writes an allowance. `voice` is the voice share of
- * the total; the rest is chat.
- */
-async function syncCreditRows(planId: string, total: number, voice?: number | null) {
-  const existing = await prisma.planEntitlement.findUnique({
-    where: { planId_entitlementKey: { planId, entitlementKey: "config:credit_split" } },
-  });
-  const previousVoice = Number((existing?.value as any)?.voice ?? 0) || 0;
-  const safeTotal = Math.max(0, Math.round(Number(total) || 0));
-  // An unspecified voice share keeps whatever the plan had, as far as the new
-  // total allows. Shrinking the allowance below the old voice share must not
-  // leave a negative chat allowance.
-  const safeVoice = Math.min(safeTotal, Math.max(0, Math.round(Number(voice ?? previousVoice) || 0)));
-
-  for (const row of [
-    { key: "config:credit_split", valueType: "CONFIG", value: { chat: safeTotal - safeVoice, voice: safeVoice } },
-    { key: "limit:included_ai_units", valueType: "COUNTER", value: { count: safeTotal } },
-  ]) {
-    await prisma.planEntitlement.upsert({
-      where: { planId_entitlementKey: { planId, entitlementKey: row.key } },
-      create: { planId, entitlementKey: row.key, valueType: row.valueType as any, value: row.value as any },
-      update: { valueType: row.valueType as any, value: row.value as any },
-    });
-  }
-  return { chat: safeTotal - safeVoice, voice: safeVoice };
 }
 
 /** The voice share of a loaded plan's allowance, for read responses. */
@@ -215,93 +179,11 @@ router.get("/admin/pricing/permissions", authenticate, requirePlatformPermission
  */
 router.post("/admin/pricing/plans/:key/versions", authenticate, requirePlatformPermission(P.PLANS_MANAGE), async (req, res) => {
   const key = String(req.params.key);
-  const source = await prisma.plan.findFirst({
-    where: { key },
-    orderBy: { version: "desc" },
-    include: { entitlements: true, volumeOptions: true, estimations: { where: { active: true }, take: 1 } },
-  });
-  if (!source) return res.status(404).json({ error: "unknown_plan" });
-
-  const version = source.version + 1;
-  const draft = await prisma.plan.create({
-    data: {
-      key,
-      version,
-      name: req.body?.name ?? source.name,
-      nameHe: req.body?.nameHe ?? source.nameHe,
-      descriptionEn: req.body?.descriptionEn ?? source.descriptionEn,
-      descriptionHe: req.body?.descriptionHe ?? source.descriptionHe,
-      billingInterval: source.billingInterval,
-      basePrice: req.body?.basePrice != null ? String(req.body.basePrice) : source.basePrice,
-      currency: req.body?.currency ?? source.currency,
-      includedAiUnits: req.body?.includedCredits ?? source.includedAiUnits,
-      annualDiscountPercent: req.body?.annualDiscountPercent ?? source.annualDiscountPercent,
-      salesOnly: source.salesOnly,
-      status: "DRAFT",
-      kind: source.kind,
-      tenantId: source.tenantId,
-      sortOrder: source.sortOrder,
-      recommended: false,
-      supportLevel: req.body?.supportLevel ?? source.supportLevel,
-      dataRetentionDays: source.dataRetentionDays,
-      autoPurchaseEligible: source.autoPurchaseEligible,
-      creditPackagesEligible: source.creditPackagesEligible,
-      // Carried forward deliberately: a new version that lost the rate
-      // would stop pay-as-you-go for everyone on the plan, silently.
-      paygPricePerCredit: source.paygPricePerCredit,
-      chatVolumeEnabled: req.body?.chatVolumeEnabled ?? source.chatVolumeEnabled,
-      voiceVolumeEnabled: req.body?.voiceVolumeEnabled ?? source.voiceVolumeEnabled,
-      internalNote: req.body?.internalNote ?? null,
-    },
-  });
-
-  // Clone entitlements and volume options so the draft is editable in isolation.
-  for (const e of source.entitlements) {
-    await prisma.planEntitlement.create({
-      data: { planId: draft.id, entitlementKey: e.entitlementKey, valueType: e.valueType, value: e.value as any },
-    });
-  }
-  for (const o of source.volumeOptions) {
-    await prisma.planVolumeOption.create({
-      data: {
-        planId: draft.id, key: o.key, channel: o.channel, dailyVolume: o.dailyVolume,
-        businessDaysPerMonth: o.businessDaysPerMonth, monthlyVolume: o.monthlyVolume,
-        creditsPerUnit: o.creditsPerUnit, additionalCredits: o.additionalCredits,
-        additionalPrice: o.additionalPrice, currency: o.currency, isDefault: o.isDefault,
-        sortOrder: o.sortOrder, enabled: o.enabled,
-      },
-    });
-  }
-
-  // A plan-scoped estimate belongs to the PLAN, not to one version of it. The
-  // config is keyed by plan id, so without cloning it the new version silently
-  // falls back to the global assumption and publishing quietly restates what
-  // the pricing page says about this plan.
-  const sourceEstimation = source.estimations[0];
-  if (sourceEstimation) {
-    await prisma.publicEstimationConfig.create({
-      data: {
-        scope: "PLAN",
-        planId: draft.id,
-        version: 1,
-        active: true,
-        chatCreditsPerEstimatedConversation: sourceEstimation.chatCreditsPerEstimatedConversation,
-        voiceCreditsPerEstimatedCall: sourceEstimation.voiceCreditsPerEstimatedCall,
-        businessDaysPerMonth: sourceEstimation.businessDaysPerMonth,
-        effectiveFrom: sourceEstimation.effectiveFrom,
-        internalNote: `Carried over from ${key} v${source.version}`,
-        createdBy: req.user?.userId,
-      },
-    });
-  }
-
-  // The cloned split describes the SOURCE version's allowance. If this draft
-  // was created with a different one, the split has to follow it or the draft
-  // would quote the old number.
-  await syncCreditRows(draft.id, draft.includedAiUnits, req.body?.voiceCredits ?? null);
-
-  await audit(req, "pricing.plan_version_created", "plan", draft.id, { key, version, from: source.version });
-  res.json({ ok: true, plan: { id: draft.id, key, version, status: draft.status } });
+  const r = await createPlanVersion(key, req.body ?? {}, req.user?.userId ?? null);
+  if (!r.ok) return res.status(404).json({ error: r.error });
+  const { id, version, status } = r.plan;
+  await audit(req, "pricing.plan_version_created", "plan", id, { key, version, from: r.fromVersion });
+  res.json({ ok: true, plan: { id, key, version, status } });
 });
 
 /** Edit a DRAFT. An ACTIVE version is immutable by design. */
@@ -591,38 +473,16 @@ router.get("/admin/pricing/plans/:id/preview", authenticate, requirePlatformPerm
  * version and keep their snapshot. That is what grandfathering means here.
  */
 router.post("/admin/pricing/plans/:id/publish", authenticate, requirePlatformPermission(P.PRICING_PUBLISH), async (req, res) => {
-  const draft = await prisma.plan.findUnique({ where: { id: String(req.params.id) } });
-  if (!draft) return res.status(404).json({ error: "unknown_plan" });
-  if (draft.status !== "DRAFT") return res.status(409).json({ error: "not_a_draft", status: draft.status });
-
-  const previous = await prisma.plan.findFirst({ where: { key: draft.key, status: "ACTIVE", NOT: { id: draft.id } } });
-
-  await prisma.$transaction(async (tx) => {
-    if (previous) {
-      await tx.plan.update({
-        where: { id: previous.id },
-        data: { status: "RETIRED", effectiveTo: new Date(), recommended: false },
-      });
-    }
-    await tx.plan.update({
-      where: { id: draft.id },
-      data: {
-        status: "ACTIVE",
-        publishedAt: new Date(),
-        publishedBy: req.user?.userId ?? "system",
-        effectiveFrom: draft.effectiveFrom ?? new Date(),
-        // The recommendation follows the plan, not the version. A draft is
-        // created with the flag off, so republishing the recommended plan used
-        // to drop the badge off the pricing page without anyone asking.
-        ...(previous?.recommended ? { recommended: true } : {}),
-      },
-    });
+  const r = await publishPlanVersion(String(req.params.id), req.user?.userId ?? null);
+  if (!r.ok) {
+    return r.error === "not_a_draft"
+      ? res.status(409).json({ error: r.error, status: r.status })
+      : res.status(404).json({ error: r.error });
+  }
+  await audit(req, "pricing.plan_published", "plan", r.published.id, {
+    key: r.published.key, version: r.published.version, retiredVersion: r.retired,
   });
-
-  await audit(req, "pricing.plan_published", "plan", draft.id, {
-    key: draft.key, version: draft.version, retiredVersion: previous?.version ?? null,
-  });
-  res.json({ ok: true, published: { key: draft.key, version: draft.version }, retired: previous?.version ?? null });
+  res.json({ ok: true, published: { key: r.published.key, version: r.published.version }, retired: r.retired });
 });
 
 /** Reorder the public catalog and set the recommended plan. */

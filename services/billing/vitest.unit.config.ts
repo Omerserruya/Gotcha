@@ -5,5 +5,5 @@ import { defineConfig } from "vitest/config";
  * the shared dev database). Run: npx vitest run -c vitest.unit.config.ts <file>
  */
 export default defineConfig({
-  test: { include: ["src/__tests__/monthly-credits.test.ts", "src/__tests__/console-billing.test.ts"] },
+  test: { include: ["src/__tests__/monthly-credits.test.ts", "src/__tests__/console-billing.test.ts", "src/__tests__/pricing-boundaries.test.ts"] },
 });
