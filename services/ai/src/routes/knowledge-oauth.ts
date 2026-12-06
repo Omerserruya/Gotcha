@@ -4,7 +4,7 @@ import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboar
 } from "@chatcenter/shared";
 import * as confluenceService from "../services/confluence.service";
 import * as googleDriveService from "../services/google-drive.service";
-import { syncVideoManifest, videoCards, saveVideoEntry, VideoEntryError, normalizeVideoName, type VideoCard } from "../services/product-video.service";
+import { syncVideoManifest, videoCards, saveVideoEntry, deleteVideoEntry, VideoEntryError, normalizeVideoName, type VideoCard } from "../services/product-video.service";
 
 const router = Router();
 
@@ -880,6 +880,19 @@ router.put("/integrations/:intId/drive/videos/:fileId", async (req: Request, res
     if (err instanceof VideoEntryError) { res.status(err.status).json({ error: err.code, code: err.code }); return; }
     console.error("Drive video entry save error:", err?.message);
     res.status(500).json({ error: "Failed to save the video", code: "save_failed" });
+  }
+});
+
+/** Remove a video's card, above all one whose file left the folder (status "missing"). */
+router.delete("/integrations/:intId/drive/videos/:fileId", async (req: Request, res: Response) => {
+  try {
+    if (!(await videoIntegration(req))) { res.status(404).json({ error: "Integration not found", code: "integration_not_found" }); return; }
+    await deleteVideoEntry(req.tenantId!, String(req.params.fileId));
+    res.json({ data: { fileId: String(req.params.fileId), deleted: true } });
+  } catch (err: any) {
+    if (err instanceof VideoEntryError) { res.status(err.status).json({ error: err.code, code: err.code }); return; }
+    console.error("Drive video entry delete error:", err?.message);
+    res.status(500).json({ error: "Failed to remove the video", code: "delete_failed" });
   }
 });
 

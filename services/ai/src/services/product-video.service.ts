@@ -114,6 +114,8 @@ export interface VideoEntry {
   link: string | null;
   productRef: string | null;
   productTitle: string | null;
+  /** The file's name when the entry was last saved: what a card shows once the file has left the folder. */
+  fileName: string | null;
 }
 
 type Db = {
@@ -137,6 +139,7 @@ const entryOf = (d: any): VideoEntry | null => {
     documentId: String(d.id), knowledgeBaseId: String(d.knowledgeBaseId), fileId: String(m.fileId),
     description: String(m.description ?? ""), whenToSend: String(m.whenToSend ?? ""), link: m.link ? String(m.link) : null,
     productRef: m.productRef ? String(m.productRef) : null, productTitle: m.productTitle ? String(m.productTitle) : null,
+    fileName: m.fileName ? String(m.fileName) : null,
   };
 };
 
@@ -278,7 +281,8 @@ export async function videoCards(tenantId: string): Promise<{ folderId: string |
   const [entries, products] = await Promise.all([db.entries(tenantId), db.products(tenantId).catch(() => [])]);
   const byFile = new Map(entries.map((e) => [e.fileId, e]));
   const card = (f: VideoFile | null, e: VideoEntry | null, fileId: string): VideoCard => {
-    const name = f?.name ?? "";
+    // A file that left the folder keeps the name it had when its card was last saved.
+    const name = f?.name ?? e?.fileName ?? "";
     const suggested = e?.productRef ? [] : suggestProducts(`${name} ${e?.description ?? ""}`, products);
     return {
       fileId, name, mimeType: f?.mimeType ?? null, size: f?.size ?? null, durationMs: f?.durationMs ?? null, hasThumbnail: !!f?.hasThumbnail,
@@ -339,7 +343,7 @@ export async function saveVideoEntry(tenantId: string, fileId: string, input: { 
     const documentId = await db.upsertEntry({
       tenantId, knowledgeBaseId: String((integ as any).knowledgeBaseId), integrationId: String(integ.id), fileId,
       title: (description || productTitle || file.name).slice(0, 200), content,
-      metadata: { fileId, integrationId: String(integ.id), description, whenToSend, link, productRef: ref, productTitle, editedAt: new Date().toISOString() },
+      metadata: { fileId, fileName: file.name, integrationId: String(integ.id), description, whenToSend, link, productRef: ref, productTitle, editedAt: new Date().toISOString() },
     });
     await db.embedEntry(documentId).catch((e: any) => console.error(`[product-video] embed ${documentId} failed: ${String(e?.message ?? e).slice(0, 200)}`));
   }
@@ -348,6 +352,18 @@ export async function saveVideoEntry(tenantId: string, fileId: string, input: { 
   const c = view?.cards.find((x) => x.fileId === fileId);
   if (!c) throw new VideoEntryError("file_not_in_folder", 404);
   return c;
+}
+
+/**
+ * Remove a video's card (2026-12-06): above all one whose file left the folder, which save refuses
+ * (file_not_in_folder). The entry's document and its vectors go; the file itself is never touched.
+ */
+export async function deleteVideoEntry(tenantId: string, fileId: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(fileId)) throw new VideoEntryError("file_invalid");
+  const entries = await db.entries(tenantId);
+  if (!entries.some((e) => e.fileId === fileId)) throw new VideoEntryError("entry_not_found", 404);
+  await db.deleteEntry(tenantId, fileId);
+  entryCache.delete(tenantId);
 }
 
 // ── A turn's videos ──────────────────────────────────────────────────────
