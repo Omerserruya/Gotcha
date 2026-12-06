@@ -4,7 +4,7 @@ import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboar
 } from "@chatcenter/shared";
 import * as confluenceService from "../services/confluence.service";
 import * as googleDriveService from "../services/google-drive.service";
-import { syncVideoManifest } from "../services/product-video.service";
+import { syncVideoManifest, videoCards, saveVideoEntry, VideoEntryError, normalizeVideoName, type VideoCard } from "../services/product-video.service";
 
 const router = Router();
 
@@ -787,16 +787,24 @@ router.patch("/integrations/:intId/auto-sync", async (req: Request, res: Respons
 // customer asks about that product. Read-only. Picking it here lists and matches it at once; the hourly knowledge
 // tick refreshes it.
 
-/** What the settings show: the folder, each file matched (with its product) or not (with the closest title). */
-function videoSettingsView(cfg: any) {
-  const v = cfg?.videos ?? null;
+/**
+ * What the settings show: the folder and every video as a card (v2, 2026-12-06). `files` is the v1 shape, kept for a
+ * screen that has not moved to the cards yet: productId is the confirmed product, suggestion the best suggested title.
+ */
+async function videoSettingsView(tenantId: string, cfg: any) {
+  const cards = cfg?.videoFolderId ? await videoCards(tenantId).catch(() => null) : null;
+  const list: VideoCard[] = cards?.cards ?? [];
   return {
     folderId: cfg?.videoFolderId ?? null,
     folderName: cfg?.videoFolderName ?? null,
-    syncedAt: v?.syncedAt ?? null,
-    error: v?.error ?? null,
-    cacheBytes: v?.cacheBytes ?? 0,
-    files: (v?.files ?? []).map((f: any) => ({ fileId: f.fileId, name: f.name, size: f.size, mimeType: f.mimeType, productId: f.productId, productTitle: f.productTitle, suggestion: f.suggestion ?? null, why: f.why ?? null })),
+    syncedAt: cards?.syncedAt ?? cfg?.videos?.syncedAt ?? null,
+    error: cards?.error ?? cfg?.videos?.error ?? null,
+    cacheBytes: cards?.cacheBytes ?? cfg?.videos?.cacheBytes ?? 0,
+    cards: list,
+    files: list.filter((c) => c.status !== "missing").map((c) => ({
+      fileId: c.fileId, name: c.name, size: c.size, mimeType: c.mimeType, productId: c.product?.productId ?? null, productTitle: c.product?.title ?? null,
+      suggestion: c.suggestedProducts[0]?.title ?? null, why: c.product ? null : "none",
+    })),
   };
 }
 
@@ -804,7 +812,7 @@ router.get("/integrations/:intId/drive/videos", async (req: Request, res: Respon
   try {
     const integration = await prisma.knowledgeIntegration.findFirst({ where: { id: String(req.params.intId), tenantId: req.tenantId!, provider: "google_drive" } });
     if (!integration) { res.status(404).json({ error: "Integration not found" }); return; }
-    res.json({ data: videoSettingsView(integration.config) });
+    res.json({ data: await videoSettingsView(req.tenantId!, integration.config) });
   } catch (err: any) {
     console.error("Drive videos read error:", err.message);
     res.status(500).json({ error: "Failed to read the videos folder" });
@@ -831,7 +839,7 @@ router.put("/integrations/:intId/drive/videos", async (req: Request, res: Respon
     await prisma.knowledgeIntegration.update({ where: { id: integration.id }, data: { config: next } });
     const m = folderId ? await syncVideoManifest(tenantId).catch((e: any) => { console.error("Drive videos sync error:", e?.message); return null; }) : null;
     const fresh = await prisma.knowledgeIntegration.findUnique({ where: { id: integration.id } });
-    res.json({ data: videoSettingsView(fresh?.config), synced: !!m });
+    res.json({ data: await videoSettingsView(tenantId, fresh?.config), synced: !!m });
   } catch (err: any) {
     console.error("Drive videos save error:", err.message);
     res.status(500).json({ error: "Failed to save the videos folder" });
@@ -845,10 +853,68 @@ router.post("/integrations/:intId/drive/videos/sync", async (req: Request, res: 
     if (!(integration.config as any)?.videoFolderId) { res.status(400).json({ error: "No videos folder" }); return; }
     await syncVideoManifest(req.tenantId!);
     const fresh = await prisma.knowledgeIntegration.findUnique({ where: { id: integration.id } });
-    res.json({ data: videoSettingsView(fresh?.config) });
+    res.json({ data: await videoSettingsView(req.tenantId!, fresh?.config) });
   } catch (err: any) {
     console.error("Drive videos sync error:", err.message);
     res.status(500).json({ error: "Failed to refresh the videos folder" });
+  }
+});
+
+/** The video folder's own integration of this tenant, or null (404). */
+async function videoIntegration(req: Request) {
+  const integration = await prisma.knowledgeIntegration.findFirst({ where: { id: String(req.params.intId), tenantId: req.tenantId!, provider: "google_drive" } });
+  return integration && (integration.config as any)?.videoFolderId ? integration : null;
+}
+
+/**
+ * One video's card, as the business fills it (v2, 2026-12-06): { description, whenToSend, link, productRef }. All empty
+ * and no product clears it. Answers the card again.
+ */
+router.put("/integrations/:intId/drive/videos/:fileId", async (req: Request, res: Response) => {
+  try {
+    if (!(await videoIntegration(req))) { res.status(404).json({ error: "Integration not found", code: "integration_not_found" }); return; }
+    const b = req.body ?? {};
+    const card = await saveVideoEntry(req.tenantId!, String(req.params.fileId), { description: b.description, whenToSend: b.whenToSend, link: b.link, productRef: b.productRef });
+    res.json({ data: card });
+  } catch (err: any) {
+    if (err instanceof VideoEntryError) { res.status(err.status).json({ error: err.code, code: err.code }); return; }
+    console.error("Drive video entry save error:", err?.message);
+    res.status(500).json({ error: "Failed to save the video", code: "save_failed" });
+  }
+});
+
+/** The thumbnail of a video in the folder, read with the tenant's grant (Drive's own link needs the Google session). */
+router.get("/integrations/:intId/drive/videos/:fileId/thumbnail", async (req: Request, res: Response) => {
+  try {
+    const integration = await videoIntegration(req);
+    const fileId = String(req.params.fileId);
+    const files: any[] = (integration?.config as any)?.videos?.files ?? [];
+    if (!integration || !files.some((f) => f?.fileId === fileId)) { res.status(404).end(); return; }
+    const img = await googleDriveService.driveThumbnail(integration as any, fileId);
+    if (!img) { res.status(404).end(); return; }
+    res.setHeader("Content-Type", img.contentType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.send(Buffer.from(img.body));
+  } catch (err: any) {
+    console.error("Drive video thumbnail error:", err?.message);
+    res.status(502).end();
+  }
+});
+
+/** The store's products for a card's product picker: title contains the words, at most 20. */
+router.get("/integrations/:intId/drive/videos-products", async (req: Request, res: Response) => {
+  try {
+    if (!(await videoIntegration(req))) { res.status(404).json({ error: "Integration not found", code: "integration_not_found" }); return; }
+    const q = normalizeVideoName(String(req.query.q ?? "").slice(0, 100));
+    if (q.length < 2) { res.json({ data: [] }); return; }
+    const rows: Array<{ productId: string; title: string }> = await (prisma as any).productIndex.findMany({ where: { tenantId: req.tenantId! }, select: { productId: true, title: true }, take: 5000 });
+    const terms = q.split(" ");
+    const seen = new Set<string>();
+    const out = rows.filter((r) => { const t = normalizeVideoName(r.title); return terms.every((w) => t.includes(w)) && !seen.has(r.productId) && seen.add(r.productId); }).slice(0, 20);
+    res.json({ data: out });
+  } catch (err: any) {
+    console.error("Drive video products error:", err?.message);
+    res.status(500).json({ error: "Failed to read the products", code: "products_failed" });
   }
 });
 

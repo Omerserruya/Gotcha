@@ -631,7 +631,8 @@ export async function processAIBot(
     // The business's video of the product (2026-12-02): cached on the uploads volume, sent per the channel's limits.
     if (extra.messageType === "video") {
       const video = (extra.metadata as any)?.video;
-      if (video?.fileId && video?.productId) {
+      // v2 (2026-12-06): any video the AI service validated against the turn's list, product or not.
+      if (video?.fileId) {
         await deliverProductVideo(
           { tenantId, conversationId, channel: sendContext.channel, credentials: sendContext.credentials, accountId: sendContext.channelAccountExternalId, recipientId: sendContext.recipientId, video, caption: String(extra.body ?? "") },
           {

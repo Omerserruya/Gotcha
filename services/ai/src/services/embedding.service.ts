@@ -192,6 +192,7 @@ export async function processDocument(documentId: string): Promise<void> {
           documentTitle: document.title,
           content: chunkText,
           chunkIndex: i,
+          sourceType: document.sourceType,
         },
       });
     }
@@ -210,7 +211,8 @@ export async function processDocument(documentId: string): Promise<void> {
     // What the document contains, in a line, for the Knowledge center. Made
     // here because every ingest and update passes through; kept until the
     // content changes. Never fails the document.
-    await ensureDocumentSummary(documentId);
+    // A video entry's text is the business's own card (product-video.service): no summary line for it.
+    if (document.sourceType !== "video") await ensureDocumentSummary(documentId);
   } catch (err: any) {
     console.error(`[Embedding] Failed to process document ${documentId}:`, err.message);
     await prisma.knowledgeDocument.update({

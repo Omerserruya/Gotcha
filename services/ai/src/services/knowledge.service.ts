@@ -335,7 +335,7 @@ export async function lexicalKnowledge(
   const kb = deps.kbIds ?? await readableKnowledgeBaseIds(tenantId, aiAgentId);
   if (!kb.length) return [];
   const rows: any[] = await db.knowledgeChunk.findMany({
-    where: { tenantId, document: { knowledgeBaseId: { in: kb } }, OR: [...own, ...expanded].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
+    where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: [...own, ...expanded].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
     select: { content: true, chunkIndex: true, documentId: true, document: { select: { title: true } } },
     take: 200,
   });

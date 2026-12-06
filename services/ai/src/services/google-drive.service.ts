@@ -953,7 +953,13 @@ export async function syncFiles(
 // ─── Videos (one folder, read-only; 2026-12-02, videos per product) ─────
 
 /** A video file in the business's videos folder, as Drive lists it. */
-export interface DriveVideo { id: string; name: string; mimeType: string; size: number | null; md5: string | null; modifiedTime: string | null }
+export interface DriveVideo {
+  id: string; name: string; mimeType: string; size: number | null; md5: string | null; modifiedTime: string | null;
+  /** From videoMediaMetadata (2026-12-06, video cards); null until Drive has processed the video. */
+  durationMs?: number | null; width?: number | null; height?: number | null;
+  /** Drive has a thumbnail for it (the link itself is short-lived: read again by driveThumbnail). */
+  hasThumbnail?: boolean;
+}
 
 /** The video files directly in one folder (not recursive), following nextPageToken; at most `limit`. */
 export async function listFolderVideos(integration: DriveIntegration, folderId: string, limit = 2000): Promise<DriveVideo[]> {
@@ -963,7 +969,7 @@ export async function listFolderVideos(integration: DriveIntegration, folderId: 
   do {
     const params = new URLSearchParams({
       q: `'${folderId}' in parents and trashed=false and mimeType contains 'video/'`,
-      fields: "nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)",
+      fields: "nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime,thumbnailLink,videoMediaMetadata(durationMillis,width,height))",
       pageSize: "200",
       supportsAllDrives: "true",
       includeItemsFromAllDrives: "true",
@@ -971,12 +977,40 @@ export async function listFolderVideos(integration: DriveIntegration, folderId: 
     if (pageToken) params.set("pageToken", pageToken);
     const data = await driveJson(integration, `${DRIVE_API}/files?${params}`);
     for (const f of data.files || []) {
-      out.push({ id: String(f.id), name: String(f.name ?? ""), mimeType: String(f.mimeType ?? ""), size: f.size != null && Number.isFinite(Number(f.size)) ? Number(f.size) : null, md5: f.md5Checksum ? String(f.md5Checksum) : null, modifiedTime: f.modifiedTime ? String(f.modifiedTime) : null });
+      const num = (v: any) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+      const vm = f.videoMediaMetadata ?? {};
+      out.push({
+        id: String(f.id), name: String(f.name ?? ""), mimeType: String(f.mimeType ?? ""), size: num(f.size), md5: f.md5Checksum ? String(f.md5Checksum) : null, modifiedTime: f.modifiedTime ? String(f.modifiedTime) : null,
+        durationMs: num(vm.durationMillis), width: num(vm.width), height: num(vm.height), hasThumbnail: !!f.thumbnailLink,
+      });
       if (out.length >= limit) return out;
     }
     pageToken = data.nextPageToken;
   } while (pageToken);
   return out;
+}
+
+/** Hosts Drive serves thumbnails from: the proxy fetches nothing else with the tenant's token. */
+const THUMBNAIL_HOST = /^(?:[a-z0-9-]+\.)*(?:googleusercontent\.com|google\.com)$/i;
+/**
+ * One video's thumbnail image, read with the tenant's grant (2026-12-06, video cards). Drive's thumbnailLink is
+ * short-lived and needs the Google session, so the screen cannot load it itself: it is read fresh here. Null when Drive
+ * has none.
+ */
+export async function driveThumbnail(integration: DriveIntegration, fileId: string): Promise<{ body: ArrayBuffer; contentType: string } | null> {
+  if (!/^[A-Za-z0-9_-]{5,200}$/.test(fileId)) throw new Error("Invalid file id");
+  const meta = await driveJson(integration, `${DRIVE_API}/files/${fileId}?fields=thumbnailLink&supportsAllDrives=true`);
+  const link = typeof meta?.thumbnailLink === "string" ? meta.thumbnailLink : null;
+  if (!link) return null;
+  let u: URL;
+  try { u = new URL(link); } catch { return null; }
+  if (u.protocol !== "https:" || !THUMBNAIL_HOST.test(u.hostname)) return null;
+  const res = await driveFetch(integration, u.toString());
+  const contentType = String(res.headers.get("content-type") ?? "");
+  if (!res.ok || !/^image\//i.test(contentType)) return null;
+  const body = await res.arrayBuffer();
+  if (body.byteLength > 2 * 1024 * 1024) return null;
+  return { body, contentType };
 }
 
 /** One file's bytes from Drive (read-only download), as a fetch Response for streaming. Throws when Drive refuses. */
