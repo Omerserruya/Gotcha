@@ -68,7 +68,8 @@ export type ReachTemplate = z.infer<typeof reachTemplateSchema>;
  * sent there. An unknown mode reads as null - never a guess that text may go.
  */
 export const reachOptionSchema = z.object({
-  contactId: z.string().min(1),
+  /** Null only for a typed address that is no contact yet (`reach-for-address`). */
+  contactId: z.string().min(1).nullable(),
   channel: z.string().min(1),
   address: z.string().catch(''),
   channelAccountId: text,
@@ -98,6 +99,20 @@ export const reachSchema = listOf(reachOptionSchema);
 export const outboundStartSchema = z.object({
   data: z.object({ conversation: z.object({ id: z.string().min(1) }) }),
 });
+
+/** The channels an address can be TYPED for: an Instagram or Messenger id comes only from the customer. */
+export const EMAIL_CHANNELS = ['GMAIL', 'OUTLOOK', 'EMAIL'] as const;
+
+/**
+ * What a typed line could be written to: a phone (WhatsApp, which wants E.164 - the server says so if
+ * it is not) or an email address. `null`: a name to search for, nothing more. Pure.
+ */
+export function typedAddress(line: string): 'phone' | 'email' | null {
+  const v = line.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'email';
+  if (/^\+?\d[\d\s().-]{6,}$/.test(v) && v.replace(/\D/g, '').length >= 7) return 'phone';
+  return null;
+}
 
 /** May something be sent on this option now - and what. */
 export function sendableAs(option: ReachOption): 'text' | 'template' | null {

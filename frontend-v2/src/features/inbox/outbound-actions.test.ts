@@ -14,7 +14,7 @@ const get = vi.hoisted(() => vi.fn());
 vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ post, get }) }));
 vi.mock('server-only', () => ({}));
 
-import { readReach, searchCustomers, startConversation } from './outbound-actions';
+import { reachForAddress, readReach, searchCustomers, startConversation } from './outbound-actions';
 
 beforeEach(() => {
   post.mockReset();
@@ -190,5 +190,105 @@ describe('★★ its refusals, by the code the route sends (either case)', () =>
       }),
     );
     await expect(startConversation(text)).resolves.toEqual({ ok: false, reason });
+  });
+});
+
+describe('★★ a typed number or address (Backend 007850e27)', () => {
+  const states = [
+    { id: 'wa1', channel: 'WHATSAPP', connectionStatus: 'CONNECTED', isActive: true },
+    { id: 'wa2', channel: 'WHATSAPP', connectionStatus: 'ERROR', isActive: true },
+    { id: 'wa3', channel: 'WHATSAPP', connectionStatus: 'CONNECTED', isActive: false },
+    { id: 'gm1', channel: 'GMAIL', connectionStatus: 'CONNECTED', isActive: true },
+    { id: 'ig1', channel: 'INSTAGRAM', connectionStatus: 'CONNECTED', isActive: true },
+  ];
+  const option = (channelAccountId: string, channel: string) => ({
+    contactId: null,
+    channel,
+    address: '972501234567',
+    channelAccountId,
+    accountName: 'Store line',
+    mode: 'template_only',
+    window: null,
+    refusal: null,
+    templates: [],
+    openConversationId: null,
+  });
+
+  it('★★ a phone: each CONNECTED, active WhatsApp account is asked, as typed', async () => {
+    get.mockResolvedValueOnce(states).mockResolvedValueOnce(option('wa1', 'WHATSAPP'));
+    const read = await reachForAddress(' +972 50-123-4567 ');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(call(get).endpoint.path).toBe('/api/channels/state');
+    const ask = get.mock.calls[1]![0] as { endpoint: { path: string }; query: unknown };
+    expect(ask.endpoint.path).toBe('/api/contacts/reach-for-address');
+    expect(ask.query).toEqual({ channelAccountId: 'wa1', address: '+972 50-123-4567' });
+    expect(read).toMatchObject({
+      ok: true,
+      options: [{ contactId: null, channelAccountId: 'wa1' }],
+    });
+  });
+
+  it('★ an email: the mailboxes, never WhatsApp or Instagram', async () => {
+    get.mockResolvedValueOnce(states).mockResolvedValueOnce(option('gm1', 'GMAIL'));
+    await reachForAddress('Dana@Example.test');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect((get.mock.calls[1]![0] as { query: { channelAccountId: string } }).query).toMatchObject({
+      channelAccountId: 'gm1',
+    });
+  });
+
+  it('a name is no address: nothing is asked', async () => {
+    await expect(reachForAddress('dana')).resolves.toEqual({ ok: false, reason: 'invalid' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('no connected account for it: said', async () => {
+    get.mockResolvedValueOnce(states.filter((row) => row.channel !== 'GMAIL'));
+    await expect(reachForAddress('dana@example.test')).resolves.toEqual({
+      ok: false,
+      reason: 'no_account',
+    });
+  });
+
+  it('★ ADDRESS_INVALID from the route (a local number) is "invalid"', async () => {
+    get
+      .mockResolvedValueOnce(states)
+      .mockRejectedValueOnce(
+        new ApiError({ kind: 'validation', status: 400, code: 'ADDRESS_INVALID' }),
+      );
+    await expect(reachForAddress('050-123-4567')).resolves.toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
+  });
+
+  it('★★ the send goes by address, never a contact id, trimmed', async () => {
+    post.mockResolvedValueOnce(sent);
+    await startConversation({
+      address: ' +972501234567 ',
+      channelAccountId: 'wa1',
+      requestId: 'req-12345678',
+      kind: 'template',
+      templateId: 't1',
+      variables: { '1': 'Dana' },
+    });
+    expect(call(post).body).toEqual({
+      address: '+972501234567',
+      channelAccountId: 'wa1',
+      requestId: 'req-12345678',
+      messageType: 'template',
+      templateId: 't1',
+      variables: { '1': 'Dana' },
+    });
+  });
+
+  it('ADDRESS_INVALID and ADDRESS_CHANNEL_UNSUPPORTED on send → address_invalid', async () => {
+    for (const code of ['ADDRESS_INVALID', 'ADDRESS_CHANNEL_UNSUPPORTED']) {
+      post.mockRejectedValueOnce(new ApiError({ kind: 'validation', status: 400, code }));
+      await expect(startConversation(text)).resolves.toEqual({
+        ok: false,
+        reason: 'address_invalid',
+      });
+    }
   });
 });

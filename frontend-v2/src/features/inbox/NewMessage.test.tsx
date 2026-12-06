@@ -11,7 +11,12 @@ import inboxEn from '@/i18n/messages/en/inbox.json';
  * "New message" in the inbox. ⚠⚠ Mocked: nothing is searched, read or SENT on any workspace.
  */
 const { actions, router } = vi.hoisted(() => ({
-  actions: { searchCustomers: vi.fn(), readReach: vi.fn(), startConversation: vi.fn() },
+  actions: {
+    searchCustomers: vi.fn(),
+    readReach: vi.fn(),
+    reachForAddress: vi.fn(),
+    startConversation: vi.fn(),
+  },
   router: { push: vi.fn() },
 }));
 vi.mock('./outbound-actions', () => actions);
@@ -76,6 +81,7 @@ const show = () =>
 beforeEach(() => {
   actions.searchCustomers.mockReset();
   actions.readReach.mockReset();
+  actions.reachForAddress.mockReset();
   actions.startConversation.mockReset();
   router.push.mockReset();
 });
@@ -317,6 +323,78 @@ describe('★★ writing and sending', () => {
       'Continues your open conversation',
     );
     expect(screen.queryByTestId('new-message-owned')).toBeNull();
+  });
+});
+
+describe('★★ a new number or address, typed (Backend 007850e27)', () => {
+  const typed = async (line: string) => {
+    actions.searchCustomers.mockResolvedValue({ ok: true, people: [], more: false });
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    await userEvent.type(screen.getByTestId('new-message-search'), line);
+    expect(await screen.findByTestId('new-message-none')).toBeInTheDocument();
+  };
+
+  it('★★ offered beside the search; a new WhatsApp number takes a template, sent by address', async () => {
+    actions.reachForAddress.mockResolvedValue(
+      reach(
+        option({
+          contactId: null,
+          address: '972501234567',
+          mode: 'template_only',
+          window: null,
+        }),
+      ),
+    );
+    actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv7' });
+    await typed('+972 50 123 4567');
+    await userEvent.click(screen.getByTestId('new-message-address'));
+    expect(actions.reachForAddress).toHaveBeenCalledWith('+972 50 123 4567');
+    expect(actions.readReach).not.toHaveBeenCalled();
+    expect(screen.getByTestId('new-message-chosen')).toHaveTextContent('New customer');
+    await userEvent.click(await screen.findByTestId('new-message-template-t1'));
+    // No name to fill a name with: the template's own sample stands until the person edits it.
+    expect(screen.getByTestId('new-message-var-1')).toHaveValue('Dana');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(actions.startConversation).toHaveBeenCalledWith({
+      address: '+972 50 123 4567',
+      channelAccountId: 'acc-wa',
+      kind: 'template',
+      templateId: 't1',
+      variables: { '1': 'Dana', '2': 'A-17' },
+      requestId: expect.any(String),
+    });
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/inbox', query: { c: 'conv7' } }),
+    );
+  });
+
+  it('★ an address the server knows as a customer is sent by that customer', async () => {
+    actions.reachForAddress.mockResolvedValue(reach(option({ contactId: 'c-wa', mode: 'free' })));
+    actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv9' });
+    await typed('+972521234567');
+    await userEvent.click(screen.getByTestId('new-message-address'));
+    await userEvent.type(await screen.findByTestId('new-message-body'), 'Hi');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(actions.startConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ contactId: 'c-wa' }),
+    );
+    expect(actions.startConversation.mock.calls[0]![0]).not.toHaveProperty('address');
+  });
+
+  it('★ a local number: the route refuses it, and the sheet asks for the country code', async () => {
+    actions.reachForAddress.mockResolvedValue({ ok: false, reason: 'invalid' });
+    await typed('050 123 4567');
+    await userEvent.click(screen.getByTestId('new-message-address'));
+    expect(await screen.findByTestId('new-message-reach-failed')).toHaveTextContent(
+      'Write it with its country code',
+    );
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+  });
+
+  it('a name is never offered as an address', async () => {
+    await typed('dana');
+    expect(screen.queryByTestId('new-message-address')).toBeNull();
   });
 });
 

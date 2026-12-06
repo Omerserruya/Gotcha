@@ -576,12 +576,12 @@
   "newMessage": {
     "open": "New message",
     "title": "New message",
-    "description": "Write to a customer you already have, on a channel you can write on now.",
+    "description": "Write to a customer you have, or to a new number or address, on a channel you can write on now.",
     "searchLabel": "To",
     "searchHint": "Name, phone or email",
     "searching": "Searching…",
     "searchFailed": "The search failed, try again.",
-    "noneFound": "No customer matches. You can write only to a customer you already have.",
+    "noneFound": "No customer matches. You can also type a new WhatsApp number with its country code, or an email address.",
     "more": "There are more results. Add a word to narrow them down.",
     "change": "Change",
     "where": "Where to write",
@@ -624,7 +624,13 @@
       "in_progress": "It's still sending. Wait a moment and check the inbox.",
       "not_found": "This customer no longer exists. Nothing was sent.",
       "forbidden": "You don't have permission to start a conversation with a customer. Nothing was sent.",
-      "failed": "Sending failed, try again."
-    }
+      "failed": "Sending failed, try again.",
+      "address_invalid": "That address isn't valid. Nothing was sent."
+    },
+    "writeTo": "Write to {address}",
+    "newCustomer": "New customer",
+    "addressInvalidPhone": "That number isn't valid. Write it with its country code, for example {example}.",
+    "addressInvalidEmail": "That email address isn't valid.",
+    "addressNoAccount": "You have no connected account that can write to an address like this."
   }
 }
