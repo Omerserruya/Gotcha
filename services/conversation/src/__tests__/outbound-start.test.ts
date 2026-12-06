@@ -1,0 +1,244 @@
+/**
+ * ★ Outbound to one customer (Omer's roadmap 1, 2026-12-06), through the real routes:
+ * - the window is checked before anything is written (WhatsApp: template only after 24h; Instagram/Messenger:
+ *   nothing), with the same codes the inbox composer gets;
+ * - a new conversation starts human-owned and assigned to the sender; an open one is taken over (human_replied);
+ * - email needs a subject for a new conversation and goes out as a new thread;
+ * - opted out, a browser chat, another channel's number or a disconnected one: refused, nothing written;
+ * - the same requestId twice is one send;
+ * - reach lists every channel row x connected account with what may be sent; search folds a person's rows.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import express from "express";
+import request from "supertest";
+
+const HOUR = 60 * 60 * 1000;
+const H = vi.hoisted(() => ({
+  contacts: [] as any[], accounts: [] as any[], templates: [] as any[], conversations: [] as any[], messages: [] as any[],
+  jobs: [] as any[], audits: [] as any[], takeovers: [] as any[], lastInbound: new Map<string, Date | null>(), redis: new Map<string, string>(),
+}));
+
+vi.mock("@chatcenter/shared", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  const pass = (_q: any, _s: any, n: any) => n();
+  const match = (row: any, where: any): boolean => Object.entries(where ?? {}).every(([k, v]: [string, any]) => {
+    if (k === "OR") return (v as any[]).some((w) => match(row, w));
+    if (k === "AND") return (v as any[]).every((w) => match(row, w));
+    if (v && typeof v === "object" && !(v instanceof Date)) {
+      if ("in" in v) return v.in.includes(row[k]);
+      if ("contains" in v) return String(row[k] ?? "").toLowerCase().includes(String(v.contains).toLowerCase());
+      return true;
+    }
+    return row[k] === v;
+  });
+  return {
+    ...actual,
+    authenticate: (req: any, _r: any, n: any) => { req.user = { userId: "u1", email: "agent@biz.test", role: "AGENT" }; n(); },
+    resolveTenant: (req: any, _r: any, n: any) => { req.tenantId = "T"; n(); },
+    requireActiveTenant: () => pass,
+    requireRole: () => pass,
+    requirePermissionOrRole: () => pass,
+    writeAudit: async (e: any) => { H.audits.push(e); },
+    lastInboundAtForRecipient: async (a: any) => H.lastInbound.get(`${a.channelAccountId}:${a.customerExternalId}`) ?? null,
+    getRedis: () => ({
+      set: async (k: string, v: string, ...opts: any[]) => { if (opts.includes("NX") && H.redis.has(k)) return null; H.redis.set(k, v); return "OK"; },
+      get: async (k: string) => H.redis.get(k) ?? null,
+      del: async (k: string) => { H.redis.delete(k); return 1; },
+    }),
+    outgoingMessageQueue: { add: async (_n: string, data: any) => { H.jobs.push(data); } },
+    prisma: {
+      contact: {
+        findFirst: async (a: any) => H.contacts.find((c) => match(c, a.where)) ?? null,
+        findMany: async (a: any) => H.contacts.filter((c) => match(c, a.where)).slice(0, a.take ?? 1000),
+      },
+      channelAccount: {
+        findFirst: async (a: any) => H.accounts.find((c) => match(c, a.where)) ?? null,
+        findMany: async (a: any) => H.accounts.filter((c) => match(c, a.where)),
+      },
+      messageTemplate: { findMany: async (a: any) => H.templates.filter((t) => t.tenantId === a.where.tenantId && t.status === "APPROVED" && (t.channelAccountId === null || t.channelAccountId === a.where.AND[0].OR[0].channelAccountId)) },
+      conversation: {
+        findFirst: async (a: any) => H.conversations.find((c) => match(c, a.where)) ?? null,
+        create: async (a: any) => { const c = { id: `c${H.conversations.length + 1}`, ...a.data }; H.conversations.push(c); return c; },
+        update: async (a: any) => { const c = H.conversations.find((x) => x.id === a.where.id); Object.assign(c, a.data); return c; },
+      },
+      message: { findFirst: async (a: any) => H.messages.find((m) => m.id === a.where.id) ?? null },
+    },
+  };
+});
+vi.mock("@chatcenter/shared/src/lib/channel-account-reattach", async (importOriginal) => ({ ...(await importOriginal<any>()), conversationAccountScope: async (_db: any, a: any) => ({ channelAccountId: a.channelAccountId }) }));
+vi.mock("../services/message.service", () => ({ create: async (d: any) => { const m = { id: `m${H.messages.length + 1}`, ...d }; H.messages.push(m); return m; } }));
+vi.mock("../services/reopen-on-send", () => ({ takeOverOnHumanReply: async (_t: string, c: any) => { H.takeovers.push(c.id); return true; } }));
+
+import router from "../routes/contacts";
+import { foldPeople, phoneDigits, validateStart } from "../services/outbound-start.service";
+const app = express();
+app.use(express.json());
+app.use("/api/contacts", router);
+
+const contact = (id: string, channel: string, externalId: string, extra: any = {}) => ({ id, tenantId: "T", channel, externalId, displayName: "Dana", phone: null, email: null, personId: null, mergedIntoId: null, optOutChannels: [], updatedAt: new Date("2026-12-01T00:00:00Z"), ...extra });
+const account = (id: string, channel: string, extra: any = {}) => ({ id, tenantId: "T", channel, displayName: `${channel} ${id}`, isActive: true, connectionStatus: "CONNECTED", createdAt: new Date(), ...extra });
+const post = (body: any) => request(app).post("/api/contacts/initiate-conversation").send(body);
+
+beforeEach(() => {
+  for (const k of ["contacts", "accounts", "templates", "conversations", "messages", "jobs", "audits", "takeovers"] as const) (H as any)[k] = [];
+  H.lastInbound.clear(); H.redis.clear();
+  H.contacts.push(
+    contact("k_wa", "WHATSAPP", "972521234567", { personId: "p1", phone: "+972521234567" }),
+    contact("k_ig", "INSTAGRAM", "ig_77", { personId: "p1" }),
+    contact("k_mail", "GMAIL", "dana@example.test", { personId: "p1", email: "dana@example.test" }),
+    contact("k_web", "WEBCHAT", "visitor_1", { personId: "p1" }),
+    contact("k_out", "WHATSAPP", "972500000000", { optOutChannels: ["whatsapp"] }),
+  );
+  H.accounts.push(account("wa1", "WHATSAPP"), account("wa2", "WHATSAPP"), account("ig1", "INSTAGRAM"), account("gm1", "GMAIL"), account("wa_off", "WHATSAPP", { connectionStatus: "ERROR" }));
+  H.templates.push({ id: "tp1", tenantId: "T", name: "gotcha_reopen", language: "he", status: "APPROVED", channelAccountId: "wa1", category: "UTILITY", body: "שלום {{1}}", components: [] });
+});
+
+describe("pure parts", () => {
+  it("phone digits drop the leading 0 so a local number finds the international one", () => {
+    expect(phoneDigits("052-123 4567")).toBe("521234567");
+    expect(phoneDigits("dana")).toBeNull();
+  });
+  it("people are folded by personId, each channel row once", () => {
+    const rows = [
+      { id: "a", personId: "p", channel: "WHATSAPP", externalId: "1", displayName: null, phone: "+1", email: null },
+      { id: "b", personId: "p", channel: "GMAIL", externalId: "x@y", displayName: "Dana", phone: null, email: "x@y" },
+      { id: "a", personId: "p", channel: "WHATSAPP", externalId: "1", displayName: null, phone: "+1", email: null },
+      { id: "c", personId: null, channel: "INSTAGRAM", externalId: "ig", displayName: "Other", phone: null, email: null },
+    ];
+    expect(foldPeople(rows)).toEqual([
+      { id: "p", displayName: "Dana", phone: "+1", email: "x@y", avatarUrl: null, channels: [{ contactId: "a", channel: "WHATSAPP", address: "1" }, { contactId: "b", channel: "GMAIL", address: "x@y" }] },
+      { id: "c", displayName: "Other", phone: null, email: null, avatarUrl: null, channels: [{ contactId: "c", channel: "INSTAGRAM", address: "ig" }] },
+    ]);
+  });
+  it("shape errors before any read", () => {
+    expect(() => validateStart({ channelAccountId: "", contactId: "k" } as any)).toThrow("CHANNEL_ACCOUNT_REQUIRED");
+    expect(() => validateStart({ channelAccountId: "a" } as any)).toThrow("CONTACT_REQUIRED");
+    expect(() => validateStart({ channelAccountId: "a", contactId: "k", body: "  " })).toThrow("TEXT_REQUIRED");
+    expect(() => validateStart({ channelAccountId: "a", contactId: "k", body: "x".repeat(4097) })).toThrow("TEXT_TOO_LONG");
+    expect(() => validateStart({ channelAccountId: "a", contactId: "k", messageType: "template" })).toThrow("TEMPLATE_REQUIRED_ID");
+    expect(() => validateStart({ channelAccountId: "a", contactId: "k", body: "hi", requestId: "bad id!" })).toThrow("REQUEST_ID_INVALID");
+  });
+});
+
+describe("★ starting a conversation", () => {
+  it("WhatsApp inside 24h: a new conversation, human-owned and assigned to the sender; the inbox send's job; an audit row", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - 2 * HOUR));
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "  היי דנה  " });
+    expect(r.status).toBe(201);
+    expect(H.conversations[0]).toMatchObject({ channelAccountId: "wa1", handledBy: "human", isHandedOver: true, assignedAgentId: "u1", status: "OPEN" });
+    expect(H.jobs).toEqual([expect.objectContaining({ channel: "WHATSAPP", channelAccountId: "wa1", recipientExternalId: "972521234567", body: "היי דנה", messageType: "text", humanAgent: true })]);
+    expect(H.messages[0].metadata.outboundStart).toEqual({ requestId: null, newConversation: true });
+    expect(H.audits).toEqual([expect.objectContaining({ action: "conversation.outbound_started", actorId: "u1", targetId: "c1" })]);
+  });
+
+  it("WhatsApp past 24h: free text refused with TEMPLATE_REQUIRED and the window, nothing written", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - 30 * HOUR));
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "hi" });
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "TEMPLATE_REQUIRED", replyWindow: { mode: "template_only", open: false } });
+    expect([H.conversations, H.messages, H.jobs]).toEqual([[], [], []]);
+  });
+
+  it("WhatsApp past 24h with the number's approved template: sent as a template; another number's template is refused", async () => {
+    const ok = await post({ contactId: "k_wa", channelAccountId: "wa1", messageType: "template", templateId: "tp1", variables: { 1: "דנה" } });
+    expect(ok.status).toBe(201);
+    expect(H.jobs[0]).toMatchObject({ messageType: "template", templateName: "gotcha_reopen", templateLanguage: "he" });
+    expect(H.messages[0].metadata.template).toEqual({ id: "tp1", name: "gotcha_reopen", language: "he" });
+    const other = await post({ contactId: "k_wa", channelAccountId: "wa2", messageType: "template", templateId: "tp1" });
+    expect(other.status).toBe(409);
+    expect(other.body.code).toBe("TEMPLATE_NOT_USABLE");
+  });
+
+  it("Instagram past its window: REPLY_WINDOW_CLOSED (HUMAN_AGENT_TAG is off)", async () => {
+    H.lastInbound.set("ig1:ig_77", new Date(Date.now() - 30 * HOUR));
+    const r = await post({ contactId: "k_ig", channelAccountId: "ig1", body: "hi" });
+    expect(r.status).toBe(409);
+    expect(r.body.code).toBe("REPLY_WINDOW_CLOSED");
+    expect(H.jobs).toEqual([]);
+  });
+
+  it("email: a new conversation needs a subject and goes out as a new thread with it", async () => {
+    const none = await post({ contactId: "k_mail", channelAccountId: "gm1", body: "hello" });
+    expect(none.status).toBe(400);
+    expect(none.body.code).toBe("SUBJECT_REQUIRED");
+    expect(H.conversations).toEqual([]);
+    const r = await post({ contactId: "k_mail", channelAccountId: "gm1", body: "hello", subject: "Your order" });
+    expect(r.status).toBe(201);
+    expect(H.jobs[0]).toMatchObject({ channel: "GMAIL", emailThread: { subject: "Your order" }, emailReplyMode: "new" });
+  });
+
+  it("refused before anything is written: opted out, browser chat, another channel's number, a disconnected number", async () => {
+    const cases: Array<[any, number, string]> = [
+      [{ contactId: "k_out", channelAccountId: "wa1", body: "x" }, 409, "OPTED_OUT"],
+      [{ contactId: "k_web", channelAccountId: "wa1", body: "x" }, 409, "BROWSER_ONLY"],
+      [{ contactId: "k_wa", channelAccountId: "ig1", body: "x" }, 400, "CHANNEL_MISMATCH"],
+      [{ contactId: "k_wa", channelAccountId: "wa_off", body: "x" }, 409, "CHANNEL_NOT_CONNECTED"],
+      [{ contactId: "nope", channelAccountId: "wa1", body: "x" }, 404, "CONTACT_NOT_FOUND"],
+    ];
+    for (const [body, status, code] of cases) {
+      const r = await post(body);
+      expect([r.status, r.body.code]).toEqual([status, code]);
+    }
+    expect([H.conversations, H.messages, H.jobs]).toEqual([[], [], []]);
+  });
+
+  it("an open conversation is continued and taken over, never a second one", async () => {
+    H.conversations.push({ id: "c_open", tenantId: "T", channel: "WHATSAPP", channelAccountId: "wa1", customerExternalId: "972521234567", status: "OPEN", assignedAgentId: null, handledBy: "ai", isHandedOver: false });
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - HOUR));
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "hi" });
+    expect(r.status).toBe(201);
+    expect(H.conversations).toHaveLength(1);
+    expect(H.takeovers).toEqual(["c_open"]);
+    expect(H.conversations[0].assignedAgentId).toBe("u1");
+    expect(H.messages[0].metadata.outboundStart.newConversation).toBe(false);
+  });
+
+  it("the same requestId twice is one send: the second returns the first", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - HOUR));
+    const body = { contactId: "k_wa", channelAccountId: "wa1", body: "hi", requestId: "req_12345678" };
+    const a = await post(body);
+    const b = await post(body);
+    expect([a.status, b.status]).toEqual([201, 200]);
+    expect(b.body.replayed).toBe(true);
+    expect(b.body.data.message.id).toBe(a.body.data.message.id);
+    expect(H.jobs).toHaveLength(1);
+  });
+
+  it("a refused send frees its requestId: the corrected send goes", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - 30 * HOUR));
+    const refused = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "hi", requestId: "req_abcdefgh" });
+    expect(refused.status).toBe(409);
+    const ok = await post({ contactId: "k_wa", channelAccountId: "wa1", messageType: "template", templateId: "tp1", requestId: "req_abcdefgh" });
+    expect(ok.status).toBe(201);
+  });
+});
+
+describe("★ reach and search", () => {
+  it("every channel row x connected account, with what may be sent now", async () => {
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - HOUR));
+    H.lastInbound.set("ig1:ig_77", new Date(Date.now() - 30 * HOUR));
+    const r = await request(app).get("/api/contacts/k_wa/reach");
+    expect(r.status).toBe(200);
+    const by = (ch: string, acc: string | null) => r.body.data.find((o: any) => o.channel === ch && o.channelAccountId === acc);
+    expect(by("WHATSAPP", "wa1")).toMatchObject({ mode: "free", refusal: null, templates: [{ id: "tp1", name: "gotcha_reopen" }] });
+    expect(by("WHATSAPP", "wa2")).toMatchObject({ mode: "template_only", templates: [] });
+    expect(r.body.data.some((o: any) => o.channelAccountId === "wa_off")).toBe(false);
+    expect(by("INSTAGRAM", "ig1")).toMatchObject({ mode: "closed" });
+    expect(by("GMAIL", "gm1")).toMatchObject({ mode: "free", needsSubject: true });
+    expect(by("WEBCHAT", null)).toMatchObject({ mode: null, refusal: "BROWSER_ONLY" });
+  });
+
+  it("an opted-out channel is listed as refused", async () => {
+    const r = await request(app).get("/api/contacts/k_out/reach");
+    expect(r.body.data).toEqual([expect.objectContaining({ channel: "WHATSAPP", refusal: "OPTED_OUT", mode: null })]);
+  });
+
+  it("search folds the person's rows; under 2 characters returns nothing", async () => {
+    const r = await request(app).get("/api/contacts/search").query({ q: "052-123 4567" });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toHaveLength(1);
+    expect(r.body.data[0].id).toBe("p1");
+    expect(r.body.data[0].channels.map((c: any) => c.channel).sort()).toEqual(["GMAIL", "INSTAGRAM", "WEBCHAT", "WHATSAPP"]);
+    expect((await request(app).get("/api/contacts/search").query({ q: "d" })).body).toEqual({ data: [], nextCursor: null });
+  });
+});

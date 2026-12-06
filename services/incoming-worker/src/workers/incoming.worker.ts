@@ -21,6 +21,7 @@ const FB_API_URL = metaGraphBaseUrl(process.env.FACEBOOK_API_URL);
 // (Instagram Login) rejects version-prefixed paths. See meta-graph-version.ts.
 const IG_API_URL = process.env.INSTAGRAM_API_URL || "https://graph.instagram.com";
 const WA_API_URL = metaGraphBaseUrl(process.env.WHATSAPP_API_URL);
+import { avatarNeedsWork, isMetaCdnUrl, isStoredAvatar, metaLinkExpired, recentlyChecked, resolveStoredAvatar } from "../services/customer-avatar";
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.resolve(process.cwd(), "uploads");
 const UPLOADS_BASE_URL = process.env.UPLOADS_BASE_URL || "/api/uploads";
 
@@ -105,10 +106,6 @@ async function fetchMetaProfile(senderId: string, accessToken: string, channel: 
 }
 
 /**
- * Fetch WhatsApp contact profile picture via Cloud API contacts endpoint.
- * Uses POST /{phone_number_id}/contacts to retrieve profile info.
- */
-/**
  * Flatten Meta's referral into the conversation's columns.
  *
  * `fromAdCampaign` is set from the presence of the referral itself, so the
@@ -127,24 +124,6 @@ function referralFields(referral: InboundReferral | undefined) {
     referralCtwaClid: referral.ctwaClid ?? null,
     referralAt: new Date(),
   };
-}
-
-async function fetchWhatsAppAvatar(phoneNumberId: string, contactWaId: string, accessToken: string): Promise<string | null> {
-  try {
-    const res = await axios.post(
-      `${WA_API_URL}/${phoneNumberId}/contacts`,
-      { blocking: "wait", contacts: [`+${contactWaId}`] },
-      { headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" } },
-    );
-    const contact = res.data?.contacts?.[0];
-    if (contact?.status === "valid" && contact?.profile?.photo) {
-      return contact.profile.photo;
-    }
-    return null;
-  } catch {
-    // Profile picture not available (privacy settings) - silent fail
-    return null;
-  }
 }
 
 /**
@@ -489,37 +468,44 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     displayName: senderDisplayName,
   });
 
-  // For Messenger/Instagram, fetch display name + avatar from Graph API if not provided
+  // For Messenger/Instagram, the display name and the profile picture from the Graph API.
+  // The picture is kept as OUR stored copy (2026-12-06; services/customer-avatar): Meta's links expire, and one
+  // stored as it came broke in the inbox once it did. A field holding a Meta link is refreshed; a customer whose
+  // profile gives no picture is asked again at most once a day. WhatsApp's Cloud API has no profile picture.
   let displayName = senderDisplayName || savedContact?.displayName || null;
-  let avatarUrl: string | null = savedContact?.avatarUrl || null;
+  const contactAvatar: string | null = savedContact?.avatarUrl || null;
+  const conversationAvatar: string | null = conversation?.customerAvatarUrl || null;
+  let avatarUrl: string | null = [contactAvatar, conversationAvatar].find((u) => isStoredAvatar(u)) ?? null;
+  let avatarChecked = false;
   let profileUsername: string | null = null;
-  if ((!displayName || !conversation?.customerAvatarUrl) && (channel === "MESSENGER" || channel === "INSTAGRAM") && channelAccountId) {
+  const metaChannel = channel === "MESSENGER" || channel === "INSTAGRAM";
+  const avatarWork = metaChannel
+    && (avatarNeedsWork(contactAvatar) || avatarNeedsWork(conversationAvatar))
+    && (!!avatarUrl || !recentlyChecked(savedContact?.metadata));
+  if (metaChannel && channelAccountId && (!displayName || avatarWork)) {
     const channelAccount = await prisma.channelAccount.findUnique({ where: { id: channelAccountId } });
     const creds = channelAccount?.credentials;
     const decrypted = typeof creds === "string" ? decryptCredentials(creds) : (creds as any);
     const accessToken = decrypted?.accessToken;
     const pageId = decrypted?.pageId || channelAccount?.externalId;
     if (accessToken) {
-      const profile = await fetchMetaProfile(senderId, accessToken, channel, pageId, decrypted?.igLogin);
-      if (!displayName) displayName = profile.name;
-      avatarUrl = profile.avatarUrl;
-      profileUsername = profile.username;
+      let profile: Awaited<ReturnType<typeof fetchMetaProfile>> | null = null;
+      const readProfile = async () => (profile ??= await fetchMetaProfile(senderId, accessToken, channel, pageId, decrypted?.igLogin));
+      if (!displayName) displayName = (await readProfile()).name;
+      if (avatarWork) {
+        avatarUrl = await resolveStoredAvatar([contactAvatar, conversationAvatar], async () => (await readProfile()).avatarUrl, { uploadsDir: UPLOADS_DIR });
+        avatarChecked = true;
+      }
+      if (profile) profileUsername = (profile as { username: string | null }).username;
     }
   }
-
-  // For WhatsApp, try fetching profile picture
-  if (!conversation?.customerAvatarUrl && channel === "WHATSAPP" && channelAccountId) {
-    try {
-      const channelAccount = await prisma.channelAccount.findUnique({ where: { id: channelAccountId } });
-      const creds = channelAccount?.credentials;
-      const decrypted = typeof creds === "string" ? decryptCredentials(creds) : (creds as any);
-      const accessToken = decrypted?.accessToken;
-      const phoneNumberId = channelAccount?.externalId;
-      if (accessToken && phoneNumberId) {
-        avatarUrl = await fetchWhatsAppAvatar(phoneNumberId, senderId, accessToken);
-      }
-    } catch { /* silent */ }
-  }
+  /** What a field should become: our stored copy where it has none; null for a dead Meta link nothing replaced. */
+  const avatarUpdate = (current: string | null | undefined): string | null | undefined => {
+    if (isStoredAvatar(current)) return undefined;
+    if (avatarUrl) return avatarUrl;
+    if (avatarChecked && current && isMetaCdnUrl(current) && metaLinkExpired(current)) return null;
+    return undefined;
+  };
 
   // This inbound opened the conversation (its first message): its label gets the longer wait.
   let openedNow = false;
@@ -595,7 +581,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   } else {
     const updates: any = {};
     if (displayName && !conversation.customerName) updates.customerName = displayName;
-    if (avatarUrl && !conversation.customerAvatarUrl) updates.customerAvatarUrl = avatarUrl;
+    const convAvatar = avatarUpdate(conversation.customerAvatarUrl);
+    if (convAvatar !== undefined) updates.customerAvatarUrl = convAvatar;
     // A referral on an EXISTING conversation means the customer came back
     // through a (possibly different) ad. The newest one wins: "which ad
     // brought them here" is a question about the current visit.
@@ -632,10 +619,14 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // the Instagram handle is kept beside it.
   if (savedContact) {
     const data: Record<string, unknown> = {};
-    if (avatarUrl && !savedContact.avatarUrl) data.avatarUrl = avatarUrl;
+    const contactAvatarNext = avatarUpdate(savedContact.avatarUrl);
+    if (contactAvatarNext !== undefined) data.avatarUrl = contactAvatarNext;
     if (displayName && !savedContact.displayName) data.displayName = displayName;
     const meta = (savedContact.metadata && typeof savedContact.metadata === "object" ? savedContact.metadata : {}) as Record<string, unknown>;
-    if (profileUsername && meta.instagramUsername !== profileUsername) data.metadata = { ...meta, instagramUsername: profileUsername };
+    let nextMeta: Record<string, unknown> | null = null;
+    if (profileUsername && meta.instagramUsername !== profileUsername) nextMeta = { ...meta, instagramUsername: profileUsername };
+    if (avatarChecked && !avatarUrl) nextMeta = { ...(nextMeta ?? meta), avatarCheckedAt: new Date().toISOString() };
+    if (nextMeta) data.metadata = nextMeta;
     if (Object.keys(data).length > 0) {
       await prisma.contact.update({ where: { id: savedContact.id }, data });
     }
