@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import {
-  normalizeVideoName, suggestProducts, syncVideoManifest, videoCards, saveVideoEntry, VideoEntryError, videoPool, pickVideoOffers,
+  normalizeVideoName, suggestProducts, syncVideoManifest, videoCards, saveVideoEntry, deleteVideoEntry, VideoEntryError, videoPool, pickVideoOffers,
   renderVideoOffers, chosenVideo, sendableFile, videoStatus, validLink, recordVideoCache, evictionsFor, _setVideoDeps, VIDEO_MAX_BYTES,
   type VideoEntry,
 } from "../services/product-video.service";
@@ -18,7 +18,7 @@ const P = [
   { productId: "5", title: "טרריום 45×45×60 – Exo Terra Pro Terrarium Small Tall" },
 ];
 const file = (id: string, name: string, size = 1_000_000, md5: string | null = "m") => ({ id, name, mimeType: "video/mp4", size, md5, modifiedTime: null, durationMs: 42_000, width: 720, height: 1280, hasThumbnail: true });
-const entry = (fileId: string, o: Partial<VideoEntry> = {}): VideoEntry => ({ documentId: `doc_${fileId}`, knowledgeBaseId: "kb", fileId, description: "", whenToSend: "", link: null, productRef: null, productTitle: null, ...o });
+const entry = (fileId: string, o: Partial<VideoEntry> = {}): VideoEntry => ({ documentId: `doc_${fileId}`, knowledgeBaseId: "kb", fileId, description: "", whenToSend: "", link: null, productRef: null, productTitle: null, fileName: null, ...o });
 
 describe("names and product suggestions", () => {
   it("normalises case, punctuation, points, the extension and Hebrew final letters", () => {
@@ -64,7 +64,7 @@ describe("the folder, the cards and saving a card", () => {
   let upserts: any[];
   beforeEach(() => {
     config = { videoFolderId: "folder1", videos: { folderId: "folder1", syncedAt: "x", files: [], cache: [{ fileId: "a1", md5: "m", upload: "11111111-1111-1111-1111-111111111111.mp4", bytes: 1000, lastSentAt: "2026-12-01T00:00:00Z" }], cacheBytes: 1000 } };
-    entries = [entry("a1", { description: "החרדון אוכל", productRef: "1", productTitle: "חרדון מזוקן – Bearded Dragon" }), entry("gone", { description: "a file that left" })];
+    entries = [entry("a1", { description: "החרדון אוכל", productRef: "1", productTitle: "חרדון מזוקן – Bearded Dragon" }), entry("gone", { description: "a file that left", fileName: "old clip.mp4" })];
     embedded = []; deleted = []; upserts = [];
     _setVideoDeps({
       findIntegration: async () => ({ id: "i1", tenantId: "t1", knowledgeBaseId: "kb", credentials: {}, config }),
@@ -99,14 +99,14 @@ describe("the folder, the cards and saving a card", () => {
     expect(by.a9).toMatchObject({ status: "needs_description", channels: { whatsapp: "link", instagram: "native", messenger: "native" } });
     expect(by.a9.suggestedProducts.map((s) => s.productId)).toEqual(["3"]);
     expect(by.big.status).toBe("too_large");
-    expect(by.gone).toMatchObject({ status: "missing", channels: null });
+    expect(by.gone).toMatchObject({ status: "missing", channels: null, name: "old clip.mp4" });
   });
   it("saving a card stores the text for the search and embeds that one document", async () => {
     await syncVideoManifest("t1");
     await saveVideoEntry("t1", "a9", { description: "  איך מודדים את השטיח ", whenToSend: "כשמישהו שואל איך למדוד", link: "https://shop.example/measure", productRef: "3" });
     expect(upserts[0]).toMatchObject({ fileId: "a9", knowledgeBaseId: "kb", title: "איך מודדים את השטיח" });
     expect(upserts[0].content).toBe("איך מודדים את השטיח\nWhen to send: כשמישהו שואל איך למדוד\nProduct: שטיח ענק אפור 200x300");
-    expect(upserts[0].metadata).toMatchObject({ fileId: "a9", productRef: "3", link: "https://shop.example/measure" });
+    expect(upserts[0].metadata).toMatchObject({ fileId: "a9", fileName: "שטיח ענק.mp4", productRef: "3", link: "https://shop.example/measure" });
     expect(embedded).toEqual(["doc_new"]);
   });
   it("refuses a file not in the folder, an unknown product, a bad link and a long text; clearing every field removes the entry", async () => {
@@ -118,6 +118,13 @@ describe("the folder, the cards and saving a card", () => {
     expect(upserts).toEqual([]);
     await saveVideoEntry("t1", "a9", { description: "", whenToSend: " ", link: "", productRef: null });
     expect(deleted).toEqual(["a9"]);
+  });
+  it("a card whose file left the folder can be removed (save refuses it); an unknown one is 404 (2026-12-06)", async () => {
+    await syncVideoManifest("t1");
+    await expect(saveVideoEntry("t1", "gone", { description: "" })).rejects.toMatchObject({ code: "file_not_in_folder" });
+    await deleteVideoEntry("t1", "gone");
+    expect(deleted).toEqual(["gone"]);
+    await expect(deleteVideoEntry("t1", "never")).rejects.toMatchObject({ code: "entry_not_found", status: 404 });
   });
 });
 
