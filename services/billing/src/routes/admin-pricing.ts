@@ -589,7 +589,8 @@ router.post("/admin/pricing/estimation/preview", authenticate, requirePlatformPe
       return declaredVolumeOf(offered.find((o) => o.isDefault) ?? offered[0] ?? null);
     };
     const volumes = {
-      chatVolume: defaultTier("CHAT", p.chatVolumeEnabled),
+      // Chat is always derived from credits (see buildEstimate), so a ratio change moves it.
+      chatVolume: null,
       voiceVolume: defaultTier("VOICE", p.voiceVolumeEnabled),
     };
     const credits = { chatCredits: Number(split.chat) || 0, voiceCredits: Number(split.voice) || 0 };

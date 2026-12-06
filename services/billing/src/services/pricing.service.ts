@@ -171,9 +171,9 @@ export function declaredVolumeOf(option: { dailyVolume: number; monthlyVolume: n
  * Build the capacity + price-per-conversation estimate for a concrete
  * selection. Pure composition over the estimation engine; never reads usage.
  *
- * When the selection carries a declared volume, THAT is the capacity - the
- * configurator sold "N conversations per business day" and the summary beneath
- * it must not answer with a different number derived from credits.
+ * Chat is ALWAYS credits / the configured credits-per-conversation / business days (Omer 2026-12-06): an option's
+ * key ("chat_50") is not a promise of 50 a day, and nothing caps a day; credits are a monthly pool. The callers do
+ * not pass a chat volume for that reason. Voice still reports a declared volume (ai_voice copy is a later decision).
  */
 export function buildEstimate(input: {
   chatCredits: number;
@@ -269,7 +269,6 @@ async function toPlanView(plan: any, display: string, now: Date): Promise<PlanVi
 
   // The selection a visitor lands on. Only a channel whose selector is actually
   // enabled has one - a disabled selector sells no declared volume.
-  const defaultChat = plan.chatVolumeEnabled ? chatOptions.find((o) => o.isDefault) ?? chatOptions[0] ?? null : null;
   const defaultVoice = plan.voiceVolumeEnabled ? voiceOptions.find((o) => o.isDefault) ?? voiceOptions[0] ?? null : null;
 
   // Features: report the plan's explicit entitlement, falling back to the
@@ -328,7 +327,6 @@ async function toPlanView(plan: any, display: string, now: Date): Promise<PlanVi
       voiceCredits: split.voice,
       monthlyPrice: basePrice ?? money("0.00", currency),
       ratios,
-      chatVolume: declaredVolumeOf(defaultChat),
       voiceVolume: declaredVolumeOf(defaultVoice),
     }),
   };
@@ -503,7 +501,6 @@ export async function quote(input: {
       voiceCredits,
       monthlyPrice: price,
       ratios,
-      chatVolume: declaredVolumeOf(chatOpt),
       voiceVolume: declaredVolumeOf(voiceOpt),
     }),
     ratios,
@@ -601,7 +598,6 @@ export async function describeSubscription(sub: any, displayCurrency = "USD") {
       voiceCredits,
       monthlyPrice: price,
       ratios,
-      chatVolume: declaredVolumeOf(chatOpt),
       voiceVolume: declaredVolumeOf(voiceOpt),
     }),
     /** True when the terms come from a stored snapshot rather than the live plan. */

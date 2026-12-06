@@ -17,7 +17,11 @@ export { PLAN_DOMAINS };
 // ── Provisional commercial assumptions ──────────────────────────────────────
 
 export const ESTIMATION = {
-  chatCreditsPerEstimatedConversation: 8,
+  // Omer 2026-12-06: 5 credits per conversation. Prod, 30 days to 2026-12-06, measured 3.23 credits per AI
+  // conversation charged to the conversation itself, and 6.45 counting all AI spend (copilot, summaries) over the
+  // same conversations. 5 is his rounded figure between the two. The pricing page reads the active GLOBAL
+  // public_estimation_configs row; this value seeds it on a fresh install, so publish the same number there.
+  chatCreditsPerEstimatedConversation: 5,
   voiceCreditsPerEstimatedCall: 20,
   businessDaysPerMonth: 25,
 };

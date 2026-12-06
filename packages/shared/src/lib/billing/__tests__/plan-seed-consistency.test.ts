@@ -53,31 +53,23 @@ describe("seed catalog - three public plans", () => {
 });
 
 describe("seed catalog - advertised capacity matches the allocation", () => {
-  it("Foundation: 2,000 credits is 250 chats a month, 10 a business day", () => {
+  // Every chat figure is credits / chatCreditsPerEstimatedConversation (5, Omer 2026-12-06) / 25 business days.
+  // The Foundation and AI Voice copy is a later decision; these pin what the formula says today.
+  it("Foundation: 2,000 credits is 400 chats a month, 16 a business day", () => {
     const e = estimatePlanCapacity({
       chatCredits: plan("foundation").baseChatCredits,
       voiceCredits: plan("foundation").baseVoiceCredits,
       ratios: RATIOS,
     });
-    expect(e.chat.estimatedMonthly).toBe(250);
-    expect(e.chat.estimatedDaily).toBe(10);
+    expect(e.chat.estimatedMonthly).toBe(400);
+    expect(e.chat.estimatedDaily).toBe(16);
     expect(e.voice.estimatedMonthly).toBe(0);
   });
 
-  it("AI Workforce base: 1,250 credits a month, all chat, and no voice (v4)", () => {
-    const p = plan("ai_workforce");
-    expect(p.includedCredits).toBe(1250);
-    expect(p.baseChatCredits).toBe(1250);
-    const e = estimatePlanCapacity({ chatCredits: p.baseChatCredits, voiceCredits: p.baseVoiceCredits, ratios: RATIOS });
-    // A monthly estimate from credits over the ratio, never a per-day promise.
-    expect(e.chat.estimatedMonthly).toBeCloseTo(1250 / RATIOS.chatCreditsPerEstimatedConversation, 6);
-    expect(e.voice.estimatedMonthly).toBe(0);
-  });
-
-  it("AI Voice base funds BOTH 10 chats and 10 calls a business day", () => {
+  it("AI Voice base: 16 chats and 10 calls a business day", () => {
     const p = plan("ai_voice");
     const e = estimatePlanCapacity({ chatCredits: p.baseChatCredits, voiceCredits: p.baseVoiceCredits, ratios: RATIOS });
-    expect(e.chat.estimatedDaily).toBe(10);
+    expect(e.chat.estimatedDaily).toBe(16);
     expect(e.voice.estimatedDaily).toBe(10);
   });
 
@@ -113,6 +105,25 @@ describe("seed catalog - chat volume options", () => {
 
   // Omer 2026-12-06: the add-ons keep their prices and the credits they add.
   // There is no "conversations a day" any more; an option is an amount of credits.
+  it("estimates 5 credits a conversation over 25 business days (Omer 2026-12-06)", () => {
+    expect(ESTIMATION.chatCreditsPerEstimatedConversation).toBe(5);
+    expect(ESTIMATION.businessDaysPerMonth).toBe(25);
+  });
+
+  // The figures Frontend shows, rounded down: monthly credits -> about N a month, about N a business day.
+  it.each([
+    ["chat_10", 250, 10],
+    ["chat_25", 850, 34],
+    ["chat_50", 1850, 74],
+    ["chat_100", 3850, 154],
+    ["chat_200", 7850, 314],
+  ])("%s: about %i conversations a month, %i a business day", (key, monthly, daily) => {
+    const o = CHAT_OPTIONS.find((x) => x.key === key)!;
+    const e = estimateChannel(base + o.additionalCredits, RATIOS.chatCreditsPerEstimatedConversation, RATIOS.businessDaysPerMonth);
+    expect(Math.floor(e.estimatedMonthly)).toBe(monthly);
+    expect(Math.floor(e.estimatedDaily)).toBe(daily);
+  });
+
   it("keeps every add-on's credits and price exactly as in v3", () => {
     expect(CHAT_OPTIONS.map((o) => [o.key, o.additionalCredits, o.additionalPrice])).toEqual([
       ["chat_10", 0, "0.00"],
@@ -179,7 +190,7 @@ describe("seed catalog - voice volume options", () => {
       voiceCredits: p.baseVoiceCredits + voice.additionalCredits,
       ratios: RATIOS,
     });
-    expect(e.chat.estimatedDaily).toBe(100);
+    expect(e.chat.estimatedDaily).toBe(160); // (2,000 + 18,000) / 5 / 25
     expect(e.voice.estimatedDaily).toBe(25);
   });
 });

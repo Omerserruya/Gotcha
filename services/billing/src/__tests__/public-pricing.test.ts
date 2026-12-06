@@ -271,12 +271,11 @@ describe("public catalog contents", () => {
   });
 
   /**
-   * The bug this guards: the plan SELLS "10 conversations per business day" in
-   * its selector, and separately carries a credit allowance. Editing the
-   * allowance to 750 without touching the tiers made the catalog answer ~94 a
-   * month - contradicting the very tier the visitor is choosing from.
+   * Omer 2026-12-06: the per-day figure is display only and always comes from the credits. An option's key
+   * ("chat_10", dailyVolume 10) is not a promise of 10 a day, so even a plan with a chat selector reports
+   * credits / the configured ratio / business days. (The old rule repeated the option's dailyVolume back.)
    */
-  it("advertises the volume the plan sells, not the volume its credits imply", async () => {
+  it("derives the chat figure from the credits even when the plan has a chat option", async () => {
     plans.push(
       plan({
         includedAiUnits: 750,
@@ -294,11 +293,9 @@ describe("public catalog contents", () => {
     );
 
     const p = (await request(app()).get("/api/public/pricing")).body.plans[0];
-    expect(p.estimate.chat.monthly).toBe(250);
-    expect(p.estimate.chat.daily).toBe(10);
-    expect(p.estimate.chat.basis).toBe("DECLARED_VOLUME");
-    // And it says what that costs per conversation: 750 / 250.
-    expect(p.estimate.chat.creditsPerUnit).toBe(3);
+    expect(p.estimate.chat.basis).toBe("CREDIT_RATIO");
+    expect(p.estimate.chat.monthly).toBe(94); // 750 / 8, rounded - not the option's 250
+    expect(p.estimate.chat.daily).toBe(3.8); // 93.75 / 25 business days - not the option's 10
   });
 
   it("still divides by the ratio for a plan that sells no declared volume", async () => {
