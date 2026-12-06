@@ -68,15 +68,52 @@ export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
  * Who is carrying it. Richer than the design needs, and `null` is a real
  * value: an unrouted conversation is held by nobody, which is different from
  * being held by a person who has not replied.
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ FIVE WORDS, AND THE COLUMN IS FREE TEXT (prod, 2026-11-16)
+ * ════════════════════════════════════════════════════════════════════════════
+ * `Conversation.handledBy` is a `String?`, not a Prisma enum. The backend also
+ * writes `awaiting_approval` (the AI paused on an approval, approvals.ts) and
+ * `sandbox` (an employee's test chat, sandbox-conversation.service.ts) -
+ * "a pause in what the current handler is doing, not somebody else taking the
+ * wheel" (conversation-handover.ts). This list had three, `z.enum` rejected the
+ * row, and the row rejected the PAGE: "we couldn't load the conversations" on
+ * prod for every tenant with an open sandbox chat.
+ *
+ * So: the five known words, and anything else reads as `null` (held by nobody
+ * we can name) - never a failed read ([[enum-domains-from-the-type]]).
  */
-export const HANDLED_BY = ['ai_agent', 'flow', 'human'] as const;
+export const HANDLED_BY = ['ai_agent', 'flow', 'human', 'awaiting_approval', 'sandbox'] as const;
 export type HandledBy = (typeof HANDLED_BY)[number];
+
+/**
+ * The AI is carrying it: answering (`ai_agent`), paused on an approval
+ * (`awaiting_approval`), or a test chat with an employee (`sandbox`). The two
+ * pauses are the AI's, not a person's or a flow's.
+ */
+export function aiCarries(handledBy: string | null | undefined): boolean {
+  return handledBy === 'ai_agent' || handledBy === 'awaiting_approval' || handledBy === 'sandbox';
+}
 
 export const conversationRowSchema = z.object({
   id: z.string(),
   status: z.enum(CONVERSATION_STATUSES),
   channel: z.string().nullable().default(null),
-  handledBy: z.enum(HANDLED_BY).nullable().default(null),
+  /**
+   * Backend W1 (2026-11-22): a web chat that moved to WhatsApp is ONE thread,
+   * the WhatsApp conversation (`channel` stays "WHATSAPP"); this says where
+   * it started. Non-null: the badge shows both channels. Absent before W1.
+   */
+  continuedFrom: z
+    .object({
+      channel: z.string(),
+      conversationId: z.string(),
+      at: z.string().nullable().catch(null).default(null),
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
+  handledBy: z.enum(HANDLED_BY).nullable().catch(null).default(null),
   assignedAgentId: z.string().nullable().default(null),
   assignedAiAgentId: z.string().nullable().default(null),
   isHandedOver: z.boolean().default(false),
@@ -138,7 +175,7 @@ export const conversationRowSchema = z.object({
    * It is not "you have not read this". Two people looking at the same queue
    * see the same value, and that is correct for what it claims.
    */
-  lastMessageDirection: z.enum(['INBOUND', 'OUTBOUND']).nullable().default(null),
+  lastMessageDirection: z.enum(['INBOUND', 'OUTBOUND']).nullable().catch(null).default(null),
   /**
    * The response target's two other inputs (W2): which department's target
    * applies, and when the conversation started - the clock's start when no
@@ -197,6 +234,58 @@ export const conversationRowSchema = z.object({
    *   unreadable window is `null` and the send goes ahead), so the composer
    *   must not be stricter than the route that decides.
    */
+  /**
+   * ★★ WHICH NUMBER OR ACCOUNT THIS CONVERSATION IS ON (Omer, 2026-11-16).
+   * A workspace with two WhatsApp numbers ("GOTCHA" for sales, "Gotcha" for
+   * Matan) could not tell from the inbox which one a customer had written to.
+   *
+   * Backend c39f5c95 (`presentChannelAccount`), on the list and on GET /:id:
+   * `{ id, channel, displayName, multipleOfChannel } | null`. `displayName`
+   * is the channel's name in GOTCHA (Settings), `null` when empty;
+   * `multipleOfChannel` is true when the workspace has 2+ ACTIVE accounts of
+   * that channel (false when the count could not be read); `null` is a
+   * conversation whose account was deleted. Read through
+   * `channelAccountName`, never directly.
+   *
+   * ★ Absent, null, empty or malformed: no account named, and never a
+   *   failed row (the handledBy lesson, prod 2026-11-16).
+   */
+  channelAccount: z
+    .object({
+      id: z.string().nullish().catch(null),
+      channel: z.string().nullish().catch(null),
+      displayName: z.string().nullish().catch(null),
+      multipleOfChannel: z.boolean().optional().catch(undefined),
+    })
+    .nullish()
+    .catch(null),
+  /**
+   * ★★ WHAT THE CONVERSATION IS ABOUT, AS THE PLATFORM CLASSIFIED IT (Backend,
+   * agreed 2026-11-17): on the list rows, GET /:id and `conversation:updated`.
+   * `category` is the effective one - after an override, the person's, with
+   * `overriddenBy` set (and the classifier never relabels it). Read through
+   * `relevance.ts`, never directly; drawn only with `INBOX_RELEVANCE` on.
+   *
+   * ★ Absent or null: not classified. An unknown category reads as "unclear"
+   *   (`relevanceCategory`), and nothing here ever fails a row.
+   */
+  relevance: z
+    .object({
+      category: z.string().nullish().catch(null),
+      confidence: z.number().min(0).max(1).nullish().catch(null),
+      reason: z.string().nullish().catch(null),
+      overriddenBy: z.string().nullish().catch(null),
+      overriddenAt: z.string().nullish().catch(null),
+      classifiedAt: z.string().nullish().catch(null),
+      /**
+       * 'fast' | 'model' | 'override' | 'sender' (prod 14965bf4: a new
+       * conversation from a sender hand-marked personal) - free here, read by
+       * nothing yet.
+       */
+      source: z.string().nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
   replyWindow: z
     .object({
       channel: z.string().nullish().catch(null),
@@ -209,6 +298,37 @@ export const conversationRowSchema = z.object({
     .catch(null),
 });
 export type ConversationRow = z.infer<typeof conversationRowSchema>;
+
+/**
+ * The channel account to name beside the channel ("WhatsApp · Gotcha"), or
+ * `null` to name none. Named only when the platform says the workspace has
+ * two or more active accounts of that channel (`multipleOfChannel: true`);
+ * with one, or when it could not say, the channel's name says it all and
+ * nothing on the screen changes.
+ */
+export function channelAccountName(row: {
+  readonly channelAccount?: ConversationRow['channelAccount'];
+}): string | null {
+  if (row.channelAccount?.multipleOfChannel !== true) return null;
+  const name = row.channelAccount.displayName?.trim();
+  return name ? name : null;
+}
+
+/**
+ * ★★ A LIST OF ROWS, EACH PARSED ON ITS OWN (prod, 2026-11-16).
+ *
+ * One row the contract did not expect used to fail the WHOLE page - the queue
+ * read "we couldn't load the conversations" over one sandbox chat. A row that
+ * does not parse is left out; the rest of the queue is the screen's answer.
+ * `handledBy` and `lastMessageDirection` no longer fail a row at all; this is
+ * the net for the next field nobody has thought of yet.
+ */
+export const conversationRowsSchema = z.array(z.unknown()).transform((rows) =>
+  rows.flatMap((row): ConversationRow[] => {
+    const parsed = conversationRowSchema.safeParse(row);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
 
 /* ── The customer-service window (B7) ────────────────────────────────────── */
 
@@ -597,12 +717,25 @@ export function deliveryOf(message: {
   return 'unknown';
 }
 
+/** Meta's `errors[]` on a message it could not represent: only the code is read. */
+const META_ERRORS = z
+  .array(
+    z.object({ code: z.union([z.number(), z.string()]).optional().catch(undefined) }).catch({}),
+  )
+  .optional()
+  .catch(undefined);
+
 export const messageSchema = z.object({
   id: z.string(),
   direction: z.enum(['INBOUND', 'OUTBOUND']),
   body: z.string().default(''),
   /** Free string. Use `renderableType`, never a bare switch. */
   messageType: z.string().default('text'),
+  /**
+   * Backend W1: "WEBCHAT" on the web chat's rows merged (at read time) into
+   * the WhatsApp thread; absent on the thread's own rows.
+   */
+  originChannel: z.string().nullish().catch(null).default(null),
   mediaUrl: z.string().nullable().default(null),
   /** The sender's own name for a file - the download's label. */
   fileName: z.string().nullish().catch(null).default(null),
@@ -697,12 +830,17 @@ export const messageSchema = z.object({
       /**
        * Why a send failed (Backend 47e376a4): `{ channel, phase, type,
        * message, retryable, at }`, written by the outgoing worker and the flow
-       * executor. Only `type` is read - `TEMPLATE_REQUIRED` and
-       * `REPLY_WINDOW_CLOSED` are said in words; `message` is the platform's
-       * English and is never shown.
+       * executor. `type` (`TEMPLATE_REQUIRED`, `REPLY_WINDOW_CLOSED`) and, on
+       * WhatsApp, Meta's numeric `code` (131053: the media's format) are said
+       * in words (`sendFailure`); `message` is the platform's English and is
+       * never shown. Each field falls away on its own.
        */
       sendError: z
-        .object({ type: z.string().optional().catch(undefined) })
+        .object({
+          type: z.string().optional().catch(undefined),
+          code: z.number().int().optional().catch(undefined),
+          channel: z.string().optional().catch(undefined),
+        })
         .optional()
         .catch(undefined),
       /** The attachment could not be fetched (WhatsApp media expires) - said, never blank. */
@@ -791,8 +929,22 @@ export const messageSchema = z.object({
       unsupported: z
         .object({
           providerType: z.string().optional(),
+          /*
+           * Meta's reason, as the adapter reduced it (whatsapp.adapter.ts
+           * `unmodelled`). Read for one thing: which sentence to show for an
+           * `unsupported` message (`undeliveredReason`). Tolerant: a bad
+           * entry is no reason, never a rejected message.
+           */
+          errors: META_ERRORS,
           raw: z
             .object({
+              /** The same reason as Meta sent it, for a row written before `errors` was kept. */
+              errors: META_ERRORS,
+              /** Meta's own kind for an unsupported message: `"album"` is the one read. */
+              unsupported: z
+                .object({ type: z.string().optional().catch(undefined) })
+                .optional()
+                .catch(undefined),
               reaction: z
                 .object({
                   message_id: z.string().optional(),
@@ -1107,6 +1259,33 @@ export function reactionOf(message: InboxMessage): Reaction | null {
 export function unsupportedType(message: InboxMessage): string | null {
   const providerType = message.metadata?.unsupported?.providerType?.trim();
   return providerType ? providerType : null;
+}
+
+/**
+ * ★★ WHY A WHATSAPP MESSAGE NEVER REACHED US, IN WORDS A PERSON CAN USE.
+ *
+ * Meta sends `type: "unsupported"` with no content and an error code; the
+ * row's body is the placeholder `[unsupported message]`. The inbox said
+ * "WhatsApp calls it unsupported", an English word that explained nothing
+ * (Supervisior, 2026-11-17). The code says what happened:
+ *
+ *  - 131060 "This message is unavailable": shown only in the phone's app;
+ *  - 131051 "Message type unknown": a kind Meta does not forward (a poll,
+ *    a view-once photo);
+ *  - anything else, or no code: it did not arrive, and the phone has it.
+ *
+ * `null` for every other unmodelled type (revoke, edit, reaction…), which
+ * keeps its own rendering.
+ */
+export type UndeliveredReason = 'phoneOnly' | 'notForwarded' | 'notArrived';
+
+export function undeliveredReason(message: InboxMessage): UndeliveredReason | null {
+  const unsupported = message.metadata?.unsupported;
+  if (unsupported?.providerType?.trim().toLowerCase() !== 'unsupported') return null;
+  const code = String(unsupported.errors?.[0]?.code ?? unsupported.raw?.errors?.[0]?.code ?? '');
+  if (code === '131060') return 'phoneOnly';
+  if (code === '131051') return 'notForwarded';
+  return 'notArrived';
 }
 
 /** Our id for the message a reaction points at, if it is on this page. */

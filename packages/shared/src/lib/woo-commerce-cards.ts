@@ -10,6 +10,7 @@
  * refuses a payload from another store or another widget (a store swapped on
  * the workspace must not keep showing the old store's products).
  */
+import { sameStoreHost } from "./store-host";
 
 export const WOO_MESSAGE_TYPES = {
   PRODUCT: "woo_product",
@@ -24,9 +25,16 @@ export interface WooCardVariant {
   title: string;
   price: string | null;
   compareAtPrice: string | null;
+  /** In stock (not "outofstock"): what the card says about stock. */
   available: boolean;
   options: string[];
-  requiresSellingPlan: false;
+  /**
+   * True when the store does not sell it through a cart: in stock with no
+   * price ("price on request", purchasable false). The widget then offers no
+   * Add to Cart and no stock label; the name is the Shopify card's, whose
+   * selling-plan items cannot be carted from the chat either (2026-11-23).
+   */
+  requiresSellingPlan: boolean;
 }
 
 export interface WooProductCard {
@@ -39,6 +47,12 @@ export interface WooProductCard {
   currency: string | null;
   price: string | null;
   compareAtPrice: string | null;
+  /**
+   * The store sets its prices at render time (a discount-rules plugin) and this
+   * product's page could not be read: no number is shown, only "the current
+   * price is on the site" linking to the product (2026-11-15).
+   */
+  priceOnSite?: true;
   available: boolean;
   published: true;
   selectedVariantId: string | null;
@@ -58,9 +72,6 @@ export interface WooCommercePayload {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : null);
 
-function hostOf(url: string): string {
-  try { return new URL(url).host.toLowerCase(); } catch { return ""; }
-}
 
 function httpsUrl(v: unknown): string | null {
   if (typeof v !== "string") return null;
@@ -72,7 +83,11 @@ function httpsUrl(v: unknown): string | null {
   }
 }
 
-const purchasable = (p: any) => p?.purchasable !== false && p?.stock_status !== "outofstock";
+// Stock and "sold through a cart" are two facts (2026-11-23): an in-stock
+// product with no price (price on request, common in bridal and luxury) is
+// purchasable:false, and read as one fact its card said "אזל מהמלאי".
+const inStock = (p: any) => p?.stock_status !== "outofstock";
+const notCartable = (p: any) => p?.purchasable === false;
 
 /**
  * One card from a Woo product (REST v3) and, for a variable product, its
@@ -92,7 +107,8 @@ export function buildWooProductCard(
   if (!productId) return null;
   const base = opts.storeUrl.replace(/\/+$/, "");
   const link = httpsUrl(raw.permalink);
-  const productUrl = link && hostOf(link) === hostOf(base) ? link : `${base}/?p=${encodeURIComponent(productId)}`;
+  // The product's own page when it is on the store, www or not (storeHostKey); else the store's ?p= link.
+  const productUrl = link && sameStoreHost(link, base) ? link : `${base}/?p=${encodeURIComponent(productId)}`;
   const onSale = !!str(raw.sale_price) && str(raw.regular_price) !== str(raw.sale_price);
 
   let variants: WooCardVariant[];
@@ -112,9 +128,9 @@ export function buildWooProductCard(
           title: options.join(" / ") || String(raw.name ?? ""),
           price: str(v.price),
           compareAtPrice: vSale ? str(v.regular_price) : null,
-          available: purchasable(v),
+          available: inStock(v),
           options,
-          requiresSellingPlan: false as const,
+          requiresSellingPlan: notCartable(v),
         };
       });
   } else {
@@ -123,12 +139,12 @@ export function buildWooProductCard(
       title: String(raw.name ?? ""),
       price: str(raw.price),
       compareAtPrice: onSale ? str(raw.regular_price) : null,
-      available: purchasable(raw),
+      available: inStock(raw),
       options: [],
-      requiresSellingPlan: false,
+      requiresSellingPlan: notCartable(raw),
     }];
   }
-  const available = type === "variable" ? variants.some((v) => v.available) : purchasable(raw);
+  const available = type === "variable" ? variants.some((v) => v.available) : inStock(raw);
   return {
     productId,
     handle: String(raw.slug ?? ""),
@@ -154,7 +170,7 @@ export function projectWooCommerce(
 ): { addToCartEnabled: boolean; products: Array<Record<string, unknown>> } | null {
   const p = (meta as any)?.commerce as WooCommercePayload | undefined;
   if (!p || p.kind !== "woo_commerce" || !ctx.storeUrl) return null;
-  if (hostOf(p.storeUrl) !== hostOf(ctx.storeUrl) || p.channelAccountId !== ctx.channelAccountId) return null;
+  if (!sameStoreHost(p.storeUrl, ctx.storeUrl) || p.channelAccountId !== ctx.channelAccountId) return null;
   if (!Array.isArray(p.products) || !p.products.length) return null;
   return {
     addToCartEnabled: p.addToCartEnabled === true,
@@ -164,7 +180,7 @@ export function projectWooCommerce(
       selectedVariantId: c.selectedVariantId, optionNames: c.optionNames, reason: c.reason,
       variants: (c.variants ?? []).map((v) => ({
         variantId: v.variantId, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice,
-        available: v.available, options: v.options, requiresSellingPlan: false,
+        available: v.available, options: v.options, requiresSellingPlan: v.requiresSellingPlan === true,
       })),
     })),
   };

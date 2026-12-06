@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { endSupportSessionsForLogin } from "./support-sessions";
 import {
   prisma,
   readSessionFlags,
@@ -75,7 +76,7 @@ router.get("/login", async (req: Request, res: Response): Promise<void> => {
     res.redirect(302, buildAuthorizeUrl(disco, cfg, { state, nonce, challenge, loginHint }));
   } catch (err) {
     console.error("[session-auth] login start failed"); // no secrets
-    res.redirect(302, `${appOrigin()}/login?error=login_failed`);
+    res.redirect(302, `${appOrigin()}/sign-in?error=login_failed`);
   }
 });
 
@@ -84,7 +85,7 @@ router.get("/callback", async (req: Request, res: Response): Promise<void> => {
   if (!ensureEnabled(res)) return;
   const idpError = typeof req.query.error === "string" ? req.query.error : null;
   if (idpError) {
-    res.redirect(302, `${appOrigin()}/login?error=${encodeURIComponent(idpError)}`);
+    res.redirect(302, `${appOrigin()}/sign-in?error=${encodeURIComponent(idpError)}`);
     return;
   }
   const code = typeof req.query.code === "string" ? req.query.code : null;
@@ -121,7 +122,7 @@ router.get("/callback", async (req: Request, res: Response): Promise<void> => {
       },
     });
     if (!identity || identity.memberships.every((m) => !m.isActive)) {
-      res.redirect(302, `${appOrigin()}/login?error=no_account`);
+      res.redirect(302, `${appOrigin()}/sign-in?error=no_account`);
       return;
     }
 
@@ -143,7 +144,7 @@ router.get("/callback", async (req: Request, res: Response): Promise<void> => {
     res.redirect(302, `${appOrigin()}${ls.returnTo}`);
   } catch (err) {
     console.error("[session-auth] callback failed"); // never log code/token/verifier
-    res.redirect(302, `${appOrigin()}/login?error=signin_failed`);
+    res.redirect(302, `${appOrigin()}/sign-in?error=signin_failed`);
   }
 });
 
@@ -156,10 +157,13 @@ router.post("/logout", async (req: Request, res: Response): Promise<void> => {
     const raw = parseSessionCookie(req.headers.cookie, contract.name);
     if (raw) {
       const sessionTokenHash = hashSessionToken(raw);
+      const session = await prisma.userSession.findUnique({ where: { sessionTokenHash }, select: { id: true } });
       await prisma.userSession.updateMany({
         where: { sessionTokenHash, revokedAt: null },
         data: { revokedAt: new Date(), revocationReason: REVOCATION_REASON.LOGOUT },
       });
+      // A support session lives only as long as the login it was started from.
+      if (session) await endSupportSessionsForLogin(session.id, "logout").catch(() => 0);
     }
   } catch {
     // Even if revocation fails, still clear the browser cookie below.

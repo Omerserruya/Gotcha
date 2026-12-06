@@ -8,7 +8,7 @@
  * missing).
  */
 import crypto from "crypto";
-import { prisma, getRedis, readDurableSetting, writeDurableSetting } from "@chatcenter/shared";
+import { prisma, getRedis, readDurableSetting, writeDurableSetting, sameStoreHost } from "@chatcenter/shared";
 
 export const SETTING_KEY = "woocommerce_plugin_sites";
 const CODE_TTL_SECONDS = 600;
@@ -46,7 +46,7 @@ export function normalizeSite(raw: unknown): string | null {
     return null;
   }
 }
-const hostOf = (url: string) => { try { return new URL(url).host.toLowerCase(); } catch { return ""; } };
+// One store, www or not (storeHostKey, shared with frontend-v2): every host compare below uses it on both sides.
 
 export async function readSites(tenantId: string): Promise<PluginSite[]> {
   const raw = await readDurableSetting(tenantId, SETTING_KEY).catch(() => null);
@@ -73,11 +73,11 @@ async function webchatOf(tenantId: string) {
 export async function bindSite(tenantId: string, body: { siteUrl?: unknown; returnUrl?: unknown; nonce?: unknown }): Promise<{ redirect: string }> {
   const siteUrl = normalizeSite(body.siteUrl);
   const store = await connectedStoreUrl(tenantId);
-  if (!siteUrl || !store || hostOf(store) !== hostOf(siteUrl)) throw new PluginError(409, "STORE_NOT_CONNECTED");
+  if (!siteUrl || !store || !sameStoreHost(store, siteUrl)) throw new PluginError(409, "STORE_NOT_CONNECTED");
   const returnUrl = String(body.returnUrl ?? "");
   let ret: URL;
   try { ret = new URL(returnUrl); } catch { throw new PluginError(422, "BAD_RETURN_URL"); }
-  if (ret.host.toLowerCase() !== hostOf(siteUrl) || !ret.pathname.includes("/wp-admin/") || !/^https?:$/.test(ret.protocol)) throw new PluginError(422, "BAD_RETURN_URL");
+  if (!sameStoreHost(ret.href, siteUrl) || !ret.pathname.includes("/wp-admin/") || !/^https?:$/.test(ret.protocol)) throw new PluginError(422, "BAD_RETURN_URL");
   const nonce = String(body.nonce ?? "");
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce)) throw new PluginError(422, "BAD_NONCE");
   if (!(await webchatOf(tenantId))) throw new PluginError(409, "WIDGET_NOT_CREATED");
@@ -98,7 +98,7 @@ export async function exchangeCode(body: { code?: unknown; siteUrl?: unknown }, 
   if (!raw) throw new PluginError(410, "CODE_EXPIRED");
   const claim = JSON.parse(raw) as { tenantId: string; siteUrl: string };
   const siteUrl = normalizeSite(body.siteUrl);
-  if (!siteUrl || hostOf(siteUrl) !== hostOf(claim.siteUrl)) throw new PluginError(409, "SITE_MISMATCH");
+  if (!siteUrl || !sameStoreHost(siteUrl, claim.siteUrl)) throw new PluginError(409, "SITE_MISMATCH");
   const webchat = await webchatOf(claim.tenantId);
   if (!webchat?.externalId) throw new PluginError(409, "WIDGET_NOT_CREATED");
   const tenant = await prisma.tenant.findUnique({ where: { id: claim.tenantId }, select: { name: true } });
@@ -107,7 +107,7 @@ export async function exchangeCode(body: { code?: unknown; siteUrl?: unknown }, 
   const keyHash = sha256(siteKey);
   const sites = await readSites(claim.tenantId);
   const now = new Date().toISOString();
-  const existing = sites.find((s) => hostOf(s.siteUrl) === hostOf(claim.siteUrl));
+  const existing = sites.find((s) => sameStoreHost(s.siteUrl, claim.siteUrl));
   if (existing?.keyHash) await r.del(indexKey(existing.keyHash)).catch(() => undefined); // the old key stops working
   const site: PluginSite = {
     id: existing?.id ?? crypto.randomBytes(8).toString("hex"), siteUrl: claim.siteUrl, keyHash, status: "connected",
@@ -135,6 +135,18 @@ async function tenantOfKey(keyHash: string): Promise<string | null> {
   if (!site) return null;
   await r.set(indexKey(keyHash), tenantId).catch(() => undefined);
   return tenantId;
+}
+
+/** The connected site a plugin's site key belongs to, or a 401. */
+export async function siteForKey(bearer: string | undefined): Promise<{ tenantId: string; siteUrl: string }> {
+  const key = String(bearer ?? "").replace(/^Bearer\s+/i, "");
+  if (!key.startsWith("gws_")) throw new PluginError(401, "UNKNOWN_SITE");
+  const keyHash = sha256(key);
+  const tenantId = await tenantOfKey(keyHash);
+  if (!tenantId) throw new PluginError(401, "UNKNOWN_SITE");
+  const site = (await readSites(tenantId)).find((s) => s.keyHash === keyHash && s.status !== "removed");
+  if (!site) throw new PluginError(401, "UNKNOWN_SITE");
+  return { tenantId, siteUrl: site.siteUrl };
 }
 
 const EVENTS = new Set(["activated", "deactivated", "uninstalled", "disconnected", "heartbeat"]);

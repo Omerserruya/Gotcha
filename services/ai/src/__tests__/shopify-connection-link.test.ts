@@ -91,6 +91,13 @@ vi.mock("../services/tool-permission-reconcile.service", () => ({
   reconcileAgentToolPermissions: vi.fn(async () => ({ added: [] })),
 }));
 
+const PROVISION = vi.hoisted(() => ({ fn: null as any, release: null as any }));
+vi.mock("../services/shopify-chat-install.service", () => {
+  PROVISION.fn = vi.fn(async () => ({ ok: true }));
+  PROVISION.release = vi.fn(async () => ({ released: true }));
+  return { provisionStoreChat: PROVISION.fn, releaseReplacedStoreChat: PROVISION.release };
+});
+
 import {
   linkShopifyShopToTenant,
   pendingStoreReplacement,
@@ -146,6 +153,43 @@ describe("findShopOwner", () => {
   });
 });
 
+describe("the store's chat comes with the connect (2026-10-30)", () => {
+  it("a successful link provisions the storefront chat for that workspace and shop", async () => {
+    const r = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS, connectedBy: "u1" });
+    expect(r.ok).toBe(true);
+    expect(PROVISION.fn).toHaveBeenCalledWith({ tenantId: "t1", shopDomain: SHOP, userId: "u1" });
+  });
+
+  it("provisioning that throws never fails the connect", async () => {
+    PROVISION.fn.mockRejectedValueOnce(new Error("chat down"));
+    const r = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    expect(r.ok).toBe(true);
+    expect(H.upsertCalls).toHaveLength(1);
+  });
+
+  it("replacing the store releases the old store's chat, then provisions the new one", async () => {
+    await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: "old-store.myshopify.com", credentials: CREDS });
+    vi.clearAllMocks();
+    const r = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS, allowReplace: true });
+    expect(r).toMatchObject({ ok: true, replacedShopDomain: "old-store.myshopify.com" });
+    expect(PROVISION.release).toHaveBeenCalledWith({ tenantId: "t1", shopDomain: "old-store.myshopify.com" });
+    expect(PROVISION.fn).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "t1", shopDomain: SHOP }));
+  });
+
+  it("reconnecting the same store releases nothing", async () => {
+    await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    expect(PROVISION.release).not.toHaveBeenCalled();
+  });
+
+  it("a refused link provisions nothing", async () => {
+    H.rows.push({ id: "c1", tenantId: "t9", status: "CONNECTED", config: { shopDomain: SHOP } });
+    const r = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    expect(r.ok).toBe(false);
+    expect(PROVISION.fn).not.toHaveBeenCalled();
+  });
+});
+
 describe("linkShopifyShopToTenant", () => {
   it("creates the connection on a first install", async () => {
     const r = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
@@ -198,11 +242,24 @@ describe("linkShopifyShopToTenant", () => {
     expect(H.rows[0].tenantId).toBe("t1");
   });
 
-  it("refuses to move an UNINSTALLED store to a different workspace either", async () => {
+  // 2026-10-29: reversed on purpose. A store left DISCONNECTED in one
+  // workspace could never be connected anywhere else (the Shopify review
+  // store included). This function runs only after a fresh Shopify OAuth the
+  // store's owner just authorized; billing moves its row by the same rule.
+  it("an UNINSTALLED store CAN be connected by a different workspace after a fresh install", async () => {
     await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
     H.rows[0].status = "DISCONNECTED";
-    const stolen = await linkShopifyShopToTenant({ tenantId: "t2", shopDomain: SHOP, credentials: CREDS });
-    expect(stolen).toMatchObject({ ok: false, reason: "shop_taken" });
+    const claimed = await linkShopifyShopToTenant({ tenantId: "t2", shopDomain: SHOP, credentials: CREDS });
+    expect(claimed).toMatchObject({ ok: true });
+  });
+
+  it("a store LIVE in another workspace is still refused, in any non-DISCONNECTED status", async () => {
+    await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    for (const status of ["CONNECTED", "ERROR", "PENDING"]) {
+      H.rows[0].status = status;
+      const stolen = await linkShopifyShopToTenant({ tenantId: "t2", shopDomain: SHOP, credentials: CREDS });
+      expect(stolen).toMatchObject({ ok: false, reason: "shop_taken" });
+    }
   });
 
   it("lets two DIFFERENT stores connect to two different workspaces", async () => {
@@ -339,18 +396,18 @@ describe("a DISCONNECTED store is not a store this workspace holds", () => {
     expect((r as any).replacedShopDomain).toBeUndefined();
   });
 
-  it("but the shop still cannot be taken by ANOTHER workspace", async () => {
-    // Ownership is deliberately retained across an uninstall so a reinstall
-    // lands back in the same workspace. That must not be weakened by the above.
+  it("another workspace may claim it after a fresh install, and then owns it (2026-10-29)", async () => {
+    // A reinstall into the SAME workspace still lands back there (above). A
+    // different workspace's fresh, owner-authorized install now claims it, and
+    // the live row it gets is the owner from then on.
     await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
     H.rows.find((r: any) => r.tenantId === "t1").status = "DISCONNECTED";
 
-    const stolen = await linkShopifyShopToTenant({
-      tenantId: "t2",
-      shopDomain: SHOP,
-      credentials: CREDS,
-    });
-    expect(stolen).toMatchObject({ ok: false, reason: "shop_taken" });
+    const claimed = await linkShopifyShopToTenant({ tenantId: "t2", shopDomain: SHOP, credentials: CREDS });
+    expect(claimed).toMatchObject({ ok: true });
+    // And t1 cannot take it back while t2 holds it live.
+    const back = await linkShopifyShopToTenant({ tenantId: "t1", shopDomain: SHOP, credentials: CREDS });
+    expect(back).toMatchObject({ ok: false, reason: "shop_taken" });
   });
 });
 

@@ -84,6 +84,8 @@ export interface ApiErrorInit {
   readonly missing?: readonly string[];
   /** `ROLE_CEILING`'s keys the role can never hold. See `errorEnvelopeSchema.blocked`. */
   readonly blocked?: readonly string[];
+  /** A refused upload's already-learned kinds. See `errorEnvelopeSchema.skipped`. */
+  readonly skipped?: { readonly policies: readonly string[] };
   /** Set only where a charge was actually attempted. */
   readonly invoiceId?: string | null;
   /** Tenant lifecycle status the gate reported (402). */
@@ -110,6 +112,11 @@ export interface ApiErrorInit {
   /** A refusal's own reason, bound and place (`GUARDRAILS_INVALID`'s `reason`, `max`, `index`). */
   readonly reason?: string;
   readonly max?: number;
+  /**
+   * `detail` when a route sends it as a SENTENCE, not a record (the email
+   * template's test send: the provider's own refusal). Shown as it stands.
+   */
+  readonly detailText?: string;
   readonly index?: number;
   /** An image refused for its size (W3): the bounds it broke, and what it was. */
   readonly maxBytes?: number;
@@ -119,6 +126,10 @@ export interface ApiErrorInit {
   readonly height?: number;
   /** A validator's refusal: its `errors` and `warnings`, unparsed. */
   readonly issues?: { readonly errors: readonly unknown[]; readonly warnings: readonly unknown[] };
+  /** An email change's 502: the Google connection was removed before it failed. */
+  readonly googleDisconnected?: boolean;
+  /** A validator's per-field reasons: `{ email: 'invalid' }`. */
+  readonly fields?: Readonly<Record<string, unknown>>;
   readonly cause?: unknown;
 }
 
@@ -140,6 +151,8 @@ export class ApiError extends Error {
   readonly missing?: readonly string[];
   /** `ROLE_CEILING`'s keys the role can never hold. */
   readonly blocked?: readonly string[];
+  /** A refused upload's already-learned kinds. See `errorEnvelopeSchema.skipped`. */
+  readonly skipped?: { readonly policies: readonly string[] };
   readonly invoiceId?: string | null;
   readonly tenantStatus?: string;
   readonly checkoutPath?: string;
@@ -155,6 +168,11 @@ export class ApiError extends Error {
   /** A refusal's own reason, bound and place (`GUARDRAILS_INVALID`'s `reason`, `max`, `index`). */
   readonly reason?: string;
   readonly max?: number;
+  /**
+   * `detail` when a route sends it as a SENTENCE, not a record (the email
+   * template's test send: the provider's own refusal). Shown as it stands.
+   */
+  readonly detailText?: string;
   readonly index?: number;
   /** An image refused for its size (W3): the bounds it broke, and what it was. */
   readonly maxBytes?: number;
@@ -164,6 +182,10 @@ export class ApiError extends Error {
   readonly height?: number;
   /** A validator's refusal: its `errors` and `warnings`, unparsed - the screen's contract reads them. */
   readonly issues?: { readonly errors: readonly unknown[]; readonly warnings: readonly unknown[] };
+  /** An email change's 502: the Google connection was removed before it failed. */
+  readonly googleDisconnected?: boolean;
+  /** A validator's per-field reasons: `{ email: 'invalid' }`. */
+  readonly fields?: Readonly<Record<string, unknown>>;
 
   constructor(init: ApiErrorInit) {
     super(init.developerMessage ?? init.kind, { cause: init.cause });
@@ -182,6 +204,7 @@ export class ApiError extends Error {
     this.errorData = init.errorData;
     this.missing = init.missing;
     this.blocked = init.blocked;
+    this.skipped = init.skipped;
     this.invoiceId = init.invoiceId;
     this.tenantStatus = init.tenantStatus;
     this.checkoutPath = init.checkoutPath;
@@ -194,6 +217,7 @@ export class ApiError extends Error {
     this.field = init.field;
     this.reason = init.reason;
     this.max = init.max;
+    this.detailText = init.detailText;
     this.index = init.index;
     this.maxBytes = init.maxBytes;
     this.maxWidth = init.maxWidth;
@@ -201,6 +225,8 @@ export class ApiError extends Error {
     this.width = init.width;
     this.height = init.height;
     this.issues = init.issues;
+    this.googleDisconnected = init.googleDisconnected;
+    this.fields = init.fields;
   }
 
   /**

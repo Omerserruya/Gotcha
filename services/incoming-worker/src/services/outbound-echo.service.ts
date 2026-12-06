@@ -1,6 +1,7 @@
 import { Job } from "bullmq";
-import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded } from "@chatcenter/shared";
+import { prisma, OutboundEchoJob, publishEvent, decryptCredentials, isInboundExcluded, assignSoleMemberOnHandoff, recordHandover } from "@chatcenter/shared";
 import type { MediaFacts } from "../workers/incoming.worker";
+import { awaitInboundNear, personWroteBefore, AUTO_ECHO_SOURCE, AUTO_ECHO_WAIT_MS, AUTO_ECHO_WAIT_EXISTING_MS } from "./auto-echo.service";
 
 /**
  * Business-app echo ingestion (WhatsApp Coexistence).
@@ -65,15 +66,46 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   // Same lookup rule as the inbound path: a CLOSED conversation stays closed.
   // The owner writing to an old customer from their phone opens a new thread
   // rather than resurrecting one with stale routing and escalation state.
+  // With two numbers on the channel, the echo belongs to the number it was sent from.
+  const { conversationAccountScope } = await import("@chatcenter/shared/src/lib/channel-account-reattach");
+  const accountScope = await conversationAccountScope(prisma as any, { tenantId, channel, channelAccountId });
   let conversation = await prisma.conversation.findFirst({
     where: {
       tenantId,
       channel,
       customerExternalId: echo.customerExternalId,
+      ...accountScope,
       status: { not: "CLOSED" },
     },
     orderBy: { createdAt: "desc" },
   });
+
+  // An automatic message from the app (its away or greeting message), not the
+  // owner typing: it lands within seconds of the customer's inbound, before any
+  // person on the business side wrote (auto-echo.service, prod Alea 2026-11-23).
+  // Meta can deliver the echo BEFORE the inbound, so an echo nobody has written
+  // around yet waits (bounded) for it. An automatic echo is kept in the thread
+  // and takes nothing over: the AI answers the customer as usual.
+  const echoAt = new Date(echo.timestamp);
+  let autoReason: "near_inbound" | null = null;
+  if (!conversation || !(await personWroteBefore(conversation, echoAt))) {
+    const inbound = await awaitInboundNear(
+      { tenantId, channel, customerExternalId: echo.customerExternalId, accountScope },
+      echoAt,
+      { maxWaitMs: conversation ? AUTO_ECHO_WAIT_EXISTING_MS : AUTO_ECHO_WAIT_MS },
+    );
+    if (inbound) {
+      // The inbound's own conversation: it may have been opened while the echo waited.
+      const own = inbound.conversationId && inbound.conversationId !== conversation?.id
+        ? await prisma.conversation.findFirst({ where: { id: inbound.conversationId, tenantId } })
+        : conversation;
+      if (own && own.status !== "CLOSED") conversation = own;
+      if (conversation && !(await personWroteBefore(conversation, echoAt))) autoReason = "near_inbound";
+    }
+  }
+  const automatic = autoReason !== null;
+  // A redelivery may have landed while this one waited.
+  if (await prisma.message.findFirst({ where: { externalMessageId: echo.externalMessageId }, select: { id: true } })) return;
 
   // The business can also START a conversation from the app, with someone we
   // have never heard from. That thread is human-owned from its first message:
@@ -153,8 +185,9 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
       mediaUrl: resolvedMediaUrl,
       fileName: resolvedFileName,
       metadata: {
-        source: "whatsapp_business_app",
+        source: automatic ? AUTO_ECHO_SOURCE : "whatsapp_business_app",
         echo: true,
+        ...(automatic ? { autoReason } : {}),
         ...(echo.businessExternalId ? { businessExternalId: echo.businessExternalId } : {}),
         ...(mediaError ? { mediaError } : {}),
         ...(media ? { media } : {}),
@@ -168,14 +201,25 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
   // a flag the bot is free to ignore.
   const aiWasDriving = !conversation.isHandedOver && !conversation.assignedAgentId;
 
-  await prisma.conversation.update({
-    where: { id: conversation.id },
-    data: {
-      lastMessageAt: new Date(),
-      ...(aiWasDriving
+  await prisma.conversation.update({ where: { id: conversation.id }, data: { lastMessageAt: new Date() } });
+  if (automatic) {
+    await publishEvent({ event: "message:new", tenantId, data: { message, conversationId: conversation.id, channel } });
+    console.log(`[incoming-worker] business-app echo conv=${conversation.id} msg=${message.id} automatic (${autoReason}): no takeover`);
+    return;
+  }
+  // Through recordHandover (reason human_replied), so handled_by and the
+  // history row agree (Omer, 2026-11-24: any business-side person writing
+  // moves the conversation to a person). Also when someone was assigned but
+  // handled_by still said ai_agent: the column must say who drives it.
+  if (conversation.handledBy !== "human" || !conversation.isHandedOver) {
+    await recordHandover({
+      tenantId,
+      conversationId: conversation.id,
+      to: "human",
+      reason: "human_replied",
+      data: aiWasDriving
         ? {
             isHandedOver: true,
-            handledBy: "human",
             // OPEN, not WAITING. WAITING means "queued for a human to pick
             // up"; here the human already answered, and marking it WAITING
             // would put an already-handled chat back in the needs-attention
@@ -187,9 +231,13 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
             chatbotFlowId: null,
             chatbotNodeId: null,
           }
-        : {}),
-    },
-  });
+        : { isHandedOver: true },
+    });
+  }
+
+  // The owner took it from the phone: in a workspace of one, it is theirs
+  // (sole-member.ts). A conversation the echo created is a takeover too.
+  const soleMember = aiWasDriving || createdConversation ? await assignSoleMemberOnHandoff(tenantId, conversation.id) : null;
 
   // Explain the takeover on the inbox timeline. Without the divider the thread
   // shows an outbound message from nobody and an AI that silently stopped.
@@ -221,6 +269,7 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
       ...conversation,
       channel,
       ...(aiWasDriving ? { isHandedOver: true, handledBy: "human", status: "OPEN" } : {}),
+      ...(soleMember ? { assignedAgentId: soleMember } : {}),
     },
   });
 

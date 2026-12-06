@@ -190,6 +190,16 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "Type a message",
       waOpening: "Continuing on WhatsApp",
       waOpenLink: "Open WhatsApp",
+      waPhoneAsk: "Continue on WhatsApp? Leave your number",
+      waPhoneLabel: "WhatsApp number",
+      waPhoneConsent: "By sending, you agree to receive a WhatsApp message from {business} about this conversation.",
+      waPhoneSend: "Send",
+      waPhoneSending: "Sending…",
+      waPhoneCancel: "Cancel",
+      waPhoneSent: "We've sent you a WhatsApp message. You can continue there.",
+      waPhoneInvalid: "That number doesn't look right. Check it and try again.",
+      waPhoneRateLimited: "Several requests were sent in a row. Try again in a few minutes.",
+      waPhoneFailed: "We couldn't send the message. Try again in a moment.",
       mute: "Mute chat sounds",
       unmute: "Unmute chat sounds",
       placeholder: "Ask us anything",
@@ -225,9 +235,13 @@ window.__gotchaShopifyChatApp = function (boot) {
       viewCart: "View cart",
       keepShopping: "Keep shopping",
       soldOut: "Sold out",
+      priceOnSite: "Current price on the site",
       unavailable: "Unavailable",
       notPublished: "Not published",
       chooseOption: "Choose an option",
+      // A carousel card's way into the options; the line under a single card's chips.
+      openSize: "Choose a size", openColour: "Choose a colour", openOption: "Choose an option",
+      pickSizeColour: "Pick a size and colour", pickSize: "Pick a size", pickColour: "Pick a colour", pickOption: "Pick an option",
       quantity: "Quantity",
       poweredBy: "Powered by GOTCHA",
       name: "Name",
@@ -255,6 +269,16 @@ window.__gotchaShopifyChatApp = function (boot) {
       waPlaceholder: "הקלידו הודעה",
       waOpening: "ממשיכים בוואטסאפ",
       waOpenLink: "פתיחת וואטסאפ",
+      waPhoneAsk: "נמשיך בוואטסאפ? השאירו מספר",
+      waPhoneLabel: "מספר וואטסאפ",
+      waPhoneConsent: "בשליחה אתם מסכימים לקבל מ‑{business} הודעה בוואטסאפ על השיחה הזו.",
+      waPhoneSend: "שליחה",
+      waPhoneSending: "שולחים…",
+      waPhoneCancel: "ביטול",
+      waPhoneSent: "שלחנו לכם הודעה בוואטסאפ. אפשר להמשיך משם.",
+      waPhoneInvalid: "המספר לא נראה תקין. בדקו ונסו שוב.",
+      waPhoneRateLimited: "נשלחו כמה בקשות ברצף. נסו שוב בעוד כמה דקות.",
+      waPhoneFailed: "לא הצלחנו לשלוח את ההודעה. נסו שוב בעוד רגע.",
       mute: "השתקת צלילי הצ׳אט",
       unmute: "ביטול השתקה",
       placeholder: "אפשר לשאול אותנו הכל",
@@ -263,7 +287,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       showMore: "עוד {n}",
       connecting: "מתחברים…",
       reconnecting: "מתחברים מחדש…",
-      waitingAi: "מקלידים…",
+      waitingAi: "מקליד/ה…",
       waitingAgent: "מחברים אתכם לנציג…",
       agentJoined: "נציג הצטרף לשיחה.",
       talkToHuman: "לדבר עם נציג",
@@ -286,9 +310,12 @@ window.__gotchaShopifyChatApp = function (boot) {
       viewCart: "לסל הקניות",
       keepShopping: "להמשיך לגלוש",
       soldOut: "אזל מהמלאי",
+      priceOnSite: "למחיר העדכני באתר",
       unavailable: "לא זמין",
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
+      openSize: "בחירת מידה", openColour: "בחירת צבע", openOption: "בחירת אפשרות",
+      pickSizeColour: "בחרו מידה וצבע", pickSize: "בחרו מידה", pickColour: "בחרו צבע", pickOption: "בחרו אפשרות",
       quantity: "כמות",
       poweredBy: "מופעל על ידי GOTCHA",
       name: "שם",
@@ -319,7 +346,27 @@ window.__gotchaShopifyChatApp = function (boot) {
   // ask for the link (the code snippet does; a host without it never shows
   // the button rather than showing one that cannot work).
   var LOOK = widget.ux && widget.ux.look === "whatsapp" ? "whatsapp" : "gotcha";
-  var WA_ON = !!(widget.features && widget.features.whatsappHandoff) && typeof boot.whatsappHandoff === "function";
+  //
+  // ★★ ONE MODE, THE SERVER'S (Omer, 2026-11-22): `features.waHandoffMode`
+  // "phone" - the business is ready (an approved template and a payment
+  // method at Meta): the visitor leaves a number and the BUSINESS's own
+  // number writes to them, in its name. "code" - today's wa.me link with the
+  // one-time code. "off" - nothing. No mode at all is an older server:
+  // today's behaviour from `features.whatsappHandoff`, unchanged.
+  // Phone needs the business's name for its consent line, and a host that
+  // can send the number; without either it never draws the form.
+  var WA_MODE = (function () {
+    var m = widget.features && widget.features.waHandoffMode;
+    if (m === "phone" || m === "code" || m === "off") return m;
+    return widget.features && widget.features.whatsappHandoff ? "code" : "off";
+  })();
+  var BUSINESS = String((widget.brand && widget.brand.name) || "").trim();
+  var WA_PHONE = WA_MODE === "phone" && !!BUSINESS && typeof boot.whatsappPhoneHandoff === "function";
+  // A "phone" host that cannot send a number (an older host page, the settings
+  // preview) keeps today's link rather than losing WhatsApp altogether.
+  var WA_ON =
+    WA_PHONE ||
+    ((WA_MODE === "code" || WA_MODE === "phone") && typeof boot.whatsappHandoff === "function");
   var BIDI = window.__gotchaBidi;
 
   // The merchant's explicit choice, or "auto". Passed to every per-message
@@ -369,6 +416,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     lastCursor: null,
     unread: 0,
     waLink: null, // the WhatsApp link after a handoff, kept in the chat
+    waForm: null, // leave-your-number: { text, phone, busy, error, sent }
     docked: false,
   };
 
@@ -526,6 +574,17 @@ window.__gotchaShopifyChatApp = function (boot) {
       return false;
     });
     return logo.replace(/[\s\-|·:,;\u2013\u2014]+$/, "");
+  }
+
+  /**
+   * The merchant's one logo (Omer, 2026-10-25): the welcome disc, the
+   * header and the site's bubble all draw appearance.logoUrl. A per-place
+   * image the legacy editor wrote (ux.welcome.avatarUrl) still wins where
+   * it is set. An empty string is no logo, never the page's own address.
+   */
+  function logoFor(override) {
+    var pick = function (raw) { return typeof raw === "string" && raw.trim() ? safeUrl(raw) : null; };
+    return pick(override) || pick(appearance.logoUrl);
   }
 
   // ── Styles ──────────────────────────────────────────────────────
@@ -800,15 +859,19 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".card-pr{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;}",
     ".pr{font-weight:650;font-size:15px;}",
     ".pr-was{font-size:12.5px;color:#94a3b8;text-decoration:line-through;}",
+    ".pr-site{font-size:13px;font-weight:600;color:" + (brand || "#0f172a") + ";text-decoration:underline;text-underline-offset:2px;}",
     ".tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;}",
     ".tag-sale{background:#fee2e2;color:#b91c1c;}",
     ".tag-out{background:#f1f5f9;color:#64748b;}",
     ".tag-dr{background:#fef3c7;color:#92400e;}",
     ".why{font-size:12.5px;color:#475569;padding:0 12px 10px;text-align:start;}",
     ".opts{padding:0 12px 10px;display:flex;flex-direction:column;gap:7px;}",
-    ".opt-l{font-size:11.5px;color:#64748b;}",
+    ".opt-l{font-size:12px;font-weight:600;color:#334155;}",
+    // Chips that read as choices: a firmer edge, and firmer still while one is needed.
+    ".opts[data-need='1'] .chip{border-color:#94a3b8;}",
+    ".opts[data-need='1'] .opt-l{color:#0f172a;}",
     ".chips{display:flex;flex-wrap:wrap;gap:6px;}",
-    ".chip{border:1px solid #e2e8f0;background:#fff;border-radius:999px;padding:5px 11px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
+    ".chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
     ".chip[aria-pressed='true']{border-color:" + brand + ";background:" + brand + ";color:" + onBrand + ";}",
     ".chip:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
     ".chip:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
@@ -817,7 +880,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".qty-b:disabled{opacity:.4;cursor:not-allowed;}",
     ".qty-v{min-width:22px;text-align:center;font-size:14px;font-variant-numeric:tabular-nums;}",
     ".acts{display:flex;gap:8px;padding:0 12px 12px;}",
-    ".btn{flex:1 1 0;min-width:0;border-radius:11px;padding:9px 10px;font:inherit;font-size:13.5px;font-weight:600;",
+    // border-box: an <a> is content-box by default, so "View product" at
+    // width:100% overflowed its card by its padding and lost its edge.
+    ".btn{box-sizing:border-box;flex:1 1 0;min-width:0;border-radius:11px;padding:9px 10px;font:inherit;font-size:13.5px;font-weight:600;",
     "  cursor:pointer;text-align:center;text-decoration:none;border:1px solid transparent;white-space:nowrap;",
     "  overflow:hidden;text-overflow:ellipsis;}",
     ".btn-p{background:" + brand + ";color:" + onBrand + ";}",
@@ -832,10 +897,15 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".cart-err{font-size:12.5px;color:#b91c1c;padding:0 12px 12px;}",
 
     // Carousel
-    ".car{position:relative;max-width:100%;}",
+    // Full width: cards sized as halves of a shrink-to-fit strip collapse to their minimum.
+    ".car{position:relative;width:100%;max-width:100%;}",
     ".car-tr{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;",
     "  scrollbar-width:thin;-webkit-overflow-scrolling:touch;}",
-    ".car-tr>*{flex:0 0 186px;scroll-snap-align:start;max-width:186px;}",
+    // Two whole cards share the strip (Omer, 2026-10-25): a 186px card
+    // peeking past the end edge cut a Latin title's START in Hebrew
+    // ("…tton Trench") and read as broken. A third is a scroll away, said
+    // by the arrows and the fade.
+    ".car-tr>*{box-sizing:border-box;flex:0 0 calc((100% - 10px) / 2);max-width:calc((100% - 10px) / 2);min-width:150px;scroll-snap-align:start;}",
     ".car-tr .card{max-width:100%;}",
     ".car-tr .card-top{flex-direction:column;gap:9px;padding:10px;}",
     ".car-tr .card-im{width:100%;height:112px;}",
@@ -853,11 +923,13 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".car-tr .btn{font-size:12.5px;padding:8px 8px;flex:0 0 auto;width:100%;}",
     // Right-edge fade: without it a scrollable strip looks like a clipped
     // one, and shoppers do not swipe what they cannot tell is swipeable.
-    ".car::after{content:'';position:absolute;top:0;bottom:14px;" + (dir === "rtl" ? "left" : "right") + ":0;",
+    // Only while there is more to scroll to: over a whole last card it is a smudge.
+    ".car[data-more='1']::after{content:'';position:absolute;top:0;bottom:14px;" + (dir === "rtl" ? "left" : "right") + ":0;",
     "  width:26px;pointer-events:none;background:linear-gradient(to " + (dir === "rtl" ? "left" : "right") + ",rgba(255,255,255,0),#fff);}",
     ".car-nav{display:flex;gap:6px;justify-content:flex-end;padding:0 2px;}",
     ".car-n{width:28px;height:28px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;color:#475569;}",
     ".car-n:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".car[data-scroll='0'] .car-nav{display:none;}",
 
     // Composer
     // A one-line composer by default. It was 115px of a 640px panel -
@@ -928,6 +1000,15 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".wa:focus-visible{outline:2px solid #25D366;outline-offset:3px;}",
     ".wa-note{align-self:center;margin:var(--s2) 0;font-size:12.5px;color:#475569;text-align:center;}",
     ".wa-note a{color:#008069;font-weight:600;}",
+    ".wa-form{align-self:stretch;margin:var(--s2) 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#0f172a;}",
+    ".wa-form label{display:flex;flex-direction:column;gap:4px;font-weight:600;}",
+    ".wa-form input{font:inherit;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;direction:ltr;text-align:start;}",
+    ".wa-form .wa-consent{font-size:12px;color:#475569;margin:0;}",
+    ".wa-form .wa-err{font-size:12px;color:#b91c1c;margin:0;}",
+    ".wa-form .wa-acts{display:flex;gap:8px;}",
+    ".wa-form .wa-acts button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;}",
+    ".wa-form .wa-acts button[data-act=wa-send]{background:#008069;border-color:#008069;color:#fff;font-weight:600;}",
+    ".wa-form .wa-acts button:disabled{opacity:.6;cursor:default;}",
 
     // ── The WhatsApp look ──
     // A green header in every view (no hero), the beige chat surface,
@@ -980,6 +1061,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .hd-av{position:relative;width:38px;height:38px;border-radius:50%;background:" + brand + ";color:" + inkOn(brand) + ";",
     "  display:flex;align-items:center;justify-content:center;overflow:visible;",
     "  font:500 22px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;}",
+    // A logo sits on white, as on the disc: a merchant's mark is drawn for a light ground.
+    ".panel[data-look='gotcha'] .hd-av[data-logo]{background:#fff;box-shadow:0 0 0 1px #EEE7DC;}",
+    ".panel[data-look='gotcha'] .hd-av img{max-width:26px;max-height:26px;object-fit:contain;}",
     ".panel[data-look='gotcha'] .hd-dot{position:absolute;bottom:0;left:0;width:11px;height:11px;box-sizing:border-box;border-radius:50%;",
     "  background:#5FA578;border:2px solid #FBF8F3;}",
     ".panel[data-look='gotcha'] .hd-nm{font-size:15.5px;font-weight:600;line-height:1.2;letter-spacing:-.005em;color:#2B2622;}",
@@ -1016,6 +1100,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel[data-look='gotcha'] .disc-wm[data-fit='m']{font-size:13px;}",
     ".panel[data-look='gotcha'] .disc-wm[data-fit='s']{font-size:11px;letter-spacing:.12em;}",
     ".panel[data-look='gotcha'] .disc-wm[data-fit='initials']{font-size:30px;letter-spacing:.04em;}",
+    // Tracking is for Latin capitals: a Hebrew or Arabic wordmark is never letter-spaced.
+    ".panel[data-look='gotcha'] .disc-wm[data-script='rtl']{letter-spacing:0;}",
     ".panel[data-look='gotcha'] .disc-on{position:absolute;bottom:4px;left:4px;width:20px;height:20px;box-sizing:border-box;border-radius:50%;",
     "  background:#4FB06A;border:3px solid #fff;box-shadow:0 0 0 1px rgba(79,176,106,.35);}",
     ".panel[data-look='gotcha'] .hd-dot::after,.panel[data-look='gotcha'] .disc-on::after{content:'';position:absolute;inset:-3px;border-radius:50%;",
@@ -1077,8 +1163,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     // Product cards (design 7): warm rules, the main colour's ink on its buttons.
     ".panel[data-look='gotcha'] .card{border-color:#ECE4D8;border-radius:14px;}",
     ".panel[data-look='gotcha'] .btn-p{background:" + brand + ";color:" + inkOn(brand) + ";border-radius:9px;}",
+    // The rule above outranks .btn-p:disabled: a disabled Add to cart was
+    // the same beige as an enabled one. "Not yet" is an outline here too.
+    ".panel[data-look='gotcha'] .btn-p:disabled{background:#fff;color:#A99C8E;border-color:#E3DACE;}",
     ".panel[data-look='gotcha'] .btn-s{border-color:#E3DACE;color:#2B2622;border-radius:9px;}",
-    ".panel[data-look='gotcha'] .chip{border-color:#E3DACE;}",
+    ".panel[data-look='gotcha'] .chip{border-color:#CFC4B6;}",
+    ".panel[data-look='gotcha'] .opts[data-need='1'] .chip{border-color:#A99C8E;}",
+    ".panel[data-look='gotcha'] .opt-l{color:#5C5047;}",
+    ".panel[data-look='gotcha'] .opts[data-need='1'] .opt-l{color:#2B2622;}",
     ".panel[data-look='gotcha'] .chip[aria-pressed='true']{color:" + inkOn(brand) + ";}",
     "@media (prefers-reduced-motion: reduce){.panel[data-look='gotcha'] .hd-dot::after,.panel[data-look='gotcha'] .disc-on::after{animation:none;opacity:0}.panel[data-look='gotcha'] .q,.panel[data-look='gotcha'] .tl{transition:none}}",
   ].join("\n"); }
@@ -1111,8 +1203,23 @@ window.__gotchaShopifyChatApp = function (boot) {
   var headerAvatar;
   if (LOOK === "gotcha") {
     // Design 7: the brand's initial on the main colour, and the dot while someone answers.
-    headerAvatar = el("div", "hd-av", brandInitial());
+    // The logo when there is one; a dead link falls back to the initial.
+    headerAvatar = el("div", "hd-av");
     attr(headerAvatar, { "aria-hidden": "true" });
+    var headLogo = logoFor(widget.ux && widget.ux.welcome && widget.ux.welcome.avatarUrl);
+    if (headLogo) {
+      var headImg = document.createElement("img");
+      headImg.alt = "";
+      headImg.src = headLogo;
+      headImg.onerror = function () {
+        headerAvatar.removeAttribute("data-logo");
+        if (headImg.parentNode) headerAvatar.replaceChild(document.createTextNode(brandInitial()), headImg);
+      };
+      attr(headerAvatar, { "data-logo": "1" });
+      headerAvatar.appendChild(headImg);
+    } else {
+      headerAvatar.appendChild(document.createTextNode(brandInitial()));
+    }
     if (boot.availability !== "offline") headerAvatar.appendChild(el("span", "hd-dot"));
   } else if (logo) {
     headerAvatar = document.createElement("img");
@@ -1661,7 +1768,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     renderBanner();
 
     // A handoff ends the welcome screen: the WhatsApp link belongs in the chat.
-    var inWelcome = !S.messages.length && !S.pending.length && S.phase === "welcome" && !S.waLink;
+    var inWelcome = !S.messages.length && !S.pending.length && S.phase === "welcome" && !S.waLink && !S.waForm;
     setPanelView(inWelcome ? "welcome" : "conversation");
 
     if (S.phase === "offline_form") { setPanelView("conversation"); renderOfflineForm(); return; }
@@ -1832,9 +1939,10 @@ window.__gotchaShopifyChatApp = function (boot) {
       var text = fit === "initials" ? brandInitial() : mark;
       var span = el("span", "disc-wm", text);
       attr(span, { dir: "auto", "data-fit": fit });
+      if (/[\u0590-\u05FF\u0600-\u06FF]/.test(text)) attr(span, { "data-script": "rtl" });
       return span;
     };
-    var logoUrl = safeUrl(appearance.logoUrl);
+    var logoUrl = logoFor(W && W.avatarUrl);
     if (logoUrl) {
       var img = document.createElement("img");
       img.alt = "";
@@ -2021,6 +2129,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     // After a handoff: the link stays in the chat (a blocked window, or a
     // visitor who closed WhatsApp and wants it back).
     if (S.waLink) list.appendChild(waNote(S.waLink));
+    if (S.waForm) list.appendChild(S.waForm.sent ? waSentNote() : waForm());
 
     if (S.awaitingReply && !S.ended) {
       var typing = el("div", "row");
@@ -2092,6 +2201,21 @@ window.__gotchaShopifyChatApp = function (boot) {
   // ── Product card ────────────────────────────────────────────────
 
   /**
+   * What the shopper has to choose, in words: size, colour, both, or an
+   * option, from the store's own option names (WooCommerce attributes,
+   * Shopify options), in any of the languages a store names them in.
+   */
+  function optionWords(product) {
+    var names = product.optionNames || [];
+    var size = names.some(function (n) { return /size|מידה|גודל|taille|talla|größe|grösse/i.test(String(n)); });
+    var colour = names.some(function (n) { return /colou?r|צבע|couleur|farbe/i.test(String(n)); });
+    return {
+      open: size ? T.openSize : colour ? T.openColour : T.openOption,
+      pick: size && colour ? T.pickSizeColour : size ? T.pickSize : colour ? T.pickColour : T.pickOption,
+    };
+  }
+
+  /**
    * @param compact  Rendered inside a carousel. A shortlist entry is a
    *   choice between products, not a configurator: the variant picker
    *   and quantity stepper are dropped, and Add to Cart only appears
@@ -2106,6 +2230,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     // to the other side mid-conversation. Only the text inside it -
     // title, reason - resolves per string.
     attr(card, { dir: dir });
+    // ★ A carousel card that needs a choice opens its own options in place
+    // (Omer, 2026-10-25: a variable product showed no way to buy at all).
+    var expanded = false;
     var vState = {
       variantId: initialVariant(product),
       quantity: 1,
@@ -2116,6 +2243,7 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     function paint() {
       clear(card);
+      var compactNow = compact && !expanded;
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
@@ -2149,8 +2277,18 @@ window.__gotchaShopifyChatApp = function (boot) {
       var price = variant && variant.price != null ? variant.price : product.price;
       var wasPrice =
         variant && variant.compareAtPrice != null ? variant.compareAtPrice : product.compareAtPrice;
-      priceRow.appendChild(ltrAtom("pr", money(price, product.currency)));
-      if (wasPrice && Number(wasPrice) > Number(price)) {
+      // A store that prices at render time whose page could not be read: no
+      // number (it may be the full price during a sale), a link to the site's.
+      if (product.priceOnSite === true && price == null) {
+        var siteHref = safeUrl(product.productUrl);
+        var onSite = el(siteHref ? "a" : "span", "pr-site", T.priceOnSite);
+        if (siteHref) attr(onSite, { href: siteHref, target: "_blank", rel: "noopener" });
+        attr(priceRow, { dir: "auto" });
+        priceRow.appendChild(onSite);
+      } else {
+        priceRow.appendChild(ltrAtom("pr", money(price, product.currency)));
+      }
+      if (price != null && wasPrice && Number(wasPrice) > Number(price)) {
         priceRow.appendChild(ltrAtom("pr-was", money(wasPrice, product.currency)));
         priceRow.appendChild(ltrAtom("tag tag-sale", "-" +
           Math.round((1 - Number(price) / Number(wasPrice)) * 100) + "%"));
@@ -2182,11 +2320,17 @@ window.__gotchaShopifyChatApp = function (boot) {
       // that could ever enable it. The variant titles are always present,
       // so there is always something to label the chips with.
       var needsChoice = product.variants.length > 1;
-      if (needsChoice && !compact) {
+      // Nothing chosen yet on a card that sells: the chips are the way in, and say so.
+      var mustPick = needsChoice && !variant && addToCartAllowed && features.addToCart;
+      if (needsChoice && !compactNow) {
         var opts = el("div", "opts");
-        opts.appendChild(el("div", "opt-l", T.chooseOption));
+        if (mustPick) attr(opts, { "data-need": "1" });
+        // One line over the chips that says what to pick ("בחרו מידה וצבע"),
+        // never a generic label plus a second hint saying the same.
+        var pickWords = optionWords(product).pick;
+        opts.appendChild(el("div", "opt-l", pickWords));
         var chips = el("div", "chips");
-        attr(chips, { role: "group", "aria-label": T.chooseOption });
+        attr(chips, { role: "group", "aria-label": pickWords });
         product.variants.forEach(function (v) {
           var chip = el("button", "chip", v.title);
           attr(chip, {
@@ -2218,7 +2362,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         !variant.requiresSellingPlan &&
         product.published !== false;
 
-      if (canAdd && !compact) {
+      if (canAdd && !compactNow) {
         var qtyRow = el("div", "qty");
         var minus = el("button", "qty-b", "−");
         attr(minus, { type: "button", "aria-label": T.quantity + " −" });
@@ -2240,7 +2384,21 @@ window.__gotchaShopifyChatApp = function (boot) {
       // In a carousel, only offer Add to Cart when there is genuinely
       // nothing left to choose. Otherwise the button would either lie or
       // pick a size for the shopper.
-      var offerAdd = addToCartAllowed && features.addToCart && (!compact || canAdd);
+      // And never a button that cannot work (Smoovee 2026-11-08, 4057: a
+      // variable product whose card had no variants and available:false
+      // showed Add to Cart, and it failed): it is offered when this variant
+      // can be bought now, or when the picker above holds one that can.
+      var anyBuyable = (product.variants || []).some(function (v) { return v.available && !v.requiresSellingPlan; });
+      var offerAdd = addToCartAllowed && features.addToCart && (canAdd || (!compactNow && needsChoice && anyBuyable));
+      if (!offerAdd && compactNow && needsChoice && addToCartAllowed && features.addToCart && anyBuyable && product.published !== false) {
+        var choose = el("button", "btn btn-p", optionWords(product).open);
+        attr(choose, { type: "button", "data-act": "choose-options" });
+        on(choose, "click", function () {
+          expanded = true;
+          paint();
+        });
+        acts.appendChild(choose);
+      }
       if (offerAdd) {
         var add = el("button", "btn btn-p", vState.busy ? T.adding : T.addToCart);
         attr(add, { type: "button" });
@@ -2262,8 +2420,8 @@ window.__gotchaShopifyChatApp = function (boot) {
         ok.appendChild(el("span", null, "✓ " + T.added));
         card.appendChild(ok);
         var after = el("div", "acts");
-        // Only where the cart page is known (the storefront's; a web chat
-        // store's is not, so it offers none rather than a guess).
+        // Only where the cart page is known: the storefront's, or the one a
+        // web chat host names (gotcha-site.js: a WooCommerce store's /cart/).
         if (vState.cartPage) {
           var cart = el("a", "btn btn-s", T.viewCart);
           attr(cart, { href: vState.cartPage, target: "_top" });
@@ -2383,6 +2541,19 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     wrap.appendChild(strip);
     wrap.appendChild(nav);
+    // Whether the strip scrolls at all, and whether more lies past the end
+    // edge (scrollLeft is negative in RTL: its size is the distance).
+    function measure() {
+      var max = strip.scrollWidth - strip.clientWidth;
+      attr(wrap, {
+        "data-scroll": max > 4 ? "1" : "0",
+        "data-more": max - Math.abs(strip.scrollLeft) > 4 ? "1" : "0",
+      });
+    }
+    on(strip, "scroll", measure);
+    // Measured once it is on the page; a strip not laid out yet scrolls nowhere.
+    attr(wrap, { "data-scroll": "1", "data-more": "1" });
+    setTimeout(measure, 0);
     return wrap;
   }
 
@@ -2647,6 +2818,14 @@ window.__gotchaShopifyChatApp = function (boot) {
    * shown in the chat to tap.
    */
   function continueOnWhatsapp(text) {
+    // "phone": no window and no link - the form, carrying what was typed.
+    if (WA_PHONE) { openWaForm(text); return; }
+    openWaLink(text);
+  }
+
+  /** The code link (wa.me with the one-time code): "code" mode, and phone mode's way back. */
+  function openWaLink(text) {
+    if (typeof boot.whatsappHandoff !== "function") return;
     var w = null;
     try { w = window.open("", "_blank"); } catch (e) { w = null; }
     if (text) {
@@ -2694,10 +2873,112 @@ window.__gotchaShopifyChatApp = function (boot) {
     S.error = null;
     S.rateLimited = false;
     S.waLink = null;
+    S.waForm = null;
     S.lastCursor = null;
     S.phase = "welcome";
     shownProducts = {};
     render();
+  }
+
+  /** The leave-your-number form, in the chat where the link note sits. */
+  function openWaForm(text) {
+    if (S.waForm && !S.waForm.sent) return;
+    S.waForm = { text: text || "", phone: "", busy: false, error: null, sent: false };
+    render();
+    var input = body.querySelector(".wa-form input");
+    if (input) input.focus();
+  }
+
+  function waForm() {
+    var f = S.waForm;
+    var card = el("form", "wa-form");
+    attr(card, { "data-act": "wa-form", dir: dir, novalidate: "" });
+    card.appendChild(el("div", "", T.waPhoneAsk));
+    var label = el("label", "", T.waPhoneLabel);
+    var input = document.createElement("input");
+    attr(input, { type: "tel", inputmode: "tel", autocomplete: "tel", name: "phone", dir: "ltr" });
+    input.value = f.phone;
+    input.disabled = f.busy;
+    on(input, "input", function () { f.phone = input.value; });
+    label.appendChild(input);
+    card.appendChild(label);
+    var consent = el("p", "wa-consent", T.waPhoneConsent.replace("{business}", BUSINESS));
+    card.appendChild(consent);
+    if (f.error) {
+      var err = el("p", "wa-err", f.error);
+      attr(err, { role: "alert" });
+      card.appendChild(err);
+    }
+    var acts = el("div", "wa-acts");
+    var send = el("button", "", f.busy ? T.waPhoneSending : T.waPhoneSend);
+    attr(send, { type: "submit", "data-act": "wa-send" });
+    send.disabled = f.busy;
+    var cancel = el("button", "", T.waPhoneCancel);
+    attr(cancel, { type: "button", "data-act": "wa-cancel" });
+    cancel.disabled = f.busy;
+    on(cancel, "click", function () { S.waForm = null; render(); });
+    acts.appendChild(send);
+    acts.appendChild(cancel);
+    card.appendChild(acts);
+    on(card, "submit", function (e) { e.preventDefault(); sendWaPhone(consent.textContent || ""); });
+    return card;
+  }
+
+  /**
+   * "Sent" means queued to Meta; a later delivery failure is not reported
+   * back (Backend). So the code link stays one tap away under it.
+   */
+  function waSentNote() {
+    var note = el("div", "wa-note", T.waPhoneSent + " ");
+    attr(note, { role: "status" });
+    if (typeof boot.whatsappHandoff === "function") {
+      var a = el("a", "", T.waOpenLink);
+      attr(a, { href: "#", "data-act": "wa-link" });
+      on(a, "click", function (e) { e.preventDefault(); openWaLink(""); });
+      note.appendChild(a);
+    }
+    return note;
+  }
+
+  /**
+   * Sends the number. The server normalises it and has the business's own
+   * number write to the visitor - in the SAME conversation (W1), so nothing
+   * here opens a window or follows a link.
+   */
+  function sendWaPhone(consentText) {
+    var f = S.waForm;
+    if (!f || f.busy) return;
+    var phone = String(f.phone || "").trim();
+    if (!phone) { f.error = T.waPhoneInvalid; render(); return; }
+    f.busy = true;
+    f.error = null;
+    render();
+    ensureConversation()
+      .then(function () {
+        return boot.whatsappPhoneHandoff({ locale: lang, phone: phone, text: f.text || undefined, consentText: consentText });
+      })
+      .then(function () {
+        f.busy = false;
+        f.sent = true;
+        render();
+        track("whatsapp_phone_handoff");
+      })
+      .catch(function (e) {
+        f.busy = false;
+        var status = e && e.status;
+        var code = e && e.message;
+        // 409 not_available: no longer "phone" (or the number opted out). Its
+        // body carries the code link: shown in the chat, no second call.
+        if (status === 409 && e.data && e.data.url) {
+          S.waForm = null;
+          showWaNote(e.data.url, true);
+          return;
+        }
+        f.error = code === "invalid_phone" || status === 400 || status === 422
+          ? T.waPhoneInvalid
+          : status === 429 ? T.waPhoneRateLimited : T.waPhoneFailed;
+        render();
+      });
   }
 
   function showWaNote(url, blocked) {
@@ -2811,13 +3092,21 @@ window.__gotchaShopifyChatApp = function (boot) {
     submit(textarea.value);
   });
   on(humanBtn, "click", function () {
+    S.error = null;
+    renderBanner();
     ensureConversation()
       .then(function () { return api("/handoff", {}); })
       .then(function () {
         S.handedOver = true;
         render();
       })
-      .catch(function () {});
+      // Refused (the button is off, a session that is not theirs) or failed:
+      // the widget's error, never "connecting you" for a handover that did
+      // not happen.
+      .catch(function () {
+        S.error = T.failed;
+        renderBanner();
+      });
   });
 
   function scrollToEnd() {

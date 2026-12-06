@@ -1,5 +1,11 @@
 import { toolCallRecord } from "@chatcenter/shared/src/lib/tool-call-record";
-import { getInternalServiceKey, readDurableSetting, recordHandover } from "@chatcenter/shared";
+import { routingWithdrawn, releaseWithdrawnRouting } from "./routing-withdrawn.service";
+import { localizedFallback } from "./escalation-language";
+import { emitEscalated } from "./notifications-emit";
+import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
+import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
+// Deep import: the pure switch, because this file's tests mock the barrel.
+import { v3QueueEnabled } from "@chatcenter/shared/src/lib/v3-turn";
 /**
  * Autonomous AI bot - worker side.
  *
@@ -22,6 +28,8 @@ import { getInternalServiceKey, readDurableSetting, recordHandover } from "@chat
  */
 
 import axios from "axios";
+import path from "path";
+import { deliverProductVideo, aiVideoClient } from "./product-video-delivery";
 import {
   prisma,
   getOutboundAdapter,
@@ -33,6 +41,7 @@ import {
   parseBusinessHours,
   evaluateBusinessHours,
   describeNextOpening,
+  resolveEmailThread,
 } from "@chatcenter/shared";
 import type { ChannelCredentials, ProviderSendError, BusinessHoursConfig, BusinessOpenState } from "@chatcenter/shared";
 
@@ -50,7 +59,11 @@ interface AIBotReplyResult {
   reply: string | null;
   /** Short acks (e.g. "one moment, checking") to send as their own bubble(s) before `reply`. */
   interimMessages?: string[];
-  escalation: { reason: string; priority?: "low" | "medium" | "high"; summary?: string } | null;
+  /**
+   * customerLine: the exact text to send (reply engine v2: what it answered plus the approved hand-over line), instead
+   * of a generated one. announce: tell the team (conversation.escalated); the AI turn did not (2026-11-23).
+   */
+  escalation: { reason: string; priority?: "low" | "medium" | "high"; summary?: string; customerLine?: string; announce?: boolean } | null;
   awaitingApproval: { approvalRequestId: string; tool: string; reason: string } | null;
   toolCallLog: Array<{
     tool: string;
@@ -73,6 +86,40 @@ interface AIBotReplyResult {
   }>;
 }
 
+/** How long a turn waits for a message right behind its own (TURN_SETTLE_MS, default 1500, 0 to 5000). */
+export function turnSettleMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.TURN_SETTLE_MS);
+  return Number.isFinite(n) && n >= 0 && n <= 5000 ? n : 1500;
+}
+/** A newer customer message than the one this turn answers. */
+export async function overtaken(tenantId: string, conversationId: string, triggerMessageId: string): Promise<boolean> {
+  const newest = await prisma.message.findFirst({
+    where: { tenantId, conversationId, direction: "INBOUND", messageType: { not: "system" } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { id: true },
+  }).catch(() => null);
+  return !!newest && newest.id !== triggerMessageId;
+}
+
+/**
+ * A person took the conversation while the AI worked (Omer, 2026-11-24: once a
+ * person on the business side writes, the AI stops until it is returned).
+ * The same condition as the v3 line's shared aiStillOwns, minus `hidden`,
+ * which isConversationHidden reads on its own: handed over, assigned, or
+ * handled by a person. Read right before anything goes to the customer, since
+ * a turn takes 10-30 s and the gate at its start is stale by then (prod Alea
+ * 2026-11-23). A failed read keeps the turn: the start gate already passed.
+ */
+export async function personTookIt(tenantId: string, conversationId: string, db: { conversation: { findFirst: Function } } = prisma): Promise<boolean> {
+  const conv = await (db.conversation.findFirst as any)({
+    where: { id: conversationId, tenantId },
+    select: { isHandedOver: true, assignedAgentId: true, handledBy: true },
+  }).catch(() => undefined);
+  if (conv === undefined) return false;
+  if (!conv) return true;
+  return !!(conv.isHandedOver || conv.assignedAgentId || conv.handledBy === "human");
+}
+
 export async function processAIBot(
   tenantId: string,
   conversationId: string,
@@ -81,13 +128,39 @@ export async function processAIBot(
   // An automation's "Run a skill": the employee starts this business skill
   // on this turn instead of choosing one.
   startSkillId?: string | null,
+  // The inbound message this turn answers. With it, a turn a newer message overtook is skipped or its reply
+  // dropped: the newer turn answers both (prod 2026-11-18, Smoovee: two near-identical replies seconds apart).
+  triggerMessageId?: string | null,
 ): Promise<boolean> {
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, tenantId },
     include: { channelAccount: true },
   });
 
-  if (!conversation || conversation.isHandedOver || conversation.assignedAgentId) return false;
+  if (!conversation || conversation.isHandedOver || conversation.assignedAgentId || conversation.handledBy === "human") return false;
+
+  // Reply engine v3 queue path (every tenant unless ENGINE_V3_EXCLUDE / ENGINE_V3_QUEUE_EXCLUDE names it): the gates below run as today, then the turn goes to the v3 queue,
+  // which coalesces close messages itself (services/v3-dispatch.ts). Unlisted tenants: this path, unchanged.
+  const v3 = v3QueueEnabled(tenantId);
+  // A message a second behind this one: let it land, and leave the turn to the newest.
+  if (triggerMessageId && !v3) {
+    await new Promise((r) => setTimeout(r, turnSettleMs()));
+    if (await overtaken(tenantId, conversationId, triggerMessageId)) {
+      console.log(`[AI-Bot] conv=${conversationId}: a newer message arrived, its turn answers (msg=${triggerMessageId} skipped)`);
+      return true;
+    }
+  }
+
+  // The routing automation that gave this conversation to the AI was turned
+  // off: the AI stops here, for either reply engine (routing-withdrawn.service).
+  {
+    const withdrawn = await routingWithdrawn(conversation as any);
+    if (withdrawn) {
+      await releaseWithdrawnRouting(tenantId, conversationId, withdrawn);
+      console.log(`[AI-Bot] routing flow ${withdrawn.flowId} is off: conv=${conversationId} released to the inbox, no AI reply`);
+      return false;
+    }
+  }
 
   // Resolution order (graph is source of truth):
   //   1. Explicit `aiAgentId` argument (graph dispatched this call).
@@ -105,7 +178,7 @@ export async function processAIBot(
   // deleted but assignedAiAgentId still set" without burning a network call.
   const agentLite = await prisma.aIAgent.findUnique({
     where: { id: resolvedAgentId },
-    select: { id: true, tenantId: true, escalationMessage: true, maxAutonomousMessages: true, maxAutonomousMinutes: true, status: true },
+    select: { id: true, tenantId: true, role: true, escalationMessage: true, maxAutonomousMessages: true, maxAutonomousMinutes: true, status: true },
   });
   if (!agentLite || agentLite.tenantId !== tenantId) return false;
 
@@ -165,6 +238,20 @@ export async function processAIBot(
     return true;
   }
 
+  if (v3) {
+    const { enqueueV3Turn } = await import("./v3-dispatch");
+    return enqueueV3Turn({
+      tenantId,
+      conversationId,
+      aiAgentId: resolvedAgentId,
+      messageId: triggerMessageId ?? null,
+      body: incomingMessage,
+      startSkillId: startSkillId ?? null,
+      channelAccountId: (conversation as any).channelAccountId ?? conversation.channelAccount?.id ?? null,
+      customerExternalId: (conversation as any).customerExternalId ?? null,
+    });
+  }
+
   // Delegate the actual LLM work to AI service. The AI service:
   //   - loads the full agent config + history
   //   - builds the system prompt
@@ -172,8 +259,12 @@ export async function processAIBot(
   //   - runs the tool-calling loop (3 rounds)
   //   - returns reply / escalation / awaiting-approval signal
   let result: AIBotReplyResult;
+  // A slow turn (a slow store, 81s on 2026-11-02) is not a failure: past
+  // holdingAfterMs the customer is told we are checking, and the real reply
+  // follows when it lands. Only an error, or no reply within aiReplyTimeoutMs,
+  // hands the conversation to a person.
   try {
-    const res = await axios.post(
+    const res = await withHolding(() => axios.post(
       `${AI_SERVICE_URL}/api/ai-bot/reply`,
       {
         tenantId,
@@ -200,9 +291,10 @@ export async function processAIBot(
       },
       {
         headers: { "X-Internal-Key": INTERNAL_SERVICE_KEY, "Content-Type": "application/json" },
-        timeout: 60_000,
+        timeout: aiReplyTimeoutMs(),
       },
-    );
+    ), () => sendHoldingMessage(tenantId, conversationId, sendContext, incomingMessage)
+      .catch((err: any) => console.warn(`[AI-Bot] holding message failed conv=${conversationId}:`, err?.message)), holdingAfterMs());
     result = res.data as AIBotReplyResult;
   } catch (err: any) {
     // 499 - AI service aborted the in-flight LLM call because a newer
@@ -217,15 +309,20 @@ export async function processAIBot(
       return false;
     }
     console.error("[AI-Bot] AI service /reply call failed:", err.response?.data || err.message);
+    // Our AI units ran out: a billing block, labelled as one, so whoever picks
+    // the conversation up sees why (eval L01c: it read as an AI failure).
+    const unitsOut = /^ai_units:/.test(String(err.response?.data?.error ?? ""));
     // NEVER leave the customer in silence: an AI-service failure/timeout hands
     // the conversation to a human with the warm handoff line. (The handoff
     // copy generator also lives in the AI service - escalateToHuman already
     // falls back to the agent's static escalationMessage when it's down.)
     try {
-      await escalateToHuman(tenantId, conversationId, sendContext, agentLite.escalationMessage, agentLite.id, {
-        case: "ai_service_failure",
-        summary: "The AI could not produce a reply (service error or timeout), so the conversation was handed to a human.",
-      });
+      await escalateToHuman(tenantId, conversationId, sendContext, agentLite.escalationMessage, agentLite.id, unitsOut
+        ? { case: `billing_blocked:${String(err.response?.data?.error).slice("ai_units:".length)}`, summary: "The workspace's AI units are used up, so the AI could not reply and the conversation was handed to a person." }
+        : {
+            case: "ai_service_failure",
+            summary: "The AI could not produce a reply (service error or timeout), so the conversation was handed to a human.",
+          });
       return true;
     } catch (escErr: any) {
       console.error("[AI-Bot] failure-escalation also failed:", escErr?.message);
@@ -318,6 +415,8 @@ export async function processAIBot(
           sendContext.channelAccountExternalId,
           sendContext.recipientId,
           ack,
+          undefined,
+          await emailThreadFor(tenantId, conversationId, sendContext.channel),
         );
         const bridgeMsg = await prisma.message.create({
           data: {
@@ -356,12 +455,32 @@ export async function processAIBot(
     await escalateToHuman(tenantId, conversationId, sendContext, agentLite.escalationMessage, agentLite.id, {
       case: result.escalation.reason || "ai_decided",
       summary: result.escalation.summary,
+      // The AI announces the escalations it decides in a turn; a billing block
+      // returns before that, so the worker announces it.
+      notify: /^billing_blocked/.test(String(result.escalation.reason ?? "")) || result.escalation.announce === true,
+      customerLine: typeof result.escalation.customerLine === "string" ? result.escalation.customerLine : undefined,
     });
     return true;
   }
 
   // Side-effect: send the AI reply.
   if (!result.reply) return false;
+  // Labelled hidden while the AI worked (2026-11-22: the inline label timed out and landed seconds
+  // later): a personal, notice, marketing, auto-reply or internal conversation gets no reply. Read now.
+  if (await isConversationHidden(tenantId, conversationId, prisma)) {
+    logHiddenSkip("ai_reply", conversationId);
+    return true;
+  }
+  // Overtaken while the AI worked: the newer turn answers with this message in its history; never two replies.
+  if (triggerMessageId && (await overtaken(tenantId, conversationId, triggerMessageId))) {
+    console.log(`[AI-Bot] conv=${conversationId}: reply dropped, a newer message's turn answers (msg=${triggerMessageId})`);
+    return true;
+  }
+  // A person took it while the AI worked: their conversation now, the reply is dropped.
+  if (await personTookIt(tenantId, conversationId)) {
+    console.log(`[AI-Bot] conv=${conversationId}: reply dropped, a person took the conversation during the turn`);
+    return true;
+  }
 
   const adapter = getOutboundAdapter(sendContext.channel);
   if (!adapter) {
@@ -382,6 +501,8 @@ export async function processAIBot(
           sendContext.channelAccountExternalId,
           sendContext.recipientId,
           interim,
+          undefined,
+          await emailThreadFor(tenantId, conversationId, sendContext.channel),
         );
         const interimMsg = await prisma.message.create({
           data: {
@@ -414,6 +535,10 @@ export async function processAIBot(
     }
     // Small human-feeling gap between "checking…" and the result.
     await new Promise((resolve) => setTimeout(resolve, 900));
+    if (await personTookIt(tenantId, conversationId)) {
+      console.log(`[AI-Bot] conv=${conversationId}: reply dropped after the interim line, a person took the conversation`);
+      return true;
+    }
   }
 
   // Adapter throws on provider errors despite the `string | null` signature.
@@ -428,6 +553,8 @@ export async function processAIBot(
       sendContext.channelAccountExternalId,
       sendContext.recipientId,
       result.reply,
+      undefined,
+      await emailThreadFor(tenantId, conversationId, sendContext.channel),
     );
   } catch (err: any) {
     const described = describeSendError(err, sendContext.channel);
@@ -499,6 +626,28 @@ export async function processAIBot(
   // content was already resolved and validated by the AI service - the
   // worker only owns the write and the realtime fan-out.
   for (const extra of result.structuredMessages ?? []) {
+    // The business's video of the product (2026-12-02): cached on the uploads volume, sent per the channel's limits.
+    if (extra.messageType === "video") {
+      const video = (extra.metadata as any)?.video;
+      if (video?.fileId && video?.productId) {
+        await deliverProductVideo(
+          { tenantId, conversationId, channel: sendContext.channel, credentials: sendContext.credentials, accountId: sendContext.channelAccountExternalId, recipientId: sendContext.recipientId, video, caption: String(extra.body ?? "") },
+          {
+            ai: aiVideoClient(AI_SERVICE_URL, INTERNAL_SERVICE_KEY, axios),
+            uploadsDir: process.env.UPLOADS_DIR || path.resolve(process.cwd(), "uploads"),
+            createMessage: (data) => prisma.message.create({ data: data as any }),
+            updateMessage: async (id, data) => { await prisma.message.update({ where: { id }, data: data as any }); },
+            publish: async (message) => {
+              await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: message.createdAt } });
+              await publishEvent({ event: "message:new", tenantId, data: { message, conversationId, channel: sendContext.channel } });
+            },
+            adapter: getOutboundAdapter(sendContext.channel) as any,
+            publicBaseUrl: process.env.PUBLIC_URL || null,
+          },
+        );
+      }
+      continue;
+    }
     try {
       const structured = await prisma.message.create({
         data: {
@@ -576,7 +725,33 @@ async function trackMessageUsage(tenantId: string, conversationId: string, messa
   }
 }
 
-function buildSendContext(conversation: any): SendContext | null {
+const EMAIL_REPLY_CHANNELS = new Set(["EMAIL", "GMAIL", "OUTLOOK"]);
+const EMAIL_THREAD_LOOKBACK = 50;
+
+/**
+ * The email thread an AI reply continues (2026-10-22).
+ *
+ * The bot sends through the adapter directly, not through the outgoing worker,
+ * and until now passed no thread at all: an AI answer to a customer's email
+ * went out as a NEW email with the default subject, beside the customer's
+ * thread instead of in it. Resolved exactly as the outgoing worker does, from
+ * the conversation's recent messages. Not an email channel: undefined, the
+ * same call as before.
+ */
+export async function emailThreadFor(tenantId: string, conversationId: string, channel: string) {
+  if (!EMAIL_REPLY_CHANNELS.has(String(channel))) return undefined;
+  const history = await prisma.message
+    .findMany({
+      where: { tenantId, conversationId },
+      select: { direction: true, metadata: true },
+      orderBy: { createdAt: "desc" },
+      take: EMAIL_THREAD_LOOKBACK,
+    })
+    .catch(() => []);
+  return resolveEmailThread(history as any) || undefined;
+}
+
+export function buildSendContext(conversation: any): SendContext | null {
   if (!conversation.channelAccount) return null;
 
   const rawCreds = conversation.channelAccount.credentials;
@@ -620,14 +795,33 @@ export function assessAutonomyBudget(
 }
 
 /**
+ * A shop's floor: an employee that is not sales or booking, in a workspace with
+ * a connected store. Its shoppers are not handed to a person for chatting long
+ * (Omer, 2026-10-26: a webchat shopper was handed off at "כמה?", 15 minutes in).
+ * A failed lookup is not a shop floor: the caps stay.
+ */
+export async function isShopFloorAgent(tenantId: string, role: string | null | undefined): Promise<boolean> {
+  if (role === "sales" || role === "booking") return false;
+  try {
+    const stores = await prisma.tenantIntegration.count({
+      where: { tenantId, status: "CONNECTED", integration: { slug: { in: ["woocommerce", "shopify"] } } },
+    });
+    return stores > 0;
+  } catch (err: any) {
+    console.warn("[AI-Bot] store lookup failed (non-fatal, caps stay):", err?.message);
+    return false;
+  }
+}
+
+/**
  * Deterministic escalation gates. Returns the machine-readable CASE that
  * fired (persisted so owners can see WHY the bot handed off) or null when
  * no gate tripped.
  */
-async function checkEscalationThresholds(
+export async function checkEscalationThresholds(
   conversationId: string,
   tenantId: string,
-  config: { maxAutonomousMessages: number | null; maxAutonomousMinutes: number | null },
+  config: { maxAutonomousMessages: number | null; maxAutonomousMinutes: number | null; role?: string | null },
   incomingText?: string,
 ): Promise<string | null> {
   // WHAT THIS COUNTS, precisely: outbound messages the AI chose to send.
@@ -648,7 +842,11 @@ async function checkEscalationThresholds(
       tenantId,
       direction: "OUTBOUND",
       metadata: { path: ["source"], equals: "ai_bot" },
-      NOT: { metadata: { path: ["kind"], equals: "bridge_ack_for_approval" } },
+      NOT: [
+        { metadata: { path: ["kind"], equals: "bridge_ack_for_approval" } },
+        // Replies, not the product cards that go with them (eval e9 W4).
+        { messageType: { contains: "product" } },
+      ],
     },
   });
 
@@ -701,9 +899,15 @@ async function checkEscalationThresholds(
       incomingText || "",
     );
   const goalViable = hasReachPath || schedulingIntent; // engagement implied: runs on an inbound
+  // The soft caps do not apply on a shop's floor; the hard ceiling above does.
+  // Read only when a soft cap would fire, so an ordinary turn costs no query.
+  let shopFloor: boolean | null = null;
+  const onShopFloor = async () => (shopFloor ??= await isShopFloorAgent(tenantId, config.role));
 
   if (aiMessageCount >= maxMsgs) {
-    if (goalViable) {
+    if (await onShopFloor()) {
+      console.log(`[AI-Bot] soft msg cap (${aiMessageCount}/${maxMsgs}) reached on a shop floor - NOT escalating conv=${conversationId}`);
+    } else if (goalViable) {
       console.log(`[AI-Bot] soft msg cap (${aiMessageCount}/${maxMsgs}) reached but objective viable - NOT escalating (goal preservation) conv=${conversationId}`);
     } else {
       console.log(`[AI-Bot] Max messages reached (${aiMessageCount}/${maxMsgs}) for conversation ${conversationId}`);
@@ -718,12 +922,14 @@ async function checkEscalationThresholds(
     const BURST_RESET_MS = 30 * 60_000;
     let autonomousSinceMs = conversation.createdAt.getTime();
     try {
-      const recent = await prisma.message.findMany({
+      // The last 50, oldest first (2026-10-25: `asc` + `take` read the first
+      // 50, so a long conversation's burst was measured from its old messages).
+      const recent = (await prisma.message.findMany({
         where: { conversationId, tenantId },
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 50,
         select: { createdAt: true },
-      });
+      })).reverse();
       for (let i = 1; i < recent.length; i++) {
         const prev = new Date(recent[i - 1].createdAt).getTime();
         const cur = new Date(recent[i].createdAt).getTime();
@@ -738,7 +944,7 @@ async function checkEscalationThresholds(
     }
     const minutesElapsed = (Date.now() - autonomousSinceMs) / 60000;
     const maxMins = config.maxAutonomousMinutes || 15;
-    if (minutesElapsed >= maxMins && !goalViable) {
+    if (minutesElapsed >= maxMins && !goalViable && !(await onShopFloor())) {
       console.log(`[AI-Bot] Max burst time reached (${Math.round(minutesElapsed)}m/${maxMins}m) for conversation ${conversationId}`);
       return "autonomous_time_cap";
     }
@@ -800,6 +1006,83 @@ export async function getBusinessHoursState(
  * AI reply - at most once per closed window per conversation, so a customer
  * sending three messages overnight gets one notice, not three.
  */
+/**
+ * Await `call`; if it has not settled after `afterMs`, run `onHolding` once
+ * (the customer's "one moment"). The call's own result or error is returned
+ * unchanged, and the holding step never runs after it settled.
+ */
+export async function withHolding<T>(call: () => Promise<T>, onHolding: () => Promise<unknown> | void, afterMs: number): Promise<T> {
+  const timer = setTimeout(() => { void onHolding(); }, afterMs);
+  try {
+    return await call();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The worker waits this long for the AI's reply (AI_REPLY_TIMEOUT_MS, default 150s); past it is a failure. */
+export function aiReplyTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.AI_REPLY_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 150_000;
+}
+
+/** After this long with no reply the customer is told we are checking (AI_HOLDING_AFTER_MS, default 30s). */
+export function holdingAfterMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.AI_HOLDING_AFTER_MS);
+  return Number.isFinite(n) && n > 0 ? n : 30_000;
+}
+
+const HEBREW = /[\u0590-\u05FF]/;
+
+/** One short, neutral holding line in the conversation's language. Fixed text: no model call on a slow turn. */
+export function holdingLine(hebrew: boolean): string {
+  return hebrew ? "רגע אחד, בודקים את זה בשבילך." : "One moment, checking that for you.";
+}
+
+/** Send the holding line once, the way the approval bridge ack is sent. */
+export async function sendHoldingMessage(
+  tenantId: string,
+  conversationId: string,
+  sendContext: any,
+  incomingMessage: string,
+): Promise<void> {
+  // The same last check as the reply's: a hidden conversation gets no "one moment" either.
+  if (await isConversationHidden(tenantId, conversationId, prisma)) {
+    logHiddenSkip("holding_message", conversationId);
+    return;
+  }
+  if (await personTookIt(tenantId, conversationId)) return;
+  let hebrew = HEBREW.test(incomingMessage ?? "");
+  if (!hebrew) {
+    const recent = await prisma.message.findMany({
+      where: { tenantId, conversationId, direction: "INBOUND" },
+      orderBy: { createdAt: "desc" }, take: 5, select: { body: true },
+    }).catch(() => [] as Array<{ body: string | null }>);
+    hebrew = recent.some((m) => HEBREW.test(m.body ?? ""));
+  }
+  const text = holdingLine(hebrew);
+  const adapter = getOutboundAdapter(sendContext.channel);
+  if (!adapter) return;
+  const extId = await adapter.sendTextMessage(
+    sendContext.credentials,
+    sendContext.channelAccountExternalId,
+    sendContext.recipientId,
+    text,
+    undefined,
+    await emailThreadFor(tenantId, conversationId, sendContext.channel),
+  );
+  const msg = await prisma.message.create({
+    data: {
+      tenantId, conversationId, channel: sendContext.channel, direction: "OUTBOUND",
+      body: text, senderName: "AI Bot", externalMessageId: extId, status: extId ? "SENT" : "FAILED",
+      metadata: { source: "ai_bot", kind: "holding" },
+    },
+  });
+  if (extId) await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: msg.createdAt } });
+  await publishEvent({ event: "message:new", tenantId, data: { message: msg, conversationId, channel: sendContext.channel } });
+  console.log(`[AI-Bot] slow turn: holding message sent conv=${conversationId}`);
+}
+
 async function sendClosedHoursAutoReply(
   tenantId: string,
   conversationId: string,
@@ -840,6 +1123,8 @@ async function sendClosedHoursAutoReply(
       sendContext.channelAccountExternalId,
       sendContext.recipientId,
       body,
+      undefined,
+      await emailThreadFor(tenantId, conversationId, sendContext.channel),
     );
   } catch (err: any) {
     sendErrorMessage = describeSendError(err, sendContext.channel).errorMessage;
@@ -862,14 +1147,26 @@ async function sendClosedHoursAutoReply(
   await publishEvent({ event: "conversation:updated", tenantId, data: { id: conversationId } });
 }
 
-async function escalateToHuman(
+export async function escalateToHuman(
   tenantId: string,
   conversationId: string,
   sendContext: SendContext,
   fallbackMessage: string,
   aiAgentId?: string,
-  reason?: { case: string; summary?: string },
+  // viaOutbox (reply engine v3): the handoff line is written to the outbox and sent by outgoing-worker,
+  // never by this process; the row it writes carries the same escalation metadata.
+  reason?: { case: string; summary?: string; notify?: boolean; customerLine?: string; viaOutbox?: (text: string, metadata: Record<string, unknown>) => Promise<void> },
 ): Promise<void> {
+  // A hidden conversation is not escalated: no handoff line to the customer, no team alert.
+  if (await isConversationHidden(tenantId, conversationId, prisma)) {
+    logHiddenSkip("escalation", conversationId);
+    return;
+  }
+  // A person already has it: no handoff line over their conversation.
+  if (await personTookIt(tenantId, conversationId)) {
+    console.log(`[AI-Bot] conv=${conversationId}: escalation skipped, a person took the conversation during the turn`);
+    return;
+  }
   const adapter = getOutboundAdapter(sendContext.channel);
   if (!adapter) return;
 
@@ -885,7 +1182,8 @@ async function escalateToHuman(
   // the agent's voice. Falls back to the agent's configured static
   // `escalationMessage` if the oneshot fails - never block the actual
   // escalation just because copywriting hiccupped.
-  let escalationMessage = await generateEscalationHandoff(
+  // The engine's own fixed line when it gave one (Omer's approved wording, 2026-11-23); else generated as before.
+  let escalationMessage = reason?.customerLine?.trim() || await generateEscalationHandoff(
     tenantId,
     conversationId,
     aiAgentId,
@@ -912,6 +1210,17 @@ async function escalateToHuman(
   // must never abort the ESCALATION itself - the human takeover and the
   // audit trail matter more than the courtesy message. Degrade to a FAILED
   // message row and continue.
+  const escalationMeta = {
+    source: "ai_bot",
+    escalation: true,
+    aiGenerated: escalationMessage !== fallbackMessage,
+    ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
+  };
+  if (reason?.viaOutbox) {
+    await reason.viaOutbox(escalationMessage, escalationMeta).catch((err: any) =>
+      console.warn(`[AI-Bot] escalation handoff outbox write failed (continuing with handover):`, err?.message),
+    );
+  } else {
   let extId: string | null = null;
   let escSendError: ProviderSendError | null = null;
   let escSendErrorMessage: string | null = null;
@@ -921,6 +1230,8 @@ async function escalateToHuman(
       sendContext.channelAccountExternalId,
       sendContext.recipientId,
       escalationMessage,
+      undefined,
+      await emailThreadFor(tenantId, conversationId, sendContext.channel),
     );
   } catch (err: any) {
     const described = describeSendError(err, sendContext.channel);
@@ -941,14 +1252,12 @@ async function escalateToHuman(
       status: extId ? "SENT" : "FAILED",
       errorMessage: escSendErrorMessage || undefined,
       metadata: {
-        source: "ai_bot",
-        escalation: true,
-        aiGenerated: escalationMessage !== fallbackMessage,
-        ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
+        ...escalationMeta,
         ...(escSendError ? { sendError: escSendError } : {}),
       },
     },
   });
+  }
 
   // Ownership follows the handoff. Leaving this as "ai_agent" (or "flow")
   // described a conversation the AI had just handed away as still being driven
@@ -962,6 +1271,8 @@ async function escalateToHuman(
     reason: "escalation",
     data: { isHandedOver: true, status: "WAITING" },
   });
+  // A workspace of one: the handoff is theirs, not a queue's (sole-member.ts).
+  const soleMember = await assignSoleMemberOnHandoff(tenantId, conversationId);
 
   await prisma.message.create({
     data: {
@@ -985,8 +1296,14 @@ async function escalateToHuman(
   await publishEvent({
     event: "conversation:updated",
     tenantId,
-    data: { id: conversationId, isHandedOver: true, status: "WAITING", ...(reason ? { escalationCase: reason.case } : {}) },
+    data: { id: conversationId, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(reason ? { escalationCase: reason.case } : {}) },
   });
+
+  // Tell the team (the notifications service routes it), unless the AI turn
+  // that decided this escalation already did.
+  if (reason?.notify !== false) {
+    emitEscalated({ tenantId, conversationId, agentId: aiAgentId, reason: reason?.case ?? "handoff", summary: reason?.summary });
+  }
 }
 
 /**
@@ -1009,6 +1326,7 @@ async function generateEscalationHandoff(
   outsideBusinessHours = false,
 ): Promise<string> {
   if (!aiAgentId) return fallback;
+  let inboundSample = "";
   try {
     const recentInbound = await prisma.message.findMany({
       where: { tenantId, conversationId, direction: "INBOUND" },
@@ -1016,7 +1334,7 @@ async function generateEscalationHandoff(
       take: 5,
       select: { body: true },
     });
-    const inboundSample = recentInbound
+    inboundSample = recentInbound
       .map((m) => m.body?.trim())
       .filter((s): s is string => !!s)
       .reverse()
@@ -1050,7 +1368,7 @@ async function generateEscalationHandoff(
   } catch (err: any) {
     console.warn("[AI-Bot] escalation oneshot failed; falling back to static:", err?.message);
   }
-  return fallback;
+  return localizedFallback(fallback, inboundSample);
 }
 
 // ─── One-shot reply (delegated to AI service) ──────────────

@@ -34,6 +34,7 @@ import { unsuspendTenants } from "./tenant-status.service";
 import { expireDuePocs, reconcileLiveEvaluations } from "./poc.service";
 import { resolveDiscount, expireDueAssignments } from "./coupon.service";
 import { chargeAmountFor, endDueConsoleTrials, markTrialEnded, sendTrialReminders, cancelConsoleTrial, ConsoleBillingRefusal } from "./console-billing.service";
+import { MANUAL_EVENT_TYPES } from "./manual-edit.service";
 
 const TRIAL_DAYS = parseInt(process.env.BILLING_TRIAL_DAYS || "14", 10);
 
@@ -367,6 +368,8 @@ export interface PlanChangePreview {
   refused: { code: "charge_not_priceable" | "charge_not_taxable"; reason: string } | null;
   /** False: the charge would fail no_payment_method. */
   hasPaymentMethod: boolean | null;
+  /** True when a charge is due now and there is no card: change-plan refuses payment_method_required. */
+  paymentMethodRequired: boolean;
   effectiveAt: string;
   newMonthly: { amount: string; currency: string };
 }
@@ -380,17 +383,23 @@ export async function previewPlanChange(input: ChangePlanInput, now = new Date()
   const d = await decidePlanChange(input);
   const newMonthly = { amount: d.newPrice.toFixed(2), currency: d.q.currency };
   if (!d.goingUp) {
-    return { applied: "scheduled", chargeNow: null, refused: null, hasPaymentMethod: null, effectiveAt: (d.sub.currentPeriodEnd ?? now).toISOString(), newMonthly };
+    return { applied: "scheduled", chargeNow: null, refused: null, hasPaymentMethod: null, paymentMethodRequired: false, effectiveAt: (d.sub.currentPeriodEnd ?? now).toISOString(), newMonthly };
   }
   if (!d.chargeDue) {
-    return { applied: "immediate", chargeNow: null, refused: null, hasPaymentMethod: null, effectiveAt: now.toISOString(), newMonthly };
+    return { applied: "immediate", chargeNow: null, refused: null, hasPaymentMethod: null, paymentMethodRequired: false, effectiveAt: now.toISOString(), newMonthly };
   }
   try {
     const { hasPaymentMethod, ...figures } = await chargeFigures({ entityId: d.entityId, amount: d.proration, currency: d.q.currency, now });
-    return { applied: "immediate", chargeNow: { ...figures, vatIncluded: true }, refused: null, hasPaymentMethod, effectiveAt: now.toISOString(), newMonthly };
+    return { applied: "immediate", chargeNow: { ...figures, vatIncluded: true }, refused: null, hasPaymentMethod, paymentMethodRequired: hasPaymentMethod === false, effectiveAt: now.toISOString(), newMonthly };
   } catch (err) {
-    return { applied: "immediate", chargeNow: null, refused: chargeRefusal(err), hasPaymentMethod: null, effectiveAt: now.toISOString(), newMonthly };
+    return { applied: "immediate", chargeNow: null, refused: chargeRefusal(err), hasPaymentMethod: null, paymentMethodRequired: false, effectiveAt: now.toISOString(), newMonthly };
   }
+}
+
+/** A Core charge is due and there is no card on file. Nothing was charged. */
+export class PaymentMethodRequired extends Error {
+  readonly code = "payment_method_required";
+  constructor() { super("payment_method_required"); this.name = "PaymentMethodRequired"; }
 }
 
 export class ChargeAmountChanged extends Error {
@@ -429,7 +438,12 @@ export async function changePlan(input: ChangePlanInput): Promise<ChangePlanResu
         where: { billableEntityId: entityId },
         include: { paymentMethods: { where: { status: "ACTIVE" }, orderBy: { isDefault: "desc" }, take: 1 } },
       });
-      const pmKey = billingProfile?.paymentMethods[0]?.id ?? "nocard";
+      // No card: refused BEFORE any charge or invoice, with its own code
+      // (split billing 2026-10-28). Reached through the charge it read as
+      // upgrade_payment_failed:no_payment_method, which Shopify's reviewer took
+      // for a failed off-platform payment. Core is GOTCHA's, nothing else.
+      if (!billingProfile?.paymentMethods[0]) throw new PaymentMethodRequired();
+      const pmKey = billingProfile.paymentMethods[0].id;
       const selection = [chatKey, voiceKey].filter(Boolean).join("+") || "base";
       const res = await chargeFor({
         entityId,
@@ -548,11 +562,36 @@ export async function cancelSubscription(input: { tenantId: string; actor?: stri
   return { status: sub.status, cancelAtPeriodEnd: true, effectiveAt: sub.currentPeriodEnd ? sub.currentPeriodEnd.toISOString() : null, charged: false };
 }
 
+/**
+ * Events that set a subscription's commercial terms. The latest one says who
+ * set them: a customer or the billing cycle, or an operator by hand.
+ */
+const TERMS_EVENT_TYPES = [
+  "trial_started", "activated", "renewed", "plan_changed", "checkout_activated", "manual_contract_activated",
+  "downgrade_applied", "volume_change_applied", "upgrade_applied",
+  ...MANUAL_EVENT_TYPES,
+];
+
+/** Thrown when a customer tries to resume terms an operator set by hand. */
+export class ResumeRefused extends Error {
+  constructor(readonly code: string) { super(code); this.name = "ResumeRefused"; }
+}
+
 export async function resumeSubscription(input: { tenantId: string; actor?: string }): Promise<void> {
   const entityId = await getEntityIdForTenant(input.tenantId);
   if (!entityId) throw new Error("no billable entity");
   const sub = await prisma.subscription.findUnique({ where: { billableEntityId: entityId } });
   if (!sub) throw new Error("no subscription");
+  // A console manual edit turns renewal off on purpose and stores the plan's
+  // list price as its snapshot. Resuming it would start charging that price on
+  // the customer's click - a decision the operator made "no charge" for. The
+  // operator changes it; the customer cannot undo it from here.
+  const latest = await prisma.subscriptionEvent.findFirst({
+    where: { subscriptionId: sub.id, type: { in: TERMS_EVENT_TYPES } },
+    orderBy: { at: "desc" },
+    select: { type: true },
+  });
+  if (latest && MANUAL_EVENT_TYPES.includes(latest.type)) throw new ResumeRefused("manual_subscription");
   await prisma.subscription.update({ where: { id: sub.id }, data: { cancelAtPeriodEnd: false } });
   await prisma.pendingSubscriptionChange.deleteMany({ where: { subscriptionId: sub.id, changeType: "CANCEL", appliedAt: null } });
   await recordEvent(sub.id, "resumed", sub.status, sub.status, input.actor);

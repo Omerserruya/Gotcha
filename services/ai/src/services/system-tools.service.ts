@@ -24,6 +24,9 @@ import { preparePlan, PlanRefused } from "./assistant-plan.service";
 import { readApprovalResult, whyItWaits } from "./assistant-approval-read.service";
 import { planSummaryFor } from "../lib/plan-summary";
 import { privateNumbers, privateConversationsClause } from "../lib/private-numbers";
+import { actionKindByTool, actionKinds, newActionId, actionButton, proposalInstruction, type StoredActionBlock } from "./command-center/action-registry";
+import "./command-center/action-kinds";
+import { readResultsOf, topQuestionsResult } from "./command-center/read-result";
 
 /** The last n days, today included (UTC days: a caller with a workspace period passes it). */
 function lastDays(n: number): { from: string; to: string } {
@@ -208,6 +211,24 @@ const SYSTEM_RECENT_ACTIVITY = {
   },
 };
 
+const SYSTEM_TOP_QUESTIONS = {
+  type: "function" as const,
+  function: {
+    name: "system_top_questions",
+    description:
+      "What customers ask about most in a period: the topics recorded on the conversations that started in it, and the questions the AI could not answer yet, ranked by how often. " +
+      "Use it for \"what do customers ask most\", \"top questions\", \"what are people asking about\". Shown as a table; cite the source.",
+    parameters: {
+      type: "object",
+      properties: {
+        from: { type: "string", description: "First day, YYYY-MM-DD. Default: the conversation's period." },
+        to: { type: "string", description: "Last day, YYYY-MM-DD, inclusive. Default: the conversation's period." },
+        limit: { type: "number", description: "How many, default 10, max 20." },
+      },
+    },
+  },
+};
+
 import { PLAN_ACTIONS } from "../lib/plan-actions";
 export { PLAN_ACTIONS };
 
@@ -354,6 +375,8 @@ export async function buildSystemAgentTools(opts: {
   commerce?: boolean;
   /** The caller may read the knowledge screen. */
   knowledge?: boolean;
+  /** The live actions (item 6) this caller may be offered: each kind's propose tool. */
+  actionKinds?: string[];
 }): Promise<Array<Record<string, unknown>>> {
   const integrationTools = opts.aiAgentId
     ? await buildAgentToolsForAIAgent(opts.tenantId, opts.aiAgentId, {
@@ -376,7 +399,11 @@ export async function buildSystemAgentTools(opts: {
     SYSTEM_QUERY_CONVERSATIONS,
     SYSTEM_LIST_CONVERSATIONS,
     ...(opts.commerce ? [SYSTEM_QUERY_ORDERS, SYSTEM_PRODUCT_STOCK] : []),
+    SYSTEM_TOP_QUESTIONS,
     PROPOSE_PLAN_TOOL,
+    ...actionKinds()
+      .filter((d) => d.tool && (opts.actionKinds ?? []).includes(d.kind))
+      .map((d) => ({ type: "function" as const, function: { name: d.tool!.name, description: d.tool!.description, parameters: d.tool!.parameters } })),
   ];
 }
 
@@ -443,6 +470,8 @@ export interface SystemToolDispatchCtx {
   surface?: "home" | "command_bar";
   /** The approval request this thread is about, if any. */
   contextApprovalId?: string;
+  /** The live actions (item 6) this caller may propose here; absent = none. */
+  actionKinds?: string[];
 }
 
 /** The visibility OR-clause for this caller, or null when unrestricted. */
@@ -458,7 +487,9 @@ export interface SystemToolResult {
   sideEffect?:
     | { kind: "proposed_plan"; approvalRequestId: string; planSummary: string; steps?: unknown[] }
     | { kind: "denied"; tool: string; reason: string }
-    | { kind: "awaiting_approval"; approvalRequestId: string; tool: string };
+    | { kind: "awaiting_approval"; approvalRequestId: string; tool: string }
+    /** A live action block (item 6), saved with the answer; nothing runs until the user confirms it. */
+    | { kind: "proposed_action"; block: StoredActionBlock };
   /** Stage 2: cards and their source, computed here and shown as they are (never by the model). */
   artifacts?: { blocks: unknown[]; source: unknown };
 }
@@ -488,6 +519,10 @@ export async function dispatchSystemToolCall(
   }
   if (name === "propose_plan") {
     return dispatchProposePlan(args, toolCall.id, ctx);
+  }
+  const actionDef = actionKindByTool(name);
+  if (actionDef) {
+    return dispatchActionProposal(actionDef, args, toolCall.id, ctx);
   }
 
   // Everything else (integration_*, link_customer_identifier, escalate_to_human,
@@ -568,7 +603,7 @@ async function dispatchSystemTool(
         let seq = 0;
         const nextId = ctx.nextId ?? ((k: "b" | "s") => `${k}${++seq}`);
         const r = await findCustomersResult({ tenantId: ctx.tenantId, viewer: ctx.viewer, locale: ctx.locale ?? "en", nextId, canReadContacts: !!ctx.canReadContacts }, queries);
-        return { toolCallId, content: JSON.stringify(r.summary), ...(r.source ? { artifacts: { blocks: r.blocks, source: r.source } } : {}) };
+        return { toolCallId, content: JSON.stringify(r.summary), ...(r.source ? { artifacts: { blocks: withReadResults(r.blocks ?? [], "customers", ctx.locale ?? "en", nextId, r.source.deepLink), source: r.source } } : {}) };
       }
       // The old name, and Ctrl+K's "this conversation": the selection when nothing else is named.
       case "system_summarize_conversation":
@@ -590,7 +625,7 @@ async function dispatchSystemTool(
         let seq = 0;
         const nextId = ctx.nextId ?? ((k: "b" | "s") => `${k}${++seq}`);
         const r = await queryConversations({ tenantId: ctx.tenantId, viewer: ctx.viewer, locale, nextId }, q);
-        return { toolCallId, content: JSON.stringify(r.summary), artifacts: { blocks: r.blocks, source: r.source } };
+        return { toolCallId, content: JSON.stringify(r.summary), artifacts: { blocks: withReadResults(r.blocks, "conversations", locale, nextId, r.source.deepLink), source: r.source } };
       }
       case "system_read_approval": {
         let seq = 0;
@@ -641,7 +676,7 @@ async function dispatchSystemTool(
         let seq = 0;
         const nextId = ctx.nextId ?? ((k: "b" | "s") => `${k}${++seq}`);
         const r = await queryConversations({ tenantId: ctx.tenantId, viewer: ctx.viewer, locale, nextId }, q);
-        return { toolCallId, content: JSON.stringify(r.summary), artifacts: { blocks: r.blocks, source: r.source } };
+        return { toolCallId, content: JSON.stringify(r.summary), artifacts: { blocks: withReadResults(r.blocks, "conversations", locale, nextId, r.source.deepLink), source: r.source } };
       }
       case "system_query_orders":
       case "system_product_stock": {
@@ -662,8 +697,19 @@ async function dispatchSystemTool(
           const q = normalizeOrderQuery({ ...args, from: args.from ?? period.from, to: args.to ?? period.to });
           if ("error" in q) return { toolCallId, content: JSON.stringify({ ok: false, error: q.error }) };
           r = await queryOrders(qctx, q);
+          return { toolCallId, content: JSON.stringify(r.summary), ...(r.source ? { artifacts: { blocks: withReadResults(r.blocks, "orders", locale, nextId, r.source.deepLink), source: r.source } } : {}) };
         }
         return { toolCallId, content: JSON.stringify(r.summary), ...(r.source ? { artifacts: { blocks: r.blocks, source: r.source } } : {}) };
+      }
+      case "system_top_questions": {
+        let seq = 0;
+        const nextId = ctx.nextId ?? ((k: "b" | "s") => `${k}${++seq}`);
+        const period = ctx.defaultPeriod ?? lastDays(7);
+        const r = await topQuestionsResult(
+          { tenantId: ctx.tenantId, viewer: ctx.viewer, locale: ctx.locale ?? "en", nextId, canReadKnowledge: !!ctx.canReadKnowledge },
+          { from: args.from ?? period.from, to: args.to ?? period.to, limit: args.limit },
+        );
+        return { toolCallId, content: JSON.stringify(r.summary), ...(r.source ? { artifacts: { blocks: r.blocks ?? [], source: r.source } } : {}) };
       }
       case "system_recent_activity": {
         const limit = Math.min(50, Math.max(1, Number(args.limit) || 20));
@@ -735,6 +781,14 @@ const STEP_TEXT: Record<string, { en: string; he: string }> = {
   system_list_conversations: { en: "Finding the conversations", he: "מוצאת את השיחות" },
   system_query_orders: { en: "Reading the store's orders", he: "קוראת את ההזמנות בחנות" },
   system_product_stock: { en: "Checking the stock", he: "בודקת את המלאי" },
+  system_top_questions: { en: "Looking at what customers ask most", he: "בודקת מה הלקוחות שואלים הכי הרבה" },
+  propose_add_rule: { en: "Preparing the rule for your confirmation", he: "מכינה את הכלל לאישור שלך" },
+  propose_add_knowledge: { en: "Preparing the knowledge for your confirmation", he: "מכינה את הידע לאישור שלך" },
+  propose_set_business_hours: { en: "Preparing the business hours for your confirmation", he: "מכינה את שעות הפעילות לאישור שלך" },
+  propose_learn_from_replies: { en: "Preparing a learning pass for your confirmation", he: "מכינה סבב למידה לאישור שלך" },
+  propose_reply_to_customer: { en: "Preparing the reply for your confirmation", he: "מכינה את התשובה לאישור שלך" },
+  propose_connect_channel: { en: "Finding where to connect it", he: "מוצאת איפה מחברים" },
+  propose_connect_integration: { en: "Finding where to connect it", he: "מוצאת איפה מחברים" },
   propose_plan: { en: "Preparing a plan for your approval", he: "מכינה תוכנית לאישור שלך" },
 };
 const METRIC_STEP: Record<string, { en: string; he: string }> = {
@@ -822,6 +876,11 @@ const CHANNEL_NAMES: Record<string, { en: string; he: string }> = {
   SHOPIFY_LIVE_CHAT: { en: "Shopify live chat", he: "צ'אט Shopify" },
 };
 const OTHER_CHANNEL = { en: "Another channel", he: "ערוץ אחר" };
+
+/** Every channel by the name people use in this language ("וואטסאפ, אינסטגרם, ..."), for the answer rules. */
+export function channelNamesList(locale: "he" | "en"): string {
+  return Object.values(CHANNEL_NAMES).map((n) => n[locale]).join(", ");
+}
 
 function countLabel(args: any, locale: "he" | "en" = "en"): string {
   const he = locale === "he";
@@ -998,4 +1057,50 @@ async function dispatchProposePlan(
       steps,
     },
   };
+}
+
+/** A read's cards, and beside them the same rows as read_result tables (item 6). */
+function withReadResults(blocks: unknown[], kind: "conversations" | "customers" | "orders", locale: "he" | "en", nextId: (k: "b" | "s") => string, moreLinkPath: string | null | undefined): unknown[] {
+  return [...blocks, ...readResultsOf(blocks, kind, locale, nextId, moreLinkPath ?? null)];
+}
+
+// ─── Live actions (item 6) ──────────────────────────────────
+
+/**
+ * The model proposes; this builds the block (server words, pinned target) and
+ * nothing else. It runs only when the thread's owner confirms it in the chat
+ * (routes/assistant-threads: POST .../actions/:actionId).
+ */
+async function dispatchActionProposal(
+  def: NonNullable<ReturnType<typeof actionKindByTool>>,
+  args: any,
+  toolCallId: string,
+  ctx: SystemToolDispatchCtx,
+): Promise<SystemToolResult> {
+  // The surface offers only the caller's kinds; this is the backstop for a model that names another.
+  if (!(ctx.actionKinds ?? []).includes(def.kind)) return { toolCallId, content: JSON.stringify({ ok: false, error: "not_permitted" }) };
+  try {
+    const p = await def.validate(args, {
+      tenantId: ctx.tenantId, userId: ctx.userId, viewer: ctx.viewer, locale: ctx.locale ?? "en",
+      authToken: ctx.authToken, canReadKnowledge: ctx.canReadKnowledge, defaultPeriod: ctx.defaultPeriod,
+    });
+    if ("error" in p) return { toolCallId, content: JSON.stringify({ ok: false, error: p.error }) };
+    const block = def.toBlock(p, newActionId());
+    const locale = ctx.locale ?? "en";
+    return {
+      toolCallId,
+      content: JSON.stringify({
+        ok: true,
+        proposed_action: true,
+        actionId: block.actionId,
+        summary: block.summary,
+        button: actionButton(def.presentation, locale),
+        instruction: proposalInstruction(def.presentation, locale),
+      }),
+      sideEffect: { kind: "proposed_action", block },
+    };
+  } catch (err: any) {
+    console.error(`[system-tools] ${def.kind} proposal failed:`, err?.message);
+    return { toolCallId, content: JSON.stringify({ ok: false, error: "this cannot be prepared right now" }) };
+  }
 }

@@ -53,11 +53,19 @@ export function newHandoffRef(random: (n: number) => Uint8Array): string {
   return out;
 }
 
-/** The pre-filled WhatsApp message (supervisor's default wording, 2026-10-07). */
+/** The pre-filled WhatsApp message (Hebrew: Omer's wording, 2026-12-02; the code after it, as before). */
 export function handoffMessage(ref: string, locale: "he" | "en"): string {
   return locale === "he"
-    ? `היי, ממשיכים את השיחה מהאתר (${ref})`
+    ? `היי, אני ממשיך כאן את השיחה מהאתר (${ref})`
     : `Hi, continuing our chat from the website (${ref})`;
+}
+
+/**
+ * The opening line for a number that is not connected to GOTCHA (a typed
+ * number): no code, because the reply never reaches us to be matched.
+ */
+export function plainHandoffMessage(locale: "he" | "en"): string {
+  return locale === "he" ? "היי, הגעתי מהאתר" : "Hi, I came from your website";
 }
 
 /** The widget's button label. */

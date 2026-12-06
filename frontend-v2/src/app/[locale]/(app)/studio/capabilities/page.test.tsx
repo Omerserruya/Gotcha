@@ -9,12 +9,28 @@ import { DisconnectSystem } from '@/features/capabilities/DisconnectSystem';
 import { OAuthLanding } from '@/features/capabilities/OAuthLanding';
 import { ReconnectSystem } from '@/features/capabilities/ReconnectSystem';
 import { SystemHead } from '@/features/capabilities/SystemHead';
+import { CustomApiTools } from '@/features/agent-tools/CustomApiTools';
+import { customTool, server } from '@/features/agent-tools/fixtures';
+import { McpIntro } from '@/features/agent-tools/McpIntro';
+import { McpServerDetail } from '@/features/agent-tools/McpServerDetail';
+import { OwnToolsRail } from '@/features/agent-tools/OwnToolsRail';
+import { IntegrationRail } from '@/features/capabilities/IntegrationRail';
 
 const loadCapabilities = vi.hoisted(() => vi.fn());
-vi.mock('@/features/capabilities/load-capabilities', () => ({ loadCapabilities }));
+vi.mock('@/features/capabilities/load-capabilities', () => ({
+  loadCapabilities,
+  loadShopifyAvailability: async () => ({ mode: 'listing', helpUrl: null }),
+  loadShopifyClaim: async () => null,
+}));
 vi.mock('next-intl/server', () => ({ getTranslations: async () => (key: string) => key }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/i18n/navigation', () => ({ Link: 'a', useRouter: () => ({}) }));
+/* The business's own tools: MCP servers and Custom API, per test. */
+const own = vi.hoisted(() => ({ loadMcpServers: vi.fn(), loadCustomApiTools: vi.fn() }));
+vi.mock('@/features/agent-tools/load-agent-tools', () => own);
+/* The Shopify Connector's snapshot - the Billing page's read - per test. */
+const loadShopifyConnector = vi.hoisted(() => vi.fn());
+vi.mock('@/features/billing/load-connector', () => ({ loadShopifyConnector }));
 
 /** The detail and the rail are props of the split, not children: visit both. */
 const find = <T,>(tree: ReactNode, type: unknown): T | null => {
@@ -48,6 +64,12 @@ const shopify = integrationSchema.parse({
 const woo = integrationSchema.parse({ id: 'i2', slug: 'woocommerce', name: 'WooCommerce' });
 
 beforeEach(() => {
+  own.loadMcpServers.mockReset();
+  own.loadMcpServers.mockResolvedValue([]);
+  own.loadCustomApiTools.mockReset();
+  own.loadCustomApiTools.mockResolvedValue([]);
+  loadShopifyConnector.mockReset();
+  loadShopifyConnector.mockResolvedValue(null);
   loadCapabilities.mockReset();
   loadCapabilities.mockResolvedValue({
     capabilities: [
@@ -203,5 +225,144 @@ describe('★★ Disconnect is in view on arrival - in the head, or on the Recon
     expect(find(tree, ReconnectSystem)).not.toBeNull();
     expect(find<{ disconnect?: boolean }>(tree, SystemHead)?.disconnect).toBe(false);
     expect(find(tree, DisconnectSystem)).toBeNull();
+  });
+});
+
+describe("★★ split billing (132211) - Shopify reads its Connector, the Billing page's verdict", () => {
+  const connected = integrationSchema.parse({
+    id: 'i1',
+    slug: 'shopify',
+    name: 'Shopify',
+    tenantConnection: { id: 'c1', status: 'CONNECTED' },
+  });
+  const withShopify = (entry = connected) =>
+    loadCapabilities.mockResolvedValue({
+      capabilities: [
+        capabilitySchema.parse({ toolName: 'shopify.cancel_order', integration: 'shopify' }),
+      ],
+      usage: null,
+      integrations: [entry, woo],
+    });
+
+  it('the head and the rail get the verdict of the same snapshot the Billing page reads', async () => {
+    const { CONNECTOR_FIXTURES } = await import('@/features/billing/connector-fixtures');
+    const { IntegrationRail } = await import('@/features/capabilities/IntegrationRail');
+    withShopify();
+    loadShopifyConnector.mockResolvedValue(CONNECTOR_FIXTURES.plan_selection_required);
+    const tree = await page({ system: 'shopify' });
+    expect(loadShopifyConnector).toHaveBeenCalledOnce();
+    const head = find<{ connector: { kind: string; grantsAccess: boolean } }>(tree, SystemHead);
+    expect(head?.connector).toMatchObject({ kind: 'authorized', grantsAccess: false });
+    const rail = find<{ shopify: { kind: string } }>(tree, IntegrationRail);
+    expect(rail?.shopify).toBe(head?.connector);
+  });
+
+  it("another system open: the rail still reads Shopify's Connector, the head does not get it", async () => {
+    const { IntegrationRail } = await import('@/features/capabilities/IntegrationRail');
+    withShopify();
+    loadCapabilities.mockResolvedValue({
+      capabilities: [],
+      usage: null,
+      integrations: [
+        connected,
+        integrationSchema.parse({
+          id: 'i3',
+          slug: 'hubspot',
+          name: 'HubSpot',
+          tenantConnection: { id: 'c3', status: 'CONNECTED' },
+        }),
+      ],
+    });
+    const tree = await page({ system: 'hubspot' });
+    expect(find<{ shopify: { kind: string } }>(tree, IntegrationRail)?.shopify?.kind).toBe(
+      'unread',
+    );
+  });
+
+  it('no Shopify in the rail: nothing is read', async () => {
+    loadCapabilities.mockResolvedValue({ capabilities: [], usage: null, integrations: [woo] });
+    await page({ system: 'woocommerce' });
+    expect(loadShopifyConnector).not.toHaveBeenCalled();
+  });
+
+  it('Core not paid: the Connect card is told the server said no', async () => {
+    const { CONNECTOR_FIXTURES } = await import('@/features/billing/connector-fixtures');
+    const loose = integrationSchema.parse({ id: 'i1', slug: 'shopify', name: 'Shopify' });
+    loadCapabilities.mockResolvedValue({ capabilities: [], usage: null, integrations: [loose] });
+    loadShopifyConnector.mockResolvedValue(CONNECTOR_FIXTURES.core_unpaid);
+    const tree = await page({ system: 'shopify' });
+    expect(
+      find<{ shopify: { connectAllowed: boolean | null } }>(tree, AvailableSystem)?.shopify,
+    ).toEqual({ mode: 'listing', helpUrl: null, connectAllowed: false });
+  });
+
+  it('a reload during the uninstall wait opens Disconnect on the wait', async () => {
+    const { CONNECTOR_FIXTURES } = await import('@/features/billing/connector-fixtures');
+    withShopify();
+    loadShopifyConnector.mockResolvedValue(CONNECTOR_FIXTURES.uninstall_pending);
+    const tree = await page({ system: 'shopify' });
+    expect(find<{ connector: { kind: string } }>(tree, SystemHead)?.connector.kind).toBe(
+      'uninstall_pending',
+    );
+  });
+});
+
+describe("★★ the business's own tools (MCP servers, Custom API)", () => {
+  const customApi = integrationSchema.parse({ id: 'i3', slug: 'custom_api', name: 'Custom API' });
+
+  it('★ custom_api leaves the catalogue for its own rail row; the rail carries the own tools', async () => {
+    loadCapabilities.mockResolvedValue({
+      capabilities: [],
+      usage: null,
+      integrations: [shopify, woo, customApi],
+    });
+    own.loadMcpServers.mockResolvedValue([server()]);
+    const tree = await page();
+    const rail = find<{ integrations: { slug: string }[]; ownTools: ReactNode }>(
+      tree,
+      IntegrationRail,
+    );
+    expect(rail?.integrations.map((entry) => entry.slug)).toEqual(['shopify', 'woocommerce']);
+    expect(find<{ servers: unknown[] }>(rail?.ownTools, OwnToolsRail)?.servers).toHaveLength(1);
+  });
+
+  it('?system=mcp is the connect screen; sent=1 says it reached GOTCHA', async () => {
+    const tree = await page({ system: 'mcp', sent: '1' });
+    expect(find<{ sent: boolean }>(tree, McpIntro)?.sent).toBe(true);
+    expect(find(tree, CapabilityScreen)).toBeNull();
+    expect(find(tree, AvailableSystem)).toBeNull();
+  });
+
+  it('?system=mcp:<id> is that server', async () => {
+    own.loadMcpServers.mockResolvedValue([server()]);
+    const tree = await page({ system: 'mcp:srv_1' });
+    expect(find<{ server: { id: string } }>(tree, McpServerDetail)?.server.id).toBe('srv_1');
+  });
+
+  it('★ a failed read of the servers is never "not found"', async () => {
+    own.loadMcpServers.mockResolvedValue(null);
+    const tree = await page({ system: 'mcp:srv_1' });
+    expect(find(tree, McpServerDetail)).toBeNull();
+    expect(JSON.stringify(tree)).toContain('ownTools.mcp.unread');
+    expect(JSON.stringify(tree)).not.toContain('ownTools.mcp.notFound');
+  });
+
+  it('?system=custom_api is the custom API tools, not the catalogue tile', async () => {
+    loadCapabilities.mockResolvedValue({
+      capabilities: [],
+      usage: null,
+      integrations: [customApi],
+    });
+    own.loadCustomApiTools.mockResolvedValue([customTool()]);
+    const tree = await page({ system: 'custom_api' });
+    expect(find<{ tools: unknown[] }>(tree, CustomApiTools)?.tools).toHaveLength(1);
+    expect(find(tree, AvailableSystem)).toBeNull();
+  });
+
+  it('★ a failed custom API read says so, never an empty list', async () => {
+    own.loadCustomApiTools.mockResolvedValue(null);
+    const tree = await page({ system: 'custom_api' });
+    expect(find(tree, CustomApiTools)).toBeNull();
+    expect(JSON.stringify(tree)).toContain('ownTools.custom.unread');
   });
 });

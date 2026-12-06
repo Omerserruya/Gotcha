@@ -202,13 +202,247 @@ export async function retrieveRelevantChunks(
   }
 }
 
-export function buildKnowledgeContext(chunks: SearchResult[]): string {
-  if (chunks.length === 0) return "";
+/**
+ * The customer-facing block when every retrieved source is weak (Tehila
+ * 2026-11-04 dev walk: with the five weak sources marked and rule 7 present,
+ * "איפה יש נקודות מכירה" still got "אין לנו רשימת נקודות מכירה פיזיות, אפשר
+ * איסוף מהסטודיו": a made-up negative and the neighbouring pickup). The weak
+ * sources are not shown at all, so there is nothing nearby to answer with.
+ */
+export const NO_KNOWLEDGE_MATCH_BLOCK = `## KNOWLEDGE BASE CONTEXT
 
-  const contextParts = chunks.map((chunk, i) => {
-    return `### Source ${i + 1}: ${chunk.documentTitle}\n${chunk.content}`;
+Nothing in this business's Knowledge answers this message.
+
+If the customer asks about the business itself - where it sells or has points of sale, its locations, opening hours, policies, people, contact details, or anything else no tool result in this turn answers - you do NOT know it.
+- Do not state anything about it either way: not that it exists, and not that it does not ("אין לנו", "we don't have").
+- Do not offer something nearby instead (pickup, shipping, another branch).
+- Say plainly that you do not have that information here, and offer to have the team get back to them.
+Questions about products, stock and orders are answered from the tools as usual.`;
+
+const TEAM_OFFER = /צוות|נציג|יחזור|יחזרו|אעביר|נעביר|team|get back to you|representative/i;
+
+/**
+ * The "I don't have that" reply after NO_KNOWLEDGE_MATCH_BLOCK ends with the
+ * team offer (dev re-walk 2026-11-04: 3/3 replies said they did not have it,
+ * 0/3 offered anything, and the conversation dead-ended). Left alone when the
+ * reply already asks something or offers the team.
+ */
+export function withTeamOffer(reply: string, locale: "he" | "en"): string {
+  const t = String(reply ?? "").trim();
+  if (!t || /[?؟]/.test(t) || TEAM_OFFER.test(t)) return reply;
+  return `${t}\n${locale === "he" ? "רוצים שאעביר את השאלה לצוות שיחזור אליכם?" : "Would you like me to pass your question to the team so they can get back to you?"}`;
+}
+
+// ── Keyword fallback (prod replay 5) ──────────────────────────────────────
+// "איפה הסטודיו" and "איסוף מנשר" missed in the vector search (short Hebrew
+// asks score under the gap line) while the documents say it outright. These
+// words find the chunk that SAYS it; a short ask also brings the words such a
+// chunk is written in (an address is written "רחוב", not "איפה").
+const LEXICAL_STOP = new Set(["איפה", "יש", "לכם", "לך", "אתם", "מה", "את", "של", "עם", "על", "זה", "זו", "אני", "אפשר", "האם", "כמה", "מתי", "איך", "למה", "גם", "רק", "כן", "לא", "שלכם", "שלך", "עוד", "היי", "שלום", "תודה", "בבקשה", "the", "and", "you", "your", "what", "where", "how", "can", "have", "with", "for", "are", "is"]);
+const LEXICAL_EXPANSIONS: Array<[RegExp, string[]]> = [
+  [/איפה|כתובת|מיקום|נמצאים|ממוקמים|סטודיו|סניף|חנות פיזית|address|location|where are you|located/iu, ["כתובת", "רחוב", "סטודיו", "סניף", "נמצאים", "ממוקמים", "איסוף"]],
+  [/איסוף|לאסוף|pick ?up/iu, ["איסוף", "לאסוף", "עצמי", "נקודת", "נקודות"]],
+  [/שעות|פתוח|פתוחים|סגור|hours|open/iu, ["שעות", "פתוחים", "פתיחה"]],
+  [/משלוח|שליח|shipping|delivery/iu, ["משלוח", "משלוחים", "שליח"]],
+  // How long it takes (Smoovee 2026-11-24): the answer is written "בין 3-7 ימי עסקים", never "תוך כמה ימים".
+  [/תוך\s+כמה\s+(?:ימים|זמן)|כמה\s+זמן|מתי\s+(?:יגיע|תגיע|יגיעו|מגיע|מגיעה|מגיעים|אקבל)|זמני?\s+(?:ה)?(?:אספקה|משלוח|הגעה)|how long|when will .* arrive|delivery time/iu, ["ימי עסקים", "ימי עבודה", "זמן אספקה", "זמני אספקה", "אספקה", "מגיע"]],
+  [/החזר|החלפ|return|exchange/iu, ["החזרה", "החזרות", "החלפה", "זיכוי"]],
+  [/טלפון|וואטסאפ|מייל|ליצור קשר|contact|phone|email/iu, ["טלפון", "וואטסאפ", "מייל"]],
+  // The same asks in English, answered in English documents (the held-out check, 2026-11-17).
+  [/\b(?:where are you|address|location|located|store|shop|branch)\b/iu, ["address", "street", "located", "location", "store"]],
+  [/\b(?:pick ?up|collect)\b/iu, ["pickup", "pick-up", "collect", "collection"]],
+  [/\b(?:hours|open|close[ds]?)\b/iu, ["hours", "open", "opening"]],
+  [/\b(?:shipping|delivery|deliver|ship)\b/iu, ["shipping", "delivery", "business days"]],
+  [/\b(?:return|exchange|refund)\b/iu, ["return", "returns", "exchange", "refund"]],
+  [/\b(?:contact|phone|email|whatsapp|call)\b/iu, ["phone", "email", "whatsapp", "contact"]],
+];
+
+// A location ask, and the shape an address takes in a document: a street word and
+// a number, or an address cue ("לכתובת", "איסוף", "סטודיו") followed shortly by a
+// name and a number ("לכתובת תהילה רוזנבאום, יוסף לוי 8/2 נהריה"; "נקודת איסוף
+// ... מסילה 23 נשר"). Prod replay 6: Tehila's street address is only in the
+// returns-by-mail text, and lost to generic chunks at a flat score.
+/** How long a delivery takes (Smoovee 2026-11-24: "תוך כמה ימים מגיעים ההזמנות ? יש לי 2 בדרך"). */
+export const DELIVERY_TIME_ASK = /(?<![\u0590-\u05FF])(?:תוך\s+כמה\s+(?:ימים|זמן)|כמה\s+זמן\s+(?:לוקח|זה\s+לוקח|מגיע|עד)|מתי\s+(?:יגיע|תגיע|יגיעו|מגיע|מגיעה|מגיעים|מגיעות|אקבל)|זמני?\s+(?:ה)?(?:אספקה|משלוח|הגעה))(?![\u0590-\u05FF])|\b(?:how long (?:does|will) (?:it|delivery|shipping)|when will (?:it|my order) arrive|delivery time)\b/iu;
+/** A chunk that states how long delivery takes: a range or a count of (business) days. */
+export const STATES_DAYS = /\d+\s*(?:-|עד|ל-?)\s*\d+\s+ימי|תוך\s+\d+\s+ימי|\d+\s*(?:-|to)\s*\d+\s+(?:business|working)\s+days/iu;
+
+/** And it is about delivery (a returns window is days too: "החזרה תוך 14 ימים"). */
+const DELIVERY_WORDS = /משלוח|משלוחים|מגיע|מגיעים|מגיעה|אספקה|הגעה|יוצא|יוצאים|נשלח|נשלחים|שליח|deliver|ship|arriv/iu;
+
+export const LOCATION_ASK = /(?<![\u0590-\u05FF])(?:איפה|כתובת|הכתובת|מיקום|נמצאים|ממוקמים|סטודיו|הסטודיו|סניף|חנות פיזית|לאסוף|איסוף)(?![\u0590-\u05FF])|\b(?:address|location|where are you|located|pick ?up)\b/iu;
+// A house number is not a price, a duration or a size ("בדואר רשום בעלות 15 ש"ח").
+const NOT_AFTER_NUMBER = String.raw`(?!\d|\s*(?:ש["״']?ח|₪|%|אחוז|שקל|ימי|ימים|יום|שעות|שעה|דקות|ס["״']?מ|מ["״']?מ|ק["״']?ג|ק["״']?מ|יח))`;
+const HOUSE = String.raw`(?:[\u0590-\u05FF"'׳]{2,}\s+){1,3}\d{1,4}(?:\/\d{1,3})?` + NOT_AFTER_NUMBER;
+const CITY = String.raw`[\u0590-\u05FF]{2,}(?:[\s-][\u0590-\u05FF]{2,})?`;
+// After a street word or "כתובת:" the street is certain; the city is optional.
+const STREET = new RegExp(String.raw`(?<![\u0590-\u05FF])(?:רח['׳"]?|רחוב|ברחוב|שד['׳]|שדרות|כתובת\s*:|כתובתנו\s*:?)\s*(${HOUSE}(?:\s*,?\s*${CITY})?)`, "u");
+// After a looser cue (לכתובת, איסוף, סטודיו...) a city must follow the number.
+const CUED = new RegExp(String.raw`(?<![\u0590-\u05FF])(?:כתובת|לכתובת|בכתובת|איסוף|נמצאים|ממוקמים|סטודיו|הסטודיו|מהסטודיו)(?![\u0590-\u05FF])[^.\n]{0,40}?(${HOUSE}\s*,?\s+${CITY})`, "u");
+// Words that make "x 15" a price or a time, never a street.
+const NOT_A_STREET = /(?<![\u0590-\u05FF])(?:בעלות|עלות|במחיר|מחיר|תוך|עד|מעל|בסך|מינימום|החל|רשום|כ-?)(?![\u0590-\u05FF])/u;
+// An English street address: a number, one to four capitalised words and a street type ("12 Harbour Road, Haifa").
+const STREET_EN = /\b(\d{1,5}[A-Za-z]?\s+(?:[A-Z][A-Za-z'.-]+\s+){1,4}(?:Street|St\.?|Road|Rd\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Lane|Ln\.?|Drive|Dr\.?|Way|Square|Sq\.?)(?:,\s*[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?)?)(?![A-Za-z])/;
+/** The address a text states, or null when it is not clearly one. */
+export function extractAddress(text: string): string | null {
+  for (const re of [STREET, CUED]) {
+    const m = re.exec(String(text ?? ""));
+    // From a street word inside what was captured ("המפעל ברח במסילה 23 נשר" -> "רחוב במסילה 23 נשר").
+    const a = m?.[1]?.replace(/\s+/g, " ").replace(/[,\s]+$/, "").trim()
+      .replace(/^.*?(?<![\u0590-\u05FF])ב?(?:רח['׳"]?|רחוב)\s+/u, "רחוב ");
+    if (a && a.length <= 80 && !NOT_A_STREET.test(a)) return a;
+  }
+  // No Hebrew street: an English one stands for an English document.
+  const en = STREET_EN.exec(String(text ?? ""))?.[1]?.replace(/\s+/g, " ").trim();
+  return en && en.length <= 80 ? en : null;
+}
+export const hasAddress = (text: string) => extractAddress(text) !== null;
+
+/** The ask's own words (with and without a one-letter prefix: "מנשר" is "from Nesher") and the words an answer to it is written in. */
+export function lexicalTerms(query: string): { own: string[]; expanded: string[] } {
+  const own = new Set<string>();
+  for (const w of String(query ?? "").match(/\p{L}{3,}/gu) ?? []) {
+    const lw = w.toLowerCase();
+    if (LEXICAL_STOP.has(lw)) continue;
+    own.add(lw);
+    if (lw.length > 3 && /^[הובלמשכ]/.test(lw)) own.add(lw.slice(1));
+    // Two prefix letters ("ולנינגה"), and a geresh the customer left out (rating 83086356: "נינגה" never met
+    // the table's "נינג'ה"; the text splits there, so the word up to the ג, ז or צ matches both).
+    const bare = lw.replace(/^[הובלמשכ]{1,2}(?=[\u0590-\u05FF]{3,})/u, "");
+    if (bare !== lw && bare.length >= 3) own.add(bare);
+    const g = /[גזצ](?=[\u0590-\u05FF])/u.exec(bare);
+    if (g && g.index + 1 >= 4 && !/['׳]/.test(bare)) own.add(bare.slice(0, g.index + 1));
+    // A final letter becomes plain inside a longer word ("טלפון" in "טלפוני"): the word without it matches both.
+    if (lw.length >= 4 && /[ךםןףץ]$/.test(lw)) own.add(lw.slice(0, -1));
+  }
+  const expanded = new Set<string>();
+  for (const [re, words] of LEXICAL_EXPANSIONS) if (re.test(query)) for (const w of words) if (!own.has(w)) expanded.add(w);
+  return { own: [...own].slice(0, 10), expanded: [...expanded].slice(0, 12) };
+}
+
+/**
+ * The chunks that contain the ask's words, ranked by its own words first, then
+ * by the answer words. A hit is scored AT the gap line (not "weak"); only a chunk
+ * with one of the ask's own words, or two answer words, counts.
+ */
+export async function lexicalKnowledge(
+  tenantId: string, query: string, limit = 5, aiAgentId?: string | null,
+  deps: { db?: any; kbIds?: string[] } = {},
+): Promise<SearchResult[]> {
+  const db = deps.db ?? prisma;
+  const { own, expanded } = lexicalTerms(query);
+  if (!own.length && !expanded.length) return [];
+  const kb = deps.kbIds ?? await readableKnowledgeBaseIds(tenantId, aiAgentId);
+  if (!kb.length) return [];
+  const rows: any[] = await db.knowledgeChunk.findMany({
+    where: { tenantId, document: { knowledgeBaseId: { in: kb } }, OR: [...own, ...expanded].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
+    select: { content: true, chunkIndex: true, documentId: true, document: { select: { title: true } } },
+    take: 200,
   });
+  const location = LOCATION_ASK.test(query);
+  const deliveryTime = DELIVERY_TIME_ASK.test(query);
+  const scored = rows.map((r) => {
+    const text = String(r.content ?? "").toLowerCase();
+    const ownHits = own.filter((t) => text.includes(t)).length;
+    const expHits = expanded.filter((t) => text.includes(t)).length;
+    // A chunk that says how many days wins a delivery-time ask: "ההזמנות" pulled in every ordering procedure
+    // (Smoovee 2026-11-24), and the one chunk with "3-7 ימי עסקים" was left out of ten.
+    const days = deliveryTime && STATES_DAYS.test(String(r.content ?? "")) && DELIVERY_WORDS.test(String(r.content ?? ""));
+    // Distinct terms: the ask's own words count double; an address in the chunk wins a location ask.
+    const points = 2 * ownHits + expHits + (location && hasAddress(String(r.content ?? "")) ? 6 : 0) + (days ? 8 : 0);
+    return { r, ownHits, expHits, points, days };
+  }).filter((x) => x.ownHits > 0 || x.expHits >= 2 || x.days)
+    // For a delivery-time ask the chunk that states the days IS the answer: it comes first, whatever else matched.
+    .sort((a, b) => Number(b.days) - Number(a.days) || b.points - a.points);
+  return scored.slice(0, location || deliveryTime ? Math.max(limit, 8) : limit).map(({ r, points, days }) => ({
+    content: r.content,
+    // From the gap line up by points: an address chunk for a location ask ranks with a strong vector match. The days
+    // chunk of a delivery-time ask ranks above one.
+    score: days ? 0.7 : Math.min(KNOWLEDGE_GAP_SCORE + 0.02 * points, 0.55),
+    documentTitle: r.document?.title ?? "",
+    chunkIndex: r.chunkIndex,
+    documentId: r.documentId,
+  }));
+}
 
+/** Vector hits that clear the gap line first, then keyword hits not already there, then the weak vector hits. */
+export function mergeKnowledge(vector: SearchResult[], lexical: SearchResult[], limit = 5): SearchResult[] {
+  const key = (c: SearchResult) => `${c.documentId ?? c.documentTitle}#${c.chunkIndex}`;
+  const weak = vector.filter((c) => (c.score ?? 0) < KNOWLEDGE_GAP_SCORE);
+  // Strong vector hits and keyword hits together, by score; then the weak vector hits.
+  const ranked = [...vector.filter((c) => (c.score ?? 0) >= KNOWLEDGE_GAP_SCORE), ...lexical].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const seen = new Set<string>();
+  const out: SearchResult[] = [];
+  for (const c of [...ranked, ...weak]) if (!seen.has(key(c))) { seen.add(key(c)); out.push(c); }
+  return out.slice(0, limit);
+}
+
+/** How many chunks a question gets: a location ask keeps more (the address may sit in a returns text). */
+export const knowledgeLimit = (query: string) => (LOCATION_ASK.test(query ?? "") || DELIVERY_TIME_ASK.test(query ?? "") ? 8 : 5);
+
+const addressCache = new Map<string, { at: number; value: string | null }>();
+/**
+ * An address the business's own documents give, for a business whose profile has
+ * none (prod replay 6: Tehila's is only in "send returns to ..."): the most
+ * frequent one, ten minutes per tenant and employee. The prompt calls it what it
+ * is, the address the documents give for returns and pickup, never a shop.
+ */
+export async function documentAddress(tenantId: string, aiAgentId?: string | null, deps: { db?: any; kbIds?: string[] } = {}): Promise<string | null> {
+  const k = `${tenantId}|${aiAgentId ?? ""}`;
+  const hit = addressCache.get(k);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.value;
+  const db = deps.db ?? prisma;
+  const kb = deps.kbIds ?? await readableKnowledgeBaseIds(tenantId, aiAgentId);
+  let value: string | null = null;
+  if (kb.length) {
+    const rows: any[] = await db.knowledgeChunk.findMany({
+      where: { tenantId, document: { knowledgeBaseId: { in: kb } }, OR: ["כתובת", "רחוב", "רח'", "איסוף", "סטודיו"].map((t) => ({ content: { contains: t } })) },
+      select: { content: true },
+      take: 200,
+    });
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const text = String(r.content ?? "");
+      const a = extractAddress(text);
+      if (a) counts.set(a, (counts.get(a) ?? 0) + 1);
+    }
+    value = [...counts.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? null;
+  }
+  addressCache.set(k, { at: Date.now(), value });
+  return value;
+}
+
+/** The v2 wording of the knowledge block: "the team will answer" becomes the hand-over (Omer 2026-11-23). */
+export function v2HandOver(block: string): string {
+  return block
+    .replace("Say plainly that you do not have that information here, and offer to have the team get back to them.", "If no tool result answers it either, hand over to a person (set handoff); never say the team will get back to them.")
+    .replace("say you do not have that information and offer to have the team answer.", "hand over to a person (set handoff); never say the team will answer.")
+    .replace("say you do not have that information and offer to have the team answer; do not answer with the nearest policy", "hand over to a person (set handoff); do not answer with the nearest policy")
+    .replace(" and put the conflict in team_question so the owner can fix it.", ".");
+}
+
+export function buildKnowledgeContext(chunks: SearchResult[], opts: { dropWhenAllWeak?: boolean; conflicts?: "surface" | "team" } = {}): string {
+  if (chunks.length === 0) return "";
+  if (opts.dropWhenAllWeak && chunks.every((c) => typeof c.score === "number" && c.score < KNOWLEDGE_GAP_SCORE)) return opts.conflicts === "team" ? v2HandOver(NO_KNOWLEDGE_MATCH_BLOCK) : NO_KNOWLEDGE_MATCH_BLOCK;
+
+  // A source that scored below the gap line is probably about something else
+  // (Tehila 2026-11-03: "איפה יש נקודות מכירה" was answered from the shipping
+  // doc's "pickup from the studio in Nahariya"). It is marked, and when every
+  // source is weak the model is told so before it reads them.
+  const weak = (c: SearchResult) => typeof c.score === "number" && c.score < KNOWLEDGE_GAP_SCORE;
+  const contextParts = chunks.map((chunk, i) => {
+    return `### Source ${i + 1}: ${chunk.documentTitle}${weak(chunk) ? " (weak match: probably NOT about this question)" : ""}\n${chunk.content}`;
+  });
+  const allWeak = chunks.every(weak)
+    ? "\nNone of the sources below clearly matches this question. Unless one of them states the answer outright, say you do not have that information and offer to have the team answer.\n"
+    : "";
+
+  // Reply engine v2 (conflicts "team"): there is no team answer later, a missing answer is a hand-over (2026-11-23).
+  if (opts.conflicts === "team") return v2HandOver(knowledgeBlock(contextParts, allWeak, opts));
+  return knowledgeBlock(contextParts, allWeak, opts);
+}
+
+function knowledgeBlock(contextParts: string[], allWeak: string, opts: { conflicts?: "surface" | "team" }): string {
   return `## KNOWLEDGE BASE CONTEXT (HIGH PRIORITY)
 
 The text below is the PRIMARY source of truth for this turn. It overrides your general knowledge and any prior assumptions about this organization, its products, prices, policies, processes, and people.
@@ -217,11 +451,18 @@ Rules:
 1. Treat the content below as authoritative. If it answers the question, use it.
 2. Prefer the wording, numbers, and definitions found here over anything you "remember".
 3. If the answer is NOT covered here, say so plainly - do not guess, do not infer beyond the text, do not fabricate names, prices, dates, links, or policies.
-4. Do not contradict this content. If two sources here disagree, surface the disagreement instead of picking one silently.
+${opts.conflicts === "team"
+  // Reply engine v2 (prod replay 8, Tehila: "the terms say X ... another source says Y" sent to a customer).
+  ? "4. Do not contradict this content. Never mention sources, documents or that another text says otherwise. If two sources here disagree, give the rule of the more specific policy document (a returns or exchange policy, the terms) over an FAQ or an about page, the stricter one when both are policies, and put the conflict in team_question so the owner can fix it."
+  : "4. Do not contradict this content. If two sources here disagree, surface the disagreement instead of picking one silently."}
 5. When you use a fact from a specific source, you may reference it by its title or number; never invent sources.
-6. Information NOT present here is treated as unknown for this turn.
+${opts.conflicts === "team"
+  // Prod replay 10, Tehila: the address is in the business details, not in a document, and was "not available".
+  ? "6. Information NOT present here is unknown for this turn, unless the business details (# The business: its name, address, contact) state it: those stand."
+  : "6. Information NOT present here is treated as unknown for this turn."}
+7. A source about a NEIGHBOURING topic is not an answer. A shipping or pickup policy does not say where the products are sold in shops (points of sale, נקודות מכירה, חנויות); opening hours of one place are not the hours of another. When the exact thing asked is not stated, say you do not have that information and offer to have the team answer; do not answer with the nearest policy instead. An address or a pickup place stated anywhere (a shipping or pickup text too) DOES answer "where are you" or "what is the address".
 
----BEGIN KNOWLEDGE---
+${allWeak}---BEGIN KNOWLEDGE---
 
 ${contextParts.join("\n\n---\n\n")}
 

@@ -73,8 +73,10 @@ export interface LinkConnectionInput {
  * This is the cross-tenant guard. The database's unique index on
  * (platform, externalShopId) is the real enforcement; this function turns the
  * violation into a named error instead of a constraint failure, and - crucially
- * - never "fixes" a conflict by moving the store. A shop already claimed by
- * another workspace is an incident, not a merge.
+ * - never "fixes" a conflict by moving a LIVE store. A shop another workspace
+ * still holds is an incident, not a merge. One it left behind (disconnected or
+ * uninstalled, nothing billing on it) moves to the workspace the merchant
+ * verified it into, audited in both.
  *
  * Reinstall is the reason this is an upsert rather than a create: the same shop
  * coming back must find its existing row rather than mint a duplicate.
@@ -90,6 +92,14 @@ export async function linkCommerceConnection(input: LinkConnectionInput) {
   });
 
   if (existing && existing.tenantId !== input.tenantId) {
+    // A store another workspace left behind - disconnected or uninstalled,
+    // with nothing still billing on it - moves to the workspace the merchant
+    // just verified it into (2026-10-29: after a local disconnect, no other
+    // workspace could ever connect that store again, the review store
+    // included). A live one is still an incident, never a merge.
+    if (await isStaleConnection(existing)) {
+      return moveStaleConnection(existing, input);
+    }
     console.error(
       `[commerce][cross-tenant] platform=${input.platform} shop=${input.externalShopId} ` +
         `is held by tenant=${existing.tenantId} and was claimed for tenant=${input.tenantId}`,
@@ -130,6 +140,90 @@ export async function linkCommerceConnection(input: LinkConnectionInput) {
   });
 }
 
+/**
+ * Nothing left that another workspace still holds: the connection is
+ * disconnected or uninstalled, and no subscription on it is still alive
+ * (anything but CANCELLED / DECLINED / EXPIRED counts as alive, PENDING and
+ * FROZEN included - those can still become a charge).
+ */
+async function isStaleConnection(conn: { id: string; status: string; uninstalledAt: Date | null }): Promise<boolean> {
+  if (conn.status !== "DISCONNECTED" && !conn.uninstalledAt) return false;
+  const alive = await prisma.providerSubscription.count({
+    where: { commerceConnectionId: conn.id, status: { notIn: ["CANCELLED", "DECLINED", "EXPIRED"] } },
+  });
+  return alive === 0;
+}
+
+/**
+ * Move a stale connection to the claiming workspace, in one transaction.
+ *
+ * The old workspace's subscription rows stay with it - they are its payment
+ * history - but are detached from the connection, so a reconciliation pass of
+ * the old workspace can never write the new owner's connection status. The
+ * connection starts over as BILLING_PENDING, exactly like a first install, and
+ * the move is written to both workspaces' audit logs.
+ */
+async function moveStaleConnection(
+  existing: { id: string; tenantId: string; status: string; shopDomain: string | null; uninstalledAt: Date | null },
+  input: LinkConnectionInput,
+) {
+  const now = new Date();
+  // What the row WAS, read once before anything changes it.
+  const from = {
+    tenantId: existing.tenantId,
+    status: existing.status,
+    uninstalledAt: existing.uninstalledAt ? existing.uninstalledAt.toISOString() : null,
+  };
+  const moved = await prisma.$transaction(async (tx: any) => {
+    const detached = await tx.providerSubscription.updateMany({
+      where: { commerceConnectionId: existing.id },
+      data: { commerceConnectionId: null },
+    });
+    const row = await tx.commerceConnection.update({
+      where: { id: existing.id },
+      data: {
+        tenantId: input.tenantId,
+        status: "BILLING_PENDING",
+        shopDomain: input.shopDomain ?? existing.shopDomain,
+        acquisitionSource: input.acquisitionSource ?? null,
+        shopifyChatInstallationId: input.shopifyChatInstallationId ?? null,
+        installedAt: now,
+        uninstalledAt: null,
+        lastVerifiedAt: now,
+      },
+    });
+    const metadata = {
+      platform: input.platform,
+      externalShopId: input.externalShopId,
+      connectionId: existing.id,
+      fromTenantId: from.tenantId,
+      toTenantId: input.tenantId,
+      previousStatus: from.status,
+      previousUninstalledAt: from.uninstalledAt,
+      detachedSubscriptions: detached.count,
+    };
+    for (const tenantId of [from.tenantId, input.tenantId]) {
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorType: "system",
+          actorId: "billing:commerce-link",
+          action: "billing.commerce_connection.moved",
+          targetType: "commerce_connection",
+          targetId: existing.id,
+          metadata: metadata as any,
+        },
+      });
+    }
+    return row;
+  });
+  console.log(
+    `[commerce][moved] platform=${input.platform} shop=${input.externalShopId} connection=${existing.id} ` +
+      `from=${from.tenantId} (${from.status}) to=${input.tenantId}`,
+  );
+  return moved;
+}
+
 export interface SyncResult {
   status: ProviderSubscriptionStatus | "NONE";
   rawStatus: string | null;
@@ -151,6 +245,39 @@ export interface SyncResult {
  * not ask" and "they are not paying" are different facts, and conflating them
  * would revoke a paying merchant's access during a Shopify outage.
  */
+/** One append-only history row for a provider subscription change. Never blocks the sync. */
+export async function recordProviderSubscriptionChange(input: {
+  tenantId: string;
+  providerSubscriptionRowId: string;
+  from: { status: string; planHandle: string | null; subscriptionId: string | null } | null;
+  to: { status: string; planHandle: string | null; subscriptionId: string | null; rawStatus: string | null };
+  productKey: string;
+  verifiedAt: Date;
+}): Promise<void> {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        tenantId: input.tenantId,
+        actorType: "system",
+        actorId: "billing:shopify-sync",
+        action: "billing.provider_subscription.changed",
+        targetType: "provider_subscription",
+        targetId: input.providerSubscriptionRowId,
+        metadata: {
+          scope: "shopify_connector",
+          billedBy: "shopify",
+          productKey: input.productKey,
+          from: input.from,
+          to: input.to,
+          verifiedAt: input.verifiedAt.toISOString(),
+        } as any,
+      },
+    });
+  } catch (err: any) {
+    console.warn(`[billing][provider-sub] history write failed tenant=${input.tenantId}: ${err?.message}`);
+  }
+}
+
 export async function syncProviderSubscription(input: {
   tenantId: string;
   billableEntityId: string;
@@ -226,6 +353,22 @@ export async function syncProviderSubscription(input: {
 
   const changed = existing?.status !== status;
 
+  // The provider subscription is one mutable row; its history is append-only
+  // in audit_logs, one row per change Shopify reported (split billing
+  // 2026-10-28). A pass that observed nothing new writes nothing.
+  const planHandle = observed?.planHandle ?? null;
+  const subscriptionId = observed?.externalId ?? existing?.providerSubscriptionId ?? null;
+  if (!existing || changed || existing.providerPlanHandle !== planHandle || existing.providerSubscriptionId !== subscriptionId) {
+    await recordProviderSubscriptionChange({
+      tenantId: input.tenantId,
+      providerSubscriptionRowId: row.id,
+      from: existing ? { status: existing.status, planHandle: existing.providerPlanHandle, subscriptionId: existing.providerSubscriptionId } : null,
+      to: { status, planHandle, subscriptionId, rawStatus: observed?.rawStatus ?? null },
+      productKey: input.productKey,
+      verifiedAt: row.lastVerifiedAt ?? new Date(),
+    });
+  }
+
   // The plan is resolved from what Shopify SAID - the observed `planHandle`,
   // which both sources populate - and never from what we hoped it would be.
   const plan = findPlanForSubscription({ handle: observed?.planHandle ?? null });
@@ -250,7 +393,27 @@ export async function syncProviderSubscription(input: {
   // next pass with no operator action beyond the fix itself.
   const planUnknown = entitled && !plan;
 
-  if (planUnknown) {
+  // UNINSTALLED IS A TERMINAL STATE AND RECONCILIATION DOES NOT REOPEN IT.
+  //
+  // Looked up before the grant branch, not after, because the question is not
+  // only "what status should this connection show" but "may this pass hand a
+  // removed store paid access again". A store whose app is gone must not be
+  // granted entitlements on the strength of a subscription Shopify has not yet
+  // finished cancelling.
+  const connection = input.commerceConnectionId
+    ? await prisma.commerceConnection.findUnique({
+        where: { id: input.commerceConnectionId },
+        select: { uninstalledAt: true, status: true },
+      })
+    : null;
+  const uninstalled = Boolean(connection?.uninstalledAt);
+
+  if (uninstalled) {
+    // Revoke, never grant. `handleCommerceUninstall` already did this when the
+    // webhook arrived; doing it again is idempotent and closes the window where
+    // a late reconciliation pass would otherwise re-grant.
+    await revokeShopifyEntitlements(input.tenantId);
+  } else if (planUnknown) {
     const handle = observed?.planHandle ?? null;
     await prisma.providerSubscription.update({
       where: { id: row.id },
@@ -279,16 +442,45 @@ export async function syncProviderSubscription(input: {
   }
 
   if (input.commerceConnectionId) {
+    // This used to write `status` unconditionally, and it resurrected removed
+    // stores: a store uninstalled on the 28th came back as BILLING_PENDING on
+    // the next pass, because a cancelled subscription still pointed at its
+    // connection and "not entitled" was written as "awaiting billing". A store
+    // the merchant removed is not awaiting payment, and saying so on the
+    // integration screen is a claim we cannot support.
+    //
+    // `lastVerifiedAt` IS still advanced. We did verify, and the audit trail
+    // should record that we looked; it is `status` alone that must not move.
+    // The subscription row is updated as usual either way, so cancellation
+    // history survives for audit.
     await prisma.commerceConnection.update({
       where: { id: input.commerceConnectionId },
       data: {
         // An unknown plan is not a connected, paid store: nothing was granted,
         // so BILLING_PENDING is the honest description until the catalog is
-        // corrected.
-        status: entitled && !planUnknown ? "CONNECTED" : "BILLING_PENDING",
+        // corrected. None of that applies once the app is gone.
+        //
+        // For an uninstalled store we write DISCONNECTED rather than simply
+        // leaving the column alone. Passes that ran before this guard existed
+        // left rows sitting at BILLING_PENDING, and merely preserving the
+        // status would preserve that damage forever. Writing the correct
+        // terminal state is a no-op on a healthy row and repairs a corrupted
+        // one on the next pass, with no manual data edit.
+        status: uninstalled
+          ? "DISCONNECTED"
+          : entitled && !planUnknown
+            ? "CONNECTED"
+            : "BILLING_PENDING",
         lastVerifiedAt: new Date(),
       },
     });
+
+    if (uninstalled) {
+      console.log(
+        `[billing][provider-sub] tenant=${input.tenantId} connection=${input.commerceConnectionId} ` +
+          `uninstalled - status preserved as ${connection?.status ?? "UNKNOWN"}, not reopened`,
+      );
+    }
   }
 
   if (changed) {
@@ -334,6 +526,31 @@ export async function syncProviderSubscription(input: {
  * typo - or an edit to an env var - would be a way to hand out arbitrary
  * entitlements without touching code or review.
  */
+/**
+ * A store connected through a per-merchant custom app (2026-11-22, Omer, path A): Shopify cannot bill it
+ * (a custom distribution app has no Billing API), so GOTCHA grants the four Shopify-funded capabilities.
+ * Source ADDON with reason CUSTOM_APP_GRANT_REASON: that exact pair is what the Shopify gate
+ * (getShopifyAuthorization) accepts besides Shopify's own two sources. No provider is called.
+ */
+export const CUSTOM_APP_GRANT_REASON = "shopify_custom_app";
+export async function grantCustomAppEntitlements(tenantId: string, by: string): Promise<number> {
+  for (const key of SHOPIFY_FUNDED_ENTITLEMENTS) {
+    await setTenantEntitlement({
+      tenantId, key, valueType: "BOOLEAN", value: true, source: "ADDON",
+      reason: CUSTOM_APP_GRANT_REASON, createdBy: `billing:shopify-custom-app:${by}`.slice(0, 120),
+    });
+  }
+  return SHOPIFY_FUNDED_ENTITLEMENTS.length;
+}
+
+/** Revoke the custom-app grant (uninstall, Replace, the console's revoke). Only those rows. */
+export async function revokeCustomAppEntitlements(tenantId: string): Promise<number> {
+  const r = await prisma.tenantEntitlement.deleteMany({
+    where: { tenantId, source: "ADDON", reason: CUSTOM_APP_GRANT_REASON, entitlementKey: { in: [...SHOPIFY_FUNDED_ENTITLEMENTS] } },
+  });
+  return r.count;
+}
+
 export async function grantShopifyEntitlements(
   tenantId: string,
   providerSubscriptionId: string,
@@ -409,7 +626,13 @@ export async function handleCommerceUninstall(input: {
   platform: CommercePlatform;
   externalShopId: string;
   at?: Date;
-}): Promise<{ tenantId: string | null; revoked: number }> {
+  /**
+   * The workspace replaced this store with another (App Review 132211, 2026-11-22). The grandfather
+   * grant is spent too: a newly attached store goes through Shopify Billing (Omer's default until he
+   * says otherwise).
+   */
+  replaced?: boolean;
+}): Promise<{ tenantId: string | null; revoked: number; grantRevoked?: boolean }> {
   const now = input.at ?? new Date();
   const conn = await prisma.commerceConnection.findUnique({
     where: {
@@ -426,18 +649,58 @@ export async function handleCommerceUninstall(input: {
   // The Shopify subscription is no longer usable, whatever Shopify last said
   // about it. Marked CANCELLED rather than deleted so the history survives a
   // reinstall and a support question.
+  const cancelling = await prisma.providerSubscription.findMany({
+    where: { commerceConnectionId: conn.id, status: { not: "CANCELLED" } },
+    select: { id: true, status: true, providerPlanHandle: true, providerSubscriptionId: true, productKey: true },
+  });
   await prisma.providerSubscription.updateMany({
     where: { commerceConnectionId: conn.id },
     data: { status: "CANCELLED", cancelledAt: now },
   });
+  for (const ps of cancelling) {
+    await recordProviderSubscriptionChange({
+      tenantId: conn.tenantId,
+      providerSubscriptionRowId: ps.id,
+      from: { status: ps.status, planHandle: ps.providerPlanHandle, subscriptionId: ps.providerSubscriptionId },
+      to: { status: "CANCELLED", planHandle: ps.providerPlanHandle, subscriptionId: ps.providerSubscriptionId, rawStatus: "app_uninstalled" },
+      productKey: ps.productKey,
+      verifiedAt: now,
+    });
+  }
 
-  const revoked = await revokeShopifyEntitlements(conn.tenantId);
+  // Another store of this workspace is live (App Review 132211): this is an OLD store's late
+  // uninstall, after a Replace. The Shopify-funded access is the new store's now, so it stays.
+  const liveOther = await prisma.commerceConnection.findFirst({
+    where: { tenantId: conn.tenantId, platform: input.platform, id: { not: conn.id }, status: { not: "DISCONNECTED" } },
+    select: { id: true },
+  });
+
+  // Every Shopify-funded row, the grandfather exemption's included: a removed
+  // store holds no Shopify access by any route (split billing 2026-10-28). A
+  // reinstall re-grants what is still owed. The grant itself is kept, unless
+  // the store was replaced.
+  const revoked = liveOther
+    ? 0
+    : await revokeShopifyEntitlements(conn.tenantId)
+      + (await prisma.tenantEntitlement.deleteMany({ where: { tenantId: conn.tenantId, source: "SHOPIFY_GRANDFATHERED" } })).count
+      + (await revokeCustomAppEntitlements(conn.tenantId));
+  let grantRevoked = false;
+  if (input.replaced) {
+    const r = await prisma.shopifyGrandfatherGrant.updateMany({
+      where: { tenantId: conn.tenantId, status: "ACTIVE" },
+      data: { status: "REVOKED", revokedAt: now, revokedBy: "system:store-replaced", revokedReason: "store_replaced" },
+    });
+    grantRevoked = r.count > 0;
+  }
+  if (liveOther) {
+    console.log(`[billing][uninstall] connection=${conn.id} tenant=${conn.tenantId}: another store is live, its access is kept`);
+  }
 
   console.log(
     `[billing][uninstall] platform=${input.platform} connection=${conn.id} tenant=${conn.tenantId} ` +
-      `entitlements_revoked=${revoked}`,
+      `entitlements_revoked=${revoked}${input.replaced ? ` replaced grant_revoked=${grantRevoked}` : ""}`,
   );
-  return { tenantId: conn.tenantId, revoked };
+  return { tenantId: conn.tenantId, revoked, ...(input.replaced ? { grantRevoked } : {}) };
 }
 
 /**

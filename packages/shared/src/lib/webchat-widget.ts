@@ -25,6 +25,9 @@ import { effectivePoweredBy } from "./powered-by";
 
 export const WEBCHAT_CHANNEL = "WEBCHAT" as const;
 
+export const WEBCHAT_NAME_SOURCES = ["employee", "custom"] as const;
+export type WebchatNameSource = (typeof WEBCHAT_NAME_SOURCES)[number];
+
 /** Where the widget's launcher sits, kept for the legacy flat settings. */
 export type WebchatPosition = "right" | "left";
 
@@ -44,6 +47,15 @@ export interface WebchatConfig {
   };
   /** The shared experience block - the same one the storefront widget uses. */
   ux: ShopifyChatUx;
+  /**
+   * Where the header's name comes from (2026-10-24):
+   *   "employee" - the AI employee the automation routes the web chat to, so
+   *                changing who answers changes the name;
+   *   "custom"   - ux.welcome.assistantName, typed by the merchant.
+   * A widget saved before this field reads as "custom" (it kept the name it
+   * had); a widget never configured reads as "employee". No row is rewritten.
+   */
+  nameSource: WebchatNameSource;
   behaviour: {
     /** Offer "talk to a person" in the composer footer. */
     allowHumanHandoff: boolean;
@@ -65,6 +77,12 @@ export const MAX_PROMOTION_COUPONS = 5;
 export interface WebchatCommerce {
   productMessagingEnabled: boolean;
   addToCartEnabled: boolean;
+  /**
+   * After the customer chose a product, the AI may suggest what goes with it:
+   * the store's own cross-sells and upsells, else in-stock products from the
+   * same category, as cards. Cards only, so it needs productMessagingEnabled.
+   */
+  suggestComplementary: boolean;
   /** The store coupons the merchant chose to show (Woo coupon ids). Nothing shows without a choice. */
   promotions: { couponIds: string[] };
 }
@@ -80,6 +98,7 @@ export function normalizeWebchatCommerce(raw: unknown, base: WebchatCommerce = d
     productMessagingEnabled,
     // Add to cart lives on a product card: no cards, no cart.
     addToCartEnabled: productMessagingEnabled && bool(s.addToCartEnabled, base.addToCartEnabled),
+    suggestComplementary: productMessagingEnabled && bool(s.suggestComplementary, base.suggestComplementary),
     promotions: { couponIds: ids },
   };
 }
@@ -131,10 +150,85 @@ export function defaultWebchatConfig(): WebchatConfig {
       showPoweredBy: true,
     },
     ux: defaultShopifyChatUx(),
-    behaviour: { allowHumanHandoff: true },
+    nameSource: "employee",
+    // The "talk to a person" button is opt-in (Omer, 2026-10-26): unset is off.
+    // The employee's own handoff in the conversation (escalate_to_human) is not this.
+    behaviour: { allowHumanHandoff: false },
     offline: { message: "We are away right now. Leave a message and we will get back to you." },
-    commerce: { productMessagingEnabled: false, addToCartEnabled: false, promotions: { couponIds: [] } },
+    // Product cards on unless the merchant turned them off (2026-11-24, Omer); still shown only with a connected store.
+    // Add to cart and the add-ons stay off until chosen.
+    commerce: { productMessagingEnabled: true, addToCartEnabled: false, suggestComplementary: false, promotions: { couponIds: [] } },
   };
+}
+
+/**
+ * The widget's own copy in the workspace's language (2026-10-25: onboarding
+ * created a Hebrew workspace's widget with every text in English, and the
+ * first Settings save stored that English for good).
+ *
+ * Only what the merchant reads as "my widget's words": the name, the welcome,
+ * the three questions, the offline line and the teaser. English is the
+ * built-in default, so it has no entry here.
+ */
+export const WEBCHAT_COPY: Record<"he", {
+  displayName: string; channelName: string;
+  welcome: { title: string; subtitle: string; assistantName: string; suggestedQuestions: string[] };
+  proactive: { title: string; message: string; actionLabel: string };
+  offline: string;
+}> = {
+  he: {
+    displayName: "\u05e6'\u05d0\u05d8 \u05d1\u05d0\u05ea\u05e8",
+    channelName: "\u05e6'\u05d0\u05d8 \u05d1\u05d0\u05ea\u05e8",
+    welcome: {
+      title: "\u05d1\u05de\u05d4 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05e2\u05d6\u05d5\u05e8?",
+      subtitle: "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05e9\u05d0\u05d5\u05dc \u05d0\u05d5\u05ea\u05e0\u05d5 \u05db\u05dc \u05d3\u05d1\u05e8 \u05e2\u05dc \u05d4\u05de\u05d5\u05e6\u05e8\u05d9\u05dd, \u05d5\u05e0\u05e2\u05d6\u05d5\u05e8 \u05dc\u05d1\u05d7\u05d5\u05e8.",
+      assistantName: "\u05e6\u05d5\u05d5\u05ea \u05d4\u05d7\u05e0\u05d5\u05ea",
+      suggestedQuestions: [
+        "\u05d0\u05d9\u05d6\u05d4 \u05de\u05d5\u05e6\u05e8 \u05de\u05ea\u05d0\u05d9\u05dd \u05dc\u05d9?",
+        "\u05d0\u05e4\u05e9\u05e8 \u05d4\u05de\u05dc\u05e6\u05d4 \u05e2\u05dc \u05de\u05e9\u05d4\u05d5 \u05e9\u05d9\u05ea\u05d0\u05d9\u05dd \u05dc\u05d9?",
+        "\u05de\u05d4 \u05d9\u05e9 \u05db\u05e8\u05d2\u05e2 \u05d1\u05de\u05dc\u05d0\u05d9?",
+      ],
+    },
+    proactive: {
+      title: "\u05d9\u05e9 \u05e9\u05d0\u05dc\u05d4?",
+      message: "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05e9\u05d0\u05d5\u05dc \u05d0\u05d5\u05ea\u05e0\u05d5 \u05e2\u05dc \u05db\u05dc \u05de\u05d5\u05e6\u05e8 \u05e9\u05de\u05e2\u05e0\u05d9\u05d9\u05df \u05d0\u05ea\u05db\u05dd.",
+      actionLabel: "\u05dc\u05e9\u05d9\u05d7\u05d4 \u05d0\u05d9\u05ea\u05e0\u05d5",
+    },
+    offline: "\u05d0\u05e0\u05d7\u05e0\u05d5 \u05dc\u05d0 \u05d6\u05de\u05d9\u05e0\u05d9\u05dd \u05db\u05e8\u05d2\u05e2. \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e9\u05d0\u05d9\u05e8 \u05d4\u05d5\u05d3\u05e2\u05d4 \u05d5\u05e0\u05d7\u05d6\u05d5\u05e8 \u05d1\u05d4\u05e7\u05d3\u05dd.",
+  },
+};
+
+/**
+ * The credentials a new widget is created with: its copy in the workspace's
+ * language, and nothing else (every other field keeps its default). English,
+ * or any other locale: `{}`, exactly as before. Carries `v: 2` so it is never
+ * read as a legacy blob, and `nameSource: "employee"` because a non-empty
+ * stored blob without one reads as "custom".
+ */
+export function webchatSeedConfig(locale: unknown): Record<string, unknown> {
+  const c = locale === "he" ? WEBCHAT_COPY.he : null;
+  if (!c) return {};
+  return {
+    v: 2,
+    nameSource: "employee",
+    displayName: c.displayName,
+    ux: { welcome: { ...c.welcome, suggestedQuestions: [...c.welcome.suggestedQuestions] }, proactive: { ...c.proactive } },
+    offline: { message: c.offline },
+  };
+}
+
+/**
+ * The one-click "my widget's words in Hebrew": a patch over the CURRENT
+ * config that sets only the copy fields above. Appearance, hero, logo,
+ * commerce, behaviour and the name source are left exactly as they are.
+ */
+export function webchatCopyResetPatch(current: WebchatConfig, locale: "he"): WebchatConfig {
+  const c = WEBCHAT_COPY[locale];
+  return normalizeWebchatConfig({
+    displayName: c.displayName,
+    ux: { ...current.ux, welcome: { ...current.ux.welcome, ...c.welcome }, proactive: { ...current.ux.proactive, ...c.proactive } },
+    offline: { message: c.offline },
+  }, current);
 }
 
 /**
@@ -177,6 +271,8 @@ export function migrateLegacyWebchat(
 
   return {
     ...base,
+    // A legacy widget was configured, its name included.
+    nameSource: "custom",
     appearance: {
       ...base.appearance,
       primaryColor: primary,
@@ -212,7 +308,8 @@ export function migrateLegacyWebchat(
  * refuses to load because of a stray field is worse than one that falls
  * back to a sane default.
  */
-export function normalizeWebchatConfig(raw: unknown, base = defaultWebchatConfig()): WebchatConfig {
+export function normalizeWebchatConfig(raw: unknown, current?: WebchatConfig): WebchatConfig {
+  const base = current ?? defaultWebchatConfig();
   if (isLegacyWebchatSettings(raw)) {
     return migrateLegacyWebchat(raw as LegacyWebchatSettings, base);
   }
@@ -235,6 +332,10 @@ export function normalizeWebchatConfig(raw: unknown, base = defaultWebchatConfig
       showPoweredBy: effectivePoweredBy(a.showPoweredBy, base.appearance.showPoweredBy),
     },
     ux: normalizeShopifyChatUx(s.ux, base.ux),
+    // Absent from a patch over the current config: unchanged. Absent from a
+    // stored widget: configured before the field = "custom", never configured
+    // ({}) = "employee".
+    nameSource: oneOf(s.nameSource, WEBCHAT_NAME_SOURCES, current ? current.nameSource : Object.keys(s).length ? "custom" : base.nameSource),
     behaviour: { allowHumanHandoff: bool(b.allowHumanHandoff, base.behaviour.allowHumanHandoff) },
     offline: { message: text(o.message, 300, base.offline.message) },
     commerce: normalizeWebchatCommerce(s.commerce, base.commerce),
@@ -259,7 +360,7 @@ export function publicWebchatConfig(
   appearance: Record<string, unknown>;
   welcome: Record<string, unknown>;
   offline: Record<string, unknown>;
-  features: { humanHandoff: boolean; productMessaging: boolean; addToCart: boolean };
+  features: { humanHandoff: boolean; productMessaging: boolean; addToCart: boolean; waHandoffMode?: "phone" | "code" | "off" };
   ux: ReturnType<typeof publicUx>;
 } {
   return {

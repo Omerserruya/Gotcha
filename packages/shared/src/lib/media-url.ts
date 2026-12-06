@@ -49,6 +49,32 @@ export function presentMediaUrl<T extends string | null | undefined>(
   return `/api/conversations/${encodeURIComponent(ids.conversationId)}/messages/${encodeURIComponent(ids.messageId)}/media/${name}`;
 }
 
+/** A chat visitor's link to a message's image lasts this long; the widget reads its messages again for a fresh one. */
+export const VISITOR_MEDIA_TTL_SECONDS = 24 * 3600;
+const PRESENTED_ROUTE = /^\/api\/conversations\/[^/]+\/messages\/[^/]+\/media\/([^/?#]+)$/;
+
+/**
+ * The link a website or Shopify chat visitor gets for a message's media (2026-12-02, widget images), relative to the
+ * API origin the widget already calls: a stored upload (stored "/api/uploads/<name>" or the inbox's presented
+ * per-message route) becomes the short-lived signed path for THAT message, so the visitor never gets the public
+ * uploads path or a logged-in route; another https link passes as it is; anything else, or no signing key, is null.
+ */
+export function visitorMediaUrl(m: { id?: string | null; mediaUrl?: string | null }, tenantId: string | null | undefined, now?: number): string | null {
+  const raw = typeof m?.mediaUrl === "string" ? m.mediaUrl : "";
+  if (!raw) return null;
+  const presented = PRESENTED_ROUTE.exec(raw)?.[1] ?? null;
+  const stored = storedUploadName(raw) ?? (presented && STORED_UPLOAD_NAME.test(presented) ? presented : null);
+  if (stored) {
+    if (!m.id || !tenantId) return null;
+    try {
+      return signedMediaPath(m.id, signMediaUrl({ messageId: m.id, tenantId, ttlSeconds: VISITOR_MEDIA_TTL_SECONDS, now }));
+    } catch {
+      return null;
+    }
+  }
+  return /^https:\/\//i.test(raw) ? raw : null;
+}
+
 /** The public signed path for one message's media. */
 export function signedMediaPath(messageId: string, signed: { exp: number; sig: string }): string {
   return `/api/media/s/${encodeURIComponent(messageId)}?exp=${signed.exp}&sig=${signed.sig}`;

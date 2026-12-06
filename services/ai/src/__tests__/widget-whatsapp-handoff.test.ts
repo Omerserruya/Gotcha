@@ -39,6 +39,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     authenticate: (req: any, _r: any, n: any) => { req.user = { userId: "u1" }; n(); },
     resolveTenant: (req: any, _r: any, n: any) => { req.tenantId = "T"; n(); },
     requireActiveTenant: () => (_q: any, _r: any, n: any) => n(),
+    requireOnboardingOrActiveTenant: () => (_q: any, _r: any, n: any) => n(),
     requirePermission: () => (_q: any, _r: any, n: any) => n(),
     getRedis: () => ({
       get: async (k: string) => H.kv.get(k) ?? null,
@@ -54,12 +55,21 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       conversation: { findUnique: async (a: any) => H.conversations.find((c) => c.id === a.where.id) ?? null },
       message: { create: async (a: any) => { H.created.push(a.data); return { id: "m1", ...a.data }; } },
       flowCanvas: { findUnique: async () => null },
+      // "Leave your number" (W2): no template made here.
+      messageTemplate: { findMany: async () => [] },
       businessProfile: { findUnique: async (a: any) => (a.where.tenantId === "T" ? H.profile : null) },
       tenant: { findUnique: async (a: any) => (a.where.id === "T" ? { name: "Workspace T" } : null) },
       shopifyChatInstallation: { findMany: async () => [] },
       $executeRaw: async () => 1,
     },
   };
+});
+
+// message.inbound (mobile push): the real rule decides, the queue publish is spied.
+const INBOUND = vi.hoisted(() => ({ calls: [] as any[] }));
+vi.mock("@chatcenter/shared/src/lib/notifications/inbound-push", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return { ...actual, emitInboundMessage: (input: any) => { const queued = actual.shouldEmitInbound(input.conversation); INBOUND.calls.push({ input, queued }); return queued; } };
 });
 
 import { normalizeWebchatConfig, findHandoffRef, newHandoffRef, HANDOFF_REF_ALPHABET, waMeDigits, handoffMessage } from "@chatcenter/shared";
@@ -153,11 +163,14 @@ describe("★ POST /whatsapp-handoff", () => {
 describe("settings", () => {
   it("lists the numbers with why one cannot take it", async () => {
     const d = (await request(app()).get("/api/website-widget")).body.data;
+    // Each with whether it can send the "leave your number" template (W2): none made here.
+    const none = { template: "missing", templateReason: null, paymentBlocked: false, ready: false };
     expect(d.whatsappNumbers).toEqual([
-      { channelId: "wa_1", name: "WA wa_1", phone: "+972 52-555-1234", available: true },
-      { channelId: "wa_old", name: "WA wa_old", phone: null, available: false, reason: "number_unknown" },
-      { channelId: "wa_off", name: "WA wa_off", phone: "+972 52-555-9999", available: false, reason: "not_connected" },
+      { channelId: "wa_1", name: "WA wa_1", phone: "+972 52-555-1234", available: true, phoneHandoff: none },
+      { channelId: "wa_old", name: "WA wa_old", phone: null, available: false, reason: "number_unknown", phoneHandoff: none },
+      { channelId: "wa_off", name: "WA wa_off", phone: "+972 52-555-9999", available: false, reason: "not_connected", phoneHandoff: none },
     ]);
+    expect(d.waHandoffMode).toBe("code");
     expect(d.settings.ux).toMatchObject({ look: "gotcha", whatsapp: { enabled: true, channelAccountId: "wa_1" } });
   });
 
@@ -181,6 +194,9 @@ describe("the shared code", () => {
     for (let i = 0; i < 200; i++) expect(newHandoffRef((n) => crypto.randomBytes(n))).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
     expect(findHandoffRef("Hi, continuing our chat from the website (k7Q2MX)")).toBe("K7Q2MX");
     expect(findHandoffRef("היי, ממשיכים את השיחה מהאתר (K7Q2MX)")).toBe("K7Q2MX");
+    // Omer's wording (2026-12-02): the code is still read after it.
+    expect(findHandoffRef(handoffMessage("K7Q2MX", "he"))).toBe("K7Q2MX");
+    expect(handoffMessage("K7Q2MX", "he")).toBe("היי, אני ממשיך כאן את השיחה מהאתר (K7Q2MX)");
     expect(findHandoffRef("hello (K7Q2M)")).toBeNull();
     expect(findHandoffRef("no code")).toBeNull();
     expect(waMeDigits("+972 52-555-1234")).toBe("972525551234");
@@ -244,6 +260,25 @@ describe("★ the WhatsApp kind (no on-site chat)", () => {
     expect(colour.status).toBe(200);
   });
 
+  it("★ a typed number, no WhatsApp channel connected (Omer, 2026-11-02): saved normalised, start opens wa.me with no code", async () => {
+    const saved = await request(app()).put("/api/website-widget").send({ ux: { kind: "whatsapp", whatsapp: { enabled: true, phone: "052-123 4567" } } });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.settings.ux.whatsapp).toMatchObject({ enabled: true, phone: "+972521234567" });
+    H.accounts[0] = web({ kind: "whatsapp", whatsapp: { enabled: true, phone: "+972521234567" } });
+    const r = await start({ widgetId: "widget-1", text: "Is the oak lamp in stock?" });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toEqual({ url: `https://wa.me/972521234567?text=${encodeURIComponent("Is the oak lamp in stock?")}`, ref: null });
+    expect([...H.kv.keys()].some((k) => k.startsWith("wahandoff:ref:"))).toBe(false);
+    const d = (await start({ widgetId: "widget-1", locale: "he" })).body.data;
+    expect(d.url).toBe(`https://wa.me/972521234567?text=${encodeURIComponent("היי, הגעתי מהאתר")}`);
+  });
+
+  it("a typed number that is not a number: 422 with its field; nothing saved", async () => {
+    const r = await request(app()).put("/api/website-widget").send({ ux: { kind: "whatsapp", whatsapp: { enabled: true, phone: "call us" } } });
+    expect(r.status).toBe(422);
+    expect(r.body).toMatchObject({ code: "WHATSAPP_PHONE_INVALID", field: "ux.whatsapp.phone" });
+  });
+
   it("an unknown kind falls back to chat", async () => {
     const r = await request(app()).put("/api/website-widget").send({ ux: { kind: "sms" } });
     expect(r.body.data.settings.ux.kind).toBe("chat");
@@ -270,7 +305,7 @@ describe("★ a number connected before WhatsAppNumber rows existed", () => {
   it("the phone the account stored at connect counts: available, and the handoff opens it", async () => {
     H.accounts.push(wa("wa_legacy", { platformMeta: { displayPhoneNumber: "+972 55-777-3421" } }));
     const d = (await request(app()).get("/api/website-widget")).body.data;
-    expect(d.whatsappNumbers.find((n: any) => n.channelId === "wa_legacy")).toEqual({ channelId: "wa_legacy", name: "WA wa_legacy", phone: "+972 55-777-3421", available: true });
+    expect(d.whatsappNumbers.find((n: any) => n.channelId === "wa_legacy")).toEqual({ channelId: "wa_legacy", name: "WA wa_legacy", phone: "+972 55-777-3421", available: true, phoneHandoff: expect.objectContaining({ template: "missing" }) });
     H.accounts[0] = web({ whatsapp: { enabled: true, channelAccountId: "wa_legacy" } });
     const r = await handoff();
     expect(r.body.data.url).toMatch(/^https:\/\/wa\.me\/972557773421\?text=/);
@@ -302,5 +337,48 @@ describe("★ the business's wordmark (design 7)", () => {
     expect(brandFromName("<b>Shop</b>")!.name).toBe("bShop/b");
     expect(brandFromName("   ")).toBeNull();
     expect(brandFromName(null)).toBeNull();
+  });
+});
+
+describe("★ the visitor's words kept on a WhatsApp handoff announce themselves (mobile push)", () => {
+  beforeEach(() => { INBOUND.calls = []; });
+  const own = (o: any) => Object.assign(H.conversations[0], o);
+
+  it("a person owns the chat: the assignee is told, with the words", async () => {
+    own({ assignedAgentId: "matan", handledBy: "human", customerName: "Dana", origin: "LIVE", isTest: false });
+    const r = await handoff({ sessionId: "conv_web", sessionToken: "sess_abc", text: "Is the oak lamp in stock?" });
+    expect(r.status).toBe(200);
+    expect(INBOUND.calls).toHaveLength(1);
+    expect(INBOUND.calls[0]).toMatchObject({
+      queued: true,
+      input: { tenantId: "T", messageId: "m1", body: "Is the oak lamp in stock?", channel: "WEBCHAT", conversation: { id: "conv_web", assignedAgentId: "matan", customerName: "Dana" } },
+    });
+  });
+
+  it("nobody assigned but handed to the team: the team is told", async () => {
+    own({ assignedAgentId: null, handledBy: "human", isHandedOver: true, isTest: false, origin: "LIVE" });
+    await handoff({ sessionId: "conv_web", sessionToken: "sess_abc", text: "hello" });
+    expect(INBOUND.calls).toHaveLength(1);
+    expect(INBOUND.calls[0]).toMatchObject({ queued: true, input: { conversation: { assignedAgentId: null, isHandedOver: true } } });
+  });
+
+  it("the bot handling it with nobody on it, a sandbox rehearsal, a test chat, or nobody has it: nothing is queued", async () => {
+    for (const o of [
+      { assignedAgentId: null, handledBy: "flow", isHandedOver: false },
+      { assignedAgentId: null, handledBy: "ai_agent", isHandedOver: false },
+      { assignedAgentId: "matan", handledBy: "sandbox", isHandedOver: false },
+      { assignedAgentId: "matan", handledBy: "human", isTest: true },
+      { assignedAgentId: null, handledBy: null, isHandedOver: false },
+    ]) {
+      own({ isTest: false, ...o });
+      await handoff({ sessionId: "conv_web", sessionToken: "sess_abc", text: "hello" });
+    }
+    expect(INBOUND.calls.map((c) => c.queued)).toEqual([false, false, false, false, false]);
+  });
+
+  it("no words, no message and no announcement", async () => {
+    own({ assignedAgentId: "matan", handledBy: "human" });
+    await handoff();
+    expect(INBOUND.calls).toHaveLength(0);
   });
 });

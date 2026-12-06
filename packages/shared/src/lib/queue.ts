@@ -58,6 +58,42 @@ export const flowResumeQueue = new Queue("flow-resume", { connection: { url: RED
  */
 export const historicalIntelligenceQueue = new Queue("historical-intelligence", { connection: { url: REDIS_URL } });
 
+/**
+ * Conversation relevance labels (2026-11-17, docs/architecture/conversation-relevance.md): one job per
+ * conversation per 2 minutes after an inbound, for EVERY conversation, independent of the reply engine.
+ * Its own queue: one small model call per job, never in front of a customer's message.
+ */
+export const RELEVANCE_QUEUE = "conversation-relevance";
+/** A label that failed (a slow model) is tried again, 15s then 30s later (dev relevance test 2026-11-18). */
+export const RELEVANCE_ATTEMPTS = 3;
+export const relevanceQueue = new Queue(RELEVANCE_QUEUE, { connection: { url: REDIS_URL } });
+export const RELEVANCE_DEBOUNCE_MS = 2 * 60_000;
+
+/** Relevance labelling for this tenant: on for every tenant unless RELEVANCE_CLASSIFY_EXCLUDE lists it. */
+export function relevanceClassifyEnabled(tenantId: string, env: Record<string, string | undefined> = process.env): boolean {
+  // Every tenant (2026-11-29, Omer: a new tenant's WhatsApp and Gmail were never labelled), unless
+  // RELEVANCE_CLASSIFY_EXCLUDE lists it ("*" = off for everyone). The old RELEVANCE_CLASSIFY_TENANTS is not read.
+  const ex = String(env.RELEVANCE_CLASSIFY_EXCLUDE ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return !!tenantId && !ex.includes("*") && !ex.includes(tenantId);
+}
+
+/**
+ * Enqueue a label for this conversation. The job id is the conversation's, so every inbound inside the
+ * 2-minute window joins the one waiting job (BullMQ ignores an add whose id exists); the job is removed
+ * when it runs, so the next inbound after it starts a new one. Never throws.
+ */
+export async function enqueueRelevanceClassification(tenantId: string, conversationId: string, queue: { add: (...a: any[]) => Promise<unknown> } = relevanceQueue, opts: { refine?: boolean } = {}): Promise<boolean> {
+  if (!relevanceClassifyEnabled(tenantId)) return false;
+  try {
+    // refine: the first inbound was labelled inline by the model; this job looks at it once more (ai relevance worker).
+    await queue.add("classify", { tenantId, conversationId, ...(opts.refine ? { refine: true } : {}) }, { jobId: `classify-relevance-${conversationId}`, delay: RELEVANCE_DEBOUNCE_MS, removeOnComplete: true, removeOnFail: true, attempts: RELEVANCE_ATTEMPTS, backoff: { type: "exponential", delay: 15_000 } });
+    return true;
+  } catch (err) {
+    console.warn("[relevance] enqueue failed:", (err as Error)?.message);
+    return false;
+  }
+}
+
 // ─── Job types ──────────────────────────────────────────────
 
 export interface IncomingMessageJob {
@@ -241,6 +277,9 @@ export interface HistoricalIntelligenceJob {
   importId: string;
   stage:
     | "identity"
+    // Each contact personal or business, from their own history (2026-11-22): before learning, so a
+    // personal contact's history never becomes customer memory, knowledge or the brand voice.
+    | "relevance"
     | "customer-learning"
     | "knowledge-extraction"
     | "knowledge-clustering"
@@ -264,7 +303,10 @@ export interface HistoricalIntelligenceJob {
 export interface OutgoingMessageJob {
   tenantId: string;
   conversationId: string | null;
-  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK";
+  /** A v3 reply also goes to the AI's live-chat channels (job name "v3-reply", lib/v3-turn). */
+  channel: "WHATSAPP" | "MESSENGER" | "INSTAGRAM" | "EMAIL" | "GMAIL" | "OUTLOOK" | "SLACK" | "SHOPIFY_LIVE_CHAT" | "WEBCHAT";
+  /** Reply engine v3: the turn this send answers (trace and the ai.reply_engine_v3_send audit row). */
+  turnId?: string;
   channelAccountId: string;
   recipientExternalId: string;
   body: string;
@@ -436,7 +478,8 @@ export interface AutomationEventJob {
 
 export function createWorker<T>(
   queueName: string,
-  processor: (job: Job<T>) => Promise<void>,
+  // `token` is BullMQ's lock token for this job, for a processor that moves its job back to delayed.
+  processor: (job: Job<T>, token?: string) => Promise<void>,
   concurrencyOrOptions: number | Partial<WorkerOptions> = 5
 ): Worker<T> {
   const baseOptions: WorkerOptions = { connection: { url: REDIS_URL }, concurrency: 5 };
@@ -452,8 +495,8 @@ export function createWorker<T>(
   // tenant-scoped at the data level, and has no user to derive tenant
   // context from. Individual job processors are still responsible for
   // passing the correct tenantId when writing rows.
-  const wrappedProcessor = (job: Job<T>): Promise<void> =>
-    withCrossTenantAccess(() => processor(job));
+  const wrappedProcessor = (job: Job<T>, token?: string): Promise<void> =>
+    withCrossTenantAccess(() => processor(job, token));
 
   const worker = new Worker<T>(queueName, wrappedProcessor, options);
 

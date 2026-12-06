@@ -212,6 +212,29 @@ describe('★★ a message the customer never received', () => {
     expect(screen.queryByText(/More than 24 hours since/)).toBeNull();
   });
 
+  it("★★ Meta 131053 on an image says the format, never Meta's English (prod, 2026-11-15)", async () => {
+    await show([
+      message({
+        id: 'm4',
+        direction: 'OUTBOUND',
+        status: 'FAILED',
+        messageType: 'image',
+        metadata: {
+          sendError: {
+            channel: 'WHATSAPP',
+            phase: 'delivery',
+            code: 131053,
+            message: 'Image is invalid',
+            retryable: false,
+            at: '2026-11-15T12:37:38.000Z',
+          },
+        },
+      }),
+    ]);
+    expect(screen.getByTestId('failed-m4')).toHaveTextContent(messages.stream.failedImageFormat);
+    expect(screen.queryByText(/Image is invalid/)).toBeNull();
+  });
+
   it('★★ a failure outranks a delivery timestamp recorded before it', async () => {
     await show([
       message({
@@ -893,5 +916,43 @@ describe('★★ W9b: the product cards a message carried', () => {
     await show([woo([{ title: 'no id' }])], 'WEBCHAT');
     expect(screen.queryByTestId('products-m1')).toBeNull();
     expect(screen.getByTestId('message-m1')).toHaveTextContent('Cloud Pro Runner - 120 ILS');
+  });
+});
+
+describe('★★ W1 (2026-11-22) - a web chat that moved to WhatsApp is ONE thread, with one divider', () => {
+  const divider = message({
+    id: 'sys1',
+    messageType: 'system',
+    body: '',
+    metadata: { systemEvent: 'continued_from_website', fromConversationId: 'web1' },
+  });
+
+  it('★★ merged (web rows carry originChannel): "The conversation moved to WhatsApp", between the parts', async () => {
+    await show([
+      message({ id: 'w1', originChannel: 'WEBCHAT', body: 'Hi from the site' }),
+      divider,
+      message({ id: 'a1', body: 'Hi on WhatsApp' }),
+    ]);
+    expect(screen.getByTestId('system-sys1')).toHaveTextContent(
+      'The conversation moved to WhatsApp',
+    );
+  });
+
+  it('★ an old linked pair (no merged rows) keeps its own line', async () => {
+    await show([divider, message({ id: 'a1' })]);
+    expect(screen.getByTestId('system-sys1')).toHaveTextContent(
+      messages.stream.system.continued_from_website,
+    );
+  });
+});
+
+describe('★ W1 - a merged website row cannot be quoted (the send route refuses it)', () => {
+  it('no Reply on a row with originChannel; Reply stays on the thread’s own rows', async () => {
+    await show([
+      message({ id: 'w1', originChannel: 'WEBCHAT', body: 'From the site' }),
+      message({ id: 'a1', body: 'On WhatsApp' }),
+    ]);
+    const replies = screen.queryAllByRole('button', { name: messages.stream.replyTo });
+    expect(replies).toHaveLength(1);
   });
 });

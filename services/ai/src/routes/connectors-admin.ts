@@ -28,6 +28,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
+import { connectPreflight, afterConnect } from "../services/connect-lifecycle.service";
 import * as crypto from "crypto";
 import { findCatalog, upsertConnection } from "../services/connector-connection.service";
 import {
@@ -45,11 +46,12 @@ import {
   getShopifyAppIdentity,
   normalizeShopifyShopDomain,
   verifyOAuthCallbackHmac,
+  verifyOAuthCallbackForShop,
+  appForShop,
   buildShopifyAuthorizeUrl,
   singleValue,
-  withCrossTenantAccess,
 } from "@chatcenter/shared";
-import { markUninstalledByShop } from "../services/shopify-chat-install.service";
+import { isRedesignSystemsFlow, redesignSystemsPath } from "../services/redesign-return";
 import { airtableListBases, airtableListTables, airtableListFields, airtableCreateField } from "../services/connectors/airtable.adapter";
 import { mondayListBoards } from "../services/connectors/monday.adapter";
 import { loadConnection, refreshCapabilityState } from "../services/connectors/integration-framework";
@@ -58,7 +60,10 @@ import {
   SHOPIFY_OAUTH_SCOPES,
   linkShopifyShopToTenant,
   pendingStoreReplacement,
+  currentStoreOf,
   exchangeShopifyCode,
+  findShopOwner,
+  shopHeldElsewhere,
 } from "../services/shopify-connection-link.service";
 import {
   createPendingConnection,
@@ -66,7 +71,10 @@ import {
   setPendingInstallCookie,
   INSTALL_INTENT_COOKIE,
 } from "../services/shopify-install-intent.service";
-import { resolveShopifyBillingOutcome } from "../services/shopify-billing-bridge.service";
+import { resolveShopifyBillingOutcome, CrossTenantShopError } from "../services/shopify-billing-bridge.service";
+import { retireReplacedStore } from "../services/shopify-store-replace.service";
+import { customAppBillingOutcome, markCustomAppInstalled, revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
+import { shopifyUninstallResponse } from "../services/connectors/shopify-self-uninstall.service";
 import { shopifyApiVersion } from "@chatcenter/shared";
 import { splitErrorCode } from "../lib/error-code";
 
@@ -92,8 +100,9 @@ const canManageSystems = requirePermission("integrations:connections:disconnect"
 // unchanged.
 
 function dashboardRedirect(slug: string, query: Record<string, string> = {}) {
-  const params = new URLSearchParams({ status: "connected", ...query });
-  const path = `/ai-studio/marketplace/${slug}?${params.toString()}`;
+  // The legacy marketplace page is gone (2026-10-21): the app's capabilities page.
+  const params = new URLSearchParams(query.error ? { system: slug, error: query.error } : { system: slug, connected: "1", ...query });
+  const path = `/studio/capabilities?${params.toString()}`;
   return process.env.DASHBOARD_URL ? `${process.env.DASHBOARD_URL}${path}` : path;
 }
 
@@ -102,7 +111,7 @@ function dashboardRedirect(slug: string, query: Record<string, string> = {}) {
 // browser-supplied return URL, so an attacker cannot redirect the callback to
 // an arbitrary destination. Unknown values collapse to `undefined` (the
 // default marketplace landing).
-const KNOWN_FLOWS = new Set(["onboarding", "settings_business_systems", "redesign_studio"]);
+const KNOWN_FLOWS = new Set(["onboarding", "settings_business_systems", "redesign_studio", "onboarding_systems"]);
 function parseFlow(raw: unknown): string | undefined {
   return typeof raw === "string" && KNOWN_FLOWS.has(raw) ? raw : undefined;
 }
@@ -115,30 +124,33 @@ function parseFlow(raw: unknown): string | undefined {
 //     home - so a connect started in Settings returns to Settings, not the
 //     AI Studio marketplace)
 //   • otherwise                 → the provider's marketplace page
-//   • redesign_studio           → /v2/studio/capabilities in the redesigned app,
+//   • redesign_studio           → /studio/capabilities in the app,
 //     `system=<slug>&connected=1`, or `system=<slug>&error=<code>` on failure
+//   • onboarding_systems        → /v2/onboarding/systems, the same query
 function postOAuthRedirect(slug: string, flow: string | undefined, query: Record<string, string> = {}) {
   const base = resolveAppPublicUrl(process.env);
-  if (flow === "redesign_studio") {
+  if (isRedesignSystemsFlow(flow)) {
     // The base path is fixed, not read from anywhere a request can reach: it
     // must equal the frontend-v2 build arg NEXT_PUBLIC_BASE_PATH.
     const params = new URLSearchParams(
       query.error ? { system: slug, error: query.error } : { system: slug, connected: "1", ...query },
     );
-    return `${base}${REDESIGN_BASE_PATH}/studio/capabilities?${params.toString()}`;
+    return `${base}${redesignSystemsPath(flow)}?${params.toString()}`;
   }
   if (flow === "onboarding") {
-    const params = new URLSearchParams({ connected: slug, ...query });
-    return `${base}/setup?${params.toString()}`;
+    void query;
+    return `${base}/onboarding`;
   }
   if (flow === "settings_business_systems") {
-    const params = new URLSearchParams({ connected: slug, ...query });
-    return `${base}/settings/business-systems?${params.toString()}`;
+    const params = new URLSearchParams(query.error ? { system: slug, error: query.error } : { system: slug, connected: "1", ...query });
+    return `${base}/studio/capabilities?${params.toString()}`;
   }
   return dashboardRedirect(slug, query);
 }
 
-const REDESIGN_BASE_PATH = "/v2";
+// The app has been at the root since 2026-10-21 (it was under /v2; the
+// gateway 301s any old /v2 link).
+const REDESIGN_BASE_PATH = "";
 
 /**
  * The failure codes a redesign-flow callback may put in its redirect. A closed
@@ -187,7 +199,7 @@ function oauthFail(
   code: string,
   legacyBody: string = code,
 ): void {
-  if (flow === "redesign_studio") {
+  if (isRedesignSystemsFlow(flow)) {
     res.redirect(postOAuthRedirect(slug, flow, { error: OAUTH_FAILURE_CODES.has(code) ? code : "callback_error" }));
     return;
   }
@@ -215,12 +227,12 @@ async function redirectIfProviderDenied(
   // Spending the state here is harmless for every other flow: the provider
   // has already ended this round-trip, so nothing could use it afterwards.
   const consumed = await consumeOAuthState<any>(state, slug);
-  if (!consumed.ok || consumed.claims?.flow !== "redesign_studio") {
+  if (!consumed.ok || !isRedesignSystemsFlow(consumed.claims?.flow)) {
     // Exactly what this callback answered before the redesign flow existed.
     res.status(400).send(legacyBody);
     return true;
   }
-  res.redirect(postOAuthRedirect(slug, "redesign_studio", { error: "denied" }));
+  res.redirect(postOAuthRedirect(slug, consumed.claims.flow, { error: "denied" }));
   return true;
 }
 
@@ -255,10 +267,23 @@ const CALENDAR_PROVIDER_BY_SLUG: Record<string, "GOOGLE_CALENDAR" | "CALENDLY"> 
 
 router.post(
   "/connectors/:slug/disconnect",
-  authenticate, resolveTenant, requireActiveTenant(), canManageSystems,
+  // Onboarding-reachable like connect: the systems step lets the owner undo a
+  // wrong connection before the workspace is ACTIVE.
+  authenticate, resolveTenant, requireOnboardingOrActiveTenant(), canManageSystems,
   async (req: Request, res: Response) => {
     const cat = await findCatalog(req.params.slug);
     if (!cat) { res.status(404).json({ error: "unknown_provider" }); return; }
+
+    // Shopify (split billing 2026-10-28): Disconnect uninstalls the app on
+    // Shopify and answers `awaiting_webhook`. Only Shopify's signed
+    // app/uninstalled completes it: the connection, the credentials, the
+    // Shopify-funded entitlements, the tool assignments and the storefront
+    // chat. A local-only disconnect left the app installed and billing running.
+    if (String(cat.slug) === "shopify") {
+      const out = await shopifyUninstallResponse(req.tenantId!);
+      res.status(out.status).json(out.body);
+      return;
+    }
 
     // An EXPLICIT disconnect releases the store. An uninstall does not.
     //
@@ -282,30 +307,6 @@ router.post(
       where: { tenantId: req.tenantId, integrationId: cat.id },
       select: { id: true, config: true },
     });
-
-    // Shopify: the storefront chat stops with the connection (2026-10-10).
-    // It was served from its own channel and installation, which a disconnect
-    // never touched. Local only: the app stays installed in the merchant's
-    // admin and Shopify billing is unchanged until they remove it there.
-    let chatDisabled = false;
-    if (String(cat.slug) === "shopify") {
-      for (const row of rows) {
-        const shop = normalizeShopifyShopDomain((row.config as any)?.shopDomain);
-        if (!shop) continue;
-        const installation = await markUninstalledByShop(shop);
-        if (installation) {
-          chatDisabled = true;
-          // Released like the shop identity below: the store is no longer
-          // this workspace's, so a reinstall binds afresh.
-          await withCrossTenantAccess(async () =>
-            (prisma as any).shopifyChatInstallation.update({
-              where: { id: installation.id },
-              data: { tenantId: null, channelAccountId: null },
-            }),
-          );
-        }
-      }
-    }
 
     for (const row of rows) {
       const config = { ...((row.config as any) ?? {}) };
@@ -338,10 +339,10 @@ router.post(
       `[connectors] ${req.params.slug} disconnected by tenant=${req.tenantId} ` +
         `(store identity released, ${rows.length} row(s)` +
         (calendarProvider ? `, ${calendarAccounts} employee calendar(s) stopped` : "") +
-        (chatDisabled ? ", storefront chat stopped" : "") + ")",
+        ")",
     );
     // billing: never touched by a disconnect (the owner's rule).
-    res.json({ ok: true, chatDisabled, billing: "unchanged" });
+    res.json({ ok: true, chatDisabled: false, billing: "unchanged" });
   },
 );
 
@@ -402,6 +403,12 @@ async function validateApiKeyCredentials(
         ? { ok: true }
         : { ok: false, error: resp.status === 401 || resp.status === 403 ? "invalid_token" : `airtable_http_${resp.status}` };
     }
+    if (slug === "konimbo" || slug === "baldar") {
+      // The adapter's own validate(), the same check /api/integrations/:slug/connect runs (2026-11-27).
+      const { getAdapter } = await import("../services/connectors/integration-framework");
+      const v = await getAdapter(slug)!.validate!({ ctx: { tenantId: "", tenantIntegrationId: "" }, credentials, config: {} });
+      return v.ok ? { ok: true } : { ok: false, error: v.code ?? "CONNECTION_FAILED" };
+    }
     return { ok: true }; // no validator for this provider - keep prior behavior
   } catch (e: any) {
     // Network failure/timeouts on OUR side must not hard-block connecting.
@@ -417,6 +424,7 @@ router.post(
   // is exactly why "connect Fireberry" looked broken. Match the OAuth routes.
   authenticate, resolveTenant, requireOnboardingOrActiveTenant(), canConnectSystems,
   async (req: Request, res: Response) => {
+    if (req.params.slug === "shopify") { res.status(400).json({ error: "shopify_oauth_only", code: "SHOPIFY_OAUTH_ONLY" }); return; }
     const cat = await findCatalog(req.params.slug);
     if (!cat) { res.status(404).json({ error: "unknown_provider" }); return; }
     const credentials = req.body?.credentials || {};
@@ -425,6 +433,9 @@ router.post(
       res.status(400).json({ error: "credentials_required" });
       return;
     }
+    // The same preflight and after-connect as /api/integrations/:slug/connect (connect-lifecycle.service).
+    const refusal = await connectPreflight(String(req.params.slug));
+    if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const check = await validateApiKeyCredentials(String(req.params.slug), credentials);
     if (!check.ok) {
       res.status(400).json({ error: "invalid_credentials", detail: check.error });
@@ -438,6 +449,7 @@ router.post(
       config,
       connectedBy: (req as any).userId,
     });
+    afterConnect(String(req.params.slug), req.tenantId!);
     res.json({ ok: true });
   },
 );
@@ -455,7 +467,8 @@ router.get(
     if (!clientId || !redirect) { res.status(500).json({ error: "stripe_oauth_not_configured", code: "NOT_CONFIGURED" }); return; }
     // Only the redesign flow changes where Stripe lands; every other caller
     // keeps the marketplace landing it always had.
-    const flow = parseFlow(req.query.flow) === "redesign_studio" ? "redesign_studio" : undefined;
+    const asked = parseFlow(req.query.flow);
+    const flow = isRedesignSystemsFlow(asked) ? asked : undefined;
     const { state } = mintOAuthState({ tenantId: req.tenantId!, provider: "stripe", flow, userId: (req as any).user?.userId });
     const params = new URLSearchParams({
       response_type: "code",
@@ -514,7 +527,7 @@ router.get("/connectors/stripe/oauth/callback", async (req: Request, res: Respon
         livemode: j.livemode,
       }),
     });
-    res.redirect(flow === "redesign_studio" ? postOAuthRedirect("stripe", flow) : dashboardRedirect("stripe"));
+    res.redirect(isRedesignSystemsFlow(flow) ? postOAuthRedirect("stripe", flow) : dashboardRedirect("stripe"));
   } catch (err: any) {
     oauthFail(res, "stripe", flow, 500, "callback_error", `stripe_callback_error:${err?.message || ""}`);
   }
@@ -666,7 +679,15 @@ router.get(
     // Shopify connection has nothing to reauthorize, and is told to install
     // rather than being offered a box to type a domain into - the whole point
     // of this change.
-    const conn = await loadConnection({ tenantId: req.tenantId!, slug: "shopify" }).catch(() => null);
+      // purpose: "install" - this is the OAuth handshake itself, not a data
+      // read. A merchant whose Connector lapsed must still be able to
+      // re-authorize scopes; what they must not be able to do is read merchant
+      // data afterwards, and every data path asks for the default purpose.
+      const conn = await loadConnection({
+        tenantId: req.tenantId!,
+        slug: "shopify",
+        purpose: "install",
+      }).catch(() => null);
     const shop = normalizeShopifyShopDomain((conn?.config as any)?.shopDomain);
     if (!shop) {
       res.status(409).json({
@@ -676,6 +697,8 @@ router.get(
       return;
     }
 
+    // The shop's own app: a store on a per-merchant custom app reauthorizes through it (2026-11-22).
+    const app = await appForShop(shop);
     const { state } = mintOAuthState({
       tenantId: req.tenantId!,
       provider: "shopify",
@@ -683,11 +706,12 @@ router.get(
       flow: parseFlow(req.query.flow),
       userId: (req as any).user?.userId,
       hasIntent: true,
+      ...(app.kind === "custom" ? { appClientId: app.clientId } : {}),
     });
 
     const url = buildShopifyAuthorizeUrl({
       shop,
-      clientId: identity.clientId,
+      clientId: app.clientId,
       scopes: SHOPIFY_OAUTH_SCOPES,
       redirectUri: identity.redirectUri,
       state,
@@ -721,8 +745,9 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
   try {
     const identity = getShopifyAppIdentity();
 
-    // 1. Signature. A forged callback dies here, before `state` is even read.
-    const signed = verifyOAuthCallbackHmac(req.query as Record<string, unknown>, identity.clientSecret);
+    // 1. Signature. A forged callback dies here, before `state` is even read. Verified with the app that
+    //    serves this shop (its per-merchant custom app, else the official app, 2026-11-22).
+    const signed = await verifyOAuthCallbackForShop(req.query as Record<string, unknown>);
     if (!signed.ok) {
       console.warn(`[shopify oauth] callback rejected: ${signed.reason}`);
       // An unsigned return is an approval we cannot match: v2's invalid_state.
@@ -746,7 +771,13 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
     const payload = consumed.claims;
     flow = payload.flow;
 
-    // 3. The state was minted for ONE store.
+    // 3. The state was minted for ONE store, through ONE app.
+    const app = signed.app;
+    if ((payload.appClientId ?? null) !== (app.kind === "custom" ? app.clientId : null)) {
+      console.warn("[shopify oauth] callback signed by a different app than the install started with");
+      rejectCallback(res, "shopify", "invalid_state");
+      return;
+    }
     if (normalizeShopifyShopDomain(payload.shop) !== shop) {
       console.warn("[shopify oauth] callback shop does not match the shop bound into state");
       rejectCallback(res, "shopify", "invalid_state");
@@ -755,13 +786,15 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
 
     // 4. Exchange. The token never leaves this function except into
     //    encryptCredentials - not into a log line, not into a redirect.
-    const creds = await exchangeShopifyCode({
+    const exchanged = await exchangeShopifyCode({
       shop,
       code,
-      clientId: identity.clientId,
-      clientSecret: identity.clientSecret,
+      clientId: app.clientId,
+      clientSecret: app.clientSecret,
     });
-    if (!creds) { oauthFail(res, "shopify", flow, 400, "token_exchange_failed"); return; }
+    if (!exchanged) { oauthFail(res, "shopify", flow, 400, "token_exchange_failed"); return; }
+    // A custom-app token is refreshed with that app's credentials: the connection remembers which app.
+    const creds = app.kind === "custom" ? { ...exchanged, appClientId: app.clientId } : exchanged;
 
     // ── Workspace ──
     //
@@ -802,7 +835,8 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
         res.redirect(`${base}${REDESIGN_BASE_PATH}/studio/capabilities?system=shopify&pending=1&reason=claim`);
         return;
       }
-      res.redirect(`${base}/settings/business-systems/shopify/finish?handle=${encodeURIComponent(handle)}`);
+      // The legacy finish page is gone (2026-10-21): the app's claim screen.
+      res.redirect(`${base}/studio/capabilities?system=shopify&pending=1&reason=claim`);
       return;
     }
 
@@ -831,15 +865,69 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
       res.clearCookie(INSTALL_INTENT_COOKIE, { path: "/" });
       let base = "";
       try { base = resolveAppPublicUrl(process.env); } catch { base = ""; }
-      if (flow === "redesign_studio") {
+      if (isRedesignSystemsFlow(flow)) {
         // The redesigned studio asks the same question. The handle stays in
         // the HttpOnly pending cookie - GET /install/pending and POST
         // /install/claim both read it - so it is not put in the URL, where a
         // referrer header or the history could carry the key to a parked token.
-        res.redirect(`${base}${REDESIGN_BASE_PATH}/studio/capabilities?system=shopify&pending=1&reason=replace_store`);
+        res.redirect(`${base}${redesignSystemsPath(flow)}?system=shopify&pending=1&reason=replace_store`);
         return;
       }
-      res.redirect(`${base}/settings/business-systems/shopify/finish?handle=${encodeURIComponent(handle)}`);
+      res.redirect(`${base}/studio/capabilities?system=shopify&pending=1&reason=replace_store`);
+      return;
+    }
+
+    // ── Ownership, then billing, BEFORE anything is written in ai ──
+    //
+    // Billing used to run after the link with its failure swallowed, so a
+    // store billing refused came back "Connected" with no billing row
+    // (2026-10-29). Now either both hold the store or neither does.
+    const refuse = async (error: "shop_connected_elsewhere" | "billing_link_failed") => {
+      if (typeof payload.intentHandle === "string") await consumeInstallIntent(payload.intentHandle);
+      res.clearCookie(INSTALL_INTENT_COOKIE, { path: "/" });
+      let base = "";
+      try { base = resolveAppPublicUrl(process.env); } catch { base = ""; }
+      res.redirect(`${base}${redesignSystemsPath(isRedesignSystemsFlow(flow) ? flow : undefined)}?system=shopify&error=${error}`);
+    };
+    if (shopHeldElsewhere(await findShopOwner(shop), tenantId)) {
+      await refuse("shop_connected_elsewhere");
+      return;
+    }
+    // A different store replacing one this workspace left uninstalled (App Review 132211): its
+    // leftovers go first (the grandfather grant, the chat), as on the claim. A CONNECTED one never
+    // reaches here: it was parked above for the person's Replace.
+    const before = await currentStoreOf(tenantId).catch(() => null);
+    if (before && before.status === "DISCONNECTED" && before.shopDomain !== shop) {
+      await retireReplacedStore({ tenantId, shopDomain: before.shopDomain, connected: false });
+    }
+    let outcome: Awaited<ReturnType<typeof resolveShopifyBillingOutcome>> = null;
+    try {
+      // The three acquisition paths converge here: billing does not depend on
+      // where the merchant came from, so `acquisitionSource` is recorded for
+      // later analysis and reads on nothing.
+      // A per-merchant custom app (2026-11-22): GOTCHA's grant, no Shopify Billing; only its own workspace.
+      if (app.kind === "custom" && app.tenantId !== tenantId) {
+        await refuse("shop_connected_elsewhere");
+        return;
+      }
+      outcome = app.kind === "custom"
+        ? (await customAppBillingOutcome(tenantId)) as any
+        : await resolveShopifyBillingOutcome({
+        tenantId,
+        shopDomain: shop,
+        accessToken: creds.accessToken,
+        apiVersion: shopifyApiVersion(),
+        acquisitionSource: payload.hasIntent ? "in_app_connect" : "app_store",
+      });
+    } catch (err: any) {
+      if (err instanceof CrossTenantShopError) {
+        await refuse("shop_connected_elsewhere");
+        return;
+      }
+      console.warn(`[shopify oauth] billing link failed: ${err?.message}`);
+    }
+    if (!outcome) {
+      await refuse("billing_link_failed");
       return;
     }
 
@@ -858,6 +946,8 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
     res.clearCookie(INSTALL_INTENT_COOKIE, { path: "/" });
 
     if (!linked.ok) {
+      // The custom app's grant was made before the link: a failed link takes it back (audit F gap 5).
+      if (app.kind === "custom") await revokeCustomAppEntitlements(tenantId).catch((e) => console.warn(`[shopify-oauth] custom grant not revoked after a failed link: ${e?.message}`));
       if (linked.reason === "shop_taken") {
         // Never silently moved. The merchant is told, and resolves it by
         // disconnecting in the workspace that holds it.
@@ -866,33 +956,18 @@ router.get("/connectors/shopify/oauth/callback", async (req: Request, res: Respo
         // never reads the param, so the merchant was told nothing.
         let base = "";
         try { base = resolveAppPublicUrl(process.env); } catch { base = ""; }
-        res.redirect(`${base}${REDESIGN_BASE_PATH}/studio/capabilities?system=shopify&error=shop_connected_elsewhere`);
+        res.redirect(`${base}${redesignSystemsPath(isRedesignSystemsFlow(flow) ? flow : undefined)}?system=shopify&error=shop_connected_elsewhere`);
         return;
       }
       oauthFail(res, "shopify", flow, 500, "link_failed", `shopify_link_failed:${linked.reason}`);
       return;
     }
+    if (app.kind === "custom") await markCustomAppInstalled(tenantId).catch(() => undefined);
 
-    // ── Billing ──
-    //
-    // Runs only AFTER the store is linked, and cannot undo that. The three
-    // acquisition paths converge here: the confirmed model says billing does
-    // not depend on where the merchant came from, so `acquisitionSource` is
-    // recorded for later analysis and reads on nothing.
-    //
     // A merchant who owes Shopify a plan is sent to Shopify's own hosted plan
     // page. One who is grandfathered, already paying, or on a deployment with
-    // billing switched off goes straight to the connected screen exactly as
-    // before.
-    const outcome = await resolveShopifyBillingOutcome({
-      tenantId,
-      shopDomain: shop,
-      accessToken: creds.accessToken,
-      apiVersion: shopifyApiVersion(),
-      acquisitionSource: payload.hasIntent ? "in_app_connect" : "app_store",
-    }).catch(() => null);
-
-    if (outcome?.requiresPlanSelection && outcome.planSelectionUrl) {
+    // billing switched off goes straight to the connected screen.
+    if (outcome.requiresPlanSelection && outcome.planSelectionUrl) {
       res.redirect(outcome.planSelectionUrl);
       return;
     }

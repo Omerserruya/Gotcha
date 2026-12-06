@@ -25,8 +25,9 @@
  * falls back to generating, because that fallback IS the defect being fixed.
  * ════════════════════════════════════════════════════════════════════════════
  */
-import { prisma, getRedis, isEntitled, resolveConversationLocale } from "@chatcenter/shared";
+import { prisma, getRedis, isEntitled, resolveConversationLocale, resolveEffectiveLocale } from "@chatcenter/shared";
 import { getEffectiveCopilotConfig, getSuggestions, type ConversationContext } from "./ai-assist.service";
+import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { publishConvEvent } from "./intelligence/events";
 import { beginTurn, isAbortError } from "./turn-cancellation.service";
 
@@ -72,6 +73,8 @@ export interface ModeFields {
   isHandedOver: boolean;
   handledBy: string | null;
   chatbotNodeId: string | null;
+  /** Optional so older callers keep compiling; runIfEligible always selects it. */
+  assignedAiAgentId?: string | null;
 }
 
 /**
@@ -85,14 +88,23 @@ export interface ModeFields {
  * in the inbox for pickup).
  *
  * VOICE is excluded because it has its own live pipeline (voice-assist).
+ *
+ * An employee named on the conversation with no person on it is the AI's too,
+ * whatever handledBy says. The automation writes assignedAiAgentId BEFORE the
+ * employee's first turn and handledBy="ai_agent" only AFTER it
+ * (flow-executor routeToTarget), and that turn outlasts the 4s debounce: every
+ * new AI conversation used to pay for one suggestion on its first message
+ * (2026-10-23, both urban conversations, about 16k tokens each). Sandbox test
+ * chats are the employee's by definition.
  */
 export function isCopilotConversation(c: ModeFields): boolean {
   const status = String(c.status);
   if (status === "CLOSED" || status === "RESOLVED") return false;
   if (String(c.channel) === "VOICE") return false;
   if (c.assignedAgentId || c.isHandedOver) return true;
-  if (c.handledBy === "ai_agent" || c.handledBy === "awaiting_approval" || c.handledBy === "flow") return false;
+  if (c.handledBy === "ai_agent" || c.handledBy === "awaiting_approval" || c.handledBy === "flow" || c.handledBy === "sandbox") return false;
   if (c.chatbotNodeId) return false;
+  if (c.assignedAiAgentId) return false;
   return true;
 }
 
@@ -177,6 +189,13 @@ async function buildContext(
     conversationId: conversation.id,
     fallbackUserId: opts.fallbackUserId ?? (conversation as any).assignedAgentId ?? undefined,
   }).catch(() => undefined);
+  // What is said to the agent (a proposed action's label) is in the agent's
+  // language: the person refreshing, else the assigned agent, else the
+  // workspace default.
+  const agentLocale = await resolveEffectiveLocale({
+    tenantId,
+    userId: opts.fallbackUserId ?? (conversation as any).assignedAgentId ?? undefined,
+  }).then((r) => r.effective).catch(() => undefined);
 
   return {
     copilotMode: copilotConfig.copilotMode || "READY_MESSAGE",
@@ -188,6 +207,7 @@ async function buildContext(
       })),
       copilotConfig,
       locale,
+      agentLocale,
       signal: opts.signal,
       conversationMeta: {
         channel: conversation.channel,
@@ -290,10 +310,15 @@ export function scheduleSuggestionsOnInbound(tenantId: string, conversationId: s
 export async function runIfEligible(tenantId: string, conversationId: string): Promise<GenerateOutcome | { status: "skipped"; reason: string }> {
   const conv = await prisma.conversation.findFirst({
     where: { id: conversationId, tenantId },
-    select: { status: true, channel: true, assignedAgentId: true, isHandedOver: true, handledBy: true, chatbotNodeId: true },
+    select: { status: true, channel: true, assignedAgentId: true, isHandedOver: true, handledBy: true, chatbotNodeId: true, assignedAiAgentId: true },
   });
   if (!conv) return { status: "skipped", reason: "not_found" };
   if (!isCopilotConversation(conv as unknown as ModeFields)) return { status: "skipped", reason: "ai_or_closed" };
+  // A hidden conversation (relevance-hidden.ts, 2026-11-22): no suggestions are made on the business's account.
+  if (await isConversationHidden(tenantId, conversationId, prisma)) {
+    logHiddenSkip("copilot_suggestions", conversationId);
+    return { status: "skipped", reason: "hidden" };
+  }
   // The GET is gated on ai.copilot; generating for a tenant without it would
   // spend tokens on suggestions nobody is allowed to read.
   if (!(await isEntitled(tenantId, "ai.copilot"))) return { status: "skipped", reason: "not_entitled" };

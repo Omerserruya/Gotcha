@@ -1,6 +1,6 @@
 /**
  * flow=redesign_studio on Zoho, Google Calendar and Calendly (and the shared
- * landing helper). Each lands on {origin}/v2/studio/capabilities?system=<slug>
+ * landing helper). Each lands on {origin}/studio/capabilities?system=<slug>
  * &connected=1 or &error=<closed code>, and every other flow keeps its exact
  * old answer. Real state signing and single-use consume; providers stubbed at
  * fetch; the DB is a permissive double (the subject is the landing, not the
@@ -68,7 +68,7 @@ app.use(express.json());
 app.use("/api/integrations", crmRouter);
 app.use("/api/integrations", calendarRouter);
 
-const V2 = "https://app.example.test/v2/studio/capabilities";
+const V2 = "https://app.example.test/studio/capabilities";
 const ok = (body: any) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
 const bad = { ok: false, status: 400, json: async () => ({}), text: async () => "nope <script>" };
 const flowOf = (url: string) =>
@@ -112,10 +112,21 @@ describe.each(CASES)("$name", (c) => {
     expect(r.headers.location).toBe(`${V2}?system=${c.system}&connected=1`);
   });
 
+  it("★ onboarding_systems: init carries it; Cancel, failure and success land on the systems step", async () => {
+    const ONB = "https://app.example.test/onboarding/systems";
+    expect(flowOf((await request(app).get(c.init).query({ flow: "onboarding_systems" })).body.url)).toBe("onboarding_systems");
+    expect((await request(app).get(c.cb).query({ error: "access_denied", state: st(c, "onboarding_systems") })).headers.location).toBe(`${ONB}?system=${c.system}&error=denied`);
+    vi.stubGlobal("fetch", vi.fn(async () => bad));
+    expect((await request(app).get(c.cb).query({ code: "c", state: st(c, "onboarding_systems") })).headers.location).toMatch(new RegExp(`^${ONB}\\?system=${c.system}&error=(token_exchange_failed|callback_error)$`));
+    vi.stubGlobal("fetch", vi.fn(async () => ok({ access_token: "a", refresh_token: "r", expires_in: 3600, email: "x@y.z", resource: { email: "x@y.z" }, api_domain: "https://www.zohoapis.com" })));
+    expect((await request(app).get(c.cb).query({ code: "c", state: st(c, "onboarding_systems") })).headers.location).toBe(`${ONB}?system=${c.system}&connected=1`);
+  });
+
   it("a legacy flow is untouched", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ok({ access_token: "a", refresh_token: "r", expires_in: 3600, email: "x@y.z", resource: { email: "x@y.z" }, api_domain: "https://www.zohoapis.com" })));
     const r = await request(app).get(c.cb).query({ code: "c", state: st(c, "onboarding") });
-    expect(r.headers.location).toBe(`https://app.example.test/setup?connected=${c.system}`);
+    // Onboarding returns to the app's onboarding screen (the legacy /setup is gone).
+    expect(r.headers.location).toBe("https://app.example.test/onboarding");
   });
 });
 
@@ -126,5 +137,7 @@ describe("the shared landing", () => {
   it("the flow list is closed", () => {
     expect(parseConnectFlow("redesign_studio")).toBe("redesign_studio");
     expect(parseConnectFlow("/v2/anything")).toBeUndefined();
+    expect(parseConnectFlow("onboarding_systems")).toBe("onboarding_systems");
+    expect(redesignCapabilitiesUrl("x", {}, "__proto__")).toBe(`${V2}?system=x&connected=1`);
   });
 });

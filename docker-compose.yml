@@ -73,7 +73,7 @@ services:
 
   authentik-server:
     restart: unless-stopped
-    image: ghcr.io/goauthentik/server:2024.10
+    image: ghcr.io/goauthentik/server:2026.2
     command: server
     environment: &authentik-env
       AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-dev-only-authentik-secret-key-change-in-production}
@@ -152,7 +152,7 @@ services:
 
   authentik-worker:
     restart: unless-stopped
-    image: ghcr.io/goauthentik/server:2024.10
+    image: ghcr.io/goauthentik/server:2026.2
     command: worker
     environment: *authentik-env
     user: root
@@ -211,11 +211,23 @@ services:
       - "${GATEWAY_PORT:-80}:80"
     volumes:
       - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+      # The widget, served by nginx itself at /widget/ (2026-10-21). A DIRECTORY
+      # bind: build-widget rewrites the files, and a file bind would keep
+      # pointing at the replaced inode.
+      - ./frontend/public/widget:/usr/share/nginx/widget:ro
+      # The legacy app's public files still linked from outside the app (the
+      # logo in every brand email, stored integration logo URLs, channel
+      # icons, favicons): nginx serves them, falling back to the app.
+      - ./frontend/public:/usr/share/nginx/legacy-public:ro
       # The generated OpenAPI spec, served read-only at /api/docs/openapi.yaml.
       # DEV ONLY: docker-compose.prod.yml has no equivalent mount and the prod
       # nginx template has no /api/docs location, so the spec is unreachable in
       # production by construction rather than by a runtime check.
       - ./docs:/usr/share/nginx/api-docs:ro
+      # Demo pages (/demo/<id>): the same location as prod, from a dev folder.
+      # DEMO_PAGES_DIR names another one; the default is ./demo-pages, kept in
+      # the repo empty so docker never creates it owned by root.
+      - ${DEMO_PAGES_DIR:-./demo-pages}:/srv/demo-pages:ro
     environment:
       AUTH_PORT: ${AUTH_PORT:-4001}
       CONVERSATION_PORT: ${CONVERSATION_PORT:-4002}
@@ -223,7 +235,6 @@ services:
       ANALYTICS_PORT: ${ANALYTICS_PORT:-4004}
       CHATBOT_PORT: ${CHATBOT_PORT:-4005}
       AI_PORT: ${AI_PORT:-4006}
-      FRONTEND_PORT: ${FRONTEND_PORT:-3000}
       VOICE_COPILOT_PORT: ${VOICE_COPILOT_PORT:-4007}
       NOTIFICATIONS_PORT: ${NOTIFICATIONS_PORT:-4008}
       BILLING_PORT: ${BILLING_PORT:-4009}
@@ -233,7 +244,7 @@ services:
       # literal in the rendered config and nginx refuses to start.
       AUTHENTIK_PORT: ${AUTHENTIK_PORT:-9000}
     command: >
-      sh -c "envsubst '$$AUTH_PORT $$CONVERSATION_PORT $$WEBHOOK_PORT $$ANALYTICS_PORT $$CHATBOT_PORT $$AI_PORT $$FRONTEND_PORT $$VOICE_COPILOT_PORT $$NOTIFICATIONS_PORT $$BILLING_PORT $$AUTHENTIK_PORT $$PUBLIC_PRICING_ENABLED'
+      sh -c "envsubst '$$AUTH_PORT $$CONVERSATION_PORT $$WEBHOOK_PORT $$ANALYTICS_PORT $$CHATBOT_PORT $$AI_PORT $$VOICE_COPILOT_PORT $$NOTIFICATIONS_PORT $$BILLING_PORT $$AUTHENTIK_PORT $$PUBLIC_PRICING_ENABLED'
       < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
       && nginx -g 'daemon off;'"
     depends_on:
@@ -243,7 +254,9 @@ services:
       - analytics
       - chatbot
       - ai
-      - frontend
+      # The app and its sign-in build: nginx resolves both upstreams at start.
+      - frontend-v2
+      - frontend-auth
       - voice-copilot
       - notifications
       # nginx resolves every upstream at startup, so the authentik-server name
@@ -257,6 +270,12 @@ services:
       context: .
       dockerfile: services/auth/Dockerfile
     environment:
+      # Bot idle default: the settings GET shows a business with no row as on only when this is on.
+      # Same value as `incoming-worker`, which is the service that acts on it.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
+      # Public self sign-up (POST /api/auth/signup). Anything but "on" keeps the door shut,
+      # whatever the console setting says. Only the auth service reads it.
+      SELF_SIGNUP: ${SELF_SIGNUP:-off}
       # ── Data retention (GDPR Art. 5(1)(e)) ──
       #
       # DELETE SCHEDULES. Every one of these is empty, and that is the
@@ -293,6 +312,11 @@ services:
       # service gets this token - no other service may create identities.
       AUTHENTIK_URL: ${AUTHENTIK_URL:-http://authentik-server:9000}
       AUTHENTIK_API_TOKEN: ${AUTHENTIK_API_TOKEN:-${AUTHENTIK_BOOTSTRAP_TOKEN:-}}
+      # Sign in with Google. The slug of the Google source in Authentik (empty =
+      # the feature is off), and the pk of the unbound "has a usable password"
+      # expression policy the disconnect rule asks (empty = nobody can disconnect).
+      AUTHENTIK_GOOGLE_SOURCE_SLUG: ${AUTHENTIK_GOOGLE_SOURCE_SLUG:-}
+      AUTHENTIK_USABLE_PASSWORD_POLICY_PK: ${AUTHENTIK_USABLE_PASSWORD_POLICY_PK:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-gotcha-app}
       # BFF app-session (migration §A5). INERT unless SESSION_COOKIE_CREATE=true.
       # Server-side token exchange reuses AUTHENTIK_URL (internal DNS) above.
@@ -331,6 +355,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # Per-merchant Shopify custom apps (2026-11-22): where "a store is waiting for a link" is emailed. Unset: the console list only.
+      SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL: ${SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL:-}
       INTEGRATION_REQUEST_EMAIL: ${INTEGRATION_REQUEST_EMAIL:-}
       SYSTEM_ADMIN_SETUP_SECRET: ${SYSTEM_ADMIN_SETUP_SECRET:-change-me-in-production}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -517,6 +543,10 @@ services:
       args:
         BUILD_SHA: ${BUILD_SHA:-dev}
     environment:
+      # Bot idle default: with it on, the reply engine defers the model's own close after a customer goodbye to
+      # the quiet close the sweep does (services/ai reply-engine/end-mark.ts). Off: that close goes through at
+      # once, as before. Same value as `incoming-worker`, which is the service that does the quiet close.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       # ── Data retention (GDPR Art. 5(1)(e)) ──
       #
       # DELETE SCHEDULES. Every one of these is empty, and that is the
@@ -559,6 +589,18 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_DEFAULT_MODEL: ${OPENAI_DEFAULT_MODEL:-gpt-5-mini}
+      # History import knowledge stages (2026-11-18): the strongest model; platform-paid only when set.
+      HISTORICAL_IMPORT_MODEL: ${HISTORICAL_IMPORT_MODEL:-gpt-6.2-sol}
+      HISTORICAL_IMPORT_PLATFORM_PAID: ${HISTORICAL_IMPORT_PLATFORM_PAID:-false}
+      # The strong candidates go straight into the knowledge base (approve path, decidedBy "auto"); off by default.
+      HISTORICAL_IMPORT_AUTO_APPROVE: ${HISTORICAL_IMPORT_AUTO_APPROVE:-false}
+      # The micro tier (per-turn helper calls); unset keeps gpt-5-nano. Any model
+      # works: the request shape comes from packages/shared lib/model-caps.
+      OPENAI_MICRO_MODEL: ${OPENAI_MICRO_MODEL:-gpt-5-nano}
+      # The address our store calls leave from, for a store behind a firewall
+      # (lib/egress). Each environment sets its own; empty = path rule only.
+      PUBLIC_EGRESS_IP: ${PUBLIC_EGRESS_IP:-}
+      PUBLIC_EGRESS_IP_STABLE: ${PUBLIC_EGRESS_IP_STABLE:-false}
       # ── Paid-access gate: off|audit|enforce (hard/soft/observe still accepted).
       # Checks BOTH halves of the question - is the organization commercially in
       # good standing, AND does their plan include the capability being used.
@@ -649,6 +691,10 @@ services:
       #
       # Flip this to "true" on approval day. No rebuild, no code change.
       SHOPIFY_APP_STORE_LISTING_LIVE: ${SHOPIFY_APP_STORE_LISTING_LIVE:-false}
+      # App Review 132211 (2026-11-22): the app's install link from the Partner Dashboard, used by
+      # "Connect Shopify" in a workspace with no store while the listing is not live (an https
+      # admin.shopify.com / apps.shopify.com URL; anything else is ignored). Unset: as before.
+      SHOPIFY_INSTALL_LINK_URL: ${SHOPIFY_INSTALL_LINK_URL:-}
       # Optional. Where to point a merchant while the listing is not public -
       # during App Store review, the install link from the Shopify dashboard.
       # Shown as HELP beside the explanation, never as the install path, and
@@ -700,6 +746,10 @@ services:
       # this token and authenticate() accepts either. Empty default desyncs them.
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-chatcenter-internal-2026}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-chatcenter-internal-2026}
+      # Relevance (docs/architecture/conversation-relevance.md). RELEVANCE_GATE: off (default) | shadow (labels only)
+      # | on (holds the AI back). RELEVANCE_CLASSIFY_TENANTS: the async labels, empty = no tenant, * = all.
+      RELEVANCE_GATE: ${RELEVANCE_GATE:-off}
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:-}
     # Debug-only: provides the inspect-deep preload referenced by NODE_OPTIONS.
     # Harmless when NODE_OPTIONS is unset (the file just isn't loaded).
@@ -739,6 +789,16 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # Mobile push (FCM HTTP v1, a Google service account). Empty = push off.
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_CLIENT_EMAIL: ${FCM_CLIENT_EMAIL:-}
+      FCM_PRIVATE_KEY: ${FCM_PRIVATE_KEY:-}
+      # iOS push straight to Apple (APNs token auth, a .p8 key). Empty = iOS push off.
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_PRIVATE_KEY: ${APNS_PRIVATE_KEY:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-il.co.gotcha.app}
+      APNS_ENV: ${APNS_ENV:-sandbox}
     depends_on:
       db:
         condition: service_healthy
@@ -751,6 +811,8 @@ services:
       context: .
       dockerfile: services/billing/Dockerfile
     environment:
+      # The app is at the root (it was under /v2 until 2026-10-21).
+      V2_BASE_PATH: ""
       # Official Bank of Israel USD/ILS feed. Off by default: with it off there
       # is no chargeable rate, which is the safe direction.
       BOI_FX_ENABLED: ${BOI_FX_ENABLED:-false}
@@ -1020,6 +1082,10 @@ services:
       context: .
       dockerfile: services/incoming-worker/Dockerfile
     environment:
+      # Bot idle default (packages/shared/src/lib/bot-idle.ts). Unset or off: only a business with its own
+      # botIdleAutomation row gets the reminder and the close, as before. on: every business with no row gets
+      # the defaults, and a conversation the customer ended is closed quietly. Same value on `auth`.
+      BOT_IDLE_DEFAULT_ON: ${BOT_IDLE_DEFAULT_ON:-off}
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/whatsapp_cc}
       # Paid-access gate - see the `ai` service for the full note. Present here
       # because this service can produce billable work on its own, and a service
@@ -1039,6 +1105,8 @@ services:
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-chatcenter-internal-2026}
+      # Relevance labels on every inbound (docs/architecture/conversation-relevance.md): empty = no tenant, * = all.
+      RELEVANCE_CLASSIFY_TENANTS: ${RELEVANCE_CLASSIFY_TENANTS:-}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-chatcenter-internal-2026}
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai:4006}
       CONVERSATION_SERVICE_URL: ${CONVERSATION_SERVICE_URL:-http://conversation:4002}
@@ -1107,41 +1175,15 @@ services:
     profiles:
       - migrate
 
-  # ─── Frontend (dev: hot reload via `next dev`) ───────────
-  frontend:
-    restart: unless-stopped
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile.dev
-    # NEXT_PUBLIC_* are read at runtime by `next dev` (no rebuild needed).
-    environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
-      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
-      NEXT_PUBLIC_META_APP_ID: ${META_APP_ID:-}
-      NEXT_PUBLIC_WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID: ${WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID:-}
-      # The browser talks to Authentik directly, so these must be the PUBLIC
-      # URL (auth.gotcha.co.il in production), not the internal service DNS.
-      NEXT_PUBLIC_OIDC_ISSUER: ${NEXT_PUBLIC_OIDC_ISSUER}
-      NEXT_PUBLIC_OIDC_CLIENT_ID: ${NEXT_PUBLIC_OIDC_CLIENT_ID:-gotcha-app}
-      NEXT_PUBLIC_OIDC_REDIRECT_URI: ${NEXT_PUBLIC_OIDC_REDIRECT_URI:-}
-      # Mirrors the server flag so nav/section render correctly on first paint.
-      # This is presentation only - nginx and the billing service are the gate.
-      NEXT_PUBLIC_PRICING_ENABLED: ${PUBLIC_PRICING_ENABLED:-false}
-      # Footer social profiles. Unset means the icon is not rendered at all.
-      NEXT_PUBLIC_SOCIAL_INSTAGRAM_URL: ${SOCIAL_INSTAGRAM_URL:-}
-      NEXT_PUBLIC_SOCIAL_FACEBOOK_URL: ${SOCIAL_FACEBOOK_URL:-}
-      NEXT_PUBLIC_SOCIAL_WHATSAPP_URL: ${SOCIAL_WHATSAPP_URL:-}
-    # Bind-mount source for hot reload; keep container's node_modules/.next.
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+  # ─── Frontend ────────────────────────────────────────────
+  # The legacy frontend (./frontend) is code only since 2026-10-21: nothing
+  # builds, serves or routes to it. The app is frontend-v2, at the root.
 
-  # ── The redesigned app, installed BESIDE the existing product ───────────────
+  # ── The app (frontend-v2), served at the root ───────────────────────────────
   #
   # Its own directory (frontend-v2/, imported with its history 2026-10-09),
-  # its own dependencies, its own image. Reachable at /v2
-  # once the gateway route exists; until then it is only on the compose network.
+  # its own dependencies, its own image. The gateway's catch-all sends it every
+  # page (it was at /v2 until 2026-10-21; /v2 now 301s to the root).
   # What is deliberately ABSENT matters as much as what is here:
   #
   #   * no `volumes:` - the legacy service above bind-mounts its source, which
@@ -1202,7 +1244,7 @@ services:
       # base path, and this build only has its own, which is empty. That is
       # `new URL('/a', 'https://host/v2')` one container removed - an absolute
       # path discarding a base that belongs to somebody else.
-      PRODUCT_LOGIN_URL: ${AUTH_PRODUCT_LOGIN_URL:-https://dev.gotcha.co.il/v2/api/auth/login}
+      PRODUCT_LOGIN_URL: ${AUTH_PRODUCT_LOGIN_URL:-https://dev.gotcha.co.il/api/auth/login}
       # This app is served from the auth host, so its own origin is that one.
       APP_ORIGIN: ${AUTH_APP_ORIGIN:-https://auth-dev.gotcha.co.il}
       OIDC_ISSUER: ${NEXT_PUBLIC_OIDC_ISSUER:-}
@@ -1211,6 +1253,13 @@ services:
 
   frontend-v2:
     restart: unless-stopped
+    # No health route in the app, so a TCP check: the server is accepting.
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     build:
       context: ./frontend-v2
       args:
@@ -1221,7 +1270,10 @@ services:
         # routes under the prefix while the browser's own JavaScript fetches the
         # root. The Dockerfile re-declares it in the runtime stage from this same
         # arg so the two halves cannot drift apart.
-        NEXT_PUBLIC_BASE_PATH: /v2
+        # Root-mounted since 2026-10-21: the app is the whole site. An ARG with
+        # an empty value is SET, and empty is what next.config.ts reads as "no
+        # prefix" (frontend-auth does the same).
+        NEXT_PUBLIC_BASE_PATH: ""
         # Every NEXT_PUBLIC_* the source reads is inlined by `next build`, so
         # each one that matters has to be here. The Dockerfile repeats only
         # BASE_PATH and REALTIME_URL in the runtime stage, and that asymmetry is
@@ -1271,6 +1323,13 @@ services:
       # goes through this app's own BFF, because the platform API allows only
       # its own origin through CORS.
       API_BASE_URL: ${V2_API_BASE_URL:-https://dev.gotcha.co.il}
+      # `on` only together with API_BASE_URL=http://gateway:80 (the internal
+      # gateway): server calls then carry the browser's address, so a looping
+      # tab fills only its own rate-limit bucket. Anything else means off.
+      API_FORWARD_CLIENT: ${V2_API_FORWARD_CLIENT:-off}
+      # The inbox's "personal and not relevant" view (frontend-v2 INBOX_RELEVANCE).
+      # Only `on` turns it on; it needs the conversation routes' relevance contract.
+      INBOX_RELEVANCE: ${V2_INBOX_RELEVANCE:-off}
       # The browser talks to Authentik directly, so this is the PUBLIC issuer,
       # not internal service DNS. Defaulted from the platform's own value so
       # there is one place to change it.
@@ -1293,6 +1352,8 @@ services:
       # redirect_uri. It is written as a bare origin because that is what the
       # schema calls it.
       APP_ORIGIN: ${V2_APP_ORIGIN:-https://dev.gotcha.co.il}
+      # Home day-one "Book a setup call" link (Omer, 2026-10-05). Unset = no link.
+      SETUP_CALL_URL: ${V2_SETUP_CALL_URL:-}
       # NEXT_PUBLIC_REALTIME_URL is deliberately NOT here. The runtime stage
       # declares it as ARG+ENV from the same build arg above, so the image
       # already carries it and the bundle and the CSP cannot disagree. Setting it

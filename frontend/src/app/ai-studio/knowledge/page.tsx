@@ -43,6 +43,7 @@ import {
 } from "@/lib/drive-selection";
 import clsx from "clsx";
 import { RefreshWebsiteKnowledge } from "@/components/knowledge/RefreshWebsiteKnowledge";
+import { DriveVideosPanel } from "@/components/knowledge/DriveVideosPanel";
 import { SourceProvenance, readProvenance } from "@/components/knowledge/SourceProvenance";
 import { getBusinessDiscovery } from "@/lib/api";
 
@@ -1295,6 +1296,8 @@ function KnowledgePageInner() {
                               </button>
                             </div>
                           </div>
+
+                          {int.provider === "google_drive" && token && <DriveVideosPanel token={token} integrationId={int.id} />}
 
                           {/* Connected Drive sources. The integration row is
                               just the account; these are the things that

@@ -18,8 +18,9 @@
  */
 
 import { prisma } from "./prisma";
+import { currentRequestContext } from "./request-context";
 
-export type AuditActorType = "user" | "ai" | "system";
+export type AuditActorType = "user" | "ai" | "system" | "support";
 
 export interface AuditEventInput {
   tenantId: string;
@@ -52,6 +53,11 @@ export const AuditAction = {
   TENANT_DELETED: "tenant.deleted",
   TENANT_ACTIVATED: "tenant.activated",
   TENANT_DEACTIVATED: "tenant.deactivated",
+  // ── Console manual edits (SYSTEM_ADMIN). Metadata carries before, after
+  // and the operator's reason, so the row alone answers "who changed what".
+  TENANT_STATUS_SET_MANUALLY: "tenant.status_set_manually",
+  ADMIN_EMAIL_CHANGED: "user.admin_email_changed",
+  BILLING_MANUAL_EDIT: "billing.manual_edit",
   // ── Paid-tenant provisioning ──
   PAID_TENANT_PROVISIONING_REQUESTED: "billing.paid_tenant_provisioning_requested",
   PAID_TENANT_CREATED: "billing.paid_tenant_created",
@@ -71,6 +77,19 @@ export const AuditAction = {
   // A POC is product given away: who authorised it, how much, until when and
   // with which feature areas is exactly the thing to be able to answer later.
   POC_PROVISIONED: "billing.poc_provisioned",
+  // ── Self sign-up ──
+  // An operator changed the platform's sign-up settings (metadata: before, after).
+  SELF_SIGNUP_SETTINGS_CHANGED: "platform.self_signup_settings_changed",
+  // An admin switched "join by email domain" on or off (metadata: domain, on).
+  JOIN_BY_DOMAIN_CHANGED: "tenant.join_by_domain_changed",
+  // A person who signed up joined an organization by their email domain
+  // (metadata: email, domain, role).
+  MEMBER_JOINED_BY_DOMAIN: "member.joined_by_domain",
+  // The sweep closed a self-signed-up organization that reached its card day
+  // with no card (metadata: before, after, signedUpAt, cardRequiredAfterDays).
+  CARD_REQUIRED_BLOCKED: "billing.card_required_blocked",
+  // A stored card opened it again (metadata: before, after, closedAt).
+  CARD_REQUIRED_RESTORED: "billing.card_required_restored",
   // ── Role changes ──
   ROLE_CHANGED: "user.role_changed",
   ROLE_CREATED: "role.created",
@@ -121,6 +140,10 @@ export const AuditAction = {
   ALL_SESSIONS_TERMINATED: "auth.all_sessions_terminated",
   EMAIL_CHANGE_REQUESTED: "auth.email_change_requested",
   EMAIL_CHANGE_CONFIRMED: "auth.email_change_confirmed",
+  // A way to sign in other than the password (Google) was connected to, or
+  // removed from, an identity. metadata.provider says which.
+  SIGN_IN_CONNECTION_ADDED: "auth.sign_in_connection_added",
+  SIGN_IN_CONNECTION_REMOVED: "auth.sign_in_connection_removed",
   // ── Business recommendations lifecycle ──
   RECOMMENDATION_COMPLETED: "recommendation.completed",
   RECOMMENDATION_DISMISSED: "recommendation.dismissed",
@@ -139,6 +162,11 @@ export const AuditAction = {
   // answer has to name the person who approved it and the conversations it came
   // from.
   KNOWLEDGE_HISTORICAL_APPROVED: "knowledge.historical_approved",
+  // Daily learning (services/ai learning): a knowledge document or an employee
+  // rule learned from what a PERSON answered a customer, and its undo. The row
+  // names the run and the conversations it came from.
+  LEARNING_ITEM_LEARNED: "learning.item_learned",
+  LEARNING_ITEM_UNDONE: "learning.item_undone",
   // ── The rate money is charged at ──
   // Platform-level (tenantId "platform"). These decide what every Israeli
   // customer's card is debited, so they are audited separately from pricing:
@@ -151,6 +179,18 @@ export const AuditAction = {
   // an irreversible action on a customer's account taken by an operator.
   REFUND_ISSUED: "billing.refund_issued",
   REFUND_REFUSED: "billing.refund_refused",
+  // ── GOTCHA's own WhatsApp alerts number (tenantId "platform") ──
+  PLATFORM_WHATSAPP_CONNECTED: "platform_whatsapp.connected",
+  PLATFORM_WHATSAPP_RECHECKED: "platform_whatsapp.rechecked",
+  PLATFORM_WHATSAPP_DISCONNECTED: "platform_whatsapp.disconnected",
+  PLATFORM_WHATSAPP_TEMPLATE_EDITED: "platform_whatsapp.template_edited",
+  PLATFORM_WHATSAPP_TEMPLATE_SUBMITTED: "platform_whatsapp.template_submitted",
+  PLATFORM_WHATSAPP_TEMPLATES_SYNCED: "platform_whatsapp.templates_synced",
+  PLATFORM_WHATSAPP_ALERT_TOGGLED: "platform_whatsapp.alert_toggled",
+  PLATFORM_WHATSAPP_ALERT_AUTO_DISABLED: "platform_whatsapp.alert_auto_disabled",
+  // ── Inbox ──
+  // An admin deleted one conversation and its messages. Metadata: counts only.
+  CONVERSATION_DELETED: "conversation.deleted",
   // ── GDPR data-subject actions ──
   DSR_EXPORT_REQUESTED: "gdpr.export_requested",
   DSR_EXPORT_COMPLETED: "gdpr.export_completed",
@@ -169,15 +209,22 @@ export type AuditActionValue = (typeof AuditAction)[keyof typeof AuditAction];
  */
 export async function writeAudit(event: AuditEventInput): Promise<void> {
   try {
+    // Support mode: every row says it was GOTCHA support, and which admin.
+    const ctx = currentRequestContext();
+    const support = ctx?.supportSessionId
+      ? { supportSessionId: ctx.supportSessionId, adminUserId: ctx.supportAdminUserId ?? null }
+      : null;
     await prisma.auditLog.create({
       data: {
         tenantId: event.tenantId,
-        actorType: event.actorType,
+        // A person's or the platform's write made for a support session is the
+        // admin's; an AI employee's own action stays "ai" (with the support stamp).
+        actorType: support && (event.actorType === "user" || event.actorType === "system") ? "support" : event.actorType,
         actorId: event.actorId ?? null,
         action: event.action,
         targetType: event.targetType ?? null,
         targetId: event.targetId ?? null,
-        metadata: (event.metadata ?? undefined) as any,
+        metadata: (support ? { ...(event.metadata ?? {}), support } : event.metadata ?? undefined) as any,
         createdAt: event.at ?? new Date(),
       },
     });

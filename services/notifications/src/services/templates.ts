@@ -33,7 +33,8 @@ const safe = (v: unknown, fallback = "n/a"): string => {
   if (typeof v === "string") return v;
   try { return JSON.stringify(v); } catch { return fallback; }
 };
-const convLink = (e: SystemEvent) => (e.metadata.conversationId ? `/conversations/${e.metadata.conversationId}` : undefined);
+// The app opens a conversation in the inbox (/inbox?c=<id>); /conversations/<id> never existed there.
+const convLink = (e: SystemEvent) => (e.metadata.conversationId ? `/inbox?c=${encodeURIComponent(String(e.metadata.conversationId))}` : undefined);
 /** "on WhatsApp" / "בוואטסאפ": the channel as a place, with its preposition. */
 const ON_CHANNEL: Record<string, { en: string; he: string }> = {
   WHATSAPP: { en: "on WhatsApp", he: "בוואטסאפ" },
@@ -65,13 +66,40 @@ function whichConversation(e: SystemEvent, locale: TemplateLocale): string {
 /** GOTCHA is feminine in Hebrew; a person's gender is unknown, so "העביר/ה". */
 const isGotcha = (name: string) => /^gotcha$/i.test(name.trim());
 
+/** What a media message is called when it has no words of its own. */
+const MEDIA_LABEL: Record<string, { en: string; he: string }> = {
+  image: { en: "Photo", he: "תמונה" },
+  video: { en: "Video", he: "סרטון" },
+  audio: { en: "Voice message", he: "הודעה קולית" },
+  document: { en: "Document", he: "מסמך" },
+  sticker: { en: "Sticker", he: "מדבקה" },
+  location: { en: "Location", he: "מיקום" },
+};
+
 const TEMPLATES: Record<SystemEventType, TemplateFn> = {
+  // One customer message, for its assignee's phone: who wrote as the title,
+  // their words as the body (in whatever language they wrote them). A photo
+  // with no caption is named in the reader's language, not as the "[Image]"
+  // placeholder the channel stored.
+  "message.inbound": (e) => {
+    const raw = safe(e.data.customerName, "");
+    const kind = safe(e.data.previewKind, "text");
+    const media = MEDIA_LABEL[safe(e.data.messageType, "")];
+    const preview = safe(e.data.preview, "");
+    const said = (locale: TemplateLocale) => (kind === "media" ? media?.[locale] ?? preview : preview);
+    return {
+      en: { title: raw ? `New message from ${customerName(raw, "en")}` : "New message", body: said("en") },
+      he: { title: raw ? `הודעה חדשה: ${customerName(raw, "he")}` : "הודעה חדשה", body: said("he") },
+      link: convLink(e),
+    };
+  },
+
   // Never a tool's raw name: the request is said by its own summary. A plan
   // proposed in Home is said as who asked, in the reader's words ("you" when
   // it assigns to them); "GOTCHA asks to run propose_plan" was wrong twice.
   "tool.approval_required": (e, viewerId) => {
     const id = safe(e.data.approvalRequestId, "");
-    const link = id ? `/approvals?id=${id}` : e.metadata.conversationId ? `/conversations/${e.metadata.conversationId}` : "/approvals";
+    const link = id ? `/approvals?id=${id}` : e.metadata.conversationId ? `/inbox?c=${encodeURIComponent(String(e.metadata.conversationId))}` : "/approvals";
     const plan = e.data.plan as { steps?: unknown; requester?: { userId?: string; name?: string } | null; source?: string | null } | undefined;
     if (plan) {
       const said = planSummaryFor(plan.steps, viewerId) ?? safe(e.data.summary, "");
@@ -101,7 +129,7 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     return {
       en: { title: `New lead: ${name || "Unnamed lead"}`, body: `A new lead was created${value ? ` with estimated value ${value}` : ""}.` },
       he: { title: `ליד חדש${name ? `: ${name}` : ""}`, body: `נוצר ליד חדש${name ? `: ${name}` : ""}${value ? ` (ערך משוער ${value})` : ""}.` },
-      link: "/contacts",
+      link: "/customers",
     };
   },
 
@@ -187,7 +215,7 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
         title: `בדיקת החיבור ${name ? `ל-${name} ` : ""}נכשלה`,
         body: `בדקנו את החיבור${name ? ` ל-${name}` : ""} וההתחברות נדחתה. GOTCHA לא תוכל להשתמש בו עד שיחובר מחדש.${reason ? ` דווח: ${reason}` : ""}`,
       },
-      link: "/settings/business-systems",
+      link: "/settings/systems",
     };
   },
 
@@ -219,6 +247,17 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     };
   },
 
+  "conversation.waiting": (e) => {
+    const minutes = Number(e.data.minutes);
+    const m = Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+    return {
+      // No minutes: the title says it all (a body never repeats its title).
+      en: { title: "A customer is waiting for a reply", body: m ? `A customer has been waiting ${m} minutes for a reply.` : "" },
+      he: { title: "לקוח ממתין למענה", body: m ? `לקוח ממתין כבר ${m} דקות למענה.` : "" },
+      link: convLink(e),
+    };
+  },
+
   "conversation.escalated": (e) => {
     const reason = safe(e.data.reason, "");
     return {
@@ -234,7 +273,7 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     return {
       en: { title: `High-value lead detected: ${name || "Unnamed lead"}`, body: `A high-value lead was detected (estimated ${value || "high"}).` },
       he: { title: `ליד בעל ערך גבוה${name ? `: ${name}` : ""}`, body: `זוהה ליד בעל ערך גבוה${name ? `: ${name}` : ""}${value ? ` (ערך משוער ${value})` : ""}.` },
-      link: "/contacts",
+      link: "/customers",
     };
   },
 
@@ -252,7 +291,8 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     return {
       en: { title: "Critical system error", body: `A critical system error was reported: ${msg || "Unknown error"}` },
       he: { title: "שגיאת מערכת קריטית", body: `דווחה שגיאת מערכת קריטית${msg ? `: ${msg}` : ""}.` },
-      link: "/system/health",
+      // The sysadmin console (/system); there is no /system/health page.
+      link: "/system",
     };
   },
 
@@ -379,6 +419,25 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
       en: { title: "Auto-purchase monthly limit reached", body: `Auto-purchase hit your monthly spend limit${ceiling ? ` (${ceiling})` : ""}. Buy AI Units manually to continue.` },
       he: { title: "הרכישה האוטומטית הגיעה לתקרה", body: `הרכישה האוטומטית הגיעה לתקרת ההוצאה החודשית${ceiling ? ` (${ceiling})` : ""}. אפשר לרכוש יחידות AI ידנית.` },
       link: "/settings/billing/credits",
+    };
+  },
+
+  // The body's wording is fixed (Omer, 2026-11-22) and is said whole; the
+  // title is its opening words. The name and the address are the person's own.
+  "member.joined_by_domain": (e) => {
+    const name = safe(e.data.name, "");
+    const email = safe(e.data.email, "");
+    const who = name && email ? `${name} (${email})` : name || email;
+    return {
+      en: {
+        title: "A new user joined your organization",
+        body: `A new user joined your organization through your email domain${who ? `: ${who}` : ""}`,
+      },
+      he: {
+        title: "משתמש חדש הצטרף לארגון",
+        body: `משתמש חדש הצטרף לארגון דרך דומיין האימייל שלכם${who ? `: ${who}` : ""}`,
+      },
+      link: "/settings/people",
     };
   },
 };

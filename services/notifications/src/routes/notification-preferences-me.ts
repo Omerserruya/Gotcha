@@ -19,6 +19,9 @@ import { prisma, authenticate, resolveTenant, requireActiveTenant } from "@chatc
 import { EVENT_PREFS_KEY, type EventChannels } from "../services/personal-preferences.service";
 import { receivableEvents } from "../services/receivable-events";
 import { EVENT_CATALOGUE } from "../services/event-catalogue";
+import { platformSenderFor } from "../services/platform-whatsapp";
+import { VERIFICATION_EVENT } from "@chatcenter/shared";
+import { startVerification, confirmVerification } from "../services/whatsapp-verify.service";
 
 const router = Router();
 router.use("/notification-preferences/me", authenticate, resolveTenant, requireActiveTenant());
@@ -36,6 +39,9 @@ const DEFAULTS = {
   inApp: true,
   email: true,
   whatsapp: false,
+  // On like in-app: a phone only gets push once its owner signed in on it and
+  // allowed notifications there, which is the opt-in.
+  push: true,
   approvals: true,
   quietHoursFrom: null as string | null,
   quietHoursTo: null as string | null,
@@ -44,17 +50,23 @@ const DEFAULTS = {
 /** "HH:MM", 24-hour. Anything else is rejected rather than coerced. */
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
-function shape(row: Record<string, unknown> | null) {
+function shape(row: Record<string, unknown> | null, whatsappAvailable: boolean) {
   const r = { ...DEFAULTS, ...(row ?? {}) } as typeof DEFAULTS;
   return {
     inApp: r.inApp,
     email: r.email,
     whatsapp: r.whatsapp,
+    push: r.push,
     approvals: r.approvals,
     // A window needs both ends to mean anything, so it is one nullable object
     // rather than two independent fields the client has to correlate.
     quietHours:
       r.quietHoursFrom && r.quietHoursTo ? { from: r.quietHoursFrom, to: r.quietHoursTo } : null,
+    // WhatsApp alerts (2026-11-02): offered only when GOTCHA's number is set
+    // up; on only with a number confirmed by code.
+    whatsappAvailable,
+    whatsappPhone: ((row ?? {}) as any).whatsappPhone ?? null,
+    whatsappOptedInAt: ((row ?? {}) as any).whatsappOptedInAt ?? null,
   };
 }
 
@@ -75,11 +87,13 @@ async function eventsFor(me: { userId: string; tenantId: string }) {
     prisma.tenantSetting.findFirst({ where: { tenantId: me.tenantId, key: EVENT_PREFS_KEY(me.userId) }, select: { value: true } }),
   ]);
   const own = (((stored?.value as any)?.events ?? {}) as Record<string, EventChannels>);
-  const events: Record<string, { email?: boolean; inApp?: boolean }> = {};
+  const events: Record<string, EventChannels> = {};
   for (const t of types) {
     events[t.type] = {
       ...(t.channels.includes("email") ? { email: own[t.type]?.email ?? true } : {}),
       ...(t.channels.includes("in_app") ? { inApp: own[t.type]?.inApp ?? true } : {}),
+      ...(t.channels.includes("whatsapp") ? { whatsapp: own[t.type]?.whatsapp ?? true } : {}),
+      ...(t.channels.includes("push") ? { push: own[t.type]?.push ?? true } : {}),
     };
   }
   return { events, eventTypes: types };
@@ -99,7 +113,7 @@ router.get("/notification-preferences/me", async (req: Request, res: Response) =
     const row = await prisma.userNotificationPreference.findUnique({
       where: { userId: me.userId },
     });
-    res.json({ data: { ...shape(row as never), ...(await eventsFor(me)) } });
+    res.json({ data: { ...shape(row as never, !!(await platformSenderFor(VERIFICATION_EVENT, null))), ...(await eventsFor(me)) } });
   } catch (err) {
     console.error("Get own notification preferences error:", err);
     res.status(500).json({ error: "Failed to get notification preferences" });
@@ -116,13 +130,32 @@ router.patch("/notification-preferences/me", async (req: Request, res: Response)
   const body = (req.body ?? {}) as Record<string, unknown>;
   const data: Record<string, unknown> = {};
 
-  for (const key of ["inApp", "email", "whatsapp", "approvals"] as const) {
+  for (const key of ["inApp", "email", "whatsapp", "push", "approvals"] as const) {
     if (key in body) {
       if (typeof body[key] !== "boolean") {
         res.status(400).json({ error: `${key} must be a boolean` });
         return;
       }
       data[key] = body[key];
+    }
+  }
+
+  // WhatsApp needs a number confirmed by code (POST .../whatsapp/confirm);
+  // { whatsappPhone: null } removes it and turns WhatsApp off.
+  if ("whatsappPhone" in body) {
+    if (body.whatsappPhone !== null) {
+      res.status(400).json({ error: "whatsappPhone is set by confirming a code", code: "whatsapp_phone_requires_code" });
+      return;
+    }
+    data.whatsappPhone = null;
+    data.whatsappOptedInAt = null;
+    data.whatsapp = false;
+  }
+  if (data.whatsapp === true) {
+    const cur = await prisma.userNotificationPreference.findUnique({ where: { userId: me.userId } }).catch(() => null) as any;
+    if (!cur?.whatsappPhone || !cur?.whatsappOptedInAt) {
+      res.status(422).json({ error: "Confirm a WhatsApp number first", code: "whatsapp_phone_required" });
+      return;
     }
   }
 
@@ -156,12 +189,12 @@ router.patch("/notification-preferences/me", async (req: Request, res: Response)
     }
   }
 
-  // { events: { "<eventType>": { email?: boolean, inApp?: boolean } } }
+  // { events: { "<eventType>": { email?: boolean, inApp?: boolean, whatsapp?: boolean, push?: boolean } } }
   let eventPatch: Record<string, EventChannels> | null = null;
   if ("events" in body) {
     const ev = body.events;
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
-      res.status(400).json({ error: "events must be an object of { email?, inApp? } by event type" });
+      res.status(400).json({ error: "events must be an object of { email?, inApp?, whatsapp?, push? } by event type" });
       return;
     }
     eventPatch = {};
@@ -171,11 +204,11 @@ router.patch("/notification-preferences/me", async (req: Request, res: Response)
         return;
       }
       if (!v || typeof v !== "object") {
-        res.status(400).json({ error: `events.${type} must be { email?, inApp? }` });
+        res.status(400).json({ error: `events.${type} must be { email?, inApp?, whatsapp?, push? }` });
         return;
       }
       const entry: EventChannels = {};
-      for (const ch of ["email", "inApp"] as const) {
+      for (const ch of ["email", "inApp", "whatsapp", "push"] as const) {
         if (ch in (v as object)) {
           const b = (v as Record<string, unknown>)[ch];
           if (typeof b !== "boolean") {
@@ -213,10 +246,41 @@ router.patch("/notification-preferences/me", async (req: Request, res: Response)
         update: { value: { events: merged } as never, updatedBy: me.userId },
       });
     }
-    res.json({ data: { ...shape(row as never), ...(await eventsFor(me)) } });
+    res.json({ data: { ...shape(row as never, !!(await platformSenderFor(VERIFICATION_EVENT, null))), ...(await eventsFor(me)) } });
   } catch (err) {
     console.error("Update own notification preferences error:", err);
     res.status(500).json({ error: "Failed to update notification preferences" });
+  }
+});
+
+router.post("/notification-preferences/me/whatsapp/verify", async (req: Request, res: Response) => {
+  const me = currentUser(req);
+  if (!me) { res.status(403).json({ error: "Preferences are per-user" }); return; }
+  try {
+    const r = await startVerification(me, (req.body ?? {}).phone);
+    if (!r.ok) {
+      const status = r.code === "whatsapp_rate_limited" ? 429 : r.code === "whatsapp_unavailable" ? 409 : r.code === "whatsapp_send_failed" ? 502 : 422;
+      res.status(status).json({ error: "Could not send a code", code: r.code });
+      return;
+    }
+    res.status(202).json({ data: { expiresInSeconds: r.expiresInSeconds } });
+  } catch (err) {
+    console.error("WhatsApp verify error:", err);
+    res.status(500).json({ error: "Failed to send a code" });
+  }
+});
+
+router.post("/notification-preferences/me/whatsapp/confirm", async (req: Request, res: Response) => {
+  const me = currentUser(req);
+  if (!me) { res.status(403).json({ error: "Preferences are per-user" }); return; }
+  try {
+    const r = await confirmVerification(me, (req.body ?? {}).phone, (req.body ?? {}).code);
+    if (!r.ok) { res.status(422).json({ error: "The code did not confirm the number", code: r.code }); return; }
+    const row = await prisma.userNotificationPreference.findUnique({ where: { userId: me.userId } });
+    res.json({ data: { ...shape(row as never, !!(await platformSenderFor(VERIFICATION_EVENT, null))), ...(await eventsFor(me)) } });
+  } catch (err) {
+    console.error("WhatsApp confirm error:", err);
+    res.status(500).json({ error: "Failed to confirm the code" });
   }
 });
 

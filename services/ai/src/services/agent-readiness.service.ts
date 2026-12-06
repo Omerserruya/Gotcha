@@ -63,6 +63,8 @@ export interface ReadinessQuestion {
   gapType: "knowledge" | "tool" | "data" | "none";
   /** True for a question a person answered (B2): covered by that answer. */
   answered?: boolean;
+  /** False for a question about something this business does not offer: listed, never scored (Omer 2026-11-25). */
+  fits?: false;
   /**
    * What the verdict rests on, each checked against the input: a knowledge
    * document, a tool, or the business description ("business"), which reaches
@@ -80,7 +82,8 @@ export interface ReadinessRecommendation {
 
 export interface ReadinessReport {
   score: number; // 0-100
-  totals: { full: number; partial: number; none: number; total: number };
+  /** total: the questions scored; offTopic: those left out of the score because they do not fit the business. */
+  totals: { full: number; partial: number; none: number; total: number; offTopic?: number };
   questions: ReadinessQuestion[];
   recommendations: ReadinessRecommendation[];
   generatedAt: string;
@@ -109,7 +112,13 @@ export const FULL_TEXT_BUDGET = 30_000;
 const MAX_TOOLS = 60;
 /** Bumped when the judging prompt changes, so old judgements are not reused. */
 // 4: judged on retrieval per question (987c2378), so stored judgements are judged again.
-const JUDGE_VERSION = "4";
+// 5: the judge says whether each question fits the business; only those that fit are scored.
+const JUDGE_VERSION = "5";
+/** Bumped when the questions prompt changes, so every stored set is made again once. */
+// 2: questions from the business's own knowledge and real customer questions, in its language (Omer 2026-11-25).
+const QUESTIONS_VERSION = "2";
+/** Real customer questions (the imports' candidates) the question writer reads. */
+const MAX_REAL_QUESTIONS = 30;
 /** Questions per judge call: 32 at once came back all "partial". */
 export const JUDGE_BATCH = 8;
 /**
@@ -132,7 +141,7 @@ function hashOf(v: unknown): string {
   return crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 32);
 }
 
-interface ReadinessContext {
+export interface ReadinessContext {
   agentName: string;
   role: string;
   goal: string;
@@ -148,6 +157,8 @@ interface ReadinessContext {
   knowledgeCount: number;
   /** Questions a person answered: always covered. */
   answered: string[];
+  /** Questions real customers asked this business (its imports' candidates), newest first. */
+  realQuestions: string[];
   previousReport: ReadinessReport | null;
 }
 
@@ -192,12 +203,15 @@ async function loadContext(tenantId: string, agentId: string): Promise<Readiness
   ]);
 
   const kbIds: string[] = readableKbIds;
-  const [kbRows, answered, versions] = await Promise.all([
+  const [kbRows, answered, versions, candidates] = await Promise.all([
     kbIds.length ? prisma.knowledgeBase.findMany({ where: { tenantId, id: { in: kbIds } }, select: { id: true, name: true } }) : Promise.resolve([] as Array<{ id: string; name: string }>),
     readAnsweredQuestions(tenantId, agentId),
     kbIds.length
       ? prisma.knowledgeDocument.findMany({ where: { tenantId, knowledgeBaseId: { in: kbIds } }, select: { id: true, updatedAt: true }, orderBy: { id: "asc" } })
       : Promise.resolve([] as Array<{ id: string; updatedAt: Date }>),
+    // Best-effort: no real questions is a prompt without them, never a failed report.
+    (async () => prisma.knowledgeCandidate.findMany({ where: { tenantId }, select: { question: true }, orderBy: { createdAt: "desc" }, take: MAX_REAL_QUESTIONS }))()
+      .catch(() => [] as Array<{ question: string }>),
   ]);
   const kbNameById = new Map<string, string>(kbRows.map((k: any) => [k.id, k.name]));
 
@@ -237,6 +251,7 @@ async function loadContext(tenantId: string, agentId: string): Promise<Readiness
     })),
     knowledgeCount: kbIds.length,
     answered: answered.map((a) => a.question),
+    realQuestions: (candidates as Array<{ question: string | null }>).map((c) => String(c.question ?? "").trim()).filter(Boolean),
     previousReport: prev && typeof prev === "object" && Array.isArray(prev.questions) ? (prev as ReadinessReport) : null,
   };
 }
@@ -244,6 +259,7 @@ async function loadContext(tenantId: string, agentId: string): Promise<Readiness
 /** What a customer would ask depends on these, and only these. */
 function questionFingerprint(ctx: ReadinessContext, locale: string): string {
   return hashOf({
+    v: QUESTIONS_VERSION,
     role: ctx.role,
     goal: ctx.goal,
     successCriteria: ctx.successCriteria,
@@ -267,15 +283,21 @@ Goal: ${ctx.goal || "(not set)"}
 Success criteria: ${ctx.successCriteria || "(not set)"}`;
 }
 
-function buildQuestionsPrompt(ctx: ReadinessContext, locale: string): string {
+export function buildQuestionsPrompt(ctx: ReadinessContext, locale: string): string {
   const lang = LANG_NAMES[locale] || "English";
   const answeredBlock = ctx.answered.length
     ? `\n## Questions the business already answered (do NOT include these or near-duplicates)\n${ctx.answered.map((q) => `- ${q}`).join("\n")}\n`
     : "";
+  const topics = ctx.knowledgeDocs.map((d) => d.title).filter(Boolean);
+  const topicsBlock = topics.length ? `\n## What its knowledge covers (document titles)\n${topics.map((t) => `- ${t}`).join("\n")}\n` : "";
+  const realBlock = ctx.realQuestions.length
+    ? `\n## Questions its real customers asked (from its conversations)\n${ctx.realQuestions.map((q) => `- ${q}`).join("\n")}\n`
+    : "";
   return `${businessBlock(ctx)}
-${answeredBlock}
+${topicsBlock}${realBlock}${answeredBlock}
 ## Your task
-Generate 28-36 realistic questions a real customer would ask THIS employee, given the business, industry and the employee's role. Cover the full spread: high-frequency everyday questions, edge cases, awkward/angry customers, pricing, logistics, policy, and post-sale - not just easy ones. Do not pad with near-duplicates; each question must be meaningfully distinct. Do not judge whether the employee can answer them.
+Generate 28-36 realistic questions a real customer would ask THIS employee, given the business, industry and the employee's role.
+Ask only about what THIS business actually sells and does, as its description, its knowledge and its real customers' questions show: its own products, services, materials and policies. Never ask about a product, material, service or standard that none of them mentions, even if similar businesses would have it. Use the real customers' questions as the model for what is asked and how. Cover the full spread: high-frequency everyday questions, edge cases, awkward/angry customers, pricing, logistics, policy, and post-sale - not just easy ones. Do not pad with near-duplicates; each question must be meaningfully distinct. Do not judge whether the employee can answer them.
 
 Respond ONLY with JSON of exactly this shape:
 {"questions":["...","..."]}
@@ -334,16 +356,20 @@ For EACH question id decide:
 - evidence: what above answers it: a document or tool by its exact quoted name, or the "## Business" section itself: [{"kind":"doc","name":"<doc title>"}, {"kind":"tool","name":"<tool name>"}, {"kind":"business","name":"business"}]. Cite a document only for what is written in that document. Only what is listed above; [] when nothing does.
 - coverage: "full" (the evidence answers it completely), "partial" (the evidence answers part of it), or "none" (nothing listed answers it). A tool that does what the customer asks (e.g. looking up or changing their order) IS evidence. With no evidence the coverage is "none" - do not hedge with "partial".
 - gapType: if not full, the single biggest missing thing - "knowledge" (missing info/policy/FAQ), "tool" (needs an action/integration not listed, e.g. refunds when no refund tool is listed), or "data" (needs structured business data, e.g. price list, size/measurement table, product catalog). Use "none" only when coverage is "full".
+- fits: false only when the question is about a product, service or topic this business does not offer at all, judging by the "## Business" section, the knowledge and the tools; otherwise true.
 - reason: one short sentence in ${lang}.
 
 Then produce "recommendations": concrete, deduplicated fixes for the gaps you found. Each has a "type" from: "add_knowledge", "connect_tool", "add_business_data", "add_faq", "create_workflow", "other". title + detail in ${lang}.
 
 Respond ONLY with JSON of exactly this shape:
-{"judgements":[{"id":"q_...","evidence":[{"kind":"doc|tool|business","name":"..."}],"coverage":"full|partial|none","gapType":"knowledge|tool|data|none","reason":"..."}],"recommendations":[{"type":"...","title":"...","detail":"..."}]}`;
+{"judgements":[{"id":"q_...","fits":true,"evidence":[{"kind":"doc|tool|business","name":"..."}],"coverage":"full|partial|none","gapType":"knowledge|tool|data|none","reason":"..."}],"recommendations":[{"type":"...","title":"...","detail":"..."}]}`;
 }
 
-function computeScore(questions: ReadinessQuestion[]): { score: number; totals: ReadinessReport["totals"] } {
-  const totals = { full: 0, partial: 0, none: 0, total: questions.length };
+export function computeScore(all: ReadinessQuestion[]): { score: number; totals: ReadinessReport["totals"] } {
+  // A question that does not fit the business is not a gap in the employee.
+  const questions = all.filter((q) => q.fits !== false);
+  const offTopic = all.length - questions.length;
+  const totals: ReadinessReport["totals"] = { full: 0, partial: 0, none: 0, total: questions.length, ...(offTopic ? { offTopic } : {}) };
   for (const q of questions) {
     if (q.coverage === "full") totals.full++;
     else if (q.coverage === "partial") totals.partial++;
@@ -510,7 +536,7 @@ export async function generateReadinessReport(
   }
 
   const toJudge = set.questions.filter((q) => !answeredIds.has(q.id));
-  const judged = new Map<string, { coverage: Coverage; gapType: ReadinessQuestion["gapType"]; reason: string; evidence: NonNullable<ReadinessQuestion["evidence"]> }>();
+  const judged = new Map<string, { coverage: Coverage; gapType: ReadinessQuestion["gapType"]; reason: string; evidence: NonNullable<ReadinessQuestion["evidence"]>; fits?: false }>();
   // The business section is evidence only when there is something in it.
   const hasBusiness = !!(ctx.businessDescription || ctx.companyOverview).trim();
   const recs: ReadinessRecommendation[] = [];
@@ -585,7 +611,7 @@ export async function generateReadinessReport(
         reason = NO_EVIDENCE_REASON[locale] ?? NO_EVIDENCE_REASON.en!;
       }
       if (coverage !== "full" && gapType === "none") gapType = "knowledge";
-      judged.set(j.id, { coverage, gapType, reason, evidence });
+      judged.set(j.id, { coverage, gapType, reason, evidence, ...(j.fits === false ? { fits: false as const } : {}) });
     }
     for (const r of Array.isArray(parsed.recommendations) ? parsed.recommendations : []) {
       const rec = {

@@ -126,8 +126,72 @@ const executorUrl = (flow: string) =>
  * half needs the cookie and the header; anybody debugging a failed sign-in
  * should look elsewhere.
  */
+/**
+ * The provider's own origin, where a source's login path (`/source/oauth/…`)
+ * is served - or `null` on the product's proxy build, which proxies the
+ * executor alone: a source path there would land on the product, so no
+ * outside sign-in is offered on that build.
+ */
+/**
+ * ★ The provider's origin on the PRODUCT's proxy build (2026-11-23): prod
+ *   draws the panel on the app host and keeps the executor on `/auth-api/`
+ *   (same-origin, so the flow cookie goes with it), while a source's login
+ *   path is served only by the provider's own host. Authentik's session
+ *   cookie is scoped to the apex on prod (AUTHENTIK_COOKIE_DOMAIN), so the
+ *   flow Google resumes on the app is the one the auth host planned.
+ *
+ *   Inlined at build time, like the base above. Unset is today's build
+ *   exactly: no source offered. Only an http(s) origin counts; anything else
+ *   reads as unset, never as a guess.
+ */
+const SOURCE_ORIGIN = process.env.NEXT_PUBLIC_SOURCE_ORIGIN ?? '';
+
+function configuredSourceOrigin(): string | null {
+  if (SOURCE_ORIGIN === '') return null;
+  try {
+    const url = new URL(SOURCE_ORIGIN);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether this build reaches the provider's own origin at all - the part of
+ * `providerOrigin()` that needs no `window`, so a server render and the
+ * browser agree. On the product's proxy build only when
+ * NEXT_PUBLIC_SOURCE_ORIGIN names that origin; otherwise no outside sign-in
+ * can start from it.
+ */
+export function servesSources(): boolean {
+  return EXECUTOR_BASE !== '' || configuredSourceOrigin() !== null;
+}
+
+export function providerOrigin(): string | null {
+  if (EXECUTOR_BASE === '') return configuredSourceOrigin();
+  try {
+    return new URL(EXECUTOR_BASE, window.location.origin).origin;
+  } catch {
+    return null;
+  }
+}
+
 const CSRF_HEADER = 'X-authentik-CSRF';
 const CSRF_COOKIE = 'authentik_csrf';
+
+/**
+ * The executor's `?query=`: the query of the page that started the flow,
+ * passed through whole. It is how a flow learns what its link carried - a
+ * recovery email's `flow_token` above all - and Authentik's own UI sends it on
+ * every request of the flow, so this does too.
+ *
+ * ⚠ The value is a credential when it holds a token. It goes into this one
+ *   request URL and nowhere else: never logged, never stored, never put in a
+ *   URL we render.
+ */
+function withQuery(url: string, query: string | undefined): string {
+  return query ? `${url}?query=${encodeURIComponent(query)}` : url;
+}
 
 function csrfToken(): string {
   const match = new RegExp(`(?:^|;\\s*)${CSRF_COOKIE}=([^;]*)`).exec(document.cookie);
@@ -146,9 +210,10 @@ export type SubmitOutcome = { readonly ok: true; readonly step: FlowStep } | { r
 async function call(
   init?: RequestInit,
   flow: string = AUTHENTICATION_FLOW,
+  query?: string,
 ): Promise<FlowStep | null> {
   try {
-    const response = await fetch(executorUrl(flow), {
+    const response = await fetch(withQuery(executorUrl(flow), query), {
       /*
        * The flow is stateful and its state is a cookie. Without this the
        * executor issues a fresh flow on every request and the second stage never
@@ -180,8 +245,8 @@ async function call(
  *   existing caller is unchanged. Recovery passes its own - a DIFFERENT flow,
  *   with its own cookie and its own stages, driven through the same executor.
  */
-export async function startFlow(flow?: string): Promise<FlowStep | null> {
-  return call(undefined, flow);
+export async function startFlow(flow?: string, query?: string): Promise<FlowStep | null> {
+  return call(undefined, flow, query);
 }
 
 /**
@@ -194,8 +259,9 @@ export async function startFlow(flow?: string): Promise<FlowStep | null> {
 export async function submitStage(
   body: Record<string, unknown>,
   flow?: string,
+  query?: string,
 ): Promise<SubmitOutcome> {
-  const step = await call({ method: 'POST', body: JSON.stringify(body) }, flow);
+  const step = await call({ method: 'POST', body: JSON.stringify(body) }, flow, query);
   return step ? { ok: true, step } : { ok: false };
 }
 

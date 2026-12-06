@@ -31,8 +31,98 @@
  *   `automatedOnly` already returns.
  */
 
-export const INBOX_VIEW_IDS = ['queue', 'mine', 'active', 'gotcha', 'resolved', 'all'] as const;
+export const INBOX_VIEW_IDS = [
+  'queue',
+  'mine',
+  'active',
+  'gotcha',
+  'resolved',
+  'all',
+  'open',
+  'irrelevant',
+] as const;
 export type InboxView = (typeof INBOX_VIEW_IDS)[number];
+
+/**
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ ONE PERSON, ONE VIEW (Omer, 2026-11-15)
+ * ════════════════════════════════════════════════════════════════════════════
+ * In a workspace with one person (`/auth/me`'s `workspace.soleHuman`),
+ * "Waiting in queue", "Assigned to me" and "Active" are one list: a handoff
+ * is assigned to that person at once (Backend's auto-assign, by the same
+ * predicate as the flag), so nothing waits and everything open is theirs.
+ * They become `open`: every conversation not resolved, except the ones
+ * GOTCHA handles alone - which keep their own view. Open + GOTCHA +
+ * Resolved is everything.
+ *
+ * ⚠ NOT "active". `active` is status OPEN with the default automated
+ *   exclusion: it misses WAITING, and a conversation assigned to the person
+ *   while still driven by the AI (a claim that never flipped the latch).
+ *   `open` is the route's own `view=open`, defined by Backend for this.
+ */
+export const SOLO_MERGED_VIEWS: readonly InboxView[] = ['queue', 'mine', 'active'];
+
+/**
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ PERSONAL AND NOT RELEVANT (Omer, 2026-11-17, `INBOX_RELEVANCE`)
+ * ════════════════════════════════════════════════════════════════════════════
+ * The platform labels each conversation (`relevance.ts`). What it, or a
+ * person, says is personal, a notice, marketing or an automatic reply has its own view,
+ * `irrelevant` (the route's `view=irrelevant`), after "Handled by GOTCHA".
+ * The main views ask the route to leave it out (`hideIrrelevant=true`), so
+ * the lists and their counts no longer hold it. "Resolved" and "All" keep
+ * it: they are records, not work.
+ *
+ * ⚠⚠ ALL OF IT ONLY WITH THE FLAG ON. Off, no view, no count (an unknown
+ *    view 400s the whole count read), no parameter: the inbox is today's.
+ */
+export const HIDES_IRRELEVANT: readonly InboxView[] = ['queue', 'mine', 'active', 'open', 'gotcha'];
+
+/**
+ * A view's query with the relevance rule applied: the route's
+ * `hideIrrelevant` on the main views, with the flag on. Wraps `viewQuery` or
+ * `phoneViewQuery`, so the website and the phone mean one thing by a view.
+ */
+export function withRelevance(
+  queryOf: (view: InboxView, meId: string | null) => Record<string, string> | null,
+  relevance: boolean,
+): (view: InboxView, meId: string | null) => Record<string, string> | null {
+  if (!relevance) return queryOf;
+  return (view, meId) => {
+    const query = queryOf(view, meId);
+    return query !== null && HIDES_IRRELEVANT.includes(view)
+      ? { ...query, hideIrrelevant: 'true' }
+      : query;
+  };
+}
+
+/** The views the inbox offers, in the rail's order. The phone adds "All" first. */
+export function railViews(soleHuman: boolean, relevance = false): readonly InboxView[] {
+  const tail: readonly InboxView[] = relevance
+    ? ['gotcha', 'irrelevant', 'resolved']
+    : ['gotcha', 'resolved'];
+  return soleHuman ? ['open', ...tail] : ['queue', 'mine', 'active', ...tail];
+}
+
+/**
+ * The view a one-person workspace shows instead of `view`, or null when it
+ * shows `view` itself. Never anything for a team.
+ */
+export function soloView(view: InboxView, soleHuman: boolean): InboxView | null {
+  return soleHuman && SOLO_MERGED_VIEWS.includes(view) ? 'open' : null;
+}
+
+/**
+ * The views whose sizes the page asks the count route for.
+ *
+ * ⚠ `open` ONLY FOR ONE PERSON. The route answers 400 to a view it does not
+ *   know, and then EVERY count in the rail is gone - so a team inbox never
+ *   asks for it. Backend ships the flag and the view in one change, so a
+ *   workspace that says `soleHuman` is served by a route that knows `open`.
+ */
+export function countViews(soleHuman: boolean, relevance = false): readonly InboxView[] {
+  return [...railViews(soleHuman, relevance), 'all'];
+}
 
 /**
  * The two views `gotcha` replaced. A bookmark, a shared link or an old tab
@@ -62,14 +152,25 @@ export const DEFAULT_INBOX_VIEW: InboxView = 'mine';
  * "mine" when the viewer is unknown, which is "Active". An explicit
  * `?view=mine` keeps its honest "could not read": that is what was asked.
  */
-export function shownView(view: InboxView, explicit: boolean, meKnown: boolean): InboxView {
+export function shownView(
+  view: InboxView,
+  explicit: boolean,
+  meKnown: boolean,
+  /** One person (`soleHuman`): the bare inbox is "Open". Known only when `me` is. */
+  soleHuman = false,
+): InboxView {
+  if (!explicit && soleHuman) return soloView(view, true) ?? view;
   return view === 'mine' && !explicit && !meKnown ? 'active' : view;
 }
 
-/** An unknown or absent `?view=` is the default, never an error page. */
-export function parseInboxView(raw: string | undefined): InboxView {
+/**
+ * An unknown or absent `?view=` is the default, never an error page - and so
+ * is `irrelevant` with the relevance view off: the route would not know it.
+ */
+export function parseInboxView(raw: string | undefined, relevance = false): InboxView {
   const retired = retiredView(raw);
   if (retired !== null) return retired;
+  if (raw === 'irrelevant' && !relevance) return DEFAULT_INBOX_VIEW;
   return (INBOX_VIEW_IDS as readonly string[]).includes(raw ?? '')
     ? (raw as InboxView)
     : DEFAULT_INBOX_VIEW;
@@ -102,7 +203,13 @@ export const VIEW_AFTER = {
  *   it - rather than on a list that can only say it could not read
  *   (supervisor, 2026-10-11).
  */
-export function viewAfter(verb: keyof typeof VIEW_AFTER, meKnown: boolean): InboxView {
+export function viewAfter(
+  verb: keyof typeof VIEW_AFTER,
+  meKnown: boolean,
+  /** One person: a claimed conversation is in "Open", the one view that holds it. */
+  soleHuman = false,
+): InboxView {
+  if (verb === 'claim' && soleHuman) return 'open';
   if (verb === 'claim' && !meKnown) return 'active';
   return VIEW_AFTER[verb];
 }
@@ -133,6 +240,13 @@ export function viewQuery(view: InboxView, meId: string | null): Record<string, 
       return meId === null ? null : { assignedAgentId: meId, includeAutomated: 'true' };
     case 'active':
       return { status: 'OPEN' };
+    case 'open':
+      /*
+       * One person's whole inbox (Backend, 2026-11-15): not CLOSED (OPEN and
+       * WAITING), minus exactly what `automatedOnly` returns. The route's own
+       * predicate, so the list and the count route's `open` agree.
+       */
+      return { view: 'open' };
     case 'all':
       /*
        * Every conversation, open or closed, the AI's and the flows' too - what
@@ -149,6 +263,12 @@ export function viewQuery(view: InboxView, meId: string | null): Record<string, 
        * `automatedOnly`, which already means both and nothing a person holds.
        */
       return { automatedOnly: 'true' };
+    case 'irrelevant':
+      /*
+       * Personal, a notice or marketing, by the platform or by a person
+       * (Backend, 2026-11-17): any status, automated ones included.
+       */
+      return { view: 'irrelevant' };
   }
 }
 
@@ -221,7 +341,8 @@ export function filterChips(
       }[]
     | null,
   wooConnected: boolean,
-  current: QueueChannelFilter | null,
+  /** The one in force, or the phone's several. */
+  current: QueueChannelFilter | readonly QueueChannelFilter[] | null,
 ): readonly FilterChip[] {
   if (states === null) return FALLBACK_FILTER_CHIPS;
   const live = new Set(
@@ -231,7 +352,10 @@ export function filterChips(
       )
       .map((s) => s.channel),
   );
-  return QUEUE_CHANNEL_FILTERS.filter((channel) => live.has(channel) || channel === current).map(
+  const forced = new Set<string>(
+    current === null ? [] : typeof current === 'string' ? [current] : current,
+  );
+  return QUEUE_CHANNEL_FILTERS.filter((channel) => live.has(channel) || forced.has(channel)).map(
     (channel) => ({
       channel,
       mark: channel === 'WEBCHAT' && wooConnected ? 'WOOCOMMERCE' : channel,
@@ -250,6 +374,61 @@ export function parseChannelFilter(raw: string | undefined): QueueChannelFilter 
   return (QUEUE_CHANNEL_FILTERS as readonly string[]).includes(raw ?? '')
     ? (raw as QueueChannelFilter)
     : null;
+}
+
+/**
+ * The phone's `?channel=a,b` (2026-11-03): the channels ticked in its sheet,
+ * in the header's order, each one the header draws. Unknown values are
+ * dropped one by one rather than voiding the list - and an empty answer is
+ * "All", as `parseChannelFilter`'s null is.
+ *
+ * ★ PHONE ONLY. The website's header is a choice of one and keeps
+ *   `parseChannelFilter`; the route takes either (one value is today's
+ *   exact match, several are `{ in }`, conversation `lib/channel-filter.ts`).
+ */
+export function parseChannelFilters(raw: string | undefined): readonly QueueChannelFilter[] {
+  const asked = new Set((raw ?? '').split(',').map((part) => part.trim()));
+  return QUEUE_CHANNEL_FILTERS.filter((channel) => asked.has(channel));
+}
+
+/**
+ * The phone's "Assigned to me" leaves out what was resolved (Omer,
+ * 2026-11-03): a conversation the reader closed no longer sits under "mine".
+ * The route's own `excludeClosed`, on that view only; every other view is
+ * `viewQuery`'s, so the phone and the website still mean one thing by them.
+ *
+ * ★ Its chip counts the same set: `phoneCountView("mine")` is the count route's
+ *   `mine_open`, which is this query.
+ */
+export function phoneViewQuery(
+  view: InboxView,
+  meId: string | null,
+): Record<string, string> | null {
+  const query = viewQuery(view, meId);
+  return view === 'mine' && query !== null ? { ...query, excludeClosed: 'true' } : query;
+}
+
+/** The count route's view for each phone chip: its own id, except "mine". */
+export function phoneCountView(view: InboxView): string {
+  return view === 'mine' ? 'mine_open' : view;
+}
+
+/*
+ * The design's chips, in its order: All, then the desktop rail's views with
+ * the rail's own ids and `?view=`, so a view means here what it means on the
+ * website - for one person, "Open" in place of three (`railViews`).
+ */
+export function phoneViews(soleHuman: boolean, relevance = false): readonly InboxView[] {
+  return ['all', ...railViews(soleHuman, relevance)];
+}
+
+/**
+ * The count route's views for the chips: the same, except "mine", which on
+ * the phone leaves out what was resolved (`phoneViewQuery`), so its count is
+ * the route's `mine_open` - the number of rows the chip opens.
+ */
+export function phoneCountViews(soleHuman: boolean, relevance = false): readonly string[] {
+  return phoneViews(soleHuman, relevance).map(phoneCountView);
 }
 
 /**

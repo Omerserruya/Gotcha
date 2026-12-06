@@ -28,6 +28,8 @@ function m(row: any, where: any): boolean {
     if (k === "OR") return (v as any[]).some((w) => m(row, w));
     if (k === "AND") return (v as any[]).every((w) => m(row, w));
     if (k === "run") return m(H.db.automationRun.find((r) => r.id === row.runId) ?? {}, v);
+    // The visibility rule's channel handler item (2026-11-29): a to-one relation, absent on these rows.
+    if (k === "channelAccount") return row.channelAccount != null && m(row.channelAccount, v);
     if (v instanceof Date) return +row[k] === +v;
     if (v && typeof v === "object") {
       if ("in" in v) return v.in.includes(row[k]);
@@ -89,8 +91,10 @@ function table(name: string) {
 
 vi.mock("@chatcenter/shared", async () => {
   const rule = await import("@chatcenter/shared/src/lib/conversation-visibility-rule");
+  const routing = await import("@chatcenter/shared/src/lib/routing-automation");
   const pass = (_q: any, _s: any, n: any) => n();
   return {
+    ...routing,
     ORDER_STATUSES: ["created", "paid", "fulfilled", "cancelled"],
     visibilityClause: rule.visibilityClause,
     viewerOf: (req: any) => ({ userId: req.user.userId, role: req.user.role, departmentId: req.user.departmentId }),
@@ -106,6 +110,8 @@ vi.mock("@chatcenter/shared", async () => {
       automationRun: table("automationRun"),
       automationRunStep: table("automationRunStep"),
       user: table("user"),
+      aIAgent: table("aIAgent"),
+      department: table("department"),
       contact: table("contact"),
       conversation: table("conversation"),
       channelAccount: table("channelAccount"),
@@ -687,5 +693,113 @@ describe("★ 2026-10-14: page on a comment trigger, message waits, catalogue fa
     expect(by.wait).toMatchObject({ sends: false, commentSafe: false });
     expect(by.add_tag).toMatchObject({ sends: false });
     expect(all.every((i: any) => typeof i.sends === "boolean" && typeof i.commentSafe === "boolean")).toBe(true);
+  });
+});
+
+describe("★ the setup route (onboarding's who-answers, 2026-11-02)", () => {
+  const setupRow = () => ({
+    id: "setup", tenantId: "T", name: "Who answers new conversations", triggerType: "conversation_started",
+    triggerConfig: { channels: [], origin: "setup" }, isActive: true, updatedAt: new Date(0), createdAt: new Date(0),
+    nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }],
+    edges: [{ id: "e", source: "trigger", target: "hand_to_ai" }],
+  });
+  beforeEach(() => { H.db.chatbotFlow.push(setupRow()); });
+
+  it("is listed as an automation with origin setup; others have origin null", async () => {
+    await create();
+    const list = (await request(app).get("/api/automations")).body.data;
+    expect(list.find((a: any) => a.id === "setup")).toMatchObject({ origin: "setup", trigger: { type: "conversation_started" } });
+    expect(list.filter((a: any) => a.id !== "setup").every((a: any) => a.origin === null)).toBe(true);
+  });
+
+  it("an edit (a message before the hand-over, fewer channels) keeps the setup marker", async () => {
+    const r = await request(app).put("/api/automations/setup").send({
+      trigger: { type: "conversation_started", config: { channels: ["WHATSAPP"] } },
+      nodes: [
+        { id: "trigger", type: "automation_trigger", data: {} },
+        { id: "m", type: "send_message_text", data: { text: "Hi, one moment" } },
+        { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "maya" } },
+      ],
+      edges: [{ id: "a", source: "trigger", target: "m" }, { id: "b", source: "m", target: "hand_to_ai" }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.data.origin).toBe("setup");
+    expect(H.db.chatbotFlow.find((f: any) => f.id === "setup").triggerConfig).toEqual({ channels: ["WHATSAPP"], origin: "setup" });
+  });
+
+  it("its trigger cannot become another trigger: 422 setup_route_trigger_fixed", async () => {
+    const r = await request(app).put("/api/automations/setup").send({ trigger: { type: "message_received", config: {} } });
+    expect([r.status, r.body.code]).toEqual([422, "setup_route_trigger_fixed"]);
+  });
+
+  it("cannot be deleted, on either API (422 setup_route_required); pausing works", async () => {
+    const a = await request(app).delete("/api/automations/setup");
+    const b = await request(app).delete("/api/chatbot-flows/setup");
+    expect([a.status, a.body.code, b.status, b.body.code]).toEqual([422, "setup_route_required", 422, "setup_route_required"]);
+    expect(H.db.chatbotFlow.some((f: any) => f.id === "setup")).toBe(true);
+    const p = await request(app).post("/api/automations/setup/pause");
+    expect(p.status).toBe(200);
+    expect(H.db.chatbotFlow.find((f: any) => f.id === "setup").isActive).toBe(false);
+  });
+
+  it("an ordinary automation is still deletable", async () => {
+    const a = await create();
+    expect((await request(app).delete(`/api/automations/${a.id}`)).status).toBe(200);
+  });
+});
+
+
+describe("the list row names who a step hands to (Smoovee 2026-11-09: \"nothing is marked\")", () => {
+  it("hand to AI, a person and a team carry target { kind, id, name }; another tenant's names never", async () => {
+    H.db.aIAgent = [{ id: "sheri", tenantId: "T", name: "שרי" }, { id: "x_agent", tenantId: "X", name: "Not yours" }];
+    H.db.department = [{ id: "sales", tenantId: "T", name: "Sales" }];
+    H.db.user.push({ id: "dana", tenantId: "T", name: "Dana" });
+    const base = { tenantId: "T", isActive: true, updatedAt: new Date(1), createdAt: new Date(1), activatedAt: new Date(1) };
+    H.db.chatbotFlow.push(
+      { ...base, id: "setup", name: "Who answers new conversations", triggerType: "conversation_started", triggerConfig: { origin: "setup", channels: [] },
+        nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "hand_to_ai", type: "hand_to_ai", data: { aiAgentId: "sheri" } }], edges: [{ id: "e1", source: "trigger", target: "hand_to_ai" }] },
+      { ...base, id: "people", name: "To people", triggerType: "message_received", triggerConfig: {},
+        nodes: [{ id: "trigger", type: "automation_trigger", data: {} }, { id: "p", type: "assign", data: { to: "person", userId: "dana" } }, { id: "t", type: "assign", data: { to: "team", departmentId: "sales" } }, { id: "q", type: "assign", data: { to: "team" } }, { id: "x", type: "hand_to_ai", data: { aiAgentId: "x_agent" } }],
+        edges: [{ id: "a", source: "trigger", target: "p" }, { id: "b", source: "p", target: "t" }, { id: "c", source: "t", target: "q" }, { id: "d", source: "q", target: "x" }] },
+    );
+    const list = (await request(app).get("/api/automations")).body.data;
+    const setup = list.find((x: any) => x.id === "setup");
+    expect(setup.origin).toBe("setup");
+    expect(setup.path[1]).toMatchObject({ type: "hand_to_ai", target: { kind: "ai", id: "sheri", name: "שרי" } });
+    expect(setup.path[0]).not.toHaveProperty("target");
+    const people = list.find((x: any) => x.id === "people");
+    expect(people.path.slice(1).map((p: any) => p.target)).toEqual([
+      { kind: "person", id: "dana", name: "Dana" },
+      { kind: "team", id: "sales", name: "Sales" },
+      { kind: "team", id: null, name: null },
+      { kind: "ai", id: "x_agent", name: null },
+    ]);
+  });
+});
+
+describe("a menu before the AI employee (2026-11-09): accepted; an open branch is warned", () => {
+  const menu = (wiredAll: boolean) => ({
+    nodes: [
+      { id: "t", type: "automation_trigger", data: {} },
+      { id: "b", type: "send_buttons", data: { text: "שלום! במה אפשר לעזור?", buttons: [{ id: "b1", title: "מוצרים" }, { id: "b2", title: "הזמנה" }] } },
+      { id: "w", type: "wait_for_reply", data: { timeoutMs: 600000 } },
+      { id: "ai", type: "hand_to_ai", data: { aiAgentId: "sheri" } },
+    ],
+    edges: [
+      { id: "e1", source: "t", target: "b" }, { id: "e2", source: "b", target: "w" },
+      { id: "e3", source: "w", target: "ai", sourceHandle: "btn:b1" },
+      ...(wiredAll ? ["btn:b2", "reply", "timeout"].map((h, i) => ({ id: `x${i}`, source: "w", target: "ai", sourceHandle: h })) : []),
+    ],
+  });
+  const v = (g: any) => validateAutomation({ type: "conversation_started", config: { channels: [] } } as any, g.nodes, g.edges, { voiceConnected: true });
+  it("btn:b1 → hand_to_ai: no error; b2, reply, timeout open: one branch_unconnected warning naming them", () => {
+    const r = v(menu(false));
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.filter((w: any) => w.code === "branch_unconnected")).toEqual([
+      expect.objectContaining({ severity: "warning", nodeId: "w", message: expect.stringContaining("btn:b2, reply, timeout") }),
+    ]);
+  });
+  it("every branch wired: no warning", () => {
+    expect(v(menu(true)).warnings.filter((w: any) => w.code === "branch_unconnected")).toEqual([]);
   });
 });

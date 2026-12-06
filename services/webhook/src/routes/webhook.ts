@@ -17,10 +17,24 @@ import {
   timingSafeEqualStr,
   reportOperationalFailure,
   ERROR_CODES,
+  isPlatformWaba,
+  isPlatformPhoneNumberId,
+  metaTemplateStatus,
+  applyPlatformTemplateStatus,
+  notePlatformPhoneQuality,
+  channelHealthQueue,
+  whatsappAccessRemoval,
 } from "@chatcenter/shared";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 import type { NormalizedInboundMessage, NormalizedStatusUpdate, NormalizedOutboundEcho } from "@chatcenter/shared";
+import * as sharedIndex from "@chatcenter/shared";
+import { paymentBlockFromStatus } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
+/** The payment signal's durable setting, through the shared reader and writer (read when used). */
+const PAYMENT_SETTINGS = {
+  read: (t: string, k: string) => sharedIndex.readDurableSetting(t, k),
+  write: (t: string, k: string, v: string | null, by?: string) => sharedIndex.writeDurableSetting(t, k, v, by),
+};
 
 const router = Router();
 
@@ -220,6 +234,26 @@ router.post("/", async (req: Request, res: Response) => {
     ]);
     if (adapter.channel === "WHATSAPP") {
       for (const entry of body.entry || []) {
+        // The platform number's quality and messaging limit (its WABA has no
+        // ChannelAccount, so nothing else would record them).
+        for (const c of (entry.changes || []).filter((x: any) => x.field === "phone_number_quality_update")) {
+          if (await isPlatformWaba(String(entry.id || ""))) {
+            await notePlatformPhoneQuality(c.value || {}).catch((e: any) => console.warn("[WEBHOOK] platform quality update failed:", e?.message));
+          }
+        }
+        // Meta removed our app from a business's WhatsApp account
+        // (PARTNER_REMOVED, PARTNER_APP_UNINSTALLED; 2026-11-22). Nothing read
+        // this before, so the channel went on saying CONNECTED. The webhook only
+        // forwards it: the channel health worker owns the channel's status. The
+        // WABA is the one named inside the value, never entry.id.
+        for (const c of (entry.changes || []).filter((x: any) => x.field === "account_update")) {
+          const removal = whatsappAccessRemoval(c.value);
+          if (!removal) continue;
+          console.warn(`[WEBHOOK] WhatsApp ${removal.event} for WABA ${removal.wabaId}: forwarded to the channel health worker`);
+          await channelHealthQueue
+            .add("whatsapp-access-removed", { type: "whatsapp_access_removed", ...removal }, { attempts: 5, backoff: { type: "exponential", delay: 5_000 }, removeOnComplete: { count: 50 }, removeOnFail: { count: 50 } })
+            .catch((e: any) => console.error(`[WEBHOOK] could not forward WhatsApp ${removal.event} for WABA ${removal.wabaId}:`, e?.message));
+        }
         const templateChanges = (entry.changes || []).filter((c: any) => TEMPLATE_FIELDS.has(c.field));
         if (templateChanges.length === 0) continue;
 
@@ -241,6 +275,26 @@ router.post("/", async (req: Request, res: Response) => {
           } catch {}
         }
         if (!matchedAccount) {
+          // GOTCHA's own alerts number has no ChannelAccount: its WABA's
+          // template statuses go to platform_whatsapp_templates (2026-11-15).
+          if (await isPlatformWaba(wabaId)) {
+            for (const change of templateChanges) {
+              if (change.field !== "message_template_status_update") continue;
+              const tu = change.value || {};
+              const status = metaTemplateStatus(tu.event);
+              if (!tu.message_template_name || !status) continue;
+              await applyPlatformTemplateStatus({
+                name: String(tu.message_template_name),
+                language: tu.message_template_language ? String(tu.message_template_language) : null,
+                metaTemplateId: tu.message_template_id ? String(tu.message_template_id) : null,
+                status,
+                rejectedReason: tu.reason ? String(tu.reason) : null,
+                source: "webhook",
+              }).catch((e: any) => console.error("[WEBHOOK] platform template update failed:", e?.message));
+              console.log(`[WEBHOOK] Platform template "${tu.message_template_name}" ${tu.message_template_language ?? ""} -> ${status}`);
+            }
+            continue;
+          }
           console.warn(`[WEBHOOK] No channel account found for WABA ${wabaId} template update`);
           continue;
         }
@@ -349,6 +403,18 @@ router.post("/", async (req: Request, res: Response) => {
     });
 
     if (!channelAccount) {
+      // GOTCHA's own number (approval requests to managers) belongs to no
+      // workspace: only its button replies are taken, as approval decisions.
+      // The console's number or the env one: both during a switch, so a tap
+      // on a message sent before it still lands (2026-11-15).
+      if (adapter.channel === "WHATSAPP" && (await isPlatformPhoneNumberId(channelExternalId))) {
+        for (const msg of adapter.extractMessages(body)) {
+          const payload = msg.content.interactiveReply?.payload;
+          if (!payload) continue;
+          await incomingMessageQueue.add("platform-approval-reply", { payload, senderId: msg.senderId }, { jobId: `platform-approval-${msg.externalMessageId}` });
+        }
+        return;
+      }
       console.warn(`No channel account found for ${adapter.channel} account: ${channelExternalId}`);
       return;
     }
@@ -383,7 +449,7 @@ router.post("/", async (req: Request, res: Response) => {
             // Structured and already reduced by the adapter to name, numbers,
             // emails and organization. The worker copies producer metadata onto
             // the message row verbatim.
-            ...(msg.content.contacts?.length || msg.content.unsupported || msg.content.storyMention || msg.content.location
+            ...(msg.content.contacts?.length || msg.content.unsupported || msg.content.storyMention || msg.content.location || msg.content.edited
               ? {
                   metadata: {
                     ...(msg.content.contacts?.length ? { contacts: msg.content.contacts } : {}),
@@ -398,6 +464,8 @@ router.post("/", async (req: Request, res: Response) => {
                     // that will exist: the payload log truncates, and the
                     // queue holds the already-normalized message.
                     ...(msg.content.unsupported ? { unsupported: msg.content.unsupported } : {}),
+                    // An edit: the body is the corrected text; this names the message it replaces.
+                    ...(msg.content.edited ? { edited: msg.content.edited } : {}),
                   },
                 }
               : {}),
@@ -668,6 +736,9 @@ async function handleStatusUpdate(tenantId: string, status: NormalizedStatusUpda
         ...failureData,
       },
     });
+    // "Leave your number" (W2): Meta accepted the template, then could not bill the business's WABA
+    // (131042 on delivery). The widget goes back to the WhatsApp link for a day.
+    await paymentBlockFromStatus(tenantId, message, { mapped: mappedStatus, error: status.error as any }, new Date(), PAYMENT_SETTINGS).catch(() => false);
     // Mirror onto ScheduledMessage so its UI reflects the real outcome
     // instead of the optimistic SENT the scheduled worker set earlier.
     if (mappedStatus === "FAILED" && (message as any).scheduledMessageId) {

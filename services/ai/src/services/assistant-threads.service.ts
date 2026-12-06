@@ -17,10 +17,12 @@ import { prisma, getRedis, type Viewer } from "@chatcenter/shared";
 import { runAgent, type AgentRuntimeEvent } from "./agent-runtime.service";
 import { generateResponse, getMicroModel } from "./ai.service";
 import { withoutWideDashes } from "../lib/wide-dash";
-import { whenText, PLAN_ACTIONS } from "./system-tools.service";
+import { whenText, PLAN_ACTIONS, channelNamesList } from "./system-tools.service";
 import { questionLanguage } from "../lib/reader-locale";
 import { planSummaryFor, stepSummaryFor } from "../lib/plan-summary";
 import { readableApproval } from "./assistant-approval-read.service";
+import { publicBlock, publicBlocks, type StoredActionBlock, type ActionBlock } from "./command-center/action-registry";
+import { settleConnectBlocks } from "./command-center/connect-sweep";
 
 // ─── Scope ──────────────────────────────────────────────────
 
@@ -190,6 +192,29 @@ export async function activeRunOf(threadId: string): Promise<{ runId: string; me
   return { runId, messageId: meta.messageId!, lastEventId: `${runId}:${len}` };
 }
 
+/**
+ * A run for an action that goes on after its confirm (learn_from_replies): it
+ * lives in the same run store as an answer, so GET /threads/:id/runs/:runId/events
+ * streams it. It never claims the thread (the chat stays usable).
+ */
+export async function openActionRun(a: { runId: string; owner: Owner; threadId: string; messageId: string }): Promise<void> {
+  const r = getRedis();
+  await r.hset(kMeta(a.runId), { threadId: a.threadId, messageId: a.messageId, userId: a.owner.userId, tenantId: a.owner.tenantId, status: "running", kind: "action" });
+  await r.expire(kMeta(a.runId), RUN_TTL_LIVE);
+  await appendEvent(a.runId, "run.start", { runId: a.runId, messageId: a.messageId });
+  await r.expire(kEvents(a.runId), RUN_TTL_LIVE);
+}
+
+/** The action's end on its run: an "action" event with the block, then the run closes. */
+export async function emitActionRunEvent(runId: string, messageId: string, block: ActionBlock): Promise<void> {
+  const r = getRedis();
+  if (!(await runMeta(runId))) return; // expired: the block is saved anyway
+  await appendEvent(runId, "action", { block });
+  await appendEvent(runId, "message.done", { messageId, status: "done" });
+  await r.hset(kMeta(runId), "status", "done").catch(() => undefined);
+  await Promise.all([r.expire(kEvents(runId), RUN_TTL_DONE), r.expire(kMeta(runId), RUN_TTL_DONE)]).catch(() => undefined);
+}
+
 export async function requestCancel(runId: string): Promise<void> {
   await getRedis().set(kCancel(runId), "1", "EX", RUN_TTL_LIVE);
 }
@@ -317,8 +342,10 @@ export function threadSystemLines(scope: ThreadScope, locale: "he" | "en", now =
     scopeLine(scope, now, locale),
     "Numbers come from the query tools and are shown as cards with your answer (a tool's `cards` says which): refer to them without describing where they appear on the screen, and never say you lack a breakdown a card shows. Write money exactly as a tool's text gives it (\"₪10,539.69\"), never a number with a currency code. Cite the source id a tool returns right after the claim it supports, as [^s1]. Never state a number no tool returned.",
     "Offer only what your tools can do. Never offer an export, a CSV or other file, a sync, or an action you have no tool for; when something is not available, say so and stop.",
-    "Never describe the screen, a card or a button (no \"the card shows\", \"in the list below\", \"click show all\"): say what the data means.",
+    "Never describe the screen, a card or a button (no \"the card shows\", \"in the list below\", \"click show all\"): say what the data means. The one exception is an action card a propose_ tool offered: point at its button by the name the tool returns.",
+    "When you offered an action card, never answer that you cannot do it or are unable to: the card is how it is done. Never say a screen opened or something changed before the user pressed the card's button.",
     "No screen is attached to this conversation: you see nothing of what the user has open. Never mention their screen, a selected conversation or \"context\" as a reason; find what they mean with your tools, and if no tool can answer, say which information you cannot reach, and stop.",
+    `Name a channel as it is called in ${LANG_NAME[locale]}, in the answer AND in every follow-up question, never by its code or another language's name: ${channelNamesList(locale)}.`,
     `Follow-up questions go ONLY in the ${SUGGESTIONS_MARKER} line (they appear as buttons). Never list them, or any \"want me to...\" menu of next steps, in the answer text.`,
     `Answer format for this screen: markdown limited to bold, italics, bullet and numbered lists, inline code and links (http(s) or in-app paths starting with /). No tables, images or HTML. After the answer, on its own last line, write ${SUGGESTIONS_MARKER} followed by a JSON array of 2 or 3 follow-ups the user may ask next, each {"text": a short question written in ${LANG_NAME[locale]}, "tool": the name of the ONE tool of yours that would answer it}, e.g. [{"text": "...", "tool": "system_list_conversations"}]. An action goes through propose_plan and also names it: {"text": ..., "tool": "propose_plan", "action": one of ${PLAN_ACTIONS.join(", ")}}; nothing else can be proposed. Suggest only what one of your tools can do; a follow-up without such a tool is not shown. Write nothing after that array.`,
   ];
@@ -402,7 +429,7 @@ export interface StartRunInput {
   thread: { id: string; scope: unknown; title: string | null; titleSource: string | null };
   text: string;
   locale: "he" | "en";
-  operator: { userName?: string; userEmail?: string; userRole?: string; tenantName?: string; viewer?: Viewer; canReadCommerce?: boolean; canReadContacts?: boolean; canReadKnowledge?: boolean };
+  operator: { userName?: string; userEmail?: string; userRole?: string; tenantName?: string; viewer?: Viewer; canReadCommerce?: boolean; canReadContacts?: boolean; canReadKnowledge?: boolean; actionKinds?: string[] };
   authToken?: string;
 }
 
@@ -509,6 +536,13 @@ async function executeRun(input: StartRunInput, run: { runId: string; messageId:
         case "awaiting_approval":
           pendingApproval = ev.approvalRequestId;
           break;
+        case "action_proposed": {
+          // A live action (item 6): saved with what it runs on, shown without it.
+          const b = ev.block as StoredActionBlock;
+          blocks.push(b);
+          await emit("action", { block: publicBlock(b) });
+          break;
+        }
         case "tool_end": {
           const s = steps.get(ev.toolCallId) ?? { id: ev.toolCallId, text: ev.label, status: "running" as const, startedAt: Date.now() };
           s.durationMs = Date.now() - s.startedAt;
@@ -677,10 +711,12 @@ export function titleFromQuestion(question: string): string | null {
 export async function threadView(o: Owner, id: string, viewer?: Viewer) {
   const t = await ownThread(o, id);
   if (!t) return null;
-  const [rows, activeRun] = await Promise.all([
+  const [read, activeRun] = await Promise.all([
     prisma.assistantMessage.findMany({ where: { threadId: t.id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     activeRunOf(t.id),
   ]);
+  // A connect block whose target got connected meanwhile reads (and is saved) done.
+  const rows = await settleConnectBlocks(o.tenantId, read).catch(() => read);
   const states = await proposalStates(o, viewer, rows);
   // An answer's language is its question's. Not stored: a question without a
   // clear language (a number) has no `lang`, and the client keeps the UI's,
@@ -693,7 +729,7 @@ export async function threadView(o: Owner, id: string, viewer?: Viewer) {
       id: m.id, threadId: m.threadId, role: m.role, text: m.text,
       // A "streaming" row whose run is gone (the process died) did not finish.
       status: m.status === "streaming" && activeRun?.messageId !== m.id ? "failed" : m.status,
-      ...(m.role === "assistant" ? { steps: m.steps ?? [], scope: m.scope, suggestions: m.suggestions ?? [], blocks: withProposalStates(m.blocks, states), sources: m.sources ?? [], actions: [], runId: m.runId } : {}),
+      ...(m.role === "assistant" ? { steps: m.steps ?? [], scope: m.scope, suggestions: m.suggestions ?? [], blocks: publicBlocks(withProposalStates(m.blocks, states), m.createdAt), sources: m.sources ?? [], actions: [], runId: m.runId } : {}),
       ...(lang ? { lang } : {}),
       createdAt: m.createdAt,
     };

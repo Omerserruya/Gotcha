@@ -187,6 +187,8 @@ describe('★★ a link from an email opens signed out', () => {
     '/checkout/failed',
     '/checkout/cancelled',
     '/checkout/expired',
+    '/account-deletion',
+    '/account-deletion/confirm',
   ];
 
   it('★★ each renders - no redirect - with and without a locale', () => {
@@ -212,6 +214,9 @@ describe('★★ a link from an email opens signed out', () => {
       '/en/setup-link',
       '/en/setup-link/expiredx',
       '/en/settings/billing',
+      '/en/account-deletionx',
+      '/he/account-deletion/other',
+      '/en/account-deletion/confirm/more',
     ]) {
       const { status, location } = signedOut(path);
       expect(status, path).toBe(307);
@@ -234,6 +239,13 @@ describe('★★ a link from an email opens signed out', () => {
     // would carry an invitation off the product origin.
     expect(directive(cspFor('/en/join'), 'img-src')).toContain('https:');
     expect(directive(cspFor('/en/checkout/failed'), 'img-src')).toContain('https:');
+    // Google Play's deletion page: the product's policy, never the credential one.
+    expect(directive(cspFor('/he/account-deletion'), 'img-src')).toContain('https:');
+    expect(directive(cspFor('/en/account-deletion/confirm'), 'img-src')).toContain('https:');
+    const deletion = signedOut('/he/account-deletion', {
+      SIGN_IN_URL: 'https://auth-dev.gotcha.co.il/sign-in',
+    });
+    expect(deletion).toEqual({ status: 200, location: '' });
     const moved = signedOut('/he/join?token=abc', {
       SIGN_IN_URL: 'https://auth-dev.gotcha.co.il/sign-in',
     });
@@ -615,25 +627,38 @@ describe('★★ the narrower policy reaches the page that has a password on it'
   });
 });
 
-describe('★★ 13c - which paths get Meta’s frames', () => {
+describe('★★ 13c - Meta’s signup reaches facebook.com from every product page', () => {
+  /*
+   * Prod, 2026-11-10: the allowance was scoped to /settings/channels. A
+   * document keeps the policy of its FIRST load, so someone who opened /home
+   * and clicked into channels (or onboarding's channels step, which was never
+   * on the list) had no facebook.com in frame-src or connect-src. Every
+   * product page carries it; the sign-in screen never does.
+   */
+  /*
+   * The console's platform number (/system/whatsapp, 2026-11-15) runs the same
+   * signup, for GOTCHA's own alerts number: pinned by name, both locales.
+   */
   it.each([
-    ['/en/settings/channels', true],
-    ['/he/settings/channels/whatsapp', true],
-    ['/en/settings/channelsx', false],
-    ['/en/sign-in', false],
-    ['/en/settings/workspace', false],
-  ])('%s → %s', async (path, framed) => {
-    const { META_SIGNUP_PATH } = await import('./proxy');
-    expect(META_SIGNUP_PATH.test(path)).toBe(framed);
+    '/en/home',
+    '/he/onboarding/channels',
+    '/en/settings/channels',
+    '/he/m',
+    '/en/inbox',
+    '/he/system/whatsapp',
+    '/en/system/whatsapp',
+  ])('%s → facebook.com in frame-src and connect-src', (path) => {
+    const csp = cspFor(path);
+    for (const name of ['frame-src', 'connect-src']) {
+      expect(directive(csp, name)).toEqual(
+        expect.arrayContaining(['https://www.facebook.com', 'https://web.facebook.com']),
+      );
+    }
   });
 
-  it('the response for a channels page carries them; sign-in does not', async () => {
-    const csp = async (path: string) =>
-      (await proxy(new NextRequest(`https://dev.gotcha.co.il${path}`))).headers.get(
-        'content-security-policy',
-      ) ?? '';
-    expect(await csp('/en/settings/channels')).toContain('https://www.facebook.com');
-    expect(await csp('/en/sign-in')).not.toContain('facebook.com');
+  it('the sign-in screen names facebook.com nowhere', () => {
+    expect(cspFor('/en/sign-in')).not.toContain('facebook.com');
+    expect(cspFor('/he/sign-in')).not.toContain('facebook.com');
   });
 });
 
@@ -669,5 +694,43 @@ describe('★★ a link to the old app lands on its screen here (2026-10-21, the
 
   it('a page already in this app’s shape is not touched', async () => {
     expect(await at('/he/inbox?c=1')).toBeNull();
+  });
+});
+
+describe('★★ connecting Google: the hint rides the move to the sign-in origin (2026-11-22)', () => {
+  const AUTH_SIGN_IN = 'https://auth-dev.gotcha.co.il/sign-in';
+  const moveFrom = async (path: string, cookie?: string) => {
+    vi.resetModules();
+    vi.stubEnv('SIGN_IN_URL', AUTH_SIGN_IN);
+    const { gate: freshProxy } = await import('./proxy');
+    const response = freshProxy(
+      new NextRequest(`https://dev.gotcha.co.il${path}`, {
+        headers: cookie ? { cookie } : undefined,
+      }),
+    );
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    return new URL(response.headers.get('location') ?? 'https://none.invalid/');
+  };
+
+  it('★★ the sign-out lands on /sign-in with the connect cookie: ?connect=google is added', async () => {
+    const to = await moveFrom('/sign-in', 'gotcha_google_connect=sealed');
+    expect(to.origin).toBe('https://auth-dev.gotcha.co.il');
+    expect(to.searchParams.get('connect')).toBe('google');
+  });
+
+  it('★ and in a language too', async () => {
+    const to = await moveFrom('/he/sign-in', 'gotcha_google_connect=sealed');
+    expect(to.searchParams.get('connect')).toBe('google');
+  });
+
+  it('⚠⚠ no cookie, no hint', async () => {
+    const to = await moveFrom('/sign-in');
+    expect(to.searchParams.has('connect')).toBe(false);
+  });
+
+  it('⚠⚠ never on recover: a password reset is not a connect', async () => {
+    const to = await moveFrom('/he/recover?flow=abc', 'gotcha_google_connect=sealed');
+    expect(to.searchParams.has('connect')).toBe(false);
   });
 });

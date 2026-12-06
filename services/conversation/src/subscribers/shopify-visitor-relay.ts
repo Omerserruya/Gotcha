@@ -18,10 +18,13 @@ import {
   readShopifyLiveChatConfig,
   projectVisitorMessage,
   type ServiceEvent,
+  visitorSenderName,
+  visitorAuthor,
 } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
 // Deep import: the pure rule, because this service's tests mock the barrel.
 import { projectWooCommerce } from "@chatcenter/shared/src/lib/woo-commerce-cards";
+import { BOT_CLOSE_REASONS } from "@chatcenter/shared/src/lib/bot-idle";
 
 /**
  * Channel config is read once per channel and cached briefly. A relay
@@ -82,13 +85,21 @@ export async function relayToVisitor(event: ServiceEvent): Promise<void> {
       const storeUrl = typeof (store?.config as any)?.storeUrl === "string" ? (store!.config as any).storeUrl as string : null;
       commerce = projectWooCommerce(message.metadata, { storeUrl, channelAccountId: conv?.channelAccountId ?? "" });
     }
+    // A reply from the inbox carries its writer's email: their own name, as
+    // the poll gives it, so a pushed reply and a polled one say the same.
+    const sender = String(message.senderName ?? "");
+    const staff = sender.includes("@")
+      ? await prisma.user.findFirst({ where: { tenantId: event.tenantId, email: sender }, select: { name: true } })
+      : null;
     room.emit("visitor:message", {
       conversationId,
       message: {
         id: message.id,
         direction: message.direction,
         body: message.body ?? "",
-        senderName: message.senderName ?? null,
+        // A person's first name only, never their email (visitorSenderName).
+        senderName: visitorSenderName(message.senderName),
+        ...visitorAuthor({ direction: message.direction, senderName: message.senderName }, staff?.name),
         createdAt: message.createdAt ?? new Date().toISOString(),
         commerce,
       },
@@ -159,6 +170,9 @@ async function loadChannelMeta(
 export function relayConversationState(event: ServiceEvent): void {
   if (event.event !== "conversation:updated" && event.event !== "conversation:closed") return;
   if (event.data?.channel !== "SHOPIFY_LIVE_CHAT") return;
+  // The bot's own close (silence, or the visitor ended it) is not the end for the visitor: their next
+  // message reopens it, and its close message says so. Only a person's close ends the chat in the widget.
+  if (event.event === "conversation:closed" && BOT_CLOSE_REASONS.includes(String(event.data?.closeReason ?? ""))) return;
   const conversationId = event.data?.id ?? event.data?.conversationId;
   if (!conversationId) return;
   try {

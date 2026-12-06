@@ -74,6 +74,8 @@ function table(name: string) {
 }
 
 vi.mock("@chatcenter/shared", () => ({
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
+  assignSoleMemberOnHandoff: async () => null,
   readDurableSetting: async () => null,
   writeDurableSetting: async () => undefined,
   settingCacheKey: (t: string, k: string) => `tenant:${t}:${k}`,
@@ -81,6 +83,8 @@ vi.mock("@chatcenter/shared", () => ({
   checkShopifyResponseVersion: () => ({ ok: true, served: "2026-07" }),
   metaGraphBaseUrl: (legacy?: string) => legacy || "https://graph.facebook.com/v24.0",
   stripeVersionHeader: () => ({ "Stripe-Version": "2026-02-25.clover" }),
+  // runDueSchedules reads every tenant's schedules inside withCrossTenantAccess.
+  withCrossTenantAccess: async (fn: () => Promise<any>) => fn(),
   prisma: {
     conversation: table("conversation"),
     chatbotFlow: table("chatbotFlow"),
@@ -230,6 +234,8 @@ describe("★ dispatch", () => {
     expect(again).toEqual({ answered: false, runs: [] });
     expect(H.sent).toHaveLength(1);
     expect(H.db.automationRun).toHaveLength(1);
+    // Counted once (the setup route read run_count 0 after 18 runs, Smoovee 2026-11-09).
+    expect(H.db.chatbotFlow.find((f: any) => f.id === "f1").runCount).toBe(1);
   });
 
   it("no match (keyword, inactive, other trigger) → no run, not answered", async () => {

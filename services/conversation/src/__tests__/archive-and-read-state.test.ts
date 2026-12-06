@@ -225,7 +225,9 @@ describe("tenant scoping on all four routes", () => {
       // lookup has to have been asked with this tenant's id. A route that
       // looked up by id alone would also 404 here if the row were missing, and
       // would happily archive it when it was not.
-      expect(state.seenFindWhere.at(-1)).toEqual({ id: "other", tenantId: "t1" });
+      // toMatchObject: the visibility check (a member with no department is checked too since the channel
+      // handler, 2026-11-29) adds its own OR beside the two; the tenant scoping is what this test is about.
+      expect(state.seenFindWhere.at(-1)).toMatchObject({ id: "other", tenantId: "t1" });
       expect(state.conversations[1].archivedAt).toBeNull();
       expect(state.readStates).toHaveLength(0);
     });

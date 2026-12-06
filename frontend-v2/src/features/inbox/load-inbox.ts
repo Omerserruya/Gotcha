@@ -4,6 +4,7 @@ import {
   DEFAULT_INBOX_VIEW,
   shownView,
   viewQuery,
+  withRelevance,
   type InboxView,
   type QueueChannelFilter,
   type InboxPeriod,
@@ -14,6 +15,7 @@ import {
   autoGreetingSchema,
   colleagueListSchema,
   conversationRowSchema,
+  conversationRowsSchema,
   messageSchema,
   transferableTo,
   type Colleague,
@@ -25,9 +27,11 @@ import {
   commerceContextSchema,
   type CommerceContextResponse,
 } from '@/api/contracts/customer-orders';
-import { currentUserSchema } from '@/api/contracts/identity';
+import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
 import { authEndpoints, customerEndpoints, inboxEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
+
+import { readNewestMessages } from './newest-messages';
 import { z } from 'zod';
 
 /**
@@ -64,7 +68,7 @@ export const QUEUE_CAP = 50;
  * the queue rather than about the page. See `ConversationList`.
  */
 const queuePageSchema = z.object({
-  data: z.array(conversationRowSchema),
+  data: conversationRowsSchema,
   page: z.object({
     limit: z.number().default(0),
     hasMore: z.boolean(),
@@ -119,10 +123,6 @@ const queuePageSchema = z.object({
  */
 export const queuePageSchemaForTests = queuePageSchema;
 
-const streamPageSchema = z.object({
-  data: z.array(messageSchema),
-});
-
 /**
  * Everything about the OPEN conversation - the second round.
  *
@@ -175,6 +175,8 @@ export interface InboxData {
   readonly meId: string | null;
   /** Their role (`ADMIN`, `AGENT`, …), or `null` when we could not read it. */
   readonly role: string | null;
+  /** A one-person workspace (`/auth/me`'s `workspace.soleHuman`); `false` when unread. */
+  readonly soleHuman: boolean;
   /** Active colleagues this viewer may transfer to. Never includes them. */
   readonly colleagues: readonly { readonly id: string; readonly name: string }[];
   /**
@@ -188,8 +190,12 @@ export async function loadInbox(
   conversationId?: string,
   cursor?: string,
   view: InboxView = DEFAULT_INBOX_VIEW,
-  /** `null` is "All". Sent as the route's own `channel` filter. */
-  channel: QueueChannelFilter | null = null,
+  /**
+   * `null` is "All". Sent as the route's own `channel` filter. The website
+   * sends one; the phone may send several (`a,b`), which the route reads as
+   * any of them. An empty list is "All" too.
+   */
+  channel: QueueChannelFilter | readonly QueueChannelFilter[] | null = null,
   /** The period, as the route's own `from` / `to` (workspace days, `to` inclusive). */
   period: InboxPeriod | null = null,
   /**
@@ -197,8 +203,21 @@ export async function loadInbox(
    * viewer is read as "Active" (`shownView`); a named one is read as named.
    */
   explicit = true,
+  /**
+   * The phone's search field: the route's own `search`, which matches the
+   * customer's name or handle. `null` (and the website, which has no field)
+   * sends none.
+   */
+  search: string | null = null,
+  /**
+   * Each view's query. The website's is `viewQuery`; the phone passes
+   * `phoneViewQuery`, whose "mine" leaves out what was resolved.
+   */
+  queryOf: (view: InboxView, meId: string | null) => Record<string, string> | null = viewQuery,
 ): Promise<InboxData> {
   const api = serverApi();
+  const channelParam =
+    channel === null ? '' : typeof channel === 'string' ? channel : channel.join(',');
 
   /*
    * ═════════════════════════════════════════════════════════════════════════
@@ -232,12 +251,13 @@ export async function loadInbox(
    */
   const viewerRead = api
     .get({ endpoint: authEndpoints.me(), payload: currentUserSchema })
-    .then((it) => ({ id: it.user.id, role: it.user.role ?? null }))
+    .then((it) => ({ id: it.user.id, role: it.user.role ?? null, soleHuman: isSoleHuman(it) }))
     .catch((cause: unknown) => {
       logger.warn('inbox.me_failed', { cause });
       return null;
     });
   const meRead = viewerRead.then((viewer) => viewer?.id ?? null);
+  const soleHumanRead = viewerRead.then((viewer) => viewer?.soleHuman ?? false);
 
   /*
    * ════════════════════════════════════════════════════════════════════════
@@ -272,7 +292,8 @@ export async function loadInbox(
              */
             query: {
               ...query,
-              ...(channel === null ? {} : { channel }),
+              ...(channelParam === '' ? {} : { channel: channelParam }),
+              ...(search === null || search === '' ? {} : { search }),
               ...(period?.from ? { from: period.from } : {}),
               ...(period?.to ? { to: period.to } : {}),
               limit: QUEUE_CAP,
@@ -293,8 +314,15 @@ export async function loadInbox(
 
   const queueRead =
     view === 'mine'
-      ? meRead.then((id) => fetchQueue(viewQuery(shownView(view, explicit, id !== null), id)))
-      : fetchQueue(viewQuery(view, null));
+      ? /*
+         * ★ The bare inbox already waits for `me`, so it learns here, at no
+         *   extra round, whether the workspace is one person - and then
+         *   shows "Open" (`shownView`). A named view is redirected by the page.
+         */
+        Promise.all([meRead, soleHumanRead]).then(([id, solo]) =>
+          fetchQueue(queryOf(shownView(view, explicit, id !== null, solo), id)),
+        )
+      : fetchQueue(queryOf(view, null));
 
   const [queue, viewerMe, colleagues, greeting] = await Promise.all([
     queueRead,
@@ -382,6 +410,8 @@ export async function loadInbox(
      * reassigning a conversation somebody else holds. `null` when unread.
      */
     role: viewerMe?.role ?? null,
+    /** One person in the workspace (`isSoleHuman`); `false` when `me` is unread. */
+    soleHuman: viewerMe?.soleHuman ?? false,
     colleagues: transferableTo(colleagues, me),
     greeting,
   };
@@ -421,13 +451,10 @@ export async function loadConversation(conversationId: string): Promise<Conversa
   const api = serverApi();
   const open = { id: conversationId };
   const [messages, timeline, orders] = await Promise.all([
-    api
-      .get({ endpoint: inboxEndpoints.messages(open.id), payload: streamPageSchema, raw: true })
-      .then((page) => page.data)
-      .catch((cause: unknown) => {
-        logger.warn('inbox.stream_failed', { cause });
-        return null;
-      }),
+    readNewestMessages(api, open.id, messageSchema).catch((cause: unknown) => {
+      logger.warn('inbox.stream_failed', { cause });
+      return null;
+    }),
     /*
      * ★★ NOT READ, AND NOT BECAUSE IT FAILED.
      *
@@ -465,4 +492,40 @@ export async function loadConversation(conversationId: string): Promise<Conversa
   ]);
 
   return { messages, timeline, orders };
+}
+
+/**
+ * One person's open conversations for Home's "Needs you" card (Omer,
+ * 2026-11-15): the first `limit` rows of the inbox's own `open` view, newest
+ * first, and the view's whole size - the number the inbox's header and the
+ * rail show, from the same predicate, so Home and Inbox cannot disagree.
+ *
+ * `rows: null` when the list could not be read; `total` is `undefined` on a
+ * service that sends no `viewTotal` - absent, never 0.
+ */
+export async function loadOpenConversations(
+  limit: number,
+  /** `INBOX_RELEVANCE`: leave out what is personal, a notice or marketing, as the inbox's "Open" does. */
+  relevance = false,
+): Promise<{
+  readonly rows: readonly ConversationRow[] | null;
+  readonly total: number | undefined;
+}> {
+  return serverApi()
+    .get({
+      endpoint: inboxEndpoints.list(),
+      payload: queuePageSchema,
+      raw: true,
+      query: {
+        ...withRelevance(viewQuery, relevance)('open', null),
+        limit,
+        cursor: '',
+        total: '1',
+      },
+    })
+    .then((page) => ({ rows: page.data, total: page.viewTotal }))
+    .catch((cause: unknown) => {
+      logger.warn('home.open_failed', { cause });
+      return { rows: null, total: undefined };
+    });
 }

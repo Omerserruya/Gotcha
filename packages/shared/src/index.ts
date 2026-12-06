@@ -39,6 +39,8 @@ export type {
   HistoricalImportStage,
 } from "./lib/historical-import";
 
+export { VOICE_LIMITS, VOICE_RENDERED_MAX, VOICE_EDIT_MIN, voiceEditError } from "./lib/voice-limits";
+
 // Numbers the owner keeps on their own phone - enforced at ingest, before any
 // Conversation, Contact or Message row exists.
 export {
@@ -47,6 +49,14 @@ export {
   isInboundExcluded,
 } from "./lib/inbound-exclusions";
 export type { ExclusionLookup } from "./lib/inbound-exclusions";
+// A conversation whose channel account was deleted is re-pointed to the
+// tenant's one active account on that channel (prod 2026-11-14).
+export {
+  singleActiveChannelAccountId,
+  adoptDetachedConversations,
+  attachConversationAccount,
+  conversationAccountScope,
+} from "./lib/channel-account-reattach";
 
 // Attachment storage. The probe exists because an unwritable uploads volume
 // failed silently in production and was reported as a download failure.
@@ -215,6 +225,7 @@ export {
   evaluateToolGate,
   evaluatePolicies,
   getDefaultHighRiskTools,
+  WOO_COMPLEMENTARY_TOOL_NAME,
 } from "./lib/tool-gate";
 export type {
   ToolGateDecision,
@@ -235,6 +246,7 @@ export {
   claimCustomerNotification,
   linkCustomerMessage,
   describeApprovalAction,
+  closeProposedExecutions,
 } from "./lib/approval-requests";
 export type { CreateApprovalRequestInput } from "./lib/approval-requests";
 export { sanitizeCustomerText, hasAiSignaturePunctuation, withProtectedAtoms } from "./lib/customer-text";
@@ -312,7 +324,7 @@ export {
   isCustomerScopedAction,
   isOrderScopedAction,
 } from "./lib/commerce-context.types";
-export { trackAIUsage, estimateAICost, computeAICostUsd, resolveModelPricing, AI_MODEL_PRICING, getEmployeeUsageRollup } from "./lib/ai-usage";
+export { trackAIUsage, estimateAICost, computeAICostUsd, resolveModelPricing, AI_MODEL_PRICING, getEmployeeUsageRollup, NOT_REPLAY_USAGE } from "./lib/ai-usage";
 export type { AIUsageEvent, EmployeeUsageRollup } from "./lib/ai-usage";
 export {
   AI_FEATURE_CATEGORIES,
@@ -381,6 +393,7 @@ export {
   deleteIdentity,
   updateIdentity,
   findIdentityBySubject,
+  findIdentityByEmail,
   publicAuthentikOrigin,
   listUserSessions,
   terminateSession,
@@ -391,6 +404,16 @@ export {
   getMfaEnrollmentMap,
   getUserLastLogin,
   getLastLoginBySubject,
+  setMfaRequiredAttribute,
+  MFA_REQUIRED_ATTRIBUTE,
+  listUserSourceConnections,
+  deleteOAuthSourceConnection,
+  hasUsablePassword,
+  sameAuthentikId,
+  readLatestSignIn,
+  deleteRecoveryToken,
+  type AuthentikSignIn,
+  type AuthentikSourceConnection,
   type AuthentikIdentity,
   type AuthentikSession,
   type AuthentikLoginEvent,
@@ -547,6 +570,9 @@ export {
 // One email look for every service that sends mail, and one queue contract.
 export * from "./lib/email/brand-email";
 export * from "./lib/email/email-queue";
+export * from "./lib/email/email-template";
+export * from "./lib/routing-automation";
+export * from "./lib/store-host";
 export {
   readSessionFlags,
   sessionInfraEnabled,
@@ -666,6 +692,12 @@ export {
   notificationsQueue,
   flowResumeQueue,
   historicalIntelligenceQueue,
+  relevanceQueue,
+  RELEVANCE_QUEUE,
+  RELEVANCE_ATTEMPTS,
+  RELEVANCE_DEBOUNCE_MS,
+  relevanceClassifyEnabled,
+  enqueueRelevanceClassification,
   createWorker,
   CHANNEL_RATE_LIMITS,
   ORDER_STATUSES,
@@ -788,6 +820,11 @@ export {
   normalizeStorefrontContext,
   isRenderableCommercePayload,
   projectVisitorMessage,
+  visitorSenderName,
+  visitorQuickReplies,
+  visitorAuthor,
+  visitorAiReplies,
+  AI_REPLIES_ROUTING_GRACE_MS,
 } from "./lib/shopify-live-chat";
 export type {
   ShopifyMessageType,
@@ -852,6 +889,7 @@ export {
   WIDGET_KINDS,
   defaultWhatsapp,
   normalizeWhatsapp,
+  normalizeWhatsappPhone,
   type WidgetLook,
   type WidgetKind,
   type ShopifyChatWhatsapp,
@@ -891,11 +929,12 @@ export {
 // What a stored customer upload may be called and how it is served (the
 // stored-XSS fix, 2026-10-09).
 export { safeUploadExtension, uploadServingHeaders, SAFE_UPLOAD_EXTENSIONS, INLINE_UPLOAD_EXTENSIONS } from "./lib/upload-safety";
-export { signMediaUrl, verifyMediaSignature, mediaSignatureShapeOk, presentMediaUrl, storedUploadName, signedMediaPath, STORED_UPLOAD_NAME } from "./lib/media-url";
+export { signMediaUrl, verifyMediaSignature, mediaSignatureShapeOk, presentMediaUrl, storedUploadName, signedMediaPath, STORED_UPLOAD_NAME, visitorMediaUrl, VISITOR_MEDIA_TTL_SECONDS } from "./lib/media-url";
 
 // A WhatsApp number's own details from Meta (the channel check and the
 // on-demand refresh read it the same way).
-export { whatsappNumberDetails, withWhatsAppNumberDetails, type WhatsAppNumberDetails } from "./lib/whatsapp-number-details";
+export { whatsappAccessRemoval, WHATSAPP_ACCESS_REMOVAL_EVENTS, type WhatsAppAccessRemoval, type WhatsAppAccessRemovalEvent } from "./whatsapp/access-removal";
+export { whatsappNumberDetails, readWhatsAppNumber, withWhatsAppNumberDetails, type WhatsAppNumberDetails, type WhatsAppNumberRead } from "./lib/whatsapp-number-details";
 
 export {
   metaGraphVersion,
@@ -1001,8 +1040,12 @@ export {
   publicWebchatConfig,
   normalizeWebchatCommerce,
   MAX_PROMOTION_COUPONS,
+  WEBCHAT_NAME_SOURCES,
+  webchatSeedConfig,
+  webchatCopyResetPatch,
+  WEBCHAT_COPY,
 } from "./lib/webchat-widget";
-export type { WebchatConfig, LegacyWebchatSettings, WebchatPosition, WebchatCommerce } from "./lib/webchat-widget";
+export type { WebchatConfig, LegacyWebchatSettings, WebchatPosition, WebchatCommerce, WebchatNameSource } from "./lib/webchat-widget";
 // WooCommerce product cards on the website widget (W9).
 export {
   WOO_MESSAGE_TYPES,
@@ -1032,10 +1075,15 @@ export type { SecretProvider } from "./secrets";
 export { authenticate } from "./middleware/auth";
 export { requireRole, requireSystemAdmin, requireDepartmentRole } from "./middleware/rbac";
 export { enforceMfaEnrollment } from "./middleware/mfa-guard";
+export { observeMfaRequirement } from "./middleware/mfa-server-gate";
 export { requireFeature, requireTenantFeature } from "./middleware/feature-gate";
 export { requirePermission, requirePermissionOrRole } from "./middleware/permission-gate";
 export { visibilityClause, canViewConversation, requireVisibleConversation, visibleConversationFrom, viewerOf, type Viewer } from "./lib/conversation-visibility";
-export { waitingForPersonWhere, waitingForPersonClause, WAITING_STATUSES } from "./lib/conversation-queue";
+export { waitingForPersonWhere, waitingForPersonClause, handlerQueueClause, WAITING_STATUSES, aiHoldsClause, AUTOMATED_HANDLERS } from "./lib/conversation-queue";
+export { RELEVANCE_CHANNELS, relevanceChannel, RELEVANCE_CATEGORY_VALUES, IRRELEVANT_CATEGORIES, RELEVANCE_OVERRIDES, irrelevantWhere, notIrrelevantWhere, presentRelevance, withRelevance, type ConversationRelevanceCategory, type ConversationRelevanceView } from "./lib/conversation-relevance";
+export { relevanceHidden, notHiddenWhere, isConversationHidden, logHiddenSkip, HIDDEN_CONFIDENCE, AUTOMATION_HIDDEN_CATEGORIES, type RelevanceRow } from "./lib/relevance-hidden";
+export { soleHumanMember, assignSoleMemberOnHandoff } from "./lib/sole-member";
+export { aiNotOwnedReason, aiStillOwns, aiOwnershipNow, AI_OWNERSHIP_SELECT, AI_NOT_OWNER, AI_NOT_OWNER_WHERE, isAiNotOwnerRow, type AiNotOwnedReason, type AiOwnershipRow } from "./lib/ai-ownership";
 export { activityLabelKey, bareToolName, ACTIVITY_LABEL_RULES, ACTIVITY_LABEL_KEYS } from "./lib/ai-activity-labels";
 export { resolveTenant, assertTenantId } from "./middleware/tenant";
 export { requireActiveTenant, requireOnboardingOrActiveTenant, requirePaymentSetupAccess } from "./middleware/tenant-status";
@@ -1043,12 +1091,37 @@ export { validate } from "./middleware/validate";
 // Admin-set tenant settings that must survive a restart. Postgres is the
 // source of truth; Redis stays in front as the cache the hot paths read.
 export { readDurableSetting, writeDurableSetting, settingCacheKey } from "./lib/durable-settings";
+export {
+  SELF_SIGNUP_SETTINGS_KEY, SELF_SIGNUP_ORIGIN_KEY, SYSTEM_TENANT_SLUG, SELF_SIGNUP_DEFAULTS, SELF_SIGNUP_BOUNDS,
+  CARD_BLOCKABLE_STATUSES, parseSelfSignupSettings, validateSelfSignupSettings, selfSignupEnvEnabled, systemTenantId,
+  readSelfSignupSettings, writeSelfSignupSettings, selfSignupState, newSelfSignupOrigin, parseSelfSignupOrigin,
+  cardDueAt, cardIsDue, emailDomain, isPublicEmailDomain, JOIN_BY_DOMAIN_KEY, parseJoinByDomain,
+  type SelfSignupSettings, type SelfSignupOrigin, type SelfSignupFieldProblem, type CardBlockableStatus, type JoinByDomain,
+} from "./lib/self-signup";
 export { requireEntitlement, requireCapacity, handleEntitlementError } from "./middleware/entitlement";
 // The service-level entitlement check, for code paths with no Express request:
 // background subscribers, workers and queue consumers. `requireEntitlement` is
 // middleware and cannot reach those, which is a large part of why commercial
 // enforcement stopped at the HTTP edge.
 export { isEntitled, entitledIn, resolveEntitlements, assertEntitled } from "./lib/billing/entitlement-resolver";
+// The Shopify authorization boundary. Separate from the entitlement resolver
+// on purpose: the resolver answers "what does this workspace have", which
+// merges plan defaults and catalog fallbacks, and neither of those may ever
+// unlock Shopify. This answers "did Shopify get paid".
+export {
+  getShopifyAuthorization,
+  isShopifyAuthorized,
+  assertShopifyAuthorized,
+  ShopifyConnectorRequiredError,
+  SHOPIFY_FUNDED_ENTITLEMENTS,
+  SHOPIFY_FUNDING_SOURCES,
+} from "./lib/billing/shopify-authorization";
+export type { ShopifyAuthorization, ShopifyCapability, ShopifyDenialReason } from "./lib/billing/shopify-authorization";
+export { shopifyCapabilityForTool, SHOPIFY_OPERATION, MAPPED_SHOPIFY_TOOLS } from "./lib/billing/shopify-capability-map";
+export { shopifyConnectorVerdict } from "./lib/billing/shopify-connector-verdict";
+export type { ShopifyConnectorStatus, ShopifyConnectorVerdict, ShopifyConnectorVerdictInput } from "./lib/billing/shopify-connector-verdict";
+export { coreAllowsShopifyConnect, requireCoreForShopifyConnect, CORE_PLAN_REQUIRED } from "./lib/billing/core-shopify-connect";
+export type { CoreShopifyConnect } from "./lib/billing/core-shopify-connect";
 export { requirePlatformPermission } from "./middleware/platform-permission";
 
 // Shared CRM client - used by AI tools, outbound, broadcast, and any
@@ -1298,6 +1371,8 @@ import "./types/express.d";
 export {
   CUSTOM_ACCESS_PREFIX,
   customAccessKey,
+  MCP_ACCESS_PREFIX,
+  mcpAccessKey,
   loadIntegrationAccess,
   agentGrantWhere,
   allowedIntegrationToolKeys,
@@ -1319,6 +1394,7 @@ export {
   handoffConversationKey,
   newHandoffRef,
   handoffMessage,
+  plainHandoffMessage,
   handoffButtonLabel,
   findHandoffRef,
   waMeDigits,
@@ -1326,6 +1402,12 @@ export {
   type HandoffRecord,
   type HandoffPageContext,
 } from "./lib/whatsapp-handoff";
+export {
+  PHONE_HANDOFF_TEMPLATE_NAME, PHONE_HANDOFF_SOURCE, waHandoffMode, handoffButtonPayload, handoffRefFromButton,
+  handoffPendingKey, PHONE_HANDOFF_LIMITS, phoneHandoffLimitKeys, PAYMENT_BLOCK_CODES, PAYMENT_BLOCK_LAPSE_MS,
+  paymentBlockKey, isPaymentBlockError, paymentBlockedAt, isPaymentBlocked, recordPaymentBlock, clearPaymentBlock, paymentBlockFromStatus,
+  type WaHandoffMode, type HandoffPending,
+} from "./lib/whatsapp-phone-handoff";
 
 // The business's real conversations (no rehearsals, no test rows): one definition.
 export { REAL_CONVERSATION } from "./lib/real-conversation";
@@ -1346,3 +1428,75 @@ export { agentToolLevelsKey, stricterLevel, allowedEmployeeLevels, readAgentTool
 // An AI employee's own free-text rules (customGuardrails): one shape, one set of limits (B4).
 export { MAX_RULE_LEN, MAX_RULES, GuardrailsError, normalizeGuardrails, readGuardrails, clampGuardrails } from "./lib/guardrails";
 export type { ToolLevel, EmployeeToolLevel } from "./lib/agent-tool-levels";
+
+// Support mode (2026-11-01)
+export { resolveSupportPrincipal, SUPPORT_SESSION_HEADER } from "./lib/support-principal";
+export { supportDenial, type SupportDenyCode } from "./lib/support-deny";
+export { emitInboundMessage, shouldEmitInbound, inboundPreview, type InboundConversation } from "./lib/notifications/inbound-push";
+export { runWithRequestContext, currentRequestContext, type RequestContext } from "./lib/request-context";
+export { installSupportAuditPropagation, supportAuditContextOf, SUPPORT_AUDIT_HEADER } from "./lib/support-audit";
+export { continueWithSupportAudit } from "./lib/internal-key";
+export {
+  CUSTOM_APP_KEY, PRIVATE_APPS_KEY, CUSTOM_APP_GRANT_REASON, INSTALL_LINK_TTL_MS, PRIVATE_APPS_DEFAULTS,
+  parsePrivateAppsSettings, readPrivateAppsSettings, writePrivateAppsSettings, parseCustomAppRecord, readCustomAppRecord,
+  writeCustomAppRecord, publicCustomAppRecord, listCustomAppRecords, customAppForShop, customAppByClientId, appForShop,
+  appForClientId, signingSecretsForShop, sealClientSecret, validInstallLink,
+  candidateAppsForShop, verifyAppEntryForShop, verifyOAuthCallbackForShop, verifyWebhookForShop,
+  type CustomAppStatus, type CustomAppRecord, type PrivateAppsSettings, type ResolvedApp,
+} from "./lib/shopify-custom-app";
+
+// Reply engine v3 turn pipeline (2026-11-23): the switch, the conversation lock, tenant slots, the turn record and the cancel protocol.
+export {
+  V3_TURN_QUEUE,
+  v3Enabled,
+  v3QueueEnabled,
+  v3TurnConcurrency,
+  v3TenantCap,
+  v3CoalesceMs,
+  looksUnfinished,
+  v3Keys,
+  V3_LOCK_TTL_MS,
+  V3_RENEW_EVERY_MS,
+  V3_CANCEL_POLL_MS,
+  acquireConversationLock,
+  renewConversationLock,
+  releaseConversationLock,
+  acquireTenantSlot,
+  renewTenantSlot,
+  releaseTenantSlot,
+  pushPendingInbound,
+  drainPendingInbounds,
+  restorePendingInbounds,
+  newTurnId,
+  createTurnRecord,
+  setTurnStage,
+  readTurnRecord,
+  setActiveTurn,
+  readActiveTurn,
+  clearActiveTurn,
+  markV3SideEffect,
+  requestCancel,
+  V3TurnCancelled,
+  V3TurnHidden,
+  setV3Label,
+  readV3Label,
+  awaitV3Label,
+  type V3LabelState,
+  v3TurnQueue,
+  v3InflightKey,
+  v3InflightMaxMs,
+  V3_INFLIGHT_RETRY_MS,
+  markInboundInflight,
+  clearInboundInflight,
+  countInboundInflight,
+  V3_SEND_JOB,
+  V3_SEND_ATTEMPTS,
+  V3_SEND_BACKOFF_MS,
+  v3SendJobId,
+  v3SendJobOptions,
+  type V3Redis,
+  type V3TurnJob,
+  type V3TurnRecord,
+  type V3TurnStage,
+  type V3SideEffect,
+} from "./lib/v3-turn";

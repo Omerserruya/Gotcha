@@ -1,7 +1,7 @@
 /**
  * Channel "Connect" from the redesigned app: flow=redesign_studio.
  *
- * The callback lands on {origin}/v2/settings/channels?connected=<platform>&count=N
+ * The callback lands on {origin}/settings/channels?connected=<platform>&count=N
  * or ?platform=<p>&error=<code> from a closed list. Every other flow keeps its
  * exact old answer. And init has a BFF variant, /oauth/init-url, that takes the
  * caller's normal credentials and answers JSON { url } - the redirect variant
@@ -164,7 +164,7 @@ beforeEach(() => {
 });
 
 
-const V2 = "https://dev.example.test/v2/settings/channels";
+const V2 = "https://dev.example.test/settings/channels";
 const st = (platform: string, flow?: string) =>
   mintOAuthState({ tenantId: "tenant_a", provider: "meta_channels", userId: "user_1", platform, flow }).state;
 const cb = (q: Record<string, string>) => request(app()).get("/api/channels/oauth/callback").query(q);
@@ -204,7 +204,7 @@ describe("init: the flow is a closed list signed into the state", () => {
 });
 
 describe("callback: success", () => {
-  it("★ redesign flow → /v2/settings/channels?connected=gmail&count=1", async () => {
+  it("★ redesign flow → /settings/channels?connected=gmail&count=1", async () => {
     const r = await cb({ code: "c", state: st("gmail", "redesign_studio") });
     expect(r.headers.location).toBe(`${V2}?connected=gmail&count=1`);
     expect(state.channelWrites.length).toBeGreaterThan(0);
@@ -212,7 +212,7 @@ describe("callback: success", () => {
 
   it("no flow → exactly the old landing", async () => {
     const r = await cb({ code: "c", state: st("gmail") });
-    expect(r.headers.location).toBe("https://dev.example.test/channels?connected=gmail&count=1");
+    expect(r.headers.location).toBe("https://dev.example.test/settings/channels?connected=gmail&count=1");
   });
 });
 
@@ -221,7 +221,7 @@ describe("callback: failures", () => {
     const r = await cb({ error: "access_denied", state: st("gmail", "redesign_studio") });
     expect(r.headers.location).toBe(`${V2}?platform=gmail&error=denied`);
     const legacy = await cb({ error: "access_denied", state: st("gmail") });
-    expect(legacy.headers.location).toBe("https://dev.example.test/channels?error=access_denied");
+    expect(legacy.headers.location).toBe("https://dev.example.test/settings/channels?error=access_denied");
   });
 
   it("★ a replayed redesign state still lands in v2, with state_already_used", async () => {
@@ -233,7 +233,36 @@ describe("callback: failures", () => {
 
   it("a forged state cannot pick the v2 landing", async () => {
     const r = await cb({ code: "c", state: "eyJhbGciOiJIUzI1NiJ9.eyJmbG93IjoicmVkZXNpZ25fc3R1ZGlvIn0.x" });
-    expect(r.headers.location).toBe("https://dev.example.test/channels?error=invalid_state");
+    expect(r.headers.location).toBe("https://dev.example.test/settings/channels?error=invalid_state");
+  });
+});
+
+describe("★ onboarding_channels: the same answers, on onboarding's channels step (2026-10-24)", () => {
+  const ONB = "https://dev.example.test/onboarding/channels";
+  it("init signs it into the state; init-url too", async () => {
+    const r = await request(app()).get("/api/channels/oauth/init?platform=gmail&token=t&flow=onboarding_channels");
+    expect(flowInUrl(r.headers.location)).toBe("onboarding_channels");
+    const j = await request(app()).get("/api/channels/oauth/init-url?platform=gmail&flow=onboarding_channels");
+    expect(flowInUrl(j.body.url)).toBe("onboarding_channels");
+  });
+  it("success, cancel, replay and not_configured all land on the step, with the redesign query", async () => {
+    expect((await cb({ code: "c", state: st("gmail", "onboarding_channels") })).headers.location).toBe(`${ONB}?connected=gmail&count=1`);
+    expect((await cb({ error: "access_denied", state: st("gmail", "onboarding_channels") })).headers.location).toBe(`${ONB}?platform=gmail&error=denied`);
+    const s = st("gmail", "onboarding_channels");
+    await cb({ code: "c", state: s });
+    expect((await cb({ code: "c", state: s })).headers.location).toBe(`${ONB}?platform=gmail&error=state_already_used`);
+    const nc = await request(app()).get("/api/channels/oauth/init?platform=slack&token=t&flow=onboarding_channels");
+    expect(nc.headers.location).toBe(`${ONB}?platform=slack&error=not_configured`);
+  });
+  it.each(["onboarding_channels/../x", "constructor", "__proto__", "toString"])("★ a near-miss or prototype key %s is no flow at all", async (flow) => {
+    const r = await request(app()).get(`/api/channels/oauth/init?platform=gmail&token=t&flow=${encodeURIComponent(flow)}`);
+    expect(flowInUrl(r.headers.location)).toBeUndefined();
+  });
+  it("the URL builder never leaves its fixed paths: an unknown flow is the settings page", () => {
+    expect(redesignChannelsUrl("https://o", "gmail", "connected=gmail", "onboarding_channels")).toBe("https://o/onboarding/channels?connected=gmail");
+    expect(redesignChannelsUrl("https://o", "gmail", "connected=gmail", "https://evil.example")).toBe("https://o/settings/channels?connected=gmail");
+    expect(redesignChannelsUrl("https://o", "gmail", "connected=gmail", "__proto__")).toBe("https://o/settings/channels?connected=gmail");
+    expect(redesignChannelsUrl("https://o", "gmail", "connected=gmail")).toBe("https://o/settings/channels?connected=gmail");
   });
 });
 

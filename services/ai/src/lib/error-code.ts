@@ -21,6 +21,9 @@ export const ERROR_CODES_KNOWN = {
   CONNECTION_FAILED: "The system could not be reached.",
   // A token refresh that failed for another reason (2026-10-11).
   TOKEN_REFRESH_FAILED: "The connection's sign-in could not be renewed.",
+  // The provider said the account's plan quota or billing limit is used up (2026-11-30, GOTCHA's Airtable): the
+  // connection stays CONNECTED (its credentials are fine) and the owner is told to raise the plan.
+  QUOTA_EXCEEDED: "The system's plan usage limit is used up.",
 } as const;
 export type KnownErrorCode = keyof typeof ERROR_CODES_KNOWN;
 

@@ -22,10 +22,12 @@ import { createHash } from "crypto";
 import { prisma, getRedis } from "@chatcenter/shared";
 import type { JobsOptions } from "bullmq";
 import type { SystemEvent } from "./event-emitter.service";
-import { resolveRecipients, type RecipientSpec, type ResolvedUser } from "./recipient-resolver.service";
+import { resolveRecipients, handlerRecipients, type RecipientSpec, type ResolvedUser } from "./recipient-resolver.service";
 import { renderTemplate } from "./templates";
 import { localeForRecipient } from "./platform-whatsapp";
+import { deliverWhatsAppNotice, wantsWhatsApp } from "./whatsapp-notice.service";
 import { createInAppNotification } from "./in-app.service";
+import { sendPushToUser } from "./push-sender";
 import { loadPersonal, personalAllows, workspaceTimeZone, localTime, PERSONAL_DEFAULTS } from "./personal-preferences.service";
 import {
   getNotificationsEmailQueue,
@@ -126,27 +128,15 @@ export async function processEvent(event: SystemEvent): Promise<void> {
     return;
   }
 
-  // 1. Load matching preferences. We OR (departmentId = event.departmentId)
-  //    OR (departmentId = NULL) and post-filter to prefer department-scoped
-  //    rows. If departmentId is undefined we only match tenant-default rows.
-  const where: any = {
-    tenantId: event.tenantId,
-    eventType: event.type,
-    enabled: true,
-  };
-  if (event.departmentId) {
-    where.OR = [{ departmentId: event.departmentId }, { departmentId: null }];
-  } else {
-    where.departmentId = null;
+  // 1. The workspace's rules for this event (department-scoped preferred).
+  let effective = await rulesFor(event.tenantId, event.type, event.departmentId);
+  // An inbound customer message is never routed by its own rules: a rule
+  // could otherwise broadcast every customer message to the admins, by email.
+  // With an assignee it goes to them (defaultRoute); in the team's queue, to
+  // everyone who can read conversations (push only).
+  if (ASSIGNEE_PUSH_ONLY.has(event.type)) {
+    effective = (event.data as any)?.assignedAgentId ? [] : teamQueueRoutes(event);
   }
-
-  const prefs: any[] = await (prisma as any).notificationPreference.findMany({ where });
-
-  // Department-scoped preferences override tenant-default ones for the same
-  // event type. If both exist, drop the tenant-default - the department row
-  // is more specific and the operator clearly meant to override.
-  const hasDeptScoped = prefs.some((p) => p.departmentId);
-  let effective = hasDeptScoped ? prefs.filter((p) => p.departmentId) : prefs;
   // No rule for this event in the workspace: the built-in route, so it
   // reaches someone (design 15, Step 1). It was silently dropped.
   if (effective.length === 0) {
@@ -154,6 +144,11 @@ export async function processEvent(event: SystemEvent): Promise<void> {
     if (!fallback) return;
     effective = [fallback];
   }
+
+  // A conversation alert on a handled account (2026-11-29, Omer): its handler, plus a different assignee, and nobody
+  // else, whatever a rule or the built-in route says (admins and owners included).
+  const handlerRoute = await handlerFirstRoute(event);
+  if (handlerRoute) effective = [handlerRoute];
 
   // 2. Dedup once per event payload - even if multiple prefs would match,
   //    we don't want to re-fire identical bursts.
@@ -196,9 +191,18 @@ export async function processEvent(event: SystemEvent): Promise<void> {
     const personal = await loadPersonal(recipients.map((u) => u.id), event.tenantId);
     hhmm ??= localTime(new Date(), await workspaceTimeZone(event.tenantId));
 
+    // WhatsApp is personal, not a workspace rule's channel: added for everyone
+    // the event reaches when it has a template; personalAllows decides.
+    const withWhatsApp = wantsWhatsApp(event.type) && !channels.includes("whatsapp") ? [...channels, "whatsapp"] : channels;
+    // Push is personal the same way (a phone the person registered): added
+    // for the events that push, never offered on a workspace rule. An inbound
+    // customer message is push only, whatever a rule would say.
+    const withPersonal = ASSIGNEE_PUSH_ONLY.has(event.type)
+      ? ["push"]
+      : wantsPush(event.type) && !withWhatsApp.includes("push") ? [...withWhatsApp, "push"] : withWhatsApp;
     for (const user of recipients) {
       if (user.id === skip) continue;
-      for (const channel of channels) {
+      for (const channel of withPersonal) {
         const key = `${user.id}|${channel}`;
         if (delivered.has(key)) continue;
         if (!personalAllows(personal.get(user.id) ?? PERSONAL_DEFAULTS, channel, event, hhmm)) continue;
@@ -209,10 +213,40 @@ export async function processEvent(event: SystemEvent): Promise<void> {
           event,
           tpl: await tplFor(user.id),
           priority: pref.priority || "MEDIUM",
+          whatsappPhone: personal.get(user.id)?.whatsappPhone ?? null,
         });
       }
     }
   }
+}
+
+/**
+ * The workspace's enabled rules for an event. We OR (departmentId =
+ * event.departmentId) OR (departmentId = NULL); department-scoped rows then
+ * override tenant-default ones - the department row is more specific and the
+ * operator clearly meant to override. No departmentId: tenant-default rows only.
+ */
+async function rulesFor(tenantId: string, eventType: string, departmentId?: string): Promise<any[]> {
+  const where: any = { tenantId, eventType, enabled: true };
+  if (departmentId) where.OR = [{ departmentId }, { departmentId: null }];
+  else where.departmentId = null;
+  const prefs: any[] = await (prisma as any).notificationPreference.findMany({ where });
+  return prefs.some((p) => p.departmentId) ? prefs.filter((p) => p.departmentId) : prefs;
+}
+
+/**
+ * A customer message in a conversation the TEAM has and nobody claimed
+ * (handed over, or a person replied from the queue): EVERYONE in the
+ * workspace who can open THIS conversation - "if the chat isn't assigned,
+ * alert everyone" (Omer, 2026-11-03), within the platform's visibility rule
+ * (recipient-resolver, conversation_readers). Not the department and not an escalation
+ * rule's recipients: everyone, the department set or not. Push only (no rule
+ * channels; push is added per person), and each person's push switch,
+ * per-event switch and quiet hours still decide.
+ */
+function teamQueueRoutes(event: SystemEvent): any[] {
+  const conversationId = (event.metadata?.conversationId ?? (event.data as any)?.conversationId) as string | undefined;
+  return [{ priority: "MEDIUM", conditions: null, channels: [] as string[], departmentId: null, recipients: { type: "conversation_readers", conversationId } as RecipientSpec }];
 }
 
 /**
@@ -221,31 +255,97 @@ export async function processEvent(event: SystemEvent): Promise<void> {
  * events below (Omer, 2026-10-12): the ones that need someone to act. Same
  * recipients as in-app, and each person's own switches and quiet hours still
  * decide (personalAllows). A workspace rule for the event replaces all of it.
+ * The two usage alerts joined on 2026-11-22 (Omer): AI Units running low and
+ * AI Units used up reach the admins by email too, without anyone setting it.
  */
 export const EMAIL_BY_DEFAULT: ReadonlySet<string> = new Set([
+  "conversation.waiting",
   "tool.approval_required",
   "tool.action_failed",
   "integration.check_failed",
   "conversation.escalated",
   "conversation.assigned",
+  "credit.threshold",
+  "credit.exhausted",
 ]);
+/**
+ * Push (mobile app, 2026-11-03), a PERSONAL channel like WhatsApp: not a
+ * workspace rule's channel and not in DELIVERABLE_CHANNELS, but added for
+ * everyone these events reach, by whichever route (processEvent,
+ * withPersonal). The person's own push switch, per-event switch and quiet
+ * hours decide. conversation.waiting pushes only while nobody is assigned
+ * (skipPushForAssignedWaiting).
+ */
+export const PUSH_BY_DEFAULT: ReadonlySet<string> = new Set([
+  "tool.approval_required",
+  "conversation.escalated",
+  "conversation.assigned",
+  "conversation.waiting",
+]);
+/**
+ * Push only (Omer, 2026-11-03): every inbound customer message in a
+ * conversation people handle - to its assignee, or with nobody assigned, to
+ * everyone who can read conversations (teamQueueRoutes). The emitter
+ * (shared lib/notifications/inbound-push) already refuses one the bot handles.
+ */
+export const ASSIGNEE_PUSH_ONLY: ReadonlySet<string> = new Set(["message.inbound"]);
+/** Whether this event is pushed to the phones of the people it reaches. */
+export function wantsPush(type: string): boolean {
+  return PUSH_BY_DEFAULT.has(type) || ASSIGNEE_PUSH_ONLY.has(type);
+}
 const ADMINS_FOR = new Set([
   "tool.approval_required", "tool.action_failed", "conversation.escalated", "integration.check_failed", "broadcast.completed",
   "refund.issued", "discount.applied", "meeting.scheduled",
   "invoice.paid", "payment.failed", "subscription.activated", "subscription.canceled", "subscription.past_due", "subscription.plan_changed",
   "subscription.resumed", "subscription.suspended", "subscription.trial_started", "credit.threshold", "credit.exhausted",
   "credit.auto_purchase_succeeded", "credit.auto_purchase_failed", "credit.auto_purchase_ceiling_reached",
+  "member.joined_by_domain",
 ]);
 export function defaultRoute(event: SystemEvent): { recipients: RecipientSpec; channels: string[]; priority: string; conditions: null; departmentId: null } | null {
   const base = { priority: "MEDIUM", conditions: null, departmentId: null } as const;
   const channels = EMAIL_BY_DEFAULT.has(event.type) ? ["in_app", "email"] : ["in_app"];
+  if (ASSIGNEE_PUSH_ONLY.has(event.type)) {
+    // No rule channels at all: push is personal and added per recipient
+    // (processEvent, withPersonal), so the assignee's phone is all it reaches.
+    const userId = (event.data as any)?.assignedAgentId ?? event.metadata?.userId;
+    return typeof userId === "string" && userId
+      ? { ...base, channels: [], recipients: { type: "users", userIds: [userId] } as RecipientSpec }
+      : null;
+  }
+  if (event.type === "conversation.waiting") {
+    // The assignee, else the department's members (resolved by the sweeper);
+    // with neither, the admins.
+    const ids = Array.isArray((event.data as any)?.recipientUserIds) ? ((event.data as any).recipientUserIds as unknown[]).filter((x): x is string => typeof x === "string" && !!x) : [];
+    return { ...base, channels, recipients: ids.length ? ({ type: "users", userIds: ids } as RecipientSpec) : ({ type: "tenant_owner" } as RecipientSpec) };
+  }
   if (event.type === "conversation.assigned") {
     // The assignee only, never the admins.
     const userId = event.metadata?.userId;
     return userId ? { ...base, channels, recipients: { type: "users", userIds: [userId] } as RecipientSpec } : null;
   }
+  if (event.type === "conversation.escalated") {
+    // The hand-over alert (2026-11-29): the conversation's channel account handler, else the admins (the resolver
+    // falls back to tenant_owner when the account has no active handler).
+    const conversationId = (event.metadata?.conversationId ?? (event.data as any)?.conversationId) as string | undefined;
+    if (typeof conversationId === "string" && conversationId) return { ...base, channels, recipients: { type: "conversation_handler", conversationId } as RecipientSpec };
+  }
   if (ADMINS_FOR.has(event.type)) return { ...base, channels, recipients: { type: "tenant_owner" } as RecipientSpec };
   return null;
+}
+
+/**
+ * The conversation alerts that follow the channel handler (2026-11-29): an inbound customer message (push), the
+ * AI's hand-over / escalation, and the waiting ("needs attention") alert.
+ */
+export const HANDLER_FIRST: ReadonlySet<string> = new Set(["message.inbound", "conversation.escalated", "conversation.waiting"]);
+export async function handlerFirstRoute(event: SystemEvent): Promise<{ recipients: RecipientSpec; channels: string[]; priority: string; conditions: null; departmentId: null } | null> {
+  if (!HANDLER_FIRST.has(event.type)) return null;
+  const conversationId = (event.metadata?.conversationId ?? (event.data as any)?.conversationId) as string | undefined;
+  if (typeof conversationId !== "string" || !conversationId) return null;
+  if (!(await handlerRecipients(event.tenantId, conversationId))) return null;
+  // The built-in route's channels for the event (push is added per person, as for every route).
+  const channels = ASSIGNEE_PUSH_ONLY.has(event.type) ? [] : EMAIL_BY_DEFAULT.has(event.type) ? ["in_app", "email"] : ["in_app"];
+  return { priority: "MEDIUM", conditions: null, departmentId: null, channels, recipients: { type: "conversation_handler", conversationId } as RecipientSpec };
 }
 
 /**
@@ -287,7 +387,7 @@ export async function deliverAutomationNotice(event: SystemEvent): Promise<numbe
   if (!userIds.length && !departmentId) {
     for (const u of await resolveRecipients({ tenantId: event.tenantId, spec: { type: "tenant_owner" } as RecipientSpec })) users.set(u.id, u);
   }
-  const link = typeof d.conversationId === "string" && d.conversationId ? `/inbox?conversation=${d.conversationId}` : undefined;
+  const link = typeof d.conversationId === "string" && d.conversationId ? `/inbox?c=${encodeURIComponent(d.conversationId)}` : undefined;
   // The person's own in-app switch holds here too.
   const personal = await loadPersonal([...users.keys()], event.tenantId);
   for (const user of users.values()) {
@@ -362,6 +462,7 @@ async function deliverChannel(opts: {
   event: SystemEvent;
   tpl: { title: string; body: string; link?: string };
   priority: string;
+  whatsappPhone?: string | null;
 }): Promise<void> {
   const { channel, user, event, tpl, priority } = opts;
   try {
@@ -380,6 +481,9 @@ async function deliverChannel(opts: {
         // without it every row was "none", and nothing could be resolved later.
         metadata: { ...(event.data ?? {}), ...(event.metadata ?? {}) },
       });
+    } else if (channel === "whatsapp") {
+      // A personal channel (whatsapp-notice.service): the person's confirmed number.
+      await deliverWhatsAppNotice({ user, event, phone: opts.whatsappPhone });
     } else if (channel === "email") {
       const opts: JobsOptions = { ...DEFAULT_NOTIF_JOB_OPTS };
       await getNotificationsEmailQueue().add(
@@ -398,6 +502,20 @@ async function deliverChannel(opts: {
         },
         opts,
       );
+    } else if (channel === "push") {
+      // ── conversation.waiting guard ──────────────────────────────────────
+      // "A conversation is waiting" is pushed only while NOBODY owns it: once
+      // someone is assigned, the assignee hears each customer message through
+      // message.inbound instead, and a waiting push on top would be the same
+      // news twice. Keyed on the waiting alert's own payload
+      // (waiting-alert.service, data.assignedAgentId). Its in-app row and
+      // email are untouched.
+      if (skipPushForAssignedWaiting(event)) return;
+      // Not configured (said once, by the sender) and no registered phone are
+      // the normal state for most people, not failures, so unlike the
+      // undeliverable arm below neither writes a row: every web-only user
+      // would write one per event. Each actual send is logged per device.
+      await sendPushToUser({ user, event, tpl, priority });
     } else {
       // ── A channel nobody can deliver ────────────────────────────────────
       //
@@ -423,4 +541,9 @@ async function deliverChannel(opts: {
   } catch (err: any) {
     console.warn(`[notifications.deliver] channel=${channel} userId=${user.id} failed:`, err?.message);
   }
+}
+
+/** conversation.waiting is pushed only to a conversation nobody is assigned to. */
+export function skipPushForAssignedWaiting(event: { type: string; data?: Record<string, unknown> }): boolean {
+  return (event.type as string) === "conversation.waiting" && !!(event.data as any)?.assignedAgentId;
 }

@@ -23,9 +23,12 @@ import {
   type DiscoveryProfile,
 } from "@chatcenter/shared";
 import { extractFieldsLive } from "./intelligence-live-extract.service";
+import { capped, extractionCapMs } from "./judgement-cap";
 import { prisma } from "@chatcenter/shared";
-import { normalizeShopifyProducts, normalizeWooProducts, type ProductSearchEnvelope, type ProductProvider } from "./product-search.service";
+import { normalizeShopifyProducts, normalizeWooProducts, applyDiscount, priceOnSiteOnly, type ProductSearchEnvelope, type ProductProvider } from "./product-search.service";
+import { pagePriceFor, priceString, storeKnownToUseRules } from "./woo-rendered-price.service";
 import { getCatalogFacets, profileForStore } from "./shopify-facets.service";
+import { detectProductInquiry, type ProductInquiryKind } from "./product-intent.service";
 // STATIC import on purpose. A dynamic `await import(...)` of this module
 // resolved to a second instance whose adapter REGISTRY was empty - the
 // adapters register as an import side-effect of the connectors barrel, which
@@ -33,7 +36,7 @@ import { getCatalogFacets, profileForStore } from "./shopify-facets.service";
 // `unknown_provider:shopify`. Same specifier as every other caller, same
 // instance, populated registry.
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
-import { fetchWooStoreCurrency } from "./connectors/woocommerce.adapter";
+import { fetchWooStoreCurrency, storeSellsBySize } from "./connectors/woocommerce.adapter";
 
 /**
  * Which store a product tool reads, or null when it is not one this typed
@@ -50,6 +53,8 @@ export function productSearchProviderOf(toolName: string | undefined): ProductPr
       return "shopify";
     case "woocommerce.list_products":
     case "woocommerce.get_product":
+    // Its result is list_products-shaped: the add-ons become cards like a search.
+    case "woocommerce.complementary_products":
       return "woocommerce";
     default:
       return null;
@@ -78,20 +83,36 @@ export async function resolveWooCurrency(tenantId: string): Promise<{ storeUrl: 
   return { storeUrl, currency: currency ?? undefined };
 }
 
-/** Parse a budget fact (`"700 USD"`, `700`, or `{target,currency}`) → typed budget. */
-function parseBudget(v: unknown): { target: number; currency: string } | undefined {
+/**
+ * Parse a budget fact (`"700 USD"`, `700`, or `{target,currency}`) → typed budget.
+ * A bare number is in the store's own currency (eval e12 A03: "פחות מ400" read as
+ * USD, so an ILS store told the shopper "המחירים בחנות מוצגים בשקלים").
+ */
+export function parseBudget(v: unknown, storeCurrency?: string): { target: number; currency: string } | undefined {
+  const fallback = storeCurrency || "USD";
   if (v && typeof v === "object" && "target" in (v as any)) {
     const t = Number((v as any).target);
-    if (Number.isFinite(t)) return { target: t, currency: String((v as any).currency ?? "USD") };
+    if (Number.isFinite(t)) return { target: t, currency: String((v as any).currency ?? fallback) };
   }
   const s = String(v ?? "");
   const num = s.match(/\d[\d.,]*/);
   if (!num) return undefined;
   // ש"ח / ש״ח (the usual way to write shekels) and NIS read as ILS too;
   // they used to fall through to USD.
-  const cur = /ILS|NIS|₪|שקל|ש["״']ח/i.test(s) ? "ILS" : /EUR|€/i.test(s) ? "EUR" : "USD";
+  const cur = /ILS|NIS|₪|שקל|ש["״']ח/i.test(s) ? "ILS" : /EUR|€|יורו/i.test(s) ? "EUR" : /USD|\$|דולר/i.test(s) ? "USD" : fallback;
   const t = Number(num[0].replace(/,/g, ""));
   return Number.isFinite(t) ? { target: t, currency: cur } : undefined;
+}
+
+/**
+ * A budget the customer actually gave: its number is in one of their own
+ * messages (eval e12 L01: the extractor read "799" off our trench price, every
+ * later search was capped at ₪799, and "מעל כמה חינם?" got "צעיף אחד בתקציב").
+ */
+export function budgetStatedBy(customerTexts: string[], value: unknown): boolean {
+  const n = String((value as any)?.target ?? value ?? "").match(/\d[\d,]*/)?.[0]?.replace(/,/g, "");
+  if (!n) return false;
+  return customerTexts.some((t) => (String(t).replace(/,/g, "").match(/\d+/g) ?? ([] as string[])).includes(n));
 }
 
 /**
@@ -178,19 +199,20 @@ export async function enrichProductSearchArgs(opts: {
     });
     if (!conn) return opts.args;
 
-    const profile = getDiscoveryProfile("product_recommendation") as DiscoveryProfile;
+    const profile = profileForStore(getDiscoveryProfile("product_recommendation") as DiscoveryProfile, null);
     const session = await getOrCreateActiveSession({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,
       goalKey: profile.goalKey,
     });
     const facts = await (await import("@chatcenter/shared")).activeFacts(session.id);
-    const budget = parseBudget(facts.get("budget")?.valueJson);
-    if (!budget) return opts.args;
+    if (!facts.get("budget")) return opts.args;
 
     const shopCurrency = provider === "woocommerce"
       ? (await resolveWooCurrency(opts.tenantId)).currency
       : await resolveShopCurrency(opts.tenantId, conn?.config);
+    const budget = parseBudget(facts.get("budget")?.valueJson, shopCurrency);
+    if (!budget) return opts.args;
     if (shopCurrency && budget.currency !== shopCurrency) {
       console.log(
         `[discovery] budget ${budget.currency} vs shop ${shopCurrency} - not passing price_max conv=${opts.conversationId}`,
@@ -251,18 +273,33 @@ export async function groundProductSearchResult(opts: {
       shopCurrency = await resolveShopCurrency(opts.tenantId, conn?.config);
     }
 
-    const profile = getDiscoveryProfile("product_recommendation") as DiscoveryProfile;
+    const profile = profileForStore(getDiscoveryProfile("product_recommendation") as DiscoveryProfile, null);
     const session = await getOrCreateActiveSession({ tenantId: opts.tenantId, conversationId: opts.conversationId, goalKey: profile.goalKey });
     const facts = await (await import("@chatcenter/shared")).activeFacts(session.id);
-    const budget = parseBudget(facts.get("budget")?.valueJson);
+    const budget = parseBudget(facts.get("budget")?.valueJson, shopCurrency);
     const requestedFilters = ["query", ...(budget ? ["budget"] : []),
       ...(facts.has("preferred_length_cm") ? ["length"] : []),
       ...(facts.has("flex") ? ["flex"] : []),
       ...(facts.has("riding_style") ? ["riding_style"] : []),
     ];
-    return provider === "woocommerce"
-      ? normalizeWooProducts(products, { storeUrl: storeUrl!, budget, requestedFilters, storeCurrency: shopCurrency })
-      : normalizeShopifyProducts(products, { shopDomain: shopDomain!, budget, requestedFilters, shopCurrency });
+    if (provider !== "woocommerce") return normalizeShopifyProducts(products, { shopDomain: shopDomain!, budget, requestedFilters, shopCurrency });
+    const env = normalizeWooProducts(products, { storeUrl: storeUrl!, budget, requestedFilters, storeCurrency: shopCurrency });
+    if (storeSellsBySize(storeUrl!)) env.sellsBySize = true;
+    // A store discount the API does not carry (a discount-rules plugin, Smoovee
+    // 2026-11-08): read from the page for the first few, marked on sale with no
+    // lower price. Not found: the API price stands. A page that could not be
+    // read on a store that prices by rules: no number at all (Smoovee prod
+    // 2026-11-14 21:26, full prices quoted during a 37% sale).
+    const byId = new Map(products.map((p: any) => [String(p?.id), p]));
+    env.candidates = await Promise.all(env.candidates.map(async (c, i) => {
+      // Past the first five no page is read; on a rules store their API price is not trusted either.
+      if (i >= 5) return storeKnownToUseRules(c.url) ? priceOnSiteOnly(c) : c;
+      const page = await pagePriceFor(byId.get(c.productId), c.url).catch(() => ({ state: "none" as const }));
+      if (page.state === "discount") return applyDiscount(c, priceString(page.discount.was), priceString(page.discount.now), env.budget);
+      if (page.state === "unknown") return priceOnSiteOnly(c);
+      return c;
+    }));
+    return env;
   } catch (err: any) {
     console.warn("[discovery] product envelope build failed (non-fatal):", err?.message);
     return null;
@@ -271,8 +308,13 @@ export async function groundProductSearchResult(opts: {
 
 export type DiscoveryDecision =
   | { kind: "collect" }                    // still missing required info - ask ONE
-  | { kind: "execute"; tool: string }      // ready AND tool available - force the search
-  | { kind: "blocked_no_tool"; tool: string }; // ready but tool not in surface - honest handoff
+  // ready AND tool available - force the search. `query`: the category the
+  // customer gave, when it is a plain English noun the search can take as is.
+  | { kind: "execute"; tool: string; query?: string }
+  | { kind: "blocked_no_tool"; tool: string } // ready but tool not in surface - honest handoff
+  // The customer asked about the stock / size / colour / price of a product
+  // they named: look it up now, whatever the recommendation facts say.
+  | { kind: "lookup"; tool: string; inquiry: ProductInquiryKind };
 
 export interface DiscoveryTurnResult {
   active: boolean;
@@ -296,6 +338,45 @@ export function productDiscoveryApplies(opts: {
   return salesish || hasProductTool;
 }
 
+export interface DiscoveryExtraction { profile: DiscoveryProfile; extracted: unknown[] }
+
+/**
+ * The store's profile and what the conversation already says against it: the
+ * discovery's one model call. Started early in the turn, beside the plan
+ * context's (dev 2026-10-27: run in a row they were 7 to 28s of every turn).
+ */
+export async function prefetchDiscoveryExtraction(opts: { tenantId: string; conversationId: string }): Promise<DiscoveryExtraction> {
+  // The profile, adapted to the store actually connected. The static one
+  // demands riding style and flex; a catalogue that records neither turns
+  // those into questions that gate the search and then filter nothing.
+  const profile = profileForStore(
+    getDiscoveryProfile("product_recommendation") as DiscoveryProfile,
+    await getCatalogFacets(opts.tenantId),
+  );
+  // Reuse the existing extractor - NO new framework. Feed it the profile's
+  // fact specs (key + description + enum hints).
+  const specs = profile.facts.map((f) => ({
+    key: f.key,
+    description: f.description,
+    ...(f.enumValues ? { examples: f.enumValues } : {}),
+  }));
+  const extracted = await capped(extractFieldsLive({
+    tenantId: opts.tenantId,
+    conversationId: opts.conversationId,
+    fields: specs as any,
+  }).catch(() => []), [], "discovery extraction", opts.conversationId, extractionCapMs());
+  return { profile, extracted };
+}
+
+/**
+ * Worth starting the extraction before the tool surface is known: a sales-type
+ * employee, or a turn with a store's cards. The turn still decides with
+ * productDiscoveryApplies; a prefetch it does not use costs one small call.
+ */
+export function productDiscoveryMayApply(opts: { role: string | null | undefined; productTurn: boolean }): boolean {
+  return opts.productTurn || ["sales", "sdr", "customer_success"].includes(String(opts.role || "").toLowerCase());
+}
+
 /** Is the product-search tool actually in this turn's offered surface? */
 export function productToolAvailable(availableToolNames: string[]): { available: boolean; tool: string } {
   // A Shopify-style search first (unchanged), then the WooCommerce catalogue
@@ -305,6 +386,31 @@ export function productToolAvailable(availableToolNames: string[]): { available:
     availableToolNames.find((t) => t === "shopify.search_products" || t === "search_products" || t.endsWith(".search_products")) ??
     availableToolNames.find((t) => t === "woocommerce.list_products");
   return { available: !!tool, tool: tool || "shopify.search_products" };
+}
+
+/**
+ * The tool that answers "is <named product> in stock / in M / how much", or
+ * null when this turn is not such a question, no product was named, or the
+ * store offers nothing to look it up with. Shopify's variant_information
+ * takes a product NAME; WooCommerce has a search by name (then variations).
+ */
+export async function namedProductLookup(opts: {
+  sessionId: string;
+  message: string | null | undefined;
+  availableToolNames: string[];
+}): Promise<{ tool: string; inquiry: ProductInquiryKind } | null> {
+  const inquiry = detectProductInquiry(opts.message);
+  if (!inquiry) return null;
+  const facts = await (await import("@chatcenter/shared")).activeFacts(opts.sessionId);
+  // "Named" = the extractor found a product in what they said ("the trench
+  // coat"). "Do you have anything in stock?" names nothing and stays discovery.
+  if (!facts.has("product_category")) return null;
+  const names = opts.availableToolNames;
+  const tool =
+    names.find((n) => n.endsWith(".variant_information")) ??
+    names.find((n) => n === "woocommerce.list_products") ??
+    names.find((n) => n === "shopify.search_products" || n.endsWith(".search_products"));
+  return tool ? { tool, inquiry: inquiry.kind } : null;
 }
 
 /** A catalogue search the discovery flow can drive (not a single-product lookup). */
@@ -338,18 +444,16 @@ export async function runProductDiscoveryTurn(opts: {
   role: string | null | undefined;
   availableToolNames: string[];
   incomingMessageId?: string | null;
+  /** The customer's message, for the named-product lookup (stock / size / price). */
+  incomingMessage?: string | null;
+  /** The extraction, started earlier in the turn (prefetchDiscoveryExtraction). */
+  prefetched?: Promise<DiscoveryExtraction> | null;
 }): Promise<DiscoveryTurnResult> {
   try {
     if (!productDiscoveryApplies({ role: opts.role, availableToolNames: opts.availableToolNames })) {
       return { active: false };
     }
-    // The profile, adapted to the store actually connected. The static one
-    // demands riding style and flex; a catalogue that records neither turns
-    // those into questions that gate the search and then filter nothing.
-    const profile = profileForStore(
-      getDiscoveryProfile("product_recommendation") as DiscoveryProfile,
-      await getCatalogFacets(opts.tenantId),
-    );
+    const { profile, extracted } = await (opts.prefetched ?? prefetchDiscoveryExtraction(opts)).catch(() => prefetchDiscoveryExtraction(opts));
     const session = await getOrCreateActiveSession({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,
@@ -357,28 +461,42 @@ export async function runProductDiscoveryTurn(opts: {
       aiAgentId: opts.aiAgentId,
     });
 
-    // Reuse the existing extractor - NO new framework. Feed it the profile's
-    // fact specs (key + description + enum hints).
-    const specs = profile.facts.map((f) => ({
-      key: f.key,
-      description: f.description,
-      ...(f.enumValues ? { examples: f.enumValues } : {}),
-    }));
-    const extracted = await extractFieldsLive({
-      tenantId: opts.tenantId,
-      conversationId: opts.conversationId,
-      fields: specs as any,
-    }).catch(() => []);
-
-    const proposed = toProposedFacts(extracted as any, opts.incomingMessageId);
+    let proposed = toProposedFacts(extracted as any, opts.incomingMessageId);
+    if (proposed.some((f) => f.key === "budget")) {
+      const inbound = await (prisma as any).message.findMany({
+        where: { conversationId: opts.conversationId, tenantId: opts.tenantId, direction: "INBOUND" },
+        orderBy: { createdAt: "desc" },
+        take: 40,
+        select: { body: true },
+      }).catch(() => []);
+      const texts = [opts.incomingMessage ?? "", ...inbound.map((m: any) => String(m.body ?? ""))];
+      proposed = proposed.filter((f) => {
+        if (f.key !== "budget" || budgetStatedBy(texts, f.value)) return true;
+        console.warn(`[discovery] dropped a budget the customer never wrote (${JSON.stringify(f.value)}) conv=${opts.conversationId}`);
+        return false;
+      });
+    }
     const { written } = await applyExtractedFacts({ session, profile, facts: proposed });
     if (written.length) await markAnswered({ session, answeredKeys: written, answeredMessageId: opts.incomingMessageId });
 
     const readiness = await computeReadiness(session, profile);
-    const snapshot = await buildDiscoverySnapshot(session, profile);
+    const search = productToolAvailable(opts.availableToolNames);
+    const lookup = await namedProductLookup({
+      sessionId: session.id,
+      message: opts.incomingMessage,
+      availableToolNames: opts.availableToolNames,
+    });
+    const snapshot = await buildDiscoverySnapshot(session, profile, {
+      ...(lookup ? { lookupTool: lookup.tool } : {}),
+      ...(search.available ? { searchTool: search.tool } : {}),
+    });
 
     let decision: DiscoveryDecision;
-    if (!readiness.ready) {
+    if (lookup) {
+      // Before readiness and before "already searched": a lookup about a named
+      // product is answerable now, on any turn, with no recommendation facts.
+      decision = { kind: "lookup", tool: lookup.tool, inquiry: lookup.inquiry };
+    } else if (!readiness.ready) {
       decision = { kind: "collect" };
     } else {
       // Readiness is STICKY - once the session has enough facts it is ready on
@@ -396,10 +514,11 @@ export async function runProductDiscoveryTurn(opts: {
         where: { sessionId: session.id, actionKey: "product_search" },
       }).catch(() => 0);
       const { available, tool } = productToolAvailable(opts.availableToolNames);
+      const query = available && alreadySearched === 0 ? await searchQueryFact(session.id) : null;
       decision = alreadySearched > 0
         ? { kind: "collect" }
         : available
-          ? { kind: "execute", tool }
+          ? { kind: "execute", tool, ...(query ? { query } : {}) }
           : { kind: "blocked_no_tool", tool };
     }
     return { active: true, goalKey: profile.goalKey, snapshot, decision, writtenFacts: written };
@@ -407,6 +526,44 @@ export async function runProductDiscoveryTurn(opts: {
     console.warn("[discovery] turn failed (non-fatal):", err?.message);
     return { active: false };
   }
+}
+
+/**
+ * The category the customer gave, as the search's query: only a plain English
+ * noun of one to three words ("coat", "leather jacket"), the form the search
+ * matches titles with. Anything else (Hebrew, a product title, a phrase): null,
+ * and the model writes the query.
+ */
+export async function searchQueryFact(sessionId: string): Promise<string | null> {
+  const facts = await (await import("@chatcenter/shared")).activeFacts(sessionId).catch(() => null);
+  const raw = facts?.get("product_category")?.valueJson;
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return /^[a-z]+(?:[ -][a-z]+){0,2}$/.test(v) && v.length <= 30 ? v : null;
+}
+
+/**
+ * The forced search written by the turn instead of a model round (latency (a),
+ * dev 2026-10-27). AI_PRESEARCH=1 turns it on, =0 off; unset, it is on only
+ * where NODE_ENV is development.
+ */
+export function preSearchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.AI_PRESEARCH === "1") return true;
+  if (env.AI_PRESEARCH === "0") return false;
+  return env.NODE_ENV === "development";
+}
+
+/** P2, the predicted re-search ahead of the model: AI_PRESEARCH2=1/0; unset, on only where NODE_ENV is development. */
+export function preSearch2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.AI_PRESEARCH2 === "1") return true;
+  if (env.AI_PRESEARCH2 === "0") return false;
+  return env.NODE_ENV === "development";
+}
+
+const AUDIENCE_WORDS = /(?<![\u0590-\u05FF])[ולבש]?(?:גבר|גברים|בעלי|אבא|אבי|הבן|אישה|אשה|נשים|אשתי|אמא|אמי|הבת|לבת|ילד|ילדה|ילדים)(?![\u0590-\u05FF])|\b(?:men|man|women|woman|him|her|husband|wife|dad|mom|son|daughter|kids?)\b/iu;
+
+/** Anyone the customer named the purchase for, in any of their messages: the model passes the audience then. */
+export function mentionsAudience(messages: Array<{ direction?: string; body?: string | null }>, incoming?: string | null): boolean {
+  return [incoming ?? "", ...messages.filter((m) => m.direction === "INBOUND").map((m) => String(m.body ?? ""))].some((t) => AUDIENCE_WORDS.test(t));
 }
 
 /** Extract Shopify product ids from a tool result (typed or JSON-stringified). */
@@ -452,7 +609,7 @@ export async function complementaryAnchorAllowed(opts: {
     const wanted = String(opts.productId || "").replace(/^gid:\/\/shopify\/Product\//, "");
     if (!wanted) return { ok: false, reason: "complementary_products needs the product_id of the product the customer chose." };
 
-    const profile = getDiscoveryProfile("product_recommendation") as DiscoveryProfile;
+    const profile = profileForStore(getDiscoveryProfile("product_recommendation") as DiscoveryProfile, null);
     const session = await getOrCreateActiveSession({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,
@@ -491,11 +648,13 @@ export async function recordDiscoverySearchOutcome(opts: {
   toolCallLog: Array<{ tool?: string; args?: unknown; result?: unknown; decision?: string }>;
 }): Promise<void> {
   try {
+    // WooCommerce's catalogue reads count too: without them a Woo product was
+    // never "shown", and the cross-sell gate refused every Woo anchor.
     const call = opts.toolCallLog.find(
-      (t) => typeof t.tool === "string" && /(^|\.)search_products$/.test(t.tool),
+      (t) => typeof t.tool === "string" && (/(^|\.)search_products$/.test(t.tool) || t.tool === "woocommerce.list_products" || t.tool === "woocommerce.get_product"),
     );
     if (!call) return;
-    const profile = getDiscoveryProfile("product_recommendation") as DiscoveryProfile;
+    const profile = profileForStore(getDiscoveryProfile("product_recommendation") as DiscoveryProfile, null);
     const session = await getOrCreateActiveSession({
       tenantId: opts.tenantId,
       conversationId: opts.conversationId,

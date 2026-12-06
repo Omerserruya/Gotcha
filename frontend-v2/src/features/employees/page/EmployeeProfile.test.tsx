@@ -102,6 +102,7 @@ describe('★★ the Profile tab is ONE list, top to bottom, Tools and the hando
       s.getAttribute('data-testid'),
     );
     expect(parts).toEqual([
+      'profile-name-section',
       'profile-responsible',
       'profile-how',
       'profile-tools',
@@ -119,6 +120,7 @@ describe('★★ the Profile tab is ONE list, top to bottom, Tools and the hando
       [...list.querySelectorAll(':scope > section')].map((s) => s.getAttribute('data-testid')),
     ).toEqual([
       'profile-readiness',
+      'profile-name-section',
       'profile-responsible',
       'profile-how',
       'profile-tools',
@@ -319,12 +321,15 @@ describe('★ a switch’s words toggle it (dev, 2026-10-13)', () => {
   });
 });
 
-describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest', () => {
+describe('★★ E4 (2026-10-14) - "Rules": its own rules, saved with the rest', () => {
   const RULES = { customGuardrails: ['Never discuss competitors', 'Never promise a date'] };
 
   it('★ the stored rules, each its own words; add, reword and remove go out as ONE whole list', async () => {
     profile(RULES);
-    expect(screen.getByTestId('profile-limits')).toHaveTextContent('Limits');
+    // Named "Rules" (Omer, 2026-11-19), its lead saying both kinds of rule.
+    const limits = screen.getByTestId('profile-limits');
+    expect(within(limits).getByRole('heading', { level: 2 })).toHaveTextContent(/^Rules$/);
+    expect(limits).toHaveTextContent('what not to do and also what to do');
     expect(screen.getByTestId('profile-limit-0-text')).toHaveValue('Never discuss competitors');
     await userEvent.click(screen.getByTestId('profile-limit-1-remove'));
     const text0 = screen.getByTestId('profile-limit-0-text');
@@ -404,7 +409,7 @@ describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest'
     expect(screen.getByTestId('profile-limit-1-text')).not.toHaveAttribute('aria-invalid');
   });
 
-  it('Hebrew: מגבלות, and a refusal in its words', async () => {
+  it('Hebrew: כללים, and a refusal in its words', async () => {
     save.mockResolvedValue({
       ok: false,
       reason: 'invalid_limits',
@@ -413,7 +418,9 @@ describe('★★ E4 (2026-10-14) - "Limits": its own rules, saved with the rest'
       index: null,
     });
     profile(RULES, {}, 'he');
-    expect(screen.getByTestId('profile-limits')).toHaveTextContent('מגבלות');
+    const limits = screen.getByTestId('profile-limits');
+    expect(within(limits).getByRole('heading', { level: 2 })).toHaveTextContent(/^כללים$/);
+    expect(limits).toHaveTextContent('גם מה אסור וגם מה לעשות');
     await userEvent.type(screen.getByTestId('profile-limit-0-text'), '!');
     await userEvent.click(screen.getByTestId('profile-save'));
     await userEvent.click(await screen.findByTestId('profile-confirm-save'));
@@ -439,5 +446,35 @@ describe('★ a business system someone disconnected reads "Disconnected" - neve
     expect(screen.getByTestId('profile-system-shopify')).toHaveTextContent('מנותקת');
     expect(screen.getByTestId('profile-system-shopify')).not.toHaveTextContent('נכשלת');
     expect(screen.getByTestId('profile-system-woocommerce')).toHaveTextContent('מחוברת, אבל נכשלת');
+  });
+});
+
+describe('★★ the name is edited here, saved with the rest (Omer, 2026-11-23)', () => {
+  it('shows the stored name; a new one is saved trimmed, and named in the confirm', async () => {
+    profile();
+    const field = screen.getByTestId('profile-name');
+    expect(field).toHaveValue('Maya');
+    await userEvent.clear(field);
+    await userEvent.type(field, ' Ronnie ');
+    await userEvent.click(screen.getByTestId('profile-save'));
+    expect(await screen.findByTestId('profile-confirm-changes')).toHaveTextContent('Its name');
+    await userEvent.click(screen.getByTestId('profile-confirm-save'));
+    expect(save.mock.calls[0]![1]).toEqual({ name: 'Ronnie' });
+  });
+
+  it('⚠⚠ an empty name: said under the field, and Save stays off', async () => {
+    profile();
+    await userEvent.clear(screen.getByTestId('profile-name'));
+    expect(screen.getByTestId('profile-name-needed')).toHaveTextContent('It needs a name.');
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('profile-name'), '   ');
+    expect(screen.getByTestId('profile-save')).toBeDisabled();
+  });
+
+  it('the field holds no more than the hire allows, in Hebrew too', () => {
+    profile({}, {}, 'he');
+    const field = screen.getByTestId('profile-name');
+    expect(field).toHaveAttribute('maxLength', '120');
+    expect(field).toHaveAccessibleName('שם');
   });
 });

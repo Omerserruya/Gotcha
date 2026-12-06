@@ -105,13 +105,14 @@ function withoutCredentialUrls(text: string, ...urls: (string | null | undefined
     .reduce((acc, u) => acc.split(u).join("[link removed from log]"), text);
 }
 
-async function sendHtmlEmail(to: string, subject: string, html: string, text: string): Promise<void> {
+async function sendHtmlEmail(to: string, subject: string, html: string, text: string, locale?: string): Promise<void> {
   const from = process.env.SMTP_FROM || process.env.SMTP_USER || "noreply@gotcha.app";
   const mail = getTransporter();
   // The HTML half already carries the consent line, because every template here
   // renders through renderBrandEmail. The plain-text half is composed per call
-  // site, so it gets the line at the single point they all pass through.
-  await mail.sendMail({ from, to, subject, html, text: withLegalConsentText(text) });
+  // site, so it gets the line at the single point they all pass through - in
+  // the email's language, or a Hebrew email ends on an English line.
+  await mail.sendMail({ from, to, subject, html, text: withLegalConsentText(text, emailLocale(locale) === "he") });
   console.log(`[EMAIL] Sent to: ${to} | Subject: ${subject}`);
 }
 
@@ -151,33 +152,8 @@ export async function sendSetupLinkEmail(userId: string): Promise<void> {
   if (!user) throw new Error("User not found");
 
   const { url } = await issueSetupLink(userId);
-  const tenantName = user.tenant?.name ?? "your workspace";
-  const subject = "Your new GOTCHA setup link";
-  const html = renderBrandEmail({
-    title: "Set your password - GOTCHA.",
-    preheader: "Here is a fresh link. This one is good for 48 hours.",
-    eyebrow: "New link",
-    icon: "&#128273;",
-    headline: "Here is a fresh link.",
-    subhead: `${escapeHtml(user.name)}, set your password and you are into ${escapeHtml(tenantName)}.`,
-    bodyHtml: emailParagraph(
-      "The previous link had expired. Nothing is wrong with your account and nothing was lost.",
-    ),
-    cta: { label: "Set my password", url },
-    fallbackUrl: url,
-    expiryNote: `This link expires in <strong style="color:#7C3291;">48 hours</strong>`,
-    footerNote: "You're receiving this because you asked for a new setup link.",
-  });
-  const text = [
-    `Hello ${user.name},`,
-    "",
-    "Here is a fresh link to set your password:",
-    url,
-    "",
-    "This link expires in 48 hours.",
-    "",
-    "The Gotcha. Team",
-  ].join("\n");
+  const lang = emailLocale(await storedLocale(user.tenantId));
+  const { subject, html, text } = setupLinkEmail(user.name, user.tenant?.name ?? null, url, lang);
 
   const payload: NotificationPayload = {
     tenantId: user.tenantId,
@@ -194,7 +170,7 @@ export async function sendSetupLinkEmail(userId: string): Promise<void> {
   };
 
   try {
-    await sendHtmlEmail(user.email, subject, html, text);
+    await sendHtmlEmail(user.email, subject, html, text, lang);
     await logNotification(payload, "sent");
   } catch (err: any) {
     console.error("Failed to send setup link email:", err);
@@ -229,24 +205,123 @@ export {
 
 // ─── HTML Email Templates ───────────────────────────────────
 
-export function onboardingEmailHtml(adminName: string, tenantName: string, setupUrl: string): string {
+/** "he" or "en": a tenant's stored locale, as the emails read it. */
+export function emailLocale(raw: string | null | undefined): "he" | "en" {
+  return typeof raw === "string" && raw.toLowerCase().startsWith("he") ? "he" : "en";
+}
+
+/** The tenant's stored locale; null when it cannot be read (the email still goes, in English). */
+async function storedLocale(tenantId: string): Promise<string | null> {
+  try {
+    return (await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }))?.defaultLocale ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The welcome email of a console-created workspace: onboarding v2's four steps,
+ * in the workspace's language. The link sets a password - it is not a
+ * "no login" link. Hebrew follows the UI: GOTCHA is the subject (no gendered
+ * verb after "the employee"), and a non-breaking hyphen (U+2011) joins a
+ * Hebrew prefix to a Latin word.
+ */
+export function onboardingEmailHtml(adminName: string, tenantName: string, setupUrl: string, locale?: string): string {
+  const name = escapeHtml(adminName);
+  const org = escapeHtml(tenantName);
+  if (emailLocale(locale) === "he") {
+    return renderBrandEmail({
+      locale: "he",
+      title: `הקמת ${org} ב\u2011GOTCHA.`,
+      preheader: "סביבת העבודה מוכנה. ארבעה צעדים קצרים, ו\u2011GOTCHA עולה לאוויר.",
+      eyebrow: "סביבת העבודה מוכנה",
+      icon: "&#9889;",
+      headline: `בואו נקים את ${org}.`,
+      subhead: `${name}, \u200FGOTCHA מוכנה להכיר את העסק. היא קוראת, אתם מאשרים.`,
+      bodyHtml: emailSteps("ארבעה צעדים עד שעולים לאוויר", [
+        { marker: "1", title: "לומדים את האתר", desc: "נותנים את כתובת האתר. GOTCHA קוראת את המדיניות, המוצרים והשאלות הנפוצות, ומראה לכם מה למדה, כדי שתתקנו לפני שהיא עונה ללקוחות." },
+        { marker: "2", title: "מחברים מערכות", desc: "מחברים את החנות או את ה\u2011CRM, כדי שהתשובות יתבססו על הזמנות ומלאי אמיתיים." },
+        { marker: "3", title: "מחברים ערוצים", desc: "וואטסאפ, אינסטגרם, מייל או הצ'אט באתר. בוחרים איפה הלקוחות פונים אליכם." },
+        { marker: "&#10003;", title: "בודקים ועולים לאוויר", desc: "שואלים שאלה אמיתית, רואים את התשובה, ומפעילים." },
+      ], "he"),
+      cta: { label: "בוחרים סיסמה ומתחילים", url: setupUrl },
+      fallbackUrl: setupUrl,
+      expiryNote: `הקישור בתוקף <strong style="color:${EC.strong};">48 שעות</strong>. בדרך תבחרו סיסמה.`,
+      footerNote: "קיבלתם את המייל הזה כי נפתחה עבור הכתובת הזו סביבת עבודה ב\u2011GOTCHA.",
+    });
+  }
   return renderBrandEmail({
-    title: `Set up ${escapeHtml(tenantName)} - GOTCHA.`,
-    preheader: "Your workspace is ready - your AI wants to meet your business.",
+    title: `Set up ${org} on GOTCHA.`,
+    preheader: "Your workspace is ready. Four short steps and your AI employee goes live.",
     eyebrow: "Your workspace is ready",
     icon: "&#9889;",
-    headline: `Let's set up ${escapeHtml(tenantName)}.`,
-    subhead: `${escapeHtml(adminName)}, your AI employee is ready to meet your business &mdash; it does the reading, you do the approving.`,
-    bodyHtml: emailSteps("What happens next", [
-      { marker: "1", title: "Watch it investigate your business", desc: "It reads your website end to end and shows you everything it learned." },
-      { marker: "2", title: "Meet your first AI employee", desc: "Tuned to your brand voice &mdash; chat with it and shape it before it starts." },
-      { marker: "&#10003;", title: "Put it to work", desc: "Connect your channels and it handles real customer conversations from day one." },
+    headline: `Let's set up ${org}.`,
+    subhead: `${name}, your AI employee is ready to learn your business. It does the reading, you approve.`,
+    bodyHtml: emailSteps("Four steps to go live", [
+      { marker: "1", title: "Learning your site", desc: "Give us your website. Your employee reads your policies, products and FAQs, and shows you what it learned so you can fix it before it answers a customer." },
+      { marker: "2", title: "Connect systems", desc: "Connect your store or CRM so it answers with real orders and stock." },
+      { marker: "3", title: "Connect channels", desc: "WhatsApp, Instagram, email or the chat on your site. Choose where customers reach you." },
+      { marker: "&#10003;", title: "Check and go live", desc: "Ask it a real question, see the answer, and switch it on." },
     ]),
-    cta: { label: "Start setup", url: setupUrl },
+    cta: { label: "Set your password and start", url: setupUrl },
     fallbackUrl: setupUrl,
-    expiryNote: `This link expires in <strong style="color:#7C3291;">48 hours</strong> &bull; No login required`,
-    footerNote: "You're receiving this because your workspace was created on gotcha.co.il",
+    expiryNote: `This link is valid for <strong style="color:${EC.strong};">48 hours</strong>. You'll choose your password on the way.`,
+    footerNote: "You're receiving this because a GOTCHA. workspace was created for this address.",
   });
+}
+
+/**
+ * The resend of a setup link, in the workspace's language. Terse on purpose:
+ * the recipient asked for a link that works, and that is all this says.
+ */
+export function setupLinkEmail(
+  userName: string,
+  tenantName: string | null,
+  url: string,
+  locale?: string,
+): { subject: string; html: string; text: string } {
+  const name = escapeHtml(userName);
+  if (emailLocale(locale) === "he") {
+    const where = tenantName ? `לסביבת העבודה ${escapeHtml(tenantName)}` : "לסביבת העבודה";
+    return {
+      subject: "קישור חדש לבחירת סיסמה ב\u2011GOTCHA.",
+      html: renderBrandEmail({
+        locale: "he",
+        title: "קישור חדש לבחירת סיסמה ב\u2011GOTCHA.",
+        preheader: "הנה קישור חדש. הוא בתוקף 48 שעות.",
+        eyebrow: "קישור חדש",
+        icon: "&#128273;",
+        headline: "הנה קישור חדש.",
+        subhead: `${name}, בוחרים סיסמה ונכנסים ${where}.`,
+        bodyHtml: emailParagraph("הקישור הקודם פג. אין שום בעיה בחשבון ושום דבר לא אבד.", "he"),
+        cta: { label: "בוחרים סיסמה", url },
+        fallbackUrl: url,
+        expiryNote: `הקישור בתוקף <strong style="color:${EC.strong};">48 שעות</strong>`,
+        footerNote: "קיבלתם את המייל הזה כי ביקשתם קישור חדש.",
+      }),
+      text: [`שלום ${userName},`, "", "הנה קישור חדש לבחירת סיסמה:", url, "", "הקישור בתוקף 48 שעות.", "", "צוות GOTCHA."].join("\n"),
+    };
+  }
+  const org = escapeHtml(tenantName ?? "your workspace");
+  return {
+    subject: "Your new GOTCHA setup link",
+    html: renderBrandEmail({
+      title: "Set your password - GOTCHA.",
+      preheader: "Here is a fresh link. This one is good for 48 hours.",
+      eyebrow: "New link",
+      icon: "&#128273;",
+      headline: "Here is a fresh link.",
+      subhead: `${name}, set your password and you are into ${org}.`,
+      bodyHtml: emailParagraph(
+        "The previous link had expired. Nothing is wrong with your account and nothing was lost.",
+      ),
+      cta: { label: "Set my password", url },
+      fallbackUrl: url,
+      expiryNote: `This link expires in <strong style="color:${EC.strong};">48 hours</strong>`,
+      footerNote: "You're receiving this because you asked for a new setup link.",
+    }),
+    text: [`Hello ${userName},`, "", "Here is a fresh link to set your password:", url, "", "This link expires in 48 hours.", "", "The Gotcha. Team"].join("\n"),
+  };
 }
 
 export function activationEmailHtml(
@@ -367,33 +442,44 @@ export async function sendOnboardingEmail(
   tenantName: string,
   tenantSlug: string,
   adminUserId: string,
+  /** Omitted: the tenant's stored locale (resends pass nothing). */
+  locale?: string,
 ): Promise<void> {
-  const frontendUrl = resolveAppPublicUrl(process.env);
+  const lang = emailLocale(locale ?? (await storedLocale(tenantId)));
 
   // One-time Authentik link: the admin sets their password there, then lands
   // back in GOTCHA authenticated. GOTCHA never issues the credential.
   const setupUrl = await createSetupLink(adminUserId);
 
-  const subject = `Welcome to Gotcha. - Set up your ${tenantName} workspace`;
-  const html = onboardingEmailHtml(adminName, tenantName, setupUrl);
-  const text = [
-    `Hello ${adminName},`,
-    "",
-    `Your organization "${tenantName}" has been created on Gotcha.`,
-    "",
-    "Click the link below to complete the setup wizard (no login required):",
-    setupUrl,
-    "",
-    "This link expires in 48 hours.",
-    "",
-    "The setup wizard will guide you through:",
-    "1. Setting up your business profile",
-    "2. Configuring your departments",
-    "3. Automatic AI agent configuration",
-    "",
-    "Best regards,",
-    "The Gotcha. Team",
-  ].join("\n");
+  const subject = lang === "he"
+    ? `מקימים את ${tenantName} ב-GOTCHA.`
+    : `Set up ${tenantName} on GOTCHA.`;
+  const html = onboardingEmailHtml(adminName, tenantName, setupUrl, lang);
+  const text = (lang === "he"
+    ? [
+        `שלום ${adminName},`, "",
+        `סביבת העבודה "${tenantName}" נפתחה ב-GOTCHA.`, "",
+        "בוחרים סיסמה ומתחילים:", setupUrl, "",
+        "הקישור בתוקף 48 שעות.", "",
+        "ארבעה צעדים עד שעולים לאוויר:",
+        "1. לומדים את האתר: GOTCHA קוראת את האתר ומראה לכם מה למדה.",
+        "2. מחברים מערכות: החנות או ה-CRM, כדי שהתשובות יתבססו על הזמנות ומלאי אמיתיים.",
+        "3. מחברים ערוצים: וואטסאפ, אינסטגרם, מייל או הצ'אט באתר.",
+        "4. בודקים ועולים לאוויר: שאלה אמיתית, תשובה, והפעלה.", "",
+        "צוות GOTCHA.",
+      ]
+    : [
+        `Hello ${adminName},`, "",
+        `Your workspace "${tenantName}" has been created on GOTCHA.`, "",
+        "Set your password and start:", setupUrl, "",
+        "This link is valid for 48 hours.", "",
+        "Four steps to go live:",
+        "1. Learning your site: your employee reads it and shows you what it learned.",
+        "2. Connect systems: your store or CRM, for real orders and stock.",
+        "3. Connect channels: WhatsApp, Instagram, email or the chat on your site.",
+        "4. Check and go live: a real question, the answer, and switch it on.", "",
+        "The GOTCHA. Team",
+      ]).join("\n");
 
   const payload: NotificationPayload = {
     tenantId,
@@ -410,7 +496,7 @@ export async function sendOnboardingEmail(
   };
 
   try {
-    await sendHtmlEmail(adminEmail, subject, html, text);
+    await sendHtmlEmail(adminEmail, subject, html, text, lang);
     await logNotification(payload, "sent");
   } catch (err: any) {
     console.error("Failed to send onboarding email:", err);
@@ -483,7 +569,7 @@ export async function sendActivationConfirmation(tenantId: string): Promise<void
   if (!admin) return;
 
   const frontendUrl = resolveAppPublicUrl(process.env);
-  const dashboardUrl = `${frontendUrl}/conversations`;
+  const dashboardUrl = `${frontendUrl}/inbox`;
 
   const departments = tenant.departments.map((d) => {
     return {
@@ -708,7 +794,7 @@ export async function sendEmailChangeVerification(
     subhead: `${escapeHtml(name)}, confirm this address to make it your new GOTCHA sign-in email.`,
     cta: { label: "Confirm email", url: verifyUrl },
     fallbackUrl: verifyUrl,
-    expiryNote: `This link expires in <strong style="color:#7C3291;">1 hour</strong>`,
+    expiryNote: `This link expires in <strong style="color:${EC.strong};">1 hour</strong>`,
     footerNote: "You're receiving this because someone requested to use this address on gotcha.co.il. If that wasn't you, ignore this email.",
   });
   await sendHtmlEmail(newEmail, subject, html, text);
@@ -745,7 +831,7 @@ export async function sendTeamInviteEmail(
     // usable more than once inside that window. It said "once" while the link
     // was Authentik's, which was true of the IdP token but not of the window
     // the recipient actually had.
-    expiryNote: `This link is good for <strong style="color:#7C3291;">48 hours</strong>.`,
+    expiryNote: `This link is good for <strong style="color:${EC.strong};">48 hours</strong>.`,
     footerNote: `You're receiving this because an administrator of ${escapeHtml(workspaceName)} invited this address. If that wasn't expected, ignore this email.`,
   });
   await sendHtmlEmail(email, subject, html, text);
@@ -836,8 +922,8 @@ export function paidOnboardingEmailHtml(a: {
       : undefined,
     fallbackUrl: a.setupUrl ?? a.continuationUrl,
     expiryNote: he
-      ? `הקישור בתוקף עד <strong style="color:#7C3291;">${escapeHtml(a.expiresAtLabel)}</strong>`
-      : `This link is valid until <strong style="color:#7C3291;">${escapeHtml(a.expiresAtLabel)}</strong>`,
+      ? `הקישור בתוקף עד <strong style="color:${EC.strong};">${escapeHtml(a.expiresAtLabel)}</strong>`
+      : `This link is valid until <strong style="color:${EC.strong};">${escapeHtml(a.expiresAtLabel)}</strong>`,
     footerNote: he
       ? "קיבלתם את ההודעה הזו כי נוצר עבורכם ארגון ב-gotcha.co.il"
       : "You're receiving this because your organization was created on gotcha.co.il",
@@ -867,6 +953,8 @@ export async function sendPaidOnboardingEmail(a: {
   locale?: string;
   resend?: boolean;
 }): Promise<void> {
+  // Omitted: the tenant's stored locale, so every resend speaks it too.
+  a = { ...a, locale: emailLocale(a.locale ?? (await storedLocale(a.tenantId))) };
   const frontendUrl = resolveAppPublicUrl(process.env);
   // Both parts are needed, and they do different jobs: `ref` says WHICH
   // checkout, `token` proves the holder may act on it. The entry page strips
@@ -1073,6 +1161,222 @@ export async function sendPaymentSucceededEmail(a: {
     // The money is already settled; a failed email is a resend, not a rollback.
     console.error("Failed to send payment succeeded email:", err?.message ?? err);
     await logNotification(payload, "failed", err.message);
+    throw err;
+  }
+}
+
+// ─── Account deletion request ───────────────────────────────
+
+/**
+ * The link that confirms an account deletion request (account-deletion.service).
+ * It opens a page with a button; opening the link alone confirms nothing.
+ */
+export async function sendAccountDeletionConfirmEmail(
+  email: string,
+  name: string,
+  confirmUrl: string,
+  locale: "he" | "en",
+): Promise<void> {
+  const he = locale === "he";
+  const subject = he ? "אישור בקשה למחיקת החשבון - GOTCHA" : "Confirm your account deletion request - GOTCHA";
+  const hi = name ? (he ? `${name}, ` : `${name}, `) : "";
+  const text = he
+    ? `${hi}קיבלנו בקשה למחיקת חשבון ה-GOTCHA שלך.\nכדי לאשר אותה, פתח/י את הקישור ולחץ/י על "אישור המחיקה":\n${confirmUrl}\n\nהקישור תקף ל-24 שעות. אם לא ביקשת זאת, אפשר להתעלם מהמייל הזה והחשבון יישאר כמו שהוא.`
+    : `${hi}we received a request to delete your GOTCHA account.\nTo confirm it, open the link and press "Confirm deletion":\n${confirmUrl}\n\nThe link is valid for 24 hours. If you didn't ask for this, ignore this email and your account stays as it is.`;
+  const html = renderBrandEmail({
+    locale,
+    title: subject,
+    preheader: he ? "אישור הבקשה למחיקת החשבון" : "Confirm the request to delete your account",
+    eyebrow: he ? "מחיקת חשבון" : "Account deletion",
+    icon: "&#128465;",
+    headline: he ? "לאשר את מחיקת החשבון?" : "Confirm your account deletion",
+    subhead: he
+      ? `${escapeHtml(hi)}קיבלנו בקשה למחיקת חשבון ה-GOTCHA שלך. שום דבר לא נמחק עד שתאשר/י.`
+      : `${escapeHtml(hi)}we received a request to delete your GOTCHA account. Nothing is deleted until you confirm.`,
+    cta: { label: he ? "לאישור המחיקה" : "Confirm deletion", url: confirmUrl },
+    fallbackUrl: confirmUrl,
+    expiryNote: he
+      ? `הקישור תקף ל-<strong style="color:${EC.strong};">24 שעות</strong>`
+      : `This link is valid for <strong style="color:${EC.strong};">24 hours</strong>`,
+    footerNote: he
+      ? "קיבלת את המייל כי מישהו ביקש למחוק את החשבון שמשויך לכתובת הזו ב-gotcha.co.il. אם זה לא את/ה, אפשר להתעלם."
+      : "You're receiving this because someone asked to delete the account for this address on gotcha.co.il. If that wasn't you, ignore this email.",
+  } as any);
+  await sendHtmlEmail(email, subject, html, text, locale);
+}
+
+/** A signed-in person asked from the app: a notice, not a question (the session was the proof). */
+export async function sendAccountDeletionNoticeEmail(email: string, name: string): Promise<void> {
+  const subject = "Your account deletion request - GOTCHA";
+  const text =
+    `Hi ${name || "there"},\n\nWe received your request to delete your GOTCHA account. It will be completed within 30 days.\n` +
+    `Changed your mind? Cancel it from the app, or write to privacy@gotcha.co.il.`;
+  const html = renderBrandEmail({
+    title: subject,
+    preheader: "We received your request to delete your account.",
+    eyebrow: "Account deletion",
+    icon: "&#128465;",
+    headline: "We received your request",
+    subhead: `${escapeHtml(name || "Hi")}, your GOTCHA account will be deleted within 30 days. You can cancel it from the app until then, or write to privacy@gotcha.co.il.`,
+    footerNote: "You're receiving this because a deletion was requested from your signed-in GOTCHA account.",
+  } as any);
+  await sendHtmlEmail(email, subject, html, text);
+}
+
+// ─── Sign-up by someone who already has an account ──────────
+
+/**
+ * The email a sign-up gets when its address already has an account.
+ *
+ * The sign-up form answers the same "check your email" to everyone, so this is
+ * the only place the person learns they already have an account - in their own
+ * inbox, where a stranger who typed their address cannot read it. It carries
+ * nothing the form sent (no name, no business name): the form is public, and
+ * this must not become a way to mail someone else's words to an address.
+ *
+ * The link is the ordinary way in. It is not a credential.
+ */
+export function signInHintEmail(link: string, locale?: string): { subject: string; html: string; text: string } {
+  if (emailLocale(locale) === "he") {
+    const subject = "כבר יש לך חשבון ב-GOTCHA";
+    const first = "התקבלה בקשה לפתוח חשבון GOTCHA עם כתובת האימייל הזו, וכבר יש לך חשבון.";
+    const last = "אם הבקשה לא הגיעה ממך, אפשר להתעלם מהמייל הזה.";
+    return {
+      subject,
+      html: renderBrandEmail({
+        locale: "he",
+        title: subject,
+        preheader: first,
+        headline: subject,
+        subhead: first,
+        cta: { label: "כניסה", url: link },
+        fallbackUrl: link,
+        footerNote: last,
+      }),
+      text: [first, "", `כניסה: ${link}`, "", last].join("\n"),
+    };
+  }
+  const subject = "You already have a GOTCHA account";
+  const first = "Someone asked to open a GOTCHA account with this email address, and you already have one.";
+  const last = "If the request did not come from you, you can ignore this email.";
+  return {
+    subject,
+    html: renderBrandEmail({
+      title: subject,
+      preheader: first,
+      headline: subject,
+      subhead: first,
+      cta: { label: "Sign in here", url: link },
+      fallbackUrl: link,
+      footerNote: last,
+    }),
+    text: [first, "", `Sign in here: ${link}`, "", last].join("\n"),
+  };
+}
+
+/**
+ * Send the sign-in hint. `tenantId` is one organization the person belongs to,
+ * when there is one: the notification log is kept per organization.
+ */
+export async function sendSignInHintEmail(email: string, locale: "he" | "en", tenantId?: string | null): Promise<void> {
+  const { subject, html, text } = signInHintEmail(signInUrl(), locale);
+  const payload: NotificationPayload | null = tenantId
+    ? { tenantId, channel: "email", type: "self_signup_sign_in_hint", recipient: email, subject, body: text, metadata: {} }
+    : null;
+  try {
+    await sendHtmlEmail(email, subject, html, text, locale);
+    if (payload) await logNotification(payload, "sent").catch(() => undefined);
+  } catch (err: any) {
+    if (payload) await logNotification(payload, "failed", err?.message).catch(() => undefined);
+    throw err;
+  }
+}
+
+// ─── Shopify per-merchant custom apps (2026-11-22) ──────────
+
+/**
+ * The two emails of a per-merchant Shopify custom app (ai routes/shopify-custom-app.ts):
+ *   - "request_notice": to the internal address (SHOPIFY_CUSTOM_APP_NOTIFY_EMAIL; unset, nothing is sent)
+ *     when a workspace asks for a store link;
+ *   - "install_link": the install link to the admin who asked, in the workspace's language.
+ * Wording approved by Omer (2026-11-22). The install link is never written to the notification log.
+ */
+export async function sendShopifyCustomAppEmail(a: {
+  kind: "request_notice" | "install_link";
+  tenantId: string;
+  tenantName: string;
+  shopDomain: string;
+  to: string;
+  locale?: string;
+  installLink?: string;
+  expiresAt?: string;
+  requestedAt?: string;
+  consoleUrl?: string;
+}): Promise<void> {
+  const he = a.locale === "he";
+  let subject: string;
+  let text: string;
+  let html: string;
+  if (a.kind === "request_notice") {
+    subject = `Shopify store waiting for a custom app: ${a.shopDomain}`;
+    text = [
+      `Workspace ${a.tenantName} (${a.tenantId}) asked to connect ${a.shopDomain} on ${a.requestedAt ?? ""}.`,
+      "1. Create the app in the Shopify Dev Dashboard.",
+      "2. Run tools/shopify-custom-app/deploy-config.sh <client_id>.",
+      `3. In the Dashboard: distribution custom, the store ${a.shopDomain}, generate the install link, the IP allowlist.`,
+      `4. Paste the client id, the secret and the install link in the console: ${a.consoleUrl ?? ""}`,
+    ].join("\n");
+    html = renderBrandEmail({
+      title: subject,
+      headline: escapeHtml(subject),
+      bodyHtml: text.split("\n").map((l) => emailParagraph(escapeHtml(l))).join(""),
+      locale: "en",
+    });
+  } else {
+    const when = a.expiresAt ? new Date(a.expiresAt).toLocaleString(he ? "he-IL" : "en-GB", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jerusalem" }) : "";
+    subject = he ? `קישור להתקנת GOTCHA בחנות ${a.shopDomain}` : `Your GOTCHA install link for ${a.shopDomain}`;
+    const lines = he
+      ? [
+          "שלום,", "",
+          `הכנו עבורכם אפליקציית GOTCHA ייעודית לחנות ${a.shopDomain}. כדי לחבר את החנות, פתחו את הקישור הבא כשאתם מחוברים לחשבון ה-Shopify של החנות, ואשרו את ההתקנה:`,
+          a.installLink ?? "", "",
+          `הקישור בתוקף עד ${when}. בסיום ההתקנה תחזרו ל-GOTCHA, והחנות תחובר לסביבת העבודה ${a.tenantName}.`, "",
+          "אם הקישור פג תוקף, השיבו למייל הזה ונשלח קישור חדש.", "",
+          "צוות GOTCHA",
+        ]
+      : [
+          "Hello,", "",
+          `We have set up a dedicated GOTCHA app for your store ${a.shopDomain}. To connect it, open the link below while signed in to the store's Shopify account, and approve the installation:`,
+          a.installLink ?? "", "",
+          `The link is valid until ${when}. When the installation finishes you return to GOTCHA, and the store is connected to your workspace ${a.tenantName}.`, "",
+          "If the link has expired, reply to this email and we will send a new one.", "",
+          "The GOTCHA team",
+        ];
+    text = lines.join("\n");
+    html = renderBrandEmail({
+      title: subject,
+      headline: escapeHtml(subject),
+      bodyHtml: lines.filter((l) => l && l !== a.installLink).slice(1, -1).map((l) => emailParagraph(escapeHtml(l))).join(""),
+      cta: a.installLink ? { label: he ? "להתקנה בחנות" : "Install in your store", url: a.installLink } : undefined,
+      fallbackUrl: a.installLink,
+      locale: he ? "he" : "en",
+    });
+  }
+  const payload: NotificationPayload = {
+    tenantId: a.tenantId,
+    channel: "email",
+    type: a.kind === "request_notice" ? "shopify_custom_app_request_notice" : "shopify_custom_app_install_link",
+    recipient: a.to,
+    subject,
+    // The install link opens the store's install: not kept in the log.
+    body: withoutCredentialUrls(text, a.installLink),
+    metadata: { shopDomain: a.shopDomain },
+  };
+  try {
+    await sendHtmlEmail(a.to, subject, html, text, a.locale);
+    await logNotification(payload, "sent");
+  } catch (err: any) {
+    await logNotification(payload, "failed", err?.message).catch(() => undefined);
     throw err;
   }
 }

@@ -8,14 +8,17 @@ import {
 } from "@chatcenter/shared";
 import { runIdentityStage } from "./identity.stage";
 import { runCustomerLearningStage } from "./customer-learning.stage";
+import { runRelevanceStage } from "./relevance.stage";
 import { runKnowledgeExtractionStage } from "./knowledge-extraction.stage";
 import { runKnowledgeClusteringStage } from "./knowledge-clustering.stage";
 import { runKnowledgeDedupeStage } from "./knowledge-dedupe.stage";
 import { runKnowledgeCurationStage } from "./knowledge-curation.stage";
+import { runKnowledgeReviewStage, autoApproveEnabled } from "./knowledge-review.stage";
+import { autoApproveImport } from "./approve";
 import { runBrandVoiceStage } from "./brand-voice.stage";
 import { runAnalyticsStage } from "./analytics.stage";
 import { runFinalizeStage } from "./finalize.stage";
-import { recordEvent } from "./stage-utils";
+import { recordEvent, isAiAccessDenied, aiDenyReason } from "./stage-utils";
 import { dropImportClusters } from "./candidate-index";
 
 /**
@@ -52,7 +55,8 @@ import { dropImportClusters } from "./candidate-index";
  * `stage` to re-enqueue itself. Inserting a stage is a one-line change here.
  */
 const NEXT_STAGE: Record<HistoricalIntelligenceJob["stage"], HistoricalIntelligenceJob["stage"] | null> = {
-  identity: "customer-learning",
+  identity: "relevance",
+  relevance: "customer-learning",
   "customer-learning": "knowledge-extraction",
   "knowledge-extraction": "knowledge-clustering",
   "knowledge-clustering": "knowledge-dedupe",
@@ -65,6 +69,8 @@ const NEXT_STAGE: Record<HistoricalIntelligenceJob["stage"], HistoricalIntellige
 
 const STAGE_STATUS: Record<HistoricalIntelligenceJob["stage"], string> = {
   identity: "IDENTITY_RESOLUTION",
+  // No status of its own (no enum, no migration): part of getting to know who each contact is.
+  relevance: "IDENTITY_RESOLUTION",
   "customer-learning": "CUSTOMER_LEARNING",
   "knowledge-extraction": "KNOWLEDGE_EXTRACTION",
   "knowledge-clustering": "KNOWLEDGE_CLUSTERING",
@@ -114,6 +120,12 @@ async function runStage(job: Job<HistoricalIntelligenceJob>): Promise<void> {
         await enqueue(tenantId, importId, NEXT_STAGE[stage]);
         return;
       }
+      case "relevance": {
+        const result = await runRelevanceStage({ tenantId, importId });
+        // Self-paced: re-enqueue while contacts remain, otherwise move on.
+        await enqueue(tenantId, importId, result.done ? NEXT_STAGE[stage] : stage);
+        return;
+      }
       case "customer-learning": {
         const result = await runCustomerLearningStage({ tenantId, importId });
         // Self-paced: re-enqueue while customers remain, otherwise move on.
@@ -146,6 +158,19 @@ async function runStage(job: Job<HistoricalIntelligenceJob>): Promise<void> {
       // before analytics so the topic counts describe what survived.
       case "knowledge-curation": {
         await runKnowledgeCurationStage({ tenantId, importId });
+        // The cross-check and the topics for review (2026-11-18). A failure here costs the review aids, never
+        // the import; only a billing refusal still stops it.
+        await runKnowledgeReviewStage({ tenantId, importId }).catch(async (err: any) => {
+          if (isAiAccessDenied(err)) throw err;
+          await recordEvent(importId, "KNOWLEDGE_TOPICS", "FAILED", String(err?.message ?? err).slice(0, 200), {});
+        });
+        // Auto-approve (HISTORICAL_IMPORT_AUTO_APPROVE): the strong candidates go straight into the knowledge base,
+        // through the bulk-approve path. Off by default; a failure costs the step, never the import.
+        if (autoApproveEnabled()) {
+          await autoApproveImport({ tenantId, importId })
+            .then((r) => recordEvent(importId, "KNOWLEDGE_AUTO_APPROVE", "SUCCESS", null, { eligible: r.eligible, approved: r.approved, skipped: r.skipped }))
+            .catch((err: any) => recordEvent(importId, "KNOWLEDGE_AUTO_APPROVE", "FAILED", String(err?.message ?? err).slice(0, 200), {}));
+        }
         await enqueue(tenantId, importId, NEXT_STAGE[stage]);
         return;
       }
@@ -165,6 +190,21 @@ async function runStage(job: Job<HistoricalIntelligenceJob>): Promise<void> {
       }
     }
   } catch (err: any) {
+    // Out of AI units / AI not allowed: no retry can succeed. Stop the import
+    // now - FAILED, so finalize (and its "completed" email) never runs and
+    // queued jobs drop - with the reason in failedStage ("ai-units:<stage>",
+    // read back as failureCode by the status view). The data stays; the
+    // rerun route starts the analysis again once units are topped up.
+    if (isAiAccessDenied(err)) {
+      const reason = aiDenyReason(err);
+      await recordEvent(importId, STAGE_STATUS[stage], "FAILED", `ai_units:${reason}`, { code: reason, final: true });
+      await prisma.historicalImport.updateMany({
+        where: { id: importId, tenantId, status: { notIn: ["COMPLETED", "NOT_AVAILABLE"] } },
+        data: { status: "FAILED", failedStage: `${reason === "units_exhausted" ? AI_UNITS_STAGE_PREFIX : AI_ACCESS_STAGE_PREFIX}${stage}`, failureReason: aiDeniedCopy(reason) },
+      });
+      console.warn(`[historical-intelligence] import ${importId} stopped at ${stage}: ai_units:${reason}`);
+      return;
+    }
     // BullMQ retries this job on throw. Only after the last attempt is the
     // import marked failed - failing it on the first blip would show the
     // customer an error for something that recovers thirty seconds later.
@@ -208,9 +248,28 @@ async function enqueue(
   );
 }
 
+/** failedStage of an import the billing gate stopped: "ai-units:<stage>" (out of units), "ai-access:<stage>" (any other refusal). */
+export const AI_UNITS_STAGE_PREFIX = "ai-units:";
+export const AI_ACCESS_STAGE_PREFIX = "ai-access:";
+
+/** The status view's failureCode, from failedStage; null for every other failure. */
+export function historicalFailureCode(row: { status: string; failedStage: string | null }): "units_exhausted" | "ai_access_denied" | null {
+  if (row.status !== "FAILED" || !row.failedStage) return null;
+  if (row.failedStage.startsWith(AI_UNITS_STAGE_PREFIX)) return "units_exhausted";
+  if (row.failedStage.startsWith(AI_ACCESS_STAGE_PREFIX)) return "ai_access_denied";
+  return null;
+}
+
+export function aiDeniedCopy(reason: string): string {
+  return reason === "units_exhausted"
+    ? "You ran out of AI units while we were analyzing your conversations. Your conversations are imported; top up your AI units and run the analysis again."
+    : "AI analysis is not available on your workspace right now, so we stopped analyzing your conversations. Your conversations are imported; you can run the analysis again once AI is available.";
+}
+
 function failureCopy(stage: HistoricalIntelligenceJob["stage"]): string {
   switch (stage) {
     case "identity":
+    case "relevance":
       return "We imported your conversations but could not finish matching them to your customers.";
     case "customer-learning":
       return "We imported your conversations but could not finish learning from them.";

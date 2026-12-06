@@ -949,3 +949,40 @@ export async function syncFiles(
   const run = await syncIntegration(integration, { onlyKeys: sources.map((s) => s.key) });
   return run ? run.counts : zeroCounts();
 }
+
+// ─── Videos (one folder, read-only; 2026-12-02, videos per product) ─────
+
+/** A video file in the business's videos folder, as Drive lists it. */
+export interface DriveVideo { id: string; name: string; mimeType: string; size: number | null; md5: string | null; modifiedTime: string | null }
+
+/** The video files directly in one folder (not recursive), following nextPageToken; at most `limit`. */
+export async function listFolderVideos(integration: DriveIntegration, folderId: string, limit = 2000): Promise<DriveVideo[]> {
+  if (!/^[A-Za-z0-9_-]{5,200}$/.test(folderId)) throw new DriveListingError("Invalid folder id");
+  const out: DriveVideo[] = [];
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({
+      q: `'${folderId}' in parents and trashed=false and mimeType contains 'video/'`,
+      fields: "nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)",
+      pageSize: "200",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const data = await driveJson(integration, `${DRIVE_API}/files?${params}`);
+    for (const f of data.files || []) {
+      out.push({ id: String(f.id), name: String(f.name ?? ""), mimeType: String(f.mimeType ?? ""), size: f.size != null && Number.isFinite(Number(f.size)) ? Number(f.size) : null, md5: f.md5Checksum ? String(f.md5Checksum) : null, modifiedTime: f.modifiedTime ? String(f.modifiedTime) : null });
+      if (out.length >= limit) return out;
+    }
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+
+/** One file's bytes from Drive (read-only download), as a fetch Response for streaming. Throws when Drive refuses. */
+export async function downloadDriveFile(integration: DriveIntegration, fileId: string): Promise<Response> {
+  if (!/^[A-Za-z0-9_-]{5,200}$/.test(fileId)) throw new Error("Invalid file id");
+  const res = await driveFetch(integration, `${DRIVE_API}/files/${fileId}?alt=media&supportsAllDrives=true`);
+  if (!res.ok) throw new Error(`Drive download error: ${res.status}`);
+  return res;
+}

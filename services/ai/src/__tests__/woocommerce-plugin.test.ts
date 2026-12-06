@@ -84,6 +84,31 @@ beforeEach(() => {
   H.webchat = { externalId: "widget_abc" };
 });
 
+describe("★ www or not is the same store (2026-11-24, prod Teva Market: 409 STORE_NOT_CONNECTED)", () => {
+  it("the store is bare, the plugin sends www: bind back to the www admin, and the exchange connects", async () => {
+    const b = await bind({ siteUrl: "https://www.shop.example.com/", returnUrl: "https://www.shop.example.com/wp-admin/admin.php?page=gotcha-for-woocommerce" });
+    expect(b.status).toBe(200);
+    const x = await exchange(codeOf(b.body.data.redirect), "https://www.shop.example.com");
+    expect(x.status).toBe(200);
+    expect(x.body.siteKey).toMatch(/^gws_/);
+  });
+  it("the store is www, the plugin sends bare", async () => {
+    H.integration = { config: { storeUrl: "https://www.shop.example.com" } };
+    expect((await bind()).status).toBe(200);
+  });
+  it("a reconnect from the other form replaces the same site, not a second one", async () => {
+    await connect();
+    const b = await bind({ siteUrl: "https://www.shop.example.com/", returnUrl: "https://www.shop.example.com/wp-admin/admin.php?page=gotcha-for-woocommerce" });
+    await exchange(codeOf(b.body.data.redirect), "https://www.shop.example.com");
+    expect(sites()).toHaveLength(1);
+  });
+  it("still refused: another subdomain, another port, a return to another host", async () => {
+    expect((await bind({ siteUrl: "https://blog.shop.example.com" })).body.code).toBe("STORE_NOT_CONNECTED");
+    expect((await bind({ siteUrl: "https://shop.example.com:8443" })).body.code).toBe("STORE_NOT_CONNECTED");
+    expect((await bind({ returnUrl: "https://www.evil.example/wp-admin/x" })).body.code).toBe("BAD_RETURN_URL");
+  });
+});
+
 describe("★ bind", () => {
   it("a single-use code back to the store's own admin page, with the plugin's nonce", async () => {
     const r = await bind();
@@ -240,7 +265,7 @@ describe("★ the zip", () => {
 
   it("\"Open in GOTCHA\" goes to the website chat settings (the page that exists)", () => {
     const zip = pluginZip("https://dev.gotcha.co.il").toString("utf8");
-    expect(zip).toContain("'/v2/settings/channels/website'");
+    expect(zip).toContain("'/settings/channels/website'");
     expect(zip).not.toContain("'/v2/widgets'");
   });
 

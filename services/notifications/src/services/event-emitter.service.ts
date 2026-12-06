@@ -26,6 +26,8 @@ export type SystemEventType =
   | "discount.applied"
   | "refund.issued"
   | "conversation.escalated"
+  // A customer waited past the SLA with no reply (waiting-alert.service).
+  | "conversation.waiting"
   | "high_value_lead.detected"
   | "payment.failed"
   | "system.error.critical"
@@ -68,7 +70,15 @@ export type SystemEventType =
   // failure === "errored"; a refusal is the product working correctly and is
   // not worth interrupting anyone. The kind (refund/discount/meeting) rides in
   // the payload so one type covers the family, mirroring the success side.
-  | "tool.action_failed";
+  | "tool.action_failed"
+  // Emitted by services/incoming-worker for EVERY inbound customer message in
+  // a conversation a person is assigned to and the bot is not handling. Push
+  // only, to the assignee only (notification-engine ASSIGNEE_PUSH_ONLY).
+  | "message.inbound"
+  // Emitted by services/auth when a person who filled the public sign-up form
+  // joined an organization by their email domain. Once per person, to the
+  // organization's admins, in the app only.
+  | "member.joined_by_domain";
 
 export interface SystemEventMetadata {
   conversationId?: string;

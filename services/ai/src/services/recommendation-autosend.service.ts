@@ -37,6 +37,7 @@
 
 import { captureError } from "@chatcenter/shared";
 import type { ProductCandidate, ProductSearchEnvelope } from "./product-search.service";
+import { pointsToCardsBelow } from "./reply-style-check.service";
 
 export type RecoLocale = "he" | "en";
 
@@ -371,7 +372,7 @@ export interface AutoRecommendationPlan {
   introduction: string;
   budget: BudgetVerdict;
   /** Why structured was skipped, when it was. */
-  skipReason?: "no_candidates" | "channel_cannot_render" | "already_staged" | "envelope_not_ok";
+  skipReason?: "no_candidates" | "channel_cannot_render" | "already_staged" | "envelope_not_ok" | "not_named";
 }
 
 export interface PlanAutoRecommendationInput {
@@ -381,9 +382,48 @@ export interface PlanAutoRecommendationInput {
   /** The model already called send_product_card this turn. */
   alreadyStaged: boolean;
   modelText: string | null | undefined;
+  /**
+   * The model's first draft, when a fix or a rewrite took its PRODUCT_n keys
+   * out of the sentence: the products it named still go out as cards (dev
+   * 2026-10-27: three turns of "two coats" in words and no cards).
+   */
+  namingText?: string | null;
   locale: RecoLocale;
   budget?: BudgetConstraint | null;
   maxProducts: number;
+  /**
+   * May cards go out for products the reply does not name? Only on a real
+   * recommendation search (eval e5 S5: a complaint got five cards, a question
+   * about a dress got three before any answer). Absent means yes, as before.
+   */
+  unnamedAllowed?: boolean;
+  /** How many unnamed products may go out (a lookup: the one best match). */
+  unnamedMax?: number;
+  /** Store ids never to show (they lack the colour the customer asked for). */
+  excludeIds?: Set<string>;
+  /** No cards this turn, whatever the reply names (a complaint). */
+  noCards?: boolean;
+}
+
+/**
+ * The candidates a draft names: PRODUCT_n keys first, then exact titles, each
+ * once, in the order the text mentions them.
+ */
+export function namedCandidates(modelText: string | null | undefined, candidates: ProductCandidate[]): ProductCandidate[] {
+  const text = String(modelText ?? "");
+  if (!text.trim() || !candidates.length) return [];
+  const hits: Array<{ at: number; c: ProductCandidate }> = [];
+  for (const m of text.matchAll(/PRODUCT_(\d+)/gi)) {
+    const c = candidates[Number(m[1]) - 1];
+    if (c) hits.push({ at: m.index ?? 0, c });
+  }
+  const lower = text.toLowerCase();
+  for (const c of candidates) {
+    const at = c.title ? lower.indexOf(c.title.toLowerCase()) : -1;
+    if (at >= 0) hits.push({ at, c });
+  }
+  const seen = new Set<ProductCandidate>();
+  return hits.sort((a, b) => a.at - b.at).map((h) => h.c).filter((c) => (seen.has(c) ? false : (seen.add(c), true)));
 }
 
 /**
@@ -392,8 +432,29 @@ export interface PlanAutoRecommendationInput {
 export function planAutoRecommendation(
   input: PlanAutoRecommendationInput,
 ): AutoRecommendationPlan {
-  const { envelope } = input;
-  const budget = applyBudgetPolicy(envelope, input.budget, input.maxProducts);
+  const excluded = input.excludeIds ?? new Set<string>();
+  const envelope = excluded.size
+    ? { ...input.envelope, candidates: input.envelope.candidates.filter((c) => !excluded.has(String(c.productId))) }
+    : input.envelope;
+  const policy = applyBudgetPolicy(envelope, input.budget, input.maxProducts);
+  // The cards are the products the reply talks about (2026-10-25, eval R5:
+  // asked about a linen shirt, the customer saw five tees). When the draft
+  // names candidates, by key or by exact title, those go out, in its order.
+  // Keys refer to the model's list (the full one); the named set drops excluded ids.
+  const namedNow = namedCandidates(input.modelText, input.envelope.candidates);
+  const named = (namedNow.length ? namedNow : namedCandidates(input.namingText, input.envelope.candidates))
+    .filter((c) => !excluded.has(String(c.productId))).slice(0, input.maxProducts);
+  // A reply that points at cards below ("שני מעילים למטה") gets them, named or
+  // not (dev 2026-10-26, conv cmvpghp1…: it named the coats in Hebrew, none went
+  // out, and the customer had to ask "שלח לי").
+  const pointed = !named.length && pointsToCardsBelow(input.modelText);
+  if ((input.noCards || (!named.length && !pointed && input.unnamedAllowed === false)) && envelope.status === "ok" && envelope.candidates.length) {
+    return { selected: [], budget: { ...policy, selected: [] }, shouldSendStructured: false, introduction: "", skipReason: "not_named" };
+  }
+  const budget: BudgetVerdict = named.length
+    ? { ...policy, selected: named }
+    : pointed ? policy
+    : input.unnamedMax ? { ...policy, selected: policy.selected.slice(0, input.unnamedMax) } : policy;
 
   const base = { selected: budget.selected, budget };
 
@@ -479,6 +540,11 @@ export function decideDelivery(
   // The model already sent the cards itself. The text still gets reduced,
   // or the customer receives the same products twice.
   if (plan.skipReason === "already_staged") {
+    return { structuredSent: false, useTextFallback: false };
+  }
+  // The reply names no product and this was no recommendation search: no
+  // cards and no list either. The reply is the model's own words.
+  if (plan.skipReason === "not_named") {
     return { structuredSent: false, useTextFallback: false };
   }
   // Nothing was ever going to be staged - the channel cannot render cards,

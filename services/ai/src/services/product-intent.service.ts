@@ -90,7 +90,7 @@ export function buildCouponPromotionsDirective(promotions: Array<{
 }>): string {
   const lines = promotions.map((p) => {
     const what = p.discountType === "percent" ? `${p.amount}% off` : p.discountType === "fixed_product" ? `${p.amount} off each eligible product` : `${p.amount} off the cart`;
-    return `  - ${p.code}: ${what}${p.minimumAmount ? `, on orders from ${p.minimumAmount}` : ""}${p.expiresAt ? `, until ${p.expiresAt.slice(0, 10)}` : ""}`;
+    return `  - ${p.code}: ${what}${p.minimumAmount ? `, on orders from ${p.minimumAmount}` : ""}${p.expiresAt ? `, until ${dayMonthYear(p.expiresAt)}` : ""}`;
   });
   return (
     `The customer is asking about a coupon, discount code or promotion.\n` +
@@ -99,8 +99,18 @@ export function buildCouponPromotionsDirective(promotions: Array<{
     `- These are the only codes you may mention. Never invent, guess or alter a code.\n` +
     `- Do NOT create, check or apply any other coupon, and do NOT promise one: that is not supported in this chat.\n` +
     `- Do NOT offer a refund as a substitute, and do NOT transfer to a human just because a discount was requested.\n` +
-    `- The customer applies the code at checkout on the store.\n`
+    `- The customer applies the code at checkout on the store.\n` +
+    // Dev 2026-10-27 (urban-e23): asked "which promotions are there today?", the
+    // reply gave the code and left out the free shipping the store's text states.
+    `- Standing offers the store's own information states (free shipping above an amount, free returns) are promotions too: when asked which promotions there are, name them briefly with the codes.\n` +
+    `- Write dates as day.month.year (30.09.2027), never 2027-09-30.\n`
   );
+}
+
+/** "2027-09-30" (or a full ISO time) as "30.09.2027"; anything else as given. */
+function dayMonthYear(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
 }
 
 /**
@@ -185,4 +195,85 @@ export function buildVariantIntentDirective(intent: VariantIntent, locale: "he" 
     `- Do NOT say you are "checking now" or that you will get back to them. Look it up in this turn and answer.\n` +
     (locale === "he" ? `Reply in Hebrew.\n` : "")
   );
+}
+
+/** "is it in stock", "sold out", "available". Narrower than AVAILABILITY_RE: a bare "יש לכם" is not about stock. */
+const STOCK_RE = /(במלאי|מלאי|זמין|זמינה|זמינים|זמינות|אזל|נגמר|in stock|out of stock|sold out|available|availability)/i;
+/** "how much is it", "what does it cost". */
+const PRICE_RE = /(כמה\s*(זה\s*|הוא\s*|היא\s*|הם\s*|הן\s*)?עול|מה\s*המחיר|המחיר\s*של|מחיר|how much|what(?:'s| is) the price|price of|\bcost)/i;
+
+export type ProductInquiryKind = "variant" | "stock" | "price";
+
+/**
+ * Is this a question about a product's stock, size, colour or price, as
+ * opposed to "help me choose"? (2026-10-25: "יש במלאי את המעיל?" and "יש את
+ * מעיל הטרנץ' במידה M?" were both answered with a question.) Whether the
+ * customer NAMED a product is the caller's to decide: the discovery engine
+ * knows whether a product was extracted.
+ */
+export function detectProductInquiry(text: string | null | undefined): { kind: ProductInquiryKind; attributeToken?: string } | null {
+  const t = String(text ?? "");
+  if (!t.trim()) return null;
+  const variant = detectVariantIntent(t);
+  if (variant.isVariantQuestion) return { kind: "variant", ...(variant.attributeToken ? { attributeToken: variant.attributeToken } : {}) };
+  if (STOCK_RE.test(t)) return { kind: "stock" };
+  if (PRICE_RE.test(t)) return { kind: "price" };
+  return null;
+}
+
+/**
+ * The WooCommerce counterpart of buildVariantIntentDirective: the store has
+ * no variant_information, so the lookup is a search by name, then the
+ * product's variations when a size or colour is asked about.
+ */
+import { HEBREW_PRODUCT_GLOSSARY, namesProduct } from "./woo-chat-turn.service";
+
+export function buildWooLookupDirective(kind: ProductInquiryKind, locale: "he" | "en"): string {
+  return (
+    `The customer is asking about the ${kind === "price" ? "PRICE" : kind === "stock" ? "STOCK" : "SIZE / COLOUR availability"} of a product they named. This is a catalogue LOOKUP:\n` +
+    `- Call woocommerce.list_products with query set to the product's name as the store titles it (the titles are in English: "trench coat", not "טרנץ'"). ${HEBREW_PRODUCT_GLOSSARY}\n` +
+    `- For a size or colour, then call woocommerce.list_product_variations with that product's id and answer from its variations: which sizes / colours exist and which are in stock.\n` +
+    `- Answer the question in one or two short sentences from the results (yes / no, which sizes are in stock). Never write a URL: the product card carries the link. Write a price only when the customer asked for it, and then exactly as the result gives it, in the store's currency (\"₪529\"); otherwise leave the price to the card. If several products match, name them briefly and ask which one.\n` +
+    `- Do NOT ask about budget, use or style first, and do NOT say you will check: check in this turn.\n` +
+    (locale === "he" ? `Reply in Hebrew, naturally ("במידה M יש", not "עליי לבדוק").\n` : "")
+  );
+}
+
+/** Our own messages that asked about money: "מה התקציב?", "טווח מחיר", "budget". */
+const BUDGET_ASK = /תקציב|טווח (?:ה)?מחיר|טווח מחירים|budget|price range/i;
+
+/**
+ * The budget question, decided here rather than by the model (2026-10-25, eval
+ * R1: "מה התקציב?" after every answer, four times in a row in one chat, and as
+ * a slash menu of brackets). Budget is never required in a shop. It may be
+ * asked once in a conversation, only to help an open recommendation, and never
+ * after the customer named a product, a size or a colour.
+ */
+export function buildBudgetRule(outbound: Array<{ body: string | null }>, lookup: boolean): string {
+  const asked = outbound.some((m) => BUDGET_ASK.test(m.body ?? ""));
+  if (asked || lookup) {
+    return "BUDGET: do NOT ask about budget or a price range in this reply" +
+      (asked ? " - it was already asked in this conversation, and asking again is badgering." : " - the customer named what they want; answer about it.") +
+      " If price matters, the products and their prices speak for themselves.";
+  }
+  return "BUDGET: optional, never a condition for showing products. Ask about it at most once in this conversation, and only when the customer wants a recommendation and the matching products span a wide price range. Never after they named a product, a size or a colour, never as a menu of brackets, never with a slash.";
+}
+
+/**
+ * Is this conversation, right now, a shopper choosing a product (2026-11-02,
+ * Tehila)? The onboarding made the store's employee a SUPPORT persona, whose
+ * objective asks for [issue, environment]; "איזה מוצר מתאים לי?" is not an
+ * issue to diagnose. Read over the last few customer messages, because the
+ * turn that matters may be a bare "כן". A clear issue in the newest message
+ * (an order, a delivery, a refund, something broken) wins.
+ */
+const RECOMMEND_RE = /(איזה\s+(מוצר|דגם|פריט)|מה\s+(מתאים|כדאי|תמליצ|אתם\s+ממליצים|מומלץ)|ממליצ|המלצה|מחפש|מתאים\s+לי|\bwhich (one|product)\b|\brecommend|\bsuggest|\blooking for\b)/i;
+const ISSUE_RE = /(ההזמנה|הזמנתי|הזמנה\s*(מס|#)|משלוח|לא\s+הגיע|איפה\s+ה|החזר\s+כספי|זיכוי|שבור|פגום|תקלה|לא\s+עובד|\border\b|\bdelivery\b|\brefund\b|\bbroken\b|\btracking\b|\bnot working\b)/i;
+
+export function detectShoppingTurn(recentInbound: Array<string | null | undefined>, storeConnected: boolean): boolean {
+  if (!storeConnected) return false;
+  const msgs = recentInbound.map((m) => String(m ?? "").trim()).filter(Boolean);
+  if (!msgs.length) return false;
+  if (ISSUE_RE.test(msgs[msgs.length - 1]!)) return false;
+  return msgs.slice(-3).some((t) => RECOMMEND_RE.test(t) || namesProduct(t) || detectProductInquiry(t) !== null);
 }

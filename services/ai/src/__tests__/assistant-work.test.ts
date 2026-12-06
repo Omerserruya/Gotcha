@@ -152,5 +152,13 @@ describe("★ routing and wording (replay of item 5, 2026-10-08)", () => {
       expect(s).not.toMatch(/refer to them|the card lists them|behind "show all"\)/);
     }
     expect(threadSystemLines({ range: "last_7", channels: "all" }, "he").join("\n")).toMatch(/Never describe the screen, a card or a button/);
+    // An offered action card is the exception: its button is named, and the answer never refuses (2026-11-29).
+    expect(threadSystemLines({ range: "last_7", channels: "all" }, "he").join("\n")).toMatch(/point at its button by the name the tool returns/);
+    expect(threadSystemLines({ range: "last_7", channels: "all" }, "he").join("\n")).toMatch(/never answer that you cannot do it/);
+    // Channels by their name in the reply language, in follow-up chips too ("אינסטגרם", never "Instagram" in Hebrew).
+    const he = threadSystemLines({ range: "last_7", channels: "all" }, "he").join("\n");
+    expect(he).toMatch(/in every follow-up question/);
+    expect(he).toContain("וואטסאפ, אינסטגרם, מסנג'ר");
+    expect(threadSystemLines({ range: "last_7", channels: "all" }, "en").join("\n")).toContain("WhatsApp, Instagram, Messenger");
   });
 });

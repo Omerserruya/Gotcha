@@ -10,7 +10,11 @@ import { getInternalServiceKey } from "@chatcenter/shared";
  */
 
 import OpenAI from "openai";
+import { AsyncLocalStorage } from "async_hooks";
 import { trackAIUsage, assertAiAllowed, meterAiUnits, reportOperationalFailure, recordExpectedOutcome, ERROR_CODES } from "@chatcenter/shared";
+// Deep import: the pure layer, so a test that mocks the barrel still gets it.
+import { shapeChatRequest, withModelAdaptation } from "@chatcenter/shared/src/lib/model-caps";
+import { toResponsesRequest, fromResponsesResponse, chatChunksFromResponsesStream } from "./openai-responses";
 import { logAudit } from "./audit.service";
 import { stablePrefixOf } from "./prompt-builder.service";
 
@@ -269,16 +273,9 @@ function sanitizeMessagesForOpenAI(messages: any[]): any[] {
   return changed ? out : messages;
 }
 
-// gpt-5 family + o-series reasoning models changed the chat-completions
-// contract: `max_tokens` is rejected (use `max_completion_tokens`), and only the
-// default temperature (1) is accepted. Detect by model id so a single
-// OPENAI_DEFAULT_MODEL swap doesn't 400 every call.
-function modelRequiresCompletionTokens(model: string): boolean {
-  return /^(gpt-5|o[1-9])/i.test(model);
-}
-
-// Set the token cap + temperature on a chat-completions request in the shape the
-// target model accepts. Mutates `req`.
+// The request shape for a chat model: ONE capability layer for the whole
+// platform (packages/shared lib/model-caps). A model this code has never heard
+// of gets the modern shape, and a param it refuses is adapted after one 400.
 function applyTokenAndTemperatureParams(
   req: Record<string, any>,
   model: string,
@@ -286,29 +283,13 @@ function applyTokenAndTemperatureParams(
   maxTokens: number | undefined,
   reasoningEffort?: string,
 ): void {
-  const tokens = maxTokens ?? 1024;
-  if (modelRequiresCompletionTokens(model)) {
-    // Reasoning models (gpt-5 / o-series) spend HIDDEN reasoning tokens BEFORE
-    // any visible output, and `max_completion_tokens` caps the COMBINED total.
-    // Capping at just the intended output size starves the reply: the whole
-    // budget goes to reasoning and content comes back '' with
-    // finish_reason='length' (the bot then "doesn't respond"). So add reasoning
-    // headroom ON TOP of the requested output budget. This is only a ceiling -
-    // you pay for tokens actually generated, so a generous cap is safe.
-    const headroom = Number(process.env.OPENAI_REASONING_HEADROOM_TOKENS) || 2048;
-    req.max_completion_tokens = tokens + headroom;
-    // Keep reasoning light so the bot stays responsive (default 'medium' on
-    // gpt-5 makes chat turns slow and reasoning-token heavy). Override via env;
-    // "none" omits the param entirely.
-    const effort = reasoningEffort || process.env.OPENAI_REASONING_EFFORT || "low";
-    if (effort && effort !== "none") req.reasoning_effort = effort;
-    // Only the default temperature (1) is supported - send it only when it is
-    // exactly the default, otherwise omit so the model uses its required value.
-    if (temperature === 1) req.temperature = temperature;
-  } else {
-    req.max_tokens = tokens;
-    req.temperature = temperature ?? 0.7;
-  }
+  shapeChatRequest(req, model, {
+    temperature,
+    maxTokens,
+    reasoningEffort,
+    reasoningHeadroom: Number(process.env.OPENAI_REASONING_HEADROOM_TOKENS) || 2048,
+    defaultEffort: process.env.OPENAI_REASONING_EFFORT || "low",
+  });
 }
 
 const BILLING_SERVICE_URL = process.env.BILLING_SERVICE_URL || "http://billing:4009";
@@ -366,16 +347,71 @@ async function meterAndReact(
   }
 }
 
+/**
+ * AI calls the PLATFORM pays for (Omer, 2026-10-23): reading a new customer's
+ * site during onboarding. A tenant setting up has no plan or no credits yet,
+ * and gating or debiting these calls failed the scan with a 402 and charged
+ * the customer for our onboarding. They are still logged in full (usage row,
+ * marked billedTo "platform"); only the credit gate and the wallet debit are
+ * skipped.
+ *
+ * An exact list, never a prefix: a caller cannot opt out of billing by naming
+ * its call "onboarding_something".
+ */
+/**
+ * A server-side scope in which every AI call is platform-paid: entered ONLY by
+ * the onboarding employee test around its one sandboxed turn, whose calls carry
+ * the ordinary runtime types (chat, knowledge resolve, ...). Never set from a
+ * request; AsyncLocalStorage keeps it to that turn's own call chain.
+ */
+export { platformPaidScope } from "./run-lane";
+import { platformPaidScope } from "./run-lane";
+
+/**
+ * A call made for a REPLAY (replay-v2 re-running a past conversation, prod 2026-11-17)
+ * is not the tenant's usage: 30.5M replay tokens on Smoovee filled its 24h cost cap and
+ * live replies were refused (budget_exceeded:tenant_day). Every usage row such a call
+ * writes gets the "_replay" feature suffix and metadata.lane "replay"; the cost caps and
+ * the tenant's usage figures leave those rows out (cost-budget.service NOT_REPLAY).
+ */
+export const REPLAY_FEATURE_SUFFIX = "_replay";
+export function inReplayLane(): boolean {
+  return platformPaidScope.getStore()?.reason === "reply_engine_replay";
+}
+/** The conversation relevance classifier's calls (2026-11-17): platform-paid, never the tenant's usage. */
+export const CLASSIFY_FEATURE_SUFFIX = "_classify";
+/** A history import run platform-paid (HISTORICAL_IMPORT_PLATFORM_PAID, 2026-11-18): never the tenant's usage. */
+export const IMPORT_FEATURE_SUFFIX = "_import";
+const laneSuffix = (): string | null => {
+  const reason = platformPaidScope.getStore()?.reason;
+  return reason === "reply_engine_replay" ? REPLAY_FEATURE_SUFFIX : reason === "conversation_classify" ? CLASSIFY_FEATURE_SUFFIX : reason === "historical_import" ? IMPORT_FEATURE_SUFFIX : null;
+};
+export function laneFeature(feature: string): string {
+  const suffix = laneSuffix();
+  return suffix && !feature.endsWith(suffix) ? `${feature}${suffix}` : feature;
+}
+
+export const PLATFORM_PAID_AI_TYPES: ReadonlySet<string> = new Set([
+  "onboarding_discovery",
+  "onboarding_extract_policies",
+  "onboarding_extract_faq",
+  "onboarding_extract_profile",
+  "onboarding_extract_brand",
+  // The widget designed from the site during the scan (Omer, 2026-11-11: "on us").
+  "onboarding_widget_prefill",
+]);
+
 export async function generateResponse(params: AIRequestParams): Promise<AIResponse> {
   const client = getClient();
   const model = params.model || defaultModel;
   const type = params.metadata?.type || "chat";
+  const platformPaid = PLATFORM_PAID_AI_TYPES.has(type) || !!platformPaidScope.getStore();
 
   // Billing pre-flight: refuse AI when the tenant is out of AI Units or the
   // subscription isn't serviceable. Throws AiUnitsExhaustedError ONLY in
   // BILLING_ENFORCEMENT_MODE=hard; off/observe/soft never block. Callers map
   // the error to graceful degradation (bot escalates, copilot disables).
-  await assertAiAllowed(params.tenantId);
+  if (!platformPaid) await assertAiAllowed(params.tenantId);
 
   const requestParams: OpenAI.ChatCompletionCreateParamsNonStreaming = {
     model,
@@ -418,10 +454,16 @@ export async function generateResponse(params: AIRequestParams): Promise<AIRespo
 
   const llmStartedAt = Date.now();
   const response = await callWithRetry(
-    () => client.chat.completions.create(
-      requestParams,
+    () => withModelAdaptation(model, requestParams as any, (req) => client.chat.completions.create(
+      req as OpenAI.ChatCompletionCreateParamsNonStreaming,
       params.signal ? { signal: params.signal } : undefined,
-    ),
+    ), {
+      // Tool calls with a real effort on a model that needs it (gpt-6-luna):
+      // the Responses API, answered in the chat-completion shape.
+      responses: async (req) => fromResponsesResponse(await (client as any).responses.create(
+        toResponsesRequest(req), params.signal ? { signal: params.signal } : undefined,
+      )),
+    }),
     params.signal,
   );
   const llmDurationMs = Date.now() - llmStartedAt;
@@ -469,7 +511,7 @@ export async function generateResponse(params: AIRequestParams): Promise<AIRespo
   // Track usage (fire-and-forget, never block the response)
   trackAIUsage({
     tenantId: params.tenantId,
-    feature: type,
+    feature: laneFeature(type),
     model,
     promptTokens: usage.input_tokens,
     completionTokens: usage.output_tokens,
@@ -491,12 +533,21 @@ export async function generateResponse(params: AIRequestParams): Promise<AIRespo
       systemPromptHash: prefixAssertion?.hash ?? params.metadata?.systemPromptHash,
       systemPromptHashDrift: prefixAssertion?.drift ?? false,
       cachedPrefixUsed: cachedTokens > 0,
+      // Hidden reasoning, already counted inside completion_tokens: kept apart
+      // so a model swap can be compared on what the reply itself cost.
+      reasoningTokens: (response.usage as any)?.completion_tokens_details?.reasoning_tokens ?? null,
+      // Which OpenAI API served it: "responses" for tool calls routed there, else chat completions.
+      transport: (response as any).transport === "responses" ? "responses" : "chat",
+      // Who pays: the audit trail says so on every row.
+      billedTo: platformPaid ? "platform" : "tenant",
+      ...(laneSuffix() ? { lane: laneSuffix()!.slice(1) } : {}),
     },
   }).catch((err) => console.error("[aiService] Usage tracking failed:", err.message));
 
   // Meter AI Units (cost-driven debit) + react to crossed thresholds. No-op
   // when BILLING_ENFORCEMENT_MODE=off. Fire-and-forget: never delays the reply.
-  void meterAndReact(params.tenantId, model, usage, params.metadata?.conversationId);
+  // Platform-paid calls are logged above and never debited.
+  if (!platformPaid) void meterAndReact(params.tenantId, model, usage, params.metadata?.conversationId);
 
   // Audit log (fire-and-forget)
   logAudit({
@@ -542,13 +593,14 @@ export async function generateEmbedding(params: EmbeddingRequestParams): Promise
   // Track usage (fire-and-forget)
   trackAIUsage({
     tenantId: params.tenantId,
-    feature: "embedding",
+    feature: laneFeature("embedding"),
     model,
     promptTokens: usage.input_tokens,
     completionTokens: 0,
     totalTokens: usage.total_tokens,
     metadata: {
       documentId: params.metadata?.documentId,
+      ...(laneSuffix() ? { lane: laneSuffix()!.slice(1) } : {}),
     },
   }).catch((err) => console.error("[aiService] Embedding usage tracking failed:", err.message));
 
@@ -556,6 +608,30 @@ export async function generateEmbedding(params: EmbeddingRequestParams): Promise
     embedding: response.data[0].embedding,
     usage,
   };
+}
+
+/**
+ * Several texts in ONE embeddings call (catalogue semantic search, 2026-11-16).
+ * Same model and usage tracking as generateEmbedding; order is preserved.
+ */
+export async function generateEmbeddings(params: { tenantId: string; inputs: string[]; feature?: string }): Promise<number[][]> {
+  if (!params.inputs.length) return [];
+  const client = getClient();
+  const model = defaultEmbeddingModel;
+  const response = await client.embeddings.create({
+    model,
+    input: params.inputs.map((t) => t.replace(/\n/g, " ").trim() || "-"),
+  });
+  trackAIUsage({
+    tenantId: params.tenantId,
+    feature: laneFeature(params.feature ?? "embedding"),
+    model,
+    promptTokens: response.usage?.prompt_tokens ?? 0,
+    completionTokens: 0,
+    totalTokens: response.usage?.total_tokens ?? 0,
+    metadata: { count: params.inputs.length, ...(laneSuffix() ? { lane: laneSuffix()!.slice(1) } : {}) },
+  }).catch((err) => console.error("[aiService] Embedding usage tracking failed:", err.message));
+  return [...response.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
 }
 
 // ─── Streaming variant ──────────────────────────────────────
@@ -596,7 +672,7 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
     stream: true,
     stream_options: { include_usage: true },
   };
-  applyTokenAndTemperatureParams(requestParams as any, model, params.temperature, params.maxTokens);
+  applyTokenAndTemperatureParams(requestParams as any, model, params.temperature, params.maxTokens, params.reasoningEffort);
   if (params.sessionId) {
     (requestParams as any).user = params.sessionId;
   }
@@ -608,7 +684,17 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
     if (params.toolChoice) (requestParams as any).tool_choice = sanitizeToolChoice(params.toolChoice);
   }
 
-  const stream = await client.chat.completions.create(requestParams, params.signal ? { signal: params.signal } : undefined);
+  // A stream's unsupported-param 400 arrives on create, before any chunk.
+  let transport: "chat" | "responses" = "chat";
+  const stream: AsyncIterable<any> = await withModelAdaptation(model, requestParams as any, (req) =>
+    client.chat.completions.create(req as OpenAI.ChatCompletionCreateParamsStreaming, params.signal ? { signal: params.signal } : undefined) as any, {
+    responses: async (req) => {
+      transport = "responses";
+      const s = await (client as any).responses.create({ ...toResponsesRequest(req), stream: true }, params.signal ? { signal: params.signal } : undefined);
+      return chatChunksFromResponsesStream(s);
+    },
+  });
+  let reasoningTokens: number | null = null;
 
   let accumulatedContent = "";
   // OpenAI delivers tool_calls in deltas keyed by an `index`. We assemble
@@ -641,6 +727,7 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
         total_tokens: chunk.usage.total_tokens ?? 0,
         cached_tokens: (chunk.usage as any)?.prompt_tokens_details?.cached_tokens ?? 0,
       };
+      reasoningTokens = (chunk.usage as any)?.completion_tokens_details?.reasoning_tokens ?? reasoningTokens;
     }
   }
 
@@ -663,7 +750,7 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
 
   trackAIUsage({
     tenantId: params.tenantId,
-    feature: type,
+    feature: laneFeature(type),
     model,
     promptTokens: usage.input_tokens,
     completionTokens: usage.output_tokens,
@@ -675,6 +762,8 @@ export async function* streamResponse(params: AIRequestParams): AsyncGenerator<A
       sessionId: params.sessionId,
       systemPromptHash: params.metadata?.systemPromptHash,
       cachedPrefixUsed: usage.cached_tokens > 0,
+      reasoningTokens,
+      transport,
     },
   }).catch((err) => console.error("[aiService] Usage tracking (stream) failed:", err.message));
 

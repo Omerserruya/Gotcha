@@ -12,6 +12,9 @@ import { createTenantSchema, consoleBillingRefusal } from "../routes/system";
 
 const SRC = join(__dirname, "..");
 const system = readFileSync(join(SRC, "routes/system.ts"), "utf8");
+// The steps of a creation live in one function that the console route and the
+// public sign-up both call (2026-11-22).
+const creation = readFileSync(join(SRC, "services/tenant-creation.service.ts"), "utf8");
 
 const WHO = { name: "Acme", slug: "acme", adminEmail: "a@acme.com", adminName: "A" };
 const plan = (over: Record<string, unknown> = {}) => ({ ...WHO, billing: { planVersionId: "plan_123", ...over } });
@@ -46,6 +49,23 @@ describe("POC is retired from creation", () => {
   });
 });
 
+describe("the workspace's language (2026-10-24)", () => {
+  it("absent: Hebrew, so a console without the field keeps working", () => {
+    const r = createTenantSchema.safeParse(plan());
+    expect(r.success && r.data.locale).toBe("he");
+  });
+  it("he or en, nothing else", () => {
+    expect(createTenantSchema.safeParse({ ...plan(), locale: "en" }).success).toBe(true);
+    expect(createTenantSchema.safeParse({ ...plan(), locale: "fr" }).success).toBe(false);
+  });
+  it("the shared creation stores it on the tenant and hands it to both emails", () => {
+    const src = creation;
+    expect(src).toContain('status: paid ? "PENDING_PAYMENT" : "PENDING_ADMIN_SETUP", defaultLocale: locale');
+    expect(src).toContain("sendOnboardingEmail(result.tenant.id, adminEmail, adminName, name, slug, result.admin.id, locale)");
+    expect(src).toMatch(/setupUrl: entry\?\.needsPassword \? entry\.actionUrl : null,\n\s+locale,/);
+  });
+});
+
 describe("the console terms", () => {
   it("accepts interval, credits override, trial days or a date, and a discount", () => {
     const ok = plan({
@@ -72,23 +92,50 @@ describe("the console terms", () => {
 });
 
 describe("the route's own guarantees", () => {
-  const create = system.slice(system.indexOf('router.post("/tenants"'), system.indexOf("// ─── Edit billing (first charge date)"));
+  const create = creation.slice(creation.indexOf("export async function createTenantWithAdmin"));
+  const route = system.slice(system.indexOf('router.post("/tenants"'), system.indexOf("// ─── Edit billing (first charge date)"));
   const edit = system.slice(system.indexOf('router.patch("/tenants/:id/billing"'), system.indexOf("// ─── Manual External Contract"));
 
-  it("checks the terms with billing BEFORE creating anything", () => {
+  it("the console route creates through the one shared function and nothing else", () => {
+    expect(route).toContain("await createTenantWithAdmin({");
+    expect(route).toContain("res.status(outcome.status).json(outcome.body)");
+    // A second copy of the steps in the route is how the two doors would drift.
+    for (const step of ["tenant.create", "ensureIdentity", "createProvisioningRequest", "sendOnboardingEmail", "seedTenantRbac"]) {
+      expect(route, step).not.toContain(step);
+    }
+  });
+
+  it("the console route refuses a POC before anything, and always asks for a console plan", () => {
+    expect(route.indexOf("consoleBillingRefusal(billing)")).toBeLessThan(route.indexOf("createTenantWithAdmin({"));
+    expect(route).toContain('mode: "CONSOLE_PLAN"');
+    expect(route).not.toContain('"PAID_PLAN"');
+  });
+
+  it("the public sign-up's POC is still checked BEFORE creating anything", () => {
     const beforeTenant = create.slice(0, create.indexOf("tx.tenant.create"));
-    expect(beforeTenant).toContain("consoleBillingRefusal(billing)");
+    expect(beforeTenant).toContain("expiry_must_be_in_the_future");
+    expect(beforeTenant).toContain("unknown_feature_domain");
+  });
+
+  it("never grants paid access on the paid path", () => {
+    expect(create).not.toContain("setupPoc(");
+    expect(create).not.toContain("grantUnits");
+  });
+
+  it("checks the console terms with billing BEFORE creating anything", () => {
+    const beforeTenant = create.slice(0, create.indexOf("tx.tenant.create"));
     expect(beforeTenant).toContain('callBilling("console-quote"');
   });
 
   it("stores the resolved date (not days) in the durable request before calling billing", () => {
     expect(create.indexOf("createProvisioningRequest")).toBeLessThan(create.indexOf("runProvisioning"));
     expect(create).toContain('mode: "CONSOLE_PLAN"');
-    expect(create).toContain("firstChargeAt: terms.firstChargeAt");
+    expect(create).toContain("firstChargeAt: consoleTerms.firstChargeAt");
   });
 
-  it("no payment page in front of a new tenant; a failure is repairable", () => {
-    expect(create).not.toContain('"PENDING_PAYMENT"');
+  it("no payment page in front of a console tenant (only PAID_PLAN, which the console no longer sends, is PENDING_PAYMENT); a failure is repairable", () => {
+    expect(create).toContain('const paid = billing.mode === "PAID_PLAN"');
+    expect(create).toContain('status: paid ? "PENDING_PAYMENT" : "PENDING_ADMIN_SETUP"');
     expect(create).toContain("Tenant created but plan setup did not complete");
     expect(create).toContain("canRepair");
   });

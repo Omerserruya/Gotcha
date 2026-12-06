@@ -1,9 +1,14 @@
 import { prisma } from "./prisma";
 import {
   FEATURE_METADATA,
+  FEATURES,
   isFeature,
   type Feature,
 } from "./features";
+import {
+  isShopifyAuthorized,
+  type ShopifyCapability,
+} from "./billing/shopify-authorization";
 import {
   ALL_PERMISSION_KEYS,
   BUILTIN_ROLES,
@@ -222,11 +227,109 @@ async function loadUserRoleFeatures(userId: string): Promise<Set<string>> {
   return set;
 }
 
-/** Does this tenant have feature F enabled at the org level? */
+/**
+ * Shopify features, and the Shopify-funded capability each one needs.
+ *
+ * These five are the entire Shopify surface in the legacy `Feature` vocabulary.
+ * They are listed here rather than detected by name so that adding a Shopify
+ * feature is a deliberate act with a stated funding source, and so that a
+ * non-Shopify feature can never be caught by an over-eager prefix match.
+ *
+ * `null` means "any Shopify funding will do" - the feature is the connection
+ * itself rather than one capability on top of it.
+ */
+const SHOPIFY_FEATURE_FUNDING: Partial<Record<Feature, ShopifyCapability>> = {
+  // Every entry names ONE capability. There is deliberately no "any Shopify
+  // row will do" option: the Connector grants a SET, a plan may grant a subset,
+  // and a merchant funded for the storefront widget must not thereby gain the
+  // Admin API connection. Fine-grained enforcement happens at `loadConnection`,
+  // which names the capability per operation; this table is the coarse gate.
+  //
+  // CORE_INTEGRATION and INTEGRATION both describe "the Shopify connection is
+  // usable at all". They require catalogue sync as the baseline data
+  // capability rather than order actions, which would be too strict for a
+  // catalogue-only merchant, or "anything", which would be no boundary.
+  [FEATURES.SHOPIFY_CORE_INTEGRATION]: "shopify_catalog_sync",
+  [FEATURES.SHOPIFY_INTEGRATION]: "shopify_catalog_sync",
+  [FEATURES.SHOPIFY_LIVE_CHAT]: "shopify_storefront_widget",
+  [FEATURES.SHOPIFY_PRODUCT_MESSAGING]: "shopify_catalog_sync",
+  [FEATURES.SHOPIFY_ORDER_ACTIONS]: "shopify_order_actions",
+};
+
+/** True for a feature that only a Shopify-funded subscription may unlock. */
+export function isShopifyFeature(feature: Feature): boolean {
+  return feature in SHOPIFY_FEATURE_FUNDING;
+}
+
+/**
+ * The storefront pair, decided by the Connector alone (split billing,
+ * 2026-10-30).
+ *
+ * Their GOTCHA-side rows (`shopify_live_chat`, materialized from
+ * `commerce.shopify_live_chat`) can only ever come from a Core plan, a trial
+ * or a default - and under split billing none of those may grant Shopify. No
+ * Shopify-funded writer exists for them, so the row read below was false for
+ * every workspace and the veto direction made the store chat impossible to
+ * have, Connector paid or not (prod: Urban Supply, a TRIAL `false` beside a
+ * SHOPIFY_SUBSCRIPTION `shopify_storefront_widget`).
+ *
+ * So for these two the funded capability is the grant. The merchant's own
+ * switch is the channel's on/off and the theme's App Embed; a deliberate
+ * staff decision still wins as an OVERRIDE or COMPLIANCE_DENY entitlement on
+ * the canonical key.
+ */
+const SHOPIFY_FUNDING_DECIDES: Partial<Record<Feature, string>> = {
+  [FEATURES.SHOPIFY_LIVE_CHAT]: "commerce.shopify_live_chat",
+  [FEATURES.SHOPIFY_PRODUCT_MESSAGING]: "commerce.shopify_product_messaging",
+};
+
+async function staffDenied(tenantId: string, entitlementKey: string): Promise<boolean> {
+  const rows = await prisma.tenantEntitlement.findMany({
+    where: { tenantId, entitlementKey, source: { in: ["OVERRIDE", "COMPLIANCE_DENY"] as any } },
+    select: { value: true, source: true, expiresAt: true },
+  });
+  const now = new Date();
+  return rows.some((r: any) => {
+    if (r.expiresAt && r.expiresAt <= now) return false;
+    if (r.source === "COMPLIANCE_DENY") return true;
+    const v = r.value as any;
+    const on = typeof v === "boolean" ? v : v && typeof v === "object" ? Boolean(v.bool ?? v.value) : Boolean(v);
+    return !on;
+  });
+}
+
+/**
+ * Does this tenant have feature F enabled at the org level?
+ *
+ * SHOPIFY IS DECIDED BEFORE ANYTHING ELSE, AND IT IS A VETO.
+ *
+ * Shopify App Store requirement 1.2.1 requires that capabilities tied to the
+ * Shopify integration be paid for through Shopify. The rest of this function
+ * answers a different question - what did the workspace's admin switch on -
+ * and that answer must not be able to unlock Shopify. Nor may the metadata
+ * default at the bottom: `defaultEnabled` is TRUE for the Shopify pair, which
+ * is precisely how the storefront widget and the product picker came to be
+ * available to every workspace, including ones that never paid Shopify.
+ *
+ * The veto direction matters. A workspace that has paid Shopify still has to
+ * have the feature switched on; paying does not force a capability on anybody.
+ * So Shopify can only ever REMOVE access here, never add it - except for the
+ * storefront pair (`SHOPIFY_FUNDING_DECIDES`), whose GOTCHA-side switch no
+ * Shopify payment could ever turn on.
+ */
 export async function isFeatureEnabledForTenant(
   tenantId: string,
   feature: Feature,
 ): Promise<boolean> {
+  if (isShopifyFeature(feature)) {
+    const capability = SHOPIFY_FEATURE_FUNDING[feature];
+    // A Shopify feature with no mapping is denied rather than broadly allowed:
+    // an unmapped entry means nobody decided who funds it.
+    if (!capability) return false;
+    if (!(await isShopifyAuthorized(tenantId, capability))) return false;
+    const canonical = SHOPIFY_FUNDING_DECIDES[feature];
+    if (canonical) return !(await staffDenied(tenantId, canonical));
+  }
   const map = await loadTenantFeatures(tenantId);
   if (map.has(feature)) return map.get(feature)!;
   // Unknown to DB and no legacy column → use metadata default.
@@ -237,8 +340,16 @@ export async function isFeatureEnabledForTenant(
 export async function hasFeature(user: PermissionUser, feature: Feature): Promise<boolean> {
   if (!isFeature(feature)) return false;
 
-  // 1. SYSTEM_ADMIN - total bypass.
-  if (user.role === "SYSTEM_ADMIN") return true;
+  // 1. SYSTEM_ADMIN - total bypass, EXCEPT for Shopify.
+  //
+  // Staff seniority is not a Shopify payment. A GOTCHA system admin acting
+  // inside a workspace that has no Connector must not be the one path that
+  // reaches Shopify anyway, because that path would be indistinguishable from
+  // the merchant having access and would make the invariant untestable.
+  if (user.role === "SYSTEM_ADMIN") {
+    if (!isShopifyFeature(feature)) return true;
+    return isFeatureEnabledForTenant(user.tenantId, feature);
+  }
 
   // 2. Tenant must have it enabled.
   const tenantEnabled = await isFeatureEnabledForTenant(user.tenantId, feature);

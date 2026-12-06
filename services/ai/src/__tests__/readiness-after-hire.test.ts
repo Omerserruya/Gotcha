@@ -101,7 +101,8 @@ describe("the manual re-run", () => {
     const r = await request(app).post("/api/ai-agents/builder/maya/readiness-test").send({ locale: "en" });
     expect(r.status).toBe(200);
     expect(r.body.data).toEqual(REPORT);
-    expect(H.generate).toHaveBeenCalledWith("T", "maya", "en", { regenerateQuestions: false });
+    // The business's language, not the page's (Omer 2026-11-25): a Hebrew workspace browsed in /en/ is judged in Hebrew.
+    expect(H.generate).toHaveBeenCalledWith("T", "maya", "he", { regenerateQuestions: false });
     expect(H.updates).toEqual([{ readinessReport: REPORT }]);
   });
 });

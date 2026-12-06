@@ -22,6 +22,12 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
+const A = vi.hoisted(() => ({ attributed: [] as any[] }));
+vi.mock("../services/commerce-measure/attribution", async (importOriginal) => ({
+  ...(await importOriginal<any>()),
+  attributeWooOrder: async (tenantId: string, o: any) => { A.attributed.push([tenantId, o.id]); return "recorded"; },
+}));
+
 import { cartEventFromWooOrder, orderEventFromWooOrder, pollWooConnection } from "../services/woo-cart-poller.service";
 
 const conn = { id: "ti1", tenantId: "T", credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" } };
@@ -97,3 +103,20 @@ describe("★ WooCommerce orders → order events (same gentle read)", () => {
   });
 });
 
+describe("★ purchase attribution reads the store without starting automations (commerce-measure, 2026-11-24)", () => {
+  beforeEach(() => { A.attributed = []; });
+  const page = async () => ({ ok: true, status: 200, json: async () => [order(1, "processing", "2026-11-24T09:10:00"), order(2, "pending", "2026-11-24T09:11:00")] });
+  it("attribution only: every order is offered to attribution, no cart or order event is queued", async () => {
+    H.redis.set("woo:cart-cursor:ti1", "2026-11-24T09:00:00");
+    const r = await pollWooConnection(conn, new Date(), page as any, { events: false, attribute: true });
+    expect(r).toEqual({ queued: 0, status: "ok" });
+    expect(H.queued).toEqual([]);
+    expect(A.attributed).toEqual([["T", 1], ["T", 2]]);
+  });
+  it("the default (an automation's store): events as before, no attribution", async () => {
+    H.redis.set("woo:cart-cursor:ti1", "2026-11-24T09:00:00");
+    const r = await pollWooConnection(conn, new Date(), page as any);
+    expect(r.queued).toBeGreaterThan(0);
+    expect(A.attributed).toEqual([]);
+  });
+});

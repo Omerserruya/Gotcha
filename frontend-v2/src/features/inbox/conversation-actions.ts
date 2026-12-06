@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 
 import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
+import { senderRuleOf, type SenderRule } from '@/api/contracts/relevance-mark';
 import { inboxEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 import { z } from 'zod';
@@ -42,6 +43,11 @@ const unchecked = z.unknown();
  * leaves `isHandedOver` set, so the conversation has no human and the AI is
  * still latched off it. Nobody drives it and no screen says so.
  */
+
+/** A relevance mark: a verb's result, and on success what it did to the sender (`null`: not said). */
+export type RelevanceResult =
+  | Exclude<VerbResult, { readonly ok: true }>
+  | { readonly ok: true; readonly senderRule: SenderRule | null };
 
 export type VerbResult =
   | { readonly ok: true }
@@ -279,7 +285,15 @@ export async function deleteConversation(
   } catch (cause) {
     await signInIfSignedOut(cause);
     if (isApiError(cause)) {
-      if (cause.status === 404) return { ok: false, reason: 'not_found' };
+      /*
+       * Gone already - somebody deleted it a moment before (Backend,
+       * 2026-11-22: "treat 404 as already gone and drop the row"). What the
+       * person asked for is true, and the list reads again without it.
+       */
+      if (cause.status === 404) {
+        refresh();
+        return { ok: true };
+      }
       if (cause.status === 403) return { ok: false, reason: 'not_allowed' };
     }
     logger.warn('inbox.delete_failed', { cause });
@@ -355,4 +369,38 @@ async function sendRead(conversationId: string): Promise<void> {
     payload: unchecked,
     raw: true,
   });
+}
+
+/**
+ * ★ A PERSON'S WORD ON WHAT A CONVERSATION IS (`relevance.ts`): "This is a
+ * business enquiry" (`business`) or "Mark as not relevant" (`personal`).
+ * Nothing reaches the customer; the conversation only changes views.
+ *
+ * ⚠ The category is checked here: a server action's argument is whatever
+ *   the browser sent, and the route takes only these two.
+ */
+export async function setConversationRelevance(
+  conversationId: string,
+  category: string,
+): Promise<RelevanceResult> {
+  if (category !== 'business' && category !== 'personal') return { ok: false, reason: 'failed' };
+  try {
+    const answer = await serverApi().put({
+      endpoint: inboxEndpoints.relevance(conversationId),
+      body: { category },
+      payload: unchecked,
+      raw: true,
+    });
+    refresh();
+    // What it did to the sender, when the response says (contracts/relevance-mark).
+    return { ok: true, senderRule: senderRuleOf(answer) };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    if (isApiError(cause)) {
+      if (cause.status === 404) return { ok: false, reason: 'not_found' };
+      if (cause.status === 403) return { ok: false, reason: 'not_allowed' };
+    }
+    logger.warn('inbox.relevance_failed', { cause });
+    return { ok: false, reason: 'failed' };
+  }
 }

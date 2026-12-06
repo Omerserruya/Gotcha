@@ -146,6 +146,13 @@ export interface MessageContent {
    * can show a map link and the AI reads where it is, not "[Location]".
    */
   location?: SharedLocation;
+  /**
+   * The customer EDITED an earlier message (WhatsApp `type: "edit"`): `text`
+   * is the corrected text, and this names the message it replaces (Smoovee
+   * prod 2026-11-13: an edit added the size "49 על 32", was stored as
+   * "[edit message]", and the bot asked for the size she had just given).
+   */
+  edited?: { originalExternalId: string | null };
   unsupported?: {
     /** The provider's own type string, e.g. "unsupported", "revoke", "edit". */
     providerType: string;
@@ -427,6 +434,20 @@ export interface OutboundAdapter {
      */
     emailThread?: EmailThreadContext,
   ): Promise<string | null>;
+  /**
+   * "Typing..." on the customer's screen while a reply is prepared (reply engine v3, 2026-11-23). Optional:
+   * a channel without it simply shows nothing. Never throws; false means it was not shown.
+   *
+   * WhatsApp has no typing call of its own: the indicator rides on marking the customer's message READ
+   * (`inboundExternalMessageId` is that message's wamid, required there), so it also shows the blue ticks.
+   * It lasts until the reply lands or 25 seconds pass. Messenger and Instagram: sender_action typing_on.
+   */
+  sendTypingIndicator?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    inboundExternalMessageId?: string,
+  ): Promise<boolean>;
   sendInteractiveMessage(
     credentials: ChannelCredentials,
     accountExternalId: string,

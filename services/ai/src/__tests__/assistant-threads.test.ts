@@ -427,7 +427,9 @@ describe("★ stage 2: cards and sources from the server, never the model", () =
     const saved = H.messages.find((m) => m.role === "assistant");
     // A dropped citation takes its space with it.
     expect(saved.text).toBe("Quiet week [^s1], busier than.");
-    expect(saved.blocks).toHaveLength(1);
+    // The chart, and beside it the same days as a read_result table (item 6).
+    expect(saved.blocks).toHaveLength(2);
+    expect(saved.blocks[1]).toMatchObject({ type: "read_result", sourceId: "s1", kind: "conversations" });
     expect(saved.sources.map((x: any) => x.id)).toEqual(["s1"]);
     const v = (await request(app()).get(`/api/assistant/threads/${t.id}`)).body.data;
     expect(v.messages[1].blocks[0]).toMatchObject({ type: "chart", id: "b1" });
@@ -536,7 +538,8 @@ describe("★ one card per question (Omer, 2026-10-08: two identical 'By channel
       say("2 [^s1]"),
     ];
     const r = await send(t.id, "how many of them on WhatsApp?");
-    expect(r.events.filter((e) => e.event === "block")).toHaveLength(1);
+    expect(r.events.filter((e) => e.event === "block" && e.data.block.type !== "read_result")).toHaveLength(1);
+    expect(r.events.filter((e) => e.event === "block" && e.data.block.type === "read_result")).toHaveLength(1);
     expect(r.events.find((e) => e.event === "sources")!.data.items.map((x: any) => x.id)).toEqual(["s1"]);
     // The repeat in the same round shows no step; the respelled one does (it ran), but drew nothing.
     expect(r.events.filter((e) => e.event === "step.start")).toHaveLength(2);
@@ -545,7 +548,7 @@ describe("★ one card per question (Omer, 2026-10-08: two identical 'By channel
     expect(new Set(toolMsgs.map((m: any) => m.content)).size).toBe(1);
     expect(JSON.parse(toolMsgs[0].content).cite).toBe("s1");
     const saved = H.messages.find((m) => m.role === "assistant");
-    expect(saved.blocks).toHaveLength(1);
+    expect(saved.blocks.map((b: any) => b.type)).toEqual(["breakdown", "read_result"]);
     expect(saved.sources).toHaveLength(1);
   });
 
@@ -605,7 +608,8 @@ describe("★ citations: only a source of this answer (2026-10-08: \"[^שיחו�
       say("ok [^s1] [^s2]"),
     ];
     const r = await send(t.id, "how many open, by channel?");
-    expect(r.events.filter((e) => e.event === "block")).toHaveLength(1);
+    expect(r.events.filter((e) => e.event === "block" && e.data.block.type !== "read_result")).toHaveLength(1);
+    expect(r.events.filter((e) => e.event === "block" && e.data.block.type === "read_result")).toHaveLength(1);
     expect(r.events.find((e) => e.event === "sources")!.data.items.map((x: any) => x.id)).toEqual(["s1", "s2"]);
   });
 });

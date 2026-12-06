@@ -1,3 +1,4 @@
+import { resolveAgentModel } from "../lib/agent-model";
 import { prisma } from "@chatcenter/shared";
 import { ESCALATION_TOOL, AgentRecord } from "./prompt-builder.service";
 
@@ -23,6 +24,11 @@ export interface ConversationContext {
   metadata?: Record<string, any>;
   copilotConfig?: CopilotConfigData | null;
   locale?: string;
+  /**
+   * The agent's own language, for what is said TO the agent (a proposed
+   * action's label). `locale` is the customer's, for the drafts.
+   */
+  agentLocale?: string;
   /**
    * Customer + conversation metadata for the copilot's "Customer &
    * Conversation Info" block. Sourced from the Conversation row by the
@@ -181,7 +187,8 @@ export function buildConfigFromAIAgent(agent: {
   return {
     agent: agentRecord,
     tools,
-    model: agent.model,
+    // The model the calls run on: a platform-default snapshot follows the env.
+    model: resolveAgentModel(agent.model),
     provider: agent.provider,
     temperature: agent.temperature,
     maxTokens: agent.maxTokens,
@@ -309,13 +316,31 @@ export interface AgentChatParams extends ConversationContext {
     lastMessageAt?: string;
     isHandedOver: boolean;
   };
+  /**
+   * The side chat (copilot-chat.service): only READ tools on the surface, and
+   * a `propose_reply` terminator so an answer can carry a draft for the
+   * customer, written in `draftLocale`.
+   */
+  sidePanel?: { draftLocale?: string };
+}
+
+/** A side-chat answer. `failed` answers are shown, never stored. */
+export interface AgentChatResult {
+  text: string;
+  draft?: string;
+  toolsCalled: string[];
+  failed?: boolean;
 }
 
 export async function chatWithAgent(params: AgentChatParams): Promise<string> {
+  return (await chatWithAgentStructured(params)).text;
+}
+
+export async function chatWithAgentStructured(params: AgentChatParams): Promise<AgentChatResult> {
   if ("chatWithAgent" in provider && typeof (provider as any).chatWithAgent === "function") {
     return (provider as any).chatWithAgent(params);
   }
-  return "AI Chat is not available. Please configure an AI provider.";
+  return { text: "AI Chat is not available. Please configure an AI provider.", toolsCalled: [], failed: true };
 }
 
 // Re-export for callers that previously imported from this module.

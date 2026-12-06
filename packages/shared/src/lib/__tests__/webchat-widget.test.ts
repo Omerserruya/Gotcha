@@ -151,3 +151,26 @@ describe("what reaches a visitor's browser", () => {
     expect(publicWebchatConfig(cfg, { offline: false }).offline).toMatchObject({ active: false });
   });
 });
+
+describe("nameSource: where the header's name comes from (2026-10-24)", () => {
+  it("never configured: the employee's; configured before the field, or legacy: the typed name", () => {
+    expect(normalizeWebchatConfig({}).nameSource).toBe("employee");
+    expect(normalizeWebchatConfig(null).nameSource).toBe("employee");
+    expect(normalizeWebchatConfig({ v: 2, ux: { welcome: { assistantName: "מאיה" } } }).nameSource).toBe("custom");
+    expect(normalizeWebchatConfig({ primaryColor: "#123456", title: "Hi", position: "left" }).nameSource).toBe("custom");
+  });
+
+  it("a stored value is kept; anything else falls back the same way", () => {
+    expect(normalizeWebchatConfig({ v: 2, nameSource: "employee" }).nameSource).toBe("employee");
+    expect(normalizeWebchatConfig({ v: 2, nameSource: "custom" }).nameSource).toBe("custom");
+    expect(normalizeWebchatConfig({ v: 2, nameSource: "robot" }).nameSource).toBe("custom");
+  });
+});
+
+describe("nameSource survives a partial save", () => {
+  it("a patch without it keeps the current value (the old settings PUT sends none)", () => {
+    const current = normalizeWebchatConfig({ v: 2, nameSource: "employee", ux: { welcome: { assistantName: "מאיה" } } });
+    expect(normalizeWebchatConfig({ v: 2, appearance: { primaryColor: "#112233" } }, current).nameSource).toBe("employee");
+    expect(normalizeWebchatConfig({ v: 2, nameSource: "custom" }, current).nameSource).toBe("custom");
+  });
+});

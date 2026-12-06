@@ -25,6 +25,8 @@ function match(row: any, w: any): boolean {
   return Object.entries(w ?? {}).every(([k, v]: [string, any]) => {
     if (k === "OR") return v.some((x: any) => match(row, x));
     if (k === "AND") return v.every((x: any) => match(row, x));
+    // The channel handler (2026-11-29): a to-one relation; an account a fixture names without one has no handler.
+    if (k === "channelAccount") { const ca = row.channelAccount ?? (row.channelAccountId ? { handlerUserId: null } : null); return ca != null && match(ca, v); }
     if (v && typeof v === "object" && !(v instanceof Date)) {
       if ("in" in v) return v.in.includes(row[k]);
       return true;

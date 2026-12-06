@@ -11,6 +11,9 @@
 import { Router, Request, Response } from "express";
 import { requireInternalKey } from "@chatcenter/shared";
 import { generateAIBotReply, generateAIBotOneshot, generateExecutionMessage } from "../services/ai-bot.service";
+import { runV3Turn } from "../services/reply-engine/v3/engine";
+import { v3Enabled } from "../services/reply-engine/v3/flags";
+import { tagBotReply } from "../services/commerce-measure/egress";
 
 const router = Router();
 
@@ -34,7 +37,8 @@ router.post("/reply", async (req: Request, res: Response) => {
       tenantId, conversationId, aiAgentId, incomingMessage, closedHours,
       ...(typeof startSkillId === "string" && startSkillId ? { startSkillId } : {}),
     });
-    res.json(result);
+    // Store links carry our tracking (commerce-measure/egress.ts); never in the reply's way.
+    res.json(await tagBotReply(tenantId, conversationId, result));
   } catch (err: any) {
     const status = err?.status || 500;
     // 499 = client-side cancel. The newer inbound for this conversation
@@ -50,6 +54,39 @@ router.post("/reply", async (req: Request, res: Response) => {
     }
     console.error("[ai-bot/reply] error:", err.message);
     res.status(status).json({ error: err.message || "Failed to generate reply" });
+  }
+});
+
+// POST /api/ai-bot/v3/turn (reply engine v3, the brain; the v3 turn pipeline in incoming-worker calls it)
+//   body: { tenantId, conversationId, aiAgentId, inboundIds[], turnId, closedHours?, pipelineMs? }
+//   returns: { reply, claims, handoff, actions, card, structuredMessages, quickReplies?, auditId, sideEffect, trace }
+//   The caller hanging up before the reply aborts the turn (until its first side effect); then 499.
+router.post("/v3/turn", async (req: Request, res: Response) => {
+  const { tenantId, conversationId, aiAgentId, inboundIds, turnId, closedHours, pipelineMs } = req.body || {};
+  if (!tenantId || !conversationId || !aiAgentId || !Array.isArray(inboundIds) || !inboundIds.length || typeof turnId !== "string") {
+    res.status(400).json({ error: "tenantId, conversationId, aiAgentId, inboundIds and turnId are required" });
+    return;
+  }
+  if (!v3Enabled(String(tenantId))) {
+    res.status(409).json({ error: "reply engine v3 is not enabled for this tenant" });
+    return;
+  }
+  const ac = new AbortController();
+  res.on("close", () => { if (!res.writableFinished) ac.abort(); });
+  try {
+    const r = await runV3Turn({ tenantId, conversationId, aiAgentId, inboundIds: inboundIds.map(String), turnId, closedHours, pipelineMs, signal: ac.signal });
+    const { result: _legacy, ...out } = r;
+    // Store links carry our tracking (commerce-measure/egress.ts), on the text as it goes out: after the last gate
+    // and the audit, on a copy, never in the reply's way.
+    res.json(await tagBotReply(tenantId, conversationId, out));
+  } catch (err: any) {
+    if (err?.name === "AbortError" || String(err?.code ?? "").startsWith("v3_turn_") || ac.signal.aborted) {
+      console.log(`[ai-bot/v3] aborted conv=${conversationId} turn=${turnId} (superseded)`);
+      if (!res.headersSent) res.status(499).json({ aborted: true });
+      return;
+    }
+    console.error(`[ai-bot/v3] error conv=${conversationId} turn=${turnId}:`, err?.message);
+    if (!res.headersSent) res.status(err?.status || 500).json({ error: err?.message || "v3 turn failed" });
   }
 });
 

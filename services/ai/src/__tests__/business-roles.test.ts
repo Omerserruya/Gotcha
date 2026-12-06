@@ -74,8 +74,8 @@ describe("the catalogue's two wrong answers", () => {
     expect(returns).toEqual(["returngo"]);
   });
 
-  it("★ says shipping cannot be offered at all, rather than returning an empty list", () => {
-    const availability = roleAvailability("shipping");
+  it("★ a part no integration can serve cannot be offered at all, rather than returning an empty list", () => {
+    const availability = roleAvailability("shipping", { shopify: ["ecommerce"] });
 
     expect(availability.available).toBe(false);
     if (availability.available) return;
@@ -85,12 +85,17 @@ describe("the catalogue's two wrong answers", () => {
     expect(candidatesForRole("shipping", CATALOGUE)).toEqual([]);
   });
 
-  it("every other part can be offered", () => {
-    for (const role of BUSINESS_ROLES) {
-      if (role === "shipping") continue;
-      expect(roleAvailability(role).available).toBe(true);
-      expect(candidatesForRole(role, CATALOGUE).length).toBeGreaterThan(0);
-    }
+  it("★ shipping is offered once a courier serves it (2026-11-30: Baldar connected at Teva, the part read \"no shipping integration exists\")", () => {
+    expect(roleAvailability("shipping").available).toBe(true);
+    expect(candidatesForRole("shipping", [...CATALOGUE, { slug: "baldar", canActAsCrm: false, category: "SHIPPING" }])).toEqual(["baldar"]);
+    expect(rolesFor("baldar", { canActAsCrm: false })).toEqual(["shipping"]);
+    expect(rolesFor("konimbo", { canActAsCrm: false })).toEqual(["ecommerce"]);
+    expect(rolesFor("yaadpay", { canActAsCrm: false })).toEqual(["payments"]);
+  });
+
+  it("every part can be offered", () => {
+    for (const role of BUSINESS_ROLES) expect(roleAvailability(role).available).toBe(true);
+    for (const role of BUSINESS_ROLES) if (role !== "shipping") expect(candidatesForRole(role, CATALOGUE).length).toBeGreaterThan(0);
   });
 });
 
@@ -244,7 +249,7 @@ describe("electing a system for a part", () => {
  */
 describe("the availability code and the resolution prose are different facts", () => {
   it("★ roleAvailability's reason is the ENUM, not a sentence", () => {
-    const availability = roleAvailability("shipping");
+    const availability = roleAvailability("shipping", { shopify: ["ecommerce"] });
 
     expect(availability.available).toBe(false);
     if (availability.available) return;

@@ -1,10 +1,12 @@
 import { createServiceApp, startService } from "@chatcenter/shared";
 import internalVoiceSampleRoutes from "./routes/internal-voice-sample";
 import internalVoiceLearnRoutes from "./routes/internal-voice-learn";
+import internalRelevanceRoutes from "./routes/internal-relevance";
 import aiAssistRoutes from "./routes/ai-assist";
 import knowledgeRoutes from "./routes/knowledge";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
+import productVideosInternalRoutes from "./routes/product-videos-internal";
 import systemChatRoutes from "./routes/system-chat";
 import toolRoutes from "./routes/tools";
 import integrationRoutes from "./routes/integrations";
@@ -16,6 +18,7 @@ import funnelAdminRoutes from "./routes/funnel-admin";
 import stageAdminRoutes from "./routes/stage-admin";
 import actionContractsAdminRoutes from "./routes/action-contracts-admin";
 import customApiAdminRoutes from "./routes/custom-api-admin";
+import mcpServerRoutes from "./routes/mcp-servers";
 import customDbAdminRoutes from "./routes/custom-db-admin";
 import connectorsAdminRoutes from "./routes/connectors-admin";
 import agentScoreRoutes from "./routes/agent-scores";
@@ -31,6 +34,7 @@ import embeddedChatRouter from "./routes/embedded-chat";
 import shopifyChatPublicRoutes from "./routes/shopify-chat-public";
 import shopifyChatInstallRoutes from "./routes/shopify-chat-install";
 import shopifyInstallRoutes from "./routes/shopify-install";
+import shopifyCustomAppRoutes from "./routes/shopify-custom-app";
 import shopifyWebhookRoutes from "./routes/shopify-webhooks";
 import shopifyLiveChatRoutes from "./routes/shopify-live-chat";
 import websiteWidgetRoutes from "./routes/website-widget";
@@ -50,11 +54,13 @@ import industryPacksRoutes from "./routes/industry-packs";
 import fieldDefinitionsRoutes from "./routes/field-definitions";
 import intelligenceReviewsRoutes from "./routes/intelligence-reviews";
 import historicalImportRoutes from "./routes/historical-import";
+import learningRoutes from "./routes/learning";
 import customerSnapshotRoutes from "./routes/customer-snapshot";
 import crmAutoLinkRoutes from "./routes/crm-auto-link";
 import customerSummaryRoutes from "./routes/customer-summary";
 import commerceContextRoutes from "./routes/commerce-context";
 import customerCommerceRoutes from "./routes/customer-commerce";
+import commerceMeasurementRoutes from "./routes/commerce-measurement";
 import copilotOutcomesRoutes from "./routes/copilot-outcomes";
 import reasonerShadowRoutes from "./routes/reasoner-shadow";
 import decisionTimelineRoutes from "./routes/decision-timeline";
@@ -62,7 +68,12 @@ import customerCardRoutes from "./routes/customer-card";
 import unansweredQuestionRoutes from "./routes/unanswered-questions";
 import gdprInternalRoutes from "./routes/gdpr-internal";
 import automationActionsInternalRoutes from "./routes/automation-actions-internal";
+import konimboInternalRoutes from "./routes/konimbo-internal";
+import { startKonimboSync } from "./services/konimbo-events.service";
 import { startWooCartPoller } from "./services/woo-cart-poller.service";
+import { detectCommerceTables } from "./services/commerce-measure/store";
+import { startLiveVoiceAuto } from "./services/live-voice.service";
+import { startWooCacheWarmer } from "./services/woo-cache-warmer.service";
 import { setProvider } from "./services/ai-assist.service";
 import { OpenAIProvider } from "./services/openai.provider";
 import { initAIService, getDefaultModel } from "./services/ai.service";
@@ -116,10 +127,12 @@ const app = createServiceApp(config);
 
 app.use("/api", internalVoiceSampleRoutes);
 app.use("/api", internalVoiceLearnRoutes);
+app.use("/api", internalRelevanceRoutes);
 app.use("/api/ai-assist", aiAssistRoutes);
 app.use("/api/knowledge-bases", knowledgeRoutes);
 app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
+app.use("/api/internal/videos", productVideosInternalRoutes);
 app.use("/api/system-chat", systemChatRoutes);
 app.use("/api/tools", toolRoutes);
 // CRM OAuth (Zoho) must mount BEFORE integrationRoutes - the latter applies
@@ -138,11 +151,13 @@ app.use("/api", funnelAdminRoutes);
 app.use("/api", stageAdminRoutes);
 app.use("/api", actionContractsAdminRoutes);
 app.use("/api", customApiAdminRoutes);
+app.use("/api", mcpServerRoutes);
 app.use("/api", customDbAdminRoutes);
 // Shopify installation. Mounted BEFORE connectorsAdminRoutes: the public
 // install handler must not be shadowed by that router's authenticated
 // `/connectors/:slug/...` patterns, which would answer 401 to Shopify.
 app.use("/api", shopifyInstallRoutes);
+app.use("/api", shopifyCustomAppRoutes);
 app.use("/api", connectorsAdminRoutes);
 app.use("/api/agent-scores", agentScoreRoutes);
 // Mount the builder BEFORE ai-agents so its routes (/builder/*) resolve
@@ -186,11 +201,15 @@ app.use("/api/industry-packs", industryPacksRoutes);
 app.use("/api/field-definitions", fieldDefinitionsRoutes);
 app.use("/api/intelligence-reviews", intelligenceReviewsRoutes);
 app.use("/api/historical-imports", historicalImportRoutes);
+// Daily learning from the team's own replies (item 2): reads, undo, the switch.
+app.use("/api/learning", learningRoutes);
 app.use("/api/customer-snapshot", customerSnapshotRoutes);
 app.use("/api/crm", crmAutoLinkRoutes);
 app.use("/api/customer-summary", customerSummaryRoutes);
 // Before commerce-context: its "/:conversationId" must not shadow /customers/*.
 app.use("/api/commerce-context/customers", customerCommerceRoutes);
+// Before the commerce-context router: its GET /:conversationId would take "measurement".
+app.use("/api/commerce-context/measurement", commerceMeasurementRoutes);
 app.use("/api/commerce-context", commerceContextRoutes);
 app.use("/api/reasoner-shadow", reasonerShadowRoutes);
 app.use("/api/decision-timeline", decisionTimelineRoutes);
@@ -198,9 +217,17 @@ app.use("/api", customerCardRoutes);
 app.use("/api", unansweredQuestionRoutes);
 app.use("/api/gdpr-internal", gdprInternalRoutes);
 app.use("/api/internal/automation-actions", automationActionsInternalRoutes);
+app.use("/api/internal/konimbo", konimboInternalRoutes);
 // Cart left behind on WooCommerce stores (no cart webhook exists): polls only
 // workspaces that have a live cart automation.
 startWooCartPoller();
+// Commerce measurement: find its tables now, so the first reply after a start already carries the gc token.
+void detectCommerceTables().catch(() => undefined);
+// A voice, once, for the tenants LIVE_VOICE_AUTO_TENANTS names (off when empty).
+startLiveVoiceAuto();
+// The store caches a search needs, warmed off the customer's turn (reply engine tenants).
+startWooCacheWarmer();
+startKonimboSync();
 app.use("/api/copilot", copilotOutcomesRoutes);
 app.use("/api", postCallRoutes);
 
@@ -227,6 +254,9 @@ startVoicePostCallWorker();
 startPostChatSubscriber();
 import { startConversationAnalysisSweeper } from "./services/conversation-analysis.service";
 startConversationAnalysisSweeper().catch((err) => console.error("[conversation-analysis] sweeper failed to start:", err?.message));
+// Daily learning: loading the module sets the learning runner (learning-port.ts) the Command Center calls.
+import { startDailyLearning } from "./services/learning/daily-learning.service";
+startDailyLearning().catch((err) => console.error("[daily-learning] job failed to start:", err?.message));
 startIntelligenceLiveSubscriber();
 startCommerceCacheSubscriber();
 startLiveRunnerSupervisor();
@@ -255,6 +285,13 @@ startPostCallAnalyzeWorker();
 // re-embeds what actually changed. See services/knowledge-sync.service.ts.
 import { startKnowledgeSyncScheduler } from "./services/knowledge-sync.service";
 startKnowledgeSyncScheduler();
+// Product index: every connected store's catalogue for search by meaning, synced every 4 hours. Runs only
+// with PRODUCT_INDEX_SEARCH on. See services/product-index-sync.service.ts.
+import { startProductIndexScheduler } from "./services/product-index-sync.service";
+startProductIndexScheduler();
+// Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
+import { startRelevanceWorker } from "./workers/relevance/worker";
+startRelevanceWorker();
 
 // Historical Intelligence Import: the multi-stage analysis of a business's
 // imported conversation history. Ingest happens in incoming-worker; everything

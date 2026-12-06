@@ -1,13 +1,20 @@
+// A pure module by its own path, so the many tests that mock "@chatcenter/shared" keep the real rule.
+import { irrelevantWhere, notIrrelevantWhere, withRelevance, RELEVANCE_OVERRIDES, RELEVANCE_CATEGORY_VALUES, type ConversationRelevanceView } from "@chatcenter/shared/src/lib/conversation-relevance";
 import { getInternalServiceKey, readDurableSetting, recordHandover, waitingForPersonClause, parseBusinessHours, isWorkspaceDay, dayStart, nextWorkspaceDay } from "@chatcenter/shared";
 import { randomUUID } from "crypto";
-import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, type ReplyWindow } from "@chatcenter/shared";
+import { prisma, publishEvent, outgoingMessageQueue, withHistoricalRecords, notificationsQueue, replyWindowsFor, relevanceHidden, type ReplyWindow } from "@chatcenter/shared";
 import { getIO } from "../lib/socket";
 import { visibilityClause } from "../lib/conversation-visibility";
+// The handler's queue clause, deep-imported from its import-free file (as the visibility rule is).
+import { handlerQueueClause } from "@chatcenter/shared/src/lib/conversation-queue";
 import { contactIdsFor, contactIdOf } from "../lib/conversation-contact";
 import { unreadStates } from "../lib/unread-state";
 import { waitingSinceFor } from "../lib/waiting-since";
+import { continuedFromFor, mergedAwayWhere, type ContinuedFrom } from "../lib/merged-thread";
 import * as messageService from "./message.service";
 import { presentMessageMedia } from "../lib/message-media";
+import { channelWhere } from "../lib/channel-filter";
+import { senderIds, senderRuleReads, senderRuleEffect, type SenderRuleEffect } from "../lib/relevance-sender-rule";
 
 /**
  * Keyset pagination for the conversation list.
@@ -77,7 +84,11 @@ export function conversationKeysetClause(c: { at: Date | null; id: string }): Re
 export interface ConversationFilters {
   status?: string;
   assignedAgentId?: string;
-  channel?: string;
+  /**
+   * One channel, or several (`lib/channel-filter.ts`): one is today's exact
+   * match, a list is `{ in }`. The route parses and validates it.
+   */
+  channel?: string | readonly string[];
   departmentId?: string;
   search?: string;
   page?: number;
@@ -97,13 +108,25 @@ export interface ConversationFilters {
    */
   automatedOnly?: boolean;
   /**
+   * Leave out resolved (CLOSED) conversations when no `status` was asked for.
+   * The phone's "Assigned to me" (2026-11-03): a conversation the reader
+   * resolved no longer sits under "mine". An explicit `status` wins, and the
+   * queue view defines its own.
+   */
+  excludeClosed?: boolean;
+  /**
    * "queue": the inbox's "Waiting in queue" view - exactly the conversations
    * waiting for a person (the shared waitingForPersonClause, the same one Home
    * counts), and `viewTotal` for its header. It used to be the route's default:
    * every status (closed included) and every assignee, so it disagreed with
    * Home (10 vs 9).
    */
-  view?: "queue";
+  view?: "queue" | "open" | "irrelevant";
+  /**
+   * Leave out conversations labelled not relevant (personal, notice, marketing). Opt-in, so a
+   * caller that does not send it sees exactly what it saw before (2026-11-17).
+   */
+  hideIrrelevant?: boolean;
   /**
    * A period in the workspace's days (YYYY-MM-DD, `to` inclusive): the
    * conversations STARTED in it, cut at the business-hours time zone's
@@ -118,6 +141,8 @@ export interface ConversationFilters {
   userRole?: string;
   userId?: string;
   userDepartmentId?: string;
+  /** Support mode (req.user.support): sees everything, as the visibility rule says. */
+  userSupport?: boolean;
 }
 
 /** The business-hours time zone: the workspace's days are cut there. */
@@ -139,17 +164,40 @@ const AUTOMATED_HANDLERS = ["ai_agent", "flow"];
  * can never disagree with the rows it counts. No cursor: that is the page's.
  */
 export async function listWhere(tenantId: string, filters: ConversationFilters): Promise<any> {
-  const { status, assignedAgentId, channel, departmentId, search, includeAutomated = false, automatedOnly = false, view, from, to, userRole, userId, userDepartmentId } = filters;
+  const { status, assignedAgentId, channel, departmentId, search, includeAutomated = false, automatedOnly = false, excludeClosed = false, view, from, to, userRole, userId, userDepartmentId, userSupport, hideIrrelevant = false } = filters;
   const where: any = { tenantId };
+  if (view === "irrelevant") {
+    // The "not relevant" view: those labels only, any status, automated included.
+    where.AND = [irrelevantWhere()];
+    if (status) where.status = status;
+  }
   if (view === "queue") {
     // One AND element carrying the whole definition (its own OR inside), so the
     // visibility clause below keeps the top-level OR. Status and the
     // automation rule come from the definition, not from the query.
     const { AND: inner, ...flat } = waitingForPersonClause();
     where.AND = [{ ...flat, ...inner[0] }];
-  } else if (status) where.status = status;
-  if (view === "queue") {
+    // A handled account's waiting conversations are its handler's queue only, for everyone (2026-11-29).
+    if (userId) where.AND.push(handlerQueueClause(userId));
+  } else if (status && view !== "irrelevant") where.status = status;
+  if (view === "queue" || view === "irrelevant") {
     // Fully defined above.
+  } else if (view === "open") {
+    // Everything not closed, minus exactly what GOTCHA is handling alone (the
+    // automatedOnly set below): the one view of a workspace with one member
+    // (Frontend contract, 2026-11-15). Written as an OR, not a NOT of the
+    // three, because NOT over a NULL handledBy is NULL and would drop every
+    // conversation nobody claimed.
+    if (!status) where.status = { not: "CLOSED" };
+    where.AND = where.AND || [];
+    where.AND.push({
+      OR: [
+        { handledBy: null },
+        { handledBy: { notIn: AUTOMATED_HANDLERS } },
+        { isHandedOver: true },
+        { assignedAgentId: { not: null } },
+      ],
+    });
   } else if (automatedOnly) {
     // All three conditions are required, and each one alone is wrong:
     // `handledBy` names the driver, `isHandedOver` is the latch a takeover
@@ -177,13 +225,19 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
       ],
     });
   }
+  if (excludeClosed && view !== "queue" && view !== "irrelevant" && !status) where.status = { not: "CLOSED" };
+  if (hideIrrelevant && view !== "irrelevant") {
+    where.AND = where.AND || [];
+    where.AND.push(notIrrelevantWhere());
+  }
   if (assignedAgentId) where.assignedAgentId = assignedAgentId;
   if (from || to) {
     const tz = await workspaceTimeZone(tenantId);
     where.AND = where.AND || [];
     where.AND.push({ createdAt: { ...(from ? { gte: dayStart(from, tz) } : {}), ...(to ? { lt: dayStart(nextWorkspaceDay(to), tz) } : {}) } });
   }
-  if (channel) where.channel = channel;
+  const channels = (typeof channel === "string" ? [channel] : channel ?? []).filter(Boolean);
+  if (channels.length) where.channel = channelWhere(channels);
   if (departmentId) where.departmentId = departmentId;
 
   // Scope: ADMIN sees all, agents see only unassigned + assigned to them.
@@ -207,8 +261,11 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
    */
   where.AND = where.AND || [];
   (where.AND as unknown[]).push({ NOT: { customerExternalId: { startsWith: "sandbox:" } } });
+  // A website chat that continued on WhatsApp is read inside that WhatsApp
+  // conversation (lib/merged-thread.ts): one customer, one row in the inbox.
+  (where.AND as unknown[]).push({ NOT: mergedAwayWhere() });
 
-  const visibility = visibilityClause({ userId: userId!, role: userRole, departmentId: userDepartmentId });
+  const visibility = visibilityClause({ userId: userId!, role: userRole, departmentId: userDepartmentId, ...(userSupport ? { support: true } : {}) });
   if (visibility) where.OR = visibility;
 
   if (search) {
@@ -221,6 +278,35 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     });
   }
   return where;
+}
+
+/**
+ * Tag the conversation's number when the tenant has two or more active
+ * accounts of that channel (prod GOTCHA 2026-11-16). `multipleOfChannel`
+ * lets the inbox show the tag only when it means something, without a
+ * channels read the agent may not be allowed. Unreadable: no flag, no failure.
+ */
+async function activeAccountCounts(tenantId: string): Promise<Map<string, number>> {
+  try {
+    const rows = await (prisma as any).channelAccount.groupBy({
+      by: ["channel"],
+      where: { tenantId, isActive: true },
+      _count: { _all: true },
+    });
+    return new Map((rows as any[]).map((r) => [String(r.channel), Number(r._count?._all ?? 0)]));
+  } catch (err) {
+    console.warn("[conversation] channel account counts unavailable:", (err as Error)?.message);
+    return new Map();
+  }
+}
+
+export function presentChannelAccount(
+  account: { id: string; channel: unknown; displayName: string | null } | null | undefined,
+  counts: Map<string, number>,
+): { id: string; channel: string; displayName: string | null; multipleOfChannel: boolean } | null {
+  if (!account) return null;
+  const channel = String(account.channel);
+  return { id: account.id, channel, displayName: account.displayName || null, multipleOfChannel: (counts.get(channel) ?? 0) > 1 };
 }
 
 export async function list(tenantId: string, filters: ConversationFilters) {
@@ -291,6 +377,9 @@ export async function list(tenantId: string, filters: ConversationFilters) {
   const include = {
     assignedAgent: { select: { id: true, name: true, email: true } },
     department: { select: { id: true, name: true } },
+    // Which number the conversation is on, so the inbox can tag it when the
+    // tenant has two of a channel (prod GOTCHA 2026-11-16). No credentials.
+    channelAccount: { select: { id: true, channel: true, displayName: true } },
     _count: { select: { messages: true } },
     /**
      * ★ THE LAST MESSAGE, NOT THE LAST ROW.
@@ -352,7 +441,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
   // Flatten last message info, and the contact behind each row (one batched,
   // read-only lookup for the page - see lib/conversation-contact.ts).
   const rows = keyset ? pageRows : conversations;
-  const [contactMap, unread, waiting, windows] = await Promise.all([
+  const [contactMap, unread, waiting, windows, accountCounts, continued] = await Promise.all([
     contactIdsFor(tenantId, rows as any[]),
     // The VIEWER's read state, one query for the page (lib/unread-state.ts).
     // Decoration: if it fails the inbox still loads, its rows served as read.
@@ -374,13 +463,17 @@ export async function list(tenantId: string, filters: ConversationFilters) {
       console.warn("[conversations] reply windows unavailable:", (err as Error)?.message);
       return new Map<string, ReplyWindow>();
     }),
+    activeAccountCounts(tenantId),
+    // The website chat a WhatsApp row continued from, for its badge. Decoration.
+    continuedFromOf(tenantId, rows as any[]),
   ]);
   const data = rows.map((c) => {
     const lastMsg = c.messages[0] || null;
     const { messages, ...rest } = c;
     const state = unread.get(c.id);
     return {
-      ...rest,
+      ...withRelevance(rest),
+      channelAccount: presentChannelAccount((rest as any).channelAccount, accountCounts),
       contactId: contactIdOf(contactMap, c as any),
       lastMessageDirection: lastMsg?.direction || null,
       lastMessageBody: lastMsg?.body || null,
@@ -390,6 +483,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
       lastReadAt: state?.lastReadAt ?? null,
       waitingSince: waiting.get(c.id) ?? null,
       replyWindow: windows.get(c.id) ?? null,
+      continuedFrom: continued.get(c.id) ?? null,
     };
   });
 
@@ -416,7 +510,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
  * The inbox views, as list filters: the same mapping as frontend-v2's
  * `viewQuery` (features/inbox/inbox-views.ts), so a count and its list agree.
  */
-export const UNREAD_COUNT_VIEWS = ["queue", "mine", "active", "gotcha", "all", "resolved"] as const;
+export const UNREAD_COUNT_VIEWS = ["queue", "mine", "active", "gotcha", "all", "resolved", "mine_open", "open", "irrelevant"] as const;
 export type UnreadCountView = (typeof UNREAD_COUNT_VIEWS)[number];
 
 function viewFilters(view: UnreadCountView, userId: string): Partial<ConversationFilters> {
@@ -427,6 +521,13 @@ function viewFilters(view: UnreadCountView, userId: string): Partial<Conversatio
     case "gotcha": return { automatedOnly: true };
     case "all": return { includeAutomated: true };
     case "resolved": return { status: "CLOSED", includeAutomated: true };
+    // The phone's "Assigned to me": the same list without what was resolved
+    // (the list's `excludeClosed=true`), so its chip counts what it shows.
+    case "mine_open": return { assignedAgentId: userId, includeAutomated: true, excludeClosed: true };
+    // A workspace of one: everything not closed that a person has (see listWhere).
+    case "open": return { view: "open" };
+    // The "not relevant" view (2026-11-17).
+    case "irrelevant": return { view: "irrelevant" };
   }
 }
 
@@ -441,10 +542,12 @@ export async function unreadCounts(
   tenantId: string,
   viewer: { userId: string; role?: string; departmentId?: string },
   views: UnreadCountView[],
+  opts: { hideIrrelevant?: boolean } = {},
 ): Promise<{ unread: Record<string, number>; totals: Record<string, number> }> {
   const sets = await Promise.all(views.map(async (view) => {
     const where = await listWhere(tenantId, {
       ...viewFilters(view, viewer.userId),
+      hideIrrelevant: !!opts.hideIrrelevant,
       userId: viewer.userId, userRole: viewer.role, userDepartmentId: viewer.departmentId,
     });
     const rows = await prisma.conversation.findMany({ where, select: { id: true } });
@@ -460,6 +563,23 @@ export async function unreadCounts(
   return { unread, totals };
 }
 
+/**
+ * Where each WhatsApp conversation continued from (its most recent website
+ * chat), for the list's badge and the detail. Only WhatsApp rows are asked
+ * about. Decoration: unreadable means no badge, never a failed inbox.
+ */
+async function continuedFromOf(tenantId: string, rows: Array<{ id: string; channel?: string | null }>): Promise<Map<string, ContinuedFrom>> {
+  const out = new Map<string, ContinuedFrom>();
+  const ids = rows.filter((r) => r.channel === "WHATSAPP").map((r) => r.id);
+  if (!ids.length) return out;
+  try {
+    for (const [id, links] of await continuedFromFor(tenantId, ids)) if (links[0]) out.set(id, links[0]);
+  } catch (err) {
+    console.warn("[conversations] continuedFrom unavailable:", (err as Error)?.message);
+  }
+  return out;
+}
+
 export async function getById(tenantId: string, id: string) {
   const conversation = await prisma.conversation.findFirst({
     where: { id, tenantId },
@@ -471,12 +591,20 @@ export async function getById(tenantId: string, id: string) {
     },
   });
   if (!conversation) return null;
-  const contactMap = await contactIdsFor(tenantId, [conversation as any]);
+  const [contactMap, accountCounts, continued] = await Promise.all([
+    contactIdsFor(tenantId, [conversation as any]),
+    activeAccountCounts(tenantId),
+    continuedFromOf(tenantId, [conversation as any]),
+  ]);
+  const account = conversation.channelAccount as any;
   return {
-    ...conversation,
+    ...withRelevance(conversation),
+    channelAccount: account ? { ...presentChannelAccount(account, accountCounts)!, externalId: account.externalId } : null,
     // Stored uploads go out as the logged-in media route (2026-10-10).
     ...(Array.isArray(conversation.messages) ? { messages: conversation.messages.map((m) => presentMessageMedia(m)) } : {}),
     contactId: contactIdOf(contactMap, conversation as any),
+    // The thread itself, website chat included, is GET /:id/messages.
+    continuedFrom: continued.get(conversation.id) ?? null,
   };
 }
 
@@ -579,11 +707,23 @@ export async function claim(tenantId: string, conversationId: string, agentId: s
         where: { id: conversationId, tenantId },
         include: { assignedAgent: { select: { id: true, name: true, email: true } } },
       })
-    : await prisma.conversation.update({
-        where: { id: conversationId },
-        data: { assignedAgentId: agentId, isHandedOver: true },
-        include: { assignedAgent: { select: { id: true, name: true, email: true } } },
-      });
+    : await (async () => {
+        // Through recordHandover, so handled_by says a person drives it and the
+        // move has a history row (prod Alea 2026-11-23: a claim left handled_by
+        // at ai_agent with no row).
+        await recordHandover({
+          tenantId,
+          conversationId,
+          to: "human",
+          actorUserId: agentId,
+          reason: "takeover",
+          data: { assignedAgentId: agentId, isHandedOver: true },
+        });
+        return prisma.conversation.findFirst({
+          where: { id: conversationId, tenantId },
+          include: { assignedAgent: { select: { id: true, name: true, email: true } } },
+        });
+      })();
 
   if (!updated) throw Object.assign(new Error("Conversation not found"), { status: 404 });
 
@@ -990,13 +1130,12 @@ async function sendAutoGreeting(
     const recipientId = conversation.customerExternalId;
     let channelAccountId: string | null = conversation.channelAccountId;
 
-    // If no channelAccountId on conversation, try to find one for this tenant+channel
+    // No account on the conversation: only the tenant's ONE active account of
+    // the channel. With two numbers, guessing one sends from the wrong number
+    // (prod GOTCHA 2026-11-16), so no greeting goes out.
     if (!channelAccountId) {
-      const fallbackAccount = await prisma.channelAccount.findFirst({
-        where: { tenantId, channel, isActive: true },
-        select: { id: true },
-      });
-      if (fallbackAccount) channelAccountId = fallbackAccount.id;
+      const { singleActiveChannelAccountId } = await import("@chatcenter/shared/src/lib/channel-account-reattach");
+      channelAccountId = await singleActiveChannelAccountId(prisma as any, tenantId, channel);
     }
 
     if (!channelAccountId) return;
@@ -1023,4 +1162,142 @@ async function sendAutoGreeting(
   } catch (err) {
     console.error("Auto-greeting error (non-fatal):", err);
   }
+}
+
+
+/** A hand mark's answer: the relevance object, and what the mark did to its sender when it did something. */
+export interface RelevanceOverrideResult {
+  relevance: ConversationRelevanceView | null;
+  /** Present only when the ai's sender rule reads this mark (lib/relevance-sender-rule). */
+  senderRule?: SenderRuleEffect;
+}
+
+/**
+ * A person's relevance override ("this is business" / "this is personal", 2026-11-17). Only on a
+ * conversation the person can see (the list's visibility rule); the classifier never relabels it.
+ * Null when there is no such conversation for this viewer.
+ */
+export async function setRelevanceOverride(
+  tenantId: string,
+  conversationId: string,
+  category: string,
+  viewer: { userId: string; role?: string; departmentId?: string },
+): Promise<RelevanceOverrideResult | null> {
+  if (!(RELEVANCE_OVERRIDES as readonly string[]).includes(category)) {
+    throw Object.assign(new Error(`invalid_category: one of ${RELEVANCE_OVERRIDES.join(", ")}`), { status: 400 });
+  }
+  const where: any = { id: conversationId, tenantId };
+  const visibility = visibilityClause({ userId: viewer.userId, role: viewer.role, departmentId: viewer.departmentId });
+  if (visibility) where.OR = visibility;
+  const found: any = await prisma.conversation.findFirst({
+    where,
+    select: { id: true, channel: true, customerExternalId: true, channelAccount: { select: { relevanceFilterEnabled: true } } },
+  });
+  if (!found) return null;
+  // What the mark does to its sender (2026-11-22). A business mark needs the sender's newest hand mark as it
+  // stood before this one, so it is read before the update: the same read the ai's sender rule makes (and, like
+  // it, live conversations only). A failed read is no claim.
+  const reads = senderRuleReads(found);
+  let newestBefore: string | null = null;
+  if (reads && category === "business") {
+    const newest: any = await prisma.conversation.findFirst({
+      where: { tenantId, channel: found.channel, customerExternalId: { in: senderIds(found.customerExternalId) }, relevanceSource: "override", relevanceOverriddenAt: { not: null } } as any,
+      orderBy: { relevanceOverriddenAt: "desc" } as any,
+      select: { relevanceCategory: true } as any,
+    }).catch(() => null);
+    newestBefore = newest?.relevanceCategory ?? null;
+    // No person ever marked this sender: the history import's personal mark was what the rule went by
+    // (2026-11-22, the ai's sender rule reads it the same way), so this business mark lifts it.
+    if (!newest) {
+      const imported: any = await prisma.conversation.findFirst({
+        where: {
+          tenantId, channel: found.channel, customerExternalId: { in: senderIds(found.customerExternalId) }, origin: "HISTORICAL_IMPORT",
+          relevanceSource: "import", relevanceCategory: "personal", relevanceOverriddenBy: null,
+        } as any,
+        select: { id: true },
+      }).catch(() => null);
+      if (imported) newestBefore = "personal";
+    }
+  }
+  const senderRule = senderRuleEffect(category, reads, newestBefore);
+  const now = new Date();
+  const updated = await prisma.conversation.update({
+    where: { id: conversationId },
+    data: {
+      relevanceCategory: category,
+      relevanceSource: "override",
+      relevanceOverriddenBy: viewer.userId,
+      relevanceOverriddenAt: now,
+    } as any,
+  });
+  const relevance = withRelevance(updated as any).relevance;
+  // The list moves the row live; a partial payload, merged by id.
+  emitToTenant(tenantId, "conversation:updated", { id: conversationId, relevance });
+  return senderRule ? { relevance, senderRule } : { relevance };
+}
+
+
+/**
+ * The classifier's label (internal write, 2026-11-17). Validated here, written only when no person has
+ * overridden it (the update is conditioned on overriddenBy null, so a race cannot replace an override).
+ * Null when there is no such conversation in this tenant.
+ */
+/** A person on the business side wrote in it: from the inbox (an email as the sender) or from the phone. */
+const PERSON_OUTBOUND = { OR: [{ senderName: { contains: "@" } }, { metadata: { path: ["source"], equals: "whatsapp_business_app" } }] };
+export async function unassignIfHidden(tenantId: string, row: { id: string; assignedAgentId?: string | null; channelAccountId?: string | null; relevanceCategory?: string | null; relevanceConfidence?: number | null; relevanceOverriddenBy?: string | null }): Promise<boolean> {
+  try {
+    if (!row?.assignedAgentId) return false;
+    const account: any = row.channelAccountId ? await prisma.channelAccount.findFirst({ where: { id: row.channelAccountId, tenantId }, select: { relevanceFilterEnabled: true } as any }) : null;
+    if (!relevanceHidden(row, account?.relevanceFilterEnabled !== false)) return false;
+    const person = await prisma.message.count({ where: { tenantId, conversationId: row.id, direction: "OUTBOUND", ...PERSON_OUTBOUND } as any });
+    if (person > 0) return false;
+    const r = await prisma.conversation.updateMany({ where: { id: row.id, tenantId, assignedAgentId: row.assignedAgentId } as any, data: { assignedAgentId: null } as any });
+    if (r.count > 0) console.log(`[relevance] conv=${row.id} hidden after it was assigned: the automatic assignment was taken back`);
+    return r.count > 0;
+  } catch (err: any) {
+    console.warn(`[relevance] unassign after a hiding label failed conv=${row?.id}:`, err?.message);
+    return false;
+  }
+}
+
+export async function setClassifiedRelevance(
+  tenantId: string,
+  conversationId: string,
+  body: { category?: unknown; confidence?: unknown; reason?: unknown; source?: unknown; classifiedAt?: unknown },
+): Promise<{ relevance: ConversationRelevanceView | null; written: boolean } | null> {
+  const category = String(body.category ?? "");
+  if (!(RELEVANCE_CATEGORY_VALUES as readonly string[]).includes(category)) {
+    throw Object.assign(new Error(`invalid_category: one of ${RELEVANCE_CATEGORY_VALUES.join(", ")}`), { status: 400 });
+  }
+  // "sender": a person marked this sender personal by hand on another conversation (the ai's sender rule).
+  // "import" (2026-11-22): the history import's verdict on a contact, written on that contact's
+  // imported-history conversation only, personal or business only. A person's mark always wins.
+  const source = body.source === "fast" || body.source === "model" || body.source === "sender" || body.source === "import" ? body.source : null;
+  if (!source) throw Object.assign(new Error("invalid_source: fast, model, sender or import"), { status: 400 });
+  if (source === "import" && category !== "personal" && category !== "business") {
+    throw Object.assign(new Error("invalid_category: an import mark is personal or business"), { status: 400 });
+  }
+  // An import mark lives on the imported conversation (never in the inbox); every other label on a live one.
+  const scope = source === "import" ? { origin: "HISTORICAL_IMPORT" } : {};
+  const n = Number(body.confidence);
+  const confidence = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+  const at = typeof body.classifiedAt === "string" && Number.isFinite(Date.parse(body.classifiedAt)) ? new Date(body.classifiedAt) : new Date();
+  const reason = typeof body.reason === "string" ? body.reason.replace(/\s+/g, " ").trim().slice(0, 120) || null : null;
+
+  const before = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId, ...scope } as any, select: { id: true, relevanceCategory: true } as any });
+  if (!before) return null;
+  const done = await prisma.conversation.updateMany({
+    where: { id: conversationId, tenantId, relevanceOverriddenBy: null, ...scope } as any,
+    data: { relevanceCategory: category, relevanceConfidence: confidence, relevanceReason: reason, relevanceSource: source, relevanceClassifiedAt: at } as any,
+  });
+  const row = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId, ...scope } as any });
+  const relevance = withRelevance((row ?? {}) as any).relevance;
+  // A hidden conversation is never assigned (2026-11-23, prod: labelled auto_reply 0.77 by the two-minute pass, but
+  // routing had already assigned it after the inline label missed). A label that hides it now takes back an
+  // automatic assignment: only while no person on the business side has written in it.
+  let unassigned = false;
+  if (source !== "import" && done.count > 0 && (row as any)?.assignedAgentId) unassigned = await unassignIfHidden(tenantId, row as any);
+  // The list moves the row live when the label changed (an imported conversation is in no list).
+  if (source !== "import" && done.count > 0 && ((before as any).relevanceCategory !== category || unassigned)) emitToTenant(tenantId, "conversation:updated", { id: conversationId, relevance, ...(unassigned ? { assignedAgentId: null } : {}) });
+  return { relevance, written: done.count > 0 };
 }

@@ -99,6 +99,7 @@ async function readErrorBody(response: Response): Promise<{
   errorData?: Readonly<Record<string, unknown>>;
   missing?: readonly string[];
   blocked?: readonly string[];
+  skipped?: { readonly policies: readonly string[] };
   invoiceId?: string | null;
   tenantStatus?: string;
   checkoutPath?: string;
@@ -111,6 +112,7 @@ async function readErrorBody(response: Response): Promise<{
   field?: string;
   reason?: string;
   max?: number;
+  detailText?: string;
   index?: number;
   maxBytes?: number;
   maxWidth?: number;
@@ -118,6 +120,8 @@ async function readErrorBody(response: Response): Promise<{
   width?: number;
   height?: number;
   issues?: { readonly errors: readonly unknown[]; readonly warnings: readonly unknown[] };
+  googleDisconnected?: boolean;
+  fields?: Readonly<Record<string, unknown>>;
 }> {
   let raw: unknown;
   try {
@@ -137,6 +141,7 @@ async function readErrorBody(response: Response): Promise<{
     errorData: parsed.data.data,
     missing: parsed.data.missing,
     blocked: parsed.data.blocked,
+    skipped: parsed.data.skipped,
     invoiceId: parsed.data.invoiceId,
     tenantStatus: parsed.data.tenantStatus,
     checkoutPath: parsed.data.checkoutPath,
@@ -153,12 +158,21 @@ async function readErrorBody(response: Response): Promise<{
     field: parsed.data.field,
     reason: parsed.data.reason,
     max: parsed.data.max,
+    // `detail` as a sentence; the schema keeps only a record (see envelope.ts).
+    detailText:
+      raw !== null &&
+      typeof raw === 'object' &&
+      typeof (raw as { detail?: unknown }).detail === 'string'
+        ? (raw as { detail: string }).detail
+        : undefined,
     index: parsed.data.index,
     maxBytes: parsed.data.maxBytes,
     maxWidth: parsed.data.maxWidth,
     maxHeight: parsed.data.maxHeight,
     width: parsed.data.width,
     height: parsed.data.height,
+    googleDisconnected: parsed.data.googleDisconnected,
+    fields: parsed.data.fields,
   };
 }
 
@@ -229,6 +243,7 @@ export class HttpClient {
         errorData,
         missing,
         blocked,
+        skipped,
         invoiceId,
         tenantStatus,
         checkoutPath,
@@ -248,6 +263,9 @@ export class HttpClient {
         width,
         height,
         issues,
+        detailText,
+        googleDisconnected,
+        fields,
       } = await readErrorBody(response);
       const error = fail({
         /*
@@ -269,6 +287,7 @@ export class HttpClient {
         errorData,
         missing,
         blocked,
+        skipped,
         invoiceId,
         tenantStatus,
         checkoutPath,
@@ -288,6 +307,9 @@ export class HttpClient {
         width,
         height,
         issues,
+        detailText,
+        googleDisconnected,
+        fields,
         requestId: effectiveRequestId,
       });
       if (error.kind === 'authentication') {

@@ -53,7 +53,15 @@ export async function knowledgeScript(tenantId: string, now = Date.now()): Promi
 /** For tests. */
 export function clearKnowledgeScriptCache(): void { knowledgeScriptCache.clear(); }
 
-export const TRANSLATION_TIMEOUT_MS = 2500;
+/**
+ * It runs beside the embedding on the bot's turn, so it is short. 2500 was set
+ * for gpt-5-nano, whose prod max was already 2439 ms (14 days to 2026-11-14).
+ * gpt-5-mini answers the same short calls about twice as slowly (prod p50:
+ * summary 5.5 s on mini, 2.8 s on nano), so with the micro tier on gpt-5-mini
+ * 2500 would drop about half the translations and leave a Hebrew question
+ * searching English Knowledge untranslated.
+ */
+export const TRANSLATION_TIMEOUT_MS = 5000;
 
 /**
  * The question in the Knowledge's language, or null: no mismatch, nothing to
@@ -86,6 +94,52 @@ export async function translatedQuery(tenantId: string, query: string): Promise<
   } catch (err: any) {
     // Out of credits, provider error, timeout: the plain search stands.
     console.warn(`[knowledge] query translation skipped: ${err?.name ?? ""} ${err?.message ?? err}`);
+    return null;
+  }
+}
+
+/**
+ * A product search in Hebrew or Arabic on a store whose titles are English
+ * (eval A05 on dev 2026-11-15: "גרביים" found nothing, "Crew Socks 3-Pack" is
+ * the title, and the model said "לא מצאנו" instead of retrying in English as
+ * the tool told it). The product word(s) in English, or null: already Latin,
+ * or the call was refused / failed / timed out (the empty result stands).
+ * One micro-model call, metered as "product_query_translation".
+ */
+const productQueryCache = new Map<string, { en: string; at: number }>();
+const PRODUCT_QUERY_TTL_MS = 10 * 60_000;
+/** For tests. */
+export function clearProductQueryCache(): void { productQueryCache.clear(); }
+
+export async function productQueryInEnglish(tenantId: string, query: string, now = Date.now()): Promise<string | null> {
+  const q = String(query ?? "").trim();
+  const from = dominantScript(q);
+  if (!tenantId || !q || !from || from === "latin") return null;
+  // One search can ask twice (in stock, then without it): one call for both.
+  const key = `${tenantId}\u0000${q}`;
+  const hit = productQueryCache.get(key);
+  if (hit && now - hit.at < PRODUCT_QUERY_TTL_MS) return hit.en;
+  try {
+    const resp = await generateResponse({
+      tenantId,
+      model: getMicroModel(),
+      maxTokens: 40,
+      temperature: 1,
+      reasoningEffort: "minimal",
+      signal: AbortSignal.timeout(TRANSLATION_TIMEOUT_MS),
+      metadata: { type: "product_query_translation" },
+      messages: [
+        { role: "system", content: "Translate this shop search into the English word(s) a product title would use. Reply with one to three English words only, no quotes, no explanation." },
+        { role: "user", content: q.slice(0, 200) },
+      ],
+    });
+    const out = String(resp?.content ?? "").trim().replace(/^["'\s]+|["'.\s]+$/g, "");
+    if (!out || !/^[A-Za-z][A-Za-z0-9 '\-]{0,60}$/.test(out)) return null;
+    if (productQueryCache.size > 500) productQueryCache.clear();
+    productQueryCache.set(key, { en: out, at: now });
+    return out;
+  } catch (err: any) {
+    console.warn(`[woo-search] product query translation skipped: ${err?.name ?? ""} ${err?.message ?? err}`);
     return null;
   }
 }

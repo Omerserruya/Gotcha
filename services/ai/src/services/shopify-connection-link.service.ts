@@ -34,6 +34,7 @@ import {
 import { findCatalog, upsertConnection } from "./connector-connection.service";
 import { refreshCapabilityState } from "./connectors/integration-framework";
 import { reconcileAgentToolPermissions } from "./tool-permission-reconcile.service";
+import { provisionStoreChat, releaseReplacedStoreChat } from "./shopify-chat-install.service";
 
 /**
  * The scopes GOTCHA requests, in the ONE place that decides them.
@@ -152,11 +153,13 @@ async function currentShopForTenant(
  * ownership question, not a data read, and the answer must never widen into
  * "here is the other workspace's connection".
  *
- * DISCONNECTED rows are included on purpose. An uninstall marks the row
- * DISCONNECTED and clears the token but keeps tenant ownership, which is what
- * makes a reinstall land back in the same workspace. Ignoring those rows here
- * would let a second workspace claim a store the moment the first one
- * uninstalled.
+ * DISCONNECTED rows are still returned (a reinstall lands back in the same
+ * workspace, and the billing-return page needs the owner), but a live row
+ * wins when both exist. Whether a DISCONNECTED row BLOCKS another workspace
+ * is `shopHeldElsewhere`'s question, and since 2026-10-29 it does not: a
+ * store left behind could otherwise never be connected anywhere again (the
+ * Shopify review store included). What claims it is a fresh Shopify install
+ * the store's owner just authorized, never something a user typed.
  */
 export async function findShopOwner(shopDomain: string): Promise<{
   tenantId: string;
@@ -174,11 +177,26 @@ export async function findShopOwner(shopDomain: string): Promise<{
       select: { id: true, tenantId: true, status: true, config: true },
     }),
   );
-  const match = rows.find(
+  // A store left DISCONNECTED in one workspace and connected in another has
+  // two rows; the live one is the owner (2026-10-29).
+  const matches = rows.filter(
     (r: any) => normalizeShopifyShopDomain((r.config as any)?.shopDomain) === shop,
   );
+  const match = matches.find((r: any) => r.status !== "DISCONNECTED") ?? matches[0];
   if (!match) return null;
   return { tenantId: match.tenantId, connectionId: match.id, status: match.status };
+}
+
+/**
+ * Another workspace still holds this store. A row it left DISCONNECTED does
+ * not count: billing moves such a store to the workspace that claims it, and
+ * the two must agree on what "taken" means (2026-10-29).
+ */
+export function shopHeldElsewhere(
+  owner: { tenantId: string; status: string } | null,
+  tenantId: string,
+): boolean {
+  return !!owner && owner.tenantId !== tenantId && owner.status !== "DISCONNECTED";
 }
 
 /**
@@ -204,6 +222,23 @@ export async function pendingStoreReplacement(
   const current = await currentShopForTenant(tenantId, cat.id);
   if (!current?.shopDomain || current.shopDomain === shop) return null;
   return current.shopDomain;
+}
+
+/**
+ * The workspace's Shopify store as the claim prompt describes it (App Review 132211, 2026-11-22):
+ * its domain and whether it is still connected (DISCONNECTED: uninstalled, attaching replaces nothing
+ * live). Null when the workspace never had one. One tenant's own row.
+ */
+export async function currentStoreOf(tenantId: string): Promise<{ shopDomain: string; status: "CONNECTED" | "DISCONNECTED" } | null> {
+  const cat = await findCatalog("shopify");
+  if (!cat) return null;
+  const row = await (prisma as any).tenantIntegration.findUnique({
+    where: { tenantId_integrationId: { tenantId, integrationId: cat.id } },
+    select: { status: true, config: true },
+  });
+  const shopDomain = normalizeShopifyShopDomain((row?.config as any)?.shopDomain);
+  if (!row || !shopDomain) return null;
+  return { shopDomain, status: String(row.status) === "DISCONNECTED" ? "DISCONNECTED" : "CONNECTED" };
 }
 
 /**
@@ -252,8 +287,8 @@ export async function linkShopifyShopToTenant(input: {
   // not a decision this code gets to make. The merchant disconnects from the
   // owning workspace, or an operator resolves it explicitly.
   const owner = await findShopOwner(shop);
-  if (owner && owner.tenantId !== input.tenantId) {
-    return { ok: false, reason: "shop_taken", conflictingTenantId: owner.tenantId };
+  if (shopHeldElsewhere(owner, input.tenantId)) {
+    return { ok: false, reason: "shop_taken", conflictingTenantId: owner!.tenantId };
   }
 
   // The other direction: this workspace already holds a DIFFERENT store.
@@ -275,6 +310,8 @@ export async function linkShopifyShopToTenant(input: {
       expiresAt: input.credentials.expiresAt,
       scope: input.credentials.scope,
       shopDomain: shop,
+      // A per-merchant custom app's connection (2026-11-22): its token refreshes with that app's credentials.
+      ...((input.credentials as any).appClientId ? { appClientId: (input.credentials as any).appClientId } : {}),
     }),
     config: { shopDomain: shop },
     connectedBy: input.connectedBy,
@@ -302,6 +339,16 @@ export async function linkShopifyShopToTenant(input: {
       }
     })
     .catch((e: any) => console.warn("[shopify install] tool-permission reconcile failed:", e?.message));
+
+  // The storefront chat comes with the store (2026-10-30). Awaited so the
+  // screen the merchant lands on already shows it, and never allowed to fail
+  // the connect: a refusal is logged and kept for the status route.
+  if (replacing) {
+    await releaseReplacedStoreChat({ tenantId: input.tenantId, shopDomain: replacing })
+      .catch((e: any) => console.warn("[shopify install] releasing the replaced store's chat failed:", e?.message));
+  }
+  await provisionStoreChat({ tenantId: input.tenantId, shopDomain: shop, userId: input.connectedBy })
+    .catch((e: any) => console.warn("[shopify install] store chat provisioning failed:", e?.message));
 
   if (replacing) {
     // Worth a line in the log on its own: from here on, every Shopify answer

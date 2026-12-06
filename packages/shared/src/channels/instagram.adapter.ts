@@ -212,6 +212,13 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
         };
       case "share":
         return { type: "text", text: "[Shared post]" };
+      // A reel the customer shared (2026-11-29, prod One Of A Kind: "[ig_reel attachment]", asked about twice): its own
+      // caption, when it has one, inside the placeholder, so it is read as the reel's words, never as the customer's.
+      case "ig_reel":
+      case "reel": {
+        const caption = String(attachment.payload?.title ?? "").replace(/\s+/g, " ").replace(/[\[\]"]/g, "").trim().slice(0, 300);
+        return { type: "text", text: caption ? `[Shared reel: "${caption}"]` : "[Shared reel]" };
+      }
       case "story_mention":
         return { type: "text", text: "[Story mention]", storyMention: { url: attachment.payload?.url ?? null } };
       default:
@@ -226,6 +233,20 @@ function extractInstagramContent(message: any): NormalizedInboundMessage["conten
 
 export const instagramOutboundAdapter: OutboundAdapter = {
   channel: "INSTAGRAM",
+
+  async sendTypingIndicator(credentials, _accountExternalId, recipientId): Promise<boolean> {
+    try {
+      await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        { recipient: { id: recipientId }, sender_action: "typing_on" },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" }, timeout: 3000 },
+      );
+      return true;
+    } catch (err: any) {
+      console.warn("[instagram] typing indicator failed:", err?.response?.data?.error?.code ?? err?.message);
+      return false;
+    }
+  },
 
   async sendTextMessage(
     credentials: ChannelCredentials,

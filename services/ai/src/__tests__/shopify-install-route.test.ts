@@ -19,6 +19,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
 import crypto from "crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 vi.hoisted(() => {
   process.env.NODE_ENV = "test";
@@ -50,6 +52,21 @@ const H = vi.hoisted(() => {
     settings: new Map<string, string | null>(),
     /** Which workspace holds a shop, for the billing return. */
     owner: { current: null as { tenantId: string; connectionId: string; status: string } | null },
+    /** Is GOTCHA Core paid (the claim's own rule)? */
+    corePaid: { yes: true },
+    /** Billing's answer to the link: an outcome, null (unreachable), or "taken" (409). */
+    billing: { current: { connectionId: "cc-1", state: "PLAN_SELECTION_REQUIRED", grandfathered: false, requiresPlanSelection: false, planSelectionUrl: null } as any },
+    billingCalls: [] as any[],
+    /** The workspace's own Shopify store as the claim prompt describes it (App Review 132211). */
+    current: { current: null as { shopDomain: string; status: "CONNECTED" | "DISCONNECTED" } | null },
+    dismissed: [] as any[],
+    /** Replace retirements, in call order with the billing calls (App Review 132211). */
+    order: [] as string[],
+    retired: [] as any[],
+    /** The shop's per-merchant custom app (2026-11-22), when set. */
+    customApp: { current: null as any },
+    customOutcomes: [] as string[],
+    installedCustom: [] as string[],
   };
 });
 
@@ -64,18 +81,38 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
     },
     resolveTenant: (req: any, _res: any, next: any) => { req.tenantId = H.tenantId.current; next(); },
     requireActiveTenant: () => (_req: any, _res: any, next: any) => next(),
+    requireCoreForShopifyConnect: () => (_req: any, res: any, next: any) =>
+      H.corePaid.yes ? next() : res.status(402).json({ error: "core_plan_required", scope: "gotcha_core", billedBy: "gotcha" }),
     requireOnboardingOrActiveTenant: () => (_req: any, _res: any, next: any) => next(),
     requirePermission: () => (_req: any, res: any, next: any) =>
       H.permission.granted ? next() : res.status(403).json({ error: "forbidden" }),
     readDurableSetting: async (t: string, k: string) => H.settings.get(`${t}|${k}`) ?? null,
     writeDurableSetting: async (t: string, k: string, v: string | null) => { H.settings.set(`${t}|${k}`, v); },
+    coreAllowsShopifyConnect: async () => ({ allowed: H.corePaid.yes }),
+    verifyAppEntryForShop: async (q: any) => {
+      const r: any = await (actual as any).verifyAppEntryForShop(q);
+      return r.ok && H.customApp.current ? { ...r, app: H.customApp.current } : r;
+    },
   };
 });
+vi.mock("@chatcenter/shared/src/lib/shopify-custom-app", async (orig) => ({
+  ...(await orig<any>()),
+  customAppForShop: async () => H.customApp.current,
+  // A custom client id resolves only while its app is on record; any other id is the official app.
+  appForClientId: async (id: string) => (H.customApp.current && H.customApp.current.clientId === id ? H.customApp.current : String(id).startsWith("custom") ? null : { kind: "official", clientId: id, clientSecret: "x" }),
+  readCustomAppRecord: async () => null,
+}));
+vi.mock("../services/shopify-custom-app-billing.service", () => ({
+  customAppBillingOutcome: async (t: string) => { H.customOutcomes.push(t); return { state: "CUSTOM_APP_GRANTED", requiresPlanSelection: false, planSelectionUrl: null, grandfathered: false, connectionId: null }; },
+  markCustomAppInstalled: async (t: string) => { H.installedCustom.push(t); },
+}));
 
 // The intent/pending store is exercised for its CONTRACT (single use, opaque
 // handle, no token to the browser), not for its Redis wiring.
 vi.mock("../services/shopify-install-intent.service", () => ({
   INSTALL_INTENT_COOKIE: "gotcha_shopify_intent",
+  // The app that issued the pending token: unknown in these tests unless set (the shop's record decides, as before).
+  peekPendingAppClientId: async (h: string) => H.pendings.get(h)?.credentials?.appClientId ?? null,
   INSTALL_INTENT_TTL_SECONDS: 1800,
   PENDING_INSTALL_COOKIE: "gotcha_shopify_pending",
   // Real cookie writes, so the tests assert the header the browser actually
@@ -110,7 +147,25 @@ vi.mock("../services/shopify-install-intent.service", () => ({
     H.pendings.delete(h);
     return v;
   }),
+  peekPendingAccessToken: vi.fn(async (h: any) => H.pendings.get(h)?.credentials?.accessToken ?? null),
+  discardPendingConnection: vi.fn(async (h: any) => { H.dismissed.push(h); H.pendings.delete(h); }),
+  PENDING_CONNECTION_TTL_SECONDS: 7200,
 }));
+
+// Billing's link, as the bridge reports it. The real class, so the route's
+// instanceof check is the one under test.
+vi.mock("../services/shopify-billing-bridge.service", async (importOriginal) => {
+  const actual = (await importOriginal()) as any;
+  return {
+    ...actual,
+    resolveShopifyBillingOutcome: vi.fn(async (input: any) => {
+      H.billingCalls.push(input);
+      H.order.push("billing");
+      if (H.billing.current === "taken") throw new actual.CrossTenantShopError("held elsewhere");
+      return H.billing.current;
+    }),
+  };
+});
 
 vi.mock("../services/shopify-connection-link.service", () => ({
   SHOPIFY_OAUTH_SCOPES: "read_orders,read_products",
@@ -124,6 +179,12 @@ vi.mock("../services/shopify-connection-link.service", () => ({
   // multiple-store cases override H.replacing.
   pendingStoreReplacement: vi.fn(async () => H.replacing.current),
   findShopOwner: vi.fn(async () => H.owner.current),
+  shopHeldElsewhere: (owner: any, tenantId: string) => !!owner && owner.tenantId !== tenantId && owner.status !== "DISCONNECTED",
+  currentStoreOf: vi.fn(async () => H.current.current),
+}));
+
+vi.mock("../services/shopify-store-replace.service", () => ({
+  retireReplacedStore: vi.fn(async (input: any) => { H.retired.push(input); H.order.push("retire"); return { shopDomain: input.shopDomain, shopify: null, outcome: "x" }; }),
 }));
 
 import router from "../routes/shopify-install";
@@ -162,6 +223,14 @@ function entryQuery(over: Record<string, string> = {}, atMs = Date.now()): strin
 
 beforeEach(() => {
   vi.clearAllMocks();
+  H.current.current = null;
+  H.dismissed = [];
+  H.order = [];
+  H.retired = [];
+  H.customApp.current = null;
+  H.customOutcomes = [];
+  H.installedCustom = [];
+  H.corePaid.yes = true;
   H.permission.granted = true;
   H.tenantId.current = "tenant-A";
   H.authed.yes = true;
@@ -170,6 +239,9 @@ beforeEach(() => {
   H.linkCalls.length = 0;
   H.linkResult.current = { ok: true, connectionId: "conn-1", reconnected: false };
   H.replacing.current = null;
+  H.owner.current = null;
+  H.billingCalls.length = 0;
+  H.billing.current = { connectionId: "cc-1", state: "PLAN_SELECTION_REQUIRED", grandfathered: false, requiresPlanSelection: false, planSelectionUrl: null };
   process.env.SHOPIFY_APP_HANDLE = "gotcha";
   // Both split variables start clear so a case that sets one is testing that
   // one. `SHOPIFY_APP_HANDLE` above remains the compatibility fallback.
@@ -183,7 +255,7 @@ beforeEach(() => {
 
 // 2026-10-09: a refused install lands on the v2 studio with the same code it
 // always carried; v1's /settings/business-systems never read the param.
-const INSTALL_REFUSED = "https://app.gotcha.co.il/v2/studio/capabilities?system=shopify&error=invalid_request";
+const INSTALL_REFUSED = "https://app.gotcha.co.il/studio/capabilities?system=shopify&error=invalid_request";
 
 describe("GET /connectors/shopify/install/start", () => {
   it("returns a SHOPIFY-owned URL and never asks for a shop domain", async () => {
@@ -383,7 +455,7 @@ describe("GET /connectors/shopify/install (public)", () => {
     try {
       const res = await request(app()).get(`/api/connectors/shopify/install?${entryQuery()}`);
       expect(res.status).toBe(302);
-      expect(res.headers.location).toBe("https://app.gotcha.co.il/v2/studio/capabilities?system=shopify&error=not_configured");
+      expect(res.headers.location).toBe("https://app.gotcha.co.il/studio/capabilities?system=shopify&error=not_configured");
     } finally {
       process.env.SHOPIFY_REDIRECT_URI = saved;
     }
@@ -730,7 +802,9 @@ describe("shopify install claim", () => {
     // An explicit key allow-list rather than a shape snapshot: the point is
     // that nothing SENSITIVE creeps in, and a new presentational field should
     // not have to weaken the guard to be added.
-    expect(Object.keys(res.body.data).sort()).toEqual(["recovered", "shopDomain"]);
+    // App Review 132211 (2026-11-22) added what the prompt may offer: the action, the workspace's own
+    // current store and when this approval lapses. Still no token and no handle.
+    expect(Object.keys(res.body.data).sort()).toEqual(["action", "current", "expiresAt", "recovered", "shopDomain"]);
     expect(res.body.data.shopDomain).toBe(SHOP);
     expect(JSON.stringify(res.body)).not.toContain("shpat_secret");
     // The HANDLE is the key to the stored access token, so it must not be
@@ -781,6 +855,54 @@ describe("shopify install claim", () => {
     expect(JSON.stringify(res.body)).not.toContain("tenant-Z");
   });
 
+  // ── 2026-10-29: billing refused, the claim said 200, ai said Connected ──
+  const claim = () => request(app()).post("/api/connectors/shopify/install/claim").send({ handle: PENDING });
+
+  it("billing refuses (held live elsewhere): 409 with the handle unspent, ai never written", async () => {
+    H.billing.current = "taken";
+    const res = await claim();
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ error: "shop_connected_to_another_workspace", data: { handle: PENDING } });
+    expect(H.linkCalls).toHaveLength(0);
+    expect(H.pendings.has(PENDING)).toBe(true);
+  });
+
+  it("billing unreachable: 503 billing_link_failed, handle unspent, ai never written; a retry then succeeds", async () => {
+    H.billing.current = null;
+    const res = await claim();
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ error: "billing_link_failed", data: { handle: PENDING } });
+    expect(H.linkCalls).toHaveLength(0);
+    expect(H.pendings.has(PENDING)).toBe(true);
+
+    H.billing.current = { connectionId: "cc-1", state: "ACTIVE", grandfathered: false, requiresPlanSelection: false, planSelectionUrl: null };
+    const again = await claim();
+    expect(again.status).toBe(200);
+    expect(again.body.data.billingState).toBe("ACTIVE");
+    expect(H.linkCalls).toHaveLength(1);
+  });
+
+  it("a LIVE ai row in another workspace refuses before billing is even asked", async () => {
+    H.owner.current = { tenantId: "tenant-Z", connectionId: "ti-z", status: "CONNECTED" };
+    const res = await claim();
+    expect([res.status, res.body.error]).toEqual([409, "shop_connected_to_another_workspace"]);
+    expect(H.billingCalls).toHaveLength(0);
+    expect(H.linkCalls).toHaveLength(0);
+  });
+
+  it("a DISCONNECTED ai row in another workspace does not block", async () => {
+    H.owner.current = { tenantId: "tenant-Z", connectionId: "ti-z", status: "DISCONNECTED" };
+    const res = await claim();
+    expect(res.status).toBe(200);
+    expect(H.billingCalls).toHaveLength(1);
+    expect(H.linkCalls).toHaveLength(1);
+  });
+
+  it("billing is linked with the pending token for the CALLER's workspace, before ai", async () => {
+    await claim();
+    expect(H.billingCalls[0]).toMatchObject({ tenantId: "tenant-A", accessToken: expect.any(String), acquisitionSource: "app_store" });
+  });
+
   it("requires authentication and re-checks the connect permission on the CLAIMANT", async () => {
     H.authed.yes = false;
     expect(
@@ -821,12 +943,13 @@ describe("GET /connectors/shopify/billing/return", () => {
     expect(H.settings.get("tenant-A|shopify.returnFlow")).toBeNull();
   });
 
-  it("★ a v2 workspace's return lands in /v2 to verify there", async () => {
+  it("★ a v2 workspace's return lands in the app to verify there (at the root since 2026-10-21)", async () => {
     H.owner.current = { tenantId: "tenant-A", connectionId: "c1", status: "CONNECTED" };
     H.settings.set("tenant-A|shopify.returnFlow", "redesign_studio");
     const r = await ret(`plan_handle=pro&shop=${SHOP}`);
     expect(r.status).toBe(302);
-    expect(r.headers.location).toMatch(/\/v2\/studio\/capabilities\?system=shopify&billing=verify&shop=urban-supply-dev\.myshopify\.com$/);
+    expect(r.headers.location).toMatch(/[^2]\/studio\/capabilities\?system=shopify&billing=verify&shop=urban-supply-dev\.myshopify\.com$/);
+    expect(r.headers.location).not.toContain("/v2/");
   });
 
   it("★ everyone else gets today's page, with Shopify's query passed through untouched", async () => {
@@ -835,8 +958,300 @@ describe("GET /connectors/shopify/billing/return", () => {
     expect(r.headers.location).toMatch(new RegExp(`/integrations/shopify/billing/complete\\?plan_handle=pro&shop=${SHOP.replace(/\./g, "\\.")}$`));
   });
 
+  it("★ an onboarding start is remembered and its billing return lands on the systems step", async () => {
+    await request(app()).get("/api/connectors/shopify/install/start?flow=onboarding_systems");
+    expect(H.settings.get("tenant-A|shopify.returnFlow")).toBe("onboarding_systems");
+    H.owner.current = { tenantId: "tenant-A", connectionId: "c1", status: "CONNECTED" };
+    const r = await ret(`plan_handle=pro&shop=${SHOP}`);
+    expect(r.headers.location).toMatch(/\/onboarding\/systems\?system=shopify&billing=verify&shop=urban-supply-dev\.myshopify\.com$/);
+  });
+
   it("an unknown shop, or no shop, gets today's page - never a guess", async () => {
     expect((await ret(`plan_handle=pro&shop=nobody.myshopify.com`)).headers.location).toContain("/integrations/shopify/billing/complete?");
     expect((await ret(`plan_handle=pro`)).headers.location).toContain("/integrations/shopify/billing/complete?plan_handle=pro");
+  });
+});
+
+describe("a store connects only after GOTCHA Core is paid (split billing 2026-10-28)", () => {
+  it("install/start and the claim refuse core_plan_required, scoped to Core, before anything is created", async () => {
+    H.corePaid.yes = false;
+    const start = await request(app()).get("/api/connectors/shopify/install/start");
+    expect(start.status).toBe(402);
+    expect(start.body).toMatchObject({ error: "core_plan_required", scope: "gotcha_core", billedBy: "gotcha" });
+    expect(H.intents.size).toBe(0);
+    const claim = await request(app()).post("/api/connectors/shopify/install/claim").send({ handle: "anything" });
+    expect(claim.status).toBe(402);
+    expect(claim.body.error).toBe("core_plan_required");
+    expect(H.linkCalls).toHaveLength(0);
+  });
+  it("wired on both routes", () => {
+    const src = readFileSync(join(__dirname, "../routes/shopify-install.ts"), "utf8");
+    expect(src.match(/requireCoreForShopifyConnect\(\),/g)?.length).toBe(2);
+    expect(src).not.toContain("requireActiveTenant()");
+  });
+});
+
+describe("App Review 132211: the claim prompt from any page, and Not now (2026-11-22)", () => {
+  const P = "p".repeat(64);
+  const C = "gotcha_shopify_pending";
+  const NEW = "random-randomizer.myshopify.com";
+  const pending = () => request(app()).get("/api/connectors/shopify/install/pending").set("Cookie", `${C}=${P}`);
+  beforeEach(() => {
+    H.owner.current = null;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new" } });
+  });
+
+  it("★ an empty workspace: attach, with when it lapses, nothing about another store", async () => {
+    const r = await pending();
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ shopDomain: NEW, action: "attach", current: null });
+    expect(r.body.data.blockedReason).toBeUndefined();
+    expect(Date.parse(r.body.data.expiresAt) - Date.now()).toBeGreaterThan(7190_000);
+    expect(JSON.stringify(r.body)).not.toMatch(/shpat_|pppp/);
+  });
+
+  it("★ the old store uninstalled (DISCONNECTED): attach directly, the old one named", async () => {
+    H.current.current = { shopDomain: "app-review-old.myshopify.com", status: "DISCONNECTED" };
+    const r = await pending();
+    expect(r.body.data).toMatchObject({ action: "attach", current: { shopDomain: "app-review-old.myshopify.com", status: "DISCONNECTED" } });
+  });
+
+  it("★ another store connected: replace, the current one named", async () => {
+    H.current.current = { shopDomain: "app-review-old.myshopify.com", status: "CONNECTED" };
+    const r = await pending();
+    expect(r.body.data).toMatchObject({ action: "replace", current: { shopDomain: "app-review-old.myshopify.com", status: "CONNECTED" } });
+  });
+
+  it("the same store coming back: attach, no current", async () => {
+    H.current.current = { shopDomain: NEW, status: "CONNECTED" };
+    const r = await pending();
+    expect(r.body.data).toMatchObject({ action: "attach", current: null });
+  });
+
+  it("blocked before a claim would refuse: Core unpaid, or the store held by another workspace", async () => {
+    H.corePaid.yes = false;
+    expect((await pending()).body.data).toMatchObject({ action: "blocked", blockedReason: "core_plan_required" });
+    H.corePaid.yes = true;
+    H.owner.current = { tenantId: "tenant-B", connectionId: "c9", status: "CONNECTED" };
+    expect((await pending()).body.data).toMatchObject({ action: "blocked", blockedReason: "held_by_other_workspace" });
+    H.owner.current = { tenantId: "tenant-B", connectionId: "c9", status: "DISCONNECTED" };
+    expect((await pending()).body.data).toMatchObject({ action: "attach" });
+  });
+
+  it("★ Not now: the parked install is dropped and the cookie cleared; nothing else is called", async () => {
+    const r = await request(app()).post("/api/connectors/shopify/install/pending/dismiss").set("Cookie", `${C}=${P}`).send({});
+    expect(r.status).toBe(204);
+    expect(H.dismissed).toEqual([P]);
+    expect(String(r.headers["set-cookie"] ?? "")).toMatch(/gotcha_shopify_pending=;.*(Expires=Thu, 01 Jan 1970|Max-Age=0)/);
+    expect(H.linkCalls).toEqual([]);
+    expect(H.billingCalls).toEqual([]);
+    expect((await pending()).status).toBe(404);
+  });
+
+  it("Not now needs the same sign-in and permission as the claim", async () => {
+    H.permission.granted = false;
+    expect((await request(app()).post("/api/connectors/shopify/install/pending/dismiss").set("Cookie", `${C}=${P}`)).status).toBe(403);
+    H.permission.granted = true;
+    H.authed.yes = false;
+    expect((await request(app()).post("/api/connectors/shopify/install/pending/dismiss").set("Cookie", `${C}=${P}`)).status).toBe(401);
+    expect(H.dismissed).toEqual([]);
+  });
+});
+
+describe("App Review 132211: Replace retires the old store before the new one is billed and attached", () => {
+  const P = "p".repeat(64);
+  const C = "gotcha_shopify_pending";
+  const NEW = "random-randomizer.myshopify.com";
+  const OLD = "app-review-old.myshopify.com";
+  const claim = (body: any = {}) => request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send(body);
+  beforeEach(() => {
+    H.owner.current = null;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new" } });
+  });
+
+  it("★ a connected old store, Replace confirmed: retired (at Shopify too) first, then billing, then the new store linked", async () => {
+    H.current.current = { shopDomain: OLD, status: "CONNECTED" };
+    H.replacing.current = OLD;
+    const r = await claim({ replace: true });
+    expect(r.status).toBe(200);
+    expect(H.retired).toEqual([{ tenantId: "tenant-A", shopDomain: OLD, connected: true }]);
+    expect(H.order).toEqual(["retire", "billing"]);
+    expect(H.linkCalls[0]).toMatchObject({ shopDomain: NEW, tenantId: "tenant-A" });
+  });
+
+  it("★ Replace not confirmed: 409 with both stores, nothing retired, the approval kept", async () => {
+    H.current.current = { shopDomain: OLD, status: "CONNECTED" };
+    H.replacing.current = OLD;
+    const r = await claim({});
+    expect(r.status).toBe(409);
+    expect(r.body.data).toMatchObject({ currentShopDomain: OLD, incomingShopDomain: NEW });
+    expect(H.retired).toEqual([]);
+    expect(H.billingCalls).toEqual([]);
+    expect(H.pendings.has(P)).toBe(true);
+  });
+
+  it("★ the old store already uninstalled: its leftovers cleared (nothing asked of Shopify), then attached", async () => {
+    H.current.current = { shopDomain: OLD, status: "DISCONNECTED" };
+    const r = await claim({});
+    expect(r.status).toBe(200);
+    expect(H.retired).toEqual([{ tenantId: "tenant-A", shopDomain: OLD, connected: false }]);
+    expect(H.order).toEqual(["retire", "billing"]);
+  });
+
+  it("an empty workspace, or the same store again: nothing retired", async () => {
+    expect((await claim({})).status).toBe(200);
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new" } });
+    H.current.current = { shopDomain: NEW, status: "CONNECTED" };
+    expect((await claim({ replace: true })).status).toBe(200);
+    expect(H.retired).toEqual([]);
+  });
+
+  it("★ the new store held by another workspace: refused before anything of the old store is touched", async () => {
+    H.current.current = { shopDomain: OLD, status: "CONNECTED" };
+    H.replacing.current = OLD;
+    H.owner.current = { tenantId: "tenant-B", connectionId: "c9", status: "CONNECTED" };
+    const r = await claim({ replace: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("shop_connected_to_another_workspace");
+    expect(H.retired).toEqual([]);
+  });
+
+  it("a connected old store is never retired without the person's Replace, even if the earlier question missed it", async () => {
+    // The two reads disagree (a store connected between them): the retirement keeps its own guard.
+    H.current.current = { shopDomain: OLD, status: "CONNECTED" };
+    H.replacing.current = null;
+    await claim({});
+    expect(H.retired).toEqual([]);
+  });
+
+  it("Core unpaid: refused before anything", async () => {
+    H.current.current = { shopDomain: OLD, status: "CONNECTED" };
+    H.replacing.current = OLD;
+    H.corePaid.yes = false;
+    expect((await claim({ replace: true })).status).toBe(402);
+    expect(H.retired).toEqual([]);
+  });
+});
+
+describe("App Review 132211: Connect and Reconnect work before the listing is live (F)", () => {
+  const OLD = "app-review-old.myshopify.com";
+  const start = () => request(app()).get("/api/connectors/shopify/install/start");
+
+  it("★ a store this workspace holds (connected, error or uninstalled): Shopify's authorize page for THAT store, with a signed-in state", async () => {
+    for (const status of ["CONNECTED", "DISCONNECTED"] as const) {
+      H.current.current = { shopDomain: OLD, status };
+      const res = await start();
+      expect(res.status).toBe(200);
+      expect(res.body.mode).toBe("reconnect");
+      const u = new URL(res.body.url);
+      expect(u.origin).toBe(`https://${OLD}`);
+      expect(u.pathname).toBe("/admin/oauth/authorize");
+      expect(u.searchParams.get("client_id")).toBe("core-client-id");
+      expect(u.searchParams.get("state")).toBeTruthy();
+      // An intent was minted for this workspace, so the callback links it back here.
+      expect(H.intents.get("i".repeat(64))).toMatchObject({ tenantId: "tenant-A" });
+      // The state itself names this workspace as a signed-in install of THAT store.
+      const claims = JSON.parse(Buffer.from(String(u.searchParams.get("state")).split(".")[1]!, "base64url").toString());
+      expect(claims).toMatchObject({ tenantId: "tenant-A", provider: "shopify", shop: OLD, hasIntent: true, intentHandle: "i".repeat(64) });
+    }
+  });
+
+  it("★ no store yet: the Partner Dashboard install link when one is set, never a shop prompt", async () => {
+    vi.stubEnv("SHOPIFY_INSTALL_LINK_URL", "https://admin.shopify.com/oauth/install?client_id=core-client-id");
+    const res = await start();
+    expect(res.body).toEqual({ url: "https://admin.shopify.com/oauth/install?client_id=core-client-id", mode: "install_link" });
+    vi.unstubAllEnvs();
+  });
+
+  it("an install link that is not an https Shopify URL is ignored", async () => {
+    for (const bad of ["http://admin.shopify.com/x", "https://evil.example/oauth", "not a url"]) {
+      vi.stubEnv("SHOPIFY_INSTALL_LINK_URL", bad);
+      expect((await start()).body).toEqual({ url: null, mode: "not_published" });
+    }
+    vi.unstubAllEnvs();
+  });
+
+  it("no store and no link: the honest not_published, as before", async () => {
+    expect((await start()).body).toEqual({ url: null, mode: "not_published" });
+  });
+});
+
+describe("App Review 132211: opening the app from Shopify for an owned store lands in the app", () => {
+  it("★ a store a workspace holds CONNECTED: into the app, no anonymous OAuth, nothing parked", async () => {
+    H.owner.current = { tenantId: "tenant-A", connectionId: "c1", status: "CONNECTED" };
+    const res = await request(app()).get(`/api/connectors/shopify/install?${entryQuery()}`);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe("https://app.gotcha.co.il/studio/capabilities?system=shopify");
+  });
+
+  it("a store that needs authorizing again (ERROR, DISCONNECTED) or no owner: OAuth as before", async () => {
+    for (const owner of [{ tenantId: "tenant-A", connectionId: "c1", status: "ERROR" }, { tenantId: "tenant-A", connectionId: "c1", status: "DISCONNECTED" }, null]) {
+      H.owner.current = owner as any;
+      const res = await request(app()).get(`/api/connectors/shopify/install?${entryQuery()}`);
+      expect(res.headers.location).toContain("/admin/oauth/authorize");
+    }
+  });
+
+  it("a signed-in Connect (an intent) always goes through OAuth", async () => {
+    H.owner.current = { tenantId: "tenant-A", connectionId: "c1", status: "CONNECTED" };
+    H.intents.set("i".repeat(64), { tenantId: "tenant-A" });
+    const res = await request(app()).get(`/api/connectors/shopify/install?${entryQuery()}`).set("Cookie", `gotcha_shopify_intent=${"i".repeat(64)}`);
+    expect(res.headers.location).toContain("/admin/oauth/authorize");
+  });
+});
+
+describe("a per-merchant custom app (2026-11-22): the install entry and the claim", () => {
+  const CUSTOM = { kind: "custom", clientId: "custom_client_1", clientSecret: "custom-secret", tenantId: "tenant-A" };
+  const P = "p".repeat(64);
+  const C = "gotcha_shopify_pending";
+  const NEW = "random-randomizer.myshopify.com";
+
+  it("★ the launch signed by the custom app: authorize through that app's client id", async () => {
+    H.customApp.current = CUSTOM;
+    const res = await request(app()).get(`/api/connectors/shopify/install?${entryQuery()}`);
+    const loc = new URL(res.headers.location);
+    expect(loc.pathname).toBe("/admin/oauth/authorize");
+    expect(loc.searchParams.get("client_id")).toBe("custom_client_1");
+    const claims = JSON.parse(Buffer.from(String(loc.searchParams.get("state")).split(".")[1]!, "base64url").toString());
+    expect(claims).toMatchObject({ appClientId: "custom_client_1" });
+  });
+
+  it("★ the claim: no Shopify Billing, GOTCHA's grant, the record installed", async () => {
+    H.customApp.current = CUSTOM;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new", appClientId: "custom_client_1" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(r.status).toBe(200);
+    expect(H.billingCalls).toEqual([]);
+    expect(H.customOutcomes).toEqual(["tenant-A"]);
+    expect(H.installedCustom).toEqual(["tenant-A"]);
+    expect(r.body.data).toMatchObject({ billingState: "CUSTOM_APP_GRANTED", planSelectionUrl: null });
+  });
+
+  it("★ audit F gap 3: a shop with a custom app on record that installed the PUBLIC app is a public install", async () => {
+    H.customApp.current = CUSTOM;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new", appClientId: "official_client" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(H.customOutcomes).toEqual([]);
+    expect(H.installedCustom).toEqual([]);
+    expect(r.body?.data?.billingState).not.toBe("CUSTOM_APP_GRANTED");
+  });
+
+  it("★ audit F gap 3: a token from a custom app no longer on record is refused, nothing spent", async () => {
+    H.customApp.current = null;
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new", appClientId: "custom_revoked_9" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("unknown_app");
+    expect(H.linkCalls).toEqual([]);
+  });
+
+  it("★ a custom app made for another workspace cannot be claimed here, and nothing is spent", async () => {
+    H.customApp.current = { ...CUSTOM, tenantId: "tenant-B" };
+    H.pendings.set(P, { shopDomain: NEW, credentials: { accessToken: "shpat_new" } });
+    const r = await request(app()).post("/api/connectors/shopify/install/claim").set("Cookie", `${C}=${P}`).send({});
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("custom_app_for_another_workspace");
+    expect(H.linkCalls).toEqual([]);
+    expect(H.pendings.has(P)).toBe(true);
   });
 });

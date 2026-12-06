@@ -1,3 +1,7 @@
+// The old inline path and no relevance call, as these tests were written for (v3 and labelling became every
+// tenant's default on 2026-11-29; the switch itself is tested in v3-turn.test.ts and relevance-inline.test.ts).
+process.env.ENGINE_V3_EXCLUDE ??= "*";
+process.env.RELEVANCE_CLASSIFY_EXCLUDE ??= "*";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 /**
@@ -36,7 +40,17 @@ const { isInboundExcluded, prisma, publishEvent } = vi.hoisted(() => ({
 
 prismaRef.current = prisma;
 
+// Whether an echo is the app's automatic message is whatsapp-app-auto-echo.test's; here a person wrote.
+vi.mock("../services/auto-echo.service", () => ({
+  awaitInboundNear: async () => null,
+  personWroteBefore: async () => true,
+  AUTO_ECHO_SOURCE: "whatsapp_business_app_auto",
+  AUTO_ECHO_WAIT_MS: 8_000,
+  AUTO_ECHO_WAIT_EXISTING_MS: 3_000,
+}));
 vi.mock("@chatcenter/shared", () => ({
+  // One-member workspaces (sole-member.ts): two or more members here, nothing assigned.
+  assignSoleMemberOnHandoff: async () => null,
   // The uploads write probe runs at module load. Stubbed as writable so these
   // tests exercise their own subject rather than the storage check.
   probeUploadsDir: () => ({ ok: true, dir: "/tmp/uploads" }),
@@ -168,5 +182,24 @@ describe("an excluded number on the business-app echo path", () => {
     await processOutboundEcho(ECHO_JOB);
 
     expect(prisma.message.create).toHaveBeenCalled();
+  });
+});
+
+describe("a workspace awaiting its first payment answers no one (onboarding v2, 2026-10-23)", () => {
+  // Go-live sets a PENDING_PAYMENT workspace up in full - employee, routing,
+  // knowledge - and leaves the status for the payment to change. This gate is
+  // what keeps that ready employee silent until then: the message is dropped
+  // before any row exists, so no AI call and no reply can follow.
+  it.each(["PENDING_PAYMENT", "PENDING_ONBOARDING", "SUSPENDED"])("%s: nothing is created and the AI is never asked", async (status) => {
+    prisma.tenant.findUnique.mockResolvedValue({ status });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    await dispatch(INBOUND_JOB);
+
+    expect(prisma.conversation.create).not.toHaveBeenCalled();
+    expect(prisma.message.create).not.toHaveBeenCalled();
+    expect(publishEvent).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });

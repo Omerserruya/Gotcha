@@ -17,6 +17,7 @@ import heNavigation from '@/i18n/messages/he/navigation.json';
 import heMessages from '@/i18n/messages/he/inbox.json';
 
 import { ConversationList } from './ConversationList';
+import inboxStyles from './Inbox.module.css';
 import { QUEUE_CHANNEL_FILTERS } from './inbox-views';
 
 /* Every chip there is: a workspace with every channel connected. */
@@ -240,6 +241,16 @@ describe('★★ what the row actually says about the customer', () => {
     expect(screen.queryByText(/someone/i)).toBeNull();
   });
 
+  it('★★ no name: the number the conversation is on, as a person reads it (prod 2026-11-17)', async () => {
+    await show([
+      row({ customerName: null, customerExternalId: '972521234567', channel: 'WHATSAPP' }),
+    ]);
+    const handle = screen.getByTestId('customer-handle');
+    expect(handle).toHaveTextContent('052-123-4567');
+    expect(handle).toHaveAttribute('dir', 'ltr');
+    expect(screen.queryByText(/someone/i)).toBeNull();
+  });
+
   it('★ still says "Someone" when the platform really sends no name', async () => {
     // `customerName` is nullable on the model. An unnamed customer is a real
     // state and the fallback is for that, not for a contract mistake.
@@ -354,6 +365,23 @@ describe('★ waiting time, and the row that has none', () => {
   it('an empty queue says nothing is waiting', async () => {
     await show([]);
     expect(screen.getByTestId('queue-empty')).toHaveTextContent(/nothing is waiting/i);
+  });
+
+  it('★ the empty and unread lines sit at the rows’ inset, never on the panel’s edge', async () => {
+    // Dev, 2026-11-18: "שום דבר לא ממתין." flush against the panel's edge read as clipped.
+    const rule = readFileSync('src/features/inbox/Inbox.module.css', 'utf8').match(
+      /\.listNote \{([^}]*)\}/,
+    )?.[1];
+    expect(rule).toMatch(/padding-inline:\s*var\(--space-16\)/);
+    await show([]);
+    expect(screen.getByTestId('queue-empty')).toHaveClass(inboxStyles.listNote!);
+  });
+
+  it('★ so does the unread line', async () => {
+    await show(null);
+    expect(within(screen.getByTestId('queue-unavailable')).getByText(/couldn't read/i)).toHaveClass(
+      inboxStyles.listNote!,
+    );
   });
 });
 
@@ -513,6 +541,20 @@ describe('⚠⚠ the row the design draws, and the line it exists for', () => {
       }),
     );
     expect(screen.getByTestId('preview-c1')).toHaveTextContent("My package still hasn't arrived");
+  });
+
+  it('★★ never the raw "[unsupported message]": the short line (Supervisior, 2026-11-17)', async () => {
+    render(
+      await ConversationList({
+        rows: [row({ lastMessageBody: '[unsupported message]', lastMessageType: 'text' })],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+      }),
+    );
+    const preview = screen.getByTestId('preview-c1');
+    expect(preview).toHaveTextContent(messages.stream.quote.kind.undelivered);
+    expect(preview).not.toHaveTextContent('[unsupported message]');
   });
 
   it('⚠ keeps an EMPTY line when there is no body - no text invented', async () => {
@@ -789,6 +831,61 @@ describe('⚠⚠ two tags on real data, not six where four are fiction', () => {
     expect(screen.getByTestId('tag-flow-c1')).toBeInTheDocument();
     expect(screen.queryByTestId('tag-flow-c2')).toBeNull();
     expect(screen.queryByTestId('tag-flow-c3')).toBeNull();
+  });
+
+  it('★★ prod 2026-11-16: the AI paused on an approval says so; a sandbox chat renders without a tag', async () => {
+    render(
+      await ConversationList({
+        rows: [
+          row({ id: 'c1', handledBy: 'awaiting_approval' }),
+          row({ id: 'c2', handledBy: 'sandbox' }),
+        ],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+      }),
+    );
+    expect(screen.getByTestId('tag-approval-c1')).toHaveTextContent('Waiting for approval');
+    expect(screen.queryByTestId('tag-approval-c2')).toBeNull();
+    expect(screen.queryByTestId('tag-flow-c2')).toBeNull();
+  });
+
+  it('★★ two numbers: the row names which one, "WhatsApp · Gotcha"; one number: no tag', async () => {
+    render(
+      await ConversationList({
+        rows: [
+          row({
+            id: 'c1',
+            channel: 'WHATSAPP',
+            channelAccount: {
+              id: 'ch1',
+              channel: 'WHATSAPP',
+              displayName: 'Gotcha',
+              multipleOfChannel: true,
+            },
+          }),
+          row({
+            id: 'c2',
+            channel: 'WHATSAPP',
+            channelAccount: {
+              id: 'ch9',
+              channel: 'WHATSAPP',
+              displayName: 'Only',
+              multipleOfChannel: false,
+            },
+          }),
+          row({ id: 'c3', channel: 'WHATSAPP' }),
+        ],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+      }),
+    );
+    const tag = screen.getByTestId('tag-account-c1');
+    expect(tag).toHaveTextContent('WhatsApp · Gotcha');
+    expect(tag.querySelector('bdi')).toHaveTextContent('Gotcha');
+    expect(screen.queryByTestId('tag-account-c2')).toBeNull();
+    expect(screen.queryByTestId('tag-account-c3')).toBeNull();
   });
 });
 
@@ -1762,8 +1859,8 @@ describe('★★ I2 - the chips the page hands over are the row', () => {
   });
 });
 
-describe('★★ I4 - a row’s time by its age (Omer, 2026-10-13)', () => {
-  it('the time today, the weekday this week, the date before', async () => {
+describe('★★ I4 - a row’s time by its age (Omer, 2026-10-13; F1, 2026-11-09)', () => {
+  it('the time today, days ago this week, the date before', async () => {
     // NOW is Friday 25 September 2026, 15:00 in Jerusalem.
     render(
       await ConversationList({
@@ -1779,8 +1876,112 @@ describe('★★ I4 - a row’s time by its age (Omer, 2026-10-13)', () => {
       }),
     );
     expect(screen.getByTestId('time-today')).toHaveTextContent(/^13:46$/);
-    expect(screen.getByTestId('time-week')).toHaveTextContent(/^Tue$/);
+    expect(screen.getByTestId('time-week')).toHaveTextContent(/^3 days ago$/);
     expect(screen.getByTestId('time-old')).toHaveTextContent(/^01\.09$/);
     expect(screen.getByTestId('time-lastYear')).toHaveTextContent(/^30\.12\.25$/);
+  });
+
+  it('★ in Hebrew: אתמול, then לפני N ימים', async () => {
+    intl.locale = 'he';
+    try {
+      render(
+        await ConversationList({
+          rows: [
+            row({ id: 'yesterday', lastMessageAt: '2026-09-24T10:46:00.000Z' }),
+            row({ id: 'week', lastMessageAt: '2026-09-22T10:46:00.000Z' }),
+          ],
+          cap: 10,
+          now: NOW,
+          hasMore: false,
+        }),
+      );
+      expect(screen.getByTestId('time-yesterday')).toHaveTextContent(/^אתמול$/);
+      expect(screen.getByTestId('time-week')).toHaveTextContent(/^לפני 3 ימים$/);
+    } finally {
+      intl.locale = 'en';
+    }
+  });
+});
+
+describe('★★ not relevant, and which kind (INBOX_RELEVANCE, Omer 2026-11-17)', () => {
+  const tagged = (category: string, relevance: boolean) =>
+    ConversationList({
+      rows: [row({ relevance: { category } })],
+      cap: 10,
+      now: NOW,
+      hasMore: false,
+      relevance,
+    });
+
+  it.each([
+    ['personal', messages.relevance.tag.personal],
+    ['notice', messages.relevance.tag.notice],
+    ['marketing', messages.relevance.tag.marketing],
+    ['auto_reply', messages.relevance.tag.auto_reply],
+    ['internal', messages.relevance.tag.internal],
+  ])('★★ %s wears its type on the row', async (category, words) => {
+    render(await tagged(category, true));
+    expect(screen.getByTestId('tag-relevance-c1')).toHaveTextContent(words);
+  });
+
+  it('★★ a reply to our own message, business and unclear wear nothing (rule 3)', async () => {
+    for (const category of ['reply_to_outbound', 'business', 'unclear']) {
+      const { unmount } = render(await tagged(category, true));
+      expect(screen.queryByTestId('tag-relevance-c1'), category).toBeNull();
+      unmount();
+    }
+  });
+
+  it('★★ the flag off: no tag, whatever the platform says', async () => {
+    render(await tagged('personal', false));
+    expect(screen.queryByTestId('tag-relevance-c1')).toBeNull();
+  });
+});
+
+describe('★★ W1 (2026-11-22) - started on the website, continues on WhatsApp', () => {
+  it('★★ the badge draws both channels and says so', async () => {
+    await show([
+      row({
+        id: 'c9',
+        channel: 'WHATSAPP',
+        continuedFrom: { channel: 'WEBCHAT', conversationId: 'web1', at: '2026-11-22T10:00:00Z' },
+      }),
+    ]);
+    const badge = screen.getByTestId('channel-badge-c9');
+    expect(badge).toHaveAttribute('data-moved', '');
+    expect(badge.children).toHaveLength(2);
+    expect(badge.closest('[title]')).toHaveAttribute(
+      'title',
+      'Started on the website, continues on WhatsApp',
+    );
+  });
+
+  it('★ a conversation that did not move: one plate, its own channel', async () => {
+    await show([row({ id: 'c8', channel: 'WHATSAPP' })]);
+    const badge = screen.getByTestId('channel-badge-c8');
+    expect(badge).not.toHaveAttribute('data-moved');
+    expect(badge.children).toHaveLength(1);
+  });
+});
+
+describe('★★ swipe to delete on the list (2026-11-22): the route’s admins, never a thread from the website', () => {
+  const rows = () => [
+    row({ id: 'ordinary' }),
+    row({ id: 'moved', continuedFrom: { channel: 'WEBCHAT', conversationId: 'web1', at: null } }),
+  ];
+
+  it('★ an admin gets it on an ordinary row, never on a thread that moved from the website', async () => {
+    render(
+      await ConversationList({ rows: rows(), cap: 50, now: NOW, hasMore: false, role: 'ADMIN' }),
+    );
+    expect(screen.getByTestId('row-delete-ordinary')).toBeInTheDocument();
+    expect(screen.queryByTestId('row-delete-moved')).toBeNull();
+  });
+
+  it('⚠⚠ an agent (or an unread role) never gets it: the route would refuse', async () => {
+    render(
+      await ConversationList({ rows: rows(), cap: 50, now: NOW, hasMore: false, role: 'AGENT' }),
+    );
+    expect(screen.queryByTestId('row-delete-ordinary')).toBeNull();
   });
 });

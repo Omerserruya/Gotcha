@@ -9,7 +9,6 @@ import {
   PLATFORM_PERMISSIONS,
   validate,
   ensureIdentity,
-  publishEvent,
   crossTenantMiddleware,
   AI_MODEL_PRICING,
   resolveModelPricing,
@@ -20,31 +19,20 @@ import {
   type AiFeatureCategory,
   writeAudit,
   AuditAction,
-  seedTenantRbac,
-  ALL_LICENSE_KEYS,
   resolveTenantPlanAccess,
   resolveTenantPlanAccessBatch,
 } from "@chatcenter/shared";
-import { eraseTenant } from "../services/gdpr.service";
+import { eraseTenant, tenantDeletionRefusal } from "../services/gdpr.service";
 import { sendOnboardingEmail, sendPaidOnboardingEmail} from "../services/notification.service";
 import { createProvisioningRequest, runProvisioning, provisioningStatusForTenant } from "../services/billing-provisioning.service";
 import { scheduleOnboardingNudge, triggerNudgeNow } from "../services/nudge-engine.service";
 import { listOnboardingSnapshots, getOnboardingSnapshot } from "../services/onboarding-state.service";
-import { inviteUser, syncIdentityNameByUser, syncMembershipAccess, tenantAdminEntry } from "../services/invitation.service";
+import { InviteRefused, inviteUser, revokeUserAccess, syncIdentityNameByUser, syncMembershipAccess, tenantAdminEntry } from "../services/invitation.service";
 import { issueSetupLink } from "../services/setup-link.service";
+import { createTenantWithAdmin, LICENSE_DOMAINS } from "../services/tenant-creation.service";
+import { callBilling, callBillingGet } from "../lib/billing-internal";
 
 const router = Router();
-
-/**
- * The license domains a POC's feature areas are chosen from.
- *
- * Derived from the permission catalog, not listed, so a domain added to the
- * product cannot go missing here - and under default-ALLOW license semantics, a
- * missing domain is a GRANTED one.
- */
-const LICENSE_DOMAINS: string[] = Array.from(
-  new Set(ALL_LICENSE_KEYS.map((k) => k.split(":")[0] as string)),
-).sort();
 
 // System-admin routes legitimately need cross-tenant reads (list all
 // tenants, aggregate usage across tenants, create new tenant admins,
@@ -249,45 +237,6 @@ router.get("/tenants/:id", authenticate, requireSystemAdmin(), async (req: Reque
   }
 });
 
-const BILLING_SERVICE_URL = process.env.BILLING_SERVICE_URL || "http://billing:4009";
-
-/** Internal GET against the billing service. Never throws. */
-async function callBillingGet(path: string): Promise<{ ok: boolean; body: any }> {
-  try {
-    const res = await fetch(`${BILLING_SERVICE_URL}/api/internal/billing/${path}`, {
-      headers: { "X-Internal-Key": process.env.INTERNAL_SERVICE_KEY || "" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    return { ok: res.ok, body: await res.json().catch(() => ({})) };
-  } catch (err: any) {
-    return { ok: false, body: { error: "billing_unreachable", message: err?.message } };
-  }
-}
-
-/** One internal call to the billing service. Never throws; returns a verdict. */
-async function callBilling(
-  path: string,
-  body: Record<string, unknown>,
-): Promise<{ ok: boolean; body: any }> {
-  try {
-    const res = await fetch(`${BILLING_SERVICE_URL}/api/internal/billing/${path}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Internal-Key": process.env.INTERNAL_SERVICE_KEY || "",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const parsed = await res.json().catch(() => ({}));
-    return { ok: res.ok, body: parsed };
-  } catch (err: any) {
-    // A billing outage must not silently produce a tenant with no billing
-    // state, so this is reported as a failure rather than swallowed.
-    return { ok: false, body: { error: "billing_unreachable", message: err?.message } };
-  }
-}
-
 // ─── Create Tenant ───────────────────────────────────────────
 
 /**
@@ -369,6 +318,9 @@ export const createTenantSchema = z.object({
   slug: z.string().min(2).max(50).regex(/^[a-z0-9-]+$/, "Slug must be lowercase alphanumeric with hyphens"),
   adminEmail: z.string().email(),
   adminName: z.string().min(1),
+  // The workspace's language: its emails and its onboarding. "he" when absent,
+  // so a console without the field keeps working (2026-10-24).
+  locale: z.enum(["he", "en"]).default("he"),
   // Required. An organization without a commercial decision is the thing this
   // whole route now exists to prevent.
   billing: consoleBillingSchema,
@@ -376,175 +328,22 @@ export const createTenantSchema = z.object({
 
 router.post("/tenants", authenticate, requireSystemAdmin(), validate(createTenantSchema), async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name, slug, adminEmail, adminName, billing } = req.body;
-    const actorId = (req as any).user?.userId as string | undefined;
-
+    // Every step lives in createTenantWithAdmin, which the public sign-up
+    // shares. This route only says who is asking, and that the console's
+    // selection is a plan with a first charge date: POC is retired here
+    // (2026-12-05), refused before anything is created.
+    const { billing, ...who } = req.body;
     const refused = consoleBillingRefusal(billing);
     if (refused) {
       res.status(400).json({ error: "Invalid billing selection", code: refused });
       return;
     }
-    // Priced and checked BEFORE anything is created: a bad plan, date or discount fails while there is no tenant to
-    // roll back. The first charge date comes back as a date, and that date is what is stored and provisioned.
-    const check = await callBilling("console-quote", consoleTermsBody(billing));
-    if (!check.ok) {
-      const code = check.body?.code ?? check.body?.error ?? "validation_failed";
-      res.status(code === "billing_unreachable" ? 502 : 400).json({ error: "Invalid billing selection", code, ...(check.body?.max !== undefined ? { max: check.body.max } : {}) });
-      return;
-    }
-    const terms = check.body?.data ?? {};
-    void writeAudit({
-      tenantId: null as any, actorType: "user", actorId,
-      action: AuditAction.PAID_TENANT_PROVISIONING_REQUESTED,
-      targetType: "plan_version", targetId: billing.planVersionId,
-      metadata: { slug, interval: terms.interval, firstChargeAt: terms.firstChargeAt, monthlyCreditsOverride: billing.monthlyCreditsOverride ?? null, discount: billing.discount ?? null },
+    const outcome = await createTenantWithAdmin({
+      ...who,
+      billing: { ...consoleTermsBody(billing), mode: "CONSOLE_PLAN", commercialNote: billing.commercialNote },
+      actor: { type: "user", id: ((req as any).user?.userId as string | undefined) ?? null },
     });
-
-    // Check slug uniqueness
-    const existing = await prisma.tenant.findUnique({ where: { slug } });
-    if (existing) {
-      res.status(409).json({ error: "A tenant with this slug already exists", code: "slug_taken" });
-      return;
-    }
-
-    // Provision the identity BEFORE the transaction. Authentik is a remote
-    // system and cannot participate in a database transaction; doing it first
-    // means a failure here aborts cleanly with no tenant created, rather than
-    // leaving a tenant whose admin can never log in.
-    const identity = await ensureIdentity(adminEmail, adminName);
-
-    // Create tenant + admin membership + onboarding tracker in transaction.
-    // The Identity row is upserted first (outside the tx is fine - it is
-    // keyed by the immutable subject and safe to leave behind on rollback).
-    const localIdentity = await prisma.identity.upsert({
-      where: { authentikSubject: identity.subject },
-      update: {},
-      create: {
-        authentikSubject: identity.subject,
-        email: adminEmail.toLowerCase(),
-        name: adminName,
-      },
-    });
-
-    const result = await prisma.$transaction(async (tx) => {
-      const tenant = await tx.tenant.create({
-        // No card is needed before the first charge date (2026-12-05): no payment page in front of the account.
-        data: { name, slug, status: "PENDING_ADMIN_SETUP" },
-      });
-
-      const admin = await tx.user.create({
-        data: {
-          tenantId: tenant.id,
-          identityId: localIdentity.id,
-          email: adminEmail,
-          name: adminName,
-          role: "ADMIN",
-        },
-      });
-
-      // Initialize onboarding tracker
-      await tx.tenantOnboarding.create({
-        data: { tenantId: tenant.id, currentStep: "BUSINESS_PROFILE" },
-      });
-
-      return { tenant, admin };
-    });
-
-    // Seed the built-in TenantRole rows + the admin's role assignment so the
-    // Users page role picker and fine-grained permissions work from day one.
-    // Degrade-soft: the boot-time sweep re-covers any tenant this misses.
-    await seedTenantRbac(result.tenant.id).catch((err) =>
-      console.error("[system] rbac seed for new tenant failed:", err?.message),
-    );
-
-    void writeAudit({
-      tenantId: result.tenant.id, actorType: "user", actorId: (req as any).user?.userId,
-      action: AuditAction.TENANT_CREATED, targetType: "tenant", targetId: result.tenant.id,
-      metadata: { name, slug, adminEmail },
-    });
-    void writeAudit({
-      tenantId: result.tenant.id, actorType: "user", actorId: (req as any).user?.userId,
-      action: AuditAction.USER_CREATED, targetType: "user", targetId: result.admin.id,
-      metadata: { email: adminEmail, role: "ADMIN" },
-    });
-
-    // Publish TenantCreated event
-    await publishEvent({
-      event: "tenant:created",
-      tenantId: result.tenant.id,
-      data: {
-        tenantName: name,
-        tenantSlug: slug,
-        adminEmail,
-        adminName,
-      },
-    });
-
-    // Billing scaffolding. The REQUEST is made durable first, so a billing failure leaves a recoverable state rather
-    // than a tenant whose requested plan is recorded nowhere; repair re-sends it unchanged (the same date).
-    const provRequest = await createProvisioningRequest({
-      tenantId: result.tenant.id,
-      requestedBy: actorId ?? null,
-      selection: {
-        mode: "CONSOLE_PLAN",
-        planVersionId: billing.planVersionId,
-        chatVolumeOptionKey: billing.chatVolumeOptionKey ?? null,
-        voiceVolumeOptionKey: billing.voiceVolumeOptionKey ?? null,
-        billingInterval: terms.interval ?? billing.billingInterval ?? "MONTHLY",
-        commercialNote: billing.commercialNote ?? null,
-        consoleTerms: { monthlyCreditsOverride: billing.monthlyCreditsOverride ?? null, firstChargeAt: terms.firstChargeAt, discount: billing.discount ?? null },
-      },
-    });
-    const outcome = await runProvisioning(provRequest.id);
-    if (!outcome.ok) {
-      void writeAudit({
-        tenantId: result.tenant.id, actorType: "user", actorId,
-        action: AuditAction.PAID_TENANT_PROVISIONING_FAILED,
-        targetType: "tenant", targetId: result.tenant.id,
-        metadata: { mode: "CONSOLE_PLAN", failureCode: outcome.failureCode ?? "unknown" },
-      });
-      res.status(502).json({
-        error: "Tenant created but plan setup did not complete",
-        code: outcome.failureCode ?? "provisioning_failed",
-        data: {
-          tenant: { id: result.tenant.id, name, slug, status: result.tenant.status },
-          admin: { id: result.admin.id, email: adminEmail, name: adminName },
-          billing: { mode: "CONSOLE_PLAN", provisioningState: outcome.state, canRepair: outcome.state === "FAILED_RETRYABLE" || outcome.state === "PENDING" },
-        },
-      });
-      return;
-    }
-    const prov = outcome.body ?? {};
-    void writeAudit({
-      tenantId: result.tenant.id, actorType: "user", actorId,
-      action: AuditAction.PAID_TENANT_CREATED,
-      targetType: "tenant", targetId: result.tenant.id,
-      metadata: { planKey: prov.quote?.plan?.key, planVersion: prov.quote?.plan?.version, firstChargeAt: prov.firstChargeAt, interval: prov.interval },
-    });
-
-    sendOnboardingEmail(result.tenant.id, adminEmail, adminName, name, slug, result.admin.id).catch((err) => {
-      console.error("Failed to send onboarding email:", err);
-    });
-
-    // Arm the onboarding nudge so a tenant that never starts gets a follow-up.
-    scheduleOnboardingNudge(result.tenant.id, "1d").catch(() => {});
-
-    res.status(201).json({
-      data: {
-        tenant: { id: result.tenant.id, name: result.tenant.name, slug: result.tenant.slug, status: result.tenant.status },
-        admin: { id: result.admin.id, email: result.admin.email, name: result.admin.name },
-        billing: {
-          mode: "CONSOLE_PLAN",
-          subscriptionId: prov.subscriptionId ?? null,
-          status: prov.status ?? "TRIALING",
-          trialEndsAt: prov.trialEndsAt ?? null,
-          firstChargeAt: prov.firstChargeAt ?? null,
-          trialDays: prov.trialDays ?? null,
-          interval: prov.interval ?? null,
-          quote: prov.quote ?? null,
-        },
-      },
-    });
+    res.status(outcome.status).json(outcome.body);
   } catch (err) {
     console.error("Create tenant error:", err);
     res.status(500).json({ error: "Failed to create tenant" });
@@ -1183,35 +982,57 @@ router.post("/tenants/:id/resend-onboarding", authenticate, requireSystemAdmin()
 });
 
 // ─── Delete Tenant (hierarchical cascade) ──────────────────
-router.delete("/tenants/:id", authenticate, requireSystemAdmin(), async (req: Request, res: Response): Promise<void> => {
+/**
+ * Delete an organization permanently, now (Omer, 2026-10-23). No soft delete.
+ *
+ * The operator retypes the slug, and gives a reason that is kept in the one
+ * audit row that survives the delete. Refused for the System tenant, for the
+ * operator's own tenant, and whenever money could still move afterwards (see
+ * tenantDeletionRefusal). Never calls a payment provider and never disconnects
+ * anything on a provider's side; what is left there comes back in
+ * providerLeftovers for the operator to clean up.
+ */
+const deleteTenantSchema = z.object({
+  confirmSlug: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+}).strict();
+
+router.delete("/tenants/:id", authenticate, requireSystemAdmin(), validate(deleteTenantSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const tenantId = req.params.id as string;
-    const force = req.query.force === "true";
+    const { confirmSlug, reason } = req.body as { confirmSlug: string; reason: string };
 
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, name: true, status: true },
+      select: { id: true, name: true, slug: true },
     });
-
     if (!tenant) {
-      res.status(404).json({ error: "Tenant not found" });
+      res.status(404).json({ error: "Tenant not found", code: "TENANT_NOT_FOUND" });
+      return;
+    }
+    if (confirmSlug !== tenant.slug) {
+      res.status(400).json({ error: "The slug typed does not match this organization", code: "CONFIRM_SLUG_MISMATCH" });
+      return;
+    }
+    const refusal = await tenantDeletionRefusal(tenantId, { callerTenantId: (req as any).user?.tenantId ?? null });
+    if (refusal) {
+      const message = {
+        SYSTEM_TENANT: "The System organization cannot be deleted",
+        OWN_TENANT: "You cannot delete the organization you are signed in to",
+        ACTIVE_PAID_SUBSCRIPTION: "This organization has a subscription that can still charge",
+        OPEN_CHECKOUT: "This organization has a checkout the customer could still complete",
+        SHOPIFY_BILLED: "Shopify bills this organization; uninstall the app on the Shopify side first",
+      }[refusal.code];
+      res.status(409).json({ error: message, code: refusal.code, ...(refusal.detail ? { detail: refusal.detail } : {}) });
       return;
     }
 
-    // Must be disabled unless force
-    if (tenant.status === "ACTIVE" && !force) {
-      res.status(400).json({ error: "Tenant must be disabled before deletion. Use ?force=true to override." });
-      return;
-    }
+    // Comprehensive purge: every tenant-scoped row (tenant-erasure-tables.ts),
+    // Qdrant vectors, Authentik identities with no other membership, tokens,
+    // and the uploads - with a surviving audit row. See eraseTenant.
+    const purge = await eraseTenant(tenantId, (req as any).user?.userId, { reason });
 
-    // Comprehensive GDPR off-boarding purge: DB (all tenant-scoped rows,
-    // including UsageLog/AuditLog/consent/retention that the FK cascade misses)
-    // + Qdrant vectors + Authentik identities, with a DataSubjectRequest and
-    // audit trail recorded before the tenant row is removed. Replaces the old
-    // partial cascade that orphaned Qdrant, UsageLog, AuditLog, and IdP data.
-    const purge = await eraseTenant(tenantId, (req as any).user?.userId);
-
-    res.json({ data: { deleted: true, tenantId, tenantName: tenant.name, ...purge } });
+    res.json({ data: { ...purge, tenantName: tenant.name } });
   } catch (err: any) {
     console.error("Delete tenant error:", err);
     res.status(500).json({ error: "Failed to delete tenant" });
@@ -1372,6 +1193,9 @@ const createUserSchema = z.object({
   email: z.string().email(),
   name: z.string().min(1),
   role: z.enum(["ADMIN", "AGENT"]).optional().default("AGENT"),
+  // The operator's reason, for the audit row. Optional so callers that predate
+  // the console's manual-edit flow keep working.
+  reason: z.string().trim().min(1).max(500).optional(),
 });
 
 router.post("/tenants/:id/users", authenticate, requireSystemAdmin(), validate(createUserSchema), async (req: Request, res: Response): Promise<void> => {
@@ -1382,16 +1206,32 @@ router.post("/tenants/:id/users", authenticate, requireSystemAdmin(), validate(c
       return;
     }
 
-    const { email, name, role } = req.body;
+    const { email, name, role, reason } = req.body;
 
     const result = await inviteUser(tenant.id, email, name, role);
     void writeAudit({
       tenantId: tenant.id, actorType: "user", actorId: (req as any).user?.userId,
       action: AuditAction.USER_CREATED, targetType: "user", targetId: result.user.id,
-      metadata: { email, role },
+      metadata: {
+        email, role,
+        before: null,
+        after: { id: result.user.id, email: result.user.email, name: result.user.name, role: result.user.role },
+        reason: reason ?? null,
+      },
     });
     res.status(201).json({ data: result.user, setupLink: result.setupLink });
-  } catch (err) {
+  } catch (err: any) {
+    // Already a member (by this email, or the same person under another one):
+    // a 409 the console can explain, never a bare 500.
+    if (err instanceof InviteRefused) {
+      res.status(409).json({ error: err.message, code: err.code });
+      return;
+    }
+    // A unique clash at the row: the email is held by another login.
+    if (err?.code === "P2002") {
+      res.status(409).json({ error: "Another login already uses that email", code: "EMAIL_TAKEN" });
+      return;
+    }
     console.error("Create user error:", err);
     res.status(500).json({ error: "Failed to create user" });
   }
@@ -1485,7 +1325,7 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
     const currentUserId = (req as any).user?.userId as string | undefined;
     const user = await prisma.user.findFirst({
       where: { id: req.params.userId as string, tenantId: req.params.id as string },
-      select: { id: true, role: true, name: true },
+      select: { id: true, role: true, name: true, email: true, isActive: true },
     });
     if (!user) {
       res.status(404).json({ error: "User not found" });
@@ -1500,6 +1340,19 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
       return;
     }
 
+    // The same rule PATCH applies: removing the last Owner leaves a workspace
+    // nobody can run.
+    if (user.role === "ADMIN" && !(await ownerRemainsWithout(req.params.id as string, user.id))) {
+      res.status(409).json({ error: "This would leave the workspace without an Owner", code: "LAST_ADMIN" });
+      return;
+    }
+
+    // Revoke BEFORE the row goes: revokeUserAccess resolves the identity
+    // through this membership, disables it in Authentik and ends its live
+    // sessions when no other active membership remains. A plain delete left
+    // the Authentik login enabled and its sessions open.
+    await revokeUserAccess(user.id);
+
     // User relations cascade / SetNull at the DB level (conversations →
     // assignedAgentId SetNull, departmentMember → Cascade), so a single
     // delete cleans up cleanly.
@@ -1507,7 +1360,12 @@ router.delete("/tenants/:id/users/:userId", authenticate, requireSystemAdmin(), 
     void writeAudit({
       tenantId: req.params.id as string, actorType: "user", actorId: (req as any).user?.userId,
       action: AuditAction.USER_DELETED, targetType: "user", targetId: user.id,
-      metadata: { name: user.name, role: user.role },
+      metadata: {
+        name: user.name, role: user.role,
+        before: { id: user.id, email: user.email, name: user.name, role: user.role, isActive: user.isActive },
+        after: null,
+        reason: typeof req.body?.reason === "string" && req.body.reason.trim() ? req.body.reason.trim().slice(0, 500) : null,
+      },
     });
     res.json({ data: { deleted: true, userId: user.id, name: user.name } });
   } catch (err) {
@@ -1657,6 +1515,97 @@ router.post("/seed", validate(seedSchema), async (req: Request, res: Response): 
 });
 
 // ─── System Admin: Usage Stats (all tenants) ───────────────
+
+/**
+ * GET /api/system/ai-actions/alerts (2026-11-18): the console nav badge. The tool and error groups that failed at
+ * least AI_ACTION_ALERT_THRESHOLD times (default 5) in the last hour, across tenants. No mail, no WhatsApp.
+ */
+export const aiActionAlertThreshold = (env: NodeJS.ProcessEnv = process.env) => { const n = Number(env.AI_ACTION_ALERT_THRESHOLD); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 5; };
+router.get("/ai-actions/alerts", authenticate, requireSystemAdmin(), async (_req: Request, res: Response) => {
+  try {
+    const threshold = aiActionAlertThreshold();
+    const rows = await prisma.auditLog.findMany({
+      where: {
+        action: { startsWith: "ai.tool_call." },
+        createdAt: { gte: new Date(Date.now() - 3600_000) },
+        OR: [
+          { metadata: { path: ["outcome"], equals: "timeout" } },
+          { metadata: { path: ["outcome"], equals: "error" } },
+          { metadata: { path: ["decision"], equals: "deny" } },
+        ],
+      },
+      take: 5000,
+      select: { action: true, metadata: true },
+    });
+    const counts = new Map<string, number>();
+    for (const r of rows as any[]) {
+      const m = (r.metadata ?? {}) as Record<string, any>;
+      const k = `${String(m.tool ?? r.action.replace(/^ai\.tool_call\./, ""))}|${m.errorCode ?? m.outcome ?? m.decision ?? ""}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const over = [...counts.entries()].filter(([, n]) => n >= threshold).map(([k, n]) => ({ tool: k.split("|")[0], errorCode: k.split("|")[1] || null, count: n }));
+    res.json({ threshold, count: over.length, groups: over.sort((a, b) => b.count - a.count) });
+  } catch (err: any) {
+    console.error("[system] ai-actions alerts failed:", err?.message);
+    res.status(500).json({ error: "Failed to load AI action alerts" });
+  }
+});
+
+/**
+ * GET /api/system/ai-actions/failures?hours=24&tenantId=&tool= (2026-11-18, Omer: SYSTEM_ADMIN only, nothing in a
+ * tenant's inbox). The AI's tool calls that failed, timed out or were refused, across tenants, from the reply
+ * engine's audit rows (action "ai.tool_call.<tool>"): grouped by tool and error, and the latest 100. Arguments
+ * as their short summary only; never a result body (it may hold a customer's data).
+ */
+router.get("/ai-actions/failures", authenticate, requireSystemAdmin(), async (req: Request, res: Response) => {
+  try {
+    const hours = Math.min(Math.max(Number(req.query.hours ?? 24) || 24, 1), 24 * 14);
+    const since = new Date(Date.now() - hours * 3600_000);
+    const tenantId = typeof req.query.tenantId === "string" && req.query.tenantId.trim() ? req.query.tenantId.trim() : undefined;
+    const tool = typeof req.query.tool === "string" && req.query.tool.trim() ? req.query.tool.trim() : undefined;
+    const rows = await prisma.auditLog.findMany({
+      where: {
+        action: tool ? `ai.tool_call.${tool}` : { startsWith: "ai.tool_call." },
+        createdAt: { gte: since },
+        ...(tenantId ? { tenantId } : {}),
+        OR: [
+          { metadata: { path: ["outcome"], equals: "timeout" } },
+          { metadata: { path: ["outcome"], equals: "error" } },
+          { metadata: { path: ["decision"], equals: "deny" } },
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 2000,
+      select: { id: true, tenantId: true, action: true, targetId: true, createdAt: true, metadata: true },
+    });
+    const items = rows.map((r: any) => {
+      const m = (r.metadata ?? {}) as Record<string, any>;
+      return {
+        id: r.id, tenantId: r.tenantId, conversationId: r.targetId, at: r.createdAt,
+        tool: String(m.tool ?? r.action.replace(/^ai\.tool_call\./, "")),
+        errorCode: m.errorCode ?? (m.outcome === "timeout" ? "timeout" : m.decision === "deny" ? "denied" : m.outcome ?? null),
+        argsSummary: typeof m.argsSummary === "string" ? m.argsSummary : "",
+        ms: typeof m.ms === "number" ? m.ms : null,
+      };
+    });
+    const groups = new Map<string, { tool: string; errorCode: string | null; count: number; tenants: Set<string>; lastAt: Date }>();
+    for (const it of items) {
+      const k = `${it.tool}|${it.errorCode}`;
+      const g = groups.get(k) ?? { tool: it.tool, errorCode: it.errorCode, count: 0, tenants: new Set<string>(), lastAt: it.at };
+      g.count++; g.tenants.add(it.tenantId); if (it.at > g.lastAt) g.lastAt = it.at;
+      groups.set(k, g);
+    }
+    res.json({
+      hours,
+      total: items.length,
+      groups: [...groups.values()].sort((a, b) => b.count - a.count).map((g) => ({ tool: g.tool, errorCode: g.errorCode, count: g.count, tenants: g.tenants.size, lastAt: g.lastAt })),
+      recent: items.slice(0, 100),
+    });
+  } catch (err: any) {
+    console.error("[system] ai-actions failures failed:", err?.message);
+    res.status(500).json({ error: "Failed to load AI action failures" });
+  }
+});
 
 router.get("/usage/stats", authenticate, requireSystemAdmin(), async (req: Request, res: Response) => {
   try {

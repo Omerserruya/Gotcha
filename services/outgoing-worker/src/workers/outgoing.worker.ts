@@ -1,10 +1,17 @@
 import { Job } from "bullmq";
-import { prisma, createWorker, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
+import { prisma, createWorker, V3_SEND_JOB, OutgoingMessageJob, analyticsQueue, publishEvent, getOutboundAdapter, decryptCredentials, describeSendError, sanitizeCustomerText, resolveEmailThread, hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared";
 import type { ChannelCredentials, ProviderSendError } from "@chatcenter/shared";
 import { recordBroadcastResult } from "./broadcast.worker";
 import { outboundMediaUrl } from "../lib/outbound-media-url";
 // Deep import: the pure rule, because this service's tests mock the barrel.
 import { listUnsubscribeHeaders } from "@chatcenter/shared/src/lib/list-unsubscribe";
+import * as sharedIndex from "@chatcenter/shared";
+import { PHONE_HANDOFF_SOURCE, isPaymentBlockError, recordPaymentBlock } from "@chatcenter/shared/src/lib/whatsapp-phone-handoff";
+/** The payment signal's durable setting, through the shared reader and writer (read when used). */
+const PAYMENT_SETTINGS = {
+  read: (t: string, k: string) => sharedIndex.readDurableSetting(t, k),
+  write: (t: string, k: string, v: string | null, by?: string) => sharedIndex.writeDurableSetting(t, k, v, by),
+};
 
 const MEDIA_MESSAGE_TYPES = ["image", "video", "document"];
 
@@ -62,6 +69,13 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
       take: EMAIL_THREAD_LOOKBACK,
     });
     emailThread = resolveEmailThread(history) || undefined;
+  }
+
+  // Who is answering, for the channel's email template ({{agent_name}}). Only
+  // data: the template itself is applied once, in the email adapter wrapper.
+  if (EMAIL_CHANNELS.has(channel) && messageId) {
+    const sender = await prisma.message.findUnique({ where: { id: messageId }, select: { senderName: true } }).catch(() => null);
+    if (sender?.senderName) emailThread = { ...(emailThread ?? { subject: "" }), senderName: sender.senderName };
   }
 
   // An email broadcast is marketing: it names how to unsubscribe in its
@@ -175,6 +189,11 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     const base = (existing?.metadata && typeof existing.metadata === "object")
       ? (existing.metadata as Record<string, any>)
       : {};
+    // "Leave your number" (W2): the business's WABA could not pay for the template (Meta 131042).
+    // The widget goes back to the WhatsApp link for a day; logged without the visitor's number.
+    if (sendErrorDetail && base.source === PHONE_HANDOFF_SOURCE && isPaymentBlockError(sendErrorDetail) && channelAccountId) {
+      await recordPaymentBlock(tenantId, channelAccountId, Number(sendErrorDetail.code), "send", new Date(), PAYMENT_SETTINGS);
+    }
     metadataUpdate = {
       ...base,
       ...(sendErrorDetail ? { sendError: sendErrorDetail } : {}),
@@ -372,7 +391,17 @@ async function refuseOutsideWindow(data: OutgoingMessageJob, why: { code: string
 }
 
 let worker: any;
+/** Job name "v3-reply" is a reply engine v3 outbox send (v3-outbox.ts); every other job is the send as before. */
+export async function outgoingDispatch(job: Job<OutgoingMessageJob>): Promise<void> {
+  if (job.name === V3_SEND_JOB) {
+    const { processV3Reply } = await import("./v3-outbox");
+    await processV3Reply(job);
+    return;
+  }
+  await processOutgoingMessage(job);
+}
 export function startOutgoingWorker() {
-  worker = createWorker<OutgoingMessageJob>("outgoing-messages", processOutgoingMessage, 5);
+  worker = createWorker<OutgoingMessageJob>("outgoing-messages", outgoingDispatch, 5);
   console.log("[outgoing-worker] Outgoing message worker started");
+  return worker;
 }

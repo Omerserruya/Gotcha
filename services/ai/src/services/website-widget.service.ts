@@ -23,10 +23,27 @@ import {
   type HandoffRecord,
   type WebchatConfig,
   type ShopifyChatUx,
+  normalizeShopifyShopDomain,
+  SHOPIFY_OPERATION,
+  webchatSeedConfig,
+  WEBCHAT_COPY,
+  normalizeWhatsappPhone,
+  PHONE_HANDOFF_TEMPLATE_NAME,
+  waHandoffMode,
+  isPaymentBlocked,
+  clearPaymentBlock,
+  readDurableSetting,
+  writeDurableSetting,
+  type WaHandoffMode,
 } from "@chatcenter/shared";
+
+/** The durable setting the payment signal lives in, through the shared reader and writer. */
+const SETTINGS = { read: (t: string, k: string) => readDurableSetting(t, k), write: (t: string, k: string, v: string | null, by?: string) => writeDurableSetting(t, k, v, by) };
+import crypto from "crypto";
 import { listChannels, saveChannelConfig } from "./shopify-live-chat.service";
-import { activationSnapshot } from "./shopify-chat-install.service";
-import { entryFor } from "./employee-reach.service";
+import { activationSnapshot, provisionStoreChat } from "./shopify-chat-install.service";
+import { loadConnection } from "./connectors/integration-framework";
+import { answeringEmployee } from "./widget-assignment.service";
 import { splitErrorCode } from "../lib/error-code";
 
 export interface WidgetSettings {
@@ -36,6 +53,8 @@ export interface WidgetSettings {
   offline: { message: string };
   /** The web chat's products (W9). Stored on the web chat only; the Shopify chat has its own. */
   commerce: WebchatConfig["commerce"];
+  /** The header's name: the answering employee's, or ux.welcome.assistantName. Web chat only. */
+  nameSource: WebchatConfig["nameSource"];
 }
 
 /** The settings as a webchat config sees them (the canonical projection). */
@@ -46,6 +65,7 @@ function fromWebchat(c: WebchatConfig): WidgetSettings {
     handoff: { allowHumanHandoff: c.behaviour.allowHumanHandoff },
     offline: { message: c.offline.message },
     commerce: c.commerce,
+    nameSource: c.nameSource,
   };
 }
 
@@ -68,6 +88,8 @@ function fromShopify(platformMeta: unknown): WidgetSettings {
     handoff: { allowHumanHandoff: s.routing.allowHumanHandoff },
     offline: { message: s.hours.offlineMessage },
     commerce: base.commerce,
+    // The Shopify chat's name is the one its merchant typed.
+    nameSource: "custom",
   };
 }
 
@@ -86,6 +108,7 @@ function nextWebchat(current: WebchatConfig, patch: Partial<WidgetSettings>): We
     commerce: patch.commerce
       ? { ...current.commerce, ...patch.commerce, promotions: { ...current.commerce.promotions, ...((patch.commerce as any).promotions ?? {}) } }
       : current.commerce,
+    nameSource: patch.nameSource ?? current.nameSource,
   }, current);
 }
 
@@ -99,7 +122,7 @@ function deepMerge(base: any, patch: any): any {
 }
 
 /** The shared settings as a Shopify config patch: only the shared sections. */
-export function shopifyPatchOf(s: Omit<WidgetSettings, "commerce">): Record<string, unknown> {
+export function shopifyPatchOf(s: Omit<WidgetSettings, "commerce" | "nameSource">): Record<string, unknown> {
   return {
     appearance: {
       primaryColor: s.appearance.primaryColor,
@@ -130,29 +153,96 @@ export function shopifyPatchOf(s: Omit<WidgetSettings, "commerce">): Record<stri
 }
 
 /**
- * Who answers the website channel according to the playbook: the first route
- * to an AI employee on the single path from the web chat's channel entry.
- * Null when the path branches before reaching one (it depends) or routes to a
- * team; the playbook stays the one place that decides.
+ * Who answers the website channel: the "New conversation" automation that
+ * matches it, else (a workspace not migrated yet) the playbook. Null when the
+ * route depends on conditions, goes to a team, or nothing matches. This read
+ * only the playbook until 2026-10-24, so after automations took over
+ * (2026-10-22) it could name an employee the web chat no longer went to.
  */
 export async function assignedEmployeeOf(tenantId: string): Promise<{ id: string; name: string } | null> {
-  const canvas = await (prisma as any).flowCanvas.findUnique({ where: { tenantId }, select: { nodes: true, edges: true } });
-  const nodes: any[] = Array.isArray(canvas?.nodes) ? canvas.nodes : [];
-  const edges: any[] = Array.isArray(canvas?.edges) ? canvas.edges : [];
-  // The same entry the flow executor uses for a web chat inbound.
-  const entry = entryFor(nodes, "WEBCHAT");
-  let cur = entry;
-  for (let i = 0; cur && i < 30; i++) {
-    const routeType = cur?.data?.routeType ?? (cur?.data?.targetId ? "agent" : null);
-    if (cur !== entry && routeType === "agent" && cur?.data?.targetId) {
-      const agent = await prisma.aIAgent.findFirst({ where: { id: String(cur.data.targetId), tenantId }, select: { id: true, name: true } });
-      return agent ? { id: agent.id, name: agent.name } : null;
-    }
-    const out = edges.filter((e) => e?.source === cur.id);
-    if (out.length !== 1) return null;
-    cur = nodes.find((n) => n?.id === out[0].target);
+  return (await answeringEmployee(tenantId, "WEBCHAT")).employee;
+}
+
+/**
+ * The workspace's store chats that still belong to a store it holds (App Review 132211, 2026-11-22):
+ * a channel retired with its store (uninstalled or replaced: DISCONNECTED) no longer feeds the widget's
+ * settings, its places or its Install tab. Its conversations are untouched.
+ */
+async function liveStoreChannels(tenantId: string) {
+  return (await listChannels(tenantId)).filter((c) => c.connectionStatus !== "DISCONNECTED");
+}
+
+/** A required template's state, as the templates screen says it (conversation lib/required-templates stateOf). */
+export type PhoneHandoffTemplateState = "missing" | "draft" | "pending" | "approved" | "rejected";
+export interface PhoneHandoffState {
+  template: PhoneHandoffTemplateState;
+  /** Meta's reason when it was rejected. */
+  templateReason: string | null;
+  /** A send failed for the WABA's payment in the last 24 hours (Meta 131042). */
+  paymentBlocked: boolean;
+  /** The number can send it now: connected, template approved, no payment failure. */
+  ready: boolean;
+}
+
+/** The workspace's template language: its system language, one per workspace (as the required templates). */
+async function workspaceLanguage(tenantId: string): Promise<"he" | "en"> {
+  const t = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
+  return String(t?.defaultLocale ?? "").toLowerCase().startsWith("he") ? "he" : "en";
+}
+
+/** The approved-or-not template a number would send for "leave your number" (W2), and its language. */
+export async function phoneHandoffTemplate(tenantId: string, channelAccountId: string): Promise<{ row: any | null; language: "he" | "en" }> {
+  const language = await workspaceLanguage(tenantId);
+  const rows = await prisma.messageTemplate.findMany({
+    where: { tenantId, channel: "WHATSAPP" as any, name: PHONE_HANDOFF_TEMPLATE_NAME, language, OR: [{ channelAccountId }, { channelAccountId: null }] },
+  });
+  // This number's own row first, else an unbound one (the required-templates rule).
+  const row = (rows as any[]).find((r) => r.channelAccountId === channelAccountId) ?? (rows as any[])[0] ?? null;
+  return { row, language };
+}
+
+function templateStateOf(row: { status?: string } | null): PhoneHandoffTemplateState {
+  if (!row) return "missing";
+  switch (row.status) {
+    case "APPROVED": return "approved";
+    case "PENDING_APPROVAL": return "pending";
+    case "REJECTED": return "rejected";
+    default: return "draft";
   }
-  return null;
+}
+
+export async function phoneHandoffState(tenantId: string, channelAccountId: string, connected: boolean, now = new Date()): Promise<PhoneHandoffState> {
+  const [{ row }, paymentBlocked] = await Promise.all([
+    phoneHandoffTemplate(tenantId, channelAccountId),
+    isPaymentBlocked(tenantId, channelAccountId, now, SETTINGS),
+  ]);
+  const template = templateStateOf(row);
+  return { template, templateReason: row?.rejectionReason ?? null, paymentBlocked, ready: connected && template === "approved" && !paymentBlocked };
+}
+
+/**
+ * The one state the widget gets (W2): "phone" (leave your number), "code" (the wa.me link with the
+ * code, as before), "off" (no WhatsApp handoff). The WhatsApp kind of widget has no on-site chat to
+ * leave a number in: it stays "code".
+ */
+export async function waHandoffModeFor(tenantId: string, ux: ShopifyChatUx, now = new Date()): Promise<{ mode: WaHandoffMode; target: { channelAccountId: string | null; digits: string } | null }> {
+  const target = await handoffTarget(tenantId, ux);
+  if (!target) return { mode: "off", target };
+  // The business's choice (2026-12-02): "button" is the link always; "phone"/"both" switch "leave your number" on.
+  const choice = ux.whatsapp.mode ?? null;
+  const phoneOn = choice ? choice !== "button" : ux.whatsapp.phoneHandoff;
+  if (!target.channelAccountId || !phoneOn || ux.kind === "whatsapp") return { mode: "code", target };
+  // handoffTarget names a channel only while it is connected and has a number.
+  const state = await phoneHandoffState(tenantId, target.channelAccountId, true, now).catch(() => null);
+  const mode = waHandoffMode({
+    codeAvailable: true,
+    phoneHandoffOn: true,
+    numberConnected: true,
+    templateApproved: state?.template === "approved",
+    paymentBlocked: state?.paymentBlocked ?? false,
+    choice,
+  });
+  return { mode, target };
 }
 
 /** The workspace's WhatsApp numbers, for "Continue on WhatsApp", and whether each can take it. */
@@ -186,11 +276,18 @@ function storedPhone(meta: unknown): string | null {
 }
 
 /** The wa.me digits the handoff opens, or null when the button must not show. */
-export async function handoffTarget(tenantId: string, ux: ShopifyChatUx): Promise<{ channelAccountId: string; digits: string } | null> {
-  if (!ux.whatsapp.enabled || !ux.whatsapp.channelAccountId) return null;
-  const n = (await whatsappNumbers(tenantId)).find((x) => x.channelId === ux.whatsapp.channelAccountId);
-  const digits = n?.available ? waMeDigits(n.phone) : null;
-  return digits ? { channelAccountId: n!.channelId, digits } : null;
+export async function handoffTarget(tenantId: string, ux: ShopifyChatUx): Promise<{ channelAccountId: string | null; digits: string } | null> {
+  if (!ux.whatsapp.enabled) return null;
+  // A connected number wins: its replies reach the inbox and the handoff code
+  // ties them to the website conversation.
+  if (ux.whatsapp.channelAccountId) {
+    const n = (await whatsappNumbers(tenantId)).find((x) => x.channelId === ux.whatsapp.channelAccountId);
+    const digits = n?.available ? waMeDigits(n.phone) : null;
+    if (digits) return { channelAccountId: n!.channelId, digits };
+  }
+  // Else a number typed by hand (2026-11-02): wa.me only, no channel behind it.
+  const typed = waMeDigits(ux.whatsapp.phone ?? null);
+  return typed ? { channelAccountId: null, digits: typed } : null;
 }
 
 /**
@@ -254,21 +351,53 @@ export class WidgetInputError extends Error {
   constructor(public code: string, public field: string) { super(code); }
 }
 
-export async function getWidget(tenantId: string) {
-  const [webchat, shops] = await Promise.all([
-    prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } }),
-    listChannels(tenantId),
-  ]);
-  const settings = webchat
+/** The settings the screen shows: the web chat's, else the oldest store channel's. */
+function settingsOf(webchat: { credentials: unknown } | null, shops: Array<{ config: any }>) {
+  return webchat
     ? fromWebchat(normalizeWebchatConfig(webchat.credentials))
     : shops[0]
       ? fromShopify({ shopifyLiveChat: shops[0].config })
       : fromWebchat(normalizeWebchatConfig(null));
+}
+
+/**
+ * The widget's shared settings as a patch for a store channel the workspace
+ * did not have when they were last saved, or null when there is nothing to
+ * copy (no web chat and no other store channel). A channel made by a connect
+ * was created with the defaults - "Store Assistant", no avatar, no logo - while
+ * the preview showed the workspace's own (prod 2026-10-30, Urban Supply).
+ */
+export async function widgetPatchFor(tenantId: string, exceptChannelId: string): Promise<Record<string, unknown> | null> {
+  const [webchat, shops] = await Promise.all([
+    prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } }),
+    liveStoreChannels(tenantId),
+  ]);
+  const others = shops.filter((s) => s.id !== exceptChannelId);
+  if (!webchat && !others.length) return null;
+  return shopifyPatchOf(settingsOf(webchat, others));
+}
+
+export async function getWidget(tenantId: string) {
+  const [webchat, shops] = await Promise.all([
+    prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } }),
+    liveStoreChannels(tenantId),
+  ]);
+  const settings = settingsOf(webchat, shops);
   return {
     settings,
     assignedEmployee: await assignedEmployeeOf(tenantId).catch(() => null),
-    // For "Continue on WhatsApp": the numbers to choose from, each with whether it can take it.
-    whatsappNumbers: await whatsappNumbers(tenantId),
+    // Who answers the web chat and which automation says so ("set by
+    // automation <name>"); the header shows this employee's name when
+    // settings.nameSource is "employee".
+    answering: await answeringEmployee(tenantId, "WEBCHAT").catch(() => ({ employee: null, automation: null })),
+    // For "Continue on WhatsApp": the numbers to choose from, each with whether it can take it, and
+    // whether it can send the "leave your number" template (W2).
+    whatsappNumbers: await Promise.all((await whatsappNumbers(tenantId)).map(async (n) => ({
+      ...n,
+      phoneHandoff: await phoneHandoffState(tenantId, n.channelId, n.reason !== "not_connected").catch(() => null),
+    }))),
+    // What the widget offers now (W2): "phone", "code" or "off".
+    waHandoffMode: (await waHandoffModeFor(tenantId, settings.ux).catch(() => ({ mode: "off" as WaHandoffMode }))).mode,
     places: {
       code: webchat ? { channelId: webchat.id } : null,
       shopify: shops.map((s) => ({ channelId: s.id, shopDomain: s.config.shopDomain })),
@@ -277,17 +406,51 @@ export async function getWidget(tenantId: string) {
 }
 
 /**
- * Apply a partial settings object to every place. Returns null when the
- * workspace has no place yet (the web chat is created by
- * POST /api/channels/webchat/create, which owns the plan's channel limit).
+ * The workspace's web chat, created on the spot when it has no place at all -
+ * the same row POST /api/channels/webchat/create makes: one per tenant, a
+ * PENDING draft until a page loads it, seeded in the workspace's language.
+ * Never refused for the plan's channel limit: the workspace's one website
+ * chat is part of every plan (Omer, 2026-11-01: a widget save is never
+ * refused for lack of a channel), so only a permission can refuse a save.
+ *
+ * A save made before the chat existed used to answer 409 WIDGET_NOT_CREATED
+ * and keep nothing (prod 2026-11-01: 21 saves lost, then a WooCommerce connect
+ * created the chat with the defaults, so the store showed defaults while the
+ * preview showed the merchant's design).
+ */
+export async function ensureWebchat(tenantId: string) {
+  const existing = await prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } });
+  if (existing) return existing;
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } });
+  const locale = tenant?.defaultLocale;
+  return prisma.channelAccount.create({
+    data: {
+      tenantId,
+      channel: "WEBCHAT" as any,
+      externalId: `widget_${crypto.randomBytes(12).toString("hex")}`,
+      displayName: locale === "he" ? WEBCHAT_COPY.he.channelName : "Website Chat Widget",
+      connectionStatus: "PENDING",
+      credentials: webchatSeedConfig(locale) as any,
+    },
+  });
+}
+
+/**
+ * Apply a partial settings object to every place. A workspace with no place
+ * yet gets its web chat first (ensureWebchat), so the first save is kept.
  */
 export async function putWidget(tenantId: string, patch: Partial<WidgetSettings>) {
-  const [webchat, shops] = await Promise.all([
+  let [webchat, shops] = await Promise.all([
     prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } }),
-    listChannels(tenantId),
+    liveStoreChannels(tenantId),
   ]);
-  if (!webchat && !shops.length) return null;
+  if (!webchat && !shops.length) webchat = await ensureWebchat(tenantId);
   // A WhatsApp number for the handoff must be one of this workspace's.
+  // A number typed by hand must be a phone number (normalised when stored).
+  const typedPhone = (patch.ux as any)?.whatsapp?.phone;
+  if (typeof typedPhone === "string" && typedPhone.trim() && !normalizeWhatsappPhone(typedPhone)) {
+    throw new WidgetInputError("WHATSAPP_PHONE_INVALID", "ux.whatsapp.phone");
+  }
   const chosen = (patch.ux as any)?.whatsapp?.channelAccountId;
   if (typeof chosen === "string" && chosen) {
     const owned = await prisma.channelAccount.findFirst({ where: { id: chosen, tenantId, channel: "WHATSAPP" as any }, select: { id: true } });
@@ -309,6 +472,11 @@ export async function putWidget(tenantId: string, patch: Partial<WidgetSettings>
   if (webchat) {
     await prisma.channelAccount.update({ where: { id: webchat.id }, data: { credentials: next as any } });
   }
+  // "Leave your number" switched on (W2): a payment failure recorded before is forgotten, so the
+  // person who just fixed the WABA's payment sees it work now, not in a day.
+  if (next.ux.whatsapp.phoneHandoff && !current.ux.whatsapp.phoneHandoff && next.ux.whatsapp.channelAccountId) {
+    await clearPaymentBlock(tenantId, next.ux.whatsapp.channelAccountId, SETTINGS);
+  }
   const shared = fromWebchat(next);
   for (const shop of shops) {
     await saveChannelConfig(shop, shopifyPatchOf(shared));
@@ -328,12 +496,32 @@ export function snippetFor(widgetId: string, origin = publicOrigin()): string {
   return `<script>window.__chatcenter = { widgetId: ${JSON.stringify(widgetId)}, apiUrl: ${api} };</script>\n<script src=${JSON.stringify(`${origin}/widget/chatcenter-widget.js`)} async></script>`;
 }
 
+/** The shop this workspace's Core Shopify connection holds, when the storefront is funded. */
+async function coreShopOf(tenantId: string): Promise<string | null> {
+  const conn = await loadConnection({ tenantId, slug: "shopify", capability: SHOPIFY_OPERATION.STOREFRONT }).catch(() => null);
+  return normalizeShopifyShopDomain((conn?.config as any)?.shopDomain ?? "") || null;
+}
+
 export async function installOf(tenantId: string, now = new Date()) {
-  const [webchat, shops, installations] = await Promise.all([
+  // The connected store gets its chat if the connect could not bind it then
+  // (the Connector unpaid at the time), so this tab never offers an install
+  // for a store that has no channel (2026-10-30).
+  const coreShop = await coreShopOf(tenantId);
+  if (coreShop) {
+    const bound = await (prisma as any).shopifyChatInstallation.findFirst({
+      where: { tenantId, shopDomain: coreShop, status: "ACTIVE" },
+      select: { id: true },
+    });
+    if (!bound) await provisionStoreChat({ tenantId, shopDomain: coreShop }).catch(() => null);
+  }
+  const [webchat, allShops, installations] = await Promise.all([
     prisma.channelAccount.findFirst({ where: { tenantId, channel: "WEBCHAT" as any }, orderBy: { createdAt: "asc" } }),
-    listChannels(tenantId),
+    liveStoreChannels(tenantId),
     (prisma as any).shopifyChatInstallation.findMany({ where: { tenantId } }),
   ]);
+  // Only the store that is connected now. A channel left from a store this
+  // workspace replaced would put the wrong shop on the Install tab.
+  const shops = coreShop ? allShops.filter((ch) => ch.config.shopDomain === coreShop) : allShops;
   const seen = (webchat?.platformMeta as any)?.webchatInstall ?? {};
   const shopify = [];
   for (const ch of shops) {

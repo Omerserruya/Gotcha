@@ -79,6 +79,21 @@ async function runSyncTick(): Promise<void> {
     }
   }
   if (checked > 0) console.log(`[knowledge-sync] tick complete - ${checked} integration(s) checked`);
+  // The videos folders (product-video.service.ts): listed and matched again, whatever the knowledge selection.
+  try {
+    const { syncVideoManifest } = await import("./product-video.service");
+    const tenants = [...new Set(integrations.filter((i: any) => i.provider === "google_drive" && (i.config as any)?.videoFolderId).map((i: any) => String(i.tenantId)))];
+    for (const t of tenants) await syncVideoManifest(t).catch((err: any) => console.error(`[knowledge-sync] videos ${t} failed:`, err?.message));
+  } catch (err: any) {
+    console.error("[knowledge-sync] videos failed:", err?.message);
+  }
+  // The stores' own banners and announcement bars (site-banners.service.ts; at most every 6 hours a workspace).
+  try {
+    const { refreshAllSiteBanners } = await import("./site-banners.service");
+    await refreshAllSiteBanners();
+  } catch (err: any) {
+    console.error("[knowledge-sync] site banners failed:", err?.message);
+  }
 }
 
 let _started = false;

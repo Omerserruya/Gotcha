@@ -115,7 +115,7 @@ export async function customerKeys(tenantId: string, contactIds: string[]): Prom
 }
 
 /** The conversations a query counts, as a Prisma where (visibility kept in an AND). */
-async function whereOf(tenantId: string, q: ConversationQuery, viewer: Viewer | undefined, tz: string) {
+export async function whereOf(tenantId: string, q: ConversationQuery, viewer: Viewer | undefined, tz: string) {
   const and: any[] = [];
   const clause = viewer ? visibilityClause(viewer) : null;
   if (clause) and.push({ OR: clause });

@@ -7,7 +7,19 @@
     "tenants": "Tenants",
     "tenantsLine": "Every organization on the platform: the plan it holds and what it owes.",
     "coupons": "Coupons",
-    "couponsLine": "Discounts on what an organization is charged: issue them, and switch them on or off."
+    "couponsLine": "Discounts on what an organization is charged: issue them, and switch them on or off.",
+    "security": "Security",
+    "securityLine": "Your two-step sign-in: set up, replace, recovery codes.",
+    "whatsapp": "GOTCHA's WhatsApp number",
+    "whatsappLine": "The number platform alerts go out from: connecting it, its templates, which alerts it sends.",
+    "tools": "MCP servers",
+    "toolsLine": "Businesses' MCP servers waiting for our approval: approve or reject.",
+    "aiFailures": "Failed AI actions",
+    "aiFailuresLine": "The AI's tool calls that failed across tenants, by tool and error.",
+    "signup": "Self sign-up",
+    "signupLine": "Who can open an account alone, how long the trial lasts and when a card is needed.",
+    "shopifyApps": "Shopify private apps",
+    "shopifyAppsLine": "Merchants’ requests for a private install, before the App Store listing is live."
   },
   "tenants": {
     "title": "Tenants",
@@ -56,7 +68,8 @@
   },
   "confirm": {
     "cancel": "Cancel",
-    "working": "Working…"
+    "working": "Working…",
+    "unconfirmed": "The console couldn't confirm whether this went through. Reload the page and check before trying again."
   },
   "refusal": {
     "held": "Billing writes are off in this environment, because its billing is the live payment account. Nothing was sent.",
@@ -349,6 +362,565 @@
       "invalid_billing": "That plan or volume can no longer be chosen. Choose again.",
       "forbidden": "The platform refused: this needs a platform administrator.",
       "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again."
+    },
+    "language": "Workspace language",
+    "languageHint": "Its emails and its setup are in this language.",
+    "languages": {
+      "he": "עברית",
+      "en": "English"
     }
+  },
+  "edit": {
+    "reason": "Reason (saved with the change)",
+    "status": {
+      "label": "Status",
+      "choose": "Choose a status",
+      "change": "Change status",
+      "options": {
+        "ACTIVE": "Active",
+        "PENDING_ONBOARDING": "Onboarding",
+        "PENDING_PAYMENT": "Awaiting payment",
+        "SUSPENDED": "Suspended"
+      },
+      "what": {
+        "ACTIVE": "The tenant is set to active now, without waiting for payment or onboarding.",
+        "PENDING_ONBOARDING": "The tenant is set to onboarding. Its people see setup, not the product, until onboarding finishes.",
+        "PENDING_PAYMENT": "The tenant is set to awaiting payment. Its people see the payment page, not the product.",
+        "SUSPENDED": "The tenant is set to suspended. Nothing is deleted."
+      },
+      "noPlan": "This tenant has no active plan, so it still can't use the product until it gets one.",
+      "nothingCharged": "Nothing is charged.",
+      "yes": "Set the status",
+      "done": "The status is now: {status}."
+    },
+    "warnings": {
+      "no_access_source": "The status changed, but the tenant has no plan, so it still can't use the product. Give it a plan.",
+      "open_checkout": "A payment is still open for this tenant. If the customer pays, the payment sets the status again.",
+      "billing_may_resuspend": "This tenant is behind on payment. Billing may suspend it again.",
+      "renewal_will_unsuspend": "The next renewal sets this tenant back to active.",
+      "no_idp_identity": "The email changed here, but this person has no sign-in identity to update.",
+      "unknown": "The platform added a note this screen can't read. Reload the page to see the tenant as it is now.",
+      "google_connection_removed": "The member's Google connection was removed because the email changed.",
+      "google_connection_removed_failed": "The member's Google connection was removed, although the email change did not complete."
+    },
+    "refusal": {
+      "not_found": "This tenant no longer exists.",
+      "reason_invalid": "Give a reason of up to {max} characters.",
+      "invalid": "The platform refused the change. Reload the page and try again.",
+      "forbidden": "The platform refused: this needs a platform administrator.",
+      "failed": "The console couldn't confirm what happened. The page now shows the tenant as the platform has it.",
+      "member_not_found": "This member is no longer in the tenant. The page now shows who is.",
+      "system_admin": "A platform administrator is never edited or removed from a tenant.",
+      "self": "You can't remove yourself.",
+      "same_email": "That is already this member's email.",
+      "email_taken": "Another member or login already uses that email.",
+      "identity_shared": "This person also belongs to other organizations, so their login can't move from here. Add the new email as a user instead, then remove this member.",
+      "idp_failed": "The sign-in service didn't accept the change. Nothing was changed.",
+      "idp_unknown": "Could not confirm the change with the sign-in service, and nothing was changed. Try again.",
+      "last_admin": "This is the tenant's only owner. Add another owner first.",
+      "already_member": "This person is already a member of this tenant.",
+      "slug_mismatch": "The slug typed doesn't match this organization.",
+      "system_tenant": "The System organization can't be deleted.",
+      "own_tenant": "You can't delete the organization you are signed in to.",
+      "paid_subscription": "This organization has a paid plan that can still charge. Cancel or end the plan first.",
+      "open_checkout": "This organization has a payment the customer could still complete. Wait for it to expire, or cancel it first.",
+      "shopify_billed": "Shopify bills this organization. The merchant must uninstall the app in Shopify first.",
+      "in_dunning": "This tenant is in dunning: a payment is being collected. Wait for it to settle first.",
+      "grandfathered": "This tenant is on a grandfathered plan, which isn't edited by hand.",
+      "state_not_editable": "The plan can't be edited in its current state.",
+      "end_date_required": "This tenant has no current period to keep. Choose an end date.",
+      "end_date_in_past": "The date has to be in the future: a past date would end access at once.",
+      "no_subscription": "This tenant has no plan, so there is no end date to set. Change the plan instead.",
+      "plan_unavailable": "That plan can't be chosen for this tenant. Choose another.",
+      "volume_invalid": "That volume isn't offered for this plan.",
+      "unknown_domain": "A feature area is no longer offered. Reload the page.",
+      "billing_unreachable": "Billing didn't answer, and nothing was changed. Try again.",
+      "no_other_sign_in": "This member signs in with Google only. Changing the email would disconnect it and leave no way in."
+    },
+    "members": {
+      "title": "Owners and users",
+      "unread": "The members couldn't be read. Reload the page to try again.",
+      "empty": "This tenant has no members yet.",
+      "roles": {
+        "ADMIN": "Owner",
+        "AGENT": "Agent",
+        "SYSTEM_ADMIN": "Platform administrator"
+      },
+      "inactive": "Inactive",
+      "email": {
+        "open": "Change email",
+        "label": "New email",
+        "cancel": "Cancel",
+        "save": "Save email",
+        "what": "{name} signs in with {email} from now on. Their password and open sessions stay as they are.",
+        "yes": "Change the email",
+        "done": "The email is now {email}."
+      },
+      "remove": {
+        "label": "Remove",
+        "what": "{name} is removed from this tenant and can no longer sign in to it. Their conversations stay, unassigned.",
+        "yes": "Remove",
+        "done": "{name} was removed."
+      },
+      "add": {
+        "title": "Add a user",
+        "name": "Name",
+        "email": "Email",
+        "role": "Role",
+        "label": "Add user",
+        "what": "{email} is added as {role} and emailed a link to set up their account.",
+        "yes": "Add and send the email",
+        "done": "{email} was added and emailed a setup link."
+      }
+    },
+    "delete": {
+      "title": "Delete the organization",
+      "intro": "The organization is deleted for good, right away. This can't be undone.",
+      "systemTenant": "The System organization can't be deleted.",
+      "label": "Delete the organization",
+      "what": "{name} and everything in it is deleted for good: its users, conversations, customers, channels, knowledge, files and settings. This can't be undone.",
+      "provider": "Nothing is charged or refunded, and nothing is disconnected on WhatsApp, Meta or Shopify. What is still connected there is listed after.",
+      "match": "Type {slug} to confirm",
+      "yes": "Delete for good",
+      "done": "{name} was deleted.",
+      "leftovers": "Still connected on the provider side:",
+      "uploadsLeft": "Some of its files couldn't be removed from storage. The organization itself is deleted.",
+      "dismiss": "Got it",
+      "removed": "What was removed:",
+      "counts": {
+        "users": "Users",
+        "conversations": "Conversations",
+        "messages": "Messages",
+        "channelAccounts": "Channels",
+        "contacts": "Customers",
+        "identitiesDeleted": "Sign-in accounts",
+        "uploadFiles": "Files"
+      }
+    },
+    "plan": {
+      "title": "Plan and credits",
+      "intro": "Changes here never charge and never create a payment.",
+      "refusedUpfront": "Refused, and why: a tenant Shopify bills (Shopify owns its billing), a tenant in dunning (a payment is being collected), and an end date that has passed (it would end access at once).",
+      "actionLabel": "What to change",
+      "actions": {
+        "change_plan": "Change plan",
+        "set_end_date": "Set end date",
+        "switch_to_poc": "Switch to POC",
+        "add_credits": "Add credits"
+      },
+      "plan": "Plan",
+      "choosePlan": "Choose a plan",
+      "chatVolume": "Chat volume",
+      "voiceVolume": "Voice volume",
+      "endsAt": "Access ends on",
+      "endsAtOptional": "Access ends on (leave empty to keep the current period's end)",
+      "endsPast": "The date has to be in the future.",
+      "credits": "Credits",
+      "creditsInvalid": "A whole number from 1 to {max}.",
+      "areas": "Feature areas",
+      "areasUnread": "The feature areas couldn't be read. Reload the page to try again.",
+      "plansUnread": "The plans couldn't be read. Reload the page to try again.",
+      "what": {
+        "change_plan": "The tenant moves to {plan}, with no charge.",
+        "set_end_date": "The tenant's access ends on {date}, with no charge.",
+        "switch_to_poc": "The tenant becomes a POC: {credits, plural, one {# credit} other {# credits}} given, until {date}, with no charge.",
+        "add_credits": "{credits, plural, one {# credit is} other {# credits are}} added to the tenant's balance, with no charge."
+      },
+      "renewalOff": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically.",
+      "renewalOffKeep": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically, and access ends when the current period ends.",
+      "renewalUnchanged": "Renewal stays as it is.",
+      "yes": "Apply, no charge",
+      "done": {
+        "change_plan": "The plan was changed.",
+        "set_end_date": "The end date was set.",
+        "switch_to_poc": "The tenant is now a POC.",
+        "add_credits": "The credits were added. Renewal stays as it is."
+      },
+      "doneRenewalOff": "Renewal is off: not charged or renewed automatically.",
+      "doneEnds": "Access ends on {date}."
+    }
+  },
+  "support": {
+    "banner": {
+      "label": "Support mode",
+      "in": "You are working in <b>{tenant}</b> as its admin. Everything you do here is recorded as GOTCHA Support.",
+      "inUnnamed": "You are working in a customer's workspace as its admin. Everything you do here is recorded as GOTCHA Support.",
+      "reason": "Reason: <r>{reason}</r>",
+      "endsAt": "Ends at {time}",
+      "exit": "Exit support mode",
+      "exiting": "Exiting…",
+      "exitFailed": "Support mode could not be ended. Try again."
+    },
+    "enter": {
+      "title": "Support mode",
+      "what": "Work inside this workspace as its admin. Billing, ownership, secrets, deleting and disconnecting are refused, and the session ends on its own.",
+      "reason": "Why are you entering?",
+      "reasonHint": "Recorded in the workspace's history and in System's.",
+      "enter": "Enter as admin",
+      "entering": "Entering…",
+      "ended": "Support mode ended. You are back in the console.",
+      "active": "You are already in support mode in <b>{name}</b>.",
+      "activeUnnamed": "You are already in support mode in another workspace.",
+      "resume": "Return to it",
+      "endOther": "End that session",
+      "endedOther": "That session has ended. You can enter this workspace now.",
+      "refusal": {
+        "reason_invalid": "Write a short reason for entering.",
+        "forbidden": "Only a GOTCHA admin can enter support mode.",
+        "mfa_required": "Turn on two-step verification for your login first.",
+        "not_found": "This workspace no longer exists.",
+        "system_tenant": "Support mode is for a customer's workspace, not System or your own.",
+        "active": "You are already in support mode in another workspace.",
+        "no_session": "Support mode could not be started. Nothing was changed.",
+        "not_kept": "Support mode started, but this browser could not keep it. Try again.",
+        "none": "There is no support session to return to.",
+        "failed": "Support mode could not be started. Try again."
+      }
+    },
+    "refused": "Not allowed in support mode."
+  },
+  "security": {
+    "title": "Security",
+    "description": "Your two-step sign-in: an authenticator app and recovery codes. Platform admins need both.",
+    "unread": "We couldn't read your two-step sign-in settings, so they aren't shown. This doesn't mean it's off.",
+    "unavailable": "The sign-in server didn't answer, so what's set up can't be known right now. This doesn't mean two-step sign-in is off.",
+    "status": {
+      "on": "Two-step sign-in is on: an authenticator app and recovery codes.",
+      "off": "Two-step sign-in isn't complete: it needs both an authenticator app and recovery codes."
+    },
+    "authenticator": {
+      "title": "Authenticator app",
+      "none": "No authenticator app is set up.",
+      "some": "{count, plural, =1 {One app is set up.} other {# apps are set up.}}",
+      "replace": "To replace an app, add the new one, then remove the old one.",
+      "setUp": "Set up an authenticator app",
+      "add": "Add an app",
+      "unnamed": "Authenticator app",
+      "added": "added {date}"
+    },
+    "recovery": {
+      "title": "Recovery codes",
+      "made": "Recovery codes have been made.",
+      "none": "No recovery codes have been made.",
+      "make": "Make codes",
+      "again": "Make new codes"
+    },
+    "remove": {
+      "action": "Remove",
+      "sentence": "Remove this app? Its codes will no longer be accepted.",
+      "lastSentence": "This is the only app. Without an authenticator app, you'll be asked to set one up again before you can continue.",
+      "yes": "Remove",
+      "no": "Cancel",
+      "gone": "This app no longer exists. Refresh the page.",
+      "failed": "That didn't remove. Try again."
+    },
+    "close": "Close"
+  },
+  "platformWhatsApp": {
+    "title": "GOTCHA's WhatsApp number",
+    "description": "Platform alerts (approvals, credit, a waiting customer) go out from this number, never from a workspace's own number.",
+    "unread": "The number's state couldn't be read, so it isn't shown. This doesn't mean nothing is connected.",
+    "status": {
+      "CONNECTED": "Connected. Alerts go out from this number.",
+      "PENDING_WEBHOOK": "Connected, but this number's replies aren't reaching GOTCHA from Meta yet. Alerts go out; a tap on Approve may not arrive.",
+      "TOKEN_INVALID": "Meta no longer accepts GOTCHA's access to this number. Connect it again to restore it.",
+      "DISCONNECTED": "No number is connected. Platform alerts don't go out on WhatsApp.",
+      "UNKNOWN": "This number's state has no name in this version. Check with Meta to read it again."
+    },
+    "badge": {
+      "CONNECTED": "Connected",
+      "PENDING_WEBHOOK": "Replies not arriving",
+      "TOKEN_INVALID": "Access expired",
+      "DISCONNECTED": "Not connected",
+      "UNKNOWN": "State unknown"
+    },
+    "stoppedTitle": "Alerts aren't going out",
+    "source": {
+      "env": "Alerts go out now from the number set in the server's configuration. Connecting a number here replaces it.",
+      "dbOverEnv": "A number is also set in the server's configuration. The number here is the one used."
+    },
+    "facts": {
+      "title": "The number",
+      "number": "Number",
+      "name": "Display name",
+      "quality": "Quality at Meta",
+      "limit": "Messaging limit",
+      "waba": "WhatsApp Business account",
+      "connected": "Connected",
+      "by": "{date}, by {name}"
+    },
+    "quality": {
+      "GREEN": "High",
+      "YELLOW": "Medium",
+      "RED": "Low"
+    },
+    "connect": {
+      "action": "Connect a number",
+      "again": "Connect again",
+      "needs": "Use a new number that has never been on WhatsApp, not GOTCHA's sales number. In Meta's window, create a new WhatsApp Business account for it.",
+      "waiting": "Finish in Meta's window.",
+      "reading": "Connecting the number",
+      "done": "Connected. Read the number's state above.",
+      "problem": {
+        "cancelled": "Meta's window closed before a number was chosen. Nothing was connected.",
+        "noCode": "Meta didn't send back what's needed to connect. Try again.",
+        "exchangeFailed": "The number couldn't be connected. Try again.",
+        "unavailable": "Meta's window couldn't open here. Check that nothing blocks facebook.com, then try again.",
+        "notConfigured": "Signing up through Meta isn't set up on this server."
+      }
+    },
+    "recheck": {
+      "action": "Check with Meta",
+      "done": "Checked. The state above is what Meta reports now."
+    },
+    "disconnect": {
+      "action": "Disconnect",
+      "yes": "Disconnect",
+      "done": "Disconnected. Alerts no longer go out on WhatsApp.",
+      "first": "Alerts stop going out on WhatsApp at once.",
+      "second": "The number stays registered with Meta and its templates stay, so connecting it again needs no new code."
+    },
+    "retire": {
+      "action": "Retire the number",
+      "match": "Type the number to confirm",
+      "yes": "Retire",
+      "done": "The number was retired.",
+      "first": "Alerts stop, and the number is taken off WhatsApp's Cloud API: it can't send or receive until someone registers it again.",
+      "second": "Use this only to stop using the number for good, or to move it to the WhatsApp app."
+    },
+    "refusal": {
+      "choose_one_number": "That Meta account has more than one number. Connect again and pick exactly one in Meta's window.",
+      "number_belongs_to_workspace": "That number belongs to a workspace on GOTCHA, so it can't be the platform's number. Use a new one.",
+      "waba_belongs_to_workspace": "That WhatsApp Business account belongs to a workspace. In Meta's window, create a separate one for GOTCHA's alerts.",
+      "template_body_invalid": "The text must keep each of its placeholders exactly once, and can't start or end with one.",
+      "template_not_editable": "Meta sets this template's text. It can only be sent for review.",
+      "meta_edit_limit": "Meta limits how often an approved template can be edited. Try again later.",
+      "template_not_approved": "This alert can go out only once its template is approved in both Hebrew and English.",
+      "no_platform_number": "Connect a number first. Without one, no alert goes out on WhatsApp.",
+      "meta_error": "Meta refused the request. Try again; if it repeats, check the number in Meta's Business Manager.",
+      "forbidden": "Only platform admins can change this.",
+      "failed": "That didn't go through. Try again.",
+      "unknown_template": "This version names a template the platform doesn't have. Refresh the page.",
+      "code_exchange_failed": "Meta's sign-in couldn't be completed. Connect again.",
+      "no_waba": "Meta's window gave no WhatsApp Business account. Connect again and create one for GOTCHA's alerts.",
+      "no_phone_numbers": "That WhatsApp Business account has no number. Connect again and add the new number in Meta's window.",
+      "platform_store_unavailable": "The platform isn't ready for this number yet: its tables aren't on this server. Nothing was changed."
+    },
+    "templates": {
+      "title": "Alert templates",
+      "description": "Meta must approve each template, in Hebrew and in English, before its alert can go out.",
+      "unread": "The templates couldn't be read, so they aren't shown.",
+      "sync": "Read states from Meta",
+      "synced": "Read. Each state below is Meta's.",
+      "noNumber": "Templates can be sent for review once a number is connected.",
+      "lang": {
+        "he": "Hebrew",
+        "en": "English"
+      },
+      "missing": "No row for this language yet. Read states from Meta to create it.",
+      "status": {
+        "NOT_SUBMITTED": "Not sent to Meta",
+        "PENDING": "Awaiting Meta",
+        "APPROVED": "Approved",
+        "REJECTED": "Rejected by Meta",
+        "PAUSED": "Paused by Meta",
+        "DISABLED": "Disabled by Meta",
+        "IN_APPEAL": "In appeal",
+        "PENDING_DELETION": "Being deleted",
+        "UNKNOWN": "State unknown"
+      },
+      "rejectedBecause": "Meta's reason: {reason}",
+      "draft": "Edited, not sent yet.",
+      "fixed": "Meta sets this text.",
+      "placeholders": "Placeholders",
+      "edit": "Edit",
+      "save": "Save draft",
+      "cancel": "Cancel",
+      "saved": "Saved as a draft. Nothing was sent to Meta.",
+      "submit": {
+        "action": "Send to Meta for review",
+        "yes": "Send",
+        "done": "Sent. Meta is reviewing it.",
+        "first": "Meta reviews the text, usually within a day.",
+        "second": "Once sent, it can't be called back."
+      },
+      "bodyLabel": "{alert}, {lang}",
+      "approvedEdit": "Meta reviews an approved template again after an edit, and limits how often one can be edited."
+    },
+    "alerts": {
+      "title": "Which alerts go out on WhatsApp",
+      "description": "These switches are the platform's. Each person's own alert settings still apply on top.",
+      "switchLabel": "{alert} on WhatsApp",
+      "needsNumber": "Needs a connected number.",
+      "needsApproval": "Needs its template approved in Hebrew and English.",
+      "stopped": "On, but nothing goes out until a number is connected again.",
+      "rides": {
+        "gotcha_approval_required": "Goes with the switch for an approval waiting.",
+        "gotcha_verification_code": "Sent when someone adds their WhatsApp number for alerts."
+      }
+    },
+    "event": {
+      "gotcha_approval_request": "An approval waiting",
+      "gotcha_approval_required": "A high-risk approval",
+      "gotcha_conversation_escalated": "A conversation handed to a person",
+      "gotcha_action_failed": "An action failed",
+      "gotcha_credit_low": "AI credit running low",
+      "gotcha_credit_exhausted": "AI credit used up",
+      "gotcha_customer_waiting": "A customer is waiting",
+      "gotcha_verification_code": "Verification code"
+    }
+  },
+  "toolsQueue": {
+    "title": "MCP servers waiting for approval",
+    "description": "A business's MCP server reaches its AI employees only after we approve it. Approve, or reject with a reason the business will read.",
+    "unread": "We couldn't read the queue just now.",
+    "empty": "Nothing is waiting for approval.",
+    "workspace": "Workspace",
+    "sentBy": "Sent by",
+    "url": "Address",
+    "auth": "Sign-in",
+    "sentAt": "Sent",
+    "approve": "Approve",
+    "approveFirst": "Approve {name}?",
+    "approveSecond": "We'll connect to it and read its tools. Each tool arrives off, for the business to turn on.",
+    "approveYes": "Approve",
+    "approved": "Approved.",
+    "reject": "Reject",
+    "rejectFirst": "Reject {name}? The business sees your reason on its screen.",
+    "rejectReason": "Reason, for the business",
+    "rejectYes": "Reject",
+    "rejected": "Rejected.",
+    "unknownWorkspace": "A workspace we couldn't name"
+  },
+  "unread": {
+    "title": "Couldn't open the console",
+    "body": "We couldn't check your access just now, so nothing is shown. Nothing was changed. Try again in a moment."
+  },
+  "badge": "{count, plural, one {One failure group over the threshold in the last hour} other {# failure groups over the threshold in the last hour}}",
+  "aiFailures": {
+    "title": "Failed AI actions",
+    "description": "The AI's tool calls that failed, timed out or were refused, across tenants. Ours only, never a business's.",
+    "unread": "We couldn't read the failures. Refresh the page.",
+    "none": "{hours, plural, one {No action failed in the last hour.} other {No action failed in the last # hours.}}",
+    "total": "{count, plural, one {# failure} other {# failures}} {hours, plural, one {in the last hour} other {in the last # hours}}",
+    "noCode": "no code",
+    "filters": {
+      "hours": "Range",
+      "hoursOption": "{hours, plural, one {Last hour} other {Last # hours}}",
+      "tenant": "Tenant",
+      "tool": "Tool",
+      "all": "All",
+      "submit": "Show"
+    },
+    "groups": {
+      "title": "Failures by tool and error",
+      "tool": "Tool",
+      "error": "Error",
+      "count": "Times",
+      "tenants": "Tenants",
+      "lastAt": "Last"
+    },
+    "recent": {
+      "title": "{count, plural, one {The latest failure} other {The latest # failures}}",
+      "label": "The latest failures",
+      "at": "When",
+      "tenant": "Tenant",
+      "what": "Tool and error",
+      "ms": "ms",
+      "conversation": "Conversation"
+    },
+    "copy": {
+      "button": "Copy",
+      "label": "Copy conversation id {id}",
+      "copied": "Copied",
+      "refused": "The browser didn't allow copying"
+    }
+  },
+  "signup": {
+    "title": "Self sign-up",
+    "pageTitle": "Self sign-up",
+    "description": "Who can open an account alone, how long the trial lasts and when a card is needed.",
+    "enabled": "Self sign-up is open",
+    "cardHint": "After this many days, an organization that signed up alone is asked to set up payment to continue.",
+    "save": "Save",
+    "saved": "Saved.",
+    "failed": "That didn't save. Try again.",
+    "range": "A whole number from {min} to {max}.",
+    "unread": "We couldn't read the settings. That doesn't mean sign-up is closed.",
+    "number": {
+      "trialDays": "Trial days",
+      "cardRequiredAfterDays": "Card required after (days)",
+      "trialCredits": "Trial credits"
+    },
+    "envOff": "Self sign-up is off for this environment in the server settings. You can save here, but it won't take effect until it is turned on there."
+  },
+  "shopifyApps": {
+    "pageTitle": "Shopify private apps",
+    "description": "For each request, create a custom app in the Partner Dashboard and paste it here: the merchant gets the install link by email.",
+    "settingsTitle": "Who can ask",
+    "enabled": "Merchants can ask for a private install",
+    "entitlementLabel": "Who gets it",
+    "entitlement": {
+      "included": "Every workspace that asks",
+      "manual": "Only workspaces granted here"
+    },
+    "save": "Save",
+    "saved": "Saved.",
+    "settingsUnread": "We couldn’t read the settings. Reload to try again.",
+    "requestsTitle": "Requests",
+    "requestsUnread": "We couldn’t read the requests. Reload to try again.",
+    "requestsNone": "No requests yet.",
+    "noShop": "No store named",
+    "status": {
+      "requested": "Waiting for a link",
+      "link_sent": "Link sent",
+      "installed": "Installed",
+      "revoked": "Revoked"
+    },
+    "requestedOn": "asked {day}",
+    "expiresOn": "link valid until {day}",
+    "installedOn": "installed {day}",
+    "clientId": "Client ID",
+    "step": {
+      "link": "Paste the app and send the link",
+      "newLink": "New link",
+      "revoke": "Revoke",
+      "grant": "Grant"
+    },
+    "field": {
+      "clientId": "Client ID",
+      "clientSecret": "Client secret",
+      "clientSecretHint": "Sent once and never shown again.",
+      "installLink": "Install link",
+      "installLinkHint": "From the Partner Dashboard. It starts with https://admin.shopify.com/",
+      "installLinkWrong": "Paste the link from the Partner Dashboard. It starts with https://admin.shopify.com/",
+      "expires": "Link expires",
+      "expiresHint": "Optional. Left empty, the server’s default applies."
+    },
+    "confirm": {
+      "link": "Store the app for {shop} and email the install link to {workspace}?",
+      "newLink": "Email a new install link for {shop} to {workspace}?",
+      "revoke": "Revoke the private app for {shop} ({workspace})? GOTCHA’s Shopify features stop for that workspace. The store stays connected only until it moves to the official app through Replace.",
+      "grant": "Let {workspace} ask for a private install?"
+    },
+    "go": {
+      "link": "Send the link",
+      "newLink": "Send the new link",
+      "revoke": "Revoke",
+      "grant": "Grant"
+    },
+    "cancel": "Cancel",
+    "done": "Done.",
+    "refused": {
+      "invalid_link": "The server refused the link: it must be https on admin.shopify.com.",
+      "wrong_state": "This request moved on meanwhile. Reload to see where it is.",
+      "forbidden": "Only system admins can do this.",
+      "not_found": "This request is gone. Reload the list.",
+      "failed": "That didn’t go through. Try again.",
+      "invalid_client_id": "The client ID isn’t valid: 8 to 128 letters, digits, - or _.",
+      "invalid_client_secret": "The client secret isn’t valid: 8 to 256 characters.",
+      "client_id_in_use": "That client ID already belongs to another app here. Check you pasted this store’s app."
+    },
+    "notEmailed": "Saved, but the email didn’t go out. Use New link to send it again."
   }
 }

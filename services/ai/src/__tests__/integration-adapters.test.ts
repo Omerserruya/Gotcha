@@ -76,6 +76,10 @@ describe("integration adapter registry", () => {
     "shopify", "zoho_crm", "hubspot", "woocommerce", "monday", "salesforce",
     "paypal", "stripe", "airtable", "aws_rds", "fireberry", "mongodb",
     "postgresql", "calendly", "returngo", "google_calendar", "custom_api",
+    // 2026-11-27 (Omer's batch B/C): migrations 20261127120000_baldar_integration, 20261127120100_konimbo_integration.
+    "baldar", "konimbo",
+    // 2026-11-29 (Omer, Teva's invoices): migration 20261129120000_yaadpay_integration.
+    "yaadpay",
   ]);
 
   it("registers every adapter under its integration_catalog slug, never a nickname", () => {

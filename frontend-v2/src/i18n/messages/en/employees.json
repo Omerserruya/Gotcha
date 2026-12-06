@@ -360,6 +360,8 @@
     "apply": "Changes apply from its next reply",
     "applyOpen": "Changes apply from its next reply - in {count, plural, one {its # open conversation} other {its # open conversations}} too",
     "edited": "Last edited {when}",
+    "name": "Name",
+    "nameNeeded": "It needs a name.",
     "responsible": "Responsible for",
     "responsiblePlaceholder": "What this employee is responsible for - e.g. questions after a purchase",
     "how": "How it answers",
@@ -389,8 +391,8 @@
       "mayUse": "This employee may use {name}"
     },
     "limits": {
-      "title": "Limits",
-      "lead": "Rules it always keeps, in your words. For example: “Never promise a delivery date.”",
+      "title": "Rules",
+      "lead": "Rules it always keeps, in your words. You can write what not to do and also what to do, for example: when a customer asks about delivery, mention that self-pickup is available too.",
       "none": "No rules yet.",
       "unread": "Its rules couldn't be read just now, so they can't be changed here. Reload to try again.",
       "add": "Add a rule",
@@ -429,6 +431,7 @@
       "saving": "Saving…"
     },
     "field": {
+      "name": "Its name",
       "responsibility": "What it is responsible for",
       "tone": "Its tone",
       "disclosesAi": "Whether it says it's AI",

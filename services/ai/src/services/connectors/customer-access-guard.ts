@@ -59,12 +59,16 @@ export const PROTECTED_WOO_TOOLS = new Set([
   "create_coupon",
 ]);
 
+/** Konimbo orders (2026-11-27, item C): an order is the customer's own only (its phone or email), as on Woo. */
+export const PROTECTED_KONIMBO_TOOLS = new Set(["get_order", "add_order_status"]);
+
 export type GuardedProvider = "shopify" | "woocommerce";
 
 /** The protected set for a provider, or null when the provider is not guarded. */
 export function protectedToolsFor(provider: string): Set<string> | null {
   if (provider === "shopify") return PROTECTED_SHOPIFY_TOOLS;
   if (provider === "woocommerce") return PROTECTED_WOO_TOOLS;
+  if (provider === "konimbo") return PROTECTED_KONIMBO_TOOLS;
   return null;
 }
 

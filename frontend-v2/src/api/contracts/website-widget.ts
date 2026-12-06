@@ -35,12 +35,20 @@ export function bodyOfWidget(settings: WidgetSettings, { stageB = false } = {}) 
   // W9: the website widget's own products, cart and chosen coupons.
   const body = {
     ...config,
+    nameSource: settings.nameSource,
     commerce: {
       productMessagingEnabled: settings.commerce.productMessagingEnabled,
       addToCartEnabled:
         settings.commerce.productMessagingEnabled && settings.commerce.addToCartEnabled,
+      // Add-ons are product cards: no cards, no add-ons (the server forces it too).
+      suggestComplementary:
+        settings.commerce.productMessagingEnabled && settings.commerce.suggestComplementary,
       promotions: { couponIds: [...settings.commerce.promotions.couponIds] },
     },
+    // "Talk to a person": only a state somebody chose or the server holds, never a default.
+    ...(typeof settings.handoff.allowHumanHandoff === 'boolean'
+      ? { handoff: { allowHumanHandoff: settings.handoff.allowHumanHandoff } }
+      : {}),
   };
   if (!stageB) return body;
   return {
@@ -52,6 +60,8 @@ export function bodyOfWidget(settings: WidgetSettings, { stageB = false } = {}) 
       whatsapp: {
         enabled: settings.ux.whatsapp.enabled,
         channelAccountId: settings.ux.whatsapp.channelAccountId,
+        phone: settings.ux.whatsapp.phone,
+        phoneHandoff: settings.ux.whatsapp.phoneHandoff,
       },
     },
   };
@@ -68,6 +78,22 @@ export const handoffNumberSchema = z.object({
   phone: z.string().nullable().catch(null).default(null),
   available: z.boolean(),
   reason: z.enum(['not_connected', 'number_unknown']).optional().catch(undefined),
+  /**
+   * Whether this number can send "leave your number" in the business's name
+   * (Backend W2): its template at Meta, Meta's rejection text, and a recent
+   * send refused for the account's payment method (131042, last 24h - it
+   * cannot be read in advance). `ready` = available, approved, not blocked.
+   * Absent before W2: the option is not offered.
+   */
+  phoneHandoff: z
+    .object({
+      template: z.enum(['missing', 'draft', 'pending', 'approved', 'rejected']).catch('missing'),
+      templateReason: z.string().nullable().catch(null).default(null),
+      paymentBlocked: z.boolean().catch(false).default(false),
+      ready: z.boolean().catch(false).default(false),
+    })
+    .optional()
+    .catch(undefined),
 });
 export type HandoffNumber = z.infer<typeof handoffNumberSchema>;
 
@@ -96,6 +122,29 @@ export const websiteWidgetSchema = z.object({
      * service - which is how the screen knows stage B is there at all.
      */
     whatsappNumbers: z.array(handoffNumberSchema).optional(),
+    /**
+     * Backend 330b0461 - who answers the web chat, read automation-first:
+     * the employee, and the routing automation that decides it (`dedicated`:
+     * the web chat's own; `everyChannel`: one for every channel). An
+     * automation without an employee routes by conditions or to a team.
+     * Absent (an older service) or unreadable: `null`, and nothing is said.
+     */
+    answering: z
+      .object({
+        employee: z.object({ id: z.string(), name: z.string() }).nullable().catch(null),
+        automation: z
+          .object({
+            id: z.string(),
+            name: z.string(),
+            dedicated: z.boolean().catch(false),
+            everyChannel: z.boolean().catch(false),
+          })
+          .nullable()
+          .catch(null),
+      })
+      .nullable()
+      .catch(null)
+      .default(null),
   }),
 });
 export type WebsiteWidget = z.infer<typeof websiteWidgetSchema>['data'];

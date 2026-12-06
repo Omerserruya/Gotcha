@@ -27,6 +27,7 @@ import { ChannelBadge } from "./ChannelBadge";
 import { CustomerAvatar } from "./CustomerAvatar";
 import { CoPilotPanel } from "./CoPilotPanel";
 import { isAiManaged, isFlowManaged } from "@/lib/conversation-ownership";
+import { applyMessageStatus } from "@/lib/message-status-update";
 import { HistoryPanel } from "./HistoryPanel";
 import { CampaignBadge } from "./CampaignBadge";
 import { DecisionTimelinePanel } from "./DecisionTimelinePanel";
@@ -374,22 +375,9 @@ export function ChatPanel({ conversationId, onBack }: Props) {
 
     const handleStatusUpdate = (data: any) => {
       if (data.conversationId === conversationId) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === data.messageId
-              ? {
-                  ...m,
-                  status: data.status,
-                  // Carry the failure reason so a FAILED message can be
-                  // diagnosed live from the Inbox, not just after a reload.
-                  ...(data.error ? { errorMessage: data.error } : {}),
-                  ...(data.sendError
-                    ? { metadata: { ...(m.metadata ?? {}), sendError: data.sendError } }
-                    : {}),
-                }
-              : m
-          )
-        );
+        // The status and a failure's reason, live; a reply the AI was not
+        // allowed to send (AI_NOT_OWNER) leaves the thread (applyMessageStatus).
+        setMessages((prev) => applyMessageStatus(prev, data));
       }
     };
 
@@ -1655,6 +1643,33 @@ function isRedundantMediaCaption(msg: any): boolean {
  * after it is sent and the id is the only handle on it, so this state is
  * permanent and has to say so rather than look like a rendering glitch.
  */
+/**
+ * A video that can no longer be read (2026-12-02: a product video the cache cap evicted, a provider link that expired)
+ * says so instead of showing a dead player.
+ */
+export function InboxVideo({ url, gone }: { url: string; gone: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div className="flex items-center gap-2 px-3 py-2 rounded-lg mb-1 bg-black/5 ring-1 ring-black/10" data-testid="video-unavailable">
+        <svg className="w-4 h-4 shrink-0 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+        </svg>
+        <span className="text-xs opacity-80">{gone}</span>
+      </div>
+    );
+  }
+  return (
+    <video
+      src={url}
+      controls
+      preload="metadata"
+      onError={() => setFailed(true)}
+      className="max-h-[320px] w-auto max-w-full rounded-lg mb-1"
+    />
+  );
+}
+
 function MessageMedia({ msg, t }: { msg: any; t: (key: string, vars?: Record<string, string>) => string }) {
   const url: string | undefined = msg.mediaUrl || undefined;
   const type: string = msg.messageType || "";
@@ -1696,16 +1711,7 @@ function MessageMedia({ msg, t }: { msg: any; t: (key: string, vars?: Record<str
       />
     );
   }
-  if (isVideo) {
-    return (
-      <video
-        src={url}
-        controls
-        preload="metadata"
-        className="max-h-[320px] w-auto max-w-full rounded-lg mb-1"
-      />
-    );
-  }
+  if (isVideo) return <InboxVideo url={url} gone={t("conversations.videoUnavailable")} />;
   if (isAudio) {
     return (
       <div className="mb-1">

@@ -512,13 +512,19 @@ describe("welcome screen proportions", () => {
   });
 
   // (11) A launcher that does not announce itself before being asked.
-  it("defaults the launcher to a restrained size and offset", () => {
+  it("defaults the launcher to a restrained size, at the offset every widget draws (22px; 2026-11-24)", () => {
     const l = defaultLauncher();
     expect(l.size).toBeLessThanOrEqual(48);
     expect(l.size).toBeGreaterThanOrEqual(40);
-    expect(l.offsetSide).toBeLessThanOrEqual(18);
-    expect(l.offsetBottom).toBeLessThanOrEqual(18);
-    expect(l.mobileOffsetBottom).toBeLessThanOrEqual(l.offsetBottom);
+    expect([l.offsetSide, l.offsetBottom, l.mobileOffsetSide, l.mobileOffsetBottom]).toEqual([22, 22, 22, 22]);
+  });
+  it("the phone's side offset: its own, clamped 0-200, the default when missing", () => {
+    expect(normalizeLauncher({ mobileOffsetSide: 40 }).mobileOffsetSide).toBe(40);
+    expect(normalizeLauncher({ mobileOffsetSide: 999 }).mobileOffsetSide).toBe(200);
+    expect(normalizeLauncher({ mobileOffsetSide: -5 }).mobileOffsetSide).toBe(0);
+    expect(normalizeLauncher({}).mobileOffsetSide).toBe(22);
+    // A merchant's stored value stays.
+    expect(normalizeLauncher({ offsetBottom: 18, offsetSide: 18, mobileOffsetBottom: 14 })).toMatchObject({ offsetBottom: 18, offsetSide: 18, mobileOffsetBottom: 14 });
   });
 
   it("still lets a merchant make the launcher whatever they want", () => {

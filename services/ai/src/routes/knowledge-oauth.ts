@@ -4,6 +4,7 @@ import { prisma, authenticate, resolveTenant, requireActiveTenant, requireOnboar
 } from "@chatcenter/shared";
 import * as confluenceService from "../services/confluence.service";
 import * as googleDriveService from "../services/google-drive.service";
+import { syncVideoManifest } from "../services/product-video.service";
 
 const router = Router();
 
@@ -116,7 +117,9 @@ function parseKnowledgeFlow(raw: unknown, allowed: ReadonlySet<string> = KNOWLED
 
 // Fixed, not read from anywhere a request reaches: must equal frontend-v2's
 // NEXT_PUBLIC_BASE_PATH.
-const REDESIGN_BASE_PATH = "/v2";
+// The app has been at the root since 2026-10-21 (it was under /v2; the
+// gateway 301s any old /v2 link).
+const REDESIGN_BASE_PATH = "";
 const KNOWLEDGE_WAY: Record<string, string> = { google_drive: "drive", confluence: "confluence" };
 
 /** Failure codes a redesign-flow callback may put in its redirect. Closed. */
@@ -268,7 +271,8 @@ router.get("/oauth/confluence/callback", async (req: Request, res: Response) => 
     });
 
     const frontendUrl = resolveAppPublicUrl(process.env);
-    res.redirect(flow === "redesign_studio" ? redesignKnowledgeUrl("confluence") : `${frontendUrl}/knowledge?connected=confluence`);
+    void frontendUrl;
+    res.redirect(redesignKnowledgeUrl("confluence"));
   } catch (err: any) {
     console.error("[Confluence OAuth] Callback error:", err.message);
     knowledgeFail(res, "confluence", flow, 500, "callback_error", { error: "OAuth callback failed" });
@@ -417,8 +421,8 @@ router.get("/oauth/google-drive/callback", async (req: Request, res: Response) =
       payload.flow === "redesign_studio"
         ? redesignKnowledgeUrl("google_drive")
         : payload.flow === "onboarding"
-          ? `${frontendUrl}/setup?connected=google_drive`
-          : `${frontendUrl}/knowledge?connected=google_drive`,
+          ? `${frontendUrl}/onboarding`
+          : redesignKnowledgeUrl("google_drive"),
     );
   } catch (err: any) {
     console.error("[Google Drive OAuth] Callback error:", err.message);
@@ -773,6 +777,78 @@ router.patch("/integrations/:intId/auto-sync", async (req: Request, res: Respons
   } catch (err: any) {
     console.error("Auto-sync toggle error:", err.message);
     res.status(500).json({ error: "Failed to update auto-sync" });
+  }
+});
+
+
+// ─── Google Drive: the videos folder (2026-12-02, videos per product) ─────
+//
+// One folder per tenant whose video files, named as the products are named on the site, the bot sends when a
+// customer asks about that product. Read-only. Picking it here lists and matches it at once; the hourly knowledge
+// tick refreshes it.
+
+/** What the settings show: the folder, each file matched (with its product) or not (with the closest title). */
+function videoSettingsView(cfg: any) {
+  const v = cfg?.videos ?? null;
+  return {
+    folderId: cfg?.videoFolderId ?? null,
+    folderName: cfg?.videoFolderName ?? null,
+    syncedAt: v?.syncedAt ?? null,
+    error: v?.error ?? null,
+    cacheBytes: v?.cacheBytes ?? 0,
+    files: (v?.files ?? []).map((f: any) => ({ fileId: f.fileId, name: f.name, size: f.size, mimeType: f.mimeType, productId: f.productId, productTitle: f.productTitle, suggestion: f.suggestion ?? null, why: f.why ?? null })),
+  };
+}
+
+router.get("/integrations/:intId/drive/videos", async (req: Request, res: Response) => {
+  try {
+    const integration = await prisma.knowledgeIntegration.findFirst({ where: { id: String(req.params.intId), tenantId: req.tenantId!, provider: "google_drive" } });
+    if (!integration) { res.status(404).json({ error: "Integration not found" }); return; }
+    res.json({ data: videoSettingsView(integration.config) });
+  } catch (err: any) {
+    console.error("Drive videos read error:", err.message);
+    res.status(500).json({ error: "Failed to read the videos folder" });
+  }
+});
+
+router.put("/integrations/:intId/drive/videos", async (req: Request, res: Response) => {
+  try {
+    const integration = await prisma.knowledgeIntegration.findFirst({ where: { id: String(req.params.intId), tenantId: req.tenantId!, provider: "google_drive" } });
+    if (!integration) { res.status(404).json({ error: "Integration not found" }); return; }
+    const folderId = req.body?.folderId == null || req.body.folderId === "" ? null : String(req.body.folderId);
+    if (folderId !== null && !/^[A-Za-z0-9_-]{5,200}$/.test(folderId)) { res.status(400).json({ error: "Invalid folder id" }); return; }
+    const folderName = folderId && typeof req.body?.folderName === "string" ? req.body.folderName.slice(0, 200) : null;
+    const tenantId = req.tenantId!;
+    // One videos folder per tenant: another Drive connection's folder is cleared.
+    const others = await prisma.knowledgeIntegration.findMany({ where: { tenantId, provider: "google_drive", id: { not: integration.id } } });
+    for (const o of others) {
+      const oc = (o.config && typeof o.config === "object" ? o.config : {}) as Record<string, any>;
+      if (oc.videoFolderId) { const { videoFolderId, videoFolderName, videos, ...rest } = oc; void videoFolderId; void videoFolderName; void videos; await prisma.knowledgeIntegration.update({ where: { id: o.id }, data: { config: rest } }); }
+    }
+    const cfg = (integration.config && typeof integration.config === "object" ? integration.config : {}) as Record<string, any>;
+    const { videos: _old, ...base } = cfg;
+    const next = folderId ? { ...base, videoFolderId: folderId, videoFolderName: folderName, ...(cfg.videoFolderId === folderId && _old ? { videos: _old } : {}) } : (() => { const { videoFolderId, videoFolderName, ...rest } = base; void videoFolderId; void videoFolderName; return rest; })();
+    await prisma.knowledgeIntegration.update({ where: { id: integration.id }, data: { config: next } });
+    const m = folderId ? await syncVideoManifest(tenantId).catch((e: any) => { console.error("Drive videos sync error:", e?.message); return null; }) : null;
+    const fresh = await prisma.knowledgeIntegration.findUnique({ where: { id: integration.id } });
+    res.json({ data: videoSettingsView(fresh?.config), synced: !!m });
+  } catch (err: any) {
+    console.error("Drive videos save error:", err.message);
+    res.status(500).json({ error: "Failed to save the videos folder" });
+  }
+});
+
+router.post("/integrations/:intId/drive/videos/sync", async (req: Request, res: Response) => {
+  try {
+    const integration = await prisma.knowledgeIntegration.findFirst({ where: { id: String(req.params.intId), tenantId: req.tenantId!, provider: "google_drive" } });
+    if (!integration) { res.status(404).json({ error: "Integration not found" }); return; }
+    if (!(integration.config as any)?.videoFolderId) { res.status(400).json({ error: "No videos folder" }); return; }
+    await syncVideoManifest(req.tenantId!);
+    const fresh = await prisma.knowledgeIntegration.findUnique({ where: { id: integration.id } });
+    res.json({ data: videoSettingsView(fresh?.config) });
+  } catch (err: any) {
+    console.error("Drive videos sync error:", err.message);
+    res.status(500).json({ error: "Failed to refresh the videos folder" });
   }
 });
 

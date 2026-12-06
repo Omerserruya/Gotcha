@@ -37,7 +37,7 @@ import { Router, type Request, type Response } from "express";
 import {
   authenticate,
   resolveTenant,
-  requireActiveTenant,
+  requireCoreForShopifyConnect,
   requireOnboardingOrActiveTenant,
   requirePermission,
   mintOAuthState,
@@ -46,20 +46,29 @@ import {
   shopifyApiVersion,
   resolveAppPublicUrl,
   verifyAppEntryHmac,
+  verifyAppEntryForShop,
+  appForShop,
   buildShopifyAuthorizeUrl,
   singleValue,
   parseSessionCookie,
   readDurableSetting,
   writeDurableSetting,
   normalizeShopifyShopDomain,
+  coreAllowsShopifyConnect,
+  readPrivateAppsSettings,
 } from "@chatcenter/shared";
+import { isRedesignSystemsFlow, redesignSystemsPath } from "../services/redesign-return";
 import {
   createInstallIntent,
   readInstallIntent,
   discardInstallIntent,
   peekPendingConnection,
+  peekPendingAccessToken,
+  peekPendingAppClientId,
   consumePendingConnection,
   clearPendingInstallCookie,
+  discardPendingConnection,
+  PENDING_CONNECTION_TTL_SECONDS,
   INSTALL_INTENT_COOKIE,
   INSTALL_INTENT_TTL_SECONDS,
   PENDING_INSTALL_COOKIE,
@@ -69,8 +78,13 @@ import {
   linkShopifyShopToTenant,
   pendingStoreReplacement,
   findShopOwner,
+  shopHeldElsewhere,
+  currentStoreOf,
 } from "../services/shopify-connection-link.service";
-import { resolveShopifyBillingOutcome } from "../services/shopify-billing-bridge.service";
+import { resolveShopifyBillingOutcome, CrossTenantShopError } from "../services/shopify-billing-bridge.service";
+import { retireReplacedStore } from "../services/shopify-store-replace.service";
+import { customAppBillingOutcome, markCustomAppInstalled, revokeCustomAppEntitlements } from "../services/shopify-custom-app-billing.service";
+import { customAppForShop, appForClientId, readCustomAppRecord } from "@chatcenter/shared/src/lib/shopify-custom-app";
 
 const router = Router();
 
@@ -80,7 +94,7 @@ const canConnectSystems = requirePermission(
 );
 
 /** Recognised `flow` values - the same allow-list the OAuth callback uses. */
-const KNOWN_FLOWS = new Set(["onboarding", "settings_business_systems", "redesign_studio"]);
+const KNOWN_FLOWS = new Set(["onboarding", "settings_business_systems", "redesign_studio", "onboarding_systems"]);
 function parseFlow(raw: unknown): string | undefined {
   const v = singleValue(raw);
   return v && KNOWN_FLOWS.has(v) ? v : undefined;
@@ -108,7 +122,7 @@ function installErrorRedirect(reason: string): string {
   // (/settings/business-systems?shopify_install_error=) never read the param,
   // so a refused install told the merchant nothing.
   const params = new URLSearchParams({ system: "shopify", error: reason });
-  return `${base}/v2/studio/capabilities?${params.toString()}`;
+  return `${base}/studio/capabilities?${params.toString()}`;
 }
 
 /**
@@ -163,6 +177,9 @@ router.get(
   authenticate,
   resolveTenant,
   requireOnboardingOrActiveTenant(),
+  // A store connects only after GOTCHA Core is paid (Omer, 2026-10-28): the
+  // claim's own rule, refused as core_plan_required before any intent exists.
+  requireCoreForShopifyConnect(),
   canConnectSystems,
   async (req: Request, res: Response) => {
     // ALWAYS resolves to a Shopify-owned page. There is no configuration this
@@ -193,7 +210,7 @@ router.get(
     await writeDurableSetting(
       req.tenantId!,
       SHOPIFY_RETURN_FLOW_KEY,
-      flow === "redesign_studio" ? "redesign_studio" : null,
+      isRedesignSystemsFlow(flow) ? flow : null,
     ).catch(() => undefined);
 
     // SameSite=Lax survives the top-level GET navigation Shopify performs back
@@ -215,9 +232,68 @@ router.get(
     // Sending a URL unconditionally is what put a 404 behind this button: an
     // unapproved listing is not publicly reachable, and a Limited-visibility
     // app never appears in App Store search even after approval.
+    if (entry.mode === "listing") {
+      res.json({ url: entry.url, mode: entry.mode });
+      return;
+    }
+
+    // ── No live listing yet: still a working Connect (App Review 132211, 2026-11-22) ──
+    //
+    // A store this workspace held (CONNECTED, ERROR or uninstalled): Shopify's own authorize page for
+    // THAT store, the same state the install entry mints, so the callback links it back here and the
+    // claim says reconnected. Nothing is typed: the shop is the workspace's own, from its row.
+    const known = await currentStoreOf(req.tenantId!).catch(() => null);
+    const identity = getShopifyAppIdentity();
+    // The store's own app: a per-merchant custom app when it has one (2026-11-22), else the official app.
+    const knownApp = known ? await appForShop(known.shopDomain) : null;
+    if (known && knownApp?.clientId && identity.redirectUri) {
+      const { state } = mintOAuthState({
+        tenantId: req.tenantId!,
+        provider: "shopify",
+        shop: known.shopDomain,
+        flow,
+        userId: (req as any).user?.userId,
+        intentHandle: handle,
+        hasIntent: true,
+        ...(knownApp.kind === "custom" ? { appClientId: knownApp.clientId } : {}),
+      });
+      const url = buildShopifyAuthorizeUrl({ shop: known.shopDomain, clientId: knownApp.clientId, scopes: SHOPIFY_OAUTH_SCOPES, redirectUri: identity.redirectUri, state });
+      if (url) {
+        res.json({ url, mode: "reconnect" });
+        return;
+      }
+    }
+    // A workspace whose own custom app was made and its link sent (audit F gap 9, 2026-11-27): that app's link,
+    // never the official one (which would install the public app and bill it through Shopify).
+    const ownApp = await readCustomAppRecord(req.tenantId!).catch(() => null);
+    if (ownApp?.status === "link_sent" && typeof ownApp.installLink === "string" && /^https:\/\/admin\.shopify\.com\//.test(ownApp.installLink)) {
+      res.json({ url: ownApp.installLink, mode: "custom_app_link" });
+      return;
+    }
+    // A workspace with no store yet: the app's install link from the Partner Dashboard, when one is set
+    // (SHOPIFY_INSTALL_LINK_URL, an https Shopify URL). The merchant picks the store at Shopify.
+    const link = shopifyInstallLink();
+    if (link) {
+      res.json({ url: link, mode: "install_link" });
+      return;
+    }
     res.json({ url: entry.url, mode: entry.mode });
   },
 );
+
+/** The Partner Dashboard install link, or null when unset or not an https Shopify URL. */
+export function shopifyInstallLink(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = String(env.SHOPIFY_INSTALL_LINK_URL ?? "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    const shopifyHost = host === "admin.shopify.com" || host === "apps.shopify.com" || host.endsWith(".myshopify.com");
+    return u.protocol === "https:" && shopifyHost ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Whether a Shopify connection can be STARTED from inside GOTCHA right now.
@@ -237,11 +313,21 @@ router.get(
   resolveTenant,
   requireOnboardingOrActiveTenant(),
   canConnectSystems,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const entry = resolveShopifyInstallEntry();
+    // No live listing, the platform's private apps switched on, and no store here: Connect asks for a
+    // store link (a per-merchant custom app, 2026-11-22). The request itself: POST .../custom-app/request.
+    let mode: string = entry.mode;
+    if (entry.mode !== "listing") {
+      const [settings, current] = await Promise.all([
+        readPrivateAppsSettings().catch(() => ({ enabled: false })),
+        currentStoreOf(req.tenantId!).catch(() => null),
+      ]);
+      if (settings.enabled && current?.status !== "CONNECTED") mode = "custom_app_request";
+    }
     res.json({
       data: {
-        mode: entry.mode,
+        mode,
         url: entry.url,
         // Where an operator can point a merchant while the listing is not
         // public - during App Store review this is the install link from the
@@ -266,7 +352,7 @@ export const SHOPIFY_RETURN_FLOW_KEY = "shopify.returnFlow";
  * that place can tell them apart: the shop names its workspace, and the
  * workspace remembers which app its latest connect began in.
  *
- *   redesign flow -> /v2/studio/capabilities?system=shopify&billing=verify&shop=<shop>
+ *   redesign flow -> /studio/capabilities?system=shopify&billing=verify&shop=<shop>
  *                    (the v2 screen POSTs /api/billing/shopify/complete with
  *                     its own session, exactly as the old page does)
  *   anything else -> /integrations/shopify/billing/complete?<the same query>,
@@ -286,9 +372,9 @@ router.get("/connectors/shopify/billing/return", async (req: Request, res: Respo
     const shop = normalizeShopifyShopDomain(singleValue(req.query.shop) || "");
     const owner = shop ? await findShopOwner(shop) : null;
     const flow = owner ? await readDurableSetting(owner.tenantId, SHOPIFY_RETURN_FLOW_KEY) : null;
-    if (shop && flow === "redesign_studio") {
+    if (shop && isRedesignSystemsFlow(flow)) {
       const p = new URLSearchParams({ system: "shopify", billing: "verify", shop });
-      res.redirect(`${base}/v2/studio/capabilities?${p.toString()}`);
+      res.redirect(`${base}${redesignSystemsPath(flow)}?${p.toString()}`);
       return;
     }
   } catch (err: any) {
@@ -314,10 +400,9 @@ router.get("/connectors/shopify/billing/return", async (req: Request, res: Respo
 router.get("/connectors/shopify/install", async (req: Request, res: Response) => {
   const identity = getShopifyAppIdentity();
 
-  const verified = verifyAppEntryHmac(
-    req.query as Record<string, unknown>,
-    identity.clientSecret,
-  );
+  // Verified with the app that serves this shop: its per-merchant custom app when it has one
+  // (2026-11-22), else the official app. A signature of an app we do not know is never accepted.
+  const verified = await verifyAppEntryForShop(req.query as Record<string, unknown>);
   if (!verified.ok) {
     // Logged precisely, answered vaguely. `reason` distinguishes a forged
     // signature from a stale one for us; the browser learns only that the
@@ -329,8 +414,9 @@ router.get("/connectors/shopify/install", async (req: Request, res: Response) =>
     return;
   }
   const shop = verified.shop;
+  const app = verified.app;
 
-  if (!identity.clientId || !identity.redirectUri) {
+  if (!app.clientId || !identity.redirectUri) {
     console.error("[shopify install] SHOPIFY_API_KEY / SHOPIFY_REDIRECT_URI not configured");
     res.redirect(installErrorRedirect("not_configured"));
     return;
@@ -341,6 +427,20 @@ router.get("/connectors/shopify/install", async (req: Request, res: Response) =>
   // and burning it here would make the retry land in the anonymous path.
   const intentHandle = readIntentCookie(req);
   const intent = await readInstallIntent(intentHandle);
+
+  // Opened from Shopify for a store a workspace already holds and that works (App Review 132211):
+  // into the app, not another anonymous OAuth that parks a second approval and bounces to sign-in.
+  // Shopify signed this request for this shop; who may see the workspace is still the sign-in's.
+  // A store that needs authorizing again (ERROR, DISCONNECTED) still goes through OAuth.
+  if (!intent) {
+    const owner = await findShopOwner(shop).catch(() => null);
+    if (owner && owner.status === "CONNECTED") {
+      let base = "";
+      try { base = resolveAppPublicUrl(process.env); } catch { base = ""; }
+      res.redirect(302, `${base}/studio/capabilities?system=shopify`);
+      return;
+    }
+  }
 
   // The state binds the VERIFIED shop, and the workspace only when an intent
   // established one. `tenantId` is required by the state's type, so the
@@ -354,11 +454,13 @@ router.get("/connectors/shopify/install", async (req: Request, res: Response) =>
     userId: intent?.userId,
     intentHandle: intent ? String(intentHandle) : undefined,
     hasIntent: Boolean(intent),
+    // The app this install runs through: the callback must be signed by the same one.
+    ...(app.kind === "custom" ? { appClientId: app.clientId } : {}),
   });
 
   const url = buildShopifyAuthorizeUrl({
     shop,
-    clientId: identity.clientId,
+    clientId: app.clientId,
     scopes: SHOPIFY_OAUTH_SCOPES,
     redirectUri: identity.redirectUri,
     state,
@@ -413,14 +515,45 @@ router.get(
     // back in a response body would place it where a script, a referrer header
     // or a URL could carry it. The claim reads the same cookie instead, so the
     // browser never needs to hold the value at all.
+    // What the person can do with it, from any page (App Review 132211, 2026-11-22): attach it,
+    // replace the store this workspace holds (CONNECTED: their explicit answer), or nothing until a
+    // refusal is resolved. Asked here so the prompt never offers a claim the claim would refuse.
+    const current = await currentStoreOf(req.tenantId!).catch(() => null);
+    const sameStore = current?.shopDomain === summary.shopDomain;
+    const core = (req.user as any)?.role === "SYSTEM_ADMIN" ? { allowed: true } : await coreAllowsShopifyConnect(req.tenantId!).catch(() => ({ allowed: true }));
+    const elsewhere = shopHeldElsewhere(await findShopOwner(summary.shopDomain).catch(() => null), req.tenantId!);
+    const blockedReason = !core.allowed ? "core_plan_required" : elsewhere ? "held_by_other_workspace" : null;
+    const action = blockedReason ? "blocked" : current?.status === "CONNECTED" && !sameStore ? "replace" : "attach";
     res.json({
       data: {
         shopDomain: summary.shopDomain,
         // Lets the UI say "we found the store you just authorized" rather than
         // implying the merchant navigated here on purpose.
         recovered: !singleValue(req.query.handle),
+        expiresAt: new Date(summary.createdAt + PENDING_CONNECTION_TTL_SECONDS * 1000).toISOString(),
+        current: current && !sameStore ? current : null,
+        action,
+        ...(blockedReason ? { blockedReason } : {}),
       },
     });
+  },
+);
+
+/**
+ * "Not now" on the claim prompt (App Review 132211, 2026-11-22): the parked install is dropped and the
+ * cookie cleared. Nothing at Shopify is touched: the store the merchant just authorized is never
+ * uninstalled from here, and installing again from Shopify parks it again.
+ */
+router.post(
+  "/connectors/shopify/install/pending/dismiss",
+  authenticate,
+  resolveTenant,
+  requireOnboardingOrActiveTenant(),
+  canConnectSystems,
+  async (req: Request, res: Response) => {
+    await discardPendingConnection(readPendingCookie(req));
+    clearPendingInstallCookie(res);
+    res.status(204).end();
   },
 );
 
@@ -438,7 +571,11 @@ router.post(
   "/connectors/shopify/install/claim",
   authenticate,
   resolveTenant,
-  requireActiveTenant(),
+  // Onboarding reaches the systems step, but a store connects only after
+  // GOTCHA Core is paid (Omer, 2026-10-28): the claim's rule, refused as a
+  // stable core_plan_required the screen can say in plain words.
+  requireOnboardingOrActiveTenant(),
+  requireCoreForShopifyConnect(),
   canConnectSystems,
   async (req: Request, res: Response) => {
     // Body first, cookie as the fallback - the same recovery the pending
@@ -490,9 +627,94 @@ router.post(
       return;
     }
 
+    // ── Ownership, then billing, BEFORE the handle is spent ──
+    //
+    // Billing used to run after the link with its failure swallowed, so a
+    // store billing refused (2026-10-29: held by a workspace that had
+    // disconnected it) came back 200 with ai CONNECTED and no billing row -
+    // "No store connected" on the billing screen. Now either both hold the
+    // store or neither does, and a refusal leaves the handle unspent so the
+    // merchant can resolve it and claim again without reinstalling.
+    const taken = () =>
+      res.status(409).json({
+        error: "shop_connected_to_another_workspace",
+        detail:
+          `${summary.shopDomain} is already connected to a different GOTCHA workspace. ` +
+          "Disconnect it there first, then reconnect here.",
+        data: { shopDomain: summary.shopDomain, handle },
+      });
+    if (shopHeldElsewhere(await findShopOwner(summary.shopDomain), req.tenantId!)) {
+      taken();
+      return;
+    }
+
+    // ── The old store goes first (App Review 132211, 2026-11-22) ──
+    //
+    // Confirmed Replace of a CONNECTED store, or a DISCONNECTED one left behind: the old store is retired
+    // completely (uninstalled at Shopify with its own token while connected, billing and entitlements,
+    // the grandfather grant, tools, chat) BEFORE the new one is billed and attached, so the new store's
+    // access comes only from its own Shopify Billing. A billing failure after this leaves the old store
+    // retired and the approval unspent: the next claim is a plain attach.
+    const before = await currentStoreOf(req.tenantId!).catch(() => null);
+    if (before && before.shopDomain !== summary.shopDomain && (before.status === "DISCONNECTED" || allowReplace)) {
+      await retireReplacedStore({ tenantId: req.tenantId!, shopDomain: before.shopDomain, connected: before.status === "CONNECTED" });
+    }
+
+    const accessToken = await peekPendingAccessToken(handle);
+    // A store on a per-merchant custom app (2026-11-22): made for ONE workspace, and billed by GOTCHA
+    // (no Shopify Billing for custom distribution), never authorized by the OAuth alone.
+    // By the app that issued THIS token (2026-11-27, audit F gap 3): a shop with a custom app on record that installed
+    // the public app is a public install (Shopify Billing), never the custom grant. Installs that did not record
+    // the app fall back to the shop's record, as before.
+    const issuerId = await peekPendingAppClientId(handle).catch(() => null);
+    const issuer = issuerId ? await appForClientId(issuerId).catch(() => null) : null;
+    // A client id we no longer know (a revoked custom app) is never taken for a public install.
+    if (issuerId && !issuer) { res.status(409).json({ error: "unknown_app" }); return; }
+    const customApp = issuerId
+      ? (issuer?.kind === "custom" ? issuer : null)
+      : await customAppForShop(summary.shopDomain).catch(() => null);
+    if (customApp && customApp.tenantId !== req.tenantId) {
+      res.status(409).json({ error: "custom_app_for_another_workspace" });
+      return;
+    }
+    let outcome: Awaited<ReturnType<typeof resolveShopifyBillingOutcome>> = null;
+    try {
+      outcome = customApp
+        ? (await customAppBillingOutcome(req.tenantId!)) as any
+        : accessToken
+        ? await resolveShopifyBillingOutcome({
+            tenantId: req.tenantId!,
+            shopDomain: summary.shopDomain,
+            accessToken,
+            apiVersion: shopifyApiVersion(),
+            acquisitionSource: "app_store",
+          })
+        : null;
+    } catch (err: any) {
+      if (err instanceof CrossTenantShopError) {
+        taken();
+        return;
+      }
+      console.warn(`[shopify-install] claim billing link failed: ${err?.message}`);
+      outcome = null;
+    }
+    if (!outcome) {
+      // Billing unreachable, or Shopify did not give us the store's id. Nothing
+      // was written in ai; the same handle can be claimed again.
+      res.status(503).json({
+        error: "billing_link_failed",
+        detail: "We could not finish connecting the store. Nothing was changed; try again in a moment.",
+        data: { shopDomain: summary.shopDomain, handle },
+      });
+      return;
+    }
+
+    // A custom app's grant was made above: any exit that does not link the store takes it back (audit F gap 5).
+    const undoGrant = async () => { if (customApp) await revokeCustomAppEntitlements(req.tenantId!).catch((e) => console.warn(`[shopify-install] custom grant not revoked after a failed link: ${e?.message}`)); };
     const pending = await consumePendingConnection(handle);
     if (!pending) {
       // Lost the race, or already claimed. Single-use, by construction.
+      await undoGrant();
       res.status(409).json({ error: "pending_install_already_used" });
       return;
     }
@@ -506,6 +728,7 @@ router.post(
     });
 
     if (!linked.ok) {
+      await undoGrant();
       if (linked.reason === "another_store_connected") {
         // Should be unreachable - the pre-consume check below answers this
         // first, precisely so the single-use handle is not spent on a question.
@@ -530,23 +753,10 @@ router.post(
       return;
     }
 
-    // ── Billing ──
-    //
-    // An App Store install claimed into a workspace reaches billing here
-    // instead of in the OAuth callback, because until this moment there was no
-    // workspace to decide anything about. Same call, same rules: it runs after
-    // the link and can only decide what to SHOW next.
-    const outcome = await resolveShopifyBillingOutcome({
-      tenantId: req.tenantId!,
-      shopDomain: pending.shopDomain,
-      accessToken: (pending.credentials as any)?.accessToken ?? "",
-      apiVersion: shopifyApiVersion(),
-      acquisitionSource: "app_store",
-    }).catch(() => null);
-
     // The installation is now a connection, so the cookie must not survive to
     // offer it again on the next page load.
     clearPendingInstallCookie(res);
+    if (customApp) await markCustomAppInstalled(req.tenantId!).catch(() => undefined);
 
     res.json({
       data: {
@@ -555,8 +765,8 @@ router.post(
         flow: pending.flow ?? null,
         // The page navigates here when a plan is owed. Null for a grandfathered
         // merchant, for one already paying, and whenever billing is off.
-        billingState: outcome?.state ?? null,
-        planSelectionUrl: outcome?.requiresPlanSelection ? outcome.planSelectionUrl : null,
+        billingState: outcome.state ?? null,
+        planSelectionUrl: outcome.requiresPlanSelection ? outcome.planSelectionUrl : null,
       },
     });
   },

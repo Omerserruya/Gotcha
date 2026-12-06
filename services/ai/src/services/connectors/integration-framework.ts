@@ -9,7 +9,9 @@
  * each adapter stays small (one file, ~150-300 LOC of provider logic).
  */
 
-import { prisma, encryptCredentials, decryptCredentials } from "@chatcenter/shared";
+import { auditLaneTag } from "../run-lane";
+import { prisma, encryptCredentials, decryptCredentials, isShopifyAuthorized, shopifyCapabilityForTool } from "@chatcenter/shared";
+import type { ShopifyCapability } from "@chatcenter/shared";
 import { withErrorCode, type KnownErrorCode } from "../../lib/error-code";
 
 export interface ToolDefinition {
@@ -140,7 +142,7 @@ export interface ProviderAdapter {
     ctx: AdapterContext;
     credentials: Record<string, any>;
     config: Record<string, any>;
-  }): Promise<{ ok: boolean; error?: string; grantedScopes?: string[]; missingScopes?: string[] }>;
+  }): Promise<{ ok: boolean; error?: string; /** A machine-readable refusal kind, sent to the client as the 422's `code`. */ code?: string; grantedScopes?: string[]; missingScopes?: string[] }>;
   /**
    * (Optional) This adapter's refreshTokens can also EXCHANGE a legacy
    * credential blob that has an accessToken but no refreshToken (one-way
@@ -164,11 +166,60 @@ export interface ProviderAdapter {
 
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
 
+/** The provider slug that requires a Shopify-funded subscription. */
+const SHOPIFY_SLUG = "shopify";
+
+/**
+ * Why a caller wants a connection.
+ *
+ * `data` (the default, and the fail-closed one) means the caller is about to
+ * read, write, synchronize or render something through the provider. For
+ * Shopify that requires an active Connector subscription.
+ *
+ * `install` means the caller is running the installation, OAuth or billing
+ * handshake itself. Shopify App Review requires that a merchant be able to
+ * complete the signed install and OAuth BEFORE subscribing - the plan is chosen
+ * afterwards, on Shopify's hosted pricing page - so blocking these would make
+ * the app impossible to install and impossible to review. They are allowed to
+ * load the row, and they still cannot read merchant data with it, because every
+ * data path asks for `data`.
+ *
+ * Defaulting to `data` is deliberate: a new call site that forgets to say what
+ * it is doing gets the restrictive answer, not the permissive one.
+ */
+export type ConnectionPurpose = "data" | "install";
+
 /**
  * Load the connected TenantIntegration row for a tenant + slug.
  * Returns null if not connected. Decrypts credentials.
+ *
+ * SHOPIFY IS GATED HERE, and this is the reason this function is the gate.
+ * Selecting a provider and decrypting its credentials is the narrowest point
+ * through which every Shopify read, write, sync and render must pass - the
+ * adapter, the catalog service, the Inbox commerce context, the live-chat
+ * services and the returns resolver all begin here. One check at this point is
+ * worth more than a dozen scattered ones, and unlike them it cannot be
+ * forgotten by the next feature.
+ *
+ * Denial returns `null`, which is a state every caller already handles, rather
+ * than a throw that would turn a billing lapse into a 500.
  */
-export async function loadConnection(opts: { tenantId: string; slug: string }): Promise<{
+export async function loadConnection(opts: {
+  tenantId: string;
+  slug: string;
+  purpose?: ConnectionPurpose;
+  /**
+   * WHICH Shopify entitlement this access needs.
+   *
+   * Required for Shopify data access. "Has any Shopify-funded row" is not
+   * authorization: the Connector grants a SET, a plan may grant a subset, and a
+   * merchant funded only for catalogue sync must not thereby read order history
+   * or issue refunds. Omitting it on a Shopify data path DENIES rather than
+   * falling back to the broad check, so a call site that has not decided which
+   * capability it needs cannot accidentally get all of them.
+   */
+  capability?: ShopifyCapability;
+}): Promise<{
   tenantIntegrationId: string;
   credentials: Record<string, any>;
   config: Record<string, any>;
@@ -191,6 +242,29 @@ export async function loadConnection(opts: { tenantId: string; slug: string }): 
     include: { integration: true },
   });
   if (!ti) return null;
+  // The Shopify entitlement gate runs once a Shopify connection exists: a
+  // workspace with no Shopify (WooCommerce only) is not "denied", it simply has
+  // none, and must not log it on every turn (Tehila, 2026-11-02). Still before
+  // any credential is read.
+  if (opts.slug === SHOPIFY_SLUG && (opts.purpose ?? "data") === "data") {
+    if (!opts.capability) {
+      console.warn(
+        `[integration-framework] shopify access denied for tenant ${opts.tenantId}: ` +
+          `no capability declared. A Shopify data path must name the entitlement it needs.`,
+      );
+      return null;
+    }
+    if (!(await isShopifyAuthorized(opts.tenantId, opts.capability))) {
+      // Deliberately not an error: a workspace whose Connector lapsed is in a
+      // normal, recoverable commercial state, not a fault. The tenant id is
+      // safe to log; no token, shop domain or subscription id is.
+      console.info(
+        `[integration-framework] shopify access denied for tenant ${opts.tenantId}: ` +
+          `${opts.capability} is not funded by an active Shopify Connector subscription or grandfather grant`,
+      );
+      return null;
+    }
+  }
   let credentials: Record<string, any> = {};
   try {
     credentials = typeof ti.credentials === "string"
@@ -228,6 +302,79 @@ export async function persistCredentials(opts: {
  * unrecoverable auth failure so the marketplace card reflects reality and
  * the bot drops the tools next turn.
  */
+/**
+ * A store's firewall answered instead of the store (WooCommerce behind
+ * Cloudflare's challenge, 2026-11-15): said on the connection as
+ * lastError "[STORE_FIREWALL_CHALLENGE] ..." so the channels page can explain
+ * it without probing. The status is NOT changed: the keys are fine, and a
+ * challenge comes and goes. Written once while it holds; the next call that
+ * reaches the store clears it.
+ */
+export const FIREWALL_ERROR_PREFIX = "[STORE_FIREWALL_CHALLENGE]";
+const firewallFlagged = new Set<string>();
+export async function noteFirewallChallenge(tenantIntegrationId: string, message: string): Promise<void> {
+  if (!tenantIntegrationId || firewallFlagged.has(tenantIntegrationId)) return;
+  const firewall = /firewall \(([a-z0-9]+)\)/.exec(message)?.[1] ?? "other";
+  // Never the store call's problem: a note that cannot be written is only logged.
+  try {
+    await (prisma as any).tenantIntegration.update({
+      where: { id: tenantIntegrationId },
+      data: { lastError: `${FIREWALL_ERROR_PREFIX} firewall=${firewall}: the store's firewall answered instead of the store`, lastTestedAt: new Date() },
+    });
+    firewallFlagged.add(tenantIntegrationId);
+  } catch (e: any) {
+    console.warn("[integration-framework] firewall note failed:", e?.message);
+  }
+}
+// Connections this process has checked for a stale note (one clear after a restart, then only when flagged).
+const firewallChecked = new Set<string>();
+export async function clearFirewallChallenge(tenantIntegrationId: string): Promise<void> {
+  if (!tenantIntegrationId) return;
+  if (!firewallFlagged.has(tenantIntegrationId) && firewallChecked.has(tenantIntegrationId)) return;
+  firewallFlagged.delete(tenantIntegrationId);
+  firewallChecked.add(tenantIntegrationId);
+  // Never a successful call's problem: a clear that cannot be written is only logged.
+  try {
+    await (prisma as any).tenantIntegration.updateMany({
+      where: { id: tenantIntegrationId, lastError: { startsWith: FIREWALL_ERROR_PREFIX } },
+      data: { lastError: null },
+    });
+  } catch (e: any) {
+    console.warn("[integration-framework] firewall clear failed:", e?.message);
+  }
+}
+
+/**
+ * A used-up plan quota, visible to the owner (2026-11-30, Omer: an alert on Home and on the card): lastError carries the
+ * QUOTA_EXCEEDED code and lastTestedAt is when it was seen; the status stays as it is. The next successful call clears
+ * it. Never the call's problem: a note that cannot be written is only logged.
+ */
+const quotaFlagged = new Set<string>();
+const quotaChecked = new Set<string>();
+export async function noteQuotaLimit(tenantIntegrationId: string): Promise<void> {
+  if (!tenantIntegrationId || quotaFlagged.has(tenantIntegrationId)) return;
+  try {
+    await prisma.tenantIntegration.update({ where: { id: tenantIntegrationId }, data: { lastError: withErrorCode("QUOTA_EXCEEDED"), lastTestedAt: new Date() } });
+    quotaFlagged.add(tenantIntegrationId);
+    quotaChecked.add(tenantIntegrationId);
+  } catch (e: any) {
+    console.warn("[integration-framework] quota note failed:", e?.message);
+  }
+}
+export async function clearQuotaLimit(tenantIntegrationId: string): Promise<void> {
+  if (!tenantIntegrationId) return;
+  // One clear per connection after a restart, then only when this process flagged it.
+  if (!quotaFlagged.has(tenantIntegrationId) && quotaChecked.has(tenantIntegrationId)) return;
+  quotaFlagged.delete(tenantIntegrationId);
+  quotaChecked.add(tenantIntegrationId);
+  try {
+    await prisma.tenantIntegration.updateMany({ where: { id: tenantIntegrationId, lastError: { startsWith: "[QUOTA_EXCEEDED]" } }, data: { lastError: null } });
+  } catch (e: any) {
+    console.warn("[integration-framework] quota clear failed:", e?.message);
+  }
+}
+export function __resetQuotaNotes() { quotaFlagged.clear(); quotaChecked.clear(); }
+
 export async function setConnectionStatus(opts: {
   tenantIntegrationId: string;
   status: "CONNECTED" | "ERROR" | "DISCONNECTED";
@@ -491,7 +638,14 @@ export async function refreshCapabilityState(opts: {
   slug: string;
 }): Promise<{ ok: boolean; missingScopes: string[] }> {
   const adapter = getAdapter(opts.slug);
-  const conn = await loadConnection({ tenantId: opts.tenantId, slug: opts.slug });
+  // purpose: "install" - this probes the CONNECTION (which scopes were
+  // granted) and returns no merchant business data. It runs right after OAuth,
+  // before any plan has been chosen, and the connect screen depends on it.
+  const conn = await loadConnection({
+    tenantId: opts.tenantId,
+    slug: opts.slug,
+    purpose: "install",
+  });
   if (!adapter?.validate || !conn) return { ok: false, missingScopes: [] };
   let verdict: Awaited<ReturnType<NonNullable<ProviderAdapter["validate"]>>>;
   try {
@@ -568,7 +722,24 @@ function checkRateLimit(tenantId: string, slug: string): { allowed: boolean; ret
 }
 
 /** Test-only: drop all rate buckets. */
-export function __resetRateLimits() { RATE_BUCKETS.clear(); }
+export function __resetRateLimits() { RATE_BUCKETS.clear(); QUOTA_PAUSES.clear(); }
+
+/**
+ * A provider that says the account's quota or billing limit is used up (2026-11-30, prod, GOTCHA: 184 airtable
+ * list_records calls in a day answered 429 PUBLIC_API_BILLING_LIMIT_EXCEEDED, most in one hour) is not asked again
+ * for a while: no call can succeed until the account's owner acts or the period rolls over. A plain rate limit (a
+ * 429 without a quota word) is the provider's own short back-off and is left to the model's retry as before.
+ */
+const QUOTA_EXHAUSTED = /billing[_ ]?limit|quota[_ ]?exceeded|insufficient[_ ]?quota|plan[_ ]?limit|monthly[_ ]?limit|usage[_ ]?limit[_ ]?(?:reached|exceeded)/i;
+export const QUOTA_PAUSE_MS = 60 * 60 * 1000;
+const QUOTA_PAUSES = new Map<string, number>();
+export function quotaExhausted(message: string): boolean { return QUOTA_EXHAUSTED.test(String(message ?? "")); }
+export function quotaPausedFor(tenantId: string, slug: string, now = Date.now()): number {
+  const until = QUOTA_PAUSES.get(`${tenantId}:${slug}`) ?? 0;
+  if (until <= now) { QUOTA_PAUSES.delete(`${tenantId}:${slug}`); return 0; }
+  return until - now;
+}
+export function pauseForQuota(tenantId: string, slug: string, now = Date.now()): void { QUOTA_PAUSES.set(`${tenantId}:${slug}`, now + QUOTA_PAUSE_MS); }
 
 // ─── Audit log ───────────────────────────────────────────────
 
@@ -594,12 +765,15 @@ async function auditAdapterCall(opts: {
    */
   failure?: "refused" | "errored";
   durationMs: number;
+  /** A person the call is made for (the onboarding test's admin): they are the actor of record. */
+  actingFor?: { userId: string; reason: string };
 }): Promise<void> {
   try {
     await (prisma as any).auditLog?.create?.({
       data: {
         tenantId: opts.tenantId,
-        actorType: "ai",
+        actorType: opts.actingFor ? "user" : "ai",
+        ...(opts.actingFor ? { actorId: opts.actingFor.userId } : {}),
         action: `adapter.${opts.ok ? "ok" : "err"}.${opts.toolFunctionName}`,
         targetType: opts.conversationId ? "conversation" : "tenant",
         targetId: opts.conversationId ?? opts.tenantId,
@@ -616,6 +790,8 @@ async function auditAdapterCall(opts: {
           failure: opts.failure,
           durationMs: opts.durationMs,
           source: "integration-framework",
+          ...(opts.actingFor ? { actingFor: opts.actingFor.userId, purpose: opts.actingFor.reason } : {}),
+          ...auditLaneTag(),
         },
       },
     });
@@ -642,6 +818,17 @@ const REGISTRY = new Map<string, ProviderAdapter>();
 
 export function registerAdapter(adapter: ProviderAdapter): void {
   REGISTRY.set(adapter.slug, adapter);
+}
+
+/**
+ * "<slug>.<tool>" as the dispatcher reads it: the adapter's slug, and the BARE tool name its execute() receives
+ * ("baldar.list_recent_deliveries" -> "baldar", "list_recent_deliveries"). One place, so a test can hold every
+ * adapter to it (2026-11-30: Baldar, Konimbo and Hyp switched on prefixed names and every call failed).
+ */
+export function splitToolName(toolFunctionName: string): { slug: string; toolName: string } | null {
+  const dot = String(toolFunctionName ?? "").indexOf(".");
+  if (dot < 0) return null;
+  return { slug: toolFunctionName.slice(0, dot), toolName: toolFunctionName.slice(dot + 1) };
 }
 
 export function getAdapter(slug: string): ProviderAdapter | null {
@@ -671,10 +858,9 @@ export async function precheckAdapterAction(opts: {
   toolFunctionName: string;
   args: Record<string, unknown>;
 }): Promise<{ eligible: true } | { eligible: false; reason: string; alreadySatisfied?: boolean }> {
-  const dot = opts.toolFunctionName.indexOf(".");
-  if (dot < 0) return { eligible: true };
-  const slug = opts.toolFunctionName.slice(0, dot);
-  const toolName = opts.toolFunctionName.slice(dot + 1);
+  const split = splitToolName(opts.toolFunctionName);
+  if (!split) return { eligible: true };
+  const { slug, toolName } = split;
   const adapter = REGISTRY.get(slug);
   if (!adapter) return { eligible: true };
 
@@ -829,6 +1015,16 @@ export async function executeAdapterTool(opts: {
    * AI-supplied "isAuthorized" can never influence it.
    */
   accessScope?: "internal" | "customer";
+  /**
+   * The person this call is made for, recorded as the actor on its audit row.
+   * Set only by server code (the onboarding employee test), never from args.
+   */
+  actingFor?: { userId: string; reason: string };
+  /**
+   * The provider's answer as it came, for server code that reads fields a model must not see (the Hyp adapter reads
+   * its payment id from a WooCommerce order's meta). Set only by server code, never from args.
+   */
+  keepRaw?: boolean;
 }): Promise<
   | { ok: true; result: unknown }
   // `failure` says WHICH KIND of not-ok this is, set at each return site where
@@ -846,10 +1042,9 @@ export async function executeAdapterTool(opts: {
   | { ok: false; reason: string; failure: "refused" | "errored" }
 > {
   const start = Date.now();
-  const dot = opts.toolFunctionName.indexOf(".");
-  if (dot < 0) return { ok: false, failure: "refused", reason: `bad_tool_name:${opts.toolFunctionName}` };
-  const slug = opts.toolFunctionName.slice(0, dot);
-  const toolName = opts.toolFunctionName.slice(dot + 1);
+  const split = splitToolName(opts.toolFunctionName);
+  if (!split) return { ok: false, failure: "refused", reason: `bad_tool_name:${opts.toolFunctionName}` };
+  const { slug, toolName } = split;
 
   // ── Cross-customer access guard (customer channel only) ─────────────────
   let guardIdentity: import("./customer-access-guard").RequesterIdentity | null = null;
@@ -934,23 +1129,42 @@ export async function executeAdapterTool(opts: {
     return { ok: false, failure: "refused", reason: `unknown_tool:${opts.toolFunctionName}` };
   }
 
+  // The provider said the account's quota is used up: nothing is sent until the pause ends.
+  const paused = quotaPausedFor(opts.tenantId, slug);
+  if (paused > 0) return { ok: false, failure: "refused", reason: `quota_exhausted:${slug}:retry_after_ms=${paused}` };
+
   // Rate limit BEFORE loading the connection - denial is cheap.
   const rl = checkRateLimit(opts.tenantId, slug);
   if (!rl.allowed) {
     const reason = `rate_limited:${slug}:retry_after_ms=${rl.retryAfterMs}`;
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
+      actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: false, reason, failure: "refused",
       durationMs: Date.now() - start,
     });
     return { ok: false, failure: "refused", reason };
   }
 
-  const conn = await loadConnection({ tenantId: opts.tenantId, slug });
+  // Which Shopify entitlement this specific tool needs. An unmapped Shopify
+  // tool yields null, which denies - a new Shopify tool must be classified
+  // before it can run, rather than inheriting whatever the merchant happens to
+  // have bought.
+  const shopifyCapability =
+    slug === SHOPIFY_SLUG ? shopifyCapabilityForTool(opts.toolFunctionName) : undefined;
+  if (slug === SHOPIFY_SLUG && !shopifyCapability) {
+    return { ok: false, failure: "refused", reason: "shopify_tool_not_classified" };
+  }
+  const conn = await loadConnection({
+    tenantId: opts.tenantId,
+    slug,
+    capability: shopifyCapability ?? undefined,
+  });
   if (!conn) {
     const reason = `not_connected:${slug}`;
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
+      actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: false, reason, failure: "refused",
       durationMs: Date.now() - start,
     });
@@ -988,6 +1202,7 @@ export async function executeAdapterTool(opts: {
     const reason = (err?.message || "token_refresh_failed").slice(0, 240);
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
+      actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: false, reason, failure: "errored",
       durationMs: Date.now() - start,
     });
@@ -1086,6 +1301,7 @@ export async function executeAdapterTool(opts: {
     }
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
+      actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: true,
       durationMs: Date.now() - start,
     });
@@ -1097,7 +1313,8 @@ export async function executeAdapterTool(opts: {
     // requester's own entries.
     if (guardIdentity && opts.conversationId) {
       const guard = await import("./customer-access-guard");
-      const post = guard.checkResultAllowed(guardIdentity, toolName, result, slug === "woocommerce" ? "woocommerce" : "shopify");
+      // Konimbo's order carries its owner's phone and email at the top level: the Woo check reads exactly those.
+      const post = guard.checkResultAllowed(guardIdentity, toolName, result, slug === "woocommerce" || slug === "konimbo" ? "woocommerce" : "shopify");
       if (!post.allowed) {
         await guard.recordSecurityDenial({
           tenantId: opts.tenantId,
@@ -1148,6 +1365,16 @@ export async function executeAdapterTool(opts: {
       const { redactPrivateShopifyData } = await import("./shopify-safe-output");
       result = redactPrivateShopifyData(result);
     }
+    // A WooCommerce order's meta (payment token, card digits, the payment query string with the buyer's name) and its
+    // private fields never become prompt; its invoice link is kept as invoice_url (2026-12-02, woo-safe-output.ts).
+    if (slug === "woocommerce" && !opts.keepRaw) {
+      const { redactPrivateWooData } = await import("./woo-safe-output");
+      result = redactPrivateWooData(result);
+    }
+    // The store answered: a firewall note from an earlier call no longer holds.
+    if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId);
+    // The provider answered: a used-up quota no longer holds.
+    await clearQuotaLimit(conn.tenantIntegrationId);
     return { ok: true, result };
   } catch (err: any) {
     const message = err?.message || "execution_failed";
@@ -1159,7 +1386,14 @@ export async function executeAdapterTool(opts: {
       await addMissingScopes(conn.tenantIntegrationId, provedMissing).catch((e: any) =>
         console.warn(`[integration-framework] missing-scope persist failed for ${slug}:`, e?.message));
     }
-    if (isAuthError(message)) {
+    if (quotaExhausted(message)) {
+      pauseForQuota(opts.tenantId, slug);
+      await noteQuotaLimit(conn.tenantIntegrationId);
+      console.warn(`[integration-framework] ${slug} quota exhausted for tenant ${opts.tenantId}: paused for ${QUOTA_PAUSE_MS / 60000} min`);
+    }
+    if (message.startsWith("store_firewall_challenge")) {
+      await noteFirewallChallenge(conn.tenantIntegrationId, message);
+    } else if (isAuthError(message)) {
       await setConnectionStatus({
         tenantIntegrationId: conn.tenantIntegrationId,
         status: "ERROR",
@@ -1169,6 +1403,7 @@ export async function executeAdapterTool(opts: {
     const reason = message.slice(0, 240);
     await auditAdapterCall({
       tenantId: opts.tenantId, conversationId: opts.conversationId, contactId: opts.contactId,
+      actingFor: opts.actingFor,
       toolFunctionName: opts.toolFunctionName, args: opts.args, ok: false, reason, failure: "errored",
       durationMs: Date.now() - start,
     });

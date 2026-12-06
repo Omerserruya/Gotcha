@@ -15,6 +15,7 @@ import { nowInSeconds, sealSession, sessionCookieOptions, unsealSession } from '
 import { PUBLIC_PATH_PATTERN, SIGNED_OUT_PATH_PATTERN } from './auth-surface';
 import { isLocale } from '@/i18n/locales';
 import { inLocaleOf, mountOf } from '@/auth/sign-in-url';
+import { CONNECT_COOKIE } from '@/auth/google-connect-cookie';
 import { legacyLocale, legacyRedirect } from '@/i18n/legacy-redirect';
 
 const intlMiddleware = createIntlMiddleware(routing);
@@ -135,8 +136,16 @@ export function gate(request: NextRequest, renewal: Renewal = { kind: 'kept' }):
      * one list too many, and the one that drifts would be this one.
      */
     credentialSurface: PUBLIC_PATH_PATTERN.test(pathname),
-    // 13c: Meta's Embedded Signup frames facebook.com - on the channels pages only.
-    metaSignupSurface: META_SIGNUP_PATH.test(pathname),
+    /*
+     * 13c: Meta's Embedded Signup (settings/channels AND onboarding/channels)
+     * frames and calls facebook.com. On EVERY product page, not a path list:
+     * a document keeps the CSP of its first load, so a client navigation from
+     * /home into channels never got a path-scoped policy (prod, 2026-11-10).
+     * Sign-in stays without it.
+     */
+    metaSignupSurface: !PUBLIC_PATH_PATTERN.test(pathname),
+    // The MFA gate frames the identity provider's enrolment flows.
+    authFrameOrigin: originOf(process.env.OIDC_ISSUER),
   });
 
   /*
@@ -263,6 +272,16 @@ export function gate(request: NextRequest, renewal: Renewal = { kind: 'kept' }):
       moved.pathname = `${mountOf(moved)}${pathname}`;
       for (const [key, value] of request.nextUrl.searchParams) {
         moved.searchParams.set(key, value);
+      }
+      /*
+       * Connecting Google: the sign-out lands on `/sign-in` here, and the
+       * provider's post-logout address cannot carry a hint (it must equal a
+       * registered URI). The intent cookie's PRESENCE adds it on the way to
+       * the sign-in origin, which cannot see this host's cookies. A sentence
+       * only: the subject stays sealed in the cookie, for the callback.
+       */
+      if (request.cookies.has(CONNECT_COOKIE) && /\/sign-in$/.test(pathname)) {
+        moved.searchParams.set('connect', 'google');
       }
       const relocated = withSecurityHeaders(NextResponse.redirect(moved));
       relocated.headers.set('cache-control', 'no-store');
@@ -442,7 +461,15 @@ export function gate(request: NextRequest, renewal: Renewal = { kind: 'kept' }):
 }
 
 /** Where 13c's Meta launcher runs: Settings · Channels, in any locale. */
-export const META_SIGNUP_PATH = /^\/[a-z]{2}\/settings\/channels(\/|$)/;
+/** A URL's origin, or nothing: a missing or unparsable issuer frames nothing. */
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
 
 /** next-intl's request header for the resolved locale. */
 const INTL_LOCALE_HEADER = 'x-next-intl-locale';
