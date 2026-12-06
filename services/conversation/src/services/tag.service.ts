@@ -59,8 +59,9 @@ function cleanKind(raw: unknown): (typeof KINDS)[KindIn] | undefined {
   return k;
 }
 
-function emit(tenantId: string, event: string, payload: unknown): void {
-  try { getIO()?.to(`tenant:${tenantId}`).emit(event, payload); } catch { /* socket not ready */ }
+/** Every frame carries its tenantId: the fe2 socket transport drops a frame without a matching one. */
+function emit(tenantId: string, event: string, payload: Record<string, unknown>): void {
+  try { getIO()?.to(`tenant:${tenantId}`).emit(event, { tenantId, ...payload }); } catch { /* socket not ready */ }
 }
 
 const TAG_SELECT = { id: true, name: true, color: true, kind: true, archivedAt: true } as const;

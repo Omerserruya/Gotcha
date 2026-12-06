@@ -109,7 +109,7 @@ describe("★ the workspace's tags", () => {
     const r = await request(app).post("/api/tags").send({ name: "  Hot   lead ", kind: "conversation" });
     expect(r.status).toBe(201);
     expect(r.body.data).toMatchObject({ name: "Hot lead", color: defaultColor("hot lead"), kind: "conversation", archived: false });
-    expect(H.events).toEqual([["tenant:T", "tag:updated", { tag: r.body.data }]]);
+    expect(H.events).toEqual([["tenant:T", "tag:updated", { tenantId: "T", tag: r.body.data }]]);
   });
   it("an existing name, any case: 409 TAG_EXISTS with that tag, nothing created", async () => {
     const r = await request(app).post("/api/tags").send({ name: "vip" });
@@ -140,6 +140,8 @@ describe("★ applying", () => {
     await request(app).post("/api/conversations/c1/tags/t_vip");
     expect(H.convTags).toHaveLength(1);
     expect(H.events.filter((e) => e[1] === "conversation:tags")).toHaveLength(1);
+    // Every frame carries its tenantId (the fe2 socket transport drops one without it).
+    expect(H.events[0]).toEqual(["tenant:T", "conversation:tags", { tenantId: "T", conversationId: "c1", tags: a.body.data.tags }]);
     const d = await request(app).delete("/api/conversations/c1/tags/t_vip");
     expect(d.body.data.tags).toEqual([]);
     expect(H.events.map((e) => e[1])).toEqual(["conversation:tags", "conversation:tags"]);
@@ -161,7 +163,7 @@ describe("★ applying", () => {
     const r = await request(app).post("/api/contacts/k1/tags/t_cust");
     expect(r.body.data.tags.map((t: any) => t.id)).toEqual(["t_cust"]);
     expect(H.contacts[0].tags).toEqual(["returning", "Wholesale"]);
-    expect(H.events).toEqual([["tenant:T", "contact:tags", { contactId: "k1", tags: r.body.data.tags }]]);
+    expect(H.events).toEqual([["tenant:T", "contact:tags", { tenantId: "T", contactId: "k1", tags: r.body.data.tags }]]);
     expect((await request(app).post("/api/contacts/k1/tags/t_lead")).body.code).toBe("TAG_KIND_MISMATCH");
     await request(app).delete("/api/contacts/k1/tags/t_cust");
     expect(H.contacts[0].tags).toEqual(["returning"]);
