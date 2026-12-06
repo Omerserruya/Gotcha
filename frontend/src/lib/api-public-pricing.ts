@@ -1,6 +1,8 @@
 // Public pricing client - unauthenticated, shared by /pricing and the landing
 // page section. Every number it returns was computed server-side by the
 // canonical pricing service; nothing here recalculates a price.
+import { chatEstimate } from "./chat-estimate";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 /**
@@ -268,16 +270,15 @@ export function quoteSelection(plan: PublicPlan, selection: Selection): Quote {
   const r = plan.estimate.ratios;
   const days = r.businessDaysPerMonth > 0 ? r.businessDaysPerMonth : 1;
 
-  // Chat: credits over the ratio, never the option's dailyVolume.
-  const chatsMonthly =
-    r.chatCreditsPerEstimatedConversation > 0 ? chatCredits / r.chatCreditsPerEstimatedConversation : 0;
+  // Chat: credits over the ratio, never the option's dailyVolume (chat-estimate.ts).
+  const chat = chatEstimate(chatCredits, r);
+  const chatsMonthly = chat.monthlyExact;
   // Voice: a selected option's volume, else credits over the ratio.
   const callsMonthly = voiceOption
     ? monthlyOf(voiceOption, days)
     : r.voiceCreditsPerEstimatedCall > 0
       ? voiceCredits / r.voiceCreditsPerEstimatedCall
       : 0;
-  const chatsDaily = chatsMonthly / days;
   const callsDaily = voiceOption && voiceOption.dailyVolume > 0 ? voiceOption.dailyVolume : callsMonthly / days;
   const total = chatsMonthly + callsMonthly;
 
@@ -301,7 +302,7 @@ export function quoteSelection(plan: PublicPlan, selection: Selection): Quote {
     chatOption,
     voiceOption,
     estimatedChatsMonthly: Math.round(chatsMonthly),
-    estimatedChatsDaily: Math.round(chatsDaily * 10) / 10,
+    estimatedChatsDaily: chat.daily,
     estimatedCallsMonthly: Math.round(callsMonthly),
     estimatedCallsDaily: Math.round(callsDaily * 10) / 10,
     chatBasis: "CREDIT_RATIO",

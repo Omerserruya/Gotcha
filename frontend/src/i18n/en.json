@@ -1551,6 +1551,8 @@
         "estimatedCalls": "Estimated calls",
         "perDayShort": "a business day",
         "perBusinessDay": "per business day",
+        "aboutPerDay": "About {count} a day",
+        "estimateHint": "Estimated from the credits, not a limit",
         "included": "Included",
         "customizeTitle": "Customize {plan}",
         "customizeSubtitle": "Set the volume you expect. The credit allowance and the price update together.",
@@ -4798,6 +4800,7 @@
     "perMonth": "a month",
     "perDayShort": "a business day",
     "perBusinessDay": "per business day",
+    "chatsPerDay": "conversations a day",
     "included": "Included",
     "includedCredits": "Included credits",
     "creditsWord": "credits",
@@ -4843,7 +4846,8 @@
     "a11y": {
       "totalChanged": "{plan}: {total} per month, {credits} credits included.",
       "skipToPlans": "Skip to plans",
-      "volumeValue": "{volume} {hint}, {cost}"
+      "volumeValue": "{volume} {hint}, {cost}",
+      "volumeEstimate": "About {volume} {hint}, {cost}"
     },
     "comparison": {
       "label": "Compare",
@@ -4969,6 +4973,7 @@
       "earlyAccess": "Get early access"
     },
     "volumeHint": "Drag the bar, or use the arrow keys.",
+    "volumeHintEstimate": "Drag the bar, or use the arrow keys. The number is an estimate from the credits, not a daily limit.",
     "alsoIncludes": "Also includes:"
   },
   "checkout": {
