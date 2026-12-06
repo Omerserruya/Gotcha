@@ -359,13 +359,13 @@ export async function siteDeclaredLanguage(tenantId: string): Promise<"he" | "en
 }
 
 /** The language the scan wrote its documents in (recorded by the learn stages). */
-async function scanLanguage(tenantId: string): Promise<string> {
+export async function scanLanguage(tenantId: string): Promise<string> {
   const d = await prisma.businessDiscovery.findUnique({ where: { tenantId }, select: { knowledge: true } });
   const lang = obj(obj(obj(d?.knowledge).structured)).lang;
   return typeof lang === "string" && lang ? lang : "he";
 }
 
-async function removeDoc(tenantId: string, kbId: string, key: string, ai: AiCall): Promise<void> {
+export async function removeDoc(tenantId: string, kbId: string, key: string, ai: AiCall): Promise<void> {
   const doc = await prisma.knowledgeDocument.findFirst({
     where: { tenantId, knowledgeBaseId: kbId, metadata: { path: ["dedupeKey"], equals: key } },
     select: { id: true },

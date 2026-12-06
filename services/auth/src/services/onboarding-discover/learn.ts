@@ -115,7 +115,7 @@ export function declaredSiteLanguage(html: string | undefined): "he" | "en" | nu
 }
 
 /** Statuses in which the workspace's language is still the onboarding page's, not a choice anyone made since. */
-const ONBOARDING_STATUSES = ["PENDING_ADMIN_SETUP", "PENDING_ONBOARDING", "PENDING_PAYMENT"];
+export const ONBOARDING_STATUSES = ["PENDING_ADMIN_SETUP", "PENDING_ONBOARDING", "PENDING_PAYMENT"];
 
 /**
  * Onboarding sets the workspace's language from the business's own site (Omer, via the Supervisor, 2026-11-25:
@@ -148,6 +148,8 @@ const T: Record<string, Record<string, string>> = {
     refundMethod: "אופן ההחזר", refundDays: "ימים להחזר", months: "חודשי אחריות", yes: "כן", no: "לא",
     count: "מספר מוצרים", categories: "קטגוריות", itemPrice: "מחיר", itemCategory: "קטגוריה", itemLink: "קישור", price: "טווח מחירים", examples: "דוגמאות", live: "מידע עדכני על מוצרים והזמנות מגיע מחיבור החנות.",
     hours: "שעות פעילות", address: "כתובת", contact: "יצירת קשר",
+    // Onboarding fact cards (2026-12-06). Draft copy, for Omer.
+    payments: "תשלום", chatsSay: "השיחות שלכם אומרות",
     q: "שאלה", a: "תשובה",
     personality: "אישיות", voice: "קול", tone: "טון", style: "סגנון", audience: "קהל יעד", positioning: "מיצוב",
     ctaStyle: "סגנון הנעה לפעולה", greetingExample: "דוגמה לפתיחה", vocabulary: "אוצר מילים",
@@ -161,13 +163,15 @@ const T: Record<string, Record<string, string>> = {
     refundMethod: "Refund method", refundDays: "Days to refund", months: "Warranty months", yes: "yes", no: "no",
     count: "Number of products", categories: "Categories", itemPrice: "Price", itemCategory: "Category", itemLink: "Link", price: "Price range", examples: "Examples", live: "Live product and order details come from the store connection.",
     hours: "Hours", address: "Address", contact: "Contact",
+    // Onboarding fact cards (2026-12-06). Draft copy, for Omer.
+    payments: "Payments", chatsSay: "Your chats say",
     q: "Q", a: "A",
     personality: "personality", voice: "voice", tone: "tone", style: "style", audience: "audience", positioning: "positioning",
     ctaStyle: "ctaStyle", greetingExample: "greetingExample", vocabulary: "vocabulary",
     preferredTerminology: "preferredTerminology", forbiddenWords: "forbiddenWords", languages: "languages",
   },
 };
-const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
+export const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
 
 export interface KnowledgeDoc { key: string; title: string; content: string; sourceUrl: string | null }
 
