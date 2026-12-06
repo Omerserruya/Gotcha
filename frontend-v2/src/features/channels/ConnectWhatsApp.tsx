@@ -1,7 +1,15 @@
 'use client';
 
-import { Check, ExternalLink, Info, Server, Smartphone } from 'lucide-react';
-import { useTranslations } from 'next-intl';
+import {
+  ArrowLeftRight,
+  Check,
+  CircleHelp,
+  ExternalLink,
+  Info,
+  Server,
+  Smartphone,
+} from 'lucide-react';
+import { useLocale, useTranslations } from 'next-intl';
 import { useState, useTransition } from 'react';
 
 import {
@@ -22,7 +30,19 @@ import { connectNumber } from './whatsapp-actions';
 import styles from './Channels.module.css';
 import { CenteredLoader } from '@/design-system/primitives/loader/Loader';
 
-type Path = 'business_app' | 'new';
+/*
+ * ★ "With another provider" is its own answer (Backend 06.12, Meta's current model): the number is
+ *   SHARED with GOTCHA and stays where it is - not moved. It opens Meta exactly as "Not on WhatsApp
+ *   yet" does (`newNumber`); only the words and the help differ.
+ */
+type Path = 'business_app' | 'other_provider' | 'new';
+const PATHS = ['business_app', 'other_provider', 'new'] as const satisfies readonly Path[];
+
+/** The help article for a number with another provider, in the reader's language. */
+export function otherProviderHelp(locale: string): string {
+  const article = 'channels/whatsapp-number-with-another-provider';
+  return `https://help.gotcha.co.il/${locale === 'he' ? 'he/' : ''}${article}`;
+}
 const STEPS = ['where', 'meta', 'number', 'templates', 'learn'] as const;
 
 /**
@@ -58,6 +78,7 @@ export function ConnectWhatsApp({
   readonly onDone?: () => void;
 }) {
   const t = useTranslations('channels.whatsapp.wizard');
+  const locale = useLocale();
   const router = useRouter();
   const [path, setPath] = useState<Path>('business_app');
   const launch = path === 'business_app' ? launches.coexistence : launches.newNumber;
@@ -157,33 +178,50 @@ export function ConnectWhatsApp({
           <>
             <h3 className={styles.connectQuestion}>{t('where.question')}</h3>
             <div role="radiogroup" aria-label={t('where.question')} className={styles.paths}>
-              {(['business_app', 'new'] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={path === key}
-                  className={styles.pathCard}
-                  disabled={step === 'meta'}
-                  data-testid={`path-${key}`}
-                  onClick={() => setPath(key)}
-                >
-                  <span className={styles.pathRadio} aria-hidden="true" />
-                  <span className={styles.pathBody}>
-                    <span className={styles.pathTitle}>
-                      {key === 'business_app' ? (
-                        <Smartphone size={15} aria-hidden="true" />
-                      ) : (
-                        <Server size={15} aria-hidden="true" />
-                      )}
-                      {t(`where.${key}.title`)}
-                      {key === 'business_app' ? (
-                        <span className={styles.pathBadge}>{t('where.mostCommon')}</span>
-                      ) : null}
+              {PATHS.map((key) => (
+                <div key={key} className={styles.pathOption}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={path === key}
+                    className={styles.pathCard}
+                    disabled={step === 'meta'}
+                    data-testid={`path-${key}`}
+                    onClick={() => setPath(key)}
+                  >
+                    <span className={styles.pathRadio} aria-hidden="true" />
+                    <span className={styles.pathBody}>
+                      <span className={styles.pathTitle}>
+                        {key === 'business_app' ? (
+                          <Smartphone size={15} aria-hidden="true" />
+                        ) : key === 'other_provider' ? (
+                          <ArrowLeftRight size={15} aria-hidden="true" />
+                        ) : (
+                          <Server size={15} aria-hidden="true" />
+                        )}
+                        {t(`where.${key}.title`)}
+                        {key === 'business_app' ? (
+                          <span className={styles.pathBadge}>{t('where.mostCommon')}</span>
+                        ) : null}
+                      </span>
+                      <span className={styles.pathText}>{t(`where.${key}.body`)}</span>
                     </span>
-                    <span className={styles.pathText}>{t(`where.${key}.body`)}</span>
-                  </span>
-                </button>
+                  </button>
+                  {/* Beside the card, never inside it: a link in a button is no link. */}
+                  {key === 'other_provider' ? (
+                    <a
+                      href={otherProviderHelp(locale)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={styles.pathHelp}
+                      aria-label={t('where.other_provider.help')}
+                      title={t('where.other_provider.help')}
+                      data-testid="path-other_provider-help"
+                    >
+                      <CircleHelp size={16} aria-hidden="true" />
+                    </a>
+                  ) : null}
+                </div>
               ))}
             </div>
             {/* Omer, 13c: Meta asks the same question in its window. */}

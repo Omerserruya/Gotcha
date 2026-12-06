@@ -1449,6 +1449,40 @@
     line-height: normal;
   }
 
+  /* A card and, for one of them, its "?" in the card's top end corner. */
+  .pathOption {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .pathHelp {
+    position: absolute;
+    inset-block-start: var(--space-12);
+    inset-inline-end: var(--space-12);
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    border-radius: 50%;
+    color: var(--text-subtle);
+  }
+
+  /* The title and body never run under the "?". */
+  .pathOption:has(.pathHelp) .pathCard {
+    padding-inline-end: 48px;
+  }
+
+  .pathHelp:hover {
+    background-color: var(--panel-inset);
+    color: var(--text-primary);
+  }
+
+  .pathHelp:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
   /* 02: radius 13, `16px 18px`; the chosen one outlined dark. */
   .pathCard {
     display: flex;
