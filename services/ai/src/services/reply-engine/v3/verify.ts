@@ -290,6 +290,31 @@ export function statesUndeclared(reason: string, sentence: string): boolean {
   return !!re && re.test(sentence);
 }
 
+/**
+ * An undeclared fact this turn's sources back (2026-12-06), so it is no re-ask and no hand-over:
+ *   size      every figure of every size the reply states is a figure of a source (the knowledge, a product, an order,
+ *             a read tool's result; never an action's echo).
+ *   stock     the turn read a product or a read tool answered: the stock words come from that data (a product's own
+ *             availability), and a contradiction is not this check's (it never could tell one).
+ *   material  the turn read a product or the knowledge (what the data says it is made of; materialClaimContradicted
+ *             still fails a material the data contradicts).
+ *   status    the turn read an order (an order source, or a read tool's ok result about an order).
+ * Anything else (no such source) stays a reason: a value nothing in context supports.
+ */
+export function undeclaredSupported(kind: V3ClaimKind, reply: string, sources: Map<string, V3Source>): boolean {
+  const read = [...sources.values()].filter((x) => !(x.kind === "tool" && (x.action || x.ok === false)));
+  if (!read.length) return false;
+  if (kind === "size") {
+    const have = new Set(read.flatMap((x) => numbers(x.text)));
+    const sizes = String(reply ?? "").match(new RegExp(SIZE_IN_TEXT.source, "giu")) ?? [];
+    return sizes.length > 0 && sizes.every((m) => { const n = numbers(m); return n.length > 0 && n.every((x) => have.has(x)); });
+  }
+  if (kind === "stock") return read.some((x) => x.kind === "product" || x.kind === "tool");
+  if (kind === "material") return read.some((x) => x.kind === "product" || x.kind === "knowledge");
+  if (kind === "status") return read.some((x) => x.kind === "order" || (x.kind === "tool" && /order|הזמנ/i.test(x.text)));
+  return false;
+}
+
 /** A sentence that says the store has, makes or sells something (in a size): an availability claim, never her need. */
 const ASSERTS_AVAILABLE = /(?<![\u0590-\u05FF])(?:יש(?:\s+לנו)?|קיים|קיימת|קיימים|קיימות|מגיע(?:ה|ים|ות)?\s+ב|זמינ(?:ה|ים|ות)?|זמין|מייצרים|מייצרת|מייצר|מוכרים|אפשר\s+להזמין|ניתן\s+להזמין|אפשר\s+לקבל|ניתן\s+לקבל)(?![\u0590-\u05FF])|\b(?:we\s+have|in\s+stock|available\s+in|comes?\s+in|we\s+make|we\s+sell|can\s+(?:be\s+)?order(?:ed)?)\b/iu;
 /** A source that says the business makes to measure: then her own size is one it can make. */
@@ -468,6 +493,10 @@ export function verifyTurn(i: { reply: string; claims: V3Claim[]; sources: Map<s
   for (const [kind, re] of UNDECLARED) {
     if (!re.test(reply) || (i.claims ?? []).some((c) => c.kind === kind)) continue;
     if (kind === "size" && sizesAreTheCustomers(reply, i.customerSaid, i.sources)) continue;
+    // Undeclared, but this turn's own sources hold it: supported, sent as it is (2026-12-06, Omer: "better a mistake
+    // from too little control than control that blocks correct answers"; prod Amazonas: a delivery cost "150₪ up to 80
+    // cm" straight from the knowledge was re-asked, then handed over).
+    if (undeclaredSupported(kind, reply, i.sources)) continue;
     failed.push({ reason: `the reply states a ${kind} it did not declare as a claim with its source` });
   }
   return { ok: failed.length === 0, verified, failed };
