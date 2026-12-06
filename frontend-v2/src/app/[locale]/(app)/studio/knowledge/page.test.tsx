@@ -9,12 +9,15 @@ import { ScanPanel } from '@/features/knowledge/ScanPanel';
 import { DocumentActions } from '@/features/knowledge/DocumentActions';
 import { DocumentDrawer, DocumentTypeLead } from '@/features/knowledge/DocumentDrawer';
 import { Drawer } from '@/shell/Drawer';
+import { NotPermitted } from '@/shell/NotPermitted';
 
 const sources = vi.hoisted(() => ({ value: [] as unknown[] | null }));
 const review = vi.hoisted(() => ({ value: null as { importId: string; pending: number } | null }));
+const forbid = vi.hoisted(() => ({ value: false }));
 vi.mock('@/features/knowledge/load-knowledge', () => ({
   loadKnowledge: async () => ({
     sources: sources.value,
+    forbidden: forbid.value,
     unanswered: [],
     conflicts: [],
     everImported: false,
@@ -349,5 +352,18 @@ describe('★ why GOTCHA did not know: the page’s two hops (Omer, 30.11)', () 
     expect(
       find<{ importReviewId: unknown }>(await page(), KnowledgeScreen)?.importReviewId,
     ).toBeNull();
+  });
+});
+
+describe('★★ a role that may not see knowledge (403, dev 06.12)', () => {
+  it('says so, and draws no screen and no "could not read"', async () => {
+    forbid.value = true;
+    sources.value = null;
+    const node = await page();
+    expect(find(node, NotPermitted)).not.toBeNull();
+    expect(find(node, KnowledgeScreen)).toBeNull();
+    expect(JSON.stringify(node)).not.toContain('knowledge-unavailable');
+    forbid.value = false;
+    sources.value = [];
   });
 });

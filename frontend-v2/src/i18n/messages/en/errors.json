@@ -98,5 +98,6 @@
       "body": "GOTCHA is paused for this organization."
     },
     "action": "Continue setup"
-  }
+  },
+  "notPermitted": "Only owners and admins can see this."
 }

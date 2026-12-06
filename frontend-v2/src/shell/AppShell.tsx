@@ -9,6 +9,7 @@ import { AccountControl } from './AccountControl';
 import { CommandHint } from './CommandHint';
 import { CommandPalette } from './CommandPalette';
 import { ConsoleNavigation, PrimaryNavigation, SettingsNavigation } from './PrimaryNavigation';
+import { PermittedPage } from './PermittedPage';
 import { RecentThreads } from './RecentThreads';
 import { TourHost } from './tours/TourHost';
 import { serverApi } from '@/api/client/server-api';
@@ -88,7 +89,7 @@ export async function AppShell({
       <div className={styles.surface}>
         {/* `tabIndex={-1}` so the skip link can actually move focus here. */}
         <main id="main-content" className={styles.main} tabIndex={-1}>
-          {children}
+          <PermittedPage>{children}</PermittedPage>
         </main>
       </div>
     </div>
