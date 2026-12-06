@@ -169,12 +169,77 @@ const videoFileSchema = z.object({
   why: z.enum(['none', 'several']).nullable().catch(null).default(null),
 });
 export type DriveVideoFile = z.infer<typeof videoFileSchema>;
-const videosSchema = z.object({
+const productSchema = z.object({ productId: z.string().min(1), title: z.string().catch('') });
+export type VideoProduct = z.infer<typeof productSchema>;
+
+/** How a channel gets the video: as itself, or as a link line (too big for it, or a type it does not take). */
+const delivery = z.enum(['native', 'link']).catch('link');
+export const VIDEO_STATUSES = ['ready', 'needs_description', 'too_large', 'missing'] as const;
+export type VideoStatus = (typeof VIDEO_STATUSES)[number];
+
+/**
+ * One video as a card (video v2, ai 6ab4785d4, 2026-12-06): what the business wrote on it, and whether it is sent.
+ * ★ Sent only while `ready` (a description, or a product the business confirmed). `suggestedProducts` are only
+ *   suggestions: nothing is saved until a person confirms one.
+ * ★ An unknown status reads as `needs_description` - "not active yet" - never as ready.
+ */
+const videoCardSchema = z.object({
+  fileId: z.string().min(1),
+  name: z.string().catch(''),
+  mimeType: z.string().nullable().catch(null).default(null),
+  size: z.number().nullable().catch(null).default(null),
+  durationMs: z.number().nullable().catch(null).default(null),
+  hasThumbnail: z.boolean().catch(false).default(false),
+  description: z.string().catch('').default(''),
+  whenToSend: z.string().catch('').default(''),
+  link: z.string().nullable().catch(null).default(null),
+  product: z
+    .object({ productId: z.string(), title: z.string().nullable().catch(null).default(null) })
+    .nullable()
+    .catch(null)
+    .default(null),
+  suggestedProducts: z
+    .array(z.unknown())
+    .catch([])
+    .default([])
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const read = productSchema.safeParse(row);
+        return read.success ? [read.data] : [];
+      }),
+    ),
+  status: z.enum(VIDEO_STATUSES).catch('needs_description'),
+  channels: z
+    .object({ whatsapp: delivery, instagram: delivery, messenger: delivery })
+    .nullable()
+    .catch(null)
+    .default(null),
+});
+export type VideoCard = z.infer<typeof videoCardSchema>;
+
+export const videosSchema = z.object({
   folderId: z.string().nullable().catch(null).default(null),
   folderName: z.string().nullable().catch(null).default(null),
   syncedAt: z.string().nullable().catch(null).default(null),
   error: z.string().nullable().catch(null).default(null),
   files: z.array(videoFileSchema).catch([]).default([]),
+  /**
+   * The cards (v2). `null`: a server before v2 sent none - the v1 list is drawn instead (not released is not
+   * unread). A card that does not parse is left out, never the list.
+   */
+  cards: z
+    .array(z.unknown())
+    .nullable()
+    .catch(null)
+    .default(null)
+    .transform((rows) =>
+      rows === null
+        ? null
+        : rows.flatMap((row) => {
+            const read = videoCardSchema.safeParse(row);
+            return read.success ? [read.data] : [];
+          }),
+    ),
 });
 export type DriveVideos = z.infer<typeof videosSchema>;
 
@@ -211,4 +276,72 @@ export function refreshDriveVideos(intId: string): Promise<DriveVideos | null> {
   return browserApi
     .post({ endpoint: knowledgeEndpoints.driveVideosSync(intId), payload: videosSchema })
     .catch(quiet('drive_videos_sync'));
+}
+
+/** What a card's save sends: every field as the person left it (empty all, and no product, removes the card). */
+export interface VideoCardEdit {
+  readonly description: string;
+  readonly whenToSend: string;
+  readonly link: string | null;
+  readonly productRef: string | null;
+}
+
+export const VIDEO_REFUSALS = [
+  'file_invalid',
+  'file_not_in_folder',
+  'product_not_found',
+  'link_invalid',
+  'description_too_long',
+  'when_too_long',
+  'integration_not_found',
+] as const;
+export type VideoRefusal = (typeof VIDEO_REFUSALS)[number];
+
+export type VideoCardSave =
+  | { readonly ok: true; readonly card: VideoCard }
+  | { readonly ok: false; readonly reason: VideoRefusal | 'failed' };
+
+/** Saves one video's card; the answer is the card again, as the server now has it. */
+export function saveVideoCard(
+  intId: string,
+  fileId: string,
+  edit: VideoCardEdit,
+): Promise<VideoCardSave> {
+  return browserApi
+    .put({
+      endpoint: knowledgeEndpoints.driveVideo(intId, fileId),
+      payload: z.object({ data: videoCardSchema }),
+      body: edit,
+      raw: true,
+    })
+    .then((read): VideoCardSave => ({ ok: true, card: read.data }))
+    .catch((cause: unknown): VideoCardSave => {
+      const code = isApiError(cause) ? cause.code?.toLowerCase() : undefined;
+      if (code && (VIDEO_REFUSALS as readonly string[]).includes(code)) {
+        return { ok: false, reason: code as VideoRefusal };
+      }
+      quiet('drive_video_save')(cause);
+      return { ok: false, reason: 'failed' };
+    });
+}
+
+/** The store's products for a card's picker; `null`: unread. Under two characters asks nothing. */
+export function searchVideoProducts(
+  intId: string,
+  q: string,
+): Promise<readonly VideoProduct[] | null> {
+  const words = q.trim();
+  if (words.length < 2) return Promise.resolve([]);
+  return browserApi
+    .get({
+      endpoint: knowledgeEndpoints.driveVideoProducts(intId),
+      payload: z.array(z.unknown()).transform((rows) =>
+        rows.flatMap((row) => {
+          const read = productSchema.safeParse(row);
+          return read.success ? [read.data] : [];
+        }),
+      ),
+      query: { q: words },
+    })
+    .catch(quiet('drive_video_products'));
 }
