@@ -1257,6 +1257,17 @@ export const customerEndpoints = {
     endpoint('/api/commerce-context/customers/{contactId}/orders', { contactId }),
   insights: () => endpoint('/api/contacts/insights'),
   tags: () => endpoint('/api/contacts/tags'),
+  /**
+   * Writing to one customer (Backend 8a8adeefc). See `api/contracts/outbound.ts`.
+   *   search    ?q=&limit=&cursor= → { data: PersonHit[], nextCursor } - read raw
+   *   reach     → { data: ReachOption[] }; reply permission or ADMIN
+   *   initiate  POST { contactId, channelAccountId, messageType, body?, subject?, templateId?,
+   *             variables?, requestId } → 201 | 200 { data: { conversation, message }, replayed }
+   * ⚠⚠ `initiate` SENDS A REAL MESSAGE TO A REAL PERSON. Only a person's press; tests mock it.
+   */
+  search: () => endpoint('/api/contacts/search'),
+  reach: (id: string) => endpoint('/api/contacts/{id}/reach', { id }),
+  initiate: () => endpoint('/api/contacts/initiate-conversation'),
   detail: (id: string) => endpoint('/api/contacts/{id}', { id }),
   /**
    * Screen 04b's timeline. CONTACT-keyed, and the only one of the three

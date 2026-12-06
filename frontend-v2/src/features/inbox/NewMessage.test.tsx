@@ -1,0 +1,333 @@
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { NextIntlClientProvider } from 'next-intl';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { personHitSchema, reachSchema } from '@/api/contracts/outbound';
+import channelsEn from '@/i18n/messages/en/channels.json';
+import inboxEn from '@/i18n/messages/en/inbox.json';
+
+/**
+ * "New message" in the inbox. ⚠⚠ Mocked: nothing is searched, read or SENT on any workspace.
+ */
+const { actions, router } = vi.hoisted(() => ({
+  actions: { searchCustomers: vi.fn(), readReach: vi.fn(), startConversation: vi.fn() },
+  router: { push: vi.fn() },
+}));
+vi.mock('./outbound-actions', () => actions);
+vi.mock('@/i18n/navigation', () => ({ useRouter: () => router }));
+
+import { defaultOption, NewMessage } from './NewMessage';
+
+const dana = personHitSchema.parse({
+  id: 'p1',
+  displayName: 'Dana Levi',
+  phone: '+972521234567',
+  email: 'dana@example.test',
+  avatarUrl: null,
+  channels: [
+    { contactId: 'c-wa', channel: 'WHATSAPP', address: '972521234567' },
+    { contactId: 'c-ig', channel: 'INSTAGRAM', address: 'dana.levi' },
+  ],
+});
+
+const template = (over: Record<string, unknown> = {}) => ({
+  id: 't1',
+  name: 'order_update',
+  language: 'en',
+  category: 'UTILITY',
+  body: 'Hi {{1}}, your order {{2}} is ready.',
+  placeholders: [
+    { key: '1', sample: 'Dana' },
+    { key: '2', sample: 'A-17' },
+  ],
+  ...over,
+});
+
+const option = (over: Record<string, unknown> = {}) => ({
+  contactId: 'c-wa',
+  channel: 'WHATSAPP',
+  address: '972521234567',
+  channelAccountId: 'acc-wa',
+  accountName: 'Store line',
+  mode: 'free',
+  window: { channel: 'WHATSAPP', open: true, closesAt: '2026-12-06T18:30:00Z', mode: 'free' },
+  refusal: null,
+  templates: [template()],
+  ...over,
+});
+
+const reach = (...options: Record<string, unknown>[]) => ({
+  ok: true,
+  options: reachSchema.parse(options),
+});
+
+const show = () =>
+  render(
+    <NextIntlClientProvider
+      locale="en"
+      timeZone="Asia/Jerusalem"
+      messages={{ inbox: inboxEn, channels: channelsEn }}
+    >
+      <NewMessage />
+    </NextIntlClientProvider>,
+  );
+
+beforeEach(() => {
+  actions.searchCustomers.mockReset();
+  actions.readReach.mockReset();
+  actions.startConversation.mockReset();
+  router.push.mockReset();
+});
+
+/** Open the sheet, find Dana, choose her. */
+const toDana = async () => {
+  actions.searchCustomers.mockResolvedValue({ ok: true, people: [dana], more: false });
+  show();
+  await userEvent.click(screen.getByTestId('new-message'));
+  await userEvent.type(screen.getByTestId('new-message-search'), 'dana');
+  await userEvent.click(await screen.findByTestId('new-message-person-p1'));
+};
+
+describe('★★ finding the customer', () => {
+  it('★ nothing is asked under two characters; then only the words that rested', async () => {
+    actions.searchCustomers.mockResolvedValue({ ok: true, people: [dana], more: true });
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('New message');
+    await userEvent.type(screen.getByTestId('new-message-search'), 'd');
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    expect(actions.searchCustomers).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByTestId('new-message-search'), 'ana');
+    expect(await screen.findByTestId('new-message-person-p1')).toHaveTextContent('Dana Levi');
+    expect(actions.searchCustomers).toHaveBeenCalledTimes(1);
+    expect(actions.searchCustomers).toHaveBeenCalledWith('dana');
+    expect(screen.getByTestId('new-message-more')).toBeInTheDocument();
+  });
+
+  it('★ an answer to older words is never shown as the answer to these', async () => {
+    actions.searchCustomers
+      .mockResolvedValueOnce({ ok: true, people: [dana], more: false })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    await userEvent.type(screen.getByTestId('new-message-search'), 'da');
+    expect(await screen.findByTestId('new-message-person-p1')).toBeInTheDocument();
+    // Typed on: until these words have their own answer, Dana is not it.
+    await userEvent.type(screen.getByTestId('new-message-search'), 'x');
+    expect(screen.queryByTestId('new-message-person-p1')).toBeNull();
+    expect(screen.getByTestId('new-message-searching')).toBeInTheDocument();
+  });
+
+  it('a failed search is said', async () => {
+    actions.searchCustomers.mockResolvedValue({ ok: false });
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    await userEvent.type(screen.getByTestId('new-message-search'), 'dana');
+    expect(await screen.findByTestId('new-message-search-failed')).toHaveTextContent(
+      'The search failed',
+    );
+  });
+});
+
+describe('★★ where they can be written to, as the server says', () => {
+  it('★★ reads the person’s first contact; refused and closed options cannot be chosen', async () => {
+    actions.readReach.mockResolvedValue(
+      reach(
+        option(),
+        option({
+          contactId: 'c-ig',
+          channel: 'INSTAGRAM',
+          address: 'dana.levi',
+          channelAccountId: 'acc-ig',
+          accountName: 'shop',
+          mode: 'closed',
+          window: { channel: 'INSTAGRAM', open: false, closesAt: null, mode: 'closed' },
+          templates: [],
+        }),
+        option({
+          contactId: 'c-em',
+          channel: 'GMAIL',
+          address: 'dana@example.test',
+          channelAccountId: null,
+          accountName: null,
+          mode: null,
+          window: null,
+          refusal: 'NO_CONNECTED_ACCOUNT',
+          templates: [],
+        }),
+      ),
+    );
+    await toDana();
+    expect(actions.readReach).toHaveBeenCalledWith('c-wa');
+    const wa = await screen.findByTestId('new-message-option-c-wa-acc-wa');
+    expect(wa).toHaveTextContent('WhatsApp · Store line');
+    expect(wa).toHaveTextContent('Free text until');
+    expect(wa).toHaveAttribute('aria-pressed', 'true');
+    const ig = screen.getByTestId('new-message-option-c-ig-acc-ig');
+    expect(ig).toBeDisabled();
+    expect(ig).toHaveTextContent('Instagram allows messages only within a day');
+    const em = screen.getByTestId('new-message-option-c-em-none');
+    expect(em).toBeDisabled();
+    expect(em).toHaveTextContent('No connected Gmail account');
+    expect(screen.getByTestId('new-message-owned')).toHaveTextContent('assigned to you');
+  });
+
+  it('★ forbidden is said, with nothing to send', async () => {
+    actions.readReach.mockResolvedValue({ ok: false, reason: 'forbidden' });
+    await toDana();
+    expect(await screen.findByTestId('new-message-reach-failed')).toHaveTextContent(
+      "You don't have permission",
+    );
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+  });
+});
+
+describe('★★ writing and sending', () => {
+  it('★★ text: Send waits for words; sent, the conversation opens', async () => {
+    actions.readReach.mockResolvedValue(reach(option()));
+    actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv9' });
+    await toDana();
+    await screen.findByTestId('new-message-body');
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('new-message-body'), 'Your order is ready');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(actions.startConversation).toHaveBeenCalledWith({
+      contactId: 'c-wa',
+      channelAccountId: 'acc-wa',
+      kind: 'text',
+      body: 'Your order is ready',
+      subject: null,
+      requestId: expect.any(String),
+    });
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/inbox', query: { c: 'conv9' } }),
+    );
+    expect(screen.queryByTestId('new-message-sheet')).toBeNull();
+  });
+
+  it('★★ a second press of the same draft keeps its request id; an edit gets a new one', async () => {
+    actions.readReach.mockResolvedValue(reach(option()));
+    actions.startConversation.mockResolvedValue({ ok: false, reason: 'failed' });
+    await toDana();
+    await userEvent.type(await screen.findByTestId('new-message-body'), 'Hi');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    await screen.findByTestId('new-message-refused');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    await waitFor(() => expect(actions.startConversation).toHaveBeenCalledTimes(2));
+    await userEvent.type(screen.getByTestId('new-message-body'), '!');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    await waitFor(() => expect(actions.startConversation).toHaveBeenCalledTimes(3));
+    const ids = actions.startConversation.mock.calls.map(
+      (c) => (c[0] as { requestId: string }).requestId,
+    );
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it('★★ the window moved: said, nothing sent, and where they can be reached is read again', async () => {
+    actions.readReach.mockResolvedValue(reach(option()));
+    actions.startConversation.mockResolvedValue({ ok: false, reason: 'template_required' });
+    await toDana();
+    await userEvent.type(await screen.findByTestId('new-message-body'), 'Hi');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(await screen.findByTestId('new-message-refused')).toHaveTextContent(
+      'The window changed while you were writing',
+    );
+    await waitFor(() => expect(actions.readReach).toHaveBeenCalledTimes(2));
+  });
+
+  it('★★ template only: the template as the customer reads it, the name filled, then sent', async () => {
+    actions.readReach.mockResolvedValue(
+      reach(
+        option({
+          mode: 'template_only',
+          window: { channel: 'WHATSAPP', open: false, closesAt: null, mode: 'template_only' },
+        }),
+      ),
+    );
+    actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv9' });
+    await toDana();
+    expect(await screen.findByTestId('new-message-option-c-wa-acc-wa')).toHaveTextContent(
+      'An approved template only',
+    );
+    expect(screen.queryByTestId('new-message-body')).toBeNull();
+    await userEvent.click(screen.getByTestId('new-message-template-t1'));
+    expect(screen.getByTestId('new-message-var-1')).toHaveValue('Dana Levi');
+    await userEvent.clear(screen.getByTestId('new-message-var-2'));
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('new-message-var-2'), 'A-17');
+    expect(screen.getByTestId('new-message-template-preview')).toHaveTextContent(
+      'Hi Dana Levi, your order A-17 is ready.',
+    );
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(actions.startConversation).toHaveBeenCalledWith({
+      contactId: 'c-wa',
+      channelAccountId: 'acc-wa',
+      kind: 'template',
+      templateId: 't1',
+      variables: { '1': 'Dana Levi', '2': 'A-17' },
+      requestId: expect.any(String),
+    });
+  });
+
+  it('★ templates the route sent without their text are not offered: never a send unseen', async () => {
+    actions.readReach.mockResolvedValue(
+      reach(
+        option({
+          mode: 'template_only',
+          templates: [{ id: 't1', name: 'order_update', language: 'en', category: null }],
+        }),
+      ),
+    );
+    await toDana();
+    expect(await screen.findByTestId('new-message-templates-unshown')).toHaveTextContent(
+      "can't be shown here yet",
+    );
+    expect(screen.queryByTestId('new-message-template-t1')).toBeNull();
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+  });
+
+  it('★ email: a subject for a new conversation; none, and "continues", for an open one', async () => {
+    const email = {
+      contactId: 'c-em',
+      channel: 'GMAIL',
+      address: 'dana@example.test',
+      channelAccountId: 'acc-em',
+      accountName: 'hello@shop',
+      mode: 'free',
+      window: null,
+      templates: [],
+      needsSubject: true,
+    };
+    actions.readReach.mockResolvedValue(reach(option({ ...email, openConversationId: null })));
+    await toDana();
+    expect(await screen.findByTestId('new-message-subject')).toBeInTheDocument();
+    await userEvent.type(screen.getByTestId('new-message-body'), 'Hi');
+    expect(screen.getByTestId('new-message-send')).toBeDisabled();
+    await userEvent.type(screen.getByTestId('new-message-subject'), 'Your order');
+    expect(screen.getByTestId('new-message-send')).toBeEnabled();
+    cleanup();
+    actions.readReach.mockResolvedValue(reach(option({ ...email, openConversationId: 'conv3' })));
+    await toDana();
+    await screen.findByTestId('new-message-body');
+    expect(screen.queryByTestId('new-message-subject')).toBeNull();
+    expect(screen.getByTestId('new-message-option-c-em-acc-em')).toHaveTextContent(
+      'Continues your open conversation',
+    );
+    expect(screen.queryByTestId('new-message-owned')).toBeNull();
+  });
+});
+
+describe('defaultOption', () => {
+  it('chooses only when exactly one option can take a message', () => {
+    const [free, closed] = reachSchema.parse([
+      option(),
+      option({ contactId: 'c-ig', channelAccountId: 'acc-ig', mode: 'closed' }),
+    ]);
+    expect(defaultOption([free!, closed!])).toBe(free);
+    expect(defaultOption([free!, free!])).toBeNull();
+    expect(defaultOption([closed!])).toBeNull();
+  });
+});
