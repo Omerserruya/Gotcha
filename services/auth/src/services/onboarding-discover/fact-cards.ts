@@ -17,6 +17,20 @@
  * candidate leaves the pending list, and its card must still be there on a reload. No migration.
  *
  * Statements and labels are in the scan's language (what the knowledge documents are written in).
+ *
+ * Owner rules (2026-12-06): the free text of an answer (any verdict) that is really a RULE for the AI employee
+ * ("never promise delivery dates", "always hand refunds to a person") also becomes one of the employee's rules. The
+ * AI service decides (POST /api/internal/onboarding/classify-rule, the only model call, fail safe: not a rule) and
+ * writes it (POST /api/internal/onboarding/employee-rule, once, by normalized text). The fact is saved as before.
+ * The rule is kept on the saved answer (factAnswers[cardId].rule = { type, text }; null = read and not a rule;
+ * absent = not read), which is also where go-live finds it when there was no employee yet. A later answer with
+ * other text replaces the card's rule (or removes it); the same text is not read again and never adds it twice.
+ *
+ * effect.rule, always present:
+ *   "created"  the answer's text is a rule and it is on the employee now (new, or already there from this card);
+ *   "pending"  the text is a rule and there is no employee yet: go-live applies it;
+ *   "updated"  no rule in the text; the employee's policy lines were rewritten from the policies (as before);
+ *   "none"     nothing changed on the employee.
  */
 import { prisma } from "@chatcenter/shared";
 import { aiInternal, ensureWebsiteKb, ONBOARDING_STATUSES, tr, writeDoc, type AiCall } from "./learn";
@@ -47,7 +61,8 @@ export interface FactCard {
   answer: { verdict: FactVerdict; text: string | null; at: string } | null;
 }
 export interface FactEffect { knowledge: "written" | "removed" | "unchanged"; rule: "created" | "updated" | "none" | "pending" }
-interface Stored { verdict: FactVerdict; text: string | null; at: string; card: FactCard; documentId?: string | null }
+export interface OwnerRule { type: "never" | "handover"; text: string }
+interface Stored { verdict: FactVerdict; text: string | null; at: string; card: FactCard; documentId?: string | null; rule?: OwnerRule | null }
 
 export class FactAnswerRefused extends Error {
   constructor(readonly code: "TEXT_REQUIRED" | "TEXT_TOO_LONG" | "CARD_NOT_FOUND" | "ONBOARDING_DONE" | "VERDICT_INVALID" | "NOT_LEARNED", readonly status: number) {
@@ -250,6 +265,38 @@ async function saveAnswer(tenantId: string, id: string, stored: Stored): Promise
 
 const syncRule = (r: any): FactEffect["rule"] => (r?.employeeSync === "updated" ? "updated" : "none");
 
+const asRule = (v: any): OwnerRule | null =>
+  v && (v.type === "never" || v.type === "handover") && typeof v.text === "string" && v.text.trim() ? { type: v.type, text: v.text.trim() } : null;
+
+/**
+ * The answer's text as a rule for the employee, through the AI service. Never throws.
+ * rule: what to keep on the saved answer (undefined when it could not be read: the next answer reads it again).
+ * applied: "created" when it is on the employee, "pending" when there is no employee yet, null otherwise.
+ */
+export async function ownerRule(
+  tenantId: string,
+  input: { text: string; before: Stored | undefined; lang: () => Promise<string> },
+  ai: AiCall,
+): Promise<{ rule: OwnerRule | null | undefined; applied: "created" | "pending" | null }> {
+  const previous = asRule(input.before?.rule);
+  let rule: OwnerRule | null | undefined;
+  if (!input.text) rule = null;
+  else if (input.before?.text === input.text && input.before.rule !== undefined) rule = previous;
+  else {
+    const r = await ai(tenantId, "POST", "/api/internal/onboarding/classify-rule", { text: input.text, language: await input.lang().catch(() => null) });
+    const v = r.ok ? r.body?.data : null;
+    rule = v && v.source !== "error" ? (v.isRule === true ? asRule(v.rule) : null) : undefined;
+  }
+  if (!rule && !previous) return { rule, applied: null };
+  const w = await ai(tenantId, "POST", "/api/internal/onboarding/employee-rule", {
+    ...(rule ? { rule } : {}),
+    ...(previous ? { replaces: previous.text } : {}),
+  });
+  const result = w.ok ? String(w.body?.data?.result ?? "") : "";
+  if (!rule) return { rule, applied: null };
+  return { rule, applied: result === "created" || result === "exists" ? "created" : result === "no_employee" ? "pending" : null };
+}
+
 /** POST: one answer. A later answer replaces the earlier one, in the knowledge too. */
 export async function answerFactCard(
   tenantId: string,
@@ -343,9 +390,16 @@ export async function answerFactCard(
     }
   }
 
+  // The text as a rule for the employee, after the knowledge (a rule never stops a fact from being saved).
+  const owner = await ownerRule(tenantId, { text, before, lang: () => scanLanguage(tenantId) }, ai);
+  if (owner.applied) effect = { ...effect, rule: owner.applied };
+
   const at = new Date().toISOString();
   const shown: FactCard = { ...card, answer: null };
-  await saveAnswer(tenantId, cardId, { verdict, text: text || null, at, card: shown, documentId: documentId ?? null });
+  await saveAnswer(tenantId, cardId, {
+    verdict, text: text || null, at, card: shown, documentId: documentId ?? null,
+    ...(owner.rule !== undefined ? { rule: owner.rule } : {}),
+  });
   const after = (await readFactCards(tenantId, ai)).cards.find((c) => c.id === cardId) ?? { ...shown };
   return { card: { ...after, answer: { verdict, text: text || null, at } }, effect };
 }

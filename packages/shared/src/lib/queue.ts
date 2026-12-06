@@ -276,6 +276,9 @@ export interface HistoricalIntelligenceJob {
   tenantId: string;
   importId: string;
   stage:
+    // Glassix only (2026-12-06): copies tickets from the Glassix API in rate-limited batches, re-enqueueing itself
+    // until every month window is done, then hands to identity. The cursor lives on the import row.
+    | "glassix-fetch"
     | "identity"
     // Each contact personal or business, from their own history (2026-11-22): before learning, so a
     // personal contact's history never becomes customer memory, knowledge or the brand voice.

@@ -20,6 +20,8 @@ import { runAnalyticsStage } from "./analytics.stage";
 import { runFinalizeStage } from "./finalize.stage";
 import { recordEvent, isAiAccessDenied, aiDenyReason } from "./stage-utils";
 import { dropImportClusters } from "./candidate-index";
+import { runGlassixFetch } from "../glassix/import";
+import { defaultGlassixDeps, glassixFailureCopy } from "../glassix/service";
 
 /**
  * The stage machine.
@@ -55,6 +57,7 @@ import { dropImportClusters } from "./candidate-index";
  * `stage` to re-enqueue itself. Inserting a stage is a one-line change here.
  */
 const NEXT_STAGE: Record<HistoricalIntelligenceJob["stage"], HistoricalIntelligenceJob["stage"] | null> = {
+  "glassix-fetch": "identity",
   identity: "relevance",
   relevance: "customer-learning",
   "customer-learning": "knowledge-extraction",
@@ -68,6 +71,8 @@ const NEXT_STAGE: Record<HistoricalIntelligenceJob["stage"], HistoricalIntellige
 };
 
 const STAGE_STATUS: Record<HistoricalIntelligenceJob["stage"], string> = {
+  // Still the source transfer: the copy from Glassix is what Meta's history sync is for WhatsApp.
+  "glassix-fetch": "SOURCE_SYNCING",
   identity: "IDENTITY_RESOLUTION",
   // No status of its own (no enum, no migration): part of getting to know who each contact is.
   relevance: "IDENTITY_RESOLUTION",
@@ -115,6 +120,23 @@ async function runStage(job: Job<HistoricalIntelligenceJob>): Promise<void> {
 
   try {
     switch (stage) {
+      // Self-paced, rate-limited copy from Glassix. A 429 is a delayed job, never a sleeping worker; a refused key
+      // or a plan with no API stops the import with its own reason (resumable from the cursor).
+      case "glassix-fetch": {
+        const result = await runGlassixFetch({ tenantId, importId }, defaultGlassixDeps());
+        if ("failed" in result) {
+          if (result.failed === "not_found") return;
+          await recordEvent(importId, STAGE_STATUS[stage], "FAILED", `glassix:${result.failed}`, { code: result.failed, final: true });
+          await prisma.historicalImport.updateMany({
+            where: { id: importId, tenantId, status: { notIn: ["COMPLETED", "NOT_AVAILABLE"] } },
+            data: { status: "FAILED", failedStage: stage, failureReason: glassixFailureCopy(result.failed) },
+          });
+          return;
+        }
+        if (result.done) await recordEvent(importId, "SOURCE_COMPLETE", "SUCCESS", "glassix copy complete", {});
+        await enqueue(tenantId, importId, result.done ? NEXT_STAGE[stage] : stage, result.done ? 0 : result.delayMs);
+        return;
+      }
       case "identity": {
         await runIdentityStage({ tenantId, importId });
         await enqueue(tenantId, importId, NEXT_STAGE[stage]);
@@ -234,12 +256,14 @@ async function enqueue(
   tenantId: string,
   importId: string,
   stage: HistoricalIntelligenceJob["stage"] | null,
+  delayMs = 0,
 ): Promise<void> {
   if (!stage) return;
   await historicalIntelligenceQueue.add(
     "stage",
     { tenantId, importId, stage },
     {
+      ...(delayMs > 0 ? { delay: Math.round(delayMs) } : {}),
       attempts: 3,
       backoff: { type: "exponential", delay: 5000 },
       removeOnComplete: 100,
@@ -268,6 +292,8 @@ export function aiDeniedCopy(reason: string): string {
 
 function failureCopy(stage: HistoricalIntelligenceJob["stage"]): string {
   switch (stage) {
+    case "glassix-fetch":
+      return glassixFailureCopy("copy_failed");
     case "identity":
     case "relevance":
       return "We imported your conversations but could not finish matching them to your customers.";
@@ -381,3 +407,6 @@ export async function rerunIntelligence(args: {
 }
 
 export { NEXT_STAGE };
+
+/** For routes that start a stage (the Glassix import screen). */
+export const enqueueStage = enqueue;

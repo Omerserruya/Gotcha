@@ -16,6 +16,10 @@ const H = vi.hoisted(() => ({
   candidates: [] as any[],
   tenantStatus: "PENDING_ONBOARDING",
   seq: 0,
+  // The AI service's rule routes: which texts are rules, and the go-live employee's rules (null: no employee yet).
+  rules: {} as Record<string, { type: string; text: string }>,
+  classifyDown: false,
+  employeeRules: null as string[] | null,
 }));
 
 vi.mock("../services/onboarding-discover/job-store", async (importOriginal) => {
@@ -63,6 +67,19 @@ const ai: AiCall = async (_t, method, path, body: any) => {
     H.docs.push(doc);
     return { ok: true, status: 200, body: { ok: true, documentId: doc.id } };
   }
+  if (path === "/api/internal/onboarding/classify-rule") {
+    if (H.classifyDown) return { ok: true, status: 200, body: { data: { isRule: false, source: "error" } } };
+    const rule = H.rules[body.text];
+    return { ok: true, status: 200, body: { data: rule ? { isRule: true, rule, source: "model" } : { isRule: false, source: "model" } } };
+  }
+  if (path === "/api/internal/onboarding/employee-rule") {
+    if (!H.employeeRules) return { ok: true, status: 200, body: { data: { result: "no_employee" } } };
+    const before = H.employeeRules.length;
+    if (body.replaces && body.replaces !== body.rule?.text) H.employeeRules = H.employeeRules.filter((r) => r !== body.replaces);
+    const has = !!body.rule && H.employeeRules.includes(body.rule.text);
+    if (body.rule && !has) H.employeeRules.push(body.rule.text);
+    return { ok: true, status: 200, body: { data: { result: body.rule ? (has ? "exists" : "created") : H.employeeRules.length < before ? "removed" : "unchanged" } } };
+  }
   if (path === "/api/ai-assist/onboarding-extract") return { ok: true, status: 200, body: { data: { ok: false } } };
   if (path === "/api/ai-assist/onboarding-employee-policies") return { ok: true, status: 200, body: { data: { sync: "updated" } } };
   m = /^\/api\/knowledge-bases\/([^/]+)\/documents(?:\/([^/]+))?$/.exec(path);
@@ -85,6 +102,7 @@ const docOf = (key: string) => H.docs.find((d) => d.metadata?.dedupeKey === key)
 
 beforeEach(() => {
   H.kbs = []; H.docs = []; H.calls = []; H.job = null; H.imports = []; H.candidates = []; H.seq = 0; H.tenantStatus = "PENDING_ONBOARDING";
+  H.rules = {}; H.classifyDown = false; H.employeeRules = null;
   H.disc = {
     business: {}, brand: {}, communication: { contact: { hours: null } }, technology: { platform: { slug: "shopify" } },
     knowledge: { structured: { lang: "en", policies: [policy("shipping", "Delivery in 3 to 5 days.", { terms: { shipping: { times: "3-5 days", freeOver: 250 } } })] } },
@@ -206,5 +224,71 @@ describe("★ answers reach the knowledge", () => {
     expect(await code(answerFactCard("t1", "policy:shipping", { verdict: "maybe" }, ai))).toBe("400 VERDICT_INVALID");
     H.tenantStatus = "ACTIVE";
     expect(await code(answerFactCard("t1", "policy:shipping", { verdict: "confirmed" }, ai))).toBe("409 ONBOARDING_DONE");
+  });
+});
+
+describe("★ the owner's text as a rule for the employee", () => {
+  const NEVER = { type: "never", text: "never promise delivery dates" };
+  const TEXT = "Delivery in 3 to 5 days, but never promise delivery dates.";
+  const saved = (id: string) => H.disc.knowledge.factAnswers[id];
+  const count = (path: string) => H.calls.filter((c) => c.path === path).length;
+
+  it("a rule: written to the employee, effect.rule created, the fact saved as before", async () => {
+    H.employeeRules = ["Be kind"];
+    H.rules[TEXT] = NEVER;
+    const r = await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai);
+    expect(r.effect).toEqual({ knowledge: "written", rule: "created" });
+    expect(H.employeeRules).toEqual(["Be kind", NEVER.text]);
+    expect(docOf("policy:shipping")!.content).toContain(TEXT);
+    expect(saved("policy:shipping").rule).toEqual(NEVER);
+    expect(H.calls.find((c) => c.path === "/api/internal/onboarding/classify-rule")!.body).toEqual({ text: TEXT, language: "en" });
+  });
+  it("no rule: the effect as before, nothing written to the employee", async () => {
+    H.employeeRules = [];
+    const r = await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: "Free delivery over 300." }, ai);
+    expect(r.effect).toEqual({ knowledge: "written", rule: "updated" });
+    expect(count("/api/internal/onboarding/employee-rule")).toBe(0);
+    expect(saved("policy:shipping").rule).toBeNull();
+    expect((await answerFactCard("t1", "missing:payments", { verdict: "corrected", text: "Cards and Bit." }, ai)).effect).toEqual({ knowledge: "written", rule: "none" });
+  });
+  it("★ the same answer again: not read again, never a second rule", async () => {
+    H.employeeRules = [];
+    H.rules[TEXT] = NEVER;
+    await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai);
+    const again = await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai);
+    expect(again.effect.rule).toBe("created");
+    expect(count("/api/internal/onboarding/classify-rule")).toBe(1);
+    expect(H.employeeRules).toEqual([NEVER.text]);
+  });
+  it("other text replaces the card's rule; text with no rule, or a plain wrong, takes it away", async () => {
+    H.employeeRules = [];
+    H.rules[TEXT] = NEVER;
+    H.rules["Never give a date."] = { type: "never", text: "Never give a date." };
+    await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai);
+    await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: "Never give a date." }, ai);
+    expect(H.employeeRules).toEqual(["Never give a date."]);
+    await answerFactCard("t1", "policy:shipping", { verdict: "rejected" }, ai);
+    expect(H.employeeRules).toEqual([]);
+    expect(saved("policy:shipping").rule).toBeNull();
+  });
+  it("no employee yet: pending, kept on the saved answer for go-live; applied by a later answer once there is one", async () => {
+    H.rules["Complaints always go to Dana."] = { type: "handover", text: "Complaints always go to Dana." };
+    const r = await answerFactCard("t1", "missing:payments", { verdict: "corrected", text: "Complaints always go to Dana." }, ai);
+    expect(r.effect).toEqual({ knowledge: "written", rule: "pending" });
+    expect(saved("missing:payments").rule).toEqual({ type: "handover", text: "Complaints always go to Dana." });
+    H.employeeRules = [];
+    expect((await answerFactCard("t1", "missing:payments", { verdict: "corrected", text: "Complaints always go to Dana." }, ai)).effect.rule).toBe("created");
+    expect(H.employeeRules).toEqual(["Complaints always go to Dana."]);
+  });
+  it("the AI service failing: the fact is saved, no rule, and the same text is read again next time", async () => {
+    H.employeeRules = [];
+    H.classifyDown = true;
+    H.rules[TEXT] = NEVER;
+    const r = await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai);
+    expect(r.effect).toEqual({ knowledge: "written", rule: "updated" });
+    expect(docOf("policy:shipping")!.content).toContain(TEXT);
+    expect("rule" in saved("policy:shipping")).toBe(false);
+    H.classifyDown = false;
+    expect((await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai)).effect.rule).toBe("created");
   });
 });

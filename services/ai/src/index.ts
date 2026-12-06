@@ -54,6 +54,7 @@ import industryPacksRoutes from "./routes/industry-packs";
 import fieldDefinitionsRoutes from "./routes/field-definitions";
 import intelligenceReviewsRoutes from "./routes/intelligence-reviews";
 import historicalImportRoutes from "./routes/historical-import";
+import glassixImportRoutes from "./routes/glassix-import";
 import learningRoutes from "./routes/learning";
 import customerSnapshotRoutes from "./routes/customer-snapshot";
 import crmAutoLinkRoutes from "./routes/crm-auto-link";
@@ -69,6 +70,7 @@ import unansweredQuestionRoutes from "./routes/unanswered-questions";
 import gdprInternalRoutes from "./routes/gdpr-internal";
 import automationActionsInternalRoutes from "./routes/automation-actions-internal";
 import konimboInternalRoutes from "./routes/konimbo-internal";
+import onboardingRulesInternalRoutes from "./routes/onboarding-rules-internal";
 import { startKonimboSync } from "./services/konimbo-events.service";
 import { startWooCartPoller } from "./services/woo-cart-poller.service";
 import { detectCommerceTables } from "./services/commerce-measure/store";
@@ -200,6 +202,8 @@ app.use("/api/post-conversation-config", postConversationConfigRoutes);
 app.use("/api/industry-packs", industryPacksRoutes);
 app.use("/api/field-definitions", fieldDefinitionsRoutes);
 app.use("/api/intelligence-reviews", intelligenceReviewsRoutes);
+// Before the generic router: its /:id would take "glassix".
+app.use("/api/historical-imports/glassix", glassixImportRoutes);
 app.use("/api/historical-imports", historicalImportRoutes);
 // Daily learning from the team's own replies (item 2): reads, undo, the switch.
 app.use("/api/learning", learningRoutes);
@@ -218,6 +222,7 @@ app.use("/api", unansweredQuestionRoutes);
 app.use("/api/gdpr-internal", gdprInternalRoutes);
 app.use("/api/internal/automation-actions", automationActionsInternalRoutes);
 app.use("/api/internal/konimbo", konimboInternalRoutes);
+app.use("/api/internal/onboarding", onboardingRulesInternalRoutes);
 // Cart left behind on WooCommerce stores (no cart webhook exists): polls only
 // workspaces that have a live cart automation.
 startWooCartPoller();
