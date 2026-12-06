@@ -28,7 +28,12 @@ export function TagFilters({
   const live = tags.filter((tag) => !tag.archived);
   if (live.length === 0) return null;
   return (
-    <nav className={styles.filters} aria-label={label} data-testid="queue-tag-filters">
+    <nav
+      className={styles.filters}
+      aria-label={label}
+      data-testid="queue-tag-filters"
+      data-tour="inbox-tags"
+    >
       {live.map((tag) => {
         const on = tag.id === active;
         return (
