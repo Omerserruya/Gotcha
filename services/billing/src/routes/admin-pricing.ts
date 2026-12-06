@@ -33,7 +33,7 @@ import {
   money,
   materializeEntitlements,
 } from "@chatcenter/shared";
-import { listCatalogPlans, quote, declaredVolumeOf } from "../services/pricing.service";
+import { listCatalogPlans, quote, declaredVolumeOf, chatFigures, creditSplitFor } from "../services/pricing.service";
 import { syncCreditRows, createPlanVersion, publishPlanVersion } from "../services/plan-versions.service";
 import { resolveAndValidatePlan } from "../services/paid-provisioning.service";
 import { quote as quotePricing } from "../services/pricing.service";
@@ -949,8 +949,9 @@ router.get("/admin/pricing/provisioning/plans", authenticate, requirePlatformPer
   const plans = await prisma.plan.findMany({
     where: { status: "ACTIVE", kind: "PUBLIC", salesOnly: false, tenantId: null },
     orderBy: { sortOrder: "asc" },
-    include: { volumeOptions: { where: { enabled: true }, orderBy: { dailyVolume: "asc" } } },
+    include: { entitlements: true, volumeOptions: { where: { enabled: true }, orderBy: { dailyVolume: "asc" } } },
   });
+  const ratiosFor = new Map(await Promise.all(plans.map(async (p) => [p.id, await resolveEstimation({ planId: p.id })] as const)));
 
   res.json({
     data: plans.map((p) => ({
@@ -968,7 +969,11 @@ router.get("/admin/pricing/provisioning/plans", authenticate, requirePlatformPer
       annualPrice: p.basePrice != null ? chargeAmountFor(Number(p.basePrice), "ANNUAL", p.annualDiscountPercent).toFixed(2) : null,
       chatVolumeEnabled: p.chatVolumeEnabled,
       voiceVolumeEnabled: p.voiceVolumeEnabled,
-      chatOptions: p.volumeOptions.filter((o) => o.channel === "CHAT").map(safeOption),
+      // Each chat option's figures: (the plan's chat credits + the option's) / the rate, as a quote returns them.
+      chatOptions: p.volumeOptions.filter((o) => o.channel === "CHAT").map((o) => ({
+        ...safeOption(o),
+        estimate: chatFigures(creditSplitFor(p).chat + o.additionalCredits, ratiosFor.get(p.id)!),
+      })),
       voiceOptions: p.volumeOptions.filter((o) => o.channel === "VOICE").map(safeOption),
     })),
   });
@@ -1037,6 +1042,8 @@ router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPe
       planVersion: plan.version,
       chatVolumeOptionKey: chatVolumeOptionKey ?? null,
       voiceVolumeOptionKey: voiceVolumeOptionKey ?? null,
+      // The same override the console terms use, so the figures count it.
+      monthlyCreditsOverride: req.body?.monthlyCreditsOverride ?? null,
     });
     res.json({
       data: {
@@ -1044,6 +1051,7 @@ router.post("/admin/pricing/provisioning/quote", authenticate, requirePlatformPe
         basePrice: String(plan.basePrice),
         totalAmount: toDecimalString(q.monthlyPrice),
         estimatedChatsMonthly: q.estimate.chat.monthly,
+        estimatedChatsDaily: q.estimate.chat.daily,
         estimatedCallsMonthly: q.estimate.voice.monthly,
         billingInterval: plan.billingInterval,
         // Honest operational signal: cc/bill has no verified currency parameter,
