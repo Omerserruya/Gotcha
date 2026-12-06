@@ -1215,6 +1215,11 @@ export async function generateAIBotReply(opts: {
    *  hours policy (worker-computed from persisted tenant business hours). */
   closedHours?: ClosedHoursContext;
   /**
+   * Internal: set by this function itself when the v3/v2 engine threw and the turn falls back to today's path, so
+   * the fallback skips the tenant-day and conversation token caps. No caller passes it.
+   */
+  engineFallback?: boolean;
+  /**
    * Set only by "Test the AI Employee". The turn is otherwise identical to a
    * live one; this reaches the tool dispatcher, where mutating tools are
    * simulated rather than executed unless the operator opted into "real".
@@ -1263,6 +1268,8 @@ export async function generateAIBotReply(opts: {
     }
     // ── Reply engine v3 (every tenant unless ENGINE_V3_EXCLUDE names it, since 2026-11-29): before v2. Off: exactly today's path. A v3
     // error falls through to today's path for this turn only. Never for the onboarding test or a sandbox run.
+    // Set when an engine turn threw and today's path answers instead (the budget preflight skips its standing caps).
+    let engineFallback = false;
     if (!opts.onboardingTest && !opts.sandbox && v3Enabled(opts.tenantId)) {
       try {
         const v3 = await runV3Turn({ tenantId: opts.tenantId, conversationId: opts.conversationId, aiAgentId: opts.aiAgentId, incomingMessage: opts.incomingMessage, closedHours: opts.closedHours as any, signal: turn.signal });
@@ -1271,6 +1278,7 @@ export async function generateAIBotReply(opts: {
       } catch (v3Err) {
         if (isAbortError(v3Err)) throw v3Err;
         console.error("[reply-engine] v3 failed, today's path answers this turn:", (v3Err as any)?.message ?? v3Err);
+        engineFallback = true;
       }
     }
     if (engineMode === "autonomous") {
@@ -1282,6 +1290,7 @@ export async function generateAIBotReply(opts: {
       } catch (engineErr) {
         if (isAbortError(engineErr)) throw engineErr;
         console.error("[reply-engine] v2 failed, legacy answers this turn:", (engineErr as any)?.message ?? engineErr);
+        engineFallback = true;
       }
     } else if (engineMode === "shadow") {
       const startedAt = Date.now();
@@ -1346,6 +1355,8 @@ export async function generateAIBotReply(opts: {
       });
     }
 
+    // A fallback turn skips the tenant-day and conversation token caps (the per-turn cap still applies).
+    if (engineFallback) opts = { ...opts, engineFallback };
     const result = await generateAIBotReplyInner(opts, turn.signal);
     dropIfAborted(turn.signal, result, opts.conversationId);
     return guardCardDetails(result, opts.conversationId);
@@ -1596,6 +1607,8 @@ async function generateAIBotReplyInner(
     startSkillId?: string | null;
     /** See generateAIBotReply; already checked by onboardingTestFor. */
     onboardingTest?: { actorUserId: string };
+    /** This turn answers for an engine turn (v3/v2) that threw: the budget's standing caps are skipped. */
+    engineFallback?: boolean;
   },
   signal: AbortSignal,
 ): Promise<AIBotReplyResult> {
@@ -1655,6 +1668,7 @@ async function generateAIBotReplyInner(
   const budget = createTurnBudget({
     tenantId: opts.tenantId,
     conversationId: opts.conversationId,
+    engineFallback: opts.engineFallback === true,
   });
   try {
     await budget.preflight();
