@@ -62,6 +62,7 @@ export const PAGE_TOURS: readonly Tour[] = [
     steps: [
       { id: 'views', target: 'nav-inbox-children' },
       { id: 'filters', target: 'inbox-filters' },
+      { id: 'tags', target: 'inbox-tags' },
       { id: 'list', target: 'inbox-list' },
       { id: 'write', target: 'inbox-new' },
       { id: 'composer', target: 'inbox-composer' },

@@ -66,6 +66,10 @@
       "title": "Filter",
       "body": "Show one channel at a time, or only unread conversations."
     },
+    "tags": {
+      "title": "Tags",
+      "body": "Show only the conversations with one tag. You add tags in the customer panel beside a conversation."
+    },
     "list": {
       "title": "Conversations",
       "body": "Open a conversation to read it and reply."
