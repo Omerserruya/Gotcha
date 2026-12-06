@@ -28,6 +28,7 @@ import { uploadsStatic } from "./lib/uploads-static";
 import { widgetImagesRouter } from "./routes/widget-images";
 import { internalUploadsRouter } from "./routes/internal-uploads";
 import { internalVisitorImagesRouter } from "./routes/internal-visitor-images";
+import { internalImportAttachmentsRouter } from "./routes/internal-import-attachments";
 import { internalRelevanceRouter } from "./routes/internal-relevance";
 import { signedMediaHandler } from "./lib/media-serving";
 import { relayBusEvent } from "./lib/socket-bridge";
@@ -112,6 +113,7 @@ if (!uploadsProbe.ok) {
 app.use(internalUploadsRouter(uploadsDir));
 // A chat visitor's image, handed over by ai after its session check (internal key, not under /api).
 app.use(internalVisitorImagesRouter(uploadsDir));
+app.use(internalImportAttachmentsRouter(uploadsDir));
 app.use(internalRelevanceRouter());
 app.use("/api/uploads", widgetImagesRouter(uploadsDir));
 app.use("/api/uploads", uploadsStatic(uploadsDir));

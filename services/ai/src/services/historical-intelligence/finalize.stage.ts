@@ -87,8 +87,11 @@ export async function runFinalizeStage(args: {
     return { ok: true, detail: { emailed: false, reason: "already sent" } };
   }
 
-  const recipients = await resolveOwners(tenantId);
-  if (recipients.length === 0) {
+  // The email's copy is about WhatsApp history (2026-12-06): a Glassix import gets none until its own copy is approved.
+  const recipients = (importRow as any).source === "GLASSIX" ? [] : await resolveOwners(tenantId);
+  if ((importRow as any).source === "GLASSIX") {
+    await recordEvent(importId, "EMAIL", "SKIPPED", "no completion email for a glassix import yet");
+  } else if (recipients.length === 0) {
     await recordEvent(importId, "EMAIL", "SKIPPED", "no owner to notify");
   } else {
     const summary = (importRow.summary ?? {}) as Record<string, any>;
