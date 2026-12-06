@@ -1,0 +1,10 @@
+@layer primitives {
+  /* A link in a message: the message's own colour, underlined, on one line. */
+  .link {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+}

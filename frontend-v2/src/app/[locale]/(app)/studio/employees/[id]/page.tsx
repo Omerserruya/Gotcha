@@ -8,6 +8,7 @@ import { EmployeeReadiness } from '@/features/employees/page/EmployeeReadiness';
 import styles from '@/features/employees/page/EmployeePage.module.css';
 import { loadEmployeePage } from '@/features/employees/page/load-employee-page';
 import { loadEmployeeTools } from '@/features/employees/page/load-employee-tools';
+import { loadOrderVerification } from '@/features/employees/page/load-order-verification';
 import { loadReadinessStatus } from '@/features/employees/page/load-readiness-status';
 import { readinessRun } from '@/features/employees/page/readiness';
 import { toolLevelRows } from '@/features/employees/page/tool-label';
@@ -26,7 +27,7 @@ export default async function Page({
   const t = await getTranslations('employees.page');
   const tc = await getTranslations('capabilities');
   const { id } = await params;
-  const [read, access, { integrations }, tools, readiness] = await Promise.all([
+  const [read, access, { integrations }, tools, readiness, orderVerification] = await Promise.all([
     loadEmployeePage(id),
     loadIntegrationAccess(id),
     // The integrations' names, for "{integration} · {action}".
@@ -34,8 +35,10 @@ export default async function Page({
     loadEmployeeTools(id),
     // H7: is its readiness test running, done or failed - the employee's own read.
     loadReadinessStatus(id),
+    // Order verification: the employee's own read too (the list does not carry it).
+    loadOrderVerification(id),
   ]);
-  const { employee } = read;
+  const employee = read.employee ? { ...read.employee, ...orderVerification } : null;
 
   if (!employee) {
     return (

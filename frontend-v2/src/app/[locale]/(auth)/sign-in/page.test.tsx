@@ -52,9 +52,31 @@ vi.mock('@/auth/oidc', async (importOriginal) => {
 });
 
 /* The hop is tested on its own; here it only has to be identifiable. */
+const jar = vi.hoisted(() => ({ trip: undefined as string | undefined }));
+const cancelAppTrip = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/api/client/app-sign-in', () => ({ cancelAppTrip, redeemAppSignIn: vi.fn() }));
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => (name === 'gotcha_app_trip' && jar.trip ? { value: jar.trip } : undefined),
+  }),
+}));
+
 vi.mock('./FinishSignIn', () => ({
-  FinishSignIn: ({ authorizeUrl, callbackUrl }: { authorizeUrl: string; callbackUrl: string }) => (
-    <div data-testid="finishing" data-authorize={authorizeUrl} data-callback={callbackUrl} />
+  FinishSignIn: ({
+    authorizeUrl,
+    callbackUrl,
+    toApp = false,
+  }: {
+    authorizeUrl: string;
+    callbackUrl: string;
+    toApp?: boolean;
+  }) => (
+    <div
+      data-testid="finishing"
+      data-authorize={authorizeUrl}
+      data-callback={callbackUrl}
+      data-to-app={String(toApp)}
+    />
   ),
 }));
 
@@ -331,6 +353,16 @@ describe('⚠⚠ the authorize URL handed back by our own login route', () => {
     expect(container.querySelector('[data-testid="hand-over"]')).toBeNull();
   });
 
+  it('★ tells the hop it is the app’s trip only when the start marked it', async () => {
+    jar.trip = '1';
+    const app = render(await SignInPage({ searchParams: Promise.resolve({ authorize: REAL }) }));
+    expect(app.container.querySelector('[data-testid="finishing"]')?.getAttribute('data-to-app')).toBe('true');
+    app.unmount();
+    jar.trip = undefined;
+    const web = render(await SignInPage({ searchParams: Promise.resolve({ authorize: REAL }) }));
+    expect(web.container.querySelector('[data-testid="finishing"]')?.getAttribute('data-to-app')).toBe('false');
+  });
+
   it('⚠⚠ DROPS a forged parameter and renders the ordinary panel', async () => {
     /*
      * ════════════════════════════════════════════════════════════════════════
@@ -478,6 +510,13 @@ describe('★★ Google sign-in on this page (2026-11-22)', () => {
     expect(notice).toHaveTextContent(messages.google.noAccount);
   });
 
+  it('★★ ?google=stalled (the connecting screen gave up) says so, over the form', async () => {
+    const view = await page({ google: 'stalled' });
+    const notice = view.getByTestId('google-notice');
+    expect(notice).toHaveAttribute('role', 'alert');
+    expect(notice).toHaveTextContent(messages.google.stalled);
+  });
+
   it('⚠⚠ a marker outside the list says nothing', async () => {
     const view = await page({ google: '<b>hi</b>' });
     expect(view.queryByTestId('google-notice')).toBeNull();
@@ -546,5 +585,35 @@ describe('★★ the way to self sign-up (2026-11-22)', () => {
     } finally {
       signUp.enabled = false;
     }
+  });
+});
+
+describe('★★ which visit clears an abandoned app trip (2026-11-25)', () => {
+  const visit = async (search: Record<string, string>) => {
+    cancelAppTrip.mockClear();
+    const view = render(await SignInPage({ searchParams: Promise.resolve(search) }));
+    await new Promise((r) => setTimeout(r, 0));
+    view.unmount();
+    return cancelAppTrip.mock.calls.length;
+  };
+
+  it('★★ a fresh website visit with the marker clears it', async () => {
+    jar.trip = '1';
+    expect(await visit({})).toBe(1);
+    expect(await visit({ returnTo: '/he/inbox' })).toBe(1);
+    jar.trip = undefined;
+  });
+
+  it('⚠⚠ never during the app’s own trip: the start, a Google outcome, a flow to resume', async () => {
+    jar.trip = '1';
+    expect(await visit({ google: 'start' })).toBe(0);
+    expect(await visit({ google: 'no-account' })).toBe(0);
+    expect(await visit({ flow: 'gotcha-authentication' })).toBe(0);
+    jar.trip = undefined;
+  });
+
+  it('⚠ and nothing without the marker', async () => {
+    jar.trip = undefined;
+    expect(await visit({})).toBe(0);
   });
 });

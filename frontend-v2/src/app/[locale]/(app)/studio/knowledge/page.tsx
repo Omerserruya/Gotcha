@@ -1,6 +1,6 @@
 import { getTranslations } from 'next-intl/server';
 
-import type { KnowledgeSource } from '@/api/contracts/knowledge';
+import { webAddress, type KnowledgeSource } from '@/api/contracts/knowledge';
 import {
   ADD_KNOWLEDGE_OPENER,
   isAddWay,
@@ -68,6 +68,8 @@ export default async function Page({
     readonly kind?: string;
     /** K1: a search over titles and text. */
     readonly q?: string;
+    /** "Add this page" from a gap: the page way, opened with this address. */
+    readonly url?: string;
   }>;
 } = {}) {
   const params = (await searchParams) ?? {};
@@ -153,6 +155,7 @@ export default async function Page({
           rescan={rescan}
           kind={kind}
           search={search}
+          importReviewId={importReview?.importId ?? null}
         />
       )}
       {docRead ? (
@@ -198,6 +201,7 @@ export default async function Page({
           }
           base={baseOf(sources)}
           landing={landingOf(params)}
+          initialUrl={params.way === 'page' ? (webAddress(params.url) ?? undefined) : undefined}
         />
       ) : null}
     </PageContainer>

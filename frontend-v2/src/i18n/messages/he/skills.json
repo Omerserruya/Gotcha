@@ -76,7 +76,7 @@
       "document": "תיעוד",
       "message": "הודעה",
       "approval": "בקשת אישור",
-      "handover": "העברה לאדם"
+      "handover": "העברה לנציג אנושי"
     },
     "addTool": "הוספת כלי לשלב {n}",
     "addToolOption": "+ כלי",
@@ -102,15 +102,15 @@
     "ruleText": "מה כלל {n} אומר",
     "ruleTypes": {
       "never": "אף פעם",
-      "handover": "העברה לאדם"
+      "handover": "העברה לנציג אנושי"
     },
     "rulePlaceholders": {
       "never": "להציע החזר כספי בהחלפה",
-      "handover": "אם הלקוח כועס פעמיים, או מבקש אדם"
+      "handover": "אם הלקוח כועס פעמיים, או מבקש נציג אנושי"
     },
     "addRule": {
       "never": "+ אף פעם…",
-      "handover": "+ להעביר לאדם כש…"
+      "handover": "+ להעביר לנציג אנושי כש…"
     },
     "rulesOverride": "הכללים גוברים על השלבים.",
     "remove": "הסרת {what}",
@@ -183,7 +183,7 @@
     "runStatus": {
       "active": "פועלת",
       "completed": "הסתיימה",
-      "handed_over": "הועברה לאדם",
+      "handed_over": "הועברה לנציג אנושי",
       "failed": "נכשלה",
       "abandoned": "נעצרה"
     },
@@ -239,7 +239,7 @@
     "draftWhy": "טיוטה לא פועלת בשום מקום, גם לא בצפייה. הפעילו אותה מהמיומנות.",
     "fallback": {
       "title": "כשאף מיומנות לא מתאימה",
-      "answer_from_knowledge": "לענות מהידע, ולהעביר לאדם כשלא בטוח",
+      "answer_from_knowledge": "לענות מהידע, ולהעביר לנציג אנושי כשלא בטוח",
       "always_handover": "תמיד להעביר לצוות",
       "knowledge_only": "לענות רק מהידע, אף פעם לא להעביר"
     },

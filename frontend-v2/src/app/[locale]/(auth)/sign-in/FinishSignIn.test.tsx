@@ -105,6 +105,18 @@ describe('⚠⚠ the last hop, without the provider drawing it', () => {
     expect(screen.getByTestId('finish-sign-in').textContent).toContain(messages.signIn.starting);
   });
 
+  it('★★ on the app’s Google trip it says it is going back to the app', () => {
+    completeAuthorization.mockResolvedValue({ reason: 'threw' });
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <FinishSignIn authorizeUrl={AUTHORIZE} callbackUrl={CALLBACK} toApp />
+      </NextIntlClientProvider>,
+    );
+    const view = screen.getByTestId('finish-sign-in');
+    expect(view.textContent).toContain(messages.signIn.toApp);
+    expect(view.textContent).not.toContain(messages.signIn.starting);
+  });
+
   it('⚠ uses replace, so the back button cannot land on a spent authorize URL', async () => {
     completeAuthorization.mockResolvedValue({ to: `${CALLBACK}?code=abc&state=s` });
     show();

@@ -44,6 +44,7 @@ const reads = vi.hoisted(() => ({
   knowledge: vi.fn(),
   skillsTab: vi.fn(),
   readiness: vi.fn(),
+  orderVerification: vi.fn(),
 }));
 vi.mock('@/features/employees/page/load-employee-page', () => ({ loadEmployeePage: reads.page }));
 vi.mock('@/features/employees/load-employees', () => ({
@@ -57,6 +58,10 @@ vi.mock('@/features/skills/load-skills', () => ({ loadEmployeeSkillsTab: reads.s
 /* H7: the readiness run's stored status - the employee's own read. */
 vi.mock('@/features/employees/page/load-readiness-status', () => ({
   loadReadinessStatus: reads.readiness,
+}));
+/* Order verification: the employee's own read as well - the list does not carry it. */
+vi.mock('@/features/employees/page/load-order-verification', () => ({
+  loadOrderVerification: reads.orderVerification,
 }));
 vi.mock('@/features/capabilities/load-capabilities', () => ({
   loadCapabilities: async () => ({
@@ -137,6 +142,10 @@ const tabOf = (tree: ReactNode) =>
 beforeEach(() => {
   reads.page.mockResolvedValue({ employee: maya, missing: false, skillsCount: 2, readAt: 0 });
   reads.readiness.mockResolvedValue({ readinessStatus: 'running' });
+  reads.orderVerification.mockResolvedValue({
+    orderVerification: null,
+    orderVerificationAvailable: null,
+  });
   reads.access.mockResolvedValue({ allowed: [], choices: [] });
   reads.reach.mockResolvedValue([{ channel: 'WHATSAPP', reach: 'always' }]);
   reads.knowledge.mockResolvedValue([]);
@@ -181,6 +190,31 @@ describe('★★ the employee page: four tabs, each its own page with real conte
     expect(find<{ employeeId: string; run: unknown }>(tree, EmployeeReadiness)).toMatchObject({
       employeeId: 'a',
       run: { state: 'running' },
+    });
+  });
+
+  it('★ order verification comes from the employee’s own read, laid over the listed employee', async () => {
+    const available = { whatsapp: null, email: true };
+    reads.orderVerification.mockResolvedValue({
+      orderVerification: { enabled: true },
+      orderVerificationAvailable: available,
+    });
+    const { default: Page } = await import('./page');
+    const tree = await Page({ params });
+    const props = find<{
+      employee: {
+        id: string;
+        name: string;
+        orderVerification: unknown;
+        orderVerificationAvailable: unknown;
+      };
+    }>(tree, EmployeeProfile);
+    expect(reads.orderVerification).toHaveBeenCalledWith('a');
+    expect(props?.employee).toMatchObject({
+      id: 'a',
+      name: 'Maya',
+      orderVerification: { enabled: true },
+      orderVerificationAvailable: available,
     });
   });
 

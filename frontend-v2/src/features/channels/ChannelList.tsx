@@ -14,6 +14,8 @@ import styles from './Channels.module.css';
 import { ChannelTile } from './ChannelTile';
 import { ConnectableRow } from './ConnectableRow';
 import { DisconnectChannel } from './DisconnectChannel';
+import { ChannelHandlerPicker } from './ChannelHandlerPicker';
+import { ChannelHandoverPicker } from './ChannelHandoverPicker';
 import { RelevanceFilterSwitch } from './RelevanceFilterSwitch';
 import { ReconnectChannel } from './ReconnectChannel';
 import {
@@ -60,6 +62,7 @@ export async function ChannelList({
   windowDays,
   providers = null,
   install = null,
+  members = null,
 }: {
   readonly channels: readonly Channel[];
   readonly voice: readonly VoiceChannel[];
@@ -69,6 +72,8 @@ export async function ChannelList({
   readonly providers?: Readonly<Record<string, boolean>> | null;
   /** Where the Website widget is installed; `null` when unread. */
   readonly install?: WidgetInstall | null;
+  /** Active members, for "who handles this channel"; `null` when unread. */
+  readonly members?: readonly { readonly id: string; readonly name: string }[] | null;
 }) {
   const t = await getTranslations('channels');
   // The platform's error in the reader's words - never its raw English.
@@ -220,6 +225,22 @@ export async function ChannelList({
                 <span className={styles.detail} data-testid={`channel-detail-${row.id}`}>
                   {detail(row)}
                 </span>
+                {/* Who handles it (Omer, 29.11): drawn only where the server says. */}
+                {row.handler ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandlerPicker
+                      channelAccountId={row.id}
+                      handler={row.handler}
+                      members={members}
+                    />
+                  </span>
+                ) : null}
+                {/* What happens at a hand-over (Omer, 30.11): drawn only where the server says. */}
+                {row.handover ? (
+                  <span className={rowLink.above}>
+                    <ChannelHandoverPicker channelAccountId={row.id} handover={row.handover} />
+                  </span>
+                ) : null}
               </div>
 
               <span
@@ -337,6 +358,7 @@ function WidgetListRow({
   readonly windowDays: number;
 }) {
   const troubled = row.parts.find(isTroubled) ?? null;
+  const webchat = row.parts.find((part) => part.channel === 'WEBCHAT') ?? null;
   const sum = (pick: (part: ConnectedRow) => number | null) => {
     const known = row.parts.map(pick).filter((n): n is number => n != null);
     return known.length > 0 ? known.reduce((a, b) => a + b, 0) : null;
@@ -377,6 +399,17 @@ function WidgetListRow({
         <span className={styles.detail} data-testid="channel-detail-widget">
           {detail}
         </span>
+        {/*
+          What happens at a hand-over (Omer, 30.11): the widget's own web chat
+          account carries it (Backend mirrors it to the widget's
+          allowHumanHandoff), and the widget's settings send owners here for
+          it. Drawn only where the server says.
+        */}
+        {webchat?.handover ? (
+          <span className={rowLink.above}>
+            <ChannelHandoverPicker channelAccountId={webchat.id} handover={webchat.handover} />
+          </span>
+        ) : null}
       </div>
       <span
         className={[

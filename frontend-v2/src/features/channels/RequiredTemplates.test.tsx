@@ -7,6 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requiredTemplatesSchema } from '@/api/contracts/required-templates';
 import en from '@/i18n/messages/en/channels.json';
 import he from '@/i18n/messages/he/channels.json';
+import templatesEn from '@/i18n/messages/en/templates.json';
+import templatesHe from '@/i18n/messages/he/templates.json';
 
 /* ★ Nothing here reaches a server: both actions are spies. A submit is a real Meta write. */
 const actions = vi.hoisted(() => ({
@@ -58,7 +60,14 @@ const data = (over: Record<string, unknown> = {}) =>
 
 const show = (initial = data(), locale: 'en' | 'he' = 'en') =>
   render(
-    <NextIntlClientProvider locale={locale} messages={{ channels: locale === 'en' ? en : he }}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={
+        locale === 'en'
+          ? { channels: en, templates: templatesEn }
+          : { channels: he, templates: templatesHe }
+      }
+    >
       <RequiredTemplates initial={initial} />
     </NextIntlClientProvider>,
   );
@@ -133,7 +142,7 @@ describe('★★ each role: its purpose, its text, its state', () => {
   it('a rejected one: Meta’s reason, its text to fix', () => {
     show(data({ items: [item({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
     expect(screen.getByTestId('required-reason-reopen-en')).toHaveTextContent(
-      "Meta's reason: INVALID_FORMAT",
+      "Meta's reason: The template’s format isn’t valid, for example its variables or buttons.",
     );
     expect(screen.getByTestId('required-body-reopen-en')).toBeEnabled();
   });
@@ -389,5 +398,71 @@ describe('★★ the language: chosen above the cards, he or en (Omer, 2026-11-1
     expect(screen.getByTestId('required-language')).toHaveAccessibleName('שפת התבניות');
     expect(screen.getByTestId('required-language-he')).toHaveTextContent('עברית');
     expect(screen.getByTestId('required-language-en')).toHaveTextContent('אנגלית');
+  });
+});
+
+/** order_code as Backend 11258ef5e lists it: AUTHENTICATION, editable:false, an OTP button. */
+const orderCode = (over: Record<string, unknown> = {}) =>
+  item({
+    role: 'order_code',
+    name: 'gotcha_order_code',
+    category: 'AUTHENTICATION',
+    editable: false,
+    body: '{{1}} is your verification code. For your security, do not share this code.',
+    buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: 'Copy code' }],
+    ...over,
+  });
+
+describe('★★ order_code (03.12): Meta writes its text - shown, never edited, still sent from here', () => {
+  it('its title, Meta’s text with no text box, the fixed note, the code line and the copy-code button', () => {
+    show(data({ items: [orderCode()] }));
+    const row = screen.getByTestId('required-order_code-en');
+    expect(row).toHaveTextContent('Order verification code');
+    expect(row).toHaveTextContent('is your verification code');
+    expect(screen.queryByTestId('required-body-order_code-en')).toBeNull();
+    expect(screen.getByTestId('required-fixed-order_code-en')).toHaveTextContent(
+      'Meta writes the text of a verification template itself',
+    );
+    expect(row).toHaveTextContent('{{1}} is the code the customer gets.');
+    expect(row).not.toHaveTextContent("customer's name");
+    expect(row).toHaveTextContent('Button: Copy code');
+  });
+
+  it('an older server without `editable` still reads AUTHENTICATION as fixed', () => {
+    const { editable: _gone, ...older } = orderCode() as Record<string, unknown>;
+    show(data({ items: [older] }));
+    expect(screen.queryByTestId('required-body-order_code-en')).toBeNull();
+    expect(screen.getByTestId('required-fixed-order_code-en')).toBeInTheDocument();
+  });
+
+  it('★ Send, after the confirm, sends it with no body and no button; the editable one keeps its text', async () => {
+    actions.saveRequiredTemplate.mockResolvedValue({ ok: true, submitted: true });
+    show(data({ items: [item(), orderCode({ state: 'rejected', reason: 'INVALID_FORMAT' })] }));
+    expect(screen.getByTestId('required-reason-order_code-en')).toHaveTextContent(
+      'The template’s format isn’t valid',
+    );
+    await userEvent.click(screen.getByTestId('required-submit'));
+    expect(actions.saveRequiredTemplate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId('required-confirm-yes'));
+    await waitFor(() => expect(actions.saveRequiredTemplate).toHaveBeenCalledTimes(2));
+    const sent = actions.saveRequiredTemplate.mock.calls.map(
+      (c) => c[0] as Record<string, unknown>,
+    );
+    expect(sent[0]).toMatchObject({ role: 'reopen', submit: true, button: 'Continue' });
+    expect(typeof sent[0]!.body).toBe('string');
+    expect(sent[1]).toStrictEqual({
+      channelAccountId: 'ca1',
+      role: 'order_code',
+      language: 'en',
+      submit: true,
+    });
+  });
+
+  it('alone, it still offers Save and Send (no dead end), and an approved one offers neither', () => {
+    const { unmount } = show(data({ items: [orderCode()] }));
+    expect(screen.getByTestId('required-submit')).toBeEnabled();
+    unmount();
+    show(data({ items: [orderCode({ state: 'approved' })] }));
+    expect(screen.queryByTestId('required-submit')).toBeNull();
   });
 });

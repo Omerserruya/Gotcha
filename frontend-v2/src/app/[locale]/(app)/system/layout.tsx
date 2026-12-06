@@ -26,7 +26,14 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
   return (
     <div className={styles.split}>
       <ConsoleSections badges={alerts ? { 'ai-failures': alerts } : {}} />
-      <div className={styles.section}>{children}</div>
+      {/*
+        A scroll window: the shell's ScrollFades marks it `data-more` from an
+        effect, which can run before this streamed segment hydrates. The
+        attribute is ScrollFades' own, so React must not report it.
+      */}
+      <div className={styles.section} suppressHydrationWarning>
+        {children}
+      </div>
     </div>
   );
 }

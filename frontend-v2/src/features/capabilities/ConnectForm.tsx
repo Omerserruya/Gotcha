@@ -7,7 +7,7 @@ import type { CredentialField } from '@/api/contracts/integrations';
 import { useRouter } from '@/i18n/navigation';
 
 import { connectIntegration } from './connect-actions';
-import { credentialsFor } from './connect-form';
+import { configFor, credentialsFor } from './connect-form';
 import styles from './Capabilities.module.css';
 
 /**
@@ -20,16 +20,21 @@ export function ConnectForm({
   slug,
   name,
   fields,
+  configFields = [],
   label,
 }: {
   readonly slug: string;
   readonly name: string;
   readonly fields: readonly CredentialField[];
+  /** Settings that are not secrets, sent as `config` (the catalogue's `configFields`). */
+  readonly configFields?: readonly CredentialField[];
   /** The button's words, when the caller names the system in them (onboarding). */
   readonly label?: string;
 }) {
   const t = useTranslations('capabilities.available');
   const tf = useTranslations('capabilities.fieldLabels');
+  /* A line on where a system's credentials come from, for the systems we have one for. */
+  const th = useTranslations('capabilities.connectHelp');
   /*
    * The catalogue's labels are its own English ("API key"). The common ones
    * are said in the screen's language; any other is shown as the catalogue
@@ -48,14 +53,15 @@ export function ConnectForm({
       fields.map((f) => [f.key, f.type === 'select' ? (f.default ?? f.options?.[0] ?? '') : '']),
     ),
   );
+  const [config, setConfig] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const ready = credentialsFor(fields, values) !== null;
+  const ready = credentialsFor(fields, values) !== null && configFor(configFields, config) !== null;
 
   function connect() {
     setProblem(null);
     startTransition(async () => {
-      const result = await connectIntegration(slug, values);
+      const result = await connectIntegration(slug, values, config);
       if (result.ok) router.refresh();
       // 422: which way it failed, in the reader's words (ai 36739bcc); with
       // no code, the backend's own sentence, written for the merchant (1aaaefe4).
@@ -110,6 +116,31 @@ export function ConnectForm({
           )}
         </label>
       ))}
+      {configFields.map((field) => (
+        <label key={`config-${field.key}`} className={styles.connectField}>
+          <span className={styles.connectLabel}>
+            {labelOf(field.label)}
+            {field.required ? null : ` ${t('optional')}`}
+          </span>
+          <input
+            className={styles.connectBox}
+            type={field.type === 'url' ? 'url' : 'text'}
+            autoComplete="off"
+            spellCheck={false}
+            dir="ltr"
+            placeholder={field.placeholder}
+            required={field.required}
+            value={config[field.key] ?? ''}
+            data-testid={`connect-config-${field.key}`}
+            onChange={(e) => setConfig({ ...config, [field.key]: e.target.value })}
+          />
+        </label>
+      ))}
+      {th.has(slug) ? (
+        <p className={styles.connectNote} data-testid="connect-help">
+          {th(slug as 'konimbo')}
+        </p>
+      ) : null}
       <div className={styles.connectFoot}>
         <button
           type="submit"

@@ -20,10 +20,12 @@ import styles from './Inbox.module.css';
 import { ContactCards, LocationCard, MessageMedia, ProductCards } from './MessageMedia';
 import { isLocationMessage, isPlaceholderCaption, mediaKind, quoteOf } from './media';
 import { ReplyButton } from './ReplyButton';
+import { SwipeReply } from './SwipeReply';
 import { STREAM_SCROLLER } from './stream-scroller';
 import { sendFailure } from './send-failure';
 import { streamUndelivered } from './undelivered';
 import { plainDashes } from '@/lib/plain-dashes';
+import { LinkedText } from '@/design-system/primitives/text/LinkedText';
 import { UserText } from '@/design-system/primitives/text/UserText';
 
 /**
@@ -356,9 +358,12 @@ export async function MessageStream({
                   /* Isolated: a customer writes in their language, not the page's. */
                   <p className={styles.body}>
                     {/* Our side's words (the AI's, mostly): plain hyphens. The customer's are theirs. */}
-                    <UserText>
-                      {message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body}
-                    </UserText>
+                    {/* Links open, said in a few words, on both sides (Omer, 29.11). */}
+                    <LinkedText
+                      text={
+                        message.direction === 'OUTBOUND' ? plainDashes(message.body) : message.body
+                      }
+                    />
                   </p>
                 ) : !rendered ? (
                   <p className={styles.mediaNote} data-testid={`unknown-${message.id}`}>
@@ -457,27 +462,38 @@ export async function MessageStream({
                 this conversation - the send route refuses a quote of it
                 (400, Backend). No Reply on it.
               */}
-              {message.originChannel ? null : (
-                <ReplyButton
-                  target={{
-                    id: message.id,
-                    who:
-                      message.direction === 'INBOUND'
-                        ? t('stream.quote.customer')
-                        : (senderLabel(message) ?? t('stream.quote.team')),
-                    preview: (() => {
-                      const quoted = quoteOf(message);
-                      return quoted === null
-                        ? t('stream.quote.noText')
-                        : 'text' in quoted
-                          ? quoted.text.slice(0, 140)
-                          : t(`stream.quote.kind.${quoted.kind}`);
-                    })(),
-                  }}
-                  label={t('stream.reply')}
-                  description={t('stream.replyTo')}
-                />
-              )}
+              {message.originChannel
+                ? null
+                : (() => {
+                    const target = {
+                      id: message.id,
+                      who:
+                        message.direction === 'INBOUND'
+                          ? t('stream.quote.customer')
+                          : (senderLabel(message) ?? t('stream.quote.team')),
+                      preview: (() => {
+                        const quoted = quoteOf(message);
+                        return quoted === null
+                          ? t('stream.quote.noText')
+                          : 'text' in quoted
+                            ? quoted.text.slice(0, 140)
+                            : t(`stream.quote.kind.${quoted.kind}`);
+                      })(),
+                    };
+                    /*
+                      The phone has no hover bar: the message is swiped to
+                      reply, WhatsApp's way (SwipeReply, 2026-11-24).
+                    */
+                    return variant === 'phone' ? (
+                      <SwipeReply target={target} />
+                    ) : (
+                      <ReplyButton
+                        target={target}
+                        label={t('stream.reply')}
+                        description={t('stream.replyTo')}
+                      />
+                    );
+                  })()}
             </li>
           );
         })(),

@@ -9,6 +9,7 @@ import {
   ShoppingCart,
   Star,
   UserPlus,
+  UserRoundCheck,
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -25,6 +26,7 @@ const TEMPLATE_ICON: Readonly<Record<TemplateKey, LucideIcon>> = {
   fileOnKeyword: FileText,
   afterHours: Moon,
   welcome: UserPlus,
+  aiHandover: UserRoundCheck,
   tagNotify: Bell,
   missedCall: PhoneMissed,
   review: Star,

@@ -276,6 +276,8 @@ export const billingEndpoints = {
   /** Plan names by key - the subscription carries only the key. Bare `{ plans }`. */
   plans: () => endpoint('/api/billing/plans'),
   changePlan: () => endpoint('/api/billing/subscription/change-plan'),
+  /** Cancel at the period's end (subscription.ts:89): a CANCEL change, no money moved. */
+  cancelSubscription: () => endpoint('/api/billing/subscription/cancel'),
   /**
    * 17b: what change-plan WOULD do and charge, exactly - no write, no provider
    * call (billing 42c52c6e). `{ ok, preview }`, a bare envelope.
@@ -484,6 +486,15 @@ export const agentEndpoints = {
  * persist, one answer streamed at a time, resumable and cancellable. A thread
  * is its owner's only - another user's id is a 404 on every route.
  */
+/** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */
+export const learningEndpoints = {
+  daily: (date: string) => endpoint('/api/learning/daily?date={date}', { date }),
+  days: (limit: number) => endpoint('/api/learning/days?limit={limit}', { limit: String(limit) }),
+  settings: () => endpoint('/api/learning/settings'),
+  item: (id: string) => endpoint('/api/learning/items/{id}', { id }),
+  run: (runId: string) => endpoint('/api/learning/runs/{runId}', { runId }),
+} as const;
+
 export const assistantEndpoints = {
   /** POST `{ scope? }` → 201; GET `?limit&cursor` → `{ data, nextCursor }`. */
   threads: () => endpoint('/api/assistant/threads'),
@@ -497,6 +508,17 @@ export const assistantEndpoints = {
   /** POST → 202 cancelling; the stream then ends with `message.done` cancelled. */
   cancel: (id: string, messageId: string) =>
     endpoint('/api/assistant/threads/{id}/messages/{messageId}/cancel', { id, messageId }),
+  /**
+   * The Command Center (Backend, 29.11): POST `{ decision: "confirm" | "decline",
+   * text?, confirmText? }` → `{ block }`; 409 action_decided, 410 action_expired,
+   * 422 confirm_mismatch / reply_unsendable, 403 the action's own permission.
+   */
+  action: (id: string, messageId: string, actionId: string) =>
+    endpoint('/api/assistant/threads/{id}/messages/{messageId}/actions/{actionId}', {
+      id,
+      messageId,
+      actionId,
+    }),
   /** Stage 2: the full list behind a source, `?cursor=`, 25 a page (§9.4). */
   sourceRecords: (id: string, messageId: string, sourceId: string) =>
     endpoint('/api/assistant/threads/{id}/messages/{messageId}/sources/{sourceId}/records', {
@@ -673,6 +695,34 @@ export const channelEndpoints = {
    * `RELEVANCE_FILTER_NOT_APPLICABLE` on a channel it never runs on.
    */
   relevanceFilter: (id: string) => endpoint('/api/channels/{id}/relevance-filter', { id }),
+  /**
+   * Who handles an account (Backend's item 7, 29.11): PATCH `{ handler: { kind:
+   * "team" } | { kind: "user", userId } }`, ADMIN only (403); 422 handler_invalid
+   * with reason inactive_user | unreadable.
+   */
+  handler: (id: string) => endpoint('/api/channels/accounts/{id}/handler', { id }),
+  /**
+   * What happens at a hand-over on an account (Backend, 30.11): PATCH `{ mode,
+   * message? }`, 200 `{ data: handover }`, ADMIN only (403), 404
+   * account_not_found, 422 handover_invalid with reason mode_invalid |
+   * message_empty | message_too_long | whatsapp_unavailable |
+   * mode_unavailable (its routing is not live; see availableModes).
+   */
+  handover: (id: string) => endpoint('/api/channels/accounts/{id}/handover', { id }),
+  /**
+   * I4 (Backend, 01.12): which template reopens a conversation on a WhatsApp
+   * number. PATCH `{ templateId: string | null }` (null: GOTCHA's own,
+   * gotcha_reopen). The template must be this number's, APPROVED, and UTILITY
+   * or MARKETING.
+   */
+  reopenTemplate: (id: string) => endpoint('/api/channels/{id}/reopen-template', { id }),
+  /**
+   * A1 (Backend c83c36b3): an Instagram or Messenger account's posts, for the
+   * comment trigger's picker. `?cursor=` pages with Meta's cursor; `?ids=`
+   * reads chosen ones, fresh. 409 the connection expired, 403 a permission
+   * missing, 502 otherwise: `{ error, detail }`, `detail` being Meta's words.
+   */
+  posts: (id: string) => endpoint('/api/channels/{id}/posts', { id }),
   /**
    * The Pages a Messenger grant offered, to choose from (backend 0ce84f21):
    * names and ids, never a token. 410 `SESSION_EXPIRED` for an expired,
@@ -1446,9 +1496,15 @@ export const templateEndpoints = {
    * saves the DRAFT; only `submit: true` on a connected number sends it to
    * Meta for review (409 NUMBER_NOT_CONNECTED otherwise, still saved). An
    * approved or pending one answers 409 ALREADY_SUBMITTED: Outreach edits it.
-   * ADMIN (Owner) only. `/api/templates/sync` is deliberately not here.
+   * ADMIN (Owner) only.
    */
   required: () => endpoint('/api/templates/required'),
+  /**
+   * POST `{ channelAccountId }`: reads that number's template statuses from
+   * Meta into our rows (Backend, 02.12). A READ from Meta - nothing is sent
+   * for review. Only the website widget's "Check now" calls it, from a press.
+   */
+  sync: () => endpoint('/api/templates/sync'),
 } as const;
 
 /**
@@ -1648,6 +1704,15 @@ export const knowledgeEndpoints = {
   /** What is kept in sync, with its state. */
   driveSources: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/drive/sources', { intId }),
+  /**
+   * The videos folder (ai 63cfd734b): GET what is matched, PUT `{ folderId, folderName }` (null removes it) - both
+   * answer `{ data: { folderId, folderName, syncedAt, error, cacheBytes, files } }`.
+   */
+  driveVideos: (intId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos', { intId }),
+  /** POST: lists and matches the videos folder again. Same answer as driveVideos. */
+  driveVideosSync: (intId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos/sync', { intId }),
   confluenceSpaces: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/confluence/spaces', { intId }),
   /** `{ spaceKeys }` - learns those spaces' pages. */
@@ -2232,6 +2297,13 @@ export const consoleEndpoints = {
    */
   manualBilling: (tenantId: string) =>
     endpoint('/api/system/tenants/{tenantId}/billing/manual', { tenantId }),
+  /**
+   * PATCH the create's `billing` (PLAN.md 3.8) - an existing tenant's terms,
+   * TRIALING until the first charge date; a paying tenant's charges pause
+   * until then. `planVersionId` optional: without it the tenant keeps its plan.
+   */
+  tenantTerms: (tenantId: string) =>
+    endpoint('/api/system/tenants/{tenantId}/billing', { tenantId }),
   /** POST `{ email, name, role, reason? }` → 201 `{ data: user, setupLink }` (system.ts:1449). */
   members: (tenantId: string) => endpoint('/api/system/tenants/{tenantId}/users', { tenantId }),
   /** DELETE `{ reason? }` - revokes the login, then removes the member (system.ts:1560). */
@@ -2242,7 +2314,7 @@ export const consoleEndpoints = {
    * served by billing through the gateway's `/api/admin/pricing`.
    */
   plans: () => endpoint('/api/admin/pricing/provisioning/plans'),
-  /** POST `{ planVersionId, chatVolumeOptionKey, voiceVolumeOptionKey }` → `{ data: quote }` (admin-pricing.ts:1125). */
+  /** POST the create's `billing`, and `tenantId` for an edit → `{ data: quote }` (PLAN.md 3.2, 3.8). */
   quote: () => endpoint('/api/admin/pricing/provisioning/quote'),
   /** GET `{ data: string[] }` - the license domains a POC is scoped to (system.ts:1028). */
   pocDomains: () => endpoint('/api/system/poc-feature-domains'),

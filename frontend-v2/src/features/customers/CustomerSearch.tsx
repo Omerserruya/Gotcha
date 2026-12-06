@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition, type FormEvent } from 'react';
 
 import styles from './Customers.module.css';
+import { Loader } from '@/design-system/primitives/loader/Loader';
 
 /** How long after the last keystroke the list is asked again. */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -95,12 +96,9 @@ export function CustomerSearch({
           data-testid="customer-search-input"
         />
         {busy ? (
-          <span
-            className={styles.searchBusy}
-            role="status"
-            aria-label={busyLabel}
-            data-testid="customer-search-busy"
-          />
+          <span className={styles.searchBusy} data-testid="customer-search-busy">
+            <Loader size={16} label={busyLabel} />
+          </span>
         ) : null}
       </span>
     </form>

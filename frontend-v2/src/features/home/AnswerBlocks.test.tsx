@@ -392,3 +392,47 @@ describe('★ the assistant’s newer shapes (Backend §9.2-9.3): customers, con
     expect(within(card).getByRole('link')).toHaveAttribute('href', '/customers/k1?tab=everything');
   });
 });
+
+describe('★★ the Command Center’s read result (Backend, 29.11)', () => {
+  it('a compact table: each row to its screen, numbers formatted, an empty cell a dash, "Open" to the list', () => {
+    show([
+      block({
+        type: 'read_result',
+        kind: 'top_questions',
+        title: 'Top questions this week',
+        columns: [
+          { key: 'q', label: 'Question', type: 'text' },
+          { key: 'n', label: 'Times', type: 'number' },
+          { key: 'last', label: 'Last asked', type: 'date' },
+        ],
+        rows: [
+          {
+            cells: { q: 'Where is my order?', n: 1234, last: '2026-11-28' },
+            linkPath: '/inbox?conversation=c1',
+          },
+          { cells: { q: 'Do you ship abroad?', n: null, last: null } },
+          { cells: { q: 'Evil', n: 1 }, linkPath: '//evil.com' },
+        ],
+        moreLinkPath: '/analytics',
+      }),
+    ]);
+    const table = screen.getByTestId('read-top_questions');
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((h) => h.textContent),
+    ).toEqual(['Question', 'Times', 'Last asked']);
+    expect(within(table).getByText('Where is my order?').closest('a')).toHaveAttribute(
+      'href',
+      '/inbox?conversation=c1',
+    );
+    expect(table).toHaveTextContent('1,234');
+    expect(table).toHaveTextContent('Nov 28, 2026');
+    expect(within(table).getAllByText('-')).toHaveLength(3);
+    // A link elsewhere is not a link.
+    expect(within(table).getByText('Evil').closest('a')).toBeNull();
+    expect(
+      screen.getByTestId('block-read:top_questions:Top questions this week-open'),
+    ).toHaveAttribute('href', '/analytics');
+  });
+});

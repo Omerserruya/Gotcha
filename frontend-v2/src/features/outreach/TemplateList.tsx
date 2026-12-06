@@ -10,8 +10,10 @@ import {
   type TemplateGroup,
   type TemplateStance,
 } from '@/api/contracts/templates';
+import { metaReasonText } from '@/features/channels/meta-reason';
 import { Link } from '@/i18n/navigation';
 
+import { DeleteTemplate } from './DeleteTemplate';
 import { DuplicateTemplate } from './DuplicateTemplate';
 import { SubmitTemplate } from './SendButtons';
 import styles from './Outreach.module.css';
@@ -304,7 +306,34 @@ export async function TemplatePreview({
             {t('useInCampaign')}
           </span>
         )}
+        {/*
+          I5/I6 (Omer, 01.12): edit and delete. Not while Meta is reviewing it:
+          Meta takes no edit then, and the drawn reason says when it will.
+        */}
+        {template.status === 'PENDING_APPROVAL' ? (
+          <span
+            className={styles.tplSecondary}
+            aria-disabled="true"
+            title={t('edit.inReview')}
+            data-testid="template-edit"
+          >
+            {t('edit.button')}
+          </span>
+        ) : (
+          <Link
+            href={{
+              pathname: '/outreach/templates',
+              query: { template: template.id, editing: '1' },
+            }}
+            className={styles.tplSecondary}
+            scroll={false}
+            data-testid="template-edit"
+          >
+            {t('edit.button')}
+          </Link>
+        )}
         <DuplicateTemplate id={template.id} />
+        <DeleteTemplate id={template.id} atMeta={template.status !== 'DRAFT'} />
         {/* Submit to Meta (Omer): live only through a real WhatsApp Business account. */}
         {template.status === 'DRAFT' || template.status === 'REJECTED' ? (
           waba === true && template.channel === 'WHATSAPP' ? (
@@ -346,7 +375,12 @@ export async function RejectedCard({ groups }: { readonly groups: readonly Templ
       <p className={styles.tplRejectedTitle}>{t('rejected.title', { name: rejected.name })}</p>
       <p className={styles.tplRejectedBody} data-testid={`reason-${rejected.primary.id}`}>
         {rejected.primary.rejectionReason
-          ? t('rejectedBecause', { reason: rejected.primary.rejectionReason })
+          ? t('rejectedBecause', {
+              // Meta's code in words; its own text isolated LTR (meta-reason.ts).
+              reason: metaReasonText(rejected.primary.rejectionReason, (key, values) =>
+                t(`metaReason.${key}` as 'metaReason.suggested', values as never),
+              ),
+            })
           : t('rejected.noReason')}
       </p>
       <div className={styles.tplActions}>

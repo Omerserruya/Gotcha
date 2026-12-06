@@ -19,7 +19,7 @@ import { EmailTemplateEditor } from '@/features/channels/EmailTemplateEditor';
 import { RelevanceFilterSwitch } from '@/features/channels/RelevanceFilterSwitch';
 import relevanceStyles from '@/features/channels/RelevanceFilter.module.css';
 import { loadEmailTemplate, loadPreviewNames } from '@/features/channels/load-email-template';
-import { loadChannels } from '@/features/channels/load-channels';
+import { loadActiveMembers, loadChannels } from '@/features/channels/load-channels';
 import { hasEmailTemplate, relevanceFiltersOf } from '@/features/channels/rows';
 import {
   loadEvidence,
@@ -116,6 +116,8 @@ export default async function Page({
       // Messenger's Pages to choose from, only on its way back with a session.
       pick ? loadMessengerPages(pick.session) : Promise.resolve(null),
     ]);
+  // "Who handles this channel": only read when the server says who does (item 7).
+  const members = channels?.some((c) => Boolean(c.handler)) ? await loadActiveMembers() : null;
   const learn = whatsapp?.[1].status ?? null;
   const first = whatsapp?.[0]?.data[0] ?? null;
   // Dev's one number is unprofiled: its name is on that list, not on `data`.
@@ -180,6 +182,7 @@ export default async function Page({
       {channels ? (
         <ChannelList
           channels={channels}
+          members={members}
           voice={voice}
           voiceOffered={voiceOffered}
           windowDays={windowDays}
@@ -338,6 +341,24 @@ export default async function Page({
           {panelTab === 'templates' ? (
             <TemplatesTab
               templates={(await loadTemplates()).templates}
+              // I4: each WhatsApp account the server names a reopening template for.
+              reopen={(channels ?? []).flatMap((c) =>
+                c.channel === 'WHATSAPP' && c.reopenTemplateId !== undefined
+                  ? [
+                      {
+                        channelAccountId: c.id,
+                        // The number's own line, as the required templates name it.
+                        label:
+                          [...(whatsapp[0]?.data ?? []), ...(whatsapp[0]?.unprofiled ?? [])]
+                            .filter((n) => n.channelAccountId === c.id)
+                            .map((n) => n.phoneNumber ?? n.name)[0] ??
+                          c.displayName ??
+                          null,
+                        saved: c.reopenTemplateId,
+                      },
+                    ]
+                  : [],
+              )}
               // Each number's required templates (Backend 7e91418b), by its channel account.
               required={await Promise.all(
                 [

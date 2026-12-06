@@ -549,6 +549,10 @@
         "website_handoff": {
           "title": "Continue from the website",
           "purpose": "A message to a customer who left their number in the website chat"
+        },
+        "order_code": {
+          "title": "Order verification code",
+          "purpose": "The code a customer gets at the phone on an order before seeing it"
         }
       },
       "state": {
@@ -593,7 +597,9 @@
         "bad_body": "The text needs 1 to {max} characters.",
         "not_found": "This number isn't connected here anymore.",
         "failed": "It wasn't saved. Try again in a moment."
-      }
+      },
+      "fixed": "Meta writes the text of a verification template itself; it can’t be changed.",
+      "codeToken": "{token} is the code the customer gets."
     },
     "topics": {
       "progress": "{done, number} of {total, number} topics approved",
@@ -659,6 +665,20 @@
       },
       "rejectedSection": {
         "heading": "Rejected ({count, number})"
+      }
+    },
+    "reopen": {
+      "title": "Template that reopens a conversation",
+      "lead": "Sent when you write to a customer more than 24 hours after their last message. Only this number’s approved templates can be chosen.",
+      "label": "Reopen with",
+      "default": "GOTCHA’s default message",
+      "notOffered": "{name} (no longer approved)",
+      "none": "This number has no approved template that can reopen a conversation yet, so GOTCHA’s default is sent.",
+      "saved": "Saved",
+      "problem": {
+        "refused": "This template can’t reopen conversations: it has to be approved and belong to this number.",
+        "forbidden": "Only an admin can change this.",
+        "failed": "That didn’t go through. Try again."
       }
     }
   },
@@ -783,6 +803,14 @@
         "right": "Right",
         "left": "Left"
       },
+      "place": {
+        "side": "Distance from the side",
+        "bottom": "Distance from the bottom",
+        "desktop": "On a computer",
+        "mobile": "On a phone",
+        "hint": "In pixels, up to {max}. The button, the pop-up and the chat move together.",
+        "bad": "Not saved: a whole number from 0 to {max}"
+      },
       "replace": "Replace",
       "look": "Look",
       "lookHint": "What customers see on your site",
@@ -825,7 +853,7 @@
       "popup": "Pop-up message",
       "questions": "Opening questions",
       "question": "Opening question {n}",
-      "questionsHint": "Your three most common questions. One tap and the customer gets an answer",
+      "questionsHint": "Your most common questions. One tap and the customer gets an answer",
       "employee": "Assigned AI employee",
       "required": "Required",
       "employeeHint": "What it knows, how it sounds and when it hands over are set on the employee in Studio",
@@ -959,7 +987,8 @@
         "noNumber": "To turn this on, connect a WhatsApp number first.",
         "payment": "To turn this on, the business's WhatsApp account at Meta needs a payment method.",
         "submit": "The message template is sent for Meta's approval in <channels>Settings · Channels</channels>."
-      }
+      },
+      "handoverMoved": "Handing over to a person and continuing on WhatsApp are now set for each channel, in <channels>Channels</channels>."
     },
     "install": {
       "shopify": "Shopify",
@@ -1096,6 +1125,60 @@
       "typedUse": "Use this number",
       "typedBad": "That isn't a phone number. Type it with its area code, like 054-123 4567.",
       "typedNumber": "On WhatsApp with"
+    },
+    "continuation": {
+      "mode": {
+        "label": "How do customers continue on WhatsApp?",
+        "button": {
+          "name": "A button that opens WhatsApp",
+          "hint": "The customer moves to WhatsApp with the message ready."
+        },
+        "phone": {
+          "name": "A box to leave a number",
+          "hint": "The business messages the customer from its own number. Needs an approved template and a payment method at Meta."
+        },
+        "both": {
+          "name": "Both",
+          "hint": "The customer chooses: leave a number or open WhatsApp."
+        }
+      },
+      "why": {
+        "connect": "Available once the number is reconnected."
+      },
+      "untilThen": "Until then, customers get the button that opens WhatsApp.",
+      "nudge": {
+        "before": "Offer to continue on WhatsApp after",
+        "after": "messages",
+        "off": "Don’t offer"
+      },
+      "template": {
+        "title": "The WhatsApp message template",
+        "missing": "There’s no template yet. Without one, customers get the button that opens WhatsApp.",
+        "draft": "The template is saved and hasn’t been sent to Meta for approval yet.",
+        "pending": "The template was sent and is waiting for Meta’s approval. It usually takes up to a day, and this updates on its own.",
+        "approved": "The template is approved. Customers can leave a number and get a message from your number.",
+        "rejected": "Meta rejected the template: {reason}. You can fix it and send it again.",
+        "rejectedNoReason": "Meta rejected the template. You can fix it and send it again.",
+        "create": "Create the template",
+        "continue": "Continue editing",
+        "fix": "Fix and send again",
+        "submit": "Send to Meta for approval",
+        "cancel": "Cancel",
+        "checkNow": "Check now",
+        "bodyLabel": "Message text",
+        "buttonLabel": "The button in the message",
+        "hint": "Meta reviews every template before it can be sent. After sending, it can’t be edited until Meta answers."
+      },
+      "payment": {
+        "text": "Meta stopped messages from this number because of a payment problem. Until it’s fixed, customers get the button that opens WhatsApp.",
+        "link": "Payment settings at Meta"
+      },
+      "error": {
+        "notConnected": "The number isn’t connected, so the template was saved as a draft. Once you connect it, you can send it for approval.",
+        "refused": "Meta didn’t accept the template: {reason}",
+        "failed": "We couldn’t send it. Try again.",
+        "body": "The text must be up to {max} characters, and not empty."
+      }
     }
   },
   "widgetRow": {
@@ -1294,6 +1377,47 @@
       "failed": "The template could not be read, so nothing is shown to edit. Try again in a moment.",
       "forbidden": "You do not have permission to see this channel's settings.",
       "not_found": "This mailbox was not found in this workspace."
+    }
+  },
+  "handler": {
+    "title": "Who handles this channel",
+    "team": "The whole team",
+    "someone": "A team member",
+    "onePerson": "Conversations from this channel show only in the chosen person’s queue, and only they get its notifications. GOTCHA still answers first.",
+    "saved": "Saved",
+    "problem": {
+      "inactive_user": "The person you chose is no longer active on the team. Choose someone else.",
+      "unreadable": "We couldn’t save this. Choose again who handles the channel.",
+      "forbidden": "Only admins can change this.",
+      "failed": "We couldn’t save this. Try again."
+    }
+  },
+  "handover": {
+    "title": "When the employee hands over to a person",
+    "mode": {
+      "inbox": "Hand over to a person in the inbox",
+      "message": "Hand over with your own message",
+      "none": "Don’t hand over",
+      "whatsapp": "Continue on WhatsApp"
+    },
+    "messageLabel": "The message the customer sees at the hand-over",
+    "count": "{count, number}/{max, number}",
+    "saveMessage": "Save message",
+    "hint": {
+      "none": "The AI employee keeps the conversation. When a customer asks for a person, the team is notified.",
+      "noneWhatsapp": "The AI employee keeps the conversation. When a customer asks for a person, the team is notified and the AI employee offers to continue on WhatsApp.",
+      "whatsapp": "The AI employee offers the customer to continue on WhatsApp, on your main number. If they’d rather not, the conversation goes to a person in the inbox.",
+      "whatsappGone": "No connected WhatsApp number can send right now, so the conversation goes to a person in the inbox."
+    },
+    "saved": "Saved",
+    "problem": {
+      "mode_invalid": "We couldn’t save this. Choose again.",
+      "message_empty": "Write the message the customer will get.",
+      "message_too_long": "The message is too long: up to {max, number} characters.",
+      "whatsapp_unavailable": "No connected WhatsApp number can send right now.",
+      "mode_unavailable": "This option isn’t available for this channel yet.",
+      "forbidden": "Only admins can change this.",
+      "failed": "We couldn’t save this. Try again."
     }
   }
 }

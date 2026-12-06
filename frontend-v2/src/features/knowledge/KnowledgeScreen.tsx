@@ -86,6 +86,7 @@ export async function KnowledgeScreen({
   rescan = null,
   kind = null,
   search = null,
+  importReviewId = null,
 }: {
   /** K1: a search asked for (`?q=`) and its answer; `null`, the list. */
   readonly search?: KnowledgeSearch | null;
@@ -101,6 +102,8 @@ export async function KnowledgeScreen({
    * tenant whose website pages are not (or not yet) listed can still rescan.
    */
   readonly rescan?: ReactNode;
+  /** The import waiting for review: where a gap found in an import is reviewed. */
+  readonly importReviewId?: string | null;
 }) {
   const t = await getTranslations('knowledge');
   const format = await getFormatter();
@@ -556,6 +559,7 @@ export async function KnowledgeScreen({
                       times: question.timesAsked,
                       people: question.distinctAskers,
                     })}
+                    importId={importReviewId}
                   />
                 ))}
               </ul>

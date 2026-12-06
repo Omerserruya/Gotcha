@@ -14,7 +14,6 @@ import {
 } from 'react';
 
 import {
-  ISSUE_CODES,
   type Automation,
   type AutomationEdge,
   type AutomationNode,
@@ -60,7 +59,8 @@ import {
   type Graph,
 } from './graph';
 import { DeleteAutomation } from './DeleteAutomation';
-import { routeNames, savedName, shownName } from './shown-name';
+import { issueWords } from './issue-words';
+import { defaultRouteOf, routeNames, savedName, shownName } from './shown-name';
 import { Inspector, type Choices } from './Inspector';
 import { nodeIcon } from './node-icons';
 import { NodeCard } from './NodeCard';
@@ -483,10 +483,10 @@ export function Builder({
     }
   };
 
-  const issueText = (issue: Issue) =>
-    (ISSUE_CODES as readonly string[]).includes(issue.code)
-      ? t(`issues.${issue.code}` as 'issues.no_steps')
-      : issue.message;
+  const issueText = (issue: Issue) => {
+    const words = issueWords(issue);
+    return words ? t(words.key as 'issues.no_steps', words.values) : issue.message;
+  };
 
   const libraryGroups = (catalog?.groups ?? []).filter((g) => g.key !== 'trigger');
   const runs = automation.stats.runsThisWeek;
@@ -1041,6 +1041,16 @@ export function Builder({
               variables={catalog?.variables ?? []}
               choices={choices}
               reach={catalog?.context.reach ?? null}
+              /*
+                The system's own routes keep the channel-type checkboxes: the
+                website chat's and Shopify chat's are known by their one type
+                (`defaultRouteOf`), and accounts would unmake them.
+              */
+              channelAccounts={
+                catalog?.context.channelAccounts === true &&
+                automation.origin !== 'setup' &&
+                defaultRouteOf(automation) === null
+              }
               automationName={name}
               types={
                 catalog?.groups
@@ -1077,7 +1087,7 @@ export function Builder({
           <DialogContent
             title={t('builder.turnOn.title')}
             description={t('builder.turnOn.what', {
-              when: t(`when.${trigger.type ?? 'unknown'}` as 'when.webhook'),
+              when: turnOnWhen(trigger, t),
             })}
             data-testid="builder-turn-on"
           >
@@ -1187,6 +1197,20 @@ export function Builder({
 
 type T = ReturnType<typeof useTranslations<'automations'>>;
 
+/**
+ * "Turn it on? From now on, every time ___, this runs." With keywords set, a
+ * message or a comment runs it only when it has one (Supervisor, 01.12): said
+ * so, never "every time a message comes in" for a keyword-only trigger.
+ */
+export function turnOnWhen(trigger: Trigger, t: T): string {
+  const keywords = trigger.config.keywords;
+  const keyed =
+    Array.isArray(keywords) && keywords.some((k) => typeof k === 'string' && k.trim() !== '');
+  if (keyed && trigger.type === 'message_received') return t('when.message_received_keyword');
+  if (keyed && trigger.type === 'comment_received') return t('when.comment_received_keyword');
+  return t(`when.${trigger.type ?? 'unknown'}` as 'when.webhook');
+}
+
 /** A branch's name on the canvas: a button's own title, else the branch in words. */
 export function branchName(
   node: AutomationNode,
@@ -1197,8 +1221,14 @@ export function branchName(
 ): string {
   if (handle.startsWith('btn:')) {
     const id = handle.slice(4);
+    // A5: a buttons step branches on its own buttons; a wait for reply, on the step before it.
     const prev = graph.edges.find((e) => e.target === node.id);
-    const source = prev ? graph.nodes.find((n) => n.id === prev.source) : null;
+    const source =
+      node.type === 'send_buttons'
+        ? node
+        : prev
+          ? graph.nodes.find((n) => n.id === prev.source)
+          : null;
     const options = source
       ? ((source.data.buttons ?? source.data.options) as
           { id?: string; title?: string }[] | undefined)
@@ -1206,6 +1236,8 @@ export function branchName(
     const title = Array.isArray(options) ? options.find((o) => o?.id === id)?.title : undefined;
     return title?.trim() || t('branches.button');
   }
+  // A5: after buttons, "other" is any reply that is not one of them.
+  if (node.type === 'send_buttons' && handle === 'other') return t('branches.reply');
   if (node.type === 'language' && handle !== 'other') {
     try {
       return new Intl.DisplayNames([locale], { type: 'language' }).of(handle) ?? handle;

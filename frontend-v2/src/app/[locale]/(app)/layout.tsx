@@ -16,6 +16,8 @@ import { paymentPath, readWorkspaceGate } from '@/shell/load-workspace-gate';
 import { WorkspaceGate } from '@/shell/WorkspaceGate';
 import { loadShopifyClaim } from '@/features/capabilities/load-capabilities';
 import { ShopifyClaimPrompt } from '@/features/capabilities/ShopifyClaimPrompt';
+import { loadTrial } from '@/features/billing/load-trial';
+import { TrialBanner } from '@/features/billing/TrialBanner';
 import { WithSupportBanner } from '@/features/support/SupportBanner';
 import { loadSupport } from '@/support/load-support';
 import { SupportProvider } from '@/support/support-context';
@@ -124,6 +126,12 @@ export default async function AuthenticatedLayout({
   const shopifyClaim = consoleOnly ? null : await loadShopifyClaim();
 
   /*
+    ★★ THE TRIAL IS ENDING, ON EVERY PRODUCT PAGE (Omer 05.12): from 4 days
+    before, through the day the AI stops. Not in the console.
+  */
+  const trial = consoleOnly ? null : await loadTrial();
+
+  /*
    * ★★ THE FULL CATALOGUE, AND ONLY BEHIND THE SESSION CHECK ABOVE.
    * The locale layout now provides only what the error boundary needs, so the
    * product's vocabulary is attached here - inside the authenticated area -
@@ -144,6 +152,7 @@ export default async function AuthenticatedLayout({
         <WithSupportBanner>
           <RscLoopGuard>
             <MfaWatch />
+            {trial ? <TrialBanner {...trial} /> : null}
             <AppShell consoleOnly={consoleOnly}>
               {shopifyClaim ? <ShopifyClaimPrompt pending={shopifyClaim} /> : null}
               {children}

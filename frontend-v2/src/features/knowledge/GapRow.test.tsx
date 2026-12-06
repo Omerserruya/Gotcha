@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { unansweredQuestionSchema } from '@/api/contracts/knowledge';
@@ -8,6 +9,13 @@ import knowledge from '@/i18n/messages/en/knowledge.json';
 /* It writes the knowledge every employee answers from: a spy, always. */
 const answerGap = vi.hoisted(() => vi.fn());
 vi.mock('./gap-actions', () => ({ answerGap }));
+vi.mock('@/i18n/navigation', () => ({
+  Link: ({ href, children, ...rest }: { href: unknown; children: ReactNode }) => (
+    <a href={JSON.stringify(href)} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 
 import { GapRow } from './GapRow';
 

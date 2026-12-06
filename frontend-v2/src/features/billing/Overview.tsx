@@ -12,9 +12,11 @@ import type { CreditSummary } from '@/api/contracts/credits';
 import { failedInvoices, totalAmount, type Invoice } from '@/api/contracts/invoices';
 import { isStillPending } from '@/api/contracts/pricing';
 import rowLink from '@/design-system/styles/row-link.module.css';
+import { moneyText } from '@/i18n/money';
 import { Link } from '@/i18n/navigation';
 
 import styles from './Billing.module.css';
+import { CancelPlan } from './CancelPlan';
 
 /**
  * GOTCHA Core - 17's plan, up front and dark, billed by GOTCHA. It never
@@ -55,11 +57,7 @@ export async function PlanHero({
 
   const price =
     subscription?.snapshotPrice != null && subscription.snapshotCurrency
-      ? new Intl.NumberFormat(locale, {
-          style: 'currency',
-          currency: subscription.snapshotCurrency,
-          maximumFractionDigits: 0,
-        }).format(Number(subscription.snapshotPrice))
+      ? moneyText(Number(subscription.snapshotPrice), subscription.snapshotCurrency, locale)
       : null;
   const per = subscription ? pricePer(subscription) : null;
   const included = credits?.plan.includedCredits ?? 0;
@@ -128,6 +126,14 @@ export async function PlanHero({
                 </span>
               ) : null}
             </p>
+            {/* Cancel anytime: drawn until a cancel is already scheduled. */}
+            {!subscription.cancelAtPeriodEnd && subscription.status !== 'CANCELED' ? (
+              <CancelPlan
+                plan={planNameFor(plans, subscription.planKey, locale) ?? subscription.planKey}
+                until={subscription.currentPeriodEnd ? date(subscription.currentPeriodEnd) : null}
+                trialing={subscription.status === 'TRIALING'}
+              />
+            ) : null}
           </>
         ) : (
           <p className={styles.heroName} data-testid="plan-unavailable" title={t('planUnread')}>

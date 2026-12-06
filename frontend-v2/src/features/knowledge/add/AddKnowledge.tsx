@@ -57,8 +57,11 @@ export function AddKnowledge({
   initialWay = 'document',
   base = 'unknown',
   landing = null,
+  initialUrl = '',
 }: {
   readonly initialWay?: AddWay;
+  /** The page way's address, filled in ("Add this page" from a gap); checked by the page. */
+  readonly initialUrl?: string;
   /** Where it goes: a base, `none` yet (one is made), or `unknown` (the read failed). */
   readonly base?: KnowledgeBaseRef;
   /** The way back from Google or Atlassian (backend df9ee4cd), when this render is one. */
@@ -104,7 +107,7 @@ export function AddKnowledge({
     });
   }
   const [way, setWay] = useState<AddWay>(initialWay);
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(initialUrl);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [file, setFile] = useState<File | null>(null);

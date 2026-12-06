@@ -23,7 +23,12 @@ import { z } from 'zod';
  * `website_handoff` (Backend W2, 2026-11-22): listed while the widget's leave-your-number option
  * is on, and (f1331cf8) whenever the number already has it in any state, rejected included.
  */
-export const REQUIRED_ROLES = ['reopen', 'followup', 'website_handoff'] as const;
+/**
+ * `order_code` (Backend 11258ef5e, 2026-12-04): the code order verification
+ * sends, listed while an AI employee has it on, or the number already has it.
+ * AUTHENTICATION: Meta writes its text, so it is submitted, never edited.
+ */
+export const REQUIRED_ROLES = ['reopen', 'followup', 'website_handoff', 'order_code'] as const;
 export type RequiredRole = (typeof REQUIRED_ROLES)[number];
 
 /** `stateOf()` on the server: what this number's row is, or `missing`. */
@@ -57,6 +62,11 @@ export const requiredItemSchema = z.object({
   body: z.string().catch(''),
   /** The buttons' texts. The POST takes one (`button`), and gets it back. */
   buttons: buttonsSchema.default([]),
+  /**
+   * false: Meta fixes the text (an AUTHENTICATION template) - shown, never
+   * edited, and submitted as it is. Absent from an older server: editable.
+   */
+  editable: z.boolean().catch(true).default(true),
 });
 export type RequiredItem = z.infer<typeof requiredItemSchema>;
 
@@ -106,16 +116,21 @@ export function roleOfItem(item: Pick<RequiredItem, 'role'>): RequiredRole | nul
 }
 
 /**
- * Can this one be edited and sent from here? Only a role the server knows,
+ * Can this one be saved and sent from here? Only a role the server knows,
  * in a state it still accepts: an approved or pending one is changed in
  * Outreach (the POST answers 409 ALREADY_SUBMITTED), and an unknown state is
  * not guessed at.
  */
-export function isEditable(item: RequiredItem): boolean {
+export function isSubmittable(item: RequiredItem): boolean {
   const state = stateOfItem(item);
   return (
     roleOfItem(item) !== null && (state === 'missing' || state === 'draft' || state === 'rejected')
   );
+}
+
+/** Submittable, and its text ours to write: never one whose text Meta fixes. */
+export function isEditable(item: RequiredItem): boolean {
+  return isSubmittable(item) && item.editable && item.category !== 'AUTHENTICATION';
 }
 
 /** The route's own limit on a body (`BAD_BODY`: 1-1024 characters). */

@@ -28,8 +28,13 @@ export default async function Page({
             employees: read.employees,
             teams: read.teams,
             members: read.members,
+            activeMembers: read.activeMembers,
+            activeTeams: read.activeTeams,
             skills: read.skills,
             templates: read.templates,
+            numbers: read.numbers,
+            accounts: read.accounts,
+            hours: read.hours,
           }}
         />
       ) : (

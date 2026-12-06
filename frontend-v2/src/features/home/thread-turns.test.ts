@@ -337,3 +337,71 @@ describe('★★ design 7 stage 3: a proposal is its own list, read beside the b
     expect(at('CANCELLED')).toBeNull();
   });
 });
+
+describe('★★ the Command Center: an action on the stream (Backend, 29.11)', () => {
+  const action = (state: string) => ({
+    block: {
+      type: 'action',
+      actionId: 'a1',
+      kind: 'learn_from_replies',
+      presentation: 'write',
+      summary: 'Learn from the replies',
+      state,
+    },
+  });
+
+  it('★ proposed once; its later block (a long action finishing) takes its place, never a second card', () => {
+    let turn = newTurn('q1', 'Learn from last month');
+    turn = applyEvent(turn, ev('action', action('proposed')), 1);
+    turn = applyEvent(turn, ev('action', action('running')), 2);
+    turn = applyEvent(turn, ev('action', action('done')), 3);
+    expect(turn.actions.map((a) => [a.actionId, a.state])).toEqual([['a1', 'done']]);
+  });
+
+  it('★★ an action block on the `proposal` event is an action, by its actionId (Backend, 29.11)', () => {
+    let turn = newTurn('q1', 'Add a rule');
+    turn = applyEvent(turn, ev('proposal', action('proposed')), 1);
+    turn = applyEvent(turn, ev('action', action('done')), 2);
+    expect(turn.proposals).toEqual([]);
+    expect(turn.actions.map((a) => [a.actionId, a.state])).toEqual([['a1', 'done']]);
+  });
+
+  it('a stored answer brings its actions', () => {
+    const [turn] = turnsFromMessages([
+      {
+        id: 'u1',
+        role: 'user',
+        text: 'q',
+        status: 'done',
+        steps: [],
+        suggestions: [],
+        runId: null,
+        blocks: [],
+        proposals: [],
+        actions: [],
+        sources: [],
+      },
+      {
+        id: 'm1',
+        role: 'assistant',
+        text: 'a',
+        status: 'done',
+        steps: [],
+        suggestions: [],
+        runId: null,
+        blocks: [],
+        proposals: [],
+        sources: [],
+        actions: [
+          {
+            ...action('declined').block,
+            details: { target: null, before: null, after: [] },
+            result: null,
+            decidedAt: null,
+          } as never,
+        ],
+      },
+    ]);
+    expect(turn!.actions.map((a) => a.state)).toEqual(['declined']);
+  });
+});

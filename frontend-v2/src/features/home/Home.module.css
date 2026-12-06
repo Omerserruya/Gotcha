@@ -108,6 +108,40 @@
    * greeting and the ask box are one addressed moment at the top of the day,
    * and everything under them is a scan.
    */
+  /* A connection paused at its plan limit (Omer, 30.11): under the strip, the page's inline padding. */
+  .quotaAlerts {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    padding-block: var(--space-12) 0;
+    padding-inline: var(--space-40);
+  }
+
+  .quotaAlert {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-8);
+    margin: 0;
+    padding: var(--space-10) var(--space-14);
+    border: var(--border-width-thin) solid var(--intent-urgent-edge);
+    border-radius: 10px;
+    background-color: var(--intent-urgent-surface);
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--intent-urgent-text);
+  }
+
+  .quotaIcon {
+    flex: none;
+    margin-block-start: 2px;
+  }
+
+  @media (max-width: 640px) {
+    .quotaAlerts {
+      padding-inline: 16px;
+    }
+  }
+
   .greeting {
     /* `padding: 20px 40px 0` in the source. 02 sets no line-height. */
     line-height: normal;

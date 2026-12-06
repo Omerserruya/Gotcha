@@ -1,37 +1,18 @@
 import { useTranslations } from 'next-intl';
 
-import styles from '@/features/inbox/Inbox.module.css';
-import { LoadingConversation } from '@/features/inbox/LoadingConversation';
-import { QueueSkeleton } from '@/features/inbox/Skeletons';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import { PageContainer } from '@/shell/PageContainer';
 
 /**
- * The inbox before its first read - Omer's "content placeholders".
- *
- * ★ The same frame the page draws (`screen`, the two panels, the bleed), with
- *   placeholders in the shape of each panel's content where the content will
- *   be. It shows the moment the inbox is navigated to, while the server reads
- *   the queue; the page replaces it panel for panel, and nothing moves,
- *   because every placeholder is built to its content's measured box.
+ * The inbox before its first read: the GOTCHA loader where the two panels
+ * will be (Omer, 29.11: a whole page on its way draws the loader; the
+ * placeholders stay for a list refreshing in place, the queue's own).
  */
 export default function Loading() {
   const t = useTranslations('common');
   return (
     <PageContainer bleed>
-      <div
-        className={styles.screen}
-        data-testid="inbox-loading"
-        data-owns-panels=""
-        aria-busy="true"
-        aria-label={t('loading')}
-      >
-        <section className={styles.queueColumn}>
-          <QueueSkeleton />
-        </section>
-        <section className={styles.conversationColumn}>
-          <LoadingConversation />
-        </section>
-      </div>
+      <PageLoader label={t('loading')} testid="inbox-loading" />
     </PageContainer>
   );
 }

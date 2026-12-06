@@ -85,6 +85,7 @@ export async function ConversationList({
   relevance = false,
   channel = null,
   period = null,
+  unread = false,
   periodInvalid = false,
   clear = null,
   sla = null,
@@ -135,6 +136,8 @@ export async function ConversationList({
   readonly channel?: QueueChannelFilter | null;
   /** The period the list is narrowed to (`?from=&to=`); kept by every link here. */
   readonly period?: InboxPeriod | null;
+  /** "לא נקראו" (Omer, 2026-11-26): the list holds only what is unread for this person. */
+  readonly unread?: boolean;
   /** The link asked for a period that is not one: said, never quietly "all". */
   readonly periodInvalid?: boolean;
   /** How many the page holds. Stated on screen, not implied. */
@@ -263,7 +266,7 @@ export async function ConversationList({
           <QueueRowLink
             href={{
               pathname: '/inbox',
-              query: inboxQuery({ view, channel, period, c: conversation.id }),
+              query: inboxQuery({ view, channel, period, unread, c: conversation.id }),
             }}
             className={styles.queueRow}
             data-testid={testid}
@@ -655,7 +658,10 @@ export async function ConversationList({
           data-testid="queue-filters"
         >
           <Link
-            href={{ pathname: '/inbox', query: inboxQuery({ view, channel: null, period }) }}
+            href={{
+              pathname: '/inbox',
+              query: inboxQuery({ view, channel: null, period, unread }),
+            }}
             prefetch={false}
             className={styles.filterAll}
             aria-current={channel === null ? 'true' : undefined}
@@ -671,7 +677,10 @@ export async function ConversationList({
             return (
               <Link
                 key={filter}
-                href={{ pathname: '/inbox', query: inboxQuery({ view, channel: filter, period }) }}
+                href={{
+                  pathname: '/inbox',
+                  query: inboxQuery({ view, channel: filter, period, unread }),
+                }}
                 prefetch={false}
                 className={styles.filterChannel}
                 aria-current={channel === filter ? 'true' : undefined}
@@ -683,6 +692,23 @@ export async function ConversationList({
               </Link>
             );
           })}
+          {/*
+            "לא נקראו" (Omer, 2026-11-26): on or off over whatever else is
+            chosen, by the route's own per-person rule. When on, the header's
+            count is the route's count of what is unread here.
+          */}
+          <Link
+            href={{
+              pathname: '/inbox',
+              query: inboxQuery({ view, channel, period, unread: !unread }),
+            }}
+            prefetch={false}
+            className={styles.filterAll}
+            aria-current={unread ? 'true' : undefined}
+            data-testid="filter-unread"
+          >
+            {t('queue.filter.unread')}
+          </Link>
         </nav>
         {/*
           The period the list is narrowed to (an assistant's source links here,
@@ -691,7 +717,10 @@ export async function ConversationList({
         */}
         {period ? (
           <Link
-            href={{ pathname: '/inbox', query: inboxQuery({ view, channel, period: null }) }}
+            href={{
+              pathname: '/inbox',
+              query: inboxQuery({ view, channel, period: null, unread }),
+            }}
             prefetch={false}
             className={styles.periodChip}
             aria-label={t('queue.period.clear', { period: periodWords(period) })}
@@ -748,6 +777,23 @@ export async function ConversationList({
 
             {dated.length === 0 && undated.length === 0 && clear ? (
               clear
+            ) : dated.length === 0 && undated.length === 0 && unread ? (
+              /*
+                "לא נקראו" with nothing in it: said as that - never "nothing
+                waiting", and never "no WhatsApp conversations" when there are
+                some and all are read. The way out turns only this off.
+              */
+              <div className={styles.clearHead} data-testid="queue-empty-unread">
+                <p className={styles.clearTitle}>{t('queue.filter.emptyUnread.title')}</p>
+                <Link
+                  href={{ pathname: '/inbox', query: inboxQuery({ view, channel, period }) }}
+                  prefetch={false}
+                  className={styles.emptyWayOut}
+                  data-testid="queue-empty-unread-way-out"
+                >
+                  {t('queue.filter.emptyUnread.all')}
+                </Link>
+              </div>
             ) : dated.length === 0 && undated.length === 0 && (channel !== null || period) ? (
               /*
               ★★ A FILTER WITH NOTHING IN IT IS DRAWN, NOT LEFT BLANK (Omer,
@@ -788,8 +834,8 @@ export async function ConversationList({
                     pathname: '/inbox',
                     query:
                       channel !== null
-                        ? inboxQuery({ view, channel: null, period })
-                        : inboxQuery({ view, channel, period: null }),
+                        ? inboxQuery({ view, channel: null, period, unread })
+                        : inboxQuery({ view, channel, period: null, unread }),
                   }}
                   prefetch={false}
                   className={styles.emptyWayOut}

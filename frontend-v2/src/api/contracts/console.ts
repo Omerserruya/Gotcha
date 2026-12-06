@@ -61,6 +61,29 @@ export const planAccessSchema = z.object({
 export type PlanAccess = z.infer<typeof planAccessSchema>;
 
 /**
+ * A tenant's billing, for the console list (PLAN.md 3.7) - what Omer goes
+ * through one by one to set first charge dates. `mode`: POC (a POC or trial
+ * plan), PLAN (any other plan), NONE (no subscription). `firstChargeAt` is an
+ * Israel date, set only by the console (`chargeDateSet`); a tenant never
+ * edited runs as before. `aiStopped`: the date passed with no card.
+ */
+export const tenantBillingSchema = z.object({
+  mode: z.string(),
+  planName: nullableString,
+  status: nullableString,
+  interval: nullableString,
+  monthlyCredits: count,
+  creditsLeft: z.number().nullable().catch(null).default(null),
+  hasCard: z.boolean().nullable().catch(null).default(null),
+  chargeDateSet: z.boolean().catch(false).default(false),
+  firstChargeAt: nullableString,
+  trialEndsAt: nullableString,
+  currentPeriodEnd: nullableString,
+  aiStopped: z.boolean().catch(false).default(false),
+});
+export type TenantBilling = z.infer<typeof tenantBillingSchema>;
+
+/**
  * One row of `GET /api/system/tenants` (system.ts:101). `_count` counts open
  * conversations and CONNECTED channels only - the route's own `where`s.
  */
@@ -77,6 +100,8 @@ export const tenantRowSchema = z.object({
     .default({ users: null, conversations: null, channelAccounts: null }),
   /** Null when the resolver had no verdict - drawn as "plan unknown", never as fine. */
   planAccess: planAccessSchema.nullable().catch(null).default(null),
+  /** The row's billing (PLAN.md 3.7). Null when billing could not be reached: "-", never "none". */
+  billing: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type TenantRow = z.infer<typeof tenantRowSchema>;
 
@@ -261,8 +286,24 @@ export const SETTABLE_STATUSES = [
 ] as const;
 export type SettableStatus = (typeof SETTABLE_STATUSES)[number];
 
-/** A plan's volume option: KEY and daily volume - the route prices it (`safeOption`). */
-const volumeOptionSchema = z.object({ key: z.string(), dailyVolume: z.number() });
+/**
+ * About how many chat conversations an option's credits last (billing
+ * 280bea284, `chatFigures`): (the plan's chat credits + the option's) / the
+ * rate. Display only, never a limit (Omer 06.12). Monthly is whole, daily to
+ * one decimal; the screen rounds both down.
+ */
+const chatFiguresSchema = z.object({ monthly: z.number(), daily: z.number() });
+
+/**
+ * A plan's volume option: KEY and daily volume - the route prices it
+ * (`safeOption`). `dailyVolume` is the key's number, never a figure to show.
+ * `estimate`: chat only; null for voice and from a billing that predates it.
+ */
+const volumeOptionSchema = z.object({
+  key: z.string(),
+  dailyVolume: z.number(),
+  estimate: chatFiguresSchema.nullable().catch(null).default(null),
+});
 
 /**
  * Plans a paid plan can be given from - ACTIVE, PUBLIC, not sales-only
@@ -279,6 +320,12 @@ export const provisionablePlansSchema = z.array(
     voiceVolumeEnabled: z.boolean().catch(false).default(false),
     chatOptions: z.array(volumeOptionSchema).catch([]).default([]),
     voiceOptions: z.array(volumeOptionSchema).catch([]).default([]),
+    /**
+     * The plan's own credits a month: the create form's prefill (AI Workforce
+     * v4: 1,250, Omer 05.12). One version serves both periods (PLAN.md 1): the
+     * period is chosen on the create, not by the plan.
+     */
+    includedCredits: z.number().int().nonnegative().nullable().catch(null).default(null),
   }),
 );
 export type ProvisionablePlan = z.infer<typeof provisionablePlansSchema>[number];
@@ -343,23 +390,48 @@ export type CouponRefusalCode = (typeof COUPON_REFUSALS)[number];
 
 /**
  * The quote for a selection - `POST /api/admin/pricing/provisioning/quote`
- * (billing admin-pricing.ts:1125) → `{ data }`. Every figure is the server's:
- * the screen computes no total, and what the operator approves is what
- * provisioning freezes. `chargeableToday` false: the plan's currency has no
- * verified charge contract yet - the tenant can be created, not charged.
+ * (PLAN.md 3.2) → `{ data }`. Every figure is the server's: the screen
+ * computes no total, and what the operator approves is what provisioning
+ * freezes. Per charge: monthly, or 12 months less `annualDiscountPercent`.
+ * `discountedAmount` equals `fullAmount` with no discount; a discount's
+ * `endsAt` null is forever. `chargeable` false: a currency that cannot be
+ * charged yet - the create is refused.
  */
 export const provisioningQuoteSchema = z.object({
-  planName: z.string(),
-  basePrice: z.string(),
-  totalAmount: z.string(),
+  plan: z.object({ id: z.string(), name: z.string(), nameHe: nullableString }),
+  interval: z.string(),
   currency: z.string(),
+  monthlyPrice: z.string(),
+  fullAmount: z.string(),
+  annualDiscountPercent: z.number().catch(0).default(0),
+  discountedAmount: z.string(),
+  discount: z
+    .object({ type: z.string(), value: z.number(), endsAt: nullableString })
+    .nullable()
+    .catch(null)
+    .default(null),
   includedCredits: z.number(),
-  estimatedChatsMonthly: z.number().catch(0).default(0),
-  estimatedCallsMonthly: z.number().catch(0).default(0),
-  billingInterval: z.string(),
-  chargeableToday: z.boolean().catch(false).default(false),
+  trialDays: z.number().int(),
+  firstChargeAt: z.string(),
+  chargeable: z.boolean().catch(false).default(false),
+  /**
+   * About how many chat conversations the selection's credits last, the
+   * credits override counted (billing 280bea284). Null from a billing that
+   * predates it: the row is not drawn.
+   */
+  estimatedChatsMonthly: z.number().nullable().catch(null).default(null),
+  estimatedChatsDaily: z.number().nullable().catch(null).default(null),
+  /** An edit's quote only (PLAN.md 3.8): the tenant's billing today, the list's row. */
+  current: tenantBillingSchema.nullable().catch(null).default(null),
 });
 export type ProvisioningQuote = z.infer<typeof provisioningQuoteSchema>;
+
+/** `PATCH /api/system/tenants/:id/billing` (PLAN.md 3.8) → `{ data }`: what was set. */
+export const tenantTermsSetSchema = z.object({
+  status: nullableString,
+  firstChargeAt: nullableString,
+  trialDays: z.number().int().nullable().catch(null).default(null),
+});
 
 /** `GET /api/system/poc-feature-domains` (system.ts:1028) → `{ data: string[] }`. */
 export const pocDomainsSchema = z.array(z.string());

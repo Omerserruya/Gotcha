@@ -13,6 +13,7 @@ const words = {
   priceAsk: 'Want the price list?',
   yes: 'Yes',
   storyThanks: 'Thank you for the mention!',
+  handoverGreeting: 'Hi, I’m {agent_name}, I’ll be with you here.',
 };
 let n = 0;
 const newId = () => `id${++n}`;
@@ -35,11 +36,12 @@ function routeIssues(graph: Graph): readonly string[] {
 describe('★★ a template that runs today makes a real draft (Omer, 2026-10-07)', () => {
   const runnable = TEMPLATES;
 
-  it('ten of them, each with its trigger', () => {
+  it('eleven of them, each with its trigger', () => {
     expect(runnable.map((t) => [t.key, t.trigger])).toEqual([
       ['fileOnKeyword', 'message_received'],
       ['afterHours', 'message_received'],
       ['welcome', 'new_customer'],
+      ['aiHandover', 'ai_handover'],
       ['tagNotify', 'tag_added'],
       ['cart', 'cart_abandoned'],
       ['fromAd', 'message_from_ad'],
@@ -133,10 +135,15 @@ describe('★ the cart and the ad (Backend 972ae66d)', () => {
     const graph = templateOf('fromAd')!.build!(words, newId);
     const ask = graph.nodes[1]!;
     expect(ask.data.buttons).toEqual([
-      { id: 'prices', title: 'Prices' },
-      { id: 'talk', title: 'Talk to us' },
+      { id: 'prices', type: 'reply', title: 'Prices' },
+      { id: 'talk', type: 'reply', title: 'Talk to us' },
     ]);
-    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, 'btn:talk']);
+    // A5: the buttons step branches on itself - no "wait for reply" between.
+    expect(graph.nodes.map((x) => x.type)).not.toContain('wait_for_reply');
+    expect(graph.edges.map((e) => [e.source, e.sourceHandle])).toEqual([
+      ['trigger', null],
+      [ask.id, 'btn:talk'],
+    ]);
   });
 });
 
@@ -154,16 +161,17 @@ describe('★★ missed call and comment (Backend 742bb030, 612ffb17)', () => {
       'automation_trigger',
       'send_comment_reply',
       'send_buttons',
-      'wait_for_reply',
       'send_message_text',
       'hand_to_ai',
     ]);
     expect(graph.nodes[1]!.data).toEqual({ mode: 'text', text: 'Sent you a DM!' });
     expect(graph.nodes[2]!.data).toEqual({
       text: 'Want the price list?',
-      buttons: [{ id: 'yes', title: 'Yes' }],
+      buttons: [{ id: 'yes', type: 'reply', title: 'Yes' }],
+      timeoutMinutes: 30,
     });
-    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, null, 'btn:yes', 'reply']);
+    // A5: "Yes" and any other reply branch on the buttons step itself.
+    expect(graph.edges.map((e) => e.sourceHandle)).toEqual([null, null, 'btn:yes', 'other']);
     // No answer in time ends the run: nobody who did not answer is handed over.
     expect(graph.edges.some((e) => e.sourceHandle === 'timeout')).toBe(false);
     // The price list and the employee are the author's; the rest is written.
@@ -171,5 +179,17 @@ describe('★★ missed call and comment (Backend 742bb030, 612ffb17)', () => {
       'send_message_text',
       'hand_to_ai',
     ]);
+  });
+});
+
+describe('★★ the AI hand-over template (Omer, 2026-11-26)', () => {
+  it('assign to a person, tell them too, then greet in their name with the token in', () => {
+    const graph = TEMPLATES.find((t) => t.key === 'aiHandover')!.build!(words, newId);
+    const steps = graph.nodes.filter((x) => x.type !== TRIGGER_NODE);
+    expect(steps.map((x) => x.type)).toEqual(['assign', 'notify_team', 'send_message_text']);
+    expect(steps[0]!.data).toMatchObject({ to: 'person' });
+    expect(steps[1]!.data).toMatchObject({ toAssignee: true });
+    expect(steps[2]!.data).toMatchObject({ sender: 'assignee' });
+    expect(String(steps[2]!.data.text)).toContain('{agent_name}');
   });
 });

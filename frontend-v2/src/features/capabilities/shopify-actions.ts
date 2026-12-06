@@ -36,7 +36,8 @@ export type ShopifyStart =
  * and `install_link` (the Partner Dashboard link) all carry a `url` and are
  * followed alike; `not_published` carries none and is said in words.
  */
-const START_MODES = ['listing', 'reconnect', 'install_link'] as const;
+/** custom_app_link: the workspace's own custom-app install link (Backend 2026-11-27), opened like install_link. */
+const START_MODES = ['listing', 'reconnect', 'install_link', 'custom_app_link'] as const;
 const startAnswer = z.looseObject({
   url: z.string().url().nullable().catch(null).default(null),
   mode: z.string().nullable().catch(null).default(null),

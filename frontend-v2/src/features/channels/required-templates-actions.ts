@@ -12,7 +12,8 @@
  * Save is `submit: false` and stays a draft. Tests mock `serverApi`. On dev
  * the real submit is Omer's to press.
  *
- * `/api/templates/sync` (a read from Meta into our rows) is not called here.
+ * `/api/templates/sync` (a read from Meta into our rows) is called only by
+ * `syncRequiredTemplates`, from the website widget's "Check now" press.
  */
 
 import { z } from 'zod';
@@ -66,9 +67,10 @@ export interface RequiredSave {
   readonly channelAccountId: string;
   readonly role: RequiredRole;
   readonly language: string;
-  readonly body: string;
-  /** The quick-reply button's text, as read; `null` for none. */
-  readonly button: string | null;
+  /** Left out for a template whose text Meta fixes (order_code): nothing is sent. */
+  readonly body?: string;
+  /** The quick-reply button's text, as read; `null` for none; left out with `body`. */
+  readonly button?: string | null;
   /** ★ true sends it to Meta. Only the screen's confirmed submit passes it. */
   readonly submit: boolean;
 }
@@ -172,4 +174,25 @@ export async function requiredForConnected(
     null;
   if (!channelAccountId) return null;
   return { channelAccountId, read: await loadRequiredTemplates(channelAccountId) };
+}
+
+/**
+ * "Check now" (website widget, waiting for Meta): reads this number's template
+ * statuses from Meta into our rows. A read - nothing is sent for review. The
+ * screen then reads the widget again for the new state.
+ */
+export async function syncRequiredTemplates(channelAccountId: string): Promise<boolean> {
+  try {
+    await serverApi().post({
+      endpoint: templateEndpoints.sync(),
+      body: { channelAccountId },
+      payload: z.unknown(),
+      raw: true,
+    });
+    return true;
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('templates.sync_failed', { status: isApiError(cause) ? cause.status : undefined });
+    return false;
+  }
 }

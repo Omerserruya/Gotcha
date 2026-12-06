@@ -27,6 +27,18 @@ describe('★★ the GOTCHA loader (Omer, 2026-10-06)', () => {
     expect(loader.style.getPropertyValue('--mark')).toContain('gotcha-mark-dark.png');
   });
 
+  it('★ the words under the mark are for the eye; the mark says them to a screen reader', () => {
+    render(<CenteredLoader label="One moment." word="One moment." />);
+    expect(screen.getByRole('status', { name: 'One moment.' })).toBeInTheDocument();
+    expect(screen.getByTestId('centered-loader-word')).toHaveTextContent('One moment.');
+    expect(screen.getByTestId('centered-loader-word')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('no word: the mark alone', () => {
+    render(<CenteredLoader label="Loading" />);
+    expect(screen.queryByTestId('centered-loader-word')).toBeNull();
+  });
+
   it('centred in its area', () => {
     render(<CenteredLoader label="Loading" minHeight={240} />);
     expect(screen.getByTestId('centered-loader').style.getPropertyValue('--min')).toBe('240px');

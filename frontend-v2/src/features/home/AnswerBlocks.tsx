@@ -22,6 +22,7 @@ type Chart = Extract<AnswerBlock, { type: 'chart' }>;
 type Breakdown = Extract<AnswerBlock, { type: 'breakdown' }>;
 type RecordList = Extract<AnswerBlock, { type: 'record_list' }>;
 type Record_ = Extract<AnswerBlock, { type: 'record' }>;
+type ReadResult = Extract<AnswerBlock, { type: 'read_result' }>;
 
 /** Where a block, a row or a source leads: the server's in-app path, or nothing. */
 function InAppLink({
@@ -93,6 +94,8 @@ export function AnswerBlocks({
               messageId={messageId}
               listable={listable(block.sourceId, sources)}
             />
+          ) : block.type === 'read_result' ? (
+            <ReadResultBlock block={block} />
           ) : (
             <RecordBlock block={block} />
           )}
@@ -414,6 +417,63 @@ function RecordBlock({ block }: { readonly block: Record_ }) {
           </div>
         ))}
       </dl>
+    </>
+  );
+}
+
+/**
+ * ★ The Command Center's read result (Omer, 29.11; Backend): a compact table
+ * of what was read, the first column to each row's screen; "Open" in the
+ * block's foot goes to the whole list (`moreLinkPath`).
+ */
+function ReadResultBlock({ block }: { readonly block: ReadResult }) {
+  const format = useTurnFormatter();
+  const cell = (value: string | number | null, type: ReadResult['columns'][number]['type']) => {
+    if (value === null || value === '') return '-';
+    if (type === 'number' && typeof value === 'number') return format.number(value);
+    if (type === 'date' && typeof value === 'string') {
+      const at = Date.parse(value);
+      return Number.isNaN(at) ? value : format.dateTime(at, { dateStyle: 'medium' });
+    }
+    return String(value);
+  };
+  return (
+    <>
+      <div className={styles.blockHead}>
+        <h3 className={styles.blockTitle}>
+          <bdi dir="auto">{block.title}</bdi>
+        </h3>
+      </div>
+      <div className={styles.readScroll}>
+        <table className={styles.readTable} data-testid={`read-${block.kind}`}>
+          <thead>
+            <tr>
+              {block.columns.map((column) => (
+                <th key={column.key} scope="col" data-type={column.type}>
+                  {column.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, i) => (
+              <tr key={i}>
+                {block.columns.map((column, c) => (
+                  <td key={column.key} data-type={column.type}>
+                    {c === 0 ? (
+                      <InAppLink path={row.linkPath} className={styles.recordLink}>
+                        <bdi dir="auto">{cell(row.cells[column.key] ?? null, column.type)}</bdi>
+                      </InAppLink>
+                    ) : (
+                      <bdi dir="auto">{cell(row.cells[column.key] ?? null, column.type)}</bdi>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }

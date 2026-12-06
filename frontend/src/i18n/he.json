@@ -1552,6 +1552,8 @@
         "estimatedCalls": "שיחות קול משוערות",
         "perDayShort": "ביום עסקים",
         "perBusinessDay": "ליום עסקים",
+        "aboutPerDay": "בערך {count} ביום",
+        "estimateHint": "הערכה לפי הקרדיטים, לא מגבלה",
         "included": "כלול",
         "customizeTitle": "התאמת {plan}",
         "customizeSubtitle": "קבעו את הנפח הצפוי. מכסת הקרדיטים והמחיר מתעדכנים יחד.",
@@ -4800,6 +4802,7 @@
     "perMonth": "בחודש",
     "perDayShort": "ביום עסקים",
     "perBusinessDay": "ליום עסקים",
+    "chatsPerDay": "שיחות ביום",
     "included": "כלול",
     "includedCredits": "קרדיטים כלולים",
     "creditsWord": "קרדיטים",
@@ -4845,7 +4848,8 @@
     "a11y": {
       "totalChanged": "{plan}: {total} לחודש, {credits} קרדיטים כלולים.",
       "skipToPlans": "דילוג לתוכניות",
-      "volumeValue": "{volume} {hint}, {cost}"
+      "volumeValue": "{volume} {hint}, {cost}",
+      "volumeEstimate": "בערך {volume} {hint}, {cost}"
     },
     "comparison": {
       "label": "השוואה",
@@ -4971,6 +4975,7 @@
       "earlyAccess": "לגישה מוקדמת"
     },
     "volumeHint": "גררו את הסרגל או השתמשו במקשי החיצים.",
+    "volumeHintEstimate": "גררו את הסרגל או השתמשו במקשי החיצים. המספר הוא הערכה לפי הקרדיטים, לא מגבלה יומית.",
     "alsoIncludes": "כולל גם:"
   },
   "checkout": {

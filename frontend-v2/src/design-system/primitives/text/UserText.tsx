@@ -45,7 +45,7 @@ import { Fragment, type ReactNode } from 'react';
  * split at "@", the server render writes `hello<!-- -->@<!-- -->example.com`,
  * which no email pattern matches, and the page reads the same.
  */
-function unscannable(children: ReactNode): ReactNode {
+export function unscannable(children: ReactNode): ReactNode {
   if (typeof children !== 'string' || !children.includes('@')) return children;
   return children.split(/(@)/).map((part, i) => <Fragment key={i}>{part}</Fragment>);
 }

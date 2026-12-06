@@ -143,27 +143,6 @@
     color: var(--text-subtle);
   }
 
-  .spinner {
-    inline-size: 12px;
-    block-size: 12px;
-    border: var(--border-width-thick) solid var(--mobile-chip);
-    border-block-start-color: var(--mobile-dot-ai);
-    border-radius: var(--radius-round);
-    animation: spin 0.9s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
-  }
-
   /* ── A plan the answer proposes: decided in Approvals ─────────────── */
   .proposal {
     display: flex;

@@ -111,6 +111,7 @@ async function readErrorBody(response: Response): Promise<{
   retryAfterSeconds?: number;
   field?: string;
   reason?: string;
+  nodeId?: string;
   max?: number;
   detailText?: string;
   index?: number;
@@ -157,6 +158,7 @@ async function readErrorBody(response: Response): Promise<{
         : undefined,
     field: parsed.data.field,
     reason: parsed.data.reason,
+    nodeId: parsed.data.nodeId,
     max: parsed.data.max,
     // `detail` as a sentence; the schema keeps only a record (see envelope.ts).
     detailText:
@@ -255,6 +257,7 @@ export class HttpClient {
         retryAfterSeconds,
         field,
         reason,
+        nodeId,
         max,
         index,
         maxBytes,
@@ -299,6 +302,7 @@ export class HttpClient {
         retryAfterSeconds,
         field,
         reason,
+        nodeId,
         max,
         index,
         maxBytes,

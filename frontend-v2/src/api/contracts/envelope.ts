@@ -74,6 +74,8 @@ export const errorEnvelopeSchema = z.object({
    * (Backend c0cd7fbc): which rule, and the limit it broke.
    */
   reason: z.string().optional().catch(undefined),
+  /** The step a refusal is about (an automation's save, Backend 39ebfd7f). */
+  nodeId: z.string().optional().catch(undefined),
   max: z.number().optional().catch(undefined),
   index: z.number().int().nonnegative().optional().catch(undefined),
   /**

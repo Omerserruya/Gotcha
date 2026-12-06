@@ -11,7 +11,27 @@
     background-color: var(--frame-base);
     padding: var(--size-frame-inset);
     font-family: var(--font-sans);
+    /* `clip`, not `hidden`: a hidden box can still be scrolled by focus or
+       script (an iPhone lifting a field above the keyboard), and stay
+       shifted after; a clipped one is not a scroll box at all. */
+    overflow: clip;
+  }
+
+  /*
+   * ★★ THE SIGN-IN SCREENS DO NOT MOVE (Omer on the iPhone app, 2026-11-25)
+   * The frame is the screen's own height, so the document has nothing to
+   * scroll: while a frame is on the page, the page itself neither scrolls
+   * sideways nor rubber-bands. The form scrolls inside `.surface` only when
+   * it cannot fit (a small phone with the keyboard up), and that scroll does
+   * not hand its bounce on to the page.
+   * ★ `hidden` on the root, not `clip`: the root's overflow goes to the
+   *   viewport, where the spec reads `clip` as `hidden` anyway.
+   */
+  :root:has(.frame),
+  :root:has(.frame) body {
     overflow: hidden;
+    overflow-x: clip;
+    overscroll-behavior: none;
   }
 
   /*
@@ -60,6 +80,10 @@
    *   both outcomes because it does not move.
    */
   .finishing {
+    /* The whole frame's width: as a content-wide flex item it sat at the
+       inline start, which read as a half-drawn page (the app's auth sheet,
+       2026-11-25). */
+    flex: 1;
     min-block-size: 100%;
     display: flex;
     flex-direction: column;
@@ -396,7 +420,9 @@
     align-items: center;
     justify-content: center;
     padding: var(--space-40);
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: none;
   }
 
   /*

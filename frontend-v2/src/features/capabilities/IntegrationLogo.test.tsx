@@ -44,6 +44,15 @@ describe('★ every integration has a mark, shipped with the app', () => {
     expect(container.querySelector('svg')).not.toBeNull();
   });
 
+  it('★ prod’s Israeli providers: Hyp (yaadpay) and Baldar', () => {
+    expect(INTEGRATION_LOGOS.yaadpay).toBe('yaadpay.png');
+    expect(INTEGRATION_LOGOS.baldar).toBe('baldar.png');
+    const { container } = render(<IntegrationLogo slug="yaadpay" size="pill" />);
+    expect(container.querySelector('img')?.getAttribute('src')).toMatch(
+      /\/integrations\/yaadpay\.png$/,
+    );
+  });
+
   it('a local path, decorative', () => {
     const { container } = render(<IntegrationLogo slug="shopify" size="head" />);
     const img = container.querySelector('img')!;

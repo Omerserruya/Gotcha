@@ -35,7 +35,19 @@ export function oidcConfiguration(): Promise<oidc.Configuration> {
       env.OIDC_CLIENT_SECRET ? oidc.ClientSecretPost(env.OIDC_CLIENT_SECRET) : oidc.None(),
     );
   })();
-  return configPromise;
+  /*
+    ★★ A FAILED DISCOVERY IS NOT KEPT (dev, 02.12). The promise used to be
+    cached rejected: frontend-v2 started 2.5 minutes before Authentik, the
+    first sign-in met Cloudflare's 502, and every sign-in after it rethrew
+    that same 502 for as long as the process lived - with the provider
+    healthy - until a restart. Forgotten on failure, the next request asks
+    again. A success is still read once.
+  */
+  const mine = configPromise;
+  mine.catch(() => {
+    if (configPromise === mine) configPromise = undefined;
+  });
+  return mine;
 }
 
 /**

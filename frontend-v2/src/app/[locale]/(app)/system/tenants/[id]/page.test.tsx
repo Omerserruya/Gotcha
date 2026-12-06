@@ -23,9 +23,19 @@ vi.mock('@/features/console/load-tenant', () => ({ loadTenant }));
 vi.mock('@/features/console/load-tenants', () => ({
   loadCreateOptions: async () => ({ plans: [], domains: ['ai'] }),
 }));
-vi.mock('@/features/console/TenantPlanEdit', () => ({
-  TenantPlanEdit: ({ plans, domains }: { plans?: unknown[]; domains?: string[] }) => (
-    <div data-testid="plan-edit">{`${plans === undefined ? 'unread' : plans.length}|${domains?.join(',')}`}</div>
+vi.mock('@/features/console/TenantTermsEdit', () => ({
+  TenantTermsEdit: ({
+    tenantId,
+    plans,
+    billing,
+  }: {
+    tenantId: string;
+    plans?: unknown[];
+    billing: { status: string; plans?: unknown[] };
+  }) => (
+    <div data-testid="terms-edit">
+      {`${tenantId}|${plans === undefined ? 'unread' : plans.length}|${billing.status}|${billing.plans === undefined ? 'unread' : billing.plans.length}`}
+    </div>
   ),
 }));
 vi.mock('next-intl/server', () => ({
@@ -51,11 +61,6 @@ vi.mock('@/shell/SettingsSection', () => ({
 }));
 vi.mock('@/features/console/TenantFacts', () => ({
   TenantFacts: () => <div data-testid="facts" />,
-}));
-vi.mock('@/features/console/TenantBilling', () => ({
-  TenantBilling: ({ tenantId }: { tenantId: string }) => (
-    <div data-testid={`billing-${tenantId}`} />
-  ),
 }));
 vi.mock('@/features/console/TenantCoupons', () => ({
   TenantCoupons: () => <div data-testid="coupons" />,
@@ -107,7 +112,8 @@ beforeEach(() => {
   loadTenant.mockResolvedValue({
     tenant: { ok: true, value: tenant },
     provisioning: null,
-    plans: undefined,
+    // The detail's own plans (read for a tenant needing one), distinct from the create options' [].
+    plans: [{ id: 'pv-own' }],
     coupons: [],
     assignable: [],
   });
@@ -131,7 +137,7 @@ describe('★★ /system/tenants/[id]', () => {
       'href',
       '/system/tenants',
     );
-    const ids = ['facts', 'billing-t1', 'coupons', 'controls', 'plan-edit', 'members', 'delete'];
+    const ids = ['facts', 'coupons', 'controls', 'terms-edit', 'members', 'delete'];
     for (const id of ids) expect(screen.getByTestId(id)).toBeInTheDocument();
     // The delete is the LAST card on the page.
     const cards = [...document.querySelectorAll('[data-testid]')].map((el) =>
@@ -139,8 +145,10 @@ describe('★★ /system/tenants/[id]', () => {
     );
     expect(cards.at(-1)).toBe('delete');
     expect(screen.getByTestId('delete')).toHaveTextContent('acme');
-    // The plan card gets the provisionable plans and POC areas as read.
-    expect(screen.getByTestId('plan-edit')).toHaveTextContent('0|ai');
+    // ONE billing card (Supervisor 05.12): the terms carry the setup facts, with the
+    // detail's own plans for a tenant needing one; the plan, end date and POC card is gone.
+    expect(screen.getByTestId('terms-edit')).toHaveTextContent('t1|0|ACTIVE|1');
+    expect(screen.queryByTestId('plan-edit')).toBeNull();
   });
 
   it('★ the members are the detail’s own list; the plan says whether a status is enough', async () => {

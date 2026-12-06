@@ -9,6 +9,14 @@ import {
   termsPendingCookieOptions,
   unsealConnectIntent,
 } from '@/auth/google-sign-in';
+import {
+  APP_HANDOFF_COOKIE,
+  APP_HANDOFF_COOKIE_PATH,
+  APP_TRIP_COOKIE,
+  APP_HANDOFF_RETURN,
+  sealHandoffCode,
+  unsealHandoffStart,
+} from '@/auth/app-handoff';
 import { LOGIN_STATE_COOKIE, LOGIN_STATE_COOKIE_PATH, unsealLoginState } from '@/auth/login-state';
 import { authorizationCodeGrant, oidcConfiguration } from '@/auth/oidc';
 import {
@@ -22,6 +30,7 @@ import { serverEnv } from '@/config/env.server';
 import { logger } from '@/observability/logger';
 import { appUrl } from '@/lib/base-path';
 import { refuseOnCredentialSurface } from '@/api/client/credential-surface';
+import { inLocale, LOCALE_COOKIE, localeCookieOptions } from '@/auth/locale-landing';
 
 /**
  * Completes sign-in.
@@ -211,10 +220,45 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     : connectSubject !== null && record?.method === 'google'
       ? CONNECT_LANDING
       : loginState.r;
+  /* The person's language, not the browser's that started the sign-in. */
+  const locale = record?.locale ?? null;
+  const localised = inLocale(landing, locale);
 
-  const response = NextResponse.redirect(appUrl(landing as `/${string}`, env.APP_ORIGIN));
+  /*
+   * ══════════════════════════════════════════════════════════════════════
+   * ★★ THE APP'S SIGN-IN: THE COOKIES GO TO THE APP, NOT TO THIS BROWSER
+   * ══════════════════════════════════════════════════════════════════════
+   * Started by /api/bff/app-sign-in/start in the phone's auth browser. The
+   * session, the ID token and the Terms marker go into a 60-second code
+   * bound to the app's verifier, handed back on the app's scheme; the app
+   * redeems it inside its WebView (`auth/app-handoff.ts`). Nothing is set
+   * here: this browser is not where the person works.
+   */
+  const appChallenge = await unsealHandoffStart(request.cookies.get(APP_HANDOFF_COOKIE)?.value);
+  if (appChallenge) {
+    const code = await sealHandoffCode(appChallenge, {
+      s: sealed,
+      i: sealedIdToken,
+      t: record?.termsRequired === true,
+      l: record?.locale ?? null,
+    });
+    const back = new URL(APP_HANDOFF_RETURN);
+    back.searchParams.set('code', code);
+    // The trip's own challenge (already public: it was in the start URL), so
+    // the app takes only ITS return - never a stale or foreign one (29.11).
+    back.searchParams.set('c', appChallenge);
+    const toTheApp = NextResponse.redirect(back.toString());
+    toTheApp.cookies.delete({ name: APP_HANDOFF_COOKIE, path: APP_HANDOFF_COOKIE_PATH });
+    toTheApp.cookies.delete({ name: APP_TRIP_COOKIE, path: '/' });
+    toTheApp.cookies.delete({ name: LOGIN_STATE_COOKIE, path: LOGIN_STATE_COOKIE_PATH });
+    logger.info('auth.callback.app_handoff', { sessionId: session.sid });
+    return uncached(toTheApp);
+  }
+
+  const response = NextResponse.redirect(appUrl(localised as `/${string}`, env.APP_ORIGIN));
   const cookieOptions = sessionCookieOptions();
   response.cookies.set(cookieOptions.name, sealed, cookieOptions);
+  if (locale) response.cookies.set(LOCALE_COOKIE, locale, localeCookieOptions);
 
   // Owed only when the record says so; anything else clears an old marker.
   if (record?.termsRequired) {

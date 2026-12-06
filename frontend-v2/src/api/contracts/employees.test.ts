@@ -28,6 +28,11 @@ const employee = (over: Partial<Employee> = {}): Employee => ({
   languages: {},
   escalationRules: [],
   customGuardrails: [],
+  whatsappContinue: null,
+  whatsappContinueAvailable: null,
+  orderVerification: null,
+  orderVerificationAvailable: null,
+  style: null,
   identity: null,
   goal: null,
   persona: null,
@@ -325,5 +330,58 @@ describe('★★ E2 - a readiness question’s stable id, and whether a person a
     expect(
       read({ id: '', question: 'Gift cards?', coverage: 'none', answered: 'yes' }),
     ).toMatchObject({ id: null, question: 'Gift cards?', answered: false });
+  });
+});
+
+describe('★★ order verification (Backend 929aa4ce3): the setting and what carries the code', () => {
+  const base = { id: 'a', name: 'Maya' };
+
+  it('a service without them: both null - the section is not drawn', () => {
+    const e = employeeSchema.parse(base);
+    expect(e.orderVerification).toBeNull();
+    expect(e.orderVerificationAvailable).toBeNull();
+  });
+
+  it('as the route sends them, field for field', () => {
+    const e = employeeSchema.parse({
+      ...base,
+      orderVerification: { enabled: true },
+      orderVerificationAvailable: {
+        whatsapp: {
+          channelAccountId: 'wa1',
+          template: 'rejected',
+          templateReason: 'INVALID_FORMAT',
+          ready: false,
+        },
+        email: true,
+      },
+    });
+    expect(e.orderVerification).toStrictEqual({ enabled: true });
+    expect(e.orderVerificationAvailable).toStrictEqual({
+      whatsapp: {
+        channelAccountId: 'wa1',
+        template: 'rejected',
+        templateReason: 'INVALID_FORMAT',
+        ready: false,
+      },
+      email: true,
+    });
+  });
+
+  it('no WhatsApp number: whatsapp null, and the rest of the employee still reads', () => {
+    const e = employeeSchema.parse({
+      ...base,
+      orderVerificationAvailable: { whatsapp: null, email: true },
+    });
+    expect(e.orderVerificationAvailable).toStrictEqual({ whatsapp: null, email: true });
+    expect(e.name).toBe('Maya');
+  });
+
+  it('a malformed whatsapp part reads as none, never a failed employee', () => {
+    const e = employeeSchema.parse({
+      ...base,
+      orderVerificationAvailable: { whatsapp: { template: 'approved' }, email: true },
+    });
+    expect(e.orderVerificationAvailable?.whatsapp).toBeNull();
   });
 });

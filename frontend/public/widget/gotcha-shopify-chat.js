@@ -162,6 +162,211 @@ window.__gotchaBidi = (function () {
   };
 })();
 
+/**
+ * Links in a reply, said in a few words (Omer, 2026-11-24).
+ *
+ * A product URL with a Hebrew slug, percent-encoded, plus the commerce tags
+ * (utm_*, gc) runs to about 200 characters of noise. In the text a visitor
+ * reads it as a short label instead: a page of this store's products by
+ * the product's own name, from its slug ("ביצים אורגניות 12 יחידות"), or
+ * "View product" when the slug is no name; any other link as its host and
+ * path, decoded and cut short ("smoovee-ltd.com/mattress/king", Omer
+ * 29.11: readable, never a raw URL run). The href is
+ * the URL exactly as the reply sent it, so the tags still arrive. The query
+ * string is never drawn. A model's markdown [label](url) reads as its label.
+ *
+ * Its own module, like the bidi one, so tests reach it without a widget,
+ * and so the code snippet's pop-up (gotcha-site.js) says a link the same way.
+ * Nothing here writes HTML: it returns parts, the caller builds elements.
+ */
+window.__gotchaLinks = (function () {
+  "use strict";
+
+  var WORDS = { en: "View product", he: "לצפייה במוצר" };
+
+  // A markdown link (a label, then a target that may hold bracket pairs;
+  // one that is not http(s) reads as its label alone), or a bare URL.
+  var LINK = /\[([^\[\]\n]{1,2000})\]\(\s*([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)\s*\)|(?:https?:\/\/|www\.)[^\s<>"'\[\]]+/gi;
+  // Punctuation that ends the sentence, not the URL.
+  var TRAIL = /[.,;:!?…"'»׳״\]}>]/;
+  var PRODUCT_PATH = /(?:^|\/)(?:products?|product-page)\/[^\/]/i;
+  // A label longer than this is cut, with an ellipsis (the bubble also clips).
+  var MAX_LABEL = 40;
+  // A letter in the scripts our stores write in: a slug that has none is an id.
+  var LETTER = /[A-Za-z\u00C0-\u024F\u0590-\u05FF\u0600-\u06FF]/;
+
+  function trimUrl(raw) {
+    var url = raw;
+    var tail = "";
+    for (;;) {
+      var c = url.charAt(url.length - 1);
+      var unbalanced = c === ")" && url.split("(").length < url.split(")").length;
+      if (!c || !(TRAIL.test(c) || unbalanced)) break;
+      tail = c + tail;
+      url = url.slice(0, -1);
+    }
+    return { url: url, tail: tail };
+  }
+
+  /** The URL a click opens, as sent (a bare www. gets https); null when not http(s). */
+  function hrefOf(raw) {
+    var full = /^www\./i.test(raw) ? "https://" + raw : raw;
+    try {
+      var u = new URL(full);
+      return u.protocol === "https:" || u.protocol === "http:" ? full : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Which store a URL names: the host lowercased, one leading www. off (kept
+   * when what is left has no dot), the scheme's default port dropped by URL.
+   * The rule frontend-v2's Woo connect page and the server compare with.
+   */
+  function storeHostKey(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    var full = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : "https://" + s;
+    try {
+      var u = new URL(full);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+      var h = u.host.toLowerCase();
+      var rest = h.slice(4);
+      return h.indexOf("www.") === 0 && rest.indexOf(".") !== -1 ? rest : h;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /** A page of products on the store the visitor is on. */
+  function isProductPage(href, pageUrl) {
+    var key = storeHostKey(href);
+    if (!key || key !== storeHostKey(pageUrl)) return false;
+    try {
+      return PRODUCT_PATH.test(new URL(href).pathname);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** The site's host, as people write it: no www., no port, no path. */
+  function hostLabel(href) {
+    try {
+      var h = new URL(href).hostname.toLowerCase();
+      var rest = h.slice(4);
+      return h.indexOf("www.") === 0 && rest.indexOf(".") !== -1 ? rest : h;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function decoded(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch (e) {
+      return s;
+    }
+  }
+
+  function shorten(s) {
+    return s.length > MAX_LABEL ? s.slice(0, MAX_LABEL - 1).replace(/\s+$/, "") + "\u2026" : s;
+  }
+
+  /** A product page's own name, from the last part of its path; null when that is no name. */
+  function productName(href) {
+    try {
+      var parts = new URL(href).pathname.split("/").filter(Boolean);
+      var name = decoded(parts[parts.length - 1] || "")
+        .replace(/[-_+]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return LETTER.test(name) ? shorten(name) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Any other link: its host and path, decoded, no query, cut short. */
+  function readableUrl(href) {
+    var host = hostLabel(href);
+    try {
+      var path = decoded(new URL(href).pathname).replace(/\/+$/, "");
+      return shorten(host + path);
+    } catch (e) {
+      return host;
+    }
+  }
+
+  /**
+   * Text and links, in order. A link part: { kind: "link", href, label,
+   * product, given }. `label` is null for a product page (the caller says it
+   * in its language); `given` when the label is the model's own words.
+   * A markdown link whose URL cannot be opened stays as its label alone.
+   */
+  function split(text, pageUrl) {
+    var src = String(text == null ? "" : text);
+    var out = [];
+    var cursor = 0;
+    var re = new RegExp(LINK.source, LINK.flags);
+    var m;
+    function pushText(t) {
+      if (!t) return;
+      var last = out[out.length - 1];
+      if (last && last.kind === "text") last.text += t;
+      else out.push({ kind: "text", text: t });
+    }
+    while ((m = re.exec(src)) !== null) {
+      pushText(src.slice(cursor, m.index));
+      var given = m[1] != null ? m[1].trim() : "";
+      var raw = m[1] != null ? m[2] : m[0];
+      var tail = "";
+      if (m[1] == null) {
+        var t = trimUrl(raw);
+        raw = t.url;
+        tail = t.tail;
+      }
+      var href = raw ? hrefOf(raw) : null;
+      if (!href) {
+        pushText(given || m[0]);
+      } else {
+        if (/^(?:https?:\/\/|www\.)/i.test(given)) given = "";
+        var product = !given && isProductPage(href, pageUrl);
+        out.push({
+          kind: "link",
+          href: href,
+          label: given || (product ? productName(href) : readableUrl(href)),
+          product: product,
+          given: !!given,
+        });
+      }
+      pushText(tail);
+      cursor = m.index + m[0].length;
+    }
+    pushText(src.slice(cursor));
+    return out;
+  }
+
+  function productLabel(lang) {
+    return WORDS[lang === "he" ? "he" : "en"];
+  }
+
+  /** The text as a visitor reads it, links said by their labels (the pop-up's one line). */
+  function plain(text, pageUrl, lang) {
+    return split(text, pageUrl)
+      .map(function (p) {
+        return p.kind === "text" ? p.text : p.label || productLabel(lang);
+      })
+      .join("");
+  }
+
+  return {
+    split: split,
+    plain: plain,
+    productLabel: productLabel,
+    storeHostKey: storeHostKey,
+  };
+})();
+
 window.__gotchaShopifyChatApp = function (boot) {
   "use strict";
 
@@ -368,6 +573,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     WA_PHONE ||
     ((WA_MODE === "code" || WA_MODE === "phone") && typeof boot.whatsappHandoff === "function");
   var BIDI = window.__gotchaBidi;
+  var LINKS = window.__gotchaLinks;
 
   // The merchant's explicit choice, or "auto". Passed to every per-message
   // resolution so one setting still governs the whole widget when a
@@ -469,6 +675,10 @@ window.__gotchaShopifyChatApp = function (boot) {
       node.textContent = value;
       return node;
     }
+    return appendIsolated(node, segments);
+  }
+
+  function appendIsolated(node, segments) {
     segments.forEach(function (seg) {
       if (seg.kind === "isolate") {
         var bdi = document.createElement("bdi");
@@ -502,6 +712,46 @@ window.__gotchaShopifyChatApp = function (boot) {
   function directedEl(tag, className, text, contentLocale) {
     var node = el(tag, className);
     setDirectedText(node, text, contentLocale);
+    return node;
+  }
+
+  /**
+   * A reply's text with its links said in a few words (window.__gotchaLinks).
+   * The direction comes from the words the reply wrote, its own link labels
+   * included, never from a host we put there. Each link sits in its own
+   * <bdi>, so "smoovee-ltd.com" inside a Hebrew line keeps its order and
+   * the sentence around it keeps its own.
+   */
+  function linkedEl(tag, className, text, contentLocale) {
+    var parts = LINKS.split(text, window.location.href);
+    var linked = parts.some(function (p) { return p.kind === "link"; });
+    // No link left (a markdown link to a javascript: target is its label
+    // alone): the text as it reads, never the raw markdown.
+    if (!linked) {
+      return directedEl(tag, className, parts.map(function (p) { return p.text; }).join(""), contentLocale);
+    }
+    var node = el(tag, className);
+    var words = parts
+      .map(function (p) { return p.kind === "text" ? p.text : p.given ? p.label : " "; })
+      .join("");
+    attr(node, { dir: dirOf(words, contentLocale) });
+    parts.forEach(function (p) {
+      if (p.kind === "text") {
+        appendIsolated(node, BIDI.segmentBidiText(p.text));
+        return;
+      }
+      var label = p.label || LINKS.productLabel(lang);
+      var a = el("a", "ulk", label);
+      // This store's page opens in place, like a card's "View product";
+      // another site opens beside the chat.
+      attr(a, p.product
+        ? { href: p.href, target: "_top", rel: "noopener" }
+        : { href: p.href, target: "_blank", rel: "noopener noreferrer" });
+      attr(a, { dir: p.product || p.given ? dirOf(label) : "ltr" });
+      var iso = document.createElement("bdi");
+      iso.appendChild(a);
+      node.appendChild(iso);
+    });
     return node;
   }
 
@@ -683,7 +933,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     "  --pad:16px;",
     "}",
     ".panel{",
-    "  position:fixed;bottom:80px;" + side + ":16px;width:392px;",
+    // Above the launcher, wherever the host put it (--gotcha-*, from
+    // ux.launcher; unset is 80px up and 16px in, as before).
+    "  position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);" + side + ":max(0px, calc(var(--gotcha-side, 22px) - 6px));width:392px;",
     // Never wider than the viewport, whatever the theme is doing. A
     // storefront with its own horizontal overflow must not be able to
     // drag the widget wider and make its own bug worse.
@@ -839,6 +1091,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     // isolation is <bdi>'s own; this only stops a long link from forcing
     // the bubble wider than the panel.
     ".bub bdi,.why bdi,.card-ti bdi{unicode-bidi:isolate;overflow-wrap:anywhere;}",
+    // A link's label is a few words: never split across lines (a host
+    // broken at its hyphen read "-smoovee" / "ltd.com"), cut short if wider than the bubble.
+    ".bub a.ulk{color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;",
+    "  display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom;}",
     ".row[data-me='1'] .bub{background:" + brand + ";color:" + onBrand + ";border-bottom-" + (dir === "rtl" ? "left" : "right") + "-radius:6px;}",
     ".row[data-me='0'] .bub{background:#f1f5f9;color:#0f172a;border-bottom-" + (dir === "rtl" ? "right" : "left") + "-radius:6px;}",
     ".who{font-size:11.5px;color:#94a3b8;margin:0 4px 3px;text-align:start;}",
@@ -1048,10 +1304,12 @@ window.__gotchaShopifyChatApp = function (boot) {
     // up and 22px in from the bubble's side, on #FBF8F3. The legacy editor's
     // corner radius, hero height, fade and avatar size are not read.
     "@media (min-width: 561px){",
-    "  .panel[data-look='gotcha']{bottom:96px;" + side + ":22px;width:400px;max-width:min(400px, calc(100vw - 44px));",
-    "    height:min(680px, calc(100vh - 120px));border-radius:22px;",
+    // 74px above the launcher's bottom edge and on its side line (96px and
+    // 22px at the default place); a raised launcher shortens the panel.
+    "  .panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);" + side + ":var(--gotcha-side, 22px);width:400px;max-width:min(400px, calc(100vw - 44px));",
+    "    height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;",
     "    box-shadow:0 0 0 1px rgba(43,38,34,.08),0 2px 4px rgba(43,38,34,.04),0 28px 64px -12px rgba(43,38,34,.30);}",
-    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - 120px));min-height:0;max-height:none;}",
+    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));min-height:0;max-height:none;}",
     "}",
     ".panel[data-look='gotcha']{background:#FBF8F3;color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
     // Header (the conversation): a 38px avatar with the initial and the dot,
@@ -1617,7 +1875,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         });
         socket.on("visitor:conversation", function (payload) {
           if (!payload || payload.conversationId !== S.conversationId) return;
-          if (payload.isHandedOver) S.handedOver = true;
+          if (payload.isHandedOver) markHandedOver();
           if (payload.status === "CLOSED") S.ended = true;
           render();
         });
@@ -1658,6 +1916,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     pollTimer = null;
   }
 
+  // Handed to a person (the server said so, or the visitor's own "talk to a
+  // person"): the bot is no longer writing, so nothing says it is. There is no
+  // signal yet for a person typing, so nothing is drawn for one either.
+  function markHandedOver() {
+    S.handedOver = true;
+    S.awaitingReply = false;
+  }
+
   function catchUp() {
     if (!token()) return Promise.resolve();
     var q = S.lastCursor ? "?after=" + encodeURIComponent(S.lastCursor) : "";
@@ -1668,7 +1934,9 @@ window.__gotchaShopifyChatApp = function (boot) {
           S.conversationId = data.conversationId;
           store.set("conversation", data.conversationId);
         }
-        if (data.isHandedOver) S.handedOver = true;
+        // A poll that finds the conversation with a person stops the dots even
+        // when it brings no new message (ingest renders only for new ones).
+        if (data.isHandedOver && (!S.handedOver || S.awaitingReply)) { markHandedOver(); render(); }
         if (data.status === "CLOSED") S.ended = true;
         ingest(data.messages || []);
       })
@@ -2175,7 +2443,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     // `m.locale` is the server's own statement about this message's
     // language when it has one (a translated or generated reply knows);
     // otherwise the text decides.
-    if (m.body) row.appendChild(directedEl("div", "bub", m.body, m.locale));
+    // Links are said in a few words, the visitor's own as well as a reply's
+    // (Omer, 29.11): a link a visitor pasted opens too, safely.
+    if (m.body) row.appendChild(linkedEl("div", "bub", m.body, m.locale));
     return row;
   }
 
@@ -2566,13 +2836,22 @@ window.__gotchaShopifyChatApp = function (boot) {
    * the merchant's own cart, no Admin credential anywhere near the page,
    * and no order created from chat.
    */
+  /**
+   * How long an add may take before the card says the store did not answer
+   * (Teva Market, 2026-11-24: the server validated five adds and the visitor
+   * saw nothing at all). A store that answers later still turns the card to
+   * "added", so it never says "failed" over a line that is in the cart.
+   */
+  var ADD_TIMEOUT_MS = 10000;
+
   function addToCart(product, vState, repaint) {
     vState.busy = true;
     vState.error = null;
     repaint();
     track("add_to_cart_attempted", { productId: product.productId });
 
-    api("/cart/validate", {
+    var timedOut = false;
+    var adding = api("/cart/validate", {
       productId: product.productId,
       variantId: vState.variantId,
       quantity: vState.quantity,
@@ -2607,7 +2886,27 @@ window.__gotchaShopifyChatApp = function (boot) {
             return j;
           });
         });
-      })
+      });
+    var timer = null;
+    var deadline = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        var e = new Error("unavailable");
+        e.timedOut = true;
+        reject(e);
+      }, ADD_TIMEOUT_MS);
+    });
+    // The store answered after the card said it did not: the truth wins.
+    adding.then(function () {
+      clearTimeout(timer);
+      if (!timedOut) return;
+      vState.error = null;
+      vState.done = true;
+      repaint();
+      notifyThemeCartChanged();
+    }, function () { clearTimeout(timer); });
+
+    Promise.race([adding, deadline])
       .then(function () {
         vState.busy = false;
         vState.done = true;
@@ -3015,7 +3314,10 @@ window.__gotchaShopifyChatApp = function (boot) {
     var entry = { clientId: clientId(), body: body, failed: false };
     S.pending.push(entry);
     S.phase = "active";
-    S.awaitingReply = true;
+    // The dots and "typing" stand for the bot composing a reply. Once the
+    // conversation is with a person the bot does not answer, so they would
+    // promise a reply nobody is writing (Omer, 28.11).
+    S.awaitingReply = !S.handedOver;
     S.rateLimited = false;
     textarea.value = "";
     autoGrow();
@@ -3097,7 +3399,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ensureConversation()
       .then(function () { return api("/handoff", {}); })
       .then(function () {
-        S.handedOver = true;
+        markHandedOver();
         render();
       })
       // Refused (the button is off, a session that is not theirs) or failed:

@@ -76,6 +76,111 @@
     flex: none;
   }
 
+  /*
+   * The billing columns (PLAN.md 3.7): two lines each - the fact, and its
+   * detail under it. Ten columns do not fit a phone: the frame scrolls
+   * sideways inside itself, and the page never does.
+   */
+  .tableScroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+  }
+
+  /*
+   * Fits the card at 1440 with no inner scroll (Supervisor 05.12; measured
+   * in Chromium: an 888px frame, the row 886px with the name 216px wide).
+   * Narrower than its minimum, the table scrolls inside its frame.
+   */
+  .tableWide {
+    min-inline-size: 48rem;
+  }
+
+  .tableWide .colName {
+    min-inline-size: 9rem;
+  }
+
+  .colBilling {
+    inline-size: 6.25rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * A row of labelled fields lines up at the TOP (Supervisor, 05.12): at the
+   * bottom, a field with a hint under it pushed its label above the others.
+   */
+  .fieldRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-12);
+  }
+
+  .dateField {
+    position: relative;
+    display: block;
+  }
+
+  .dateButton {
+    display: inline-flex;
+    padding: 4px;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  /* The native calendar's anchor: present for showPicker(), never drawn. */
+  .datePicker {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    inline-size: 1px;
+    block-size: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .colUsage {
+    inline-size: 7.5rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The credit grant inside the terms card: its own block, under a rule. */
+  .grant {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-8);
+    padding-block-start: var(--space-16);
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  .colCard {
+    inline-size: 2.75rem;
+    flex: none;
+  }
+
+  .colState {
+    inline-size: 6.5rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
   .name {
     font-weight: var(--font-weight-medium);
     color: var(--text-primary);

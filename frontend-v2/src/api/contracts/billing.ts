@@ -80,6 +80,18 @@ export const subscriptionSchema = z.object({
   /** 17's "since March 2025": when this subscription began. */
   createdAt: z.string().nullable().optional(),
   cancelAtPeriodEnd: z.boolean().default(false),
+  /** The day the trial ends and the first charge is due (PLAN.md 3.4). Null: no trial. */
+  trialEndsAt: z.string().nullable().catch(null).optional(),
+  /** An active card on the billing profile. Null: the route did not say. */
+  hasCard: z.boolean().nullable().catch(null).optional(),
+  /**
+   * Derived by the server, never stored (PLAN.md 3.4): on · trial_ending
+   * (within 4 days of the end) · stopped_trial_ended · stopped_billing. Read
+   * as a string: a state this build does not name draws no banner.
+   */
+  aiState: z.string().nullable().catch(null).optional(),
+  /** Whole days to the trial's end; null when not trialing. */
+  trialDaysLeft: z.number().int().nullable().catch(null).optional(),
   billingInterval: z.string().nullable().optional(),
   /**
    * A plan change scheduled for renewal - loaded by `getSubscriptionForTenant`,

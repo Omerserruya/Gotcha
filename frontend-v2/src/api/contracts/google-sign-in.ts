@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { servedLocale } from '@/auth/locale-landing';
 
 /**
  * Sign in with Google (Omer, 2026-11-22) - every wire the web side reads,
@@ -52,6 +53,19 @@ export const signInRecordSchema = z.looseObject({
   method: z.string().catch('unknown').default('unknown'),
   google: z.enum(['connected', 'other_account']).nullable().catch(null).default(null),
   termsRequired: z.boolean().catch(false).default(false),
+  /**
+   * The language this person chose for themselves (User.locale), else null
+   * (Backend). Not the workspace's: Tenant.defaultLocale defaults to "en",
+   * which would push a never-set Hebrew workspace into /en/ (Supervisior,
+   * 2026-11-25); it returns after a backfill Omer approves. Anything we do
+   * not serve is null, and null leaves the landing URL as it was.
+   */
+  locale: z
+    .string()
+    .nullable()
+    .catch(null)
+    .default(null)
+    .transform((v) => servedLocale(v)),
 });
 export type SignInRecord = z.infer<typeof signInRecordSchema>;
 
@@ -88,7 +102,14 @@ export const setupStateSchema = z.looseObject({
  * none of them grants anything: each only picks a sentence, and they are
  * never carried into `returnTo`.
  */
-export const SIGN_IN_GOOGLE_MARKERS = ['no-account', 'cancelled', 'failed', 'start'] as const;
+export const SIGN_IN_GOOGLE_MARKERS = [
+  'no-account',
+  'cancelled',
+  'failed',
+  'start',
+  // The panel's own: a Google leg's connecting screen gave up (29.11).
+  'stalled',
+] as const;
 export type SignInGoogleMarker = (typeof SIGN_IN_GOOGLE_MARKERS)[number];
 export const ACCOUNT_GOOGLE_MARKERS = ['connected', 'other_account'] as const;
 export type AccountGoogleMarker = (typeof ACCOUNT_GOOGLE_MARKERS)[number];

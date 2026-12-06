@@ -1,5 +1,6 @@
 import { isApiError } from '@/api/client/api-error';
 import type {
+  ActionBlock,
   AnswerBlock,
   AnswerSource,
   ProposalBlock,
@@ -36,6 +37,8 @@ export interface ThreadTurn {
   readonly blocks: readonly AnswerBlock[];
   /** Plans this answer proposed - each an approval request, decided here or in Approvals. */
   readonly proposals: readonly ProposalBlock[];
+  /** The Command Center: actions this answer proposed, decided in the conversation. */
+  readonly actions: readonly ActionBlock[];
   /** Stage 2: what the answer stands on - its chips, and what `[^sN]` cites. */
   readonly sources: readonly AnswerSource[];
   /** The answer's message - what its sources' full lists are read through. */
@@ -59,6 +62,7 @@ export function newTurn(id: string, question: string): ThreadTurn {
     suggestions: [],
     blocks: [],
     proposals: [],
+    actions: [],
     sources: [],
     messageId: null,
     lang: null,
@@ -119,11 +123,32 @@ export function applyEvent(turn: ThreadTurn, event: ThreadEvent, seq: number | n
       return next.blocks.some((b) => b.id === event.data.block.id)
         ? next
         : { ...next, blocks: [...next.blocks, event.data.block] };
-    case 'proposal':
+    case 'proposal': {
+      const block = event.data.block;
+      // An action block on this event is an action (Backend, 29.11): as `action`.
+      if (block.type === 'action') {
+        return next.actions.some((a) => a.actionId === block.actionId)
+          ? {
+              ...next,
+              actions: next.actions.map((a) => (a.actionId === block.actionId ? block : a)),
+            }
+          : { ...next, actions: [...next.actions, block] };
+      }
       // One request once: a resume replays nothing, but a reload's read may have it already.
-      return next.proposals.some((p) => p.approvalRequestId === event.data.block.approvalRequestId)
+      return next.proposals.some((p) => p.approvalRequestId === block.approvalRequestId)
         ? next
-        : { ...next, proposals: [...next.proposals, event.data.block] };
+        : { ...next, proposals: [...next.proposals, block] };
+    }
+    case 'action':
+      // One action once, and its later block (a long action finishing) in its place.
+      return next.actions.some((a) => a.actionId === event.data.block.actionId)
+        ? {
+            ...next,
+            actions: next.actions.map((a) =>
+              a.actionId === event.data.block.actionId ? event.data.block : a,
+            ),
+          }
+        : { ...next, actions: [...next.actions, event.data.block] };
     case 'sources':
       return { ...next, sources: event.data.items };
     case 'error':
@@ -187,6 +212,7 @@ export function turnsFromMessages(messages: readonly ThreadMessage[]): ThreadTur
       suggestions: message.suggestions.slice(0, 3),
       blocks: message.blocks,
       proposals: message.proposals,
+      actions: message.actions,
       sources: message.sources,
       messageId: message.id,
       lang: message.lang ?? null,

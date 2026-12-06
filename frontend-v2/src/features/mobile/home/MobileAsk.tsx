@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import type { ThreadStep } from '@/api/contracts/assistant-threads';
+import { ActionCard } from '@/features/home/ActionCard';
 import { AnswerBlocks, SourceChips } from '@/features/home/AnswerBlocks';
 import { AnswerText } from '@/features/home/AnswerText';
 import type { ThreadTurn, TurnProblem } from '@/features/home/thread-turns';
@@ -32,6 +33,7 @@ import { usePurchaseLinksAllowed } from '@/shell/mobile/web-only';
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-ask.module.css';
 import { approvalHref, canAsk, dockMode } from './mobile-ask';
+import { Loader } from '@/design-system/primitives/loader/Loader';
 
 /**
  * "Ask GOTCHA" on the phone (Omer, 2026-11-03): the design's ask bar on Home
@@ -262,6 +264,15 @@ function Answer({
           </span>
         </Link>
       ))}
+      {/* The Command Center (Omer, 29.11): the same card as the web's, decided here. */}
+      {turn.actions.map((action) => (
+        <ActionCard
+          key={action.actionId}
+          action={action}
+          threadId={threadId}
+          messageId={turn.messageId}
+        />
+      ))}
       {turn.problem ? (
         <Problem problem={turn.problem} />
       ) : turn.status === 'failed' ? (
@@ -320,7 +331,7 @@ function Step({ step }: { readonly step: ThreadStep }) {
     <li className={styles.step} data-status={step.status}>
       <span className={styles.stepMark} aria-hidden="true">
         {step.status === 'running' ? (
-          <span className={styles.spinner} />
+          <Loader size={14} label={step.text} />
         ) : step.status === 'done' ? (
           '✓'
         ) : step.status === 'waiting_approval' ? (

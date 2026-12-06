@@ -1,6 +1,6 @@
 import { useTranslations } from 'next-intl';
 
-import { MobileCardsSkeleton } from '@/features/mobile/MobileSkeletons';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileBarStill } from '@/shell/mobile/MobileBarStill';
 
@@ -10,7 +10,7 @@ export default function Loading() {
   return (
     <div className={ui.screen} data-testid="mobile-approvals-loading">
       <MobileBarStill title={t('approvals.title')} />
-      <MobileCardsSkeleton label={t('loading.approvals')} />
+      <PageLoader label={t('loading.approvals')} />
     </div>
   );
 }

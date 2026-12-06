@@ -188,7 +188,7 @@ export type CredentialField = z.infer<typeof credentialFieldSchema>;
  *
  * ★ `authSchema` also carries `scopes` (raw OAuth scopes) and `helpText`
  * (Airtable's names the scopes it needs). Neither may reach a screen, so the
- * transform reads `oauth` and `fields` and nothing else leaves this contract.
+ * transform reads `oauth`, `fields` and `configFields`, and nothing else leaves this contract.
  *
  * `oauth` is the schema's own flag, not `authType`: Airtable is typed
  * `OAUTH2` and connects with a pasted token, and its schema says so. A field
@@ -200,9 +200,15 @@ export const connectSchema = z
   .transform((raw) => {
     const schema = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
     const fields = z.array(credentialFieldSchema).safeParse(schema.fields ?? []);
+    /*
+     * Settings that are not secrets, sent as `config` (Konimbo's store
+     * address for product links, Backend 2026-11-27). Unreadable: none.
+     */
+    const configFields = z.array(credentialFieldSchema).safeParse(schema.configFields ?? []);
     return {
       oauth: schema.oauth === true,
       fields: fields.success ? fields.data : [],
+      configFields: configFields.success ? configFields.data : [],
     };
   });
 export type ConnectShape = z.infer<typeof connectSchema>;
@@ -256,6 +262,25 @@ export function isFailing(
     connection.status === 'ERROR' ||
     connection.lastTestResult === false ||
     (connection.lastError?.trim().length ?? 0) > 0
+  );
+}
+
+/**
+ * A connection paused at its provider's plan limit (Omer, 30.11; Backend):
+ * `lastErrorCode` QUOTA_EXCEEDED, set the first time the provider answers
+ * with a quota or billing limit (Airtable's PUBLIC_API_BILLING_LIMIT_EXCEEDED,
+ * OpenAI's insufficient_quota), never for a plain rate limit. `status` stays
+ * CONNECTED (the credentials are fine), the engine retries hourly, and the
+ * next success clears it. A disconnected row is not in use: no alert.
+ * `lastError`'s English is never shown; the alert says it in our words.
+ */
+export const QUOTA_EXCEEDED_CODE = 'QUOTA_EXCEEDED';
+export function isQuotaExceeded(
+  connection: z.infer<typeof connectionSchema> | null | undefined,
+): boolean {
+  return (
+    connection?.lastErrorCode?.trim() === QUOTA_EXCEEDED_CODE &&
+    connection.status !== 'DISCONNECTED'
   );
 }
 

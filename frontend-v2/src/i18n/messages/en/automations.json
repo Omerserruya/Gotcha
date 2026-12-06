@@ -48,6 +48,10 @@
     "storyThanks": {
       "name": "Story mention → thank you",
       "line": "A thank-you when someone tags you in their story"
+    },
+    "aiHandover": {
+      "name": "When the AI employee hands over to a person",
+      "line": "Hand over to a person or team, let them know, and send the customer a first message from that person."
     }
   },
   "columns": {
@@ -99,7 +103,18 @@
     "via_mismatch": "one run's messages go on different channels",
     "unreachable_same_channel": "“If they can't be reached” tries the same channel again",
     "unreachable_only_on_first_send": "“If they can't be reached” is only on the first message",
-    "branch_unconnected": "a step has a branch with no next step: a customer who takes it gets no answer"
+    "branch_unconnected": "a step has a branch with no next step: a customer who takes it gets no answer",
+    "template_only_after_whatsapp_continue": "after \"Continue on WhatsApp\", only a template can send",
+    "handover_invalid": "We couldn’t read this setting. Choose again who gets the conversation.",
+    "handover_inactive_user": "The person chosen is no longer active on the team. Choose someone else.",
+    "handover_inactive_department": "The department chosen is inactive or was deleted. Choose another one.",
+    "text_too_long": "The message is too long: up to {max, number} characters.",
+    "too_many_url_buttons": "a buttons step has more than one link button, and WhatsApp takes one",
+    "mixed_button_types": "a buttons step mixes a link button with reply buttons, which WhatsApp doesn’t allow",
+    "invalid_button_url": "a link button’s address isn’t a full https:// address",
+    "url_buttons_not_supported": "a link button is on a channel or reply that can’t show one",
+    "buttons_next_with_branches": "a buttons step has a plain line beside its branches",
+    "no_terminal": "the flow ends after its last step"
   },
   "nodes": {
     "trigger": {
@@ -118,7 +133,8 @@
       "unknown": "Trigger",
       "message_from_ad": "Message from an ad",
       "button_tapped": "Button tapped",
-      "comment_received": "Comment on a post"
+      "comment_received": "Comment on a post",
+      "ai_handover": "When the AI employee hands over to a person"
     },
     "condition_group": "Condition",
     "opening_hours": "Opening hours",
@@ -147,7 +163,8 @@
     "add_sheet_row": "Add row to Sheets",
     "http_request": "HTTP request",
     "ai_generate": "AI writes a message",
-    "send_comment_reply": "Reply to the comment"
+    "send_comment_reply": "Reply to the comment",
+    "continue_on_whatsapp": "Continue on WhatsApp"
   },
   "sheet": {
     "title": "Add a step",
@@ -183,7 +200,8 @@
       "unknown": "",
       "message_from_ad": "Click-to-WhatsApp and other ads",
       "button_tapped": "A button in a template or campaign",
-      "comment_received": "Instagram or Facebook, any post or chosen ones"
+      "comment_received": "Instagram or Facebook, any post or chosen ones",
+      "ai_handover": "After an AI employee hands a conversation to a person"
     },
     "condition_group": "If, else if, else",
     "opening_hours": "Open or closed",
@@ -212,7 +230,8 @@
     "add_sheet_row": "Google Sheets",
     "http_request": "Call any API",
     "ai_generate": "One message in your employee's voice",
-    "send_comment_reply": "A public reply under the post"
+    "send_comment_reply": "A public reply under the post",
+    "continue_on_whatsapp": "The conversation moves to WhatsApp, in the same thread"
   },
   "reasons": {
     "first_step_only": "Only as the first step",
@@ -367,7 +386,9 @@
     "yes": "Yes",
     "no": "No",
     "button": "A button",
-    "unreachable": "If they can't be reached"
+    "unreachable": "If they can't be reached",
+    "no_number": "No WhatsApp number",
+    "failed": "Didn’t work"
   },
   "variables": {
     "first_name": "First name",
@@ -445,11 +466,11 @@
     },
     "assignTo": "Assign to",
     "to": {
-      "team": "A team",
+      "team": "A department",
       "person": "A person"
     },
     "person": "Person",
-    "team": "Team",
+    "team": "Department",
     "employee": "AI employee",
     "skill": "Skill",
     "tag": "Tag",
@@ -461,6 +482,12 @@
     "closingMessage": "Closing message (optional)",
     "channels": "Channels",
     "anyChannel": "None chosen: any channel",
+    "channelList": {
+      "any": "Any channel",
+      "anyHint": "Including channels connected later",
+      "byType": "Chosen by channel type ({kinds}). After a change, a new {kinds} account won’t be included automatically.",
+      "none": "You haven’t connected any channels yet."
+    },
     "keywords": "Keywords",
     "keywordsHint": "catalogue, menu - separated by commas",
     "match": "Match",
@@ -517,7 +544,91 @@
     "subject": "Email subject",
     "cartChannel": "The channel is the first message's: choose it on that step.",
     "templateWhatsapp": "A template goes on WhatsApp.",
-    "fallbackNote": "Tried when the first message can't reach them - on the other channel."
+    "fallbackNote": "Tried when the first message can't reach them - on the other channel.",
+    "handoverNumber": "On which number",
+    "handoverAnyNumber": "None chosen: any number",
+    "handoverEmployees": "Which AI employee",
+    "handoverAnyEmployee": "None chosen: any employee",
+    "sentAs": "Sent as",
+    "sentAsOption": {
+      "flow": "The automation",
+      "assignee": "The assigned person"
+    },
+    "sentAsHint": "Sent only when the conversation went to a specific person, only if nobody has written to the customer yet, and only while a free-form message is allowed.",
+    "insert": {
+      "agent": "Person’s name",
+      "business": "Business name"
+    },
+    "preview": "What the customer sees",
+    "sampleAgent": "Dana",
+    "sampleBusiness": "Your business",
+    "notifyAssignee": "Also the person who got the conversation",
+    "waMode": "How it continues",
+    "waModeOption": {
+      "phone": "The visitor leaves a number, and the business writes to them",
+      "code": "The visitor opens WhatsApp with a code"
+    },
+    "waNext": "A step before it must collect the number into this variable. After this step, the message to the customer on WhatsApp can only be an approved template: add a \"Template\" step.",
+    "waPhoneVariable": "The variable the phone number is saved in",
+    "waNextCode": "The conversation stays in the website chat. In the next message, send the WhatsApp link with {token}.",
+    "handover": {
+      "title": "When the employee hands over to a person",
+      "who": "Who gets the conversation",
+      "option": {
+        "none": "The whole team",
+        "user": "A specific person",
+        "department": "A department"
+      },
+      "hint": {
+        "none": "It goes into the queue, and everyone is notified.",
+        "department": "By the department’s own distribution."
+      },
+      "person": "Choose someone from the team",
+      "department": "Choose a department",
+      "firstMessage": "Send the customer a first message after the hand-over",
+      "count": "{count, number}/{max, number}",
+      "onlyPerson": "Sent only when the conversation lands on a specific person.",
+      "noSender": "With “The whole team” there is no one to send it as, so it isn’t sent.",
+      "empty": "Write the message, or turn the first message off.",
+      "tooLong": "The message is too long: up to {max, number} characters.",
+      "outsideHours": {
+        "title": "Outside business hours",
+        "option": {
+          "handover": "Hand over, and tell the customer when they’ll hear back",
+          "defer": "The bot keeps handling it, and the team is alerted when you open"
+        },
+        "hint": "Business hours are set in your <link>workspace settings</link>.",
+        "noHours": "No business hours are set yet, so this has no effect until they are.",
+        "silent": "Per your workspace settings, GOTCHA doesn’t answer outside business hours, so this has no effect."
+      },
+      "line": {
+        "title": "The message the customer sees at the hand-over",
+        "empty": "Empty: GOTCHA writes its usual line, that a person is taking over now.",
+        "outsideHours": "Outside business hours, the line saying when they’ll hear back follows it."
+      },
+      "handledNumber": "Hand-overs from <account></account> go to <person></person>.",
+      "handledAccount": "Hand-overs from <account></account> go to <person></person>."
+    },
+    "buttonType": "Button {n}: what it does",
+    "buttonUrl": "Button {n}: link",
+    "buttonKind": {
+      "reply": "Reply",
+      "url": "Link"
+    },
+    "buttonRules": {
+      "ownBranch": "Its own branch on the canvas.",
+      "linkNoBranch": "Opens the link. No branch: WhatsApp and Meta don’t say when a link is tapped.",
+      "badUrl": "A full address that starts with https://",
+      "whatsapp": "WhatsApp: up to 3 reply buttons, or one link button on its own.",
+      "meta": "Instagram and Messenger: up to 3 buttons, replies and links together.",
+      "noLinks": "Link buttons can’t go here: only reply buttons.",
+      "oneLink": "WhatsApp takes one link button only.",
+      "linkAlone": "On WhatsApp a link button goes alone: remove the reply buttons or the link.",
+      "legacy": "The branches are on the next step, which waits for the reply. New buttons steps branch on each button.",
+      "waitUpTo": "Wait for a tap up to",
+      "noTimeout": "With no time set, it waits until they answer: no “No reply” branch.",
+      "dropBranch": "{count, plural, =1 {This removes the step on its branch too.} other {This removes the # steps on its branch too.}}"
+    }
   },
   "runLog": {
     "reading": "Reading…",
@@ -598,7 +709,10 @@
     "unknown": "its trigger happens",
     "message_from_ad": "someone writes from one of your ads",
     "button_tapped": "a customer taps one of its buttons",
-    "comment_received": "someone comments on one of its posts"
+    "comment_received": "someone comments on one of its posts",
+    "ai_handover": "an AI employee hands a conversation to a person",
+    "message_received_keyword": "a message with the keyword comes in",
+    "comment_received_keyword": "someone comments with the keyword on one of its posts"
   },
   "forbidden": {
     "title": "You don't have access to automations",
@@ -614,7 +728,8 @@
     "commentReply": "Sent you a DM!",
     "priceAsk": "Want the price list?",
     "yes": "Yes",
-    "storyThanks": "Thank you for the mention!"
+    "storyThanks": "Thank you for the mention!",
+    "handoverGreeting": "Hi, I’m {agent}, I’ll be with you here. We’re handling a lot of requests right now, so feel free to write what it’s about in the meantime."
   },
   "notYet": "Not available yet",
   "loading": "Loading automations",
@@ -644,5 +759,35 @@
     "what": "New conversations will get no automatic answer until it's on again.",
     "yes": "Pause",
     "cancel": "Cancel"
+  },
+  "postPicker": {
+    "label": "Which posts",
+    "any": "Any post",
+    "chosen": "Chosen posts",
+    "noneYet": "Pick at least one post below. Until then it answers comments on any post.",
+    "count": "{count, plural, =1 {1 post chosen} other {# posts chosen}}",
+    "account": "Account",
+    "empty": "No posts on this account yet.",
+    "more": "Show more",
+    "reading": "Reading posts…",
+    "noCaption": "No caption",
+    "gone": "A chosen post that’s no longer on the account",
+    "unknown": "A chosen post",
+    "takeOff": "Take it off",
+    "metaSaid": "Meta’s answer:",
+    "kind": {
+      "IMAGE": "Photo",
+      "PHOTO": "Photo",
+      "VIDEO": "Video",
+      "REEL": "Reel",
+      "CAROUSEL_ALBUM": "Carousel",
+      "TEXT": "Text",
+      "LINK": "Link"
+    },
+    "problem": {
+      "expired": "The connection to this account has expired. Reconnect it in Channels.",
+      "permission": "The account didn’t give us permission to read its posts.",
+      "failed": "We couldn’t read the posts just now."
+    }
   }
 }

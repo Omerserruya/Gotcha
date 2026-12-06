@@ -65,6 +65,9 @@ describe('★ the draft starts as stored; nothing is a change until it differs',
         rules: [],
         access: null,
         limits: null,
+        whatsapp: null,
+        address: null,
+        orderVerification: null,
       }),
     ).toEqual(['responsibility', 'tone', 'disclosesAi', 'handover']);
     expect(d.disclosesAi).toBe(true);
@@ -160,12 +163,15 @@ describe('★ nothing writes what the page does not edit', () => {
     const d = draftOf(e);
     expect(Object.keys(d).sort()).toEqual([
       'access',
+      'address',
       'disclosesAi',
       'limits',
       'name',
+      'orderVerification',
       'responsibility',
       'rules',
       'tone',
+      'whatsapp',
     ]);
     const all = editPatch(
       e,
@@ -177,6 +183,9 @@ describe('★ nothing writes what the page does not edit', () => {
         rules: [],
         access: ['a'],
         limits: ['Never promise a date'],
+        whatsapp: null,
+        address: null,
+        orderVerification: null,
       },
       [],
     );
@@ -255,5 +264,58 @@ describe('★★ its name (Omer, 2026-11-23): the hire’s rules, since the rout
     expect(nameProblem('x'.repeat(MAX_NAME))).toBeNull();
     expect(nameProblem('x'.repeat(MAX_NAME + 1))).toBe('tooLong');
     expect(nameProblem(' רוני ')).toBeNull();
+  });
+});
+
+describe('★ continue on WhatsApp in the draft (Omer, 2026-11-27)', () => {
+  it('not sent by the service: null, never patched', () => {
+    const e = employee();
+    expect(draftOf(e).whatsapp).toBeNull();
+    expect(editPatch(e, draftOf(e))).toEqual({});
+  });
+
+  it('a stored rule survives only with "custom"; an unchanged one is not a change', () => {
+    const e = employee({ whatsappContinue: { enabled: true, when: 'custom', rule: 'x' } });
+    const d = draftOf(e);
+    expect(changesIn(e, { ...d, whatsapp: { ...d.whatsapp!, rule: ' x ' } })).toEqual([]);
+    expect(editPatch(e, { ...d, whatsapp: { ...d.whatsapp!, when: 'on_handover' } })).toEqual({
+      whatsappContinue: { enabled: true, when: 'on_handover' },
+    });
+  });
+
+  it('an unknown "when" from the service reads as Backend’s default, the visitor asks', () => {
+    expect(
+      employee({ whatsappContinue: { enabled: true, when: 'later' } }).whatsappContinue,
+    ).toEqual({
+      enabled: true,
+      when: 'visitor_asks',
+    });
+  });
+});
+
+describe('★★ order verification in the draft (Omer, 03.12; Backend 929aa4ce3)', () => {
+  it('a service without it: null, never a change, never sent', () => {
+    const e = employee();
+    expect(e.orderVerification).toBeNull();
+    expect(draftOf(e).orderVerification).toBeNull();
+    expect(changesIn(e, { ...draftOf(e), orderVerification: true })).toEqual([]);
+    expect(editPatch(e, { ...draftOf(e), orderVerification: true })).toEqual({});
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])('stored %s, drafted %s: one change, its own field', (stored, drafted) => {
+    const e = employee({ orderVerification: { enabled: stored } });
+    expect(draftOf(e).orderVerification).toBe(stored);
+    const d = { ...draftOf(e), orderVerification: drafted };
+    expect(changesIn(e, d)).toEqual(['orderVerification']);
+    expect(editPatch(e, d)).toStrictEqual({ orderVerification: { enabled: drafted } });
+  });
+
+  it('a malformed value reads as off, not as a failed read', () => {
+    expect(employee({ orderVerification: { enabled: 'yes' } }).orderVerification).toEqual({
+      enabled: false,
+    });
   });
 });

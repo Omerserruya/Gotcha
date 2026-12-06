@@ -1,13 +1,13 @@
 import { useTranslations } from 'next-intl';
 
 import { Logo } from '@/design-system/brand/Logo';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import styles from '@/features/mobile/home/mobile-home.module.css';
-import { MobileHomeSkeleton } from '@/features/mobile/MobileSkeletons';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileAccountStill } from '@/shell/mobile/MobileBarStill';
 
 /**
- * Home while it loads: its own bar, then the greeting, the day's card and the blocks.
+ * Home while it loads: its own bar, then the GOTCHA loader (Omer, 29.11).
  *
  * ⚠ The bar is `MobileHomeBar`'s markup, written here: importing it brings
  *   MobileHome's whole graph, client components included, and a loading file
@@ -25,7 +25,7 @@ export default function Loading() {
         <span className={styles.fill} />
         <MobileAccountStill />
       </header>
-      <MobileHomeSkeleton label={t('home')} />
+      <PageLoader label={t('home')} />
     </div>
   );
 }

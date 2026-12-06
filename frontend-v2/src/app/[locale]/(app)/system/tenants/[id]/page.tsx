@@ -4,13 +4,12 @@ import { billingWritesEnabled } from '@/api/client/billing-writes';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { loadTenant } from '@/features/console/load-tenant';
 import { loadCreateOptions } from '@/features/console/load-tenants';
-import { TenantBilling } from '@/features/console/TenantBilling';
 import { TenantControls } from '@/features/console/TenantControls';
 import { TenantCoupons } from '@/features/console/TenantCoupons';
 import { TenantFacts } from '@/features/console/TenantFacts';
 import { TenantDelete } from '@/features/console/TenantDelete';
 import { TenantMembers } from '@/features/console/TenantMembers';
-import { TenantPlanEdit } from '@/features/console/TenantPlanEdit';
+import { TenantTermsEdit } from '@/features/console/TenantTermsEdit';
 import { SupportEnter } from '@/features/support/SupportEnter';
 import { pageMetadata } from '@/shell/page-metadata';
 import { requireConsole } from '@/shell/require-console';
@@ -20,11 +19,10 @@ import styles from '@/features/console/Console.module.css';
 
 /**
  * Console · one tenant - legacy `/system/tenants/[id]`, the parts in scope:
- * its facts, its billing (provisioning, repair, resend, a plan for a tenant
- * with none) and its coupons. Features, entitlements, bot settings and the
+ * its facts, one billing card (provisioning, repair, resend, its terms and a
+ * credit grant) and its coupons. Features, entitlements, bot settings and the
  * AI prompt viewer are not ported. Its owners and users are edited by hand
- * (Backend's manual-edit contract), as are its plan, end date, POC and
- * credits (never a charge), and the last card deletes it for good.
+ * (Backend's manual-edit contract), and the last card deletes it for good.
  */
 export default async function Page({
   params,
@@ -66,13 +64,6 @@ export default async function Page({
       <TenantFacts tenant={tenant} provisioning={data.provisioning} />
       {/* Support mode (Omer, 2026-11-01): work inside this workspace as its admin. */}
       <SupportEnter tenantId={tenant.id} ended={support === 'ended'} />
-      <TenantBilling
-        tenantId={tenant.id}
-        status={tenant.status}
-        access={tenant.planAccess}
-        provisioning={data.provisioning}
-        plans={data.plans}
-      />
       <TenantCoupons tenantId={tenant.id} coupons={data.coupons} assignable={data.assignable} />
       <TenantControls
         tenantId={tenant.id}
@@ -81,7 +72,21 @@ export default async function Page({
         isActive={tenant.isActive}
         planActive={tenant.planAccess.active}
       />
-      <TenantPlanEdit tenantId={tenant.id} plans={options.plans} domains={options.domains} />
+      {/*
+        One billing card (Supervisor 05.12): the setup facts, the terms (Omer 05.12, PLAN.md
+        3.8: plan, credits, trial and first charge date, discount) and a one-off credit grant.
+        The old plan, end date and POC edits are retired: a POC is no longer offered.
+      */}
+      <TenantTermsEdit
+        tenantId={tenant.id}
+        plans={options.plans}
+        billing={{
+          status: tenant.status,
+          access: tenant.planAccess,
+          provisioning: data.provisioning,
+          plans: data.plans,
+        }}
+      />
       <TenantMembers tenantId={tenant.id} members={tenant.users} />
       <TenantDelete tenantId={tenant.id} name={tenant.name} slug={tenant.slug} />
     </SettingsSection>

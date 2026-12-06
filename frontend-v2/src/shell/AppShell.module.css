@@ -555,4 +555,42 @@
   .skipLink:focus-visible {
     transform: none;
   }
+
+  /*
+   * ════════════════════════════════════════════════════════════════════════
+   * ★★ COMPACT ON A SHORT SCREEN (Omer, 29.11): THE WHOLE MENU, NO SCROLL
+   * ════════════════════════════════════════════════════════════════════════
+   * On a laptop (1366x768) or a 19" screen (1280x720) the rail ran out of
+   * room with a section's views open or Home's recent threads, and the menu
+   * became a scroll (measured in Chromium: 36px over at 768, 84px at 720).
+   * Below 820px of height every gap and item steps down one notch on the
+   * same spacing tokens. Not a zoom: type keeps its size, and nothing new
+   * is invented. The rail keeps its scroll only as a last resort.
+   */
+  @media (height <= 820px) {
+    .rail {
+      padding-block: var(--space-10) var(--space-8);
+    }
+
+    .railTop {
+      gap: var(--space-12);
+    }
+
+    .railBottom {
+      gap: var(--space-8);
+      padding-block-start: var(--space-8);
+    }
+
+    .navLink {
+      padding-block: var(--space-6);
+    }
+
+    .subNavGroup {
+      padding-block-start: var(--space-8);
+    }
+
+    .subNavLink {
+      padding-block: var(--space-3);
+    }
+  }
 }

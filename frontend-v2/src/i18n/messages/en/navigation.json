@@ -39,7 +39,8 @@
     "knowledge": "Knowledge",
     "skills": "Skills",
     "automations": "Automations",
-    "capabilities": "Integrations"
+    "capabilities": "Integrations",
+    "learning": "Daily learning"
   },
   "analytics": {
     "overview": "Overview",

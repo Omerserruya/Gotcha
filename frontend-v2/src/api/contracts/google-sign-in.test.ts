@@ -73,7 +73,7 @@ describe('★★ the sign-in record never fails the sign-in', () => {
   it('reads Backend’s answer', () => {
     expect(
       signInRecordSchema.parse({ method: 'google', google: 'connected', termsRequired: true }),
-    ).toEqual({ method: 'google', google: 'connected', termsRequired: true });
+    ).toEqual({ method: 'google', google: 'connected', termsRequired: true, locale: null });
   });
 
   it.each([{}, { google: 'yes', termsRequired: 'maybe', method: 7 }])(
@@ -83,6 +83,8 @@ describe('★★ the sign-in record never fails the sign-in', () => {
         method: 'unknown',
         google: null,
         termsRequired: false,
+        // No language named: the landing stays as it was (Alea, 2026-11-25).
+        locale: null,
       });
     },
   );

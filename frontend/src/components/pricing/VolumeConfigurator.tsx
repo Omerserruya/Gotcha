@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { planCopy } from "./usePublicPricing";
 import { Price, Rule, PriceAnnouncer } from "./PricingPrimitives";
+import { optionChatEstimate } from "@/lib/chat-estimate";
 import { MilestoneBar } from "./MilestoneBar";
 import {
   quoteSelection,
@@ -85,7 +86,8 @@ export function VolumeConfigurator({
             {plan.chatVolumeEnabled && (
               <MilestoneBar
                 legend={t("pricing.chatVolume")}
-                hint={t("pricing.perBusinessDay")}
+                hint={t("pricing.chatsPerDay")}
+                estimate={(o) => optionChatEstimate(plan, o).daily}
                 options={plan.chatOptions}
                 value={selection.chat}
                 onChange={(k) => onChange("chat", k)}

@@ -1,4 +1,5 @@
 import { getLocale, getTranslations } from 'next-intl/server';
+import { cookies } from 'next/headers';
 
 import { SignInScreen } from './SignInScreen';
 import { FinishSignIn } from './FinishSignIn';
@@ -11,6 +12,7 @@ import { Logo } from '@/design-system/brand/Logo';
 import { Text } from '@/design-system/primitives/text/Text';
 import { appPath } from '@/lib/base-path';
 import { serverEnv } from '@/config/env.server';
+import { APP_TRIP_COOKIE } from '@/auth/app-handoff';
 import { FINISH_PARAM, HANDOVER_PARAM } from '@/app/api/auth/login/route';
 
 import styles from './SignIn.module.css';
@@ -22,6 +24,7 @@ const GOOGLE_NOTICE = {
   'no-account': 'noAccount',
   cancelled: 'cancelled',
   failed: 'failed',
+  stalled: 'stalled',
 } as const;
 
 /**
@@ -261,6 +264,7 @@ export default async function SignInPage({
             appUrl('/api/auth/callback', serverEnv().APP_ORIGIN)
           }
           hold={finishHold === '1'}
+          toApp={(await cookies()).get(APP_TRIP_COOKIE)?.value === '1'}
         />
       </div>
     );
@@ -274,6 +278,12 @@ export default async function SignInPage({
       flow={flow}
       flowQuery={flowQuery}
       followGoogle={googleMarker === 'start'}
+      staleAppTrip={
+        !googleMarker &&
+        !flow &&
+        !connecting &&
+        (await cookies()).get(APP_TRIP_COOKIE)?.value === '1'
+      }
       brand={
         <div className={styles.brand}>
           <Logo variant="framed" size={38} />

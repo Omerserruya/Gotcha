@@ -266,3 +266,169 @@ describe('★★ Google sign-in: the record, the connect answer, the Terms (2026
     expect(deleted(response, TERMS_PENDING_COOKIE)).toBe(true);
   });
 });
+
+const { APP_HANDOFF_COOKIE, APP_TRIP_COOKIE, redeemHandoffCode, s256, sealHandoffStart } =
+  await import('@/auth/app-handoff');
+
+describe('★★ the app’s sign-in: the cookies go to the app, not to this browser (2026-11-24)', () => {
+  const VERIFIER = 'v'.repeat(43);
+
+  const getFromApp = async () => {
+    const request = new NextRequest(CODE_URL);
+    request.cookies.set(LOGIN_STATE_COOKIE, 'sealed');
+    request.cookies.set(APP_HANDOFF_COOKIE, await sealHandoffStart(await s256(VERIFIER)));
+    return GET(request);
+  };
+
+  it('★★ back on gotcha:// with a code that redeems to this session', async () => {
+    recordSignIn.mockResolvedValue({ method: 'google', google: null, termsRequired: true });
+    const response = await getFromApp();
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(`${location.protocol}//${location.host}${location.pathname}`).toBe('gotcha://auth/done');
+    // The trip's own challenge, echoed so the app takes only its own return.
+    expect(location.searchParams.get('c')).toBe(await s256(VERIFIER));
+    const redeemed = await redeemHandoffCode(location.searchParams.get('code') ?? '', VERIFIER);
+    expect(redeemed).toEqual({ s: 'sealed-session', i: null, t: true, l: null });
+  });
+
+  it('⚠⚠ sets no session in this browser, and spends both one-trip cookies', async () => {
+    const response = await getFromApp();
+    const set = response.headers.getSetCookie();
+    expect(set.some((line) => line.includes('sealed-session'))).toBe(false);
+    expect(response.cookies.get(APP_HANDOFF_COOKIE)?.value).toBe('');
+    expect(response.cookies.get(LOGIN_STATE_COOKIE)?.value).toBe('');
+    expect(response.cookies.get(APP_TRIP_COOKIE)?.value).toBe('');
+  });
+
+  it('★★ the person’s language rides in the code to the app', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'google',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await getFromApp();
+    const location = new URL(response.headers.get('location') ?? '');
+    const redeemed = await redeemHandoffCode(location.searchParams.get('code') ?? '', VERIFIER);
+    expect(redeemed).toMatchObject({ l: 'he' });
+  });
+
+  it('★ without the app’s cookie: the website’s callback, unchanged', async () => {
+    const response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/inbox');
+  });
+
+  it('★★ an abandoned app trip, then a website sign-in, lands on the website', async () => {
+    /*
+     * Android: the trip ran in Chrome's jar and was closed halfway, so Chrome
+     * still holds the handoff. The person then opens our sign-in in Chrome;
+     * the page sees the trip's marker and calls cancel from that browser.
+     * The cookies the cancel deletes leave the jar; the callback that follows
+     * is the website's.
+     */
+    const { POST: cancel } = await import('@/app/api/bff/app-sign-in/cancel/route');
+    const jar = new Map<string, string>([
+      [LOGIN_STATE_COOKIE, 'sealed'],
+      [APP_HANDOFF_COOKIE, await sealHandoffStart(await s256(VERIFIER))],
+      [APP_TRIP_COOKIE, '1'],
+    ]);
+    const cleared = await cancel(
+      new NextRequest('https://dev.gotcha.co.il/v2/api/bff/app-sign-in/cancel', {
+        method: 'POST',
+        // This file's APP_ORIGIN carries the /v2 base, and the check compares to it.
+        headers: { origin: 'https://dev.gotcha.co.il/v2' },
+      }),
+    );
+    expect(cleared.status).toBe(204);
+    for (const name of [APP_HANDOFF_COOKIE, APP_TRIP_COOKIE]) {
+      if (cleared.cookies.get(name)?.value === '') jar.delete(name);
+    }
+
+    const request = new NextRequest(CODE_URL);
+    for (const [name, value] of jar) request.cookies.set(name, value);
+    const response = await GET(request);
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/inbox');
+    expect(response.headers.get('location')).not.toContain('gotcha://');
+  });
+
+  it('⚠ and without the cancel, that same website sign-in would have gone to the app', async () => {
+    // The control: proves the jar above really held a live handoff.
+    const response = await getFromApp();
+    expect(response.headers.get('location')).toContain('gotcha://auth/done');
+  });
+});
+
+describe('★★ the landing follows the person’s language, not the browser’s (Alea, 2026-11-25)', () => {
+  it('★★ a Hebrew account that started on /en/ lands on /he/, and the cookie agrees', async () => {
+    unsealLoginState.mockResolvedValue({
+      v: 'verifier',
+      s: 'the-state',
+      r: '/en/studio/employees/e1',
+      n: 'nonce',
+    });
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await get();
+    expect(response.headers.get('location')).toBe(
+      'https://dev.gotcha.co.il/he/studio/employees/e1',
+    );
+    expect(response.cookies.get('NEXT_LOCALE')).toMatchObject({
+      value: 'he',
+      path: '/',
+      sameSite: 'lax',
+    });
+  });
+
+  it('a path with no prefix gets the person’s', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: 'he',
+    });
+    const response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/he/inbox');
+  });
+
+  it('★ the connected-accounts card too', async () => {
+    recordSignIn.mockResolvedValue({
+      method: 'google',
+      google: 'connected',
+      termsRequired: false,
+      locale: 'he',
+    });
+    const request = new NextRequest(CODE_URL);
+    request.cookies.set(LOGIN_STATE_COOKIE, 'sealed');
+    request.cookies.set(CONNECT_COOKIE, await sealConnectIntent('user-1'));
+    const response = await GET(request);
+    expect(response.headers.get('location')).toBe(
+      'https://dev.gotcha.co.il/he/settings/security?google=connected',
+    );
+  });
+
+  it('⚠⚠ no language named (or no record): exactly today’s landing, and no cookie', async () => {
+    unsealLoginState.mockResolvedValue({
+      v: 'verifier',
+      s: 'the-state',
+      r: '/en/inbox',
+      n: 'nonce',
+    });
+    recordSignIn.mockResolvedValue({
+      method: 'password',
+      google: null,
+      termsRequired: false,
+      locale: null,
+    });
+    let response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/en/inbox');
+    expect(response.cookies.get('NEXT_LOCALE')).toBeUndefined();
+    recordSignIn.mockResolvedValue(null);
+    response = await get();
+    expect(response.headers.get('location')).toBe('https://dev.gotcha.co.il/en/inbox');
+    expect(response.cookies.get('NEXT_LOCALE')).toBeUndefined();
+  });
+});

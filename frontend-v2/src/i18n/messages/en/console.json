@@ -31,16 +31,50 @@
     },
     "columns": {
       "organization": "Organization",
-      "users": "Users",
-      "conversations": "Open conversations",
-      "channels": "Connected channels",
-      "plan": "Plan",
-      "status": "Status"
+      "mode": "Billing",
+      "credits": "Credits",
+      "card": "Card",
+      "firstCharge": "First charge",
+      "usage": "Usage",
+      "state": "Plan and status"
     },
     "shown": "Showing the newest {shown} of {total}. Search to find the others.",
     "empty": "There are no tenants yet.",
     "noMatch": "No tenant's name or slug contains “{search}”.",
-    "unread": "The tenants couldn't be read. Reload the page to try again."
+    "unread": "The tenants couldn't be read. Reload the page to try again.",
+    "billing": {
+      "unread": "Billing couldn’t be read for this organization.",
+      "mode": {
+        "POC": "POC",
+        "PLAN": "Plan",
+        "NONE": "None"
+      },
+      "perMonth": "{credits, number} a month",
+      "left": "{credits, number} left",
+      "card": {
+        "yes": "Yes",
+        "no": "No"
+      },
+      "notSet": "Not set",
+      "aiStopped": "AI stopped",
+      "badge": {
+        "unread": "Billing couldn’t be read for this organization.",
+        "stopped": "AI stopped",
+        "none": "No plan",
+        "canceled": "Canceled",
+        "dunning": "Unpaid",
+        "poc": "POC",
+        "paying": "Paying",
+        "other": "Status unknown",
+        "trial": "Trial",
+        "trialUntil": "Trial until {date}"
+      }
+    },
+    "usage": {
+      "users": "{count, plural, one {# user} other {# users}}",
+      "conversations": "{count, plural, one {# open conversation} other {# open conversations}}",
+      "channels": "{count, plural, one {# channel} other {# channels}}"
+    }
   },
   "plan": {
     "ACTIVE_PAID": "Paid plan",
@@ -309,9 +343,6 @@
     "slugInvalid": "2 to 50 lowercase letters, digits or dashes.",
     "adminName": "Admin's name",
     "adminEmail": "Admin's email",
-    "billingType": "Billing",
-    "paid": "Paid plan",
-    "poc": "POC",
     "plansUnread": "The plans couldn't be read. Reload the page to try again.",
     "plan": "Plan",
     "choosePlan": "Choose a plan",
@@ -319,56 +350,93 @@
     "voiceVolume": "Voice calls a business day",
     "planDefault": "The plan's default",
     "perDay": "{count} a day",
+    "perDayAbout": "About {count} a day",
     "quoting": "Asking for the price…",
     "quoteRefused": {
       "plan_gone": "That plan is no longer available. Choose another.",
-      "volume_invalid": "That volume isn't valid for this plan.",
-      "failed": "The price couldn't be read. Change the selection to ask again."
+      "interval_invalid": "This plan can’t be billed for that period. Choose the other.",
+      "trial_invalid": "The first charge date isn’t valid. Choose a day from today up to a year ahead.",
+      "credits_invalid": "Credits a month has to be a whole number from 1 to 1,000,000.",
+      "discount_invalid": "That discount isn’t valid. A percent is 1 to 100; a fixed amount is above 0 and below the charge.",
+      "discount_annual": "An annual charge covers the whole year, so its discount runs 12 months or forever.",
+      "not_chargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
+      "failed": "The price couldn’t be read. Change the selection to ask again.",
+      "tenant_gone": "This organization no longer exists.",
+      "in_dunning": "This organization has an unpaid charge. Collect it or cancel the plan before changing its billing.",
+      "before_paid_until": "They’ve already paid for longer. Choose a first charge date on or after the day they’re paid up to."
     },
     "quote": {
       "plan": "Plan",
       "total": "Recurring total",
       "per": "{amount} {interval, select, year {a year} other {a month}}",
       "credits": "Included credits",
-      "after": "After creating",
-      "pendingPayment": "Pending payment. The plan activates only once payment is confirmed.",
-      "notChargeable": "Payments in this plan's currency can't be taken yet. The tenant is created pending payment."
+      "chats": "Estimated chat conversations",
+      "chatsValue": "About {monthly} a month, {daily} a business day",
+      "notChargeable": "Payments in this plan’s currency can’t be taken yet, so the tenant can’t be created on it.",
+      "annual": "Annual discount",
+      "annualOff": "{percent}% off 12 months"
     },
-    "credits": "Credit budget",
+    "credits": "Credits a month",
     "creditsInvalid": "A whole number from 1 to 1,000,000.",
-    "expires": "Expires on",
-    "expiresPast": "The expiry has to be in the future.",
-    "domainsUnread": "The feature areas couldn't be read. Reload the page before creating a POC.",
-    "areas": "Feature areas",
-    "areasOff": "Anything not selected is switched off for this organization.",
-    "pocFree": "No charge and no renewal: no card is collected, and access stops when the credits run out or the expiry passes.",
     "note": "Internal note (optional)",
     "notePlaceholder": "Never shown to the customer",
     "cancel": "Close",
     "submit": "Create tenant",
     "yes": "Create it",
-    "confirmPaid": "{name} is created pending payment. {email} is emailed a setup link and a payment link.",
-    "confirmPaidNothing": "Nothing is charged here. The plan activates only once the customer pays.",
-    "confirmPoc": "{name} is created on a POC with {credits} credits, starting now. {email} is emailed a setup link. Nothing is ever charged.",
-    "donePaid": "{name} was created and is pending payment. No subscription is active and no credits were granted yet.",
-    "donePoc": "{name} was created on a POC. No charge and no renewal.",
     "setupIncomplete": "{name} was created, but its billing setup did not complete. No payment link was sent and nothing was charged. Repair it on the tenant's page; don't create it again.",
     "refusal": {
       "held": "Billing writes are off in this environment, because its billing is the live payment account. Nothing was created.",
       "slug_taken": "A tenant with this slug already exists. Choose another.",
       "invalid": "The platform refused a field. Check the name, slug and admin's email.",
-      "expiry_past": "The expiry has to be in the future.",
-      "unknown_domain": "A feature area is no longer offered. Reload the page.",
-      "invalid_billing": "That plan or volume can no longer be chosen. Choose again.",
       "forbidden": "The platform refused: this needs a platform administrator.",
-      "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again."
+      "failed": "The console couldn't confirm whether the tenant was created. Search the list before trying again.",
+      "poc_retired": "POCs are retired. Choose a plan."
     },
     "language": "Workspace language",
     "languageHint": "Its emails and its setup are in this language.",
     "languages": {
       "he": "עברית",
       "en": "English"
-    }
+    },
+    "interval": {
+      "label": "Billing",
+      "MONTHLY": "Monthly",
+      "ANNUAL": "Annual"
+    },
+    "creditsHint": "{plan}’s own: {credits, number} a month. Change it to give this organization another number.",
+    "trial": {
+      "days": "Trial days",
+      "firstCharge": "First charge",
+      "daysInvalid": "A whole number from 0 to {max}.",
+      "cardBy": "The organization needs to add a card by {date}. Without one, the AI stops that day.",
+      "none": "No trial: the first charge is today.",
+      "datePattern": "dd.mm.yyyy",
+      "dateInvalid": "Write a day from today to {last}.",
+      "pickDate": "Choose from the calendar"
+    },
+    "discount": {
+      "label": "Discount",
+      "none": "No discount",
+      "PERCENT": "Percent",
+      "FIXED": "Fixed amount",
+      "percentValue": "Percent off",
+      "fixedValue": "Amount off",
+      "for": "For",
+      "percentInvalid": "A whole number from 1 to 100.",
+      "fixedInvalid": "An amount above 0.",
+      "months": "{count, plural, one {1 month} other {# months}}",
+      "forever": "Forever"
+    },
+    "pays": {
+      "plain": "They pay {amount} {interval, select, year {a year} other {a month}}.",
+      "until": "They pay {amount} {interval, select, year {a year} other {a month}}, and the full {full} from the charge on {date}.",
+      "forever": "They pay {amount} {interval, select, year {a year} other {a month}}, with no end date."
+    },
+    "confirm": "Create {name} on {plan}, with a {days, plural, =0 {no-trial start} one {1-day trial} other {#-day trial}}? The first charge is on {date}, once a card is added.",
+    "confirmEmail": "{email} is emailed a setup link.",
+    "done": "{name} was created. Its trial has started.",
+    "keepPlan": "Keep the current plan",
+    "creditsKeepHint": "Leave empty for the plan’s own."
   },
   "edit": {
     "reason": "Reason (saved with the change)",
@@ -498,46 +566,16 @@
       }
     },
     "plan": {
-      "title": "Plan and credits",
-      "intro": "Changes here never charge and never create a payment.",
-      "refusedUpfront": "Refused, and why: a tenant Shopify bills (Shopify owns its billing), a tenant in dunning (a payment is being collected), and an end date that has passed (it would end access at once).",
-      "actionLabel": "What to change",
-      "actions": {
-        "change_plan": "Change plan",
-        "set_end_date": "Set end date",
-        "switch_to_poc": "Switch to POC",
-        "add_credits": "Add credits"
-      },
-      "plan": "Plan",
-      "choosePlan": "Choose a plan",
-      "chatVolume": "Chat volume",
-      "voiceVolume": "Voice volume",
-      "endsAt": "Access ends on",
-      "endsAtOptional": "Access ends on (leave empty to keep the current period's end)",
-      "endsPast": "The date has to be in the future.",
       "credits": "Credits",
       "creditsInvalid": "A whole number from 1 to {max}.",
-      "areas": "Feature areas",
-      "areasUnread": "The feature areas couldn't be read. Reload the page to try again.",
-      "plansUnread": "The plans couldn't be read. Reload the page to try again.",
       "what": {
-        "change_plan": "The tenant moves to {plan}, with no charge.",
-        "set_end_date": "The tenant's access ends on {date}, with no charge.",
-        "switch_to_poc": "The tenant becomes a POC: {credits, plural, one {# credit} other {# credits}} given, until {date}, with no charge.",
         "add_credits": "{credits, plural, one {# credit is} other {# credits are}} added to the tenant's balance, with no charge."
       },
-      "renewalOff": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically.",
-      "renewalOffKeep": "Automatic renewal is turned off: the tenant won't be charged or renewed automatically, and access ends when the current period ends.",
       "renewalUnchanged": "Renewal stays as it is.",
       "yes": "Apply, no charge",
       "done": {
-        "change_plan": "The plan was changed.",
-        "set_end_date": "The end date was set.",
-        "switch_to_poc": "The tenant is now a POC.",
         "add_credits": "The credits were added. Renewal stays as it is."
-      },
-      "doneRenewalOff": "Renewal is off: not charged or renewed automatically.",
-      "doneEnds": "Access ends on {date}."
+      }
     }
   },
   "support": {
@@ -922,5 +960,36 @@
       "client_id_in_use": "That client ID already belongs to another app here. Check you pasted this store’s app."
     },
     "notEmailed": "Saved, but the email didn’t go out. Use New link to send it again."
+  },
+  "terms": {
+    "title": "Billing terms",
+    "lead": "The plan, credits, a trial until the first charge date, and any discount.",
+    "open": "Edit billing",
+    "submit": "Save billing",
+    "yes": "Yes, save",
+    "effect": {
+      "starts": "They move onto {plan} with a trial. The first charge is on {date}, and a card is needed by then.",
+      "pauses": "No charge until {date}. Their plan keeps running, and charges start again that day.",
+      "replaces": "Their current trial is replaced. The first charge is on {date}, and a card is needed by then."
+    },
+    "effectToday": "No trial: the first charge is today.",
+    "confirmNotice": "Any plan change they had waiting is dropped.",
+    "done": "Saved. The first charge is on {date}.",
+    "refusal": {
+      "held": "Billing writes are off on this environment. Nothing was saved.",
+      "invalid": "Something in the form isn’t valid. Check the fields and try again.",
+      "forbidden": "You don’t have permission to change billing.",
+      "unreachable": "Billing couldn’t be reached. Nothing changed; try again in a minute."
+    },
+    "today": {
+      "mode": "Today",
+      "credits": "Credits",
+      "card": "Card",
+      "firstCharge": "First charge"
+    },
+    "grant": {
+      "title": "Add credits",
+      "lead": "One-off credits for the organization’s balance, with no charge. The plan and its renewal don’t change."
+    }
   }
 }

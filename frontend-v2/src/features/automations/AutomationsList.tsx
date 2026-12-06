@@ -16,6 +16,7 @@ import {
   ShoppingCart,
   Tag,
   UserPlus,
+  UserRoundCheck,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
@@ -23,7 +24,6 @@ import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { useEffect, useState, type MouseEvent } from 'react';
 
 import {
-  ISSUE_CODES,
   catalogNamed,
   triggerChannels,
   type Automation,
@@ -44,6 +44,7 @@ import { Link, useRouter } from '@/i18n/navigation';
 
 import { setLive } from './automation-actions';
 import { DeleteAutomation } from './DeleteAutomation';
+import { issueWords } from './issue-words';
 import { PauseSetupRoute } from './PauseSetupRoute';
 import { routeNames, shownName } from './shown-name';
 import { modLabel, shortcutsAllowed, withMod } from './shortcuts';
@@ -52,6 +53,7 @@ import styles from './Automations.module.css';
 const TRIGGER_ICON: Readonly<Record<TriggerType, LucideIcon>> = {
   message_received: MessageSquare,
   conversation_started: MessageSquarePlus,
+  ai_handover: UserRoundCheck,
   new_customer: UserPlus,
   message_from_ad: Megaphone,
   button_tapped: MousePointerClick,
@@ -365,12 +367,13 @@ function Row({
   };
 
   /** An issue in our words by its code; the route's own sentence only for a code we do not know. */
-  const issueText = (issue: Issue | null) =>
-    issue === null
-      ? t('cantGoLiveUnknown')
-      : (ISSUE_CODES as readonly string[]).includes(issue.code)
-        ? t(`issues.${issue.code}` as 'issues.no_steps')
-        : issue.message || t('cantGoLiveUnknown');
+  const issueText = (issue: Issue | null) => {
+    if (issue === null) return t('cantGoLiveUnknown');
+    const words = issueWords(issue);
+    return words
+      ? t(words.key as 'issues.no_steps', words.values)
+      : issue.message || t('cantGoLiveUnknown');
+  };
 
   const name = shownName(automation, routeNames(t));
   const lastRun = automation.stats.lastRunAt;

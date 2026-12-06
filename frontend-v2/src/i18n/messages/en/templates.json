@@ -81,5 +81,62 @@
       "label": "Last line",
       "why": "Added to every marketing message, so a customer can reply to stop them. It can't be removed."
     }
+  },
+  "metaSaid": "WhatsApp’s answer:",
+  "edit": {
+    "button": "Edit",
+    "title": "Edit template",
+    "line": "The name, the language and the number stay as they are.",
+    "save": "Save",
+    "draftNote": "A draft: saved here only.",
+    "reviewNote": "Saved on WhatsApp too, which reviews it again before it can be sent.",
+    "inReview": "WhatsApp is reviewing it. It can be edited once the review is done.",
+    "error": {
+      "missing": "The text is needed.",
+      "forbidden": "Only an admin can edit templates.",
+      "not_found": "This template is no longer here.",
+      "failed": "That didn’t go through. Try again.",
+      "in_review": "WhatsApp is reviewing it. It can be changed once the review is done.",
+      "no_number": "No connected WhatsApp number can reach WhatsApp for this. Connect one in Channels.",
+      "unreachable": "WhatsApp didn’t answer, so nothing changed. Try again in a moment."
+    }
+  },
+  "remove": {
+    "button": "Delete",
+    "askDraft": "Delete this draft?",
+    "askAtMeta": "Delete this template here and on WhatsApp?",
+    "yes": "Delete",
+    "keep": "Keep it",
+    "error": {
+      "missing": "That didn’t go through. Try again.",
+      "forbidden": "Only an admin can delete templates.",
+      "not_found": "This template is no longer here.",
+      "failed": "That didn’t go through. Try again.",
+      "in_review": "WhatsApp is reviewing it. It can be changed once the review is done.",
+      "no_number": "No connected WhatsApp number can reach WhatsApp for this. Connect one in Channels.",
+      "unreachable": "WhatsApp didn’t answer, so nothing changed. Try again in a moment."
+    }
+  },
+  "metaReason": {
+    "code": {
+      "ABUSIVE_CONTENT": "Meta flagged the content as abusive.",
+      "INCORRECT_CATEGORY": "The category doesn’t match the template’s content.",
+      "INVALID_FORMAT": "The template’s format isn’t valid, for example its variables or buttons.",
+      "PROMOTIONAL": "The content is promotional, which this kind of template can’t be.",
+      "SCAM": "Meta flagged the template as a possible scam.",
+      "TAG_CONTENT_MISMATCH": "The content doesn’t match the template’s type.",
+      "NONE": "Meta didn’t give a reason."
+    },
+    "state": {
+      "PAUSED": "Meta paused the template.",
+      "DISABLED": "Meta disabled the template.",
+      "FLAGGED": "Meta flagged the template for review."
+    },
+    "suggested": "Meta suggests the category {category}.",
+    "category": {
+      "MARKETING": "Marketing",
+      "UTILITY": "Utility",
+      "AUTHENTICATION": "Authentication"
+    }
   }
 }

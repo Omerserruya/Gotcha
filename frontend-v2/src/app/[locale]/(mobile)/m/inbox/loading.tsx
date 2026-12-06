@@ -1,6 +1,6 @@
 import { useTranslations } from 'next-intl';
 
-import { MobileListSkeleton } from '@/features/mobile/MobileSkeletons';
+import { PageLoader } from '@/design-system/primitives/loader/Loader';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { MobileBarStill } from '@/shell/mobile/MobileBarStill';
 
@@ -10,7 +10,7 @@ export default function Loading() {
   return (
     <div className={ui.screen} data-testid="mobile-inbox-loading">
       <MobileBarStill brand />
-      <MobileListSkeleton label={t('inbox')} search chips={6} rows={8} />
+      <PageLoader label={t('inbox')} />
     </div>
   );
 }

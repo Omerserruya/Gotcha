@@ -125,7 +125,7 @@ beforeEach(() => {
 
 describe('★★ authSchema, reduced to a form - scopes never leave the contract', () => {
   it('oauth is the schema’s flag, not authType: Airtable connects with a token', () => {
-    expect(hubspot.authSchema).toEqual({ oauth: true, fields: [] });
+    expect(hubspot.authSchema).toEqual({ oauth: true, fields: [], configFields: [] });
     expect(airtable.authSchema.oauth).toBe(false);
     expect(airtable.authSchema.fields.map((f) => f.key)).toEqual(['apiKey']);
   });
@@ -139,7 +139,17 @@ describe('★★ authSchema, reduced to a form - scopes never leave the contract
     expect(integrationSchema.parse({ id: 'x', slug: 'x', name: 'X' }).authSchema).toEqual({
       oauth: false,
       fields: [],
+      configFields: [],
     });
+    // A broken setting list is none, never the catalogue refused (Konimbo's configFields).
+    expect(
+      integrationSchema.parse({
+        id: 'x',
+        slug: 'x',
+        name: 'X',
+        authSchema: { configFields: [{ nope: 1 }] },
+      }).authSchema.configFields,
+    ).toEqual([]);
     expect(
       integrationSchema.parse({
         id: 'x',
@@ -222,11 +232,12 @@ describe('★★ 10 for a system that is not connected - its own screen', () => 
     connectIntegration.mockResolvedValue({ ok: true });
     await userEvent.click(screen.getByTestId('connect-submit'));
     expect(connectIntegration).toHaveBeenCalledTimes(1);
-    expect(connectIntegration).toHaveBeenCalledWith('bigcommerce', {
-      storeUrl: 'https://shop.example.com',
-      consumerKey: 'ck_1',
-      consumerSecret: 'cs_1',
-    });
+    expect(connectIntegration).toHaveBeenCalledWith(
+      'bigcommerce',
+      { storeUrl: 'https://shop.example.com', consumerKey: 'ck_1', consumerSecret: 'cs_1' },
+      // No settings beside the secrets in its catalogue entry.
+      {},
+    );
     expect(refresh).toHaveBeenCalled();
   });
 

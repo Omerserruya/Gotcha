@@ -80,6 +80,8 @@ async function boot(
     onDock?: (docked: boolean) => void;
     /** A host that completes Add to cart its own way (the web chat's store, W9c). */
     addToCart?: (line: any) => Promise<{ cartPage: string | null }>;
+    /** The server's word that a person has the conversation (on open). */
+    isHandedOver?: boolean;
   } = {},
 ): Promise<Harness> {
   const host = document.createElement("div");
@@ -89,7 +91,7 @@ async function boot(
 
   const post = vi.fn(async (path: string) => {
     if (path.endsWith("/conversation")) {
-      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: false, messages: options.messages ?? [] } };
+      return { data: { conversationId: "conv1", status: "OPEN", isHandedOver: options.isHandedOver ?? false, messages: options.messages ?? [] } };
     }
     if (path.endsWith("/cart/validate")) {
       // The server hands back the variant it is willing to stand behind.
@@ -685,6 +687,64 @@ describe("welcome state", () => {
       const banner = await press(h);
       expect(banner.getAttribute("data-kind")).toBe("info");
     });
+  });
+});
+
+// ─── Typing after a hand-over (Omer, 28.11) ─────────────────
+
+describe("★★ once a person has the conversation, nothing says the bot is typing", () => {
+  const dots = (h: Harness) => h.shadow.querySelector(".typ");
+  const status = (h: Harness) => (h.shadow.querySelector(".hd-st span:last-child") as HTMLElement).textContent;
+  const send = async (h: Harness, text: string) => {
+    (h.shadow.querySelector("textarea") as HTMLTextAreaElement).value = text;
+    h.shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const history = [
+    { id: "m1", direction: "INBOUND", body: "hi", messageType: "text", author: null, authorKind: "visitor", createdAt: "2026-11-28T17:00:00.000Z", commerce: null },
+    { id: "m2", direction: "OUTBOUND", body: "Hello!", messageType: "text", author: null, authorKind: "ai", createdAt: "2026-11-28T17:00:05.000Z", commerce: null },
+  ];
+
+  it("with the bot: a message draws the dots and \"Typing…\" (the control)", async () => {
+    const h = await boot({ messages: history });
+    await send(h, "one more question");
+    expect(dots(h)).not.toBeNull();
+    expect(status(h)).toBe("Typing…");
+  });
+
+  it("★★ after \"talk to a person\": the next message draws no dots and no \"Typing…\"", async () => {
+    const h = await boot({ messages: history });
+    const original = h.post.getMockImplementation()!;
+    h.post.mockImplementation((p: string, ...rest: unknown[]) =>
+      String(p).endsWith("/handoff") ? Promise.resolve({ data: { handedOver: true } }) : original(p, ...rest),
+    );
+    (h.shadow.querySelector(".lnk") as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 20));
+    await send(h, "are you there?");
+    expect(dots(h)).toBeNull();
+    expect(status(h)).toBe("Replies right away");
+  });
+
+  it("★★ a conversation the server says is with a person: no dots after a message", async () => {
+    const h = await boot({ messages: history, isHandedOver: true });
+    await send(h, "hello?");
+    expect(h.post.mock.calls.some(([p]) => String(p).endsWith("/message"))).toBe(true);
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
+  });
+
+  it("★★ the dots already showing go when a poll finds the conversation with a person", async () => {
+    const h = await boot({ messages: history });
+    // The poll after a send (1.5 s): the server says a person has it, with no new message.
+    h.fetchMock.mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ data: { conversationId: "conv1", status: "WAITING", isHandedOver: true, messages: [] } }),
+    }));
+    await send(h, "still there?");
+    expect(dots(h)).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(dots(h)).toBeNull();
+    expect(status(h)).not.toBe("Typing…");
   });
 });
 
@@ -1760,8 +1820,9 @@ describe("★★ design 7's panel (live widget L2)", () => {
   it("400 × min(680), radius 22, 96px up and 22px in, on #FBF8F3 - whatever corner radius was configured", async () => {
     const h = await boot({ appearance: { cornerRadius: 8 } });
     const sheet = sheetOf(h.shadow);
-    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:96px;right:22px;width:400px;");
-    expect(sheet).toContain("height:min(680px, calc(100vh - 120px));border-radius:22px;");
+    // 96px up and 22px in at the launcher's default place (--gotcha-*, 22px).
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);width:400px;");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;");
     expect(sheet).toContain(".panel[data-look='gotcha']{background:#FBF8F3;");
   });
 
@@ -1942,6 +2003,18 @@ describe("★★ design 7's docking (live widget L3)", () => {
   });
 });
 
+describe("★ the panel sits above the launcher, wherever the host put it (Omer, 2026-11-24)", () => {
+  it("both looks read --gotcha-bottom / --gotcha-side, with today's place as the fallback", async () => {
+    const { shadow } = await boot({ messages: [] });
+    const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
+    // The WhatsApp look (the base panel): 80px up and 16px in at the default 22.
+    expect(sheet).toContain("position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);right:max(0px, calc(var(--gotcha-side, 22px) - 6px));");
+    // Design 7: 96px up and 22px in at the default; a raised launcher shortens the panel.
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);");
+    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)))");
+  });
+});
+
 describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () => {
   const card = {
     id: "w1",
@@ -2000,6 +2073,73 @@ describe("★★ Add to cart on a web chat's store (live widget L6, W9c)", () =>
     await new Promise((r) => setTimeout(r, 20));
     const view = Array.from(shadow.querySelectorAll("a")).find((a) => a.textContent === "View cart")!;
     expect(view.getAttribute("href")).toBe("/cart");
+  });
+
+  describe("★★ an add that never answers says so (Teva Market, 2026-11-24)", () => {
+    const BUSY = "The store did not answer. Please try again in a moment.";
+
+    it("after 10 seconds: the store-did-not-answer line, and Add to cart can be pressed again", async () => {
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>(() => {}));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(9900);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        expect(addBtn(shadow).disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a validate that never answers: the same line", async () => {
+      const { shadow, post } = await boot({ messages: [card], addToCart: vi.fn() as any });
+      post.mockImplementation((p: string) =>
+        String(p).includes("/cart/validate") ? new Promise(() => {}) : Promise.resolve({ data: {} }),
+      );
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the store answers late: the card turns to added, never 'failed' over a line in the cart", async () => {
+      let answer: (v: { cartPage: string | null }) => void = () => {};
+      const addToCart = vi.fn(() => new Promise<{ cartPage: string | null }>((r) => { answer = r; }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(10100);
+        expect(shadow.querySelector(".cart-err")!.textContent).toBe(BUSY);
+        answer({ cartPage: null });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a quick add stays added: the deadline does not fire later", async () => {
+      const addToCart = vi.fn(async () => ({ cartPage: null }));
+      const { shadow } = await boot({ messages: [card], addToCart });
+      vi.useFakeTimers();
+      try {
+        addBtn(shadow).click();
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(shadow.querySelector(".cart-err")).toBeNull();
+        expect(shadow.textContent).toContain("Added to cart");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it.each([

@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -96,6 +96,7 @@ export function Composer({
   readonly variant?: 'phone';
 }) {
   const t = useTranslations('inbox.composer');
+  const format = useFormatter();
   const router = useRouter();
   const [text, setText] = useState('');
   /*
@@ -112,16 +113,27 @@ export function Composer({
     readonly conversationId: string;
     readonly serverMode: ReplyMode;
     readonly mode: ReplyMode;
+    readonly reason: WindowRefusal;
   } | null>(null);
-  const mode =
+  const refusedHere =
     refused !== null &&
     refused.conversationId === conversationId &&
     refused.serverMode === server.mode
-      ? refused.mode
-      : server.mode;
+      ? refused
+      : null;
+  const mode = refusedHere ? refusedHere.mode : server.mode;
+  /*
+   * ★ Instagram and Messenger (Backend 0e5dec6a): past the 24 hours a person
+   *   may still answer for 7 days, as a person; after those, nothing goes.
+   *   Said apart from the 24 hours, whose words name WhatsApp's rule.
+   */
+  const humanAgentOver = refusedHere
+    ? refusedHere.reason === 'human_agent_closed'
+    : server.reason === 'humanAgentExpired';
+  const asPersonUntil = mode === 'free' && server.reason === 'humanAgent' ? server.closesAt : null;
   const locked = mode !== 'free';
   const refuse = (reason: WindowRefusal) => {
-    setRefused({ conversationId, serverMode: server.mode, mode: modeOfRefusal(reason) });
+    setRefused({ conversationId, serverMode: server.mode, mode: modeOfRefusal(reason), reason });
     setResult(null);
   };
   const [picking, setPicking] = useState(false);
@@ -302,6 +314,12 @@ export function Composer({
       onSubmit={(event) => {
         event.preventDefault();
         if ((empty && file === null) || busy || conflict || locked) return;
+        /*
+         * ★ I1 (Omer, 01.12): an agent sends several in a row. Sent from the
+         *   field (Enter) or its own Send button, the field has the caret
+         *   again afterwards; sent while somewhere else, nothing is taken.
+         */
+        const refocus = event.currentTarget.contains(document.activeElement);
         setPending(true);
         void (async () => {
           try {
@@ -356,6 +374,7 @@ export function Composer({
             setResult({ ok: false, reason: 'failed' });
           } finally {
             setPending(false);
+            if (refocus) requestAnimationFrame(() => body.current?.focus());
           }
         })();
       }}
@@ -421,7 +440,7 @@ export function Composer({
       ) : mode === 'closed' ? (
         <div className={styles.composerWindow} data-testid="composer-window">
           <p className={styles.composerNote} data-testid="composer-window-closed">
-            {t('window.closed')}
+            {humanAgentOver ? t('window.closedHumanAgent') : t('window.closed')}
           </p>
           {resolved ? null : (
             <button
@@ -452,6 +471,23 @@ export function Composer({
           {soon.unit === 'hours'
             ? t('window.closesInHours', { count: soon.count })
             : t('window.closesInMinutes', { count: soon.count })}
+        </p>
+      ) : asPersonUntil && minute !== null ? (
+        /*
+          ★ Only after the first minute is read (the client): a date written on
+            the server and again in the browser can differ (ICU), and React
+            refuses the page for it.
+        */
+        <p className={styles.composerSoon} data-testid="composer-human-agent">
+          {t('window.humanAgent', {
+            until: format.dateTime(new Date(asPersonUntil), {
+              day: 'numeric',
+              month: 'long',
+              hour: '2-digit',
+              minute: '2-digit',
+              hourCycle: 'h23',
+            }),
+          })}
         </p>
       ) : null}
 
@@ -508,7 +544,13 @@ export function Composer({
         data-testid="composer-body"
         value={text}
         rows={1}
-        disabled={busy || locked}
+        /*
+          ★ Read-only while sending, never disabled: a disabled field drops the
+            focus to the page, and the agent had to click back in (I1).
+        */
+        readOnly={busy}
+        aria-busy={busy || undefined}
+        disabled={locked}
         /*
           ★ The phone's pill has no room for the channel chip, so with two
             numbers the empty field says which one this goes out from.
@@ -845,7 +887,9 @@ function writeDraft(conversationId: string, text: string): void {
 const noSubscription = () => () => {};
 
 function isWindowRefusal(reason: string): reason is WindowRefusal {
-  return reason === 'template_required' || reason === 'window_closed';
+  return (
+    reason === 'template_required' || reason === 'window_closed' || reason === 'human_agent_closed'
+  );
 }
 
 /* A minute clock for "closes in ...": the snapshot changes once a minute. */

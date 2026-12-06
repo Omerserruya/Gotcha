@@ -258,13 +258,17 @@ describe("mixed Hebrew and Latin content", () => {
     });
     const bubble = bubbles(h.shadow)[0];
     expect(bubble.getAttribute("dir")).toBe("rtl");
+    // Since 29.11 the link opens (Omer): an anchor in its own isolate, said
+    // as host and path, with the href exactly as written.
     const isolates = Array.from(bubble.querySelectorAll("bdi"));
     expect(isolates).toHaveLength(1);
-    expect(isolates[0].textContent).toBe(`https://${SHOP}/products/cloud-pro`);
-    expect(isolates[0].getAttribute("dir")).toBe("ltr");
-    // The visible text is unchanged - isolation is presentation, never
-    // an edit to what the shopper or the assistant actually wrote.
-    expect(bubble.textContent).toBe(`הנה הקישור https://${SHOP}/products/cloud-pro ותודה`);
+    const a = isolates[0].querySelector("a") as HTMLAnchorElement;
+    expect(a.getAttribute("href")).toBe(`https://${SHOP}/products/cloud-pro`);
+    expect(a.getAttribute("dir")).toBe("ltr");
+    expect(isolates[0].textContent).toBe(a.textContent);
+    expect(a.textContent!.startsWith(`${SHOP}/products/`)).toBe(true);
+    // The Hebrew around it is unchanged and keeps its order.
+    expect(bubble.textContent).toBe(`הנה הקישור ${a.textContent} ותודה`);
   });
 
   it("prices and part codes inside Hebrew are isolated", async () => {

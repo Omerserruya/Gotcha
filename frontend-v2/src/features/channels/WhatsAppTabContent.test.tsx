@@ -35,6 +35,8 @@ const required = vi.hoisted(() => ({
   requiredForConnected: vi.fn(),
 }));
 vi.mock('./required-templates-actions', () => required);
+/* ★ I4's write is a spy too. */
+vi.mock('./reopen-template-actions', () => ({ setReopenTemplate: vi.fn() }));
 
 const render = (node: ReactElement) =>
   rtlRender(
@@ -114,7 +116,8 @@ describe('★★ 13b · Templates', () => {
       expect(screen.getByTestId('tab-required')).toHaveTextContent('Required templates');
       expect(screen.getByTestId('required-state-reopen-en')).toHaveTextContent('Rejected');
       expect(screen.getByTestId('required-reason-reopen-en')).toHaveTextContent(
-        "Meta's reason: [PAUSED] Low quality",
+        // The bracketed Meta state in words; Meta's own text after it, as written.
+        "Meta's reason: Meta paused the template. Low quality",
       );
       expect(screen.getByTestId('required-body-reopen-en')).toHaveValue('Hi {{1}}');
       expect(screen.getByTestId('required-outreach-followup-en')).toHaveAttribute(
@@ -377,5 +380,59 @@ describe('★★ 13b · Private contacts are per WhatsApp number (Backend, 2026-
     expect(screen.getByTestId('contact-add-problem')).toHaveTextContent(
       "That WhatsApp number isn't connected here any more",
     );
+  });
+});
+
+describe('★★ I4 · the template that reopens a conversation, per number', () => {
+  const tpl = (over: Record<string, unknown>) =>
+    templateSchema.parse({
+      id: 't',
+      name: 'n',
+      body: 'Hi',
+      channel: 'WHATSAPP',
+      status: 'APPROVED',
+      category: 'UTILITY',
+      ...over,
+    });
+  const list = [
+    tpl({ id: 'a1', name: 'welcome_back', channelAccountId: 'wa1' }),
+    tpl({ id: 'b1', name: 'second_number', channelAccountId: 'wa2' }),
+  ];
+
+  it('★★ each number named, with only its own templates to choose from', async () => {
+    render(
+      await TemplatesTab({
+        templates: list,
+        reopen: [
+          { channelAccountId: 'wa1', label: '+972 50 000 0001', saved: null },
+          { channelAccountId: 'wa2', label: '+972 50 000 0002', saved: 'b1' },
+        ],
+      }),
+    );
+    const section = screen.getByTestId('tab-reopen');
+    expect(section).toHaveTextContent(channels.whatsapp.reopen.title);
+    const one = screen.getByTestId('reopen-select-wa1') as HTMLSelectElement;
+    const two = screen.getByTestId('reopen-select-wa2') as HTMLSelectElement;
+    expect(Array.from(one.options).map((o) => o.textContent)).toEqual([
+      channels.whatsapp.reopen.default,
+      'welcome_back',
+    ]);
+    expect(two.value).toBe('b1');
+    expect(section).toHaveTextContent('+972 50 000 0002');
+  });
+
+  it('★★ no number the server says it for (an older backend): no section', async () => {
+    render(await TemplatesTab({ templates: list, reopen: [] }));
+    expect(screen.queryByTestId('tab-reopen')).toBeNull();
+  });
+
+  it('★ templates unread: no section rather than "none yet"', async () => {
+    render(
+      await TemplatesTab({
+        templates: null,
+        reopen: [{ channelAccountId: 'wa1', label: null, saved: null }],
+      }),
+    );
+    expect(screen.queryByTestId('tab-reopen')).toBeNull();
   });
 });

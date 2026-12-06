@@ -9,6 +9,7 @@ import { openCheckout } from './actions';
 import { checkoutPagePath } from './checkout-pages';
 import { CheckoutFrame } from './CheckoutFrame';
 import { CheckoutUnavailable } from './CheckoutUnavailable';
+import { CenteredLoader } from '@/design-system/primitives/loader/Loader';
 
 /**
  * The emailed link (`/checkout?ref=&token=`): take the token out of the
@@ -52,5 +53,9 @@ export function CheckoutOpen({
   }, [reference, token, router]);
 
   if (gone) return <CheckoutUnavailable />;
-  return <CheckoutFrame title={t('title')} lead={t('lead')} testid="checkout-opening" />;
+  return (
+    <CheckoutFrame title={t('title')} lead={t('lead')} testid="checkout-opening">
+      <CenteredLoader size={48} minHeight={96} label={t('title')} />
+    </CheckoutFrame>
+  );
 }

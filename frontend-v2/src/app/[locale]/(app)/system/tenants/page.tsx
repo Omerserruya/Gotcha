@@ -32,7 +32,7 @@ export default async function Page({
   return (
     <SettingsSection title={t('title')} description={t('description')}>
       <DeletedNotice />
-      <CreateTenant plans={options.plans} domains={options.domains} />
+      <CreateTenant plans={options.plans} />
       <TenantSearch search={search} />
       {list.ok ? (
         <TenantsTable

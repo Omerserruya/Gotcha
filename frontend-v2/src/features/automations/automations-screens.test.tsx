@@ -1777,3 +1777,174 @@ describe('★★ the route onboarding wrote: a normal automation, said as made a
     expect(screen.getByTestId('new-automation-name')).toHaveValue('New conversation');
   });
 });
+
+describe('★★ when the AI employee hands over to a person (Omer, 2026-11-26)', () => {
+  const draftOf = (trigger: Record<string, unknown>, nodes: unknown[], edges: unknown[] = []) =>
+    automation({
+      status: 'draft',
+      trigger,
+      nodes,
+      edges,
+      stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+    });
+  const show = (a: Automation) =>
+    wrap(
+      <Builder
+        automation={a}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{
+          employees: [
+            { id: 'e1', name: 'Shira' },
+            { id: 'e2', name: 'Noa' },
+          ],
+          teams: [{ id: 'd1', name: 'Support' }],
+          members: [{ id: 'u1', name: 'Tzipi' }],
+          skills: [],
+          templates: [],
+          numbers: [{ id: 'ca1', name: 'Support line' }],
+        }}
+      />,
+    );
+  const trigger = [{ id: 't', type: 'automation_trigger', data: {} }];
+
+  it('★★ the trigger: any channel, number and employee unless chosen; each choice is kept', () => {
+    show(draftOf({ type: 'ai_handover', config: {} }, trigger));
+    fireEvent.click(screen.getByTestId('node-t'));
+    expect(screen.getByTestId('inspector-channel-WHATSAPP')).not.toBeChecked();
+    expect(screen.getByTestId('inspector-channel-WEBCHAT')).toBeInTheDocument();
+    expect(screen.getByText('None chosen: any number')).toBeInTheDocument();
+    expect(screen.getByText('None chosen: any employee')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('inspector-handover-number'), { target: { value: 'ca1' } });
+    expect(screen.getByTestId('inspector-handover-number')).toHaveValue('ca1');
+    fireEvent.click(screen.getByTestId('inspector-handover-employee-e2'));
+    expect(screen.getByTestId('inspector-handover-employee-e2')).toBeChecked();
+    expect(screen.getByTestId('inspector-handover-employee-e1')).not.toBeChecked();
+    expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
+  });
+
+  it('★★ a message sent as the assigned person: why it may not go, the two names, and the preview', () => {
+    show(
+      draftOf({ type: 'ai_handover', config: {} }, [
+        ...trigger,
+        { id: 'm', type: 'send_message_text', data: { text: 'Hi, I’m' } },
+      ]),
+    );
+    fireEvent.click(screen.getByTestId('node-m'));
+    expect(screen.getByTestId('inspector-sent-as-flow')).toBeChecked();
+    expect(screen.queryByTestId('inspector-sent-as-hint')).toBeNull();
+    fireEvent.click(screen.getByTestId('inspector-sent-as-assignee'));
+    expect(screen.getByTestId('inspector-sent-as-assignee')).toBeChecked();
+    expect(screen.getByTestId('inspector-sent-as-hint')).toHaveTextContent(
+      'Sent only when the conversation went to a specific person',
+    );
+    fireEvent.click(screen.getByTestId('inspector-insert-agent'));
+    expect(screen.getByTestId('inspector-text')).toHaveValue('Hi, I’m {agent_name}');
+    fireEvent.click(screen.getByTestId('inspector-insert-business'));
+    expect(screen.getByTestId('inspector-text')).toHaveValue(
+      'Hi, I’m {agent_name} {business_name}',
+    );
+    expect(screen.getByTestId('inspector-assignee-preview')).toHaveTextContent(
+      'Hi, I’m Dana Your business',
+    );
+    // Back to the automation: the option leaves nothing behind.
+    fireEvent.click(screen.getByTestId('inspector-sent-as-flow'));
+    expect(screen.queryByTestId('inspector-assignee-preview')).toBeNull();
+  });
+
+  it('★ notify: "also the person who got the conversation" is a choice of its own', () => {
+    show(
+      draftOf({ type: 'ai_handover', config: {} }, [
+        ...trigger,
+        { id: 'n', type: 'notify_team', data: { message: 'New hand-over' } },
+      ]),
+    );
+    fireEvent.click(screen.getByTestId('node-n'));
+    expect(screen.getByTestId('inspector-notify-assignee')).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('inspector-notify-assignee'));
+    expect(screen.getByTestId('inspector-notify-assignee')).toBeChecked();
+  });
+});
+
+describe('★★ "המשך בוואטסאפ" in the inspector (Omer, 2026-11-27)', () => {
+  const draft = (data: Record<string, unknown>) =>
+    automation({
+      status: 'draft',
+      trigger: { type: 'conversation_started', config: { channels: ['WEBCHAT'] } },
+      nodes: [
+        { id: 't', type: 'automation_trigger', data: {} },
+        { id: 'w', type: 'continue_on_whatsapp', data },
+      ],
+      edges: [{ id: 'e', source: 't', target: 'w', sourceHandle: null }],
+      stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+    });
+  const show = (data: Record<string, unknown>) =>
+    wrap(
+      <Builder
+        automation={draft(data)}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{ employees: [], teams: [], members: [], skills: [], templates: [] }}
+      />,
+    );
+
+  it('how it continues: the number by default, a code when chosen, and what follows it', () => {
+    show({ mode: 'phone' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    expect(screen.getByTestId('inspector-wa-mode-phone')).toBeChecked();
+    fireEvent.click(screen.getByTestId('inspector-wa-mode-code'));
+    expect(screen.getByTestId('inspector-wa-mode-code')).toBeChecked();
+    expect(screen.getByTestId('builder-unsaved')).toBeInTheDocument();
+    // Code keeps the run in the website chat (Backend 8d8efa43): the link, not a template.
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('stays in the website chat');
+  });
+
+  it('its two named exits are on the canvas', () => {
+    show({ mode: 'phone' });
+    expect(screen.getByTestId('add-w-no_number')).toBeInTheDocument();
+    expect(screen.getByTestId('add-w-failed')).toBeInTheDocument();
+  });
+});
+
+describe('★ "המשך בוואטסאפ": Backend 8d8efa43 (the number’s variable, what follows by mode)', () => {
+  const show = (data: Record<string, unknown>) =>
+    wrap(
+      <Builder
+        automation={automation({
+          status: 'draft',
+          trigger: { type: 'conversation_started', config: { channels: ['WEBCHAT'] } },
+          nodes: [
+            { id: 't', type: 'automation_trigger', data: {} },
+            { id: 'w', type: 'continue_on_whatsapp', data },
+          ],
+          edges: [{ id: 'e', source: 't', target: 'w', sourceHandle: null }],
+          stats: { runsThisWeek: 0, lastRunAt: null, lastRunStatus: null },
+        })}
+        catalog={catalog(false)}
+        stats={{}}
+        webhook={null}
+        choices={{ employees: [], teams: [], members: [], skills: [], templates: [] }}
+      />,
+    );
+
+  it('phone: the variable, "phone" when unset, written as typed; only a template after it', () => {
+    show({ mode: 'phone' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    const field = screen.getByTestId('inspector-wa-phone-variable');
+    expect(field).toHaveValue('phone');
+    fireEvent.change(field, { target: { value: 'mobile' } });
+    expect(screen.getByTestId('inspector-wa-phone-variable')).toHaveValue('mobile');
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent(
+      'can only be an approved template',
+    );
+  });
+
+  it('code: no variable; the run stays in the website chat, with {{whatsapp_link}}', () => {
+    show({ mode: 'code' });
+    fireEvent.click(screen.getByTestId('node-w'));
+    expect(screen.queryByTestId('inspector-wa-phone-variable')).toBeNull();
+    expect(screen.getByTestId('inspector-wa-next')).toHaveTextContent('{{whatsapp_link}}');
+  });
+});

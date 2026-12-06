@@ -8,6 +8,7 @@ import {
   TemplateTable,
   WorthKnowing,
 } from '@/features/outreach/TemplateList';
+import { TemplateEditForm } from '@/features/outreach/TemplateEditForm';
 
 const loadTemplates = vi.hoisted(() => vi.fn());
 vi.mock('@/features/outreach/load-templates', () => ({ loadTemplates }));
@@ -28,9 +29,9 @@ const find = <T,>(tree: ReactNode, type: unknown): T | null => {
   return found;
 };
 
-const page = async (template?: string) => {
+const page = async (template?: string, extra: Record<string, string> = {}) => {
   const { default: Page } = await import('./page');
-  return Page({ searchParams: Promise.resolve(template ? { template } : {}) });
+  return Page({ searchParams: Promise.resolve({ ...(template ? { template } : {}), ...extra }) });
 };
 
 const row = (id: string, name: string) => templateSchema.parse({ id, name, status: 'APPROVED' });
@@ -60,5 +61,26 @@ describe('★★ 05c - the table, the preview, the rejection, worth knowing', ()
     expect(find<{ groups: unknown }>(tree, TemplateTable)?.groups).toBeNull();
     expect(find<{ group: unknown }>(tree, TemplatePreview)?.group).toBeNull();
     expect(find(tree, WorthKnowing)).not.toBeNull();
+  });
+});
+
+describe("★★ I5: ?editing=1 opens the shown template's edit drawer", () => {
+  it('★★ the template shown is the one edited', async () => {
+    loadTemplates.mockResolvedValue({ templates: [row('a', 'One'), row('b', 'Two')], total: 2 });
+    const tree = await page('b', { editing: '1' });
+    expect(find<{ template: { id: string } }>(tree, TemplateEditForm)?.template.id).toBe('b');
+  });
+
+  it('★ without it, no drawer', async () => {
+    loadTemplates.mockResolvedValue({ templates: [row('a', 'One')], total: 1 });
+    expect(find(await page('a'), TemplateEditForm)).toBeNull();
+  });
+
+  it('★★ never for one Meta is reviewing: Meta takes no edit then', async () => {
+    loadTemplates.mockResolvedValue({
+      templates: [templateSchema.parse({ id: 'p', name: 'P', status: 'PENDING_APPROVAL' })],
+      total: 1,
+    });
+    expect(find(await page('p', { editing: '1' }), TemplateEditForm)).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +30,16 @@ const startFlow = vi.hoisted(() =>
 const submitStage = vi.hoisted(() => vi.fn());
 /** The provider's origin: `null` is the product's proxy build, which offers no outside sign-in. */
 const providerOrigin = vi.hoisted(() => vi.fn<() => string | null>());
-vi.mock('@/api/client/flow-executor', () => ({ startFlow, submitStage, providerOrigin }));
+/** Who the provider already holds in this browser; nobody unless a test says so. */
+const providerSession = vi.hoisted(() => vi.fn());
+const endProviderSession = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+vi.mock('@/api/client/flow-executor', () => ({
+  startFlow,
+  submitStage,
+  providerOrigin,
+  providerSession,
+  endProviderSession,
+}));
 
 /** The Google source exactly as auth-dev served it (2026-11-22). */
 const GOOGLE_SOURCE = {
@@ -93,6 +102,8 @@ beforeEach(() => {
   window.sessionStorage.clear();
   startFlow.mockReset().mockResolvedValue(identify());
   submitStage.mockReset().mockResolvedValue({ ok: true, step: staySignedIn() });
+  providerSession.mockReset().mockResolvedValue({ signedIn: false });
+  endProviderSession.mockReset().mockResolvedValue(true);
 });
 
 describe('⚠⚠ the password goes to the executor and nowhere else', () => {
@@ -289,6 +300,25 @@ describe('★★ "keep me signed in" is a real answer to a required field', () =
     await waitFor(() => expect(submitStage).toHaveBeenLastCalledWith({ remember_me: false }));
   });
 
+  it('★ a password sign-in answers with its own checkbox, never an answer kept for Google', async () => {
+    // A Google press on 00a kept "no"; this person then signed in with a password.
+    window.sessionStorage.setItem('gotcha.signIn.remember', '0');
+    submitStage
+      .mockResolvedValueOnce({ ok: true, step: staySignedIn() })
+      .mockResolvedValue({ ok: true, step: { kind: 'done', idpPath: '/' } });
+    const user = userEvent.setup();
+    show();
+    await user.type(await screen.findByTestId('email'), 'a@b.c');
+    await user.type(screen.getByTestId('password'), 'x');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    const answers = submitStage.mock.calls
+      .map(([body]) => body as Record<string, unknown>)
+      .filter((body) => 'remember_me' in body);
+    expect(answers).toEqual([{ remember_me: true }]);
+    window.sessionStorage.removeItem('gotcha.signIn.remember');
+  });
+
   it('★★ does not promise a number of days that nothing here enforces', async () => {
     /*
      * The design's label says "for 30 days". Whether `false` shortens the session
@@ -470,6 +500,18 @@ describe('★★ one way in - unless the stage offers Google (Omer, 2026-11-22)'
     expect(screen.queryByTestId('google-sign-in')).toBeNull();
   });
 
+  it('⚠⚠ draws no Google when told not to offer it (inside the app)', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} offerGoogle={false} />
+      </NextIntlClientProvider>,
+    );
+    await screen.findByTestId('sign-in-form');
+    expect(screen.queryByTestId('google-sign-in')).toBeNull();
+    expect(screen.queryByText('or')).toBeNull();
+  });
+
   it('★★ pressing Google keeps the "stay signed in" answer for the trip, and says it is leaving', async () => {
     startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
     show();
@@ -641,11 +683,171 @@ describe('★★ ?google=start: the press already happened on the setup page', (
     expect(assign).toHaveBeenCalledTimes(1);
   });
 
+  it('⚠⚠ not offered (inside the app): it never leaves for Google, whatever the query says', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel
+          handOverHref={HANDOVER}
+          recoverPath={RECOVER}
+          followGoogle
+          offerGoogle={false}
+        />
+      </NextIntlClientProvider>,
+    );
+    await screen.findByTestId('sign-in-form');
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it('⚠⚠ with no Google offered, it does nothing but show the form', async () => {
     startFlow.mockResolvedValue(identify());
     following();
     await screen.findByTestId('sign-in-form');
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('★★ somebody the provider already holds (Binyamina Market, 2026-11-25)', () => {
+  const GOOGLE = `${PROVIDER}/source/oauth/login/google/`;
+  const HELD = { signedIn: true, email: 'dana@teva.example' };
+
+  it('nobody held: the ordinary panel, and no sign-out', async () => {
+    show();
+    expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-held')).toBeNull();
+    expect(endProviderSession).not.toHaveBeenCalled();
+  });
+
+  it('★★ held: says who, before any form or Google button', async () => {
+    providerSession.mockResolvedValue(HELD);
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    show();
+    const card = await screen.findByTestId('sign-in-held');
+    expect(card).toHaveTextContent('You’re already signed in as dana@teva.example');
+    expect(screen.getByTestId('sign-in-held-email')).toHaveAttribute('dir', 'ltr');
+    expect(screen.queryByTestId('sign-in-form')).toBeNull();
+    expect(screen.queryByTestId('google-sign-in')).toBeNull();
+  });
+
+  it('★ Continue: the ordinary hand-over, which finishes as that person', async () => {
+    providerSession.mockResolvedValue(HELD);
+    show();
+    await userEvent.click(await screen.findByTestId('sign-in-held-continue'));
+    expect(assign).toHaveBeenCalledWith(HANDOVER);
+    expect(endProviderSession).not.toHaveBeenCalled();
+  });
+
+  it('★★ sign out and use another account: the session ends, then a fresh flow and the form', async () => {
+    providerSession.mockResolvedValue(HELD);
+    show();
+    await screen.findByTestId('sign-in-held');
+    expect(startFlow).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByTestId('sign-in-held-other'));
+    expect(endProviderSession).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument();
+    expect(startFlow).toHaveBeenCalledTimes(2);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('⚠⚠ a session that will not end: says so, keeps the card, goes nowhere', async () => {
+    providerSession.mockResolvedValue(HELD);
+    endProviderSession.mockResolvedValue(false);
+    show();
+    await userEvent.click(await screen.findByTestId('sign-in-held-other'));
+    expect(await screen.findByTestId('sign-in-problem')).toHaveTextContent(
+      'We couldn’t sign the other account out. Please try again.',
+    );
+    expect(screen.getByTestId('sign-in-held')).toBeInTheDocument();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('★★ Google, nobody held at the press: straight to Google', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    show();
+    await screen.findByTestId('sign-in-form');
+    await userEvent.click(screen.getByTestId('google-sign-in'));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(GOOGLE));
+    expect(endProviderSession).not.toHaveBeenCalled();
+  });
+
+  it('★★ Google, a session appeared since the panel loaded: ended first, then Google', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    show();
+    await screen.findByTestId('sign-in-form');
+    providerSession.mockResolvedValue(HELD);
+    await userEvent.click(screen.getByTestId('google-sign-in'));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(GOOGLE));
+    expect(endProviderSession).toHaveBeenCalledTimes(1);
+    expect(endProviderSession.mock.invocationCallOrder[0]).toBeLessThan(
+      assign.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('★ Google, the provider could not be read at the press: ended first all the same', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    show();
+    await screen.findByTestId('sign-in-form');
+    providerSession.mockResolvedValue({ signedIn: 'unknown' });
+    await userEvent.click(screen.getByTestId('google-sign-in'));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(GOOGLE));
+    expect(endProviderSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('⚠⚠ Google, a session that will not end: an error, never Authentik’s refusal page', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    show();
+    await screen.findByTestId('sign-in-form');
+    providerSession.mockResolvedValue(HELD);
+    endProviderSession.mockResolvedValue(false);
+    await userEvent.click(screen.getByTestId('google-sign-in'));
+    expect(await screen.findByTestId('sign-in-problem')).toHaveTextContent(
+      'We couldn’t sign the other account out.',
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByTestId('google-sign-in')).toHaveTextContent('Continue with Google');
+  });
+
+  it('★★ ?google=start with a held session: no card, ended first, then Google', async () => {
+    providerSession.mockResolvedValue(HELD);
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} followGoogle />
+      </NextIntlClientProvider>,
+    );
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(GOOGLE));
+    expect(endProviderSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('sign-in-held')).toBeNull();
+  });
+
+  it('⚠⚠ ?google=start, a session that will not end: an error and no trip', async () => {
+    providerSession.mockResolvedValue(HELD);
+    endProviderSession.mockResolvedValue(false);
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} followGoogle />
+      </NextIntlClientProvider>,
+    );
+    expect(await screen.findByTestId('sign-in-problem')).toHaveTextContent(
+      'We couldn’t sign the other account out.',
+    );
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('★ back from Google (resuming the source flow): the provider is not asked', async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel
+          handOverHref={HANDOVER}
+          recoverPath={RECOVER}
+          flow="default-source-authentication"
+          flowQuery="state=abc&code=xyz"
+        />
+      </NextIntlClientProvider>,
+    );
+    await waitFor(() => expect(startFlow).toHaveBeenCalled());
+    expect(providerSession).not.toHaveBeenCalled();
   });
 });
 
@@ -899,4 +1101,343 @@ describe('★ recovery’s stages, named since password reset screen two, still 
       expect(screen.queryByTestId('sign-in-form')).toBeNull();
     },
   );
+});
+
+describe('★★ Google inside the app: a button that runs the phone’s auth browser (2026-11-24)', () => {
+  const native = (onGoogle: () => Promise<'signed_in' | 'cancelled' | 'failed' | 'stalled'>) =>
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel
+          handOverHref={HANDOVER}
+          recoverPath={RECOVER}
+          offerGoogle={false}
+          onGoogle={onGoogle}
+        />
+      </NextIntlClientProvider>,
+    );
+
+  it('★★ a BUTTON, not a link, when the stage offers Google', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    native(vi.fn());
+    const google = await screen.findByTestId('google-sign-in');
+    expect(google.tagName).toBe('BUTTON');
+    expect(google).not.toHaveAttribute('href');
+    expect(google).toHaveTextContent('Continue with Google');
+  });
+
+  it('⚠⚠ the stage offers no Google: no button, whatever the app can do', async () => {
+    startFlow.mockResolvedValue(identify());
+    native(vi.fn());
+    await screen.findByTestId('sign-in-form');
+    expect(screen.queryByTestId('google-sign-in')).toBeNull();
+  });
+
+  it('★★ pressed: says it is leaving, runs the trip, and leaves the navigation to the root', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    const onGoogle = vi.fn(async () => 'signed_in' as const);
+    native(onGoogle);
+    await userEvent.click(await screen.findByTestId('google-sign-in'));
+    expect(onGoogle).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('google-sign-in')).toHaveTextContent('Taking you to Google…');
+    expect(screen.queryByTestId('sign-in-problem')).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cancelled', messages.google.cancelled],
+    ['failed', messages.google.failed],
+    ['stalled', messages.google.stalled],
+  ] as const)('★ %s: the button is back, with the existing line', async (outcome, line) => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    native(async () => outcome);
+    await userEvent.click(await screen.findByTestId('google-sign-in'));
+    expect(await screen.findByTestId('sign-in-problem')).toHaveTextContent(line);
+    expect(screen.getByTestId('google-sign-in')).toHaveTextContent('Continue with Google');
+    expect(screen.getByTestId('google-sign-in')).toBeEnabled();
+  });
+
+  it('★★ a held provider session is ended BEFORE the app’s trip (Mobile-Team, 2026-11-25)', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    const onGoogle = vi.fn(async () => 'signed_in' as const);
+    native(onGoogle);
+    const google = await screen.findByTestId('google-sign-in');
+    providerSession.mockResolvedValue({ signedIn: true, email: 'dana@teva.example' });
+    await userEvent.click(google);
+    await waitFor(() => expect(onGoogle).toHaveBeenCalledTimes(1));
+    expect(endProviderSession).toHaveBeenCalledTimes(1);
+    expect(endProviderSession.mock.invocationCallOrder[0]).toBeLessThan(
+      onGoogle.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('⚠⚠ a held session that will not end: the error, and the app’s trip never starts', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    const onGoogle = vi.fn(async () => 'signed_in' as const);
+    native(onGoogle);
+    const google = await screen.findByTestId('google-sign-in');
+    providerSession.mockResolvedValue({ signedIn: true, email: 'dana@teva.example' });
+    endProviderSession.mockResolvedValue(false);
+    await userEvent.click(google);
+    expect(await screen.findByTestId('sign-in-problem')).toHaveTextContent(
+      'We couldn’t sign the other account out.',
+    );
+    expect(onGoogle).not.toHaveBeenCalled();
+    expect(screen.getByTestId('google-sign-in')).toBeEnabled();
+  });
+
+  it('⚠⚠ ?google=start never follows a link inside the app', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel
+          handOverHref={HANDOVER}
+          recoverPath={RECOVER}
+          followGoogle
+          offerGoogle={false}
+          onGoogle={vi.fn()}
+        />
+      </NextIntlClientProvider>,
+    );
+    await screen.findByTestId('google-sign-in');
+    expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('★★ a Google leg draws "Connecting with Google…", never the form (Omer, 29.11)', () => {
+  /*
+   * Prod, 29.11: `?google=start` drew the form for about 1 s before Google,
+   * and the `?flow=` resume for about 2 s, then through the hand-over.
+   */
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const connecting = () => screen.queryByTestId('google-connecting');
+  const form = () => screen.queryByTestId('sign-in-form');
+  const following = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} followGoogle />
+      </NextIntlClientProvider>,
+    );
+  const resumed = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel
+          handOverHref={HANDOVER}
+          recoverPath={RECOVER}
+          flow="default-source-authentication"
+          flowQuery="state=abc&code=xyz"
+        />
+      </NextIntlClientProvider>,
+    );
+
+  it('★★ ?google=start: connecting from the first paint, through the stage, to Google', async () => {
+    const first = deferred<FlowStep | null>();
+    const session = deferred<{ signedIn: false }>();
+    startFlow.mockReturnValue(first.promise);
+    providerSession.mockReturnValue(session.promise);
+    following();
+    expect(connecting()).toHaveTextContent('Connecting with Google…');
+    expect(form()).toBeNull();
+    // The stage with Google lands; the held-session check is still running.
+    first.resolve(identify({ sources: [GOOGLE_SOURCE] }));
+    await waitFor(() => expect(providerSession).toHaveBeenCalled());
+    expect(connecting()).not.toBeNull();
+    expect(form()).toBeNull();
+    session.resolve({ signedIn: false });
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(`${PROVIDER}/source/oauth/login/google/`),
+    );
+    expect(connecting()).not.toBeNull();
+    expect(form()).toBeNull();
+  });
+
+  it('★★ ?google=start that cannot clear a held session: the form, with why', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    providerSession.mockResolvedValue({ signedIn: true, email: 'dana@teva.example' });
+    endProviderSession.mockResolvedValue(false);
+    following();
+    expect(await screen.findByTestId('sign-in-problem')).toBeInTheDocument();
+    expect(connecting()).toBeNull();
+    expect(form()).not.toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('★ ?google=start with no Google source: the form, the only way in', async () => {
+    startFlow.mockResolvedValue(identify());
+    following();
+    await screen.findByTestId('sign-in-form');
+    expect(connecting()).toBeNull();
+  });
+
+  it('★★ the resume: connecting from the first paint, through "stay signed in", to the hand-over', async () => {
+    window.sessionStorage.setItem('gotcha.signIn.remember', '1');
+    const first = deferred<FlowStep | null>();
+    const answer = deferred<{ ok: true; step: FlowStep }>();
+    startFlow.mockReturnValue(first.promise);
+    submitStage.mockReturnValue(answer.promise);
+    resumed();
+    expect(connecting()).toHaveTextContent('Connecting with Google…');
+    first.resolve(staySignedIn());
+    await waitFor(() => expect(submitStage).toHaveBeenCalledTimes(1));
+    expect(connecting()).not.toBeNull();
+    expect(screen.queryByTestId('stay-signed-in')).toBeNull();
+    answer.resolve({ ok: true, step: { kind: 'done', idpPath: '/' } });
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HANDOVER));
+    expect(connecting()).not.toBeNull();
+    expect(form()).toBeNull();
+  });
+
+  it('★★ the resume that needs a password: the form', async () => {
+    startFlow.mockResolvedValue(identify());
+    resumed();
+    await screen.findByTestId('sign-in-form');
+    expect(connecting()).toBeNull();
+  });
+
+  it('★ the resume whose "stay signed in" comes back: its own screen, answered once', async () => {
+    window.sessionStorage.setItem('gotcha.signIn.remember', '1');
+    startFlow.mockResolvedValue(staySignedIn());
+    submitStage.mockResolvedValue({ ok: true, step: staySignedIn() });
+    resumed();
+    expect(await screen.findByTestId('stay-signed-in')).toBeInTheDocument();
+    expect(connecting()).toBeNull();
+    expect(submitStage).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ the resume whose answer could not be sent: the stage, with why', async () => {
+    window.sessionStorage.setItem('gotcha.signIn.remember', '1');
+    startFlow.mockResolvedValue(staySignedIn());
+    submitStage.mockResolvedValue({ ok: false });
+    resumed();
+    expect(await screen.findByTestId('sign-in-problem')).toBeInTheDocument();
+    expect(connecting()).toBeNull();
+  });
+
+  it('★ the resume that asks for a second factor: its screen', async () => {
+    startFlow.mockResolvedValue({
+      kind: 'chooseFactor',
+      challenge: {
+        component: 'ak-stage-authenticator-validate',
+        pending_user: 'akadmin',
+        device_challenges: [
+          { device_class: 'totp', device_uid: '1', challenge: {}, last_used: null },
+        ],
+        configuration_stages: [],
+        response_errors: {},
+      } as never,
+    });
+    resumed();
+    expect(await screen.findByTestId('second-factor')).toBeInTheDocument();
+    expect(connecting()).toBeNull();
+  });
+
+  it('★ the password sign-in never shows it, not even before its first stage', async () => {
+    const first = deferred<FlowStep | null>();
+    startFlow.mockReturnValue(first.promise);
+    show();
+    expect(connecting()).toBeNull();
+    first.resolve(identify({ sources: [GOOGLE_SOURCE] }));
+    await screen.findByTestId('sign-in-form');
+    expect(connecting()).toBeNull();
+  });
+});
+
+describe('★★ the connecting screen never spins forever (Supervisor, 29.11)', () => {
+  const STALLED = '/v2/en/sign-in?google=stalled';
+  const never = () => new Promise<never>(() => {});
+  const panel = (props: { followGoogle?: boolean; flow?: string; returnTo?: string }) =>
+    render(
+      <NextIntlClientProvider locale="en" messages={{ auth: messages }}>
+        <SignInPanel handOverHref={HANDOVER} recoverPath={RECOVER} {...props} />
+      </NextIntlClientProvider>,
+    );
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => {
+      vi.useRealTimers();
+    };
+  });
+
+  it('★★ ?google=start that never gets a stage: after 15 s, the sign-in page that says so', async () => {
+    startFlow.mockReturnValue(never());
+    panel({ followGoogle: true });
+    await wait(14_900);
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByTestId('google-connecting')).toBeInTheDocument();
+    await wait(200);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(STALLED);
+  });
+
+  it('★★ the resume whose executor never answers: the same, keeping returnTo', async () => {
+    window.sessionStorage.setItem('gotcha.signIn.remember', '1');
+    startFlow.mockResolvedValue(staySignedIn());
+    submitStage.mockReturnValue(never());
+    panel({ flow: 'default-source-authentication', returnTo: '/en/inbox' });
+    await wait(15_100);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(`${STALLED}&returnTo=%2Fen%2Finbox`);
+  });
+
+  it('★★ once the panel has navigated (the hand-over), a slow provider is never cut off', async () => {
+    startFlow.mockResolvedValue({ kind: 'done', idpPath: '/' });
+    panel({ flow: 'default-source-authentication' });
+    await wait(1_000);
+    expect(assign).toHaveBeenCalledWith(HANDOVER);
+    await wait(30_000);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ once it has left for Google, nothing follows it', async () => {
+    startFlow.mockResolvedValue(identify({ sources: [GOOGLE_SOURCE] }));
+    panel({ followGoogle: true });
+    await wait(1_000);
+    expect(assign).toHaveBeenCalledWith(`${PROVIDER}/source/oauth/login/google/`);
+    await wait(30_000);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it('★ a stage that needs the person stands it down', async () => {
+    startFlow.mockResolvedValue(identify());
+    panel({ flow: 'default-source-authentication' });
+    await wait(1_000);
+    expect(screen.getByTestId('sign-in-form')).toBeInTheDocument();
+    await wait(30_000);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('★ the password sign-in has none', async () => {
+    startFlow.mockReturnValue(never());
+    panel({});
+    await wait(30_000);
+    expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('★★ the wait before the first stage is the GOTCHA loader (Omer, 29.11)', () => {
+  it('the mark, with "One moment." under it, while the provider has not answered', () => {
+    startFlow.mockReturnValue(new Promise(() => {}));
+    providerSession.mockReturnValue(new Promise(() => {}));
+    show();
+    expect(screen.getByRole('status', { name: 'One moment.' })).toHaveAttribute(
+      'data-testid',
+      'loader',
+    );
+    expect(screen.getByTestId('centered-loader-word')).toHaveTextContent('One moment.');
+  });
+
+  it('the same after the provider answered, while the first stage has not', async () => {
+    startFlow.mockReturnValue(new Promise(() => {}));
+    show();
+    await waitFor(() => expect(providerSession).toHaveBeenCalled());
+    expect(screen.getByTestId('loader')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-form')).toBeNull();
+  });
 });

@@ -1,6 +1,8 @@
 // Public pricing client - unauthenticated, shared by /pricing and the landing
 // page section. Every number it returns was computed server-side by the
 // canonical pricing service; nothing here recalculates a price.
+import { chatEstimate } from "./chat-estimate";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 /**
@@ -232,10 +234,14 @@ export function formatMinor(minor: number, currency: string, decimals = 0): stri
 /**
  * Price a selection from catalog values.
  *
- * Capacity comes from the volume the selected option SELLS. Only an unselected
- * channel falls back to its own credit pool divided by the published ratio, so
- * the page never implies one allowance covers both. Zero denominators yield
- * null and render as "-" rather than Infinity.
+ * Chat is ALWAYS its credits (the plan's split plus the option's added
+ * credits) divided by the catalog's own credits-per-conversation ratio and
+ * business days: the same figure the billing service's buildEstimate answers
+ * (Omer 2026-12-06, Backend 3980334d6). An option's key ("chat_50") is not a
+ * promise of 50 a day, and credits are a monthly pool, so chat is always an
+ * estimate ("~"). Voice still reports the volume its option sells (the
+ * ai_voice copy is a later decision). Zero denominators yield null and
+ * render as "-" rather than Infinity.
  */
 export function quoteSelection(plan: PublicPlan, selection: Selection): Quote {
   const chatOption = plan.chatVolumeEnabled
@@ -264,21 +270,15 @@ export function quoteSelection(plan: PublicPlan, selection: Selection): Quote {
   const r = plan.estimate.ratios;
   const days = r.businessDaysPerMonth > 0 ? r.businessDaysPerMonth : 1;
 
-  // A selected option SELLS a volume - "50 conversations per business day" - so
-  // that volume is the estimate. Dividing credits by the global ratio instead is
-  // what made the summary contradict the selector the visitor had just moved.
-  // Only a channel with no selection falls back to the ratio.
-  const chatsMonthly = chatOption
-    ? monthlyOf(chatOption, days)
-    : r.chatCreditsPerEstimatedConversation > 0
-      ? chatCredits / r.chatCreditsPerEstimatedConversation
-      : 0;
+  // Chat: credits over the ratio, never the option's dailyVolume (chat-estimate.ts).
+  const chat = chatEstimate(chatCredits, r);
+  const chatsMonthly = chat.monthlyExact;
+  // Voice: a selected option's volume, else credits over the ratio.
   const callsMonthly = voiceOption
     ? monthlyOf(voiceOption, days)
     : r.voiceCreditsPerEstimatedCall > 0
       ? voiceCredits / r.voiceCreditsPerEstimatedCall
       : 0;
-  const chatsDaily = chatOption && chatOption.dailyVolume > 0 ? chatOption.dailyVolume : chatsMonthly / days;
   const callsDaily = voiceOption && voiceOption.dailyVolume > 0 ? voiceOption.dailyVolume : callsMonthly / days;
   const total = chatsMonthly + callsMonthly;
 
@@ -302,10 +302,10 @@ export function quoteSelection(plan: PublicPlan, selection: Selection): Quote {
     chatOption,
     voiceOption,
     estimatedChatsMonthly: Math.round(chatsMonthly),
-    estimatedChatsDaily: Math.round(chatsDaily * 10) / 10,
+    estimatedChatsDaily: chat.daily,
     estimatedCallsMonthly: Math.round(callsMonthly),
     estimatedCallsDaily: Math.round(callsDaily * 10) / 10,
-    chatBasis: chatOption ? "DECLARED_VOLUME" : "CREDIT_RATIO",
+    chatBasis: "CREDIT_RATIO",
     voiceBasis: voiceOption ? "DECLARED_VOLUME" : "CREDIT_RATIO",
     pricePerChatMinor: perChat,
     pricePerCallMinor: perCall,

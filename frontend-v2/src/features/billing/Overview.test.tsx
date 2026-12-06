@@ -16,6 +16,12 @@ vi.mock('next-intl/server', () => ({
     createTranslator({ locale: 'en', messages: { billing: messages }, namespace }),
   getLocale: async () => 'en',
 }));
+// The cancel control is a client component with its own test (CancelPlan.test.tsx).
+vi.mock('./CancelPlan', () => ({
+  CancelPlan: ({ plan, until }: { plan: string; until: string | null }) => (
+    <span data-testid="cancel-plan" data-plan={plan} data-until={until ?? ''} />
+  ),
+}));
 vi.mock('@/i18n/navigation', () => ({
   Link: ({
     href,

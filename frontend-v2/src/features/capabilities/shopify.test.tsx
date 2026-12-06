@@ -98,6 +98,8 @@ describe('★★ start - the intent is handed on to the browser, or nothing open
     ['listing', 'https://apps.shopify.com/gotcha'],
     ['reconnect', 'https://old.myshopify.com/admin/oauth/authorize?client_id=x'],
     ['install_link', 'https://admin.shopify.com/oauth/install_custom_app?client_id=x'],
+    // The workspace's own custom-app link (Backend 2026-11-27).
+    ['custom_app_link', 'https://admin.shopify.com/store/s/oauth/install_custom_app?client_id=y'],
     [undefined, 'https://apps.shopify.com/gotcha'],
   ])('★★ 165bbe05: mode %s is followed like a listing', async (mode, url) => {
     answer(intent, mode === undefined ? { url } : { url, mode });

@@ -10,6 +10,14 @@ import { z } from 'zod';
  * current)`), so a field this screen does not draw is never reset by it.
  */
 /** 13g-13j, one page with a tab each (`?tab=`). */
+/**
+ * The opening questions the widget shows (Omer, 02.12: four for The Amazonas):
+ * the server keeps at most this many, each cut at MAX_STARTER_CHARS
+ * (packages/shared normalizeWelcome: `.slice(0, 4)`, `text(q, 80)`).
+ */
+export const MAX_STARTERS = 4;
+export const MAX_STARTER_CHARS = 80;
+
 export const WEBCHAT_TABS = ['appearance', 'conversation', 'behaviour', 'install'] as const;
 export type WebchatTab = (typeof WEBCHAT_TABS)[number];
 
@@ -25,6 +33,20 @@ export type WidgetLook = (typeof WIDGET_LOOKS)[number];
  * conversation on WhatsApp (no chat on the site). The look follows it.
  */
 export const WIDGET_KINDS = ['chat', 'whatsapp'] as const;
+
+/** How "Continue on WhatsApp" continues (Backend ecf1d715d). */
+export const WHATSAPP_MODES = ['button', 'phone', 'both'] as const;
+export type WhatsappMode = (typeof WHATSAPP_MODES)[number];
+/** The server's range for the nudge (Backend 381551a32): 1 to 20 messages. */
+export const MAX_NUDGE_TURNS = 20;
+const NO_WHATSAPP = {
+  enabled: false,
+  channelAccountId: null,
+  phone: null,
+  phoneHandoff: false,
+  mode: null,
+  nudgeAfterTurns: null,
+};
 export type WidgetKind = (typeof WIDGET_KINDS)[number];
 export type WebchatLanguage = (typeof WEBCHAT_LANGUAGES)[number];
 
@@ -37,11 +59,38 @@ export const PALETTE = ['#121212', '#3A3833', '#C96A4B', '#4F7A2E', '#3E5C99', '
 
 const url = z.string().nullable().catch(null).default(null);
 
+/**
+ * Where the launcher sits (Omer, 2026-11-24): px from the chosen side and from
+ * the bottom, on a computer and on a phone. Unset is design 7's 22px; the
+ * route clamps to 0-200.
+ */
+export const LAUNCHER_PLACE = { default: 22, max: 200 } as const;
+export const LAUNCHER_PLACE_KEYS = [
+  'offsetSide',
+  'offsetBottom',
+  'mobileOffsetSide',
+  'mobileOffsetBottom',
+] as const;
+export type LauncherPlaceKey = (typeof LAUNCHER_PLACE_KEYS)[number];
+
+const placePx = z
+  .number()
+  .int()
+  .min(0)
+  .max(LAUNCHER_PLACE.max)
+  .catch(LAUNCHER_PLACE.default)
+  .default(LAUNCHER_PLACE.default);
+
 /** At most this many coupons show on the widget (the server keeps the first five). */
 export const MAX_PROMOTION_COUPONS = 5;
 
+/**
+ * No commerce block (or one that is not an object): what the server resolves
+ * for a widget that never set it. Product cards are on by default (Omer,
+ * 2026-11-24; shared defaultWebchatConfig); add to cart and add-ons stay off.
+ */
 const NO_COMMERCE = {
-  productMessagingEnabled: false,
+  productMessagingEnabled: true,
   addToCartEnabled: false,
   suggestComplementary: false,
   promotions: { couponIds: [] as string[] },
@@ -68,7 +117,13 @@ export const webchatConfigSchema = z.object({
       assistantName: z.string().catch(''),
       suggestedQuestions: z.array(z.string()).catch([]),
     }),
-    launcher: z.object({ position: z.enum(['left', 'right']).catch('right') }),
+    launcher: z.object({
+      position: z.enum(['left', 'right']).catch('right'),
+      offsetSide: placePx,
+      offsetBottom: placePx,
+      mobileOffsetSide: placePx,
+      mobileOffsetBottom: placePx,
+    }),
     hero: z.object({
       mediaType: z.string().catch('none'),
       mediaUrl: url,
@@ -101,18 +156,40 @@ export const webchatConfigSchema = z.object({
          * typed phone can never send in the business's name.
          */
         phoneHandoff: z.boolean().catch(false).default(false),
+        /**
+         * How the visitor continues (Backend ecf1d715d, Omer 02.12): the
+         * button that opens WhatsApp, the leave-your-number box, or both.
+         * `null`: never chosen - `phoneHandoff` decides, as before. The
+         * server serves "phone"/"both" only when the number is ready at
+         * Meta, and the button until then.
+         */
+        mode: z.enum(WHATSAPP_MODES).nullable().catch(null).default(null),
+        /**
+         * "Offer to continue on WhatsApp after N messages" (Backend
+         * 381551a32): 1 to 20, `null` (absent) is off. The server reads
+         * anything else as off, and so does this.
+         */
+        nudgeAfterTurns: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_NUDGE_TURNS)
+          .nullable()
+          .catch(null)
+          .default(null),
       })
-      .catch({ enabled: false, channelAccountId: null, phone: null, phoneHandoff: false })
-      .default({ enabled: false, channelAccountId: null, phone: null, phoneHandoff: false }),
+      .catch(NO_WHATSAPP)
+      .default(NO_WHATSAPP),
   }),
   /**
    * ★ W9 (Backend 7eb3810a, 2db313bb): products from the connected WooCommerce
-   * store, add to cart, and the coupons chosen to show (at most 5). Off by
-   * default; the server keeps add to cart off while products are off.
+   * store, add to cart, and the coupons chosen to show (at most 5). Product
+   * cards are on unless the widget turned them off (Omer, 2026-11-24); add to
+   * cart is off by default, and the server keeps it off while cards are off.
    */
   commerce: z
     .object({
-      productMessagingEnabled: z.boolean().catch(false),
+      productMessagingEnabled: z.boolean().catch(true),
       addToCartEnabled: z.boolean().catch(false),
       /**
        * Backend f7c36959: after the customer chose a product, the AI may show
@@ -168,6 +245,10 @@ export function bodyOfConfig(config: WebchatConfig) {
       launcher: {
         position: config.ux.launcher.position,
         mobilePosition: config.ux.launcher.position,
+        offsetSide: config.ux.launcher.offsetSide,
+        offsetBottom: config.ux.launcher.offsetBottom,
+        mobileOffsetSide: config.ux.launcher.mobileOffsetSide,
+        mobileOffsetBottom: config.ux.launcher.mobileOffsetBottom,
         backgroundColor: color,
       },
       hero: { mediaType: cover ? 'image' : 'none', mediaUrl: cover },

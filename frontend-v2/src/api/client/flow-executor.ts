@@ -2,7 +2,12 @@
 
 import { appPath } from '@/lib/base-path';
 
-import { AUTHENTICATION_FLOW, readChallenge, type FlowStep } from '../contracts/auth-flow';
+import {
+  AUTHENTICATION_FLOW,
+  checkedFlowSlug,
+  readChallenge,
+  type FlowStep,
+} from '../contracts/auth-flow';
 
 /**
  * Driving Authentik's flow executor from the browser.
@@ -362,6 +367,91 @@ export async function completeAuthorization(authorizeUrl: string): Promise<Autho
      * moment instead of a hand-over that completes.
      */
     return { reason: 'threw' };
+  }
+}
+
+/**
+ * Authentik's REST API on the executor's base: `/auth-api/…` on the product's
+ * proxy build, the provider's own `/api/v3/…` on an auth build.
+ */
+const apiUrl = (path: string) =>
+  EXECUTOR_BASE === '' ? appPath(`/auth-api/${path}`) : `${EXECUTOR_BASE}/${path}`;
+
+/**
+ * Whether the provider already holds a session in this browser, and whose.
+ *
+ * ★★ WHY THE SIGN-IN PANEL ASKS (Binyamina Market, 2026-11-25). An Authentik
+ *   session can outlive ours (its "stay signed in" runs longer than our
+ *   cookie, or a sign-in finished on the auth host without reaching us). The
+ *   panel then draws an ordinary form, and "Continue with Google" ends on
+ *   Authentik's own "Permission denied / Flow does not apply to current user":
+ *   the source flow is require_unauthenticated, and Authentik refuses it
+ *   inside its callback view, before anything of ours runs. So the panel asks
+ *   first, and says who is signed in before any button.
+ *
+ * `unknown` is a failed read (network, proxy, a body without a name), never
+ * "nobody": the caller decides what a failed read means for it.
+ */
+export type ProviderSession =
+  | { readonly signedIn: true; readonly email: string }
+  | { readonly signedIn: false }
+  | { readonly signedIn: 'unknown' };
+
+export async function providerSession(): Promise<ProviderSession> {
+  try {
+    const response = await fetch(apiUrl('core/users/me/'), {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    // Authentik answers an anonymous request to /users/me/ with 403.
+    if (response.status === 401 || response.status === 403) return { signedIn: false };
+    if (!response.ok) return { signedIn: 'unknown' };
+    const body = (await response.json()) as { user?: { email?: unknown; username?: unknown } };
+    const name = [body.user?.email, body.user?.username].find(
+      (v): v is string => typeof v === 'string' && v.trim() !== '',
+    );
+    return name ? { signedIn: true, email: name.trim() } : { signedIn: 'unknown' };
+  } catch {
+    return { signedIn: 'unknown' };
+  }
+}
+
+/**
+ * End the provider's session from the sign-in panel, where there is no
+ * session of ours to sign out through `/api/auth/logout`.
+ *
+ * The brand's own invalidation flow (`flow_invalidation` on
+ * `core/brands/current/`), run through the executor: its user-logout stage
+ * signs out on the GET. Never a slug of ours: an administrator can change it.
+ *
+ * ⚠⚠ VERIFIED, NOT ASSUMED - READ THE MEASURED NOTE BELOW. Fetching the
+ *    end-session PAGE left the session alive (2026-10-01). This calls the
+ *    executor API instead, which runs the stage on the server, so it should
+ *    not depend on the browsing context - but "should" is what three earlier
+ *    designs said. So it reads `/users/me/` again afterwards and reports
+ *    success ONLY when the provider now says nobody is signed in. A session
+ *    that survived is `false`, and the caller shows an error and navigates
+ *    nowhere.
+ */
+export async function endProviderSession(): Promise<boolean> {
+  try {
+    const brand = await fetch(apiUrl('core/brands/current/'), {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!brand.ok) return false;
+    const slug = checkedFlowSlug(
+      ((await brand.json()) as { flow_invalidation?: unknown }).flow_invalidation,
+    );
+    if (!slug) return false;
+    const ran = await fetch(executorUrl(slug), {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (!ran.ok) return false;
+    return (await providerSession()).signedIn === false;
+  } catch {
+    return false;
   }
 }
 

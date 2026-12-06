@@ -78,8 +78,9 @@ export async function loadTenants(search: string): Promise<TenantList> {
 }
 
 /**
- * What the create form offers: the plans a paid tenant can start on, and the
- * feature areas a POC is scoped to - both served, never hardcoded (a domain
+ * What the create form offers: the plans a tenant can start on (create has
+ * no POC since 05.12), and the feature areas an EXISTING POC is scoped to,
+ * which the tenant page's plan editor still edits - both served, never hardcoded (a domain
  * missing from the picker is one an operator can neither grant nor deny).
  * `undefined` when a read failed; the form says so.
  */

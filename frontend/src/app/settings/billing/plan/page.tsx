@@ -26,6 +26,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useI18n } from "@/context/I18nContext";
 import { RequirePermission } from "@/components/RequirePermission";
 import { track } from "@/lib/analytics";
+import { optionChatEstimate } from "@/lib/chat-estimate";
 import {
   getPricingCatalog,
   getQuote,
@@ -232,8 +233,9 @@ function AdjustPlanInner() {
             {activePlan.chatVolumeEnabled && (
               <VolumeSelector
                 label={t("settings.billing.pricing.chatVolume")}
-                hint={t("settings.billing.pricing.perBusinessDay")}
+                hint={t("settings.billing.pricing.estimateHint")}
                 options={activePlan.chatOptions}
+                estimate={(o) => optionChatEstimate(activePlan, o).daily}
                 value={sel.chat}
                 onChange={(k) => setVolume(activePlan.key, "chat", k)}
                 t={t}
@@ -477,11 +479,13 @@ function PlanCard({
 // ─── Volume selector ────────────────────────────────────────────────────────
 
 function VolumeSelector({
-  label, hint, options, value, onChange, t,
+  label, hint, options, value, onChange, estimate, t,
 }: {
   label: string;
   hint: string;
   options: VolumeOption[];
+  /** Chat (Omer 2026-12-06): "about N a day" from the credits, never the option's dailyVolume. */
+  estimate?: (option: VolumeOption) => number;
   value: string | null;
   onChange: (key: string) => void;
   t: (k: string) => string;
@@ -505,7 +509,13 @@ function VolumeSelector({
                 selected ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-700 hover:border-gray-300"
               }`}
             >
-              <span className="block text-sm font-semibold" dir="ltr">{o.dailyVolume}</span>
+              {estimate ? (
+                <span className="block text-sm font-semibold">
+                  {t("settings.billing.pricing.aboutPerDay").replace("{count}", estimate(o).toLocaleString())}
+                </span>
+              ) : (
+                <span className="block text-sm font-semibold" dir="ltr">{o.dailyVolume}</span>
+              )}
               <span className={`block text-[11px] ${selected ? "text-white/70" : "text-gray-400"}`} dir="ltr">
                 {free ? t("settings.billing.pricing.included") : `+${o.additionalPrice.display.formatted}`}
               </span>

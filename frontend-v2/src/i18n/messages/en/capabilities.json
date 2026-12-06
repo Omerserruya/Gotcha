@@ -144,8 +144,10 @@
       "failed": "It didn't connect. Nothing was saved - try again.",
       "validation": "{name} didn't accept those details. Nothing was saved - check them and try again.",
       "credentials_invalid": "The details aren't right: {name} didn't accept them. Nothing was saved - check them and try again.",
-      "connection_failed": "We couldn't connect to {name}: it didn't answer. Nothing was saved - check the details and try again."
-    }
+      "connection_failed": "We couldn't connect to {name}: it didn't answer. Nothing was saved - check the details and try again.",
+      "unavailable": "{name} can’t be connected right now. The problem is on our side and we’re on it. Nothing was saved; try again later."
+    },
+    "optional": "(optional)"
   },
   "systemDown": "Hidden from GOTCHA while {name} needs fixing - reconnect it in Integrations.",
   "oauth": {
@@ -369,7 +371,13 @@
     "store_url": "Store URL",
     "username": "Username",
     "password": "Password",
-    "account_id": "Account ID"
+    "account_id": "Account ID",
+    "server_url": "Server URL",
+    "customer_code": "Customer code",
+    "api_token": "API token"
+  },
+  "connectHelp": {
+    "konimbo": "Create the token in Konimbo’s store admin, under API users. Give that user permission only to the endpoints the employee needs, for example products and orders."
   },
   "wooFirewall": {
     "title": "Your store's firewall stopped GOTCHA",
