@@ -44,6 +44,7 @@ export interface PersonHit {
   displayName: string | null;
   phone: string | null;
   email: string | null;
+  avatarUrl: string | null;
   channels: Array<{ contactId: string; channel: string; address: string }>;
 }
 
@@ -55,19 +56,19 @@ export function phoneDigits(q: string): string | null {
 }
 
 /** Folds contact rows into people, keeping the order of first appearance. Pure. */
-export function foldPeople(rows: Array<{ id: string; personId: string | null; channel: string; externalId: string; displayName: string | null; phone: string | null; email: string | null }>): PersonHit[] {
+export function foldPeople(rows: Array<{ id: string; personId: string | null; channel: string; externalId: string; displayName: string | null; phone: string | null; email: string | null; avatarUrl?: string | null }>): PersonHit[] {
   const out = new Map<string, PersonHit>();
   for (const r of rows) {
     const key = r.personId ?? r.id;
     let p = out.get(key);
-    if (!p) { p = { id: key, displayName: r.displayName, phone: r.phone, email: r.email, channels: [] }; out.set(key, p); }
-    p.displayName ??= r.displayName; p.phone ??= r.phone; p.email ??= r.email;
+    if (!p) { p = { id: key, displayName: r.displayName, phone: r.phone, email: r.email, avatarUrl: r.avatarUrl ?? null, channels: [] }; out.set(key, p); }
+    p.displayName ??= r.displayName; p.phone ??= r.phone; p.email ??= r.email; p.avatarUrl ??= r.avatarUrl ?? null;
     if (!p.channels.some((c) => c.contactId === r.id)) p.channels.push({ contactId: r.id, channel: r.channel, address: r.externalId });
   }
   return [...out.values()];
 }
 
-const CONTACT_SELECT = { id: true, personId: true, channel: true, externalId: true, displayName: true, phone: true, email: true, updatedAt: true } as const;
+const CONTACT_SELECT = { id: true, personId: true, channel: true, externalId: true, displayName: true, phone: true, email: true, avatarUrl: true, updatedAt: true } as const;
 
 export async function searchPeople(tenantId: string, q: string, limit = 20, cursor?: string | null): Promise<{ data: PersonHit[]; nextCursor: string | null }> {
   const query = q.trim().slice(0, 100);

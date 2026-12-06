@@ -26,6 +26,13 @@ const prisma = vi.hoisted(() => ({
   channelAccount: { findUnique: vi.fn(async () => ({ id: "ca1", externalId: "1784", credentials: "enc" })) },
   contact: { update: vi.fn(async (a: any) => { H.contactUpdates.push(a); return {}; }), updateMany: vi.fn(async () => ({ count: 1 })), findFirst: vi.fn(async () => null) },
 }));
+// The picture is stored by services/customer-avatar (its own test); here a profile picture becomes a stored copy.
+const STORED = "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg";
+vi.mock("../services/customer-avatar", async (orig) => ({
+  ...(await orig<any>()),
+  resolveStoredAvatar: async (current: any[], fetchProfileUrl: () => Promise<string | null>) =>
+    current.find((u) => typeof u === "string" && u.startsWith("/api/uploads/")) ?? ((await fetchProfileUrl()) ? STORED : null),
+}));
 vi.mock("axios", () => ({ default: { get: vi.fn(async () => ({ data: H.profile })), head: vi.fn(), post: vi.fn(async () => ({ data: {} })) } }));
 vi.mock("@chatcenter/shared", () => ({
   probeUploadsDir: () => ({ ok: true, dir: "/tmp/uploads" }),
@@ -84,7 +91,7 @@ describe("the Instagram customer's contact is named from the profile", () => {
     H.profile = { name: "Omer Tsruya", username: "omer.ts", profile_pic: "https://cdn/p.jpg" };
     await dispatch(dm());
     expect(contactWrite()).toEqual({
-      avatarUrl: "https://cdn/p.jpg",
+      avatarUrl: STORED,
       displayName: "Omer Tsruya",
       metadata: { source: "inbound", instagramUsername: "omer.ts" },
     });
@@ -101,16 +108,16 @@ describe("the Instagram customer's contact is named from the profile", () => {
   });
 
   it("a name the contact already has (set by hand) is never overwritten", async () => {
-    H.contact = { id: "k1", displayName: "Omer (VIP)", avatarUrl: "a", metadata: { instagramUsername: "omer.ts" } };
+    H.contact = { id: "k1", displayName: "Omer (VIP)", avatarUrl: STORED, metadata: { instagramUsername: "omer.ts" } };
     H.profile = { name: "Omer Tsruya", username: "omer.ts", profile_pic: "https://cdn/p.jpg" };
     await dispatch(dm());
     expect(contactWrite()).toBeNull();
     expect(H.sameName).not.toHaveBeenCalled();
   });
 
-  it("a profile that cannot be read changes nothing", async () => {
+  it("a profile that cannot be read changes nothing but when it was asked (asked again after a day)", async () => {
     H.profile = {};
     await dispatch(dm());
-    expect(contactWrite()).toBeNull();
+    expect(contactWrite()).toEqual({ metadata: { source: "inbound", avatarCheckedAt: expect.any(String) } });
   });
 });

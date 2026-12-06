@@ -106,8 +106,8 @@ describe("pure parts", () => {
       { id: "c", personId: null, channel: "INSTAGRAM", externalId: "ig", displayName: "Other", phone: null, email: null },
     ];
     expect(foldPeople(rows)).toEqual([
-      { id: "p", displayName: "Dana", phone: "+1", email: "x@y", channels: [{ contactId: "a", channel: "WHATSAPP", address: "1" }, { contactId: "b", channel: "GMAIL", address: "x@y" }] },
-      { id: "c", displayName: "Other", phone: null, email: null, channels: [{ contactId: "c", channel: "INSTAGRAM", address: "ig" }] },
+      { id: "p", displayName: "Dana", phone: "+1", email: "x@y", avatarUrl: null, channels: [{ contactId: "a", channel: "WHATSAPP", address: "1" }, { contactId: "b", channel: "GMAIL", address: "x@y" }] },
+      { id: "c", displayName: "Other", phone: null, email: null, avatarUrl: null, channels: [{ contactId: "c", channel: "INSTAGRAM", address: "ig" }] },
     ]);
   });
   it("shape errors before any read", () => {

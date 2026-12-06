@@ -314,7 +314,7 @@ router.post("/segment", async (req: Request, res: Response) => {
       // personId]) and @@index([mergedIntoId])) and neither was ever selected
       // or queried. personId is what lets one human on WhatsApp and Instagram
       // collapse to one row instead of two.
-      select: { id: true, externalId: true, displayName: true, channel: true, phone: true, email: true, tags: true, lastInteractionAt: true, source: true, personId: true, mergedIntoId: true },
+      select: { id: true, externalId: true, displayName: true, channel: true, phone: true, email: true, avatarUrl: true, tags: true, lastInteractionAt: true, source: true, personId: true, mergedIntoId: true },
       orderBy: { lastSeenAt: "desc" },
     });
 
