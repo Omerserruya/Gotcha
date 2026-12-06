@@ -569,11 +569,35 @@ class HomeLogic extends React.Component {
     const en = this.EN_ON, L = (a, b) => en ? b : a, s = this.state;
     const cur = s.prCur || 'usd', yr = !!s.prYr;
     const TIERS = [10, 25, 50, 100, 200], CP = [39, 69, 119, 189, 329], AI = [97, 189, 309, 519, 889];
+    // Credits a month at each slider stop, as prod's catalog grants them on 06.12.2026
+    // (app.gotcha.co.il/api/public/pricing): the plan's base plus that stop's add-on.
+    // Co-Pilot = foundation v5, AI Team = ai_workforce v7, Call Pilot = ai_voice v8
+    // (its chat, ccp, has no base; its voice is cai). The prices above match prod's.
+    const CREDITS = { pcp: [750, 1875, 3750, 7500, 15000], pai: [1250, 4250, 9250, 19250, 39250], ccp: [0, 3000, 8000, 18000, 38000], cai: [4500, 8250, 14500, 27000, 52000] };
+    // The conversation estimate (Omer 06.12.2026): credits per conversation (chat 5,
+    // voice 20) and business days a month (25). Always "about" and rounded down: it
+    // describes the plan, never a limit, and a stop's name (10..200) is not a count.
+    const ESTIMATE = { chat: 5, voice: 20, days: 25 };
+    const kindOf = (k) => (k === 'cai' ? 'voice' : 'chat');
+    const aMonth = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)]);
+    const aDay = (k) => Math.floor(CREDITS[k][ix[k]] / ESTIMATE[kindOf(k)] / ESTIMATE.days);
+    const num = (n) => n.toLocaleString('en-US'), iso = (x) => '⁦' + x + '⁩';
+    const estimate = (k) => {
+      const credits = CREDITS[k][ix[k]], voice = kindOf(k) === 'voice', both = k === 'ccp' || k === 'cai';
+      if (credits === 0) return { value: L('אין צ׳אט בבסיס', 'No chat in the base plan'), unit: '', label: '' };
+      return {
+        value: L('בערך ', 'About ') + num(aDay(k)),
+        unit: voice ? L('שיחות טלפון ביום', 'calls a day') : L('שיחות ביום', 'conversations a day'),
+        label: !both ? L(num(credits) + ' קרדיטים בחודש', num(credits) + ' credits a month')
+          : voice ? L(num(credits) + ' קרדיטים לטלפון בחודש', num(credits) + ' voice credits a month')
+          : L(num(credits) + ' קרדיטים לצ׳אט בחודש', num(credits) + ' chat credits a month'),
+      };
+    };
     const CALL = [[229, 341, 486, 745, 1207], [322, 434, 579, 838, 1300], [442, 554, 699, 958, 1420], [647, 759, 904, 1163, 1625], [1017, 1129, 1274, 1533, 1995]];
     const nis = (v) => { const x = v * 3.1; return x < 1000 ? Math.round(x / 10) * 10 - 1 : Math.round(x / 50) * 50 - 1; };
     const money = (v) => { const m = cur === 'ils' ? nis(v) : v; const t = yr ? m * 12 : m; return (cur === 'ils' ? '₪' : '$') + t.toLocaleString('en-US'); };
     const ix = { pcp: s.pcp || 0, pai: s.pai || 0, ccp: s.ccp || 0, cai: s.cai || 0 };
-    const slider = (k, unit, label, dark) => ({ key: k, value: String(TIERS[ix[k]]), unit, label, index: ix[k], accent: dark ? '#E8946E' : '#C4552F', muted: dark ? '#B8B3AA' : '#5B564D',
+    const slider = (k, unit, label, dark) => ({ key: k, ...estimate(k), index: ix[k], accent: dark ? '#E8946E' : '#C4552F', muted: dark ? '#B8B3AA' : '#5B564D',
       set: (e) => this.setState({ [k]: parseInt(e.target.value, 10) }),
       ticks: TIERS.map((t, i) => ({ key: i, t: String(t), c: i === ix[k] ? (dark ? '#FAF8F4' : '#16150F') : (dark ? '#6E6A62' : '#B4AFA5') })) });
     const chat = L('שיחות צ׳אט ביום עסקים', 'chat conversations a business day');
@@ -667,8 +691,8 @@ class HomeLogic extends React.Component {
             [['Call Pilot בשיחות טלפון בזמן אמת', 'Call Pilot on live phone calls'], 0, 0, 1],
             [['דקות שיחה מתוך יתרת הקרדיטים', 'Voice minutes drawn from your credit balance'], 0, 0, 1]]],
           [['קרדיטים וחיוב', 'Credits and billing'], [
-            [['קרדיטים מתנה בכל חודש', 'Gift credits every month'], (TIERS[ix.pcp] * 25 * 3).toLocaleString('en-US'), (TIERS[ix.pai] * 200).toLocaleString('en-US'), (TIERS[ix.ccp] * 200 + TIERS[ix.cai] * 250).toLocaleString('en-US')],
-            [['הערכת שיחות בחודש', 'Estimated conversations a month'], L('בערך ', 'About ') + '⁦' + (TIERS[ix.pcp] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + (TIERS[ix.pai] * 25).toLocaleString('en-US') + '⁩', L('בערך ', 'About ') + '⁦' + ((TIERS[ix.ccp] + TIERS[ix.cai]) * 25).toLocaleString('en-US') + '⁩'],
+            [['קרדיטים מתנה בכל חודש', 'Gift credits every month'], num(CREDITS.pcp[ix.pcp]), num(CREDITS.pai[ix.pai]), num(CREDITS.ccp[ix.ccp] + CREDITS.cai[ix.cai])],
+            [['הערכת שיחות בחודש', 'Estimated conversations a month'], L('בערך ', 'About ') + iso(num(aMonth('pcp'))), L('בערך ', 'About ') + iso(num(aMonth('pai'))), (CREDITS.ccp[ix.ccp] === 0 ? L('בערך ', 'About ') + iso(num(aMonth('cai'))) + L(' שיחות טלפון', ' calls') : L('בערך ', 'About ') + iso(num(aMonth('ccp'))) + L(' בצ׳אט, ', ' chats, ') + iso(num(aMonth('cai'))) + L(' בטלפון', ' calls'))],
             [['חבילות קרדיטים מראש', 'Prepaid credit packages'], 1, 1, 1],
             [['טעינה אוטומטית עם תקרת הוצאה', 'Automatic top up with a spending limit'], 1, 1, 1],
             [[yr ? 'מחיר לשנה, לא כולל מע״מ' : 'מחיר לחודש, לא כולל מע״מ', yr ? 'Price a year, excluding VAT' : 'Price a month, excluding VAT'], plans[0].price, plans[1].price, plans[2].price]]]
