@@ -17,7 +17,7 @@ import {
   visibilityClause, viewerOf,
 } from "@chatcenter/shared";
 import {
-  AutomationInputError, normalizeTrigger, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, cartPlanOf, type Via,
+  AutomationInputError, handoverIssues, normalizeTrigger, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, cartPlanOf, type Via,
   TRIGGER_TYPES, CHANNELS, type Channel, type TriggerType, type ANode, type AEdge,
 } from "../lib/automation-catalog";
 
@@ -186,6 +186,31 @@ function editable(body: any, partial: boolean): Record<string, unknown> {
   return out;
 }
 
+/**
+ * A step's "when the AI employee hands over" (2026-11-29), checked on every save, draft or live: readable, the text
+ * capped, and a person who is an active member of this workspace (a department: an active one of it). Throws the
+ * first problem as a 422.
+ */
+async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<void> {
+  const handing = arr(nodes).filter((n: any) => (n?.type === "hand_to_ai" || n?.type === "run_skill") && n?.data?.handover != null);
+  if (!handing.length) return;
+  const userIds = new Set<string>(), deptIds = new Set<string>();
+  for (const n of handing) {
+    const issue = handoverIssues(n.data.handover)[0];
+    if (issue) throw new AutomationInputError("nodes", issue.message);
+    const a = n.data.handover.assign;
+    if (a?.kind === "user") userIds.add(a.userId);
+    if (a?.kind === "department") deptIds.add(a.departmentId);
+  }
+  const [users, depts] = await Promise.all([
+    userIds.size ? prisma.user.findMany({ where: { tenantId, id: { in: [...userIds] }, kind: "member", isActive: true }, select: { id: true } }) : Promise.resolve([]),
+    deptIds.size ? (prisma as any).department.findMany({ where: { tenantId, id: { in: [...deptIds] }, isActive: true }, select: { id: true } }) : Promise.resolve([]),
+  ]);
+  const okUsers = new Set((users as any[]).map((u) => u.id)), okDepts = new Set((depts as any[]).map((d) => d.id));
+  if ([...userIds].some((id) => !okUsers.has(id))) throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.");
+  if ([...deptIds].some((id) => !okDepts.has(id))) throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.");
+}
+
 /** A new automation starts with its trigger step on the canvas. */
 function starterGraph(): { nodes: ANode[]; edges: AEdge[] } {
   return { nodes: [{ id: "trigger", type: "automation_trigger", position: { x: 0, y: 0 }, data: {} }], edges: [] };
@@ -271,6 +296,7 @@ router.post(
   async (req: Request, res: Response) => {
     try {
       const data = editable(req.body, false);
+      if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
       const graph = starterGraph();
       const flow = await prisma.chatbotFlow.create({
         data: {
@@ -294,6 +320,7 @@ router.put("/:id", CAN_WRITE, async (req: Request, res: Response) => {
       return;
     }
     const data = editable(req.body, true);
+    if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
     if (isSetupRoute(existing.triggerConfig)) {
       // The setup route stays the "New conversation" route, and keeps its marker
       // (normalizeTrigger rebuilds the config without it).

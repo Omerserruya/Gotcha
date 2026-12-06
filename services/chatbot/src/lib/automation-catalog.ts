@@ -32,13 +32,14 @@ export const TRIGGER_TYPES = [
   "message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "schedule", "webhook",
   "call_missed", "call_answered",
   "order_event", "cart_abandoned", "form_submitted", "story_mention",
+  "ai_handover",
 ] as const;
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
 
 /** Triggers whose events reach the dispatcher today. */
 // call_missed / call_answered: the shared call-state transition queues them
 // (inbound calls only); the reply goes to the caller on WhatsApp.
-const LIVE_TRIGGERS = new Set<TriggerType>(["message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "cart_abandoned", "order_event", "story_mention", "call_missed", "call_answered", "schedule", "webhook"]);
+const LIVE_TRIGGERS = new Set<TriggerType>(["message_received", "conversation_started", "new_customer", "message_from_ad", "button_tapped", "comment_received", "tag_added", "cart_abandoned", "order_event", "story_mention", "call_missed", "call_answered", "schedule", "webhook", "ai_handover"]);
 /**
  * Triggers that fire when the customer has not written to us: on WhatsApp the
  * 24 h service window is closed, so only an approved template can be sent.
@@ -69,6 +70,9 @@ const TRIGGERS: TriggerDef[] = [
   { type: "cart_abandoned", label: "Cart left behind", description: "After a delay you set. Sends only to customers who agreed to marketing", channels: [], synonyms: ["cart", "abandoned", "checkout", "recover", "reminder"] },
   { type: "form_submitted", label: "Form submitted", description: "Website or Instagram lead form", channels: ["WEBCHAT", "INSTAGRAM"], synonyms: ["form", "lead"] },
   { type: "story_mention", label: "Story mention", description: "Someone mentions you in their Instagram story", channels: ["INSTAGRAM"], synonyms: ["story", "mention", "instagram"] },
+  // The AI's own hand-over to a person (2026-11-26, Omer: NE'A): whom it goes to, who hears it, the person's first
+  // message. Fired once per hand-over, after the hand-over line; optional filters on the number and the employee.
+  { type: "ai_handover", label: "AI hands over to a person", description: "When an AI employee hands a conversation to a person, on any channel, one number or chosen employees", channels: ["WHATSAPP", "INSTAGRAM", "MESSENGER", "EMAIL", "GMAIL", "OUTLOOK", "WEBCHAT", "SHOPIFY_LIVE_CHAT"], synonyms: ["handover", "hand over", "escalation", "human", "agent", "assign", "person", "team"] },
   { type: "tag_added", label: "Tag added", description: "On a customer or conversation", channels: [], synonyms: ["tag", "label"] },
   { type: "schedule", label: "On a schedule", description: "Daily, weekly, a date", channels: [], synonyms: ["schedule", "daily", "weekly", "time", "cron"] },
   { type: "webhook", label: "Webhook received", description: "From any system", channels: [], synonyms: ["webhook", "api", "http"] },
@@ -173,6 +177,15 @@ export function normalizeTrigger(input: any): { type: TriggerType; config: Recor
       if (st?.length) config.statuses = st;
       break;
     }
+    case "ai_handover": {
+      const ch = channels(c.channels); if (ch?.length) config.channels = ch;
+      if (c.channelAccountId != null && c.channelAccountId !== "") {
+        if (typeof c.channelAccountId !== "string") throw new AutomationInputError("trigger.config.channelAccountId", "the number is an id");
+        config.channelAccountId = c.channelAccountId;
+      }
+      const agents = strings(c.aiAgentIds, "trigger.config.aiAgentIds"); if (agents?.length) config.aiAgentIds = agents;
+      break;
+    }
     case "call_missed":
     case "call_answered": { const lines = strings(c.lines, "trigger.config.lines"); if (lines?.length) config.lines = lines; break; }
     default: break; // webhook: url is added by the server; unavailable types keep no config
@@ -228,6 +241,9 @@ const NODES: NodeDef[] = [
   { type: "update_customer", group: "do", label: "Update customer field", description: "Any field on the card", channels: [], outputs: ["next"], synonyms: ["field", "update", "customer", "card"] },
   { type: "create_task", group: "do", label: "Create task", description: "With owner and due time", channels: [], outputs: ["next"], synonyms: ["task", "todo", "call back", "follow up"] },
   { type: "notify_team", group: "do", label: "Notify team", description: "In-app", channels: [], outputs: ["next"], synonyms: ["notify", "alert", "team", "notification"] },
+  // Item E (2026-11-27): a website chat continues on WhatsApp (phone: the business's template to the collected
+  // number; code: the wa.me link in {{whatsapp_link}}). After "next" in phone mode only templates can reach her.
+  { type: "continue_on_whatsapp", group: "do", label: "Continue on WhatsApp", description: "From the website chat", channels: ["WEBCHAT"], outputs: ["next", "no_number", "failed"], synonyms: ["whatsapp", "continue", "move", "phone"] },
   { type: "close_conversation", group: "do", label: "Close conversation", description: "With or without a message", channels: [], outputs: [], synonyms: ["close", "end", "resolve"], terminal: true },
   { type: "add_sheet_row", group: "do", label: "Add row to Sheets", description: "Google Sheets", channels: [], outputs: ["next"], synonyms: ["sheets", "google", "spreadsheet", "row"], coming: true },
   { type: "http_request", group: "do", label: "HTTP request", description: "Call any API", channels: [], outputs: ["next"], synonyms: ["http", "api", "webhook", "request"] },
@@ -238,7 +254,7 @@ export const TRIGGER_NODE_TYPE = "automation_trigger";
 /** Node types that end the automation (no outgoing edge). */
 export const AUTOMATION_TERMINAL_TYPES = new Set(NODES.filter((n) => n.terminal).map((n) => n.type));
 /** Node types whose outgoing edges carry a branch key. */
-export const AUTOMATION_BRANCH_TYPES = new Set(["condition_group", "opening_hours", "wait_for_reply", "split_channel", "language", "segment", "ab_split"]);
+export const AUTOMATION_BRANCH_TYPES = new Set(["condition_group", "opening_hours", "wait_for_reply", "split_channel", "language", "segment", "ab_split", "continue_on_whatsapp"]);
 export const RUNNABLE_NODE_TYPES = new Set([TRIGGER_NODE_TYPE, ...NODES.filter((n) => !n.coming).map((n) => n.type)]);
 
 export function labelOfNode(type: string, triggerType?: string | null): string {
@@ -478,6 +494,38 @@ export function outputsOf(node: ANode, nodes: ANode[], edges: AEdge[]): string[]
 const empty = (v: unknown) => v == null || (typeof v === "string" && !v.trim());
 
 /** Per-node settings an automation needs before it can go live. */
+/**
+ * "When the AI employee hands over" on a hand_to_ai / run_skill step (2026-11-29, Omer: the hand-over settings belong
+ * in the automation): `data.handover`, the HandoverPolicy shape the worker reads (shared lib/handover-assignment.ts).
+ *   assign        { kind: "none" } the team's queue | { kind: "user", userId } | { kind: "department", departmentId }
+ *   firstMessage  { enabled, text } with the {agentName} / {businessName} tokens
+ * A part left out (or null) inherits as before: the number, then the employee, then the workspace.
+ */
+export const HANDOVER_TEXT_MAX = 1000;
+export function handoverIssues(h: unknown): Array<{ code: string; message: string }> {
+  if (h == null) return [];
+  const out: Array<{ code: string; message: string }> = [];
+  if (typeof h !== "object" || Array.isArray(h)) return [{ code: "handover_invalid", message: "The hand-over settings are not readable." }];
+  const { assign, firstMessage } = h as any;
+  if (assign != null) {
+    const ok = assign && typeof assign === "object" && (
+      assign.kind === "none"
+      || (assign.kind === "user" && typeof assign.userId === "string" && assign.userId.trim() !== "")
+      || (assign.kind === "department" && typeof assign.departmentId === "string" && assign.departmentId.trim() !== ""));
+    if (!ok) out.push({ code: "handover_invalid", message: "Pick who gets the conversation after the hand-over." });
+  }
+  if (firstMessage != null) {
+    if (typeof firstMessage !== "object" || typeof firstMessage.enabled !== "boolean" || (firstMessage.text != null && typeof firstMessage.text !== "string")) {
+      out.push({ code: "handover_invalid", message: "The first message after the hand-over is not readable." });
+    } else {
+      const text = String(firstMessage.text ?? "");
+      if (firstMessage.enabled && !text.trim()) out.push({ code: "missing_config", message: "Write the first message after the hand-over, or turn it off." });
+      if (text.length > HANDOVER_TEXT_MAX) out.push({ code: "text_too_long", message: `The first message after the hand-over is at most ${HANDOVER_TEXT_MAX} characters.` });
+    }
+  }
+  return out;
+}
+
 function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, channel: Channel | null): GraphIssue[] {
   const d = n.data ?? {};
   const err = (code: string, message: string): GraphIssue => ({ severity: "error", code, nodeId: n.id, message });
@@ -533,10 +581,14 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
       if (d.to === "person" && empty(d.userId)) out.push(err("missing_config", "Pick the person."));
       if (d.to !== "person" && d.to !== "team") out.push(err("missing_config", "Assign to a team or a person."));
       break;
-    case "hand_to_ai": if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee.")); break;
+    case "hand_to_ai":
+      if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee."));
+      for (const i of handoverIssues(d.handover)) out.push(err(i.code, i.message));
+      break;
     case "run_skill":
       if (empty(d.skillId)) out.push(err("missing_config", "Pick the skill."));
       if (empty(d.aiAgentId)) out.push(err("missing_config", "Pick the AI employee who runs it."));
+      for (const i of handoverIssues(d.handover)) out.push(err(i.code, i.message));
       break;
     case "add_tag": if (empty(d.tag)) out.push(err("missing_config", "Write the tag.")); break;
     case "ai_generate":
@@ -548,6 +600,9 @@ function nodeIssues(n: ANode, trigger: { type: string; config?: any } | null, ch
       break;
     case "create_task": if (empty(d.title)) out.push(err("missing_config", "The task needs a title.")); break;
     case "notify_team": if (empty(d.message)) out.push(err("missing_config", "Write the notification.")); break;
+    case "continue_on_whatsapp":
+      if (d.mode !== undefined && d.mode !== "phone" && d.mode !== "code") out.push(err("missing_config", "Pick phone or link."));
+      break;
   }
   return out;
 }
@@ -634,8 +689,20 @@ export function validateAutomation(
   const byId = new Map((nodes ?? []).map((n) => [n.id, n]));
   const cart = trigger?.type === "cart_abandoned" ? cartPlanOf(nodes ?? [], edges ?? []) : null;
   // A cart automation's unreachable branch runs on the other channel.
-  const channelOfNode = (id: string) => (cart && cart.fallbackPath.has(id) && !cart.mainPath.has(id) ? viaChannel(cart.fallbackVia) : channel);
+  // After "continue on WhatsApp" by phone, the run sends on WhatsApp to a number that has not written there yet: only
+  // a template reaches it (2026-11-27, item E). By link, the run stays in the website chat.
+  const onWhatsappAfter = new Set<string>();
+  for (const c of (nodes ?? []).filter((n) => n.type === "continue_on_whatsapp" && n.data?.mode !== "code")) {
+    for (const e of (edges ?? []).filter((x) => x.source === c.id && (x.sourceHandle === "next" || !x.sourceHandle))) for (const id of reachableFrom(e.target, edges ?? [], true)) onWhatsappAfter.add(id);
+  }
+  const channelOfNode = (id: string) => (onWhatsappAfter.has(id) ? "WHATSAPP" as Channel : cart && cart.fallbackPath.has(id) && !cart.mainPath.has(id) ? viaChannel(cart.fallbackVia) : channel);
   for (const n of nodes ?? []) errors.push(...nodeIssues(n, trigger, channelOfNode(n.id)));
+  for (const n of nodes ?? []) {
+    const def = NODE_BY_TYPE.get(n.type);
+    if (onWhatsappAfter.has(n.id) && def?.sends && n.type !== "send_message_template") {
+      errors.push({ severity: "error", code: "template_only_after_whatsapp_continue", nodeId: n.id, message: "After continuing on WhatsApp, only a template reaches the customer." });
+    }
+  }
   if (cart) errors.push(...cartIssues(cart, nodes ?? [], edges ?? [], ctx.reach));
   else for (const e of edges ?? []) {
     if (e.sourceHandle === UNREACHABLE_HANDLE) errors.push({ severity: "error", code: "unreachable_only_on_first_send", nodeId: e.source, message: "\"If they can't be reached\" exists only on the first message of a cart automation." });
