@@ -409,3 +409,16 @@ describe("★ product cards (2026-11-24, prod: the v3 web chat answer came with 
     expect(JSON.stringify(h.calls.handoff)).not.toContain("woo_product");
   });
 });
+
+describe("★ quick replies (2026-12-03, web chat async parity)", () => {
+  it("the engine's options ride on the reply's row as metadata.quickReplies; none, no field", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({ brain: async () => ({ reply: "איזה סגנון: סניקרס או מגפיים?", handoff: null, actions: [], quickReplies: ["סניקרס", "מגפיים"] }) });
+    await runV3TurnJob(job(), fx);
+    expect(fx.calls.outbox[0].metadata).toMatchObject({ engine: "v3", quickReplies: ["סניקרס", "מגפיים"] });
+    await pushPendingInbound("C", "m2");
+    const none = effects();
+    await runV3TurnJob(job({ messageId: "m2" }), none);
+    expect(none.calls.outbox[0].metadata).not.toHaveProperty("quickReplies");
+  });
+});

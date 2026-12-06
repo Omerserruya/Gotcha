@@ -781,6 +781,34 @@ export const whatsAppOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // WhatsApp: one URL button alone (interactive cta_url); reply buttons go through sendInteractiveMessage.
+    const links = buttons.filter((b) => b.type === "url" && b.url);
+    if (links.length !== 1 || buttons.length !== 1) throw new Error("whatsapp_invalid_buttons: WhatsApp sends exactly one URL button, alone");
+    try {
+      const response = await axios.post(
+        `${WA_API_URL}/${accountExternalId}/messages`,
+        {
+          messaging_product: "whatsapp", to: recipientId, type: "interactive",
+          interactive: {
+            type: "cta_url", body: { text: formatWhatsAppText(bodyText) },
+            action: { name: "cta_url", parameters: { display_text: links[0].title.slice(0, 20), url: links[0].url } },
+          },
+        },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+      );
+      return response.data?.messages?.[0]?.id || null;
+    } catch (err: any) {
+      throw new ChannelSendError(buildWaSendError(err));
+    }
+  },
+
   async sendListMessage(
     credentials: ChannelCredentials,
     accountExternalId: string,

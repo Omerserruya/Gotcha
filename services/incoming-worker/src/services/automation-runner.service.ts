@@ -27,7 +27,7 @@ import {
 
 export const LOOP_GUARD_PER_MIN = 5;
 
-export type AutomationTrigger = "message_received" | "conversation_started" | "new_customer" | "message_from_ad" | "button_tapped" | "tag_added" | "cart_abandoned" | "order_event" | "comment_received" | "story_mention" | "schedule" | "webhook" | "call_missed" | "call_answered";
+export type AutomationTrigger = "message_received" | "conversation_started" | "new_customer" | "message_from_ad" | "button_tapped" | "tag_added" | "cart_abandoned" | "order_event" | "comment_received" | "story_mention" | "schedule" | "webhook" | "call_missed" | "call_answered" | "ai_handover";
 
 export interface TriggerEvent {
   type: AutomationTrigger;
@@ -42,6 +42,8 @@ export interface TriggerEvent {
   postId?: string | null;
   /** The connected page / account the event came in on. */
   channelAccountId?: string | null;
+  /** The AI employee the event is about (ai_handover: the one that handed over). */
+  aiAgentId?: string | null;
 }
 
 // ── Matching (pure) ────────────────────────────────────────────────────────
@@ -53,12 +55,24 @@ export function triggerMatches(flow: { triggerType: string | null; triggerConfig
   if (flow.triggerType !== ev.type) return false;
   const c = flow.triggerConfig && typeof flow.triggerConfig === "object" ? flow.triggerConfig : {};
   const channels: string[] = Array.isArray(c.channels) ? c.channels.map((x: string) => String(x).toUpperCase()) : [];
-  if (channels.length && !channels.includes(String(ev.channel ?? "").toUpperCase())) return false;
+  // Connected accounts by their own names (2026-11-29, Omer: a number's label as a chip): channelAccountIds, when set,
+  // decides alone; else the channel types, as before; else any channel. The single channelAccountId that
+  // ai_handover and comment_received took before is a list of one.
+  const listed: string[] = Array.isArray(c.channelAccountIds) ? c.channelAccountIds.map(String).filter(Boolean) : [];
+  const single = (ev.type === "ai_handover" || ev.type === "comment_received") && c.channelAccountId ? [String(c.channelAccountId)] : [];
+  const accounts = listed.length ? listed : single;
+  if (accounts.length) {
+    if (!accounts.includes(String(ev.channelAccountId ?? ""))) return false;
+  } else if (channels.length && !channels.includes(String(ev.channel ?? "").toUpperCase())) return false;
+  // The AI's hand-over (2026-11-26, Omer: NE'A): one number, and one or more employees, when the trigger names them.
+  if (ev.type === "ai_handover") {
+    const agents: string[] = Array.isArray(c.aiAgentIds) ? c.aiAgentIds.map(String).filter(Boolean) : [];
+    return !agents.length || agents.includes(String(ev.aiAgentId ?? ""));
+  }
   if (ev.type === "message_received" || ev.type === "comment_received") {
     if (ev.type === "comment_received") {
       // One page or account, when the trigger names one (2026-10-14): with two
-      // pages connected, "any post" means any post of THAT page.
-      if (c.channelAccountId && String(c.channelAccountId) !== String(ev.channelAccountId ?? "")) return false;
+      // pages connected, "any post" means any post of THAT page (matched above, with the accounts).
       const posts: string[] = Array.isArray(c.postIds) ? c.postIds.map(norm).filter(Boolean) : [];
       if (posts.length && !(ev.postId && posts.includes(norm(ev.postId)))) return false;
     }
@@ -235,6 +249,8 @@ export async function runAutomationsForEvent(ev: {
   vars?: Record<string, unknown>;
   /** Start at this node, not the trigger (a cart run on its "unreachable" branch). */
   startNodeId?: string | null;
+  channelAccountId?: string | null;
+  aiAgentId?: string | null;
 }): Promise<{ answered: boolean; runs: Array<{ id: string; flowId: string; status: string }> }> {
   const out = { answered: false, runs: [] as Array<{ id: string; flowId: string; status: string }> };
   const flows = await prisma.chatbotFlow.findMany({
@@ -243,7 +259,7 @@ export async function runAutomationsForEvent(ev: {
     select: { id: true, triggerType: true, triggerConfig: true },
   });
   const matching = routingFallbackLast(
-    flows.filter((f: any) => ev.types.some((type) => triggerMatches(f, { type, channel: ev.channel, message: ev.message, tag: ev.tag, adId: ev.adId, payload: ev.replyPayload }))),
+    flows.filter((f: any) => ev.types.some((type) => triggerMatches(f, { type, channel: ev.channel, message: ev.message, tag: ev.tag, adId: ev.adId, payload: ev.replyPayload, channelAccountId: ev.channelAccountId ?? null, aiAgentId: ev.aiAgentId ?? null }))),
   );
   if (!matching.length) return out;
 
@@ -410,6 +426,8 @@ export async function automationsForInbound(opts: {
     id: string; channel: string; customerExternalId: string; handledBy?: string | null; chatbotNodeId?: string | null; automationRunId?: string | null;
     assignedAiAgentId?: string | null;
     fromAdCampaign?: boolean | null; referralSourceId?: string | null;
+    /** The number or page it came in on (a trigger's channelAccountIds). */
+    channelAccountId?: string | null;
   };
   messageId: string;
   message: string;
@@ -469,6 +487,8 @@ export async function automationsForInbound(opts: {
     conversationId: c.id,
     contactId: opts.contactId ?? null,
     channel: opts.channel,
+    // The account it came in on: a trigger limited to chosen numbers or pages matches by it (channelAccountIds).
+    channelAccountId: c.channelAccountId ?? null,
     message: opts.message,
     replyPayload: opts.replyPayload ?? null,
     ...(opts.storyMention ? { vars: { story_url: opts.storyMention.url ?? "" } } : {}),

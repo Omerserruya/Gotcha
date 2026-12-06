@@ -112,6 +112,10 @@ vi.mock("@chatcenter/shared", () => ({
       H.sent.push({ kind: "buttons", body, extra: buttons });
       return `wamid.${++H.seq}`;
     },
+    sendButtonsWithLinks: async (_c: any, _a: any, _r: any, body: string, buttons: any[]) => {
+      H.sent.push({ kind: "link_buttons", body, extra: buttons });
+      return `wamid.${++H.seq}`;
+    },
   }),
   decryptCredentials: () => ({}),
   publishEvent: async () => undefined,
@@ -160,6 +164,49 @@ beforeEach(() => {
     conversation: [{ id: CONV, tenantId: T, channel: "WHATSAPP", customerExternalId: "9725", handledBy: "ai_agent", status: "OPEN", chatbotNodeId: null, chatbotFlowId: null, automationRunId: null, assignedAgentId: null, isHandedOver: false, flowVariables: null, createdAt: new Date(1) }],
     chatbotFlow: [], automationRun: [], automationRunStep: [], message: [], contact: [], flowCanvas: [],
   };
+});
+
+describe("★ connected accounts by name (2026-11-29, Omer): channelAccountIds decides alone, else types, else any", () => {
+  const f = (type: string, c: any) => ({ triggerType: type, triggerConfig: c });
+  const ev = (o: any = {}) => ({ type: "message_received" as const, channel: "WHATSAPP", message: "hi", channelAccountId: "wa_matan", ...o });
+  it("★ old type-only automations behave exactly as before", () => {
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev())).toBe(true);
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev({ channel: "INSTAGRAM" }))).toBe(false);
+    expect(triggerMatches(f("message_received", { channels: ["WHATSAPP"] }), ev({ channelAccountId: null }))).toBe(true);
+    expect(triggerMatches(f("message_received", {}), ev({ channel: "EMAIL" }))).toBe(true);
+    expect(triggerMatches(f("conversation_started", { channels: ["WEBCHAT"] }), ev({ type: "conversation_started", channel: "WEBCHAT" }))).toBe(true);
+    expect(triggerMatches(f("conversation_started", { channels: ["WEBCHAT"] }), ev({ type: "conversation_started" }))).toBe(false);
+  });
+  it("★ chosen accounts: only those numbers, whatever channels says", () => {
+    const only = f("message_received", { channelAccountIds: ["wa_matan"], channels: ["INSTAGRAM"] });
+    expect(triggerMatches(only, ev())).toBe(true);
+    expect(triggerMatches(only, ev({ channelAccountId: "wa_omer" }))).toBe(false);
+    expect(triggerMatches(only, ev({ channelAccountId: null }))).toBe(false);
+    for (const type of ["conversation_started", "new_customer", "message_from_ad", "button_tapped"]) {
+      expect(triggerMatches(f(type, { channelAccountIds: ["wa_omer"] }), ev({ type, channelAccountId: "wa_matan", payload: "x" })), type).toBe(false);
+      expect(triggerMatches(f(type, { channelAccountIds: ["wa_omer"] }), ev({ type, channelAccountId: "wa_omer", payload: "x" })), type).toBe(true);
+    }
+  });
+  it("an empty list is no limit: types, else any", () => {
+    expect(triggerMatches(f("message_received", { channelAccountIds: [] }), ev({ channel: "EMAIL" }))).toBe(true);
+    expect(triggerMatches(f("message_received", { channelAccountIds: [], channels: ["EMAIL"] }), ev())).toBe(false);
+  });
+  it("ai_handover and comments: the old single id is a list of one; the list wins over it", () => {
+    const hand = (c: any) => f("ai_handover", c);
+    const hev = (o: any = {}) => ev({ type: "ai_handover", aiAgentId: "maya", ...o });
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan" }), hev())).toBe(true);
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan" }), hev({ channelAccountId: "wa_omer" }))).toBe(false);
+    expect(triggerMatches(hand({ channelAccountId: "wa_matan", channelAccountIds: ["wa_omer"] }), hev({ channelAccountId: "wa_omer" }))).toBe(true);
+    expect(triggerMatches(f("comment_received", { channelAccountId: "ig1" }), ev({ type: "comment_received", channel: "INSTAGRAM", channelAccountId: "ig2" }))).toBe(false);
+    expect(triggerMatches(f("comment_received", { channelAccountIds: ["ig1", "ig2"] }), ev({ type: "comment_received", channel: "INSTAGRAM", channelAccountId: "ig2" }))).toBe(true);
+  });
+  it("★ an inbound message carries its conversation's account into the match", async () => {
+    H.db.conversation[0].channelAccountId = "wa_omer";
+    H.db.chatbotFlow.push(flow("f_matan", [trig, { id: "s", type: "send_message_text", data: { text: "Matan's" } }], [e("t", "s")], { triggerConfig: { channelAccountIds: ["wa_matan"] } }));
+    H.db.chatbotFlow.push(flow("f_omer", [trig, { id: "s", type: "send_message_text", data: { text: "Omer's" } }], [e("t", "s")], { triggerConfig: { channelAccountIds: ["wa_omer"] } }));
+    await automationsForInbound({ tenantId: T, conversation: conv() as any, messageId: "m1", message: "hello", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Omer's"]);
+  });
 });
 
 describe("matching and scheduling (pure)", () => {
@@ -284,6 +331,67 @@ describe("★ dispatch", () => {
   });
 });
 
+// A branch per button on the buttons step itself (Omer A5, 2026-12-01).
+const branchingFlow = (timeoutMinutes?: number) => flow("f_br", [
+  trig,
+  { id: "b", type: "send_buttons", data: { text: "Pick", buttons: [{ id: "call", title: "Call me back" }, { id: "write", title: "Write here" }], ...(timeoutMinutes ? { timeoutMinutes } : {}) } },
+  { id: "call_msg", type: "send_message_text", data: { text: "We will call you" } },
+  { id: "other_msg", type: "send_message_text", data: { text: "Got your words" } },
+  { id: "late", type: "send_message_text", data: { text: "Still there?" } },
+], [e("t", "b"), e("b", "call_msg", "btn:call"), e("b", "other_msg", "other"), ...(timeoutMinutes ? [e("b", "late", "timeout")] : [])]);
+
+describe("★ a branch per button on the buttons step (A5)", () => {
+  it("the step sends and waits on itself; the tapped button takes its branch", async () => {
+    H.db.chatbotFlow.push(branchingFlow());
+    await inbound();
+    expect(run()).toMatchObject({ status: "waiting", currentNodeId: "b" });
+    expect(conv()).toMatchObject({ chatbotNodeId: "b" });
+    // No timeoutMinutes: no timer.
+    expect(H.queued).toHaveLength(0);
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m2", message: "Call me back", channel: "whatsapp", replyPayload: "call" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "We will call you"]);
+    expect(run().status).toBe("completed");
+  });
+  it("any other reply takes 'other'; a typed button title is that button", async () => {
+    H.db.chatbotFlow.push(branchingFlow());
+    await inbound();
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m2", message: "what are your hours", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "Got your words"]);
+    H.sent = []; H.db.automationRun = []; H.db.automationRunStep = []; Object.assign(conv(), { chatbotNodeId: null, chatbotFlowId: null, automationRunId: null, handledBy: "ai_agent" });
+    await inbound({ eventKey: "msg:m3" });
+    await automationsForInbound({ tenantId: T, conversation: conv(), messageId: "m4", message: "call me back", channel: "whatsapp" });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "We will call you"]);
+  });
+  it("timeoutMinutes sets the timer; no reply takes 'timeout'", async () => {
+    H.db.chatbotFlow.push(branchingFlow(15));
+    await inbound();
+    expect(H.queued[0]).toMatchObject({ data: { resumeNodeId: "b", timeout: true }, opts: { delay: 15 * 60_000 } });
+    await resumeAutomationRun({ tenantId: T, conversationId: CONV, runId: run().id, message: "", channel: "whatsapp", fromTimer: true, timeout: true });
+    expect(H.sent.map((x) => x.body)).toEqual(["Pick", "Still there?"]);
+  });
+  it("★ an old graph (send_buttons -> wait_for_reply, no branch handles on the step) works exactly as before", async () => {
+    H.db.chatbotFlow.push(buttonsFlow());
+    await inbound();
+    expect(run()).toMatchObject({ status: "waiting", currentNodeId: "w" });
+  });
+});
+
+describe("★ URL buttons (A7)", () => {
+  it("a URL button goes through the channel's link buttons, with its https link; a non-https link is dropped", async () => {
+    H.db.chatbotFlow.push(flow("f_url", [
+      trig,
+      { id: "b", type: "send_buttons", data: { text: "The catalogue", buttons: [{ id: "u1", type: "url", title: "Open", url: "https://drive.google.com/x" }, { id: "u2", type: "url", title: "Bad", url: "http://x" }] } },
+    ], [e("t", "b")]));
+    await inbound();
+    expect(H.sent[0]).toMatchObject({ kind: "link_buttons", body: "The catalogue", extra: [{ id: "u1", type: "url", title: "Open", url: "https://drive.google.com/x" }] });
+  });
+  it("reply buttons alone still go as reply buttons", async () => {
+    H.db.chatbotFlow.push(buttonsFlow());
+    await inbound();
+    expect(H.sent[0].kind).toBe("buttons");
+  });
+});
+
 describe("★ wait for reply", () => {
   it("parks: claims the conversation, remembers the owner, sets the timeout timer", async () => {
     H.db.chatbotFlow.push(buttonsFlow());
@@ -323,6 +431,16 @@ describe("★ wait for reply", () => {
     expect(answered).toBe(true);
     expect(processAIBot).toHaveBeenCalledWith(T, CONV, "Write here", "maya");
     expect(conv()).toMatchObject({ assignedAiAgentId: "maya", handledBy: "ai_agent", automationRunId: null, chatbotNodeId: null });
+    expect(run().status).toBe("completed");
+  });
+
+  it("★ the hand-over step leaves a pointer to itself: there already on the AI's first turn, and kept after the run", async () => {
+    let during: any = "unset";
+    processAIBot.mockImplementationOnce(async () => { during = (conv() as any).flowVariables?.__handedBy ?? null; return true; });
+    H.db.chatbotFlow.push(flow("f1", [trig, { id: "ai", type: "hand_to_ai", data: { aiAgentId: "maya" } }], [e("t", "ai")]));
+    await inbound();
+    expect(during).toEqual({ flowId: "f1", nodeId: "ai", aiAgentId: "maya" });
+    expect((conv() as any).flowVariables.__handedBy).toEqual({ flowId: "f1", nodeId: "ai", aiAgentId: "maya" });
     expect(run().status).toBe("completed");
   });
 
@@ -542,5 +660,72 @@ describe("★ a comment trigger can name its page", () => {
     expect(triggerMatches(f, { type: "comment_received", channel: "MESSENGER", message: "hi", postId: "p1", channelAccountId: "page_b" })).toBe(false);
     // None named: any page, as before.
     expect(triggerMatches({ triggerType: "comment_received", triggerConfig: {} }, { type: "comment_received", channel: "MESSENGER", message: "hi", channelAccountId: "page_b" })).toBe(true);
+  });
+});
+
+// ── The AI's hand-over as an automation trigger (2026-11-26, Omer: NE'A) ─────────────────────────────────────────────
+const HG = vi.hoisted(() => ({ greetings: [] as any[], deptPick: null as string | null, assigned: [] as any[] }));
+vi.mock("../services/notifications-emit", () => ({ emitAssigned: (a: any) => { HG.assigned.push(a); }, emitEscalated: () => undefined }));
+vi.mock("../services/handover-greeting.service", () => ({
+  sendHandoverGreeting: async (a: any) => { HG.greetings.push(a); return a.assignedAgentId ? "sent" : "no_person"; },
+}));
+vi.mock("@chatcenter/shared/src/lib/handover-assignment", () => ({
+  assignToDepartment: async (_t: string, conversationId: string) => {
+    if (!HG.deptPick) return null;
+    const c = H.db.conversation.find((x: any) => x.id === conversationId);
+    if (c) Object.assign(c, { assignedAgentId: HG.deptPick, status: "OPEN" });
+    return HG.deptPick;
+  },
+}));
+
+describe("★ ai_handover: the AI's hand-over as an automation trigger", () => {
+  const CHANI = "cmwkfcgmh000ynjtrv03ellq9";
+  const hf = (cfg: any = {}) => ({ triggerType: "ai_handover", triggerConfig: cfg });
+  beforeEach(() => { HG.greetings = []; HG.deptPick = null; HG.assigned = []; });
+
+  it("the filters: a channel, one number, the employees that handed over; absent = any", () => {
+    expect(triggerMatches(hf(), { type: "ai_handover", channel: "WHATSAPP", aiAgentId: "noa" })).toBe(true);
+    expect(triggerMatches(hf({ channels: ["WEBCHAT"] }), { type: "ai_handover", channel: "WHATSAPP" })).toBe(false);
+    expect(triggerMatches(hf({ channelAccountId: "wa1" }), { type: "ai_handover", channel: "WHATSAPP", channelAccountId: "wa1" })).toBe(true);
+    expect(triggerMatches(hf({ channelAccountId: "wa1" }), { type: "ai_handover", channel: "WHATSAPP", channelAccountId: "wa2" })).toBe(false);
+    expect(triggerMatches(hf({ aiAgentIds: ["noa"] }), { type: "ai_handover", aiAgentId: "noa" })).toBe(true);
+    expect(triggerMatches(hf({ aiAgentIds: ["noa"] }), { type: "ai_handover", aiAgentId: "dana" })).toBe(false);
+    // Never another trigger's event.
+    expect(triggerMatches(hf(), { type: "message_received", message: "x" })).toBe(false);
+  });
+
+  it("★ NE'A's ready-made template: assign Chani, notify her, her first message as her; once per hand-over", async () => {
+    H.db.chatbotFlow.push(flow("f_ho", [
+      trig,
+      { id: "a", type: "assign", data: { to: "person", userId: CHANI } },
+      { id: "n", type: "notify_team", data: { message: "", toAssignee: true } },
+      { id: "s", type: "send_message_text", data: { sender: "assignee", text: "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור." } },
+    ], [e("t", "a"), e("a", "n"), e("n", "s")], { triggerType: "ai_handover", triggerConfig: { channelAccountId: "wa1" } }));
+    const fire = () => runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h1", conversationId: CONV, channel: "whatsapp", message: "", channelAccountId: "wa1", aiAgentId: "noa" });
+    const r = await fire();
+    expect(r.runs.length).toBe(1);
+    expect(conv()).toMatchObject({ assignedAgentId: CHANI, status: "OPEN" });
+    // Chani hears it as any assignment (conversation.assigned): the template's empty message adds nothing.
+    expect(HG.assigned).toEqual([expect.objectContaining({ conversationId: CONV, userId: CHANI })]);
+    expect(HG.greetings).toEqual([expect.objectContaining({ conversationId: CONV, assignedAgentId: CHANI, firstMessage: { enabled: true, text: "היי, כאן {שם הנציג}. אני איתך מכאן, אפשר לכתוב לי בינתיים במה לעזור." } })]);
+    // Nothing sent as the bot ("Flow").
+    expect(H.sent).toEqual([]);
+    // The same hand-over again (a retry): no second run.
+    expect((await fire()).runs.length).toBe(0);
+    // Another number: not this automation.
+    expect((await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h2", conversationId: CONV, channel: "whatsapp", message: "", channelAccountId: "wa9" })).runs.length).toBe(0);
+  });
+
+  it("a team by its own distribution: a round-robin department's pick is the assignee", async () => {
+    HG.deptPick = "rr1";
+    H.db.chatbotFlow.push(flow("f_team", [trig, { id: "a", type: "assign", data: { to: "team", departmentId: "d1" } }], [e("t", "a")], { triggerType: "ai_handover" }));
+    await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h3", conversationId: CONV, channel: "whatsapp", message: "" });
+    expect(conv()).toMatchObject({ assignedAgentId: "rr1", status: "OPEN", departmentId: "d1" });
+  });
+
+  it("sender absent is the bot's text, as before", async () => {
+    H.db.chatbotFlow.push(flow("f_plain", [trig, { id: "s", type: "send_message_text", data: { text: "hello" } }], [e("t", "s")], { triggerType: "ai_handover" }));
+    await runAutomationsForEvent({ tenantId: T, types: ["ai_handover"], eventKey: "handover:h4", conversationId: CONV, channel: "whatsapp", message: "" });
+    expect(HG.greetings).toEqual([]);
   });
 });

@@ -23,5 +23,6 @@ export * from "./primary-number";
 export * from "./signup-connect";
 export * from "./platform-templates";
 export * from "./platform-contract";
+export * from "./messaging-health";
 export * from "./platform-sender";
 export * from "./platform-store";

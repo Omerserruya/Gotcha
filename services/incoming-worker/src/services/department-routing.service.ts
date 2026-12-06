@@ -15,7 +15,7 @@
  * and fails soft: if no matching-role employee exists we leave the assignment
  * untouched and log a warning rather than crash or force a wrong agent.
  */
-import { prisma, recordHandover } from "@chatcenter/shared";
+import { prisma, recordHandover, publishEvent } from "@chatcenter/shared";
 
 interface Selection {
   role: string;           // AIAgent.role to match (customer_support, sales, ...)
@@ -146,6 +146,10 @@ export async function applyDepartmentPickerReply(args: {
       chatbotNodeId: null,
     },
   });
+
+  // The inbox learns now that the AI employee has it, before its turn (2026-11-24, Omer: "a new conversation lands in
+  // the inbox first and only then moves to the AI"); nothing was announced until the AI's reply.
+  publishEvent({ event: "conversation:updated", tenantId, data: { id: conversationId, handledBy: "ai_agent", assignedAiAgentId: agent.id, departmentId: department.id } } as any).catch(() => {});
 
   console.log(
     `[department-routing] conversation=${conversationId} payload="${payload}" → role=${sel.role} ` +

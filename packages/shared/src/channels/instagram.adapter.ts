@@ -301,6 +301,36 @@ export const instagramOutboundAdapter: OutboundAdapter = {
     }
   },
 
+  async sendButtonsWithLinks(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null> {
+    // A button template: up to three, a link (web_url) or an answer (postback, its payload the button id).
+    const response = await axios.post(
+      `${igBase(credentials)}/me/messages`,
+      {
+        recipient: { id: recipientId },
+        message: {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: bodyText.slice(0, 640),
+              buttons: buttons.slice(0, 3).map((b) => (b.type === "url" && b.url
+                ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+                : { type: "postback", title: b.title.slice(0, 20), payload: b.id })),
+            },
+          },
+        },
+      },
+      { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } }
+    );
+    return response.data?.message_id || null;
+  },
+
   async sendMediaMessage(
     credentials: ChannelCredentials,
     _accountExternalId: string,
@@ -328,6 +358,38 @@ export const instagramOutboundAdapter: OutboundAdapter = {
       return response.data?.message_id || null;
     } catch (err: any) {
       console.error(`Instagram ${mediaType} send error:`, err.response?.data || err.message);
+      return null;
+    }
+  },
+
+  async sendPrivateReplyTemplate(
+    credentials: ChannelCredentials,
+    _accountExternalId: string,
+    commentId: string,
+    card: { title: string; subtitle?: string } | { text: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null> {
+    const asButtons = buttons.slice(0, 3).map((b) => (b.type === "web_url"
+      ? { type: "web_url", url: b.url, title: b.title.slice(0, 20) }
+      : { type: "postback", title: b.title.slice(0, 20), payload: b.id }));
+    // A longer text: a button template (text up to 640 characters), 2026-12-01.
+    const payload = "text" in card
+      ? { template_type: "button", text: card.text.slice(0, 640), buttons: asButtons }
+      : { template_type: "generic", elements: [{ title: card.title.slice(0, 80), ...(card.subtitle ? { subtitle: card.subtitle.slice(0, 80) } : {}), buttons: asButtons }] };
+    // The generic template Meta accepts on an Instagram private reply (probed on prod 2026-12-01): title and subtitle
+    // at most 80 characters each, up to three buttons, a button title at most 20.
+    try {
+      const response = await axios.post(
+        `${igBase(credentials)}/me/messages`,
+        {
+          recipient: { comment_id: commentId },
+          message: { attachment: { type: "template", payload } },
+        },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return { messageId: response.data?.message_id || null, recipientPsid: response.data?.recipient_id || null };
+    } catch (err: any) {
+      console.error("Instagram private-reply template error:", err.response?.data || err.message);
       return null;
     }
   },

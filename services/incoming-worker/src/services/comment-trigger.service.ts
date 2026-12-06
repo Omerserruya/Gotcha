@@ -22,10 +22,12 @@ import {
   decryptCredentials,
   getOutboundAdapter,
   flowResumeQueue,
+  publishEvent,
   type IncomingCommentJob,
   type ChannelCredentials,
 } from "@chatcenter/shared";
 import { generateOneShotReply } from "./ai-bot.service";
+import { hasButtonBranches } from "./button-branches";
 
 interface GraphNode {
   id: string;
@@ -48,6 +50,8 @@ interface CommentSendCtx {
   // Captured from the Private Reply response on the first send. Once set,
   // subsequent send_message_* nodes go through the regular DM endpoint.
   recipientPsid: string | null;
+  /** The texts this walk sent the commenter by DM, in order (the thread's rows, the AI's context). */
+  sent?: string[];
 }
 
 export async function processCommentTrigger(job: Job<IncomingCommentJob>): Promise<void> {
@@ -74,6 +78,13 @@ export async function processCommentTrigger(job: Job<IncomingCommentJob>): Promi
   const rawCreds = (channelAccount as any).credentials;
   const credentials =
     typeof rawCreds === "string" ? decryptCredentials(rawCreds) : ((rawCreds as any) || {});
+
+  // The same commenter on the same post, while a walk for them waits for their DM reply: nothing is sent again.
+  const waiting = await commentWalkWaiting(tenantId, channelAccountId, comment);
+  if (waiting) {
+    console.log(`[comment-trigger] a walk for this commenter on this post is waiting (conversation=${waiting}); not sending the DM again`);
+    return;
+  }
 
   // Automations (trigger comment_received) first. When one ran - or this
   // exact comment already ran one (a Meta retry) - the comment is answered,
@@ -341,6 +352,39 @@ interface WalkArgs {
   sourceChatbotFlowId: string | null;
   /** Set when this walk is an automation run (trigger comment_received). */
   run?: CommentRunCtx;
+  /** What this walk said and where (the comment, our public reply, our DMs): kept on the conversation it creates. */
+  story?: CommentStory;
+}
+
+/**
+ * How a DM conversation with a commenter began (2026-12-01, Omer: an AI employee continuing it needs the comment in
+ * view): stored as flowVariables.__commentContext; the AI's turn reads it, and the DMs become the thread's rows.
+ */
+export interface CommentStory { commentText: string; postCaption: string | null; publicReply: string | null; dms: string[] }
+export const COMMENT_CONTEXT_VAR = "__commentContext";
+export const COMMENT_FROM_VAR = "__commentFrom";
+export const COMMENT_POST_VAR = "__commentPost";
+
+/**
+ * A walk for this commenter on this post is already waiting for their DM reply (2026-12-01, prod shani-social: she
+ * commented again while the first walk waited, and the same DM went out twice). Within Meta's 24 h bridge only.
+ */
+export async function commentWalkWaiting(tenantId: string, channelAccountId: string, comment: { fromUserId?: string | null; postId?: string | null }): Promise<string | null> {
+  const from = String(comment.fromUserId ?? "").trim();
+  const post = String(comment.postId ?? "").trim();
+  if (!from || !post) return null;
+  const row = await prisma.conversation.findFirst({
+    where: {
+      tenantId, channelAccountId, chatbotNodeId: { not: null }, status: { not: "CLOSED" as any }, flowExpiresAt: { gt: new Date() },
+      AND: [{ flowVariables: { path: [COMMENT_FROM_VAR], equals: from } }, { flowVariables: { path: [COMMENT_POST_VAR], equals: post } }],
+    } as any,
+    select: { id: true },
+  }).catch(() => null);
+  return row?.id ?? null;
+}
+function storyOf(args: WalkArgs): CommentStory {
+  args.send.sent ??= [];
+  return (args.story ??= { commentText: String(args.comment.text ?? ""), postCaption: commentPostCaption(args.nodes) || null, publicReply: null, dms: args.send.sent });
 }
 
 export interface CommentRunCtx {
@@ -406,12 +450,24 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
       // there the DM path and its timer resume it like any automation run.
       case "send_buttons": {
         const body = interpolate(String(node.data?.text || ""), vars);
-        const buttons = (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
-          .slice(0, 3)
+        const all = (Array.isArray(node.data?.buttons) ? node.data.buttons : []).slice(0, 3);
+        // Reply buttons as quick replies; a URL button (A7) is a link, never a quick reply.
+        const buttons = all
+          .filter((b: any) => b?.type !== "url")
           .map((b: any) => ({ id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), vars).slice(0, 20) }))
           .filter((b: any) => b.id && b.title);
-        const ok = await sendOutboundWithButtons(args.send, body, buttons);
+        const links = all
+          .filter((b: any) => b?.type === "url" && typeof b?.url === "string" && /^https:\/\//i.test(b.url))
+          .map((b: any) => ({ title: interpolate(String(b?.title ?? ""), vars).slice(0, 20), url: String(b.url) }));
+        const ok = await sendOutboundWithButtons(args.send, body, buttons, links);
         if (!ok) { sendFailed(args); return; }
+        // A branch per button on the step itself (A5, 2026-12-01: Omer's comment flow sent its next message before he
+        // answered, Meta refused it, and his "yes!" resumed nothing): it waits here, as flow-executor's buttons step
+        // does; the reply resumes it there (buttonBranch: the tapped button, or its title typed).
+        if (hasButtonBranches(node.id, args.edges)) {
+          await parkForReply(args, node, vars);
+          return;
+        }
         const next = args.nodes.find((n) => n.id === nextId);
         if (next?.type === "wait_for_reply") {
           await parkForReply(args, next, vars);
@@ -493,43 +549,71 @@ async function runCommentFlow(args: WalkArgs): Promise<void> {
       }
 
       case "send_comment_reply": {
-        // Public reply on the original post - visible to everyone, distinct
-        // from Private Reply DM. data.mode picks "text" or "ai":
-        //   text - use data.text (interpolated). Simple announce-and-reply.
-        //   ai   - call data.agentId with the inbound comment text and use
-        //          the agent's response. data.fallbackText (optional) is sent
-        //          when generation fails so the flow doesn't go silent.
-        // Doesn't change recipientPsid - the run can still continue into
-        // Private Reply / DM nodes after this.
+        // A reply to the comment (2026-12-01, Omer: where it goes and the AI's instructions for it).
+        //   replyIn: "public" (default, as before) - a reply under the post, seen by everyone;
+        //            "dm" - Meta's Private Reply to the comment (the run's first DM; captures the PSID);
+        //            "both" - the public reply, then the DM. A failed public reply never stops the DM.
+        //   mode "text": data.text is the public reply, data.dmText the DM.
+        //   mode "ai":   data.agentId writes each one, with data.instructions for this reply only (they add to the
+        //                employee's rules and never override them) and the target; data.fallbackText when the
+        //                generation fails or is empty.
         const mode = String(node.data?.mode || "text").toLowerCase();
-        let body = "";
-        if (mode === "ai") {
-          const agentId = String(node.data?.agentId || "").trim();
-          if (!agentId) {
-            console.warn(`[comment-trigger] send_comment_reply ${node.id} mode=ai but no agentId set; skipping`);
-            break;
-          }
-          const generated = await generateOneShotReply(
-            args.tenantId,
-            agentId,
-            args.comment.text || "",
-            { feature: "comment_reply" },
-          );
-          body = (generated || "").trim();
-          if (!body) {
-            const fallback = interpolate(String(node.data?.fallbackText || ""), vars).trim();
-            if (!fallback) {
-              console.warn(`[comment-trigger] AI generated empty reply at ${node.id} and no fallback; skipping`);
-              break;
-            }
-            body = fallback;
-          }
-        } else {
-          body = interpolate(String(node.data?.text || ""), vars).trim();
-          if (!body) break;
+        const replyIn = ["public", "dm", "both"].includes(String(node.data?.replyIn)) ? String(node.data.replyIn) : "public";
+        const targets: Array<"public" | "dm"> = replyIn === "both" ? ["public", "dm"] : [replyIn as "public" | "dm"];
+        const agentId = String(node.data?.agentId || "").trim();
+        if (mode === "ai" && !agentId) {
+          console.warn(`[comment-trigger] send_comment_reply ${node.id} mode=ai but no agentId set; skipping`);
+          break;
         }
-        if (!(await sendCommentReplyOutbound(args.send, body)) && sendFailed(args)) return;
+        const caption = commentPostCaption(args.nodes);
+        const output: Record<string, any> = { generated: mode === "ai", usedFallback: false };
+        let anySent = false;
+        for (const target of targets) {
+          let body = "";
+          if (mode === "ai") {
+            const generated = await generateOneShotReply(args.tenantId, agentId, args.comment.text || "", {
+              feature: target === "dm" ? "comment_private_reply" : "comment_reply",
+              comment: { target, instructions: typeof node.data?.instructions === "string" ? node.data.instructions : undefined, postCaption: caption || undefined },
+            });
+            body = (generated || "").trim();
+            if (!body) {
+              body = interpolate(String(node.data?.fallbackText || ""), vars).trim();
+              if (body) output.usedFallback = true;
+            }
+          } else {
+            body = interpolate(String((target === "dm" ? node.data?.dmText : node.data?.text) || ""), vars).trim();
+          }
+          if (!body) { console.warn(`[comment-trigger] send_comment_reply ${node.id}: nothing to send (${target}); skipping it`); continue; }
+          const ok = target === "dm" ? await sendOutbound(args.send, body) : await sendCommentReplyOutbound(args.send, body);
+          output[target] = { text: body, ok };
+          if (ok && target === "public") storyOf(args).publicReply = body;
+          if (ok) anySent = true;
+        }
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) entry.detail = { ...(entry.detail ?? {}), ...output };
+        if (!anySent && Object.keys(output).some((k) => k === "public" || k === "dm") && sendFailed(args)) return;
         break;
+      }
+
+      case "hand_to_ai": {
+        // The AI employee takes the DM with the comment in view (2026-12-01, Omer). Meta allows one DM before the
+        // customer answers: with none sent yet, the employee writes it (Meta's private reply); with one sent, it
+        // answers the customer's next message. Either way the conversation is its own from here, and the run ends.
+        const aiAgentId = String(node.data?.aiAgentId || "").trim();
+        if (!aiAgentId) { console.warn(`[comment-trigger] hand_to_ai ${node.id} has no AI employee; stopping`); return; }
+        const story = storyOf(args);
+        if (!args.send.recipientPsid) {
+          const first = (await generateOneShotReply(args.tenantId, aiAgentId, args.comment.text || "", {
+            feature: "comment_private_reply",
+            comment: { target: "dm", postCaption: story.postCaption ?? undefined, ...(story.publicReply ? { instructions: `You already replied publicly under the post: "${story.publicReply.slice(0, 300)}". Do not repeat it; continue from it.` } : {}) },
+          }) || "").trim();
+          if (!first) { console.warn(`[comment-trigger] hand_to_ai ${node.id}: the AI wrote no first DM; stopping`); if (sendFailed(args)) return; return; }
+          if (!(await sendOutbound(args.send, first))) { if (sendFailed(args)) return; return; }
+        }
+        await handToAi(args, aiAgentId, vars, node.id);
+        const entry = args.run?.trace[args.run.trace.length - 1];
+        if (entry && entry.nodeId === node.id) { entry.action = "handed_to_ai"; entry.detail = { aiAgentId }; }
+        return;
       }
 
       case "end":
@@ -638,6 +722,11 @@ async function promoteToConversation(
   const flowExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
   // An automation run claims the conversation for its reply and remembers
   // the owner it found, like a run parked from a DM.
+  // Who commented on which post: a second comment while this waits does not send the DM again (commentWalkWaiting).
+  vars = { ...vars, [COMMENT_FROM_VAR]: String(args.comment.fromUserId ?? ""), [COMMENT_POST_VAR]: String(args.comment.postId ?? "") };
+  // How the DM began, for whoever answers it next (the AI employee's turn reads it).
+  storyOf(args);
+  if (args.story) vars = { ...vars, [COMMENT_CONTEXT_VAR]: args.story };
   const automation = args.run
     ? {
         automationRunId: args.run.id,
@@ -675,6 +764,41 @@ async function promoteToConversation(
     });
   }
   if (args.run) args.run.conversationId = conv.id;
+  await writeSentDms(args, conv.id);
+}
+
+/** The walk's DMs as the thread's OUTBOUND rows (the inbox and the AI see what the customer got), once each. */
+async function writeSentDms(args: WalkArgs, conversationId: string): Promise<void> {
+  const story = args.story;
+  if (!story) return;
+  const written = (story as any).__written ?? 0;
+  for (const body of story.dms.slice(written)) {
+    await prisma.message.create({
+      data: { tenantId: args.tenantId, conversationId, channel: args.send.channel as any, direction: "OUTBOUND", body, messageType: "text", senderName: "Automation", status: "SENT", metadata: { source: "comment_automation" } as any },
+    }).catch((e: any) => console.warn(`[comment-trigger] DM row not written: ${e?.message ?? e}`));
+  }
+  Object.defineProperty(story, "__written", { value: story.dms.length, enumerable: false, writable: true, configurable: true });
+}
+
+/**
+ * The DM conversation to the AI employee: created (or found) by the PSID, owned by the employee, no automation cursor,
+ * the comment's story kept for its turn. Its next turn is the customer's next message (Meta: nothing before it).
+ */
+async function handToAi(args: WalkArgs, aiAgentId: string, vars: Record<string, any>, nodeId: string): Promise<void> {
+  storyOf(args);
+  const psid = args.send.recipientPsid;
+  if (!psid) return;
+  const { conversationAccountScope } = await import("@chatcenter/shared/src/lib/channel-account-reattach");
+  const accountScope = await conversationAccountScope(prisma as any, { tenantId: args.tenantId, channel: args.send.channel, channelAccountId: args.send.channelAccountId });
+  const found = await prisma.conversation.findFirst({ where: { tenantId: args.tenantId, channel: args.send.channel as any, customerExternalId: psid, ...accountScope, status: { not: "CLOSED" } }, orderBy: { createdAt: "desc" } });
+  const flowVariables = { ...vars, ...(args.story ? { [COMMENT_CONTEXT_VAR]: args.story } : {}), ...(args.run ? { __handedBy: { flowId: args.run.flowId, nodeId, aiAgentId } } : {}) } as any;
+  const data = { assignedAiAgentId: aiAgentId, handledBy: "ai_agent", chatbotFlowId: null, chatbotNodeId: null, automationRunId: null, flowVariables, flowExpiresAt: null };
+  const conv = found
+    ? await prisma.conversation.update({ where: { id: found.id }, data: data as any })
+    : await prisma.conversation.create({ data: { tenantId: args.tenantId, channel: args.send.channel as any, channelAccountId: args.send.channelAccountId, customerExternalId: psid, customerName: args.comment.fromUsername || null, status: "OPEN", ...data } as any });
+  if (args.run) args.run.conversationId = conv.id;
+  await writeSentDms(args, conv.id);
+  void Promise.resolve().then(() => publishEvent({ event: "conversation:updated", tenantId: args.tenantId, data: { id: conv.id, assignedAiAgentId: aiAgentId, handledBy: "ai_agent" } })).catch(() => {});
 }
 
 /**
@@ -698,12 +822,25 @@ export const COMMENT_BRIDGE_WAIT_MAX_MS = 24 * 60 * 60_000 - 10 * 60_000;
 
 /** Park an automation run at Wait for reply, with its timeout timer. */
 async function parkForReply(args: WalkArgs, waitNode: GraphNode, vars: Record<string, any>): Promise<void> {
-  if (!args.run) return;
+  // A playbook comment walk (a comment_trigger node, no automation run) parks too (2026-12-01, prod shani-social: Buttons
+  // then Wait for reply never parked, so the customer's "שלחי לי" resumed nothing and the guide link never went):
+  // the DM conversation holds the flow and the waiting node, and the customer's reply resumes it (incoming.worker:
+  // chatbotFlowId + chatbotNodeId -> executeSubFlow; the main canvas -> executeMainFlow).
+  if (!args.run) {
+    await promoteToConversation(args, waitNode.id, vars);
+    console.log(`[comment-trigger] playbook walk parked on ${waitNode.type} ${waitNode.id} (flow=${args.sourceChatbotFlowId ?? "main"})`);
+    return;
+  }
   await promoteToConversation(args, waitNode.id, vars);
   if (!args.run.conversationId) { args.run.status = "failed"; return; }
   args.run.status = "waiting";
   args.run.trace.push({ nodeId: waitNode.id, type: waitNode.type, action: "paused_for_reply" });
-  const timeoutMs = Math.min(Number(waitNode.data?.timeoutMs) > 0 ? Number(waitNode.data.timeoutMs) : 30 * 60_000, COMMENT_BRIDGE_WAIT_MAX_MS);
+  // A buttons step waits only as long as its own timeoutMinutes (no timeout set: no timer, as in flow-executor).
+  const isButtons = waitNode.type === "send_buttons";
+  const minutes = Number(waitNode.data?.timeoutMinutes);
+  if (isButtons && !(minutes > 0)) return;
+  const asked = isButtons ? minutes * 60_000 : Number(waitNode.data?.timeoutMs) > 0 ? Number(waitNode.data.timeoutMs) : 30 * 60_000;
+  const timeoutMs = Math.min(asked, COMMENT_BRIDGE_WAIT_MAX_MS);
   await flowResumeQueue.add(
     "resume",
     {
@@ -712,6 +849,15 @@ async function parkForReply(args: WalkArgs, waitNode: GraphNode, vars: Record<st
     },
     { delay: timeoutMs, removeOnComplete: true, removeOnFail: 100 },
   );
+}
+
+/** The post's caption a comment automation's trigger saved with its post (the post picker), for the AI's reply. */
+export function commentPostCaption(nodes: GraphNode[]): string {
+  for (const n of nodes ?? []) {
+    const c = n?.data?.postCaption ?? n?.data?.post?.caption;
+    if (typeof c === "string" && c.trim()) return c.trim().slice(0, 600);
+  }
+  return "";
 }
 
 // ─── Outbound: Private Reply, then DM by PSID ──────────────────────────────
@@ -753,6 +899,7 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
       return false;
     }
     send.recipientPsid = result.recipientPsid;
+    (send.sent ??= []).push(text);
     console.log(
       `[comment-trigger] Private reply sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -770,16 +917,80 @@ async function sendOutbound(send: CommentSendCtx, text: string): Promise<boolean
   console.log(
     `[comment-trigger] Follow-up DM sent (${send.channel}, message=${extId || "<failed>"})`,
   );
+  if (extId) (send.sent ??= []).push(text);
   return Boolean(extId);
+}
+
+/**
+ * The generic template's card for a message (title and subtitle, 80 characters each, split at a word): null when the
+ * message is longer than the two hold (it goes as text then, never cut).
+ */
+export function templateCard(body: string): { title: string; subtitle?: string } | null {
+  const t = String(body ?? "").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t.length <= 80) return { title: t };
+  const cut = t.lastIndexOf(" ", 80);
+  const at = cut > 20 ? cut : 80;
+  const title = t.slice(0, at).trim(), subtitle = t.slice(at).trim();
+  return subtitle.length <= 80 ? { title, subtitle } : null;
+}
+
+/** The templates to try for a private reply's text, in order: the generic card when it fits, the button template (640). */
+export function templateShapes(body: string): Array<{ kind: "generic" | "button"; card: { title: string; subtitle?: string } | { text: string } }> {
+  const out: Array<{ kind: "generic" | "button"; card: { title: string; subtitle?: string } | { text: string } }> = [];
+  const card = templateCard(body);
+  if (card) out.push({ kind: "generic", card });
+  const text = String(body ?? "").trim();
+  if (text && text.length <= 640) out.push({ kind: "button", card: { text } });
+  return out;
+}
+
+/** Instagram's text-only private reply: the message, then each reply button's title on its own line. */
+export function privateReplyText(body: string, buttons: Array<{ title: string }>): string {
+  const titles = buttons.map((b) => String(b.title ?? "").trim()).filter(Boolean);
+  return titles.length ? `${body}\n\n${titles.join("\n")}` : body;
 }
 
 async function sendOutboundWithButtons(
   send: CommentSendCtx,
   bodyText: string,
   buttons: Array<{ id: string; title: string }>,
+  links: Array<{ title: string; url: string }> = [],
 ): Promise<boolean> {
   if (!bodyText.trim()) return false;
-  if (buttons.length === 0) return sendOutbound(send, bodyText);
+  // Instagram's first message to a commenter (the private reply): a generic template with real buttons (2026-12-01,
+  // probed on prod: Meta drops quick replies there but takes a generic template; a tap arrives as a postback whose
+  // payload is the button id, and the parked flow resumes on it). Postback buttons for the answers, web_url for the
+  // links, three at most. When Meta refuses every template (nothing is sent), or the text is longer than 640: the
+  // text with the buttons' titles as lines, so a typed title still takes its branch.
+  if (!send.recipientPsid && send.channel === "INSTAGRAM" && (buttons.length || links.length)) {
+    const adapter = getOutboundAdapter(send.channel);
+    if (adapter?.sendPrivateReplyTemplate) {
+      const tplButtons = [
+        ...buttons.map((b) => ({ type: "postback" as const, id: b.id, title: b.title })),
+        ...links.map((l) => ({ type: "web_url" as const, url: l.url, title: l.title })),
+      ].slice(0, 3);
+      // Up to 160 characters: the generic card (proven on prod), then the button template; longer (up to 640): the
+      // button template (2026-12-01: shani-social's message is ~250 characters). Each refusal sends nothing.
+      for (const shape of templateShapes(bodyText)) {
+        const r = await adapter.sendPrivateReplyTemplate(send.credentials, send.channelAccountExternalId, send.commentId, shape.card, tplButtons);
+        if (r) {
+          send.recipientPsid = r.recipientPsid;
+          (send.sent ??= []).push(privateReplyText(bodyText, tplButtons));
+          console.log(`[comment-trigger] Private reply (${shape.kind} template, ${tplButtons.length} button(s)) sent (${send.channel}, message=${r.messageId}, psid=${r.recipientPsid || "<none>"})`);
+          return true;
+        }
+        console.warn(`[comment-trigger] Private reply ${shape.kind} template refused (${send.channel}, comment=${send.commentId})`);
+      }
+      console.warn(`[comment-trigger] No template taken; sending the text with the buttons as lines (${send.channel}, comment=${send.commentId})`);
+    }
+    const withLinksText = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
+    return sendOutbound(send, privateReplyText(withLinksText, buttons));
+  }
+  // Links go in the text: a quick reply cannot open a page.
+  const withLinks = links.length ? `${bodyText}\n\n${links.map((l) => `${l.title} ${l.url}`).join("\n")}` : bodyText;
+  if (buttons.length === 0) return sendOutbound(send, withLinks);
+  bodyText = withLinks;
 
   const adapter = getOutboundAdapter(send.channel);
   if (!adapter) {
@@ -807,6 +1018,7 @@ async function sendOutboundWithButtons(
       return false;
     }
     send.recipientPsid = result.recipientPsid;
+    (send.sent ??= []).push(bodyText);
     console.log(
       `[comment-trigger] Private reply (with buttons) sent (${send.channel}, message=${result.messageId}, psid=${result.recipientPsid || "<none>"})`,
     );
@@ -824,6 +1036,7 @@ async function sendOutboundWithButtons(
   console.log(
     `[comment-trigger] Follow-up interactive sent (${send.channel}, message=${extId || "<failed>"})`,
   );
+  if (extId) (send.sent ??= []).push(bodyText);
   return Boolean(extId);
 }
 

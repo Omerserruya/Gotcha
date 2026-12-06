@@ -962,7 +962,8 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       tenantId, conversationId: conversation.id, channel, channelAccountId,
       recipientExternalId: senderId, metadata: producerMetadata,
       detectedLocale: (conversation as any).detectedLocale ?? null,
-      humanOwned: !!(conversation.assignedAgentId || conversation.isHandedOver),
+      humanOwned: !!(conversation.assignedAgentId || conversation.isHandedOver || (conversation as any).handledBy === "human"),
+      conversation: { ...(conversation as any), tenantId, channel },
     });
     if (handled) return;
   }

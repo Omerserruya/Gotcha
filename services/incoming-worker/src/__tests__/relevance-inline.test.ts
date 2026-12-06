@@ -136,6 +136,33 @@ describe("relevanceBeforeDispatch", () => {
   });
 });
 
+// 2026-11-26 (prod: no inline label for 22 h, two hidden-later conversations answered first).
+describe("★ the label still lands after the wait; the skip is said", () => {
+  it("★ a slow classify: the inbound stops waiting (timeout), the same request goes on and gives the label (late)", async () => {
+    // Honours its abort signal, as a real fetch does: an abort at the wait would lose the label.
+    const slow = vi.fn((_u: string, init: any) => new Promise<any>((res, rej) => {
+      const t = setTimeout(() => res({ ok: true, json: async () => ({ data: { category: "marketing", confidence: 0.86, source: "model" } }) }), 60);
+      init?.signal?.addEventListener?.("abort", () => { clearTimeout(t); rej(Object.assign(new Error("aborted"), { name: "AbortError" })); });
+    })) as any;
+    const r = await relevanceBeforeDispatch("t1", conv(), { fetch: slow, enqueue, db: db(), waitMs: 10, newConversation: true });
+    expect(r.outcome).toBe("timeout");
+    expect(r.hidden).toBe(false);
+    const l = await r.late!;
+    expect(l).toMatchObject({ outcome: "labelled", category: "marketing", hidden: true });
+    expect(slow).toHaveBeenCalledTimes(1);
+  });
+  it("★ the classifier off in this process: said once, not on every message", async () => {
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "*";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await relevanceBeforeDispatch("t1", conv(), { fetch: vi.fn(), enqueue, db: db() });
+    await relevanceBeforeDispatch("t1", conv({ id: "c2" }), { fetch: vi.fn(), enqueue, db: db() });
+    const said = warn.mock.calls.filter((c) => String(c[0]).includes('RELEVANCE_CLASSIFY_EXCLUDE is "*" in this process'));
+    expect(said.length).toBe(1);
+    warn.mockRestore();
+    process.env.RELEVANCE_CLASSIFY_EXCLUDE = "";
+  });
+});
+
 describe("★ a tenant created today (2026-11-29, Omer: its WhatsApp and Gmail were never labelled)", () => {
   it("a fresh tenant id in no list: its WhatsApp and Gmail conversations are labelled now", async () => {
     delete process.env.RELEVANCE_CLASSIFY_EXCLUDE;

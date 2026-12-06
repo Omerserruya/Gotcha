@@ -3,10 +3,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Mock the shared package: the department-routing service only touches
 // prisma.aIAgent, prisma.department, and prisma.conversation. `vi.hoisted`
 // exposes the mocks to the hoisted vi.mock factory below.
-const { aIAgent, department, conversation } = vi.hoisted(() => ({
+const { aIAgent, department, conversation, publishEvent } = vi.hoisted(() => ({
   aIAgent: { findFirst: vi.fn() },
   department: { upsert: vi.fn() },
   conversation: { update: vi.fn() },
+  publishEvent: vi.fn(async () => undefined),
 }));
 
 vi.mock("@chatcenter/shared", () => ({
@@ -46,6 +47,7 @@ vi.mock("@chatcenter/shared", () => ({
   metaGraphBaseUrl: (legacy?: string) => legacy || "https://graph.facebook.com/v24.0",
   stripeVersionHeader: () => ({ "Stripe-Version": "2026-02-25.clover" }),
   prisma: { aIAgent, department, conversation },
+  publishEvent,
 }));
 
 import {
@@ -268,5 +270,23 @@ describe("free text never triggers department routing", () => {
     expect(resolveDepartmentSelection("אני צריך שירות בבקשה")).toBeNull();
     expect(resolveDepartmentSelection("I need support with my order")).toBeNull();
     expect(resolveDepartmentSelection("pre-sales question")).toBeNull();
+  });
+});
+
+describe("★ the inbox is told the AI has it (2026-11-24)", () => {
+  it("the picker's assignment is announced, with the owner and the employee, right after it is written", async () => {
+    publishEvent.mockClear();
+    conversation.update.mockReset();
+    aIAgent.findFirst.mockResolvedValue({ id: "agent-sales" });
+    department.upsert.mockResolvedValue({ id: "dep-sales" });
+    const r = await applyDepartmentPickerReply({ tenantId: TENANT, conversationId: CONV, payload: "מכירה", activeFlowCursor: null } as any);
+    expect(r.handled).toBe(true);
+    expect(publishEvent).toHaveBeenCalledWith({ event: "conversation:updated", tenantId: TENANT, data: { id: CONV, handledBy: "ai_agent", assignedAiAgentId: "agent-sales", departmentId: "dep-sales" } });
+    expect(conversation.update.mock.invocationCallOrder[0]).toBeLessThan(publishEvent.mock.invocationCallOrder[0]);
+  });
+  it("no match, no announcement", async () => {
+    publishEvent.mockClear();
+    await applyDepartmentPickerReply({ tenantId: TENANT, conversationId: CONV, payload: "שלום", activeFlowCursor: null } as any);
+    expect(publishEvent).not.toHaveBeenCalled();
   });
 });

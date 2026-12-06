@@ -33,6 +33,8 @@ import { withRemovalLine, hasRemovalLine, isOptedOutOn } from "@chatcenter/share
 import { listUnsubscribeHeaders } from "@chatcenter/shared/src/lib/list-unsubscribe";
 import type { EmailThreadContext } from "@chatcenter/shared/src/channels/email-thread";
 import { hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed } from "@chatcenter/shared/src/lib/reply-window";
+// The hand-over step's pointer to itself: HANDED_BY_VAR in @chatcenter/shared lib/handover-assignment (both pinned by tests).
+const HANDED_BY_VAR = "__handedBy";
 
 // ─── Graph shapes (ReactFlow-compatible) ─────────────────────
 
@@ -325,12 +327,21 @@ export async function executeSubFlow(opts: {
   if (opts.resumeNodeId) {
     const paused = nodes.find((n) => n.id === opts.resumeNodeId);
     if (paused?.type === "wait" && !opts.fromTimer) return waitingOnTimer(paused);
-    if (paused?.type === "wait_for_reply") {
+    const buttonsWait = paused?.type === "send_buttons" && hasButtonBranches(paused.id, edges);
+    if (paused?.type === "wait_for_reply" || buttonsWait) {
       // A timer that is not this node's timeout, or a reply after the
       // timeout already fired, does not move it.
-      if (opts.fromTimer && !opts.timeout) return waitingOnTimer(paused);
-      const branch = opts.timeout ? "timeout" : replyBranch(paused, nodes, edges, opts.message, opts.replyPayload);
-      const out = edges.find((e) => e.source === paused.id && e.sourceHandle === branch);
+      if (opts.fromTimer && !opts.timeout) return waitingOnTimer(paused!);
+      const branch = opts.timeout ? "timeout" : buttonsWait ? buttonBranch(paused!, opts.message, opts.replyPayload) : replyBranch(paused!, nodes, edges, opts.message, opts.replyPayload);
+      // A Wait for reply whose edge has no handle of that branch (2026-12-01, prod shani-social: an older graph's single
+      // edge out of the wait, and the customer's reply resumed nothing): a tapped button falls back to the reply edge,
+      // and either to the wait's one edge with no handle. Never for a timeout, never for a buttons step's branches.
+      const outs = edges.filter((e) => e.source === paused.id);
+      const bare = outs.filter((e) => !e.sourceHandle || e.sourceHandle === "next");
+      const out = outs.find((e) => e.sourceHandle === branch)
+        ?? (paused.type === "wait_for_reply" && branch !== "timeout"
+          ? outs.find((e) => e.sourceHandle === "reply") ?? (bare.length === 1 ? bare[0] : undefined)
+          : undefined);
       resumeTrace = [{ nodeId: paused.id, type: paused.type, action: out ? "resumed" : "no_branch", detail: { branch } }];
       if (!out) {
         return { executed: true, halted: true, reason: "no_branch", matchedNodeId: paused.id, trace: resumeTrace };
@@ -950,6 +961,20 @@ async function walk(
       }
 
       case "send_message_text": {
+        // As the assigned person (2026-11-26, the ai_handover automation): the hand-over greeting's own path, so the
+        // same rules hold (a person assigned, once, never over a person's own reply, the free-form window) and it
+        // goes through the outbox after the hand-over line. Placeholders {agentName} {businessName}, then {{vars}}.
+        if (node.data?.sender === "assignee" && ctx.conversationId) {
+          const conv = await prisma.conversation.findFirst({ where: { id: ctx.conversationId, tenantId: ctx.tenantId }, select: { assignedAgentId: true } });
+          const { sendHandoverGreeting } = await import("./handover-greeting.service");
+          const outcome = await sendHandoverGreeting({
+            tenantId: ctx.tenantId, conversationId: ctx.conversationId, assignedAgentId: conv?.assignedAgentId ?? null,
+            firstMessage: { enabled: true, text: interpolate(String(node.data?.text || ""), ctx.vars) }, handoverAt: new Date(),
+          }).catch((err: any) => { console.warn(`[flow.assignee] conv=${ctx.conversationId}: ${err?.message ?? err}`); return "failed"; });
+          ctx.trace.push({ nodeId: node.id, type: node.type, action: outcome === "sent" ? "sent_as_assignee" : `skip_${outcome}` });
+          currentId = outgoing[0]?.target || null;
+          break;
+        }
         // Conversation-bound runs use ctx.sendCtx (unchanged). Context-free
         // webhook runs carry no sendCtx - resolve an explicit recipient from the
         // node so the text still dispatches through the existing outbound path.
@@ -1078,6 +1103,21 @@ async function walk(
         );
         ctx.trace.push({ nodeId: node.id, type: node.type, action: "sent" });
         currentId = outgoing[0]?.target || null;
+        break;
+      }
+
+      // ─── Continue on WhatsApp (2026-11-27, Omer's batch item E) ───
+      // A website chat only. "phone": the business's own WhatsApp number sends the visitor its approved
+      // website_chat_handoff template (the widget's own send, in the ai service), to the number the flow
+      // collected (data.phoneVariable, default "phone"); the steps after it then send on WhatsApp to that
+      // number. "code": the wa.me link with the conversation's code, in {{whatsapp_link}} for the next step.
+      // Handles: next | no_number | failed.
+      case "continue_on_whatsapp": {
+        const r = await continueOnWhatsapp(node.data || {}, ctx);
+        ctx.trace.push({ nodeId: node.id, type: node.type, action: r.branch, detail: { outcome: r.outcome } });
+        if (r.link) ctx.vars.whatsapp_link = r.link;
+        if (r.sendCtx) ctx.sendCtx = r.sendCtx;
+        currentId = outgoing.find((e) => e.sourceHandle === r.branch)?.target ?? (r.branch === "next" ? outgoing.find((e) => !e.sourceHandle)?.target ?? null : null);
         break;
       }
 
@@ -1361,12 +1401,28 @@ async function walk(
 
       case "send_buttons": {
         const body = interpolate(String(node.data?.text || ""), ctx.vars);
-        const buttons = (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
-          .slice(0, 3)
-          .map((b: any) => ({ id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), ctx.vars).slice(0, 20) }))
-          .filter((b: any) => b.id && b.title);
-        await sendButtons(body, buttons, ctx);
+        const buttons = stepButtons(node, ctx.vars);
+        // A URL button among them (Omer A7, 2026-12-01): the channel's link buttons; else reply buttons, as before.
+        if (buttons.some((b) => b.type === "url")) await sendLinkButtons(body, buttons, ctx);
+        else await sendButtons(body, buttons.map(({ id, title }) => ({ id, title })), ctx);
         ctx.trace.push({ nodeId: node.id, type: node.type, action: "sent", detail: { buttons: buttons.length } });
+        // A branch per button on the step itself (Omer A5): it waits for the answer here and goes on by the tapped
+        // button (btn:<id>), any other reply (other) or, when timeoutMinutes is set, no reply (timeout). An
+        // automation step whose edges carry none of these goes on at once, as before (send_buttons -> wait_for_reply).
+        if (ctx.flowScope === "sub" && hasButtonBranches(node.id, edges)) {
+          if (!ctx.conversationId) { ctx.trace.push({ nodeId: node.id, type: node.type, action: "skip_noop" }); currentId = null; break; }
+          await park(ctx, node.id, true);
+          const minutes = Number(node.data?.timeoutMinutes);
+          if (minutes > 0) {
+            await flowResumeQueue.add(
+              "resume",
+              { tenantId: ctx.tenantId, conversationId: ctx.conversationId, flowKind: ctx.flowScope, flowId: ctx.flowId, resumeNodeId: node.id, channel: ctx.channel, message: "", timeout: true, ...(ctx.run ? { automationRunId: ctx.run.id } : {}) },
+              { delay: minutes * 60_000, removeOnComplete: true, removeOnFail: 100 },
+            );
+          }
+          ctx.trace.push({ nodeId: node.id, type: node.type, action: "paused_for_reply", detail: { timeoutMinutes: minutes > 0 ? minutes : null } });
+          return { executed: true, halted: true, reason: "wait_for_reply", matchedNodeId: node.id, trace: ctx.trace };
+        }
         currentId = outgoing[0]?.target || null;
         break;
       }
@@ -1418,6 +1474,13 @@ async function walk(
           if (to === "person" && node.data?.userId) Object.assign(data, { assignedAgentId: String(node.data.userId), status: "OPEN" });
           else Object.assign(data, { status: "WAITING", ...(node.data?.departmentId ? { departmentId: String(node.data.departmentId) } : {}) });
           await prisma.conversation.update({ where: { id: ctx.conversationId }, data });
+          // A team by its own distribution (2026-11-26): a ROUND_ROBIN department's least-busy active member, as a
+          // transfer to it does; any other department keeps it in its queue.
+          if (to !== "person" && node.data?.departmentId) {
+            const { assignToDepartment } = await import("@chatcenter/shared/src/lib/handover-assignment");
+            const picked = await assignToDepartment(ctx.tenantId, ctx.conversationId, String(node.data.departmentId)).catch(() => null);
+            if (picked) Object.assign(data, { assignedAgentId: picked, status: "OPEN" });
+          }
           // To the team with no one named: in a workspace of one, to that one (sole-member.ts).
           if (!data.assignedAgentId) {
             const { assignSoleMemberOnHandoff } = await import("@chatcenter/shared");
@@ -1438,6 +1501,10 @@ async function walk(
         const aiAgentId = String(node.data?.aiAgentId || "").trim() || null;
         const skillId = node.type === "run_skill" ? String(node.data?.skillId || "").trim() || null : null;
         ctx.trace.push({ nodeId: node.id, type: node.type, action: "handed_to_ai", detail: { aiAgentId, skillId } });
+        // Which step handed it over (2026-11-29): the AI's own hand-over later applies this node's "when the AI
+        // employee hands over" settings (handover-assignment.ts automationPolicyFor), also on its first turn.
+        if (ctx.flowId && aiAgentId) ctx.vars[HANDED_BY_VAR] = { flowId: ctx.flowId, nodeId: node.id, aiAgentId };
+        else delete ctx.vars[HANDED_BY_VAR];
         await persistVars(ctx);
         if (ctx.run) { ctx.run.answered = true; ctx.run.prevOwner = "ai_agent"; }
         const dispatched = await dispatchRoute("agent", aiAgentId, ctx, skillId);
@@ -1469,12 +1536,22 @@ async function walk(
       }
 
       case "notify_team": {
+        // toAssignee (2026-11-26, the ai_handover automation): the conversation's assigned person too.
+        const assignee = node.data?.toAssignee && ctx.conversationId
+          ? (await prisma.conversation.findFirst({ where: { id: ctx.conversationId, tenantId: ctx.tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null
+          : null;
         const r = await notifyTeam(ctx, {
           message: interpolate(String(node.data?.message || ""), ctx.vars),
-          userIds: Array.isArray(node.data?.userIds) ? node.data.userIds.map(String) : [],
+          userIds: [...new Set([...(Array.isArray(node.data?.userIds) ? node.data.userIds.map(String) : []), ...(assignee ? [String(assignee)] : [])])],
           departmentId: node.data?.departmentId ? String(node.data.departmentId) : null,
         });
-        ctx.trace.push({ nodeId: node.id, type: node.type, action: r ? "notified" : "notify_failed" });
+        // The assignee hears it as any assignment is heard: conversation.assigned (its wording and their own
+        // in-app / push / email choices), whatever the step's message, which an empty template leaves out.
+        if (assignee && ctx.conversationId) {
+          const { emitAssigned } = await import("./notifications-emit");
+          emitAssigned({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, userId: String(assignee), channel: ctx.channel ? ctx.channel.toUpperCase() : null });
+        }
+        ctx.trace.push({ nodeId: node.id, type: node.type, action: r ? "notified" : assignee ? "notified_assignee" : "notify_failed" });
         currentId = outgoing[0]?.target || null;
         break;
       }
@@ -2070,9 +2147,21 @@ async function dispatchRoute(
       // An automation hands over for good: its cursor goes with it.
       data: { assignedAiAgentId: targetId, ...(ctx.run ? { chatbotNodeId: null, chatbotFlowId: null, automationRunId: null } : {}) },
     });
+    // The inbox learns now that an AI employee has it (2026-11-24, Omer: "a new conversation lands in the inbox and
+    // only then moves to the AI"): the ingest announced it unowned, and nothing was announced again until the AI's
+    // reply. assignedAiAgentId is what the inbox counts as the AI's; ownership (handledBy) still waits for the turn.
+    publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, assignedAiAgentId: targetId } }).catch(() => {});
 
-    if (startSkillId) await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId, startSkillId);
-    else await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId);
+    try {
+      if (startSkillId) await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId, startSkillId);
+      else await processAIBot(ctx.tenantId, ctx.conversationId, ctx.message, targetId);
+    } catch (err) {
+      // The turn never happened: the assignment goes, so the inbox does not show the AI holding a conversation nobody
+      // answers (the inbox counts an assigned employee as the AI's, 2026-11-24). Announced, then the error goes on.
+      await prisma.conversation.update({ where: { id: ctx.conversationId }, data: { assignedAiAgentId: null } }).catch(() => {});
+      publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, assignedAiAgentId: null } }).catch(() => {});
+      throw err;
+    }
 
     // Ownership transfers only once the AI employee has actually taken the
     // turn. This used to be written BEFORE the call, so a turn the AI
@@ -2089,6 +2178,7 @@ async function dispatchRoute(
         where: { id: ctx.conversationId },
         data: { handledBy: "ai_agent" },
       });
+      publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, handledBy: "ai_agent", assignedAiAgentId: targetId } }).catch(() => {});
     }
     return "AI_AGENT";
   }
@@ -2323,6 +2413,22 @@ function waitingOnTimer(paused: GraphNode): FlowExecutionResult {
   };
 }
 
+/** A buttons step's buttons as sent: reply buttons, and URL buttons (https only) with their link. */
+export function stepButtons(node: GraphNode, vars: Record<string, unknown>): Array<{ id: string; title: string; type: "reply" | "url"; url?: string }> {
+  return (Array.isArray(node.data?.buttons) ? node.data.buttons : [])
+    .slice(0, 3)
+    .map((b: any) => {
+      const type: "reply" | "url" = b?.type === "url" ? "url" : "reply";
+      const url = type === "url" ? interpolate(String(b?.url ?? ""), vars).trim() : undefined;
+      return { id: String(b?.id ?? "").slice(0, 256), title: interpolate(String(b?.title ?? ""), vars).slice(0, 20), type, ...(url !== undefined ? { url } : {}) };
+    })
+    .filter((b: any) => b.id && b.title && (b.type !== "url" || /^https:\/\/\S+$/i.test(b.url)));
+}
+
+// The buttons step's branches (A5) live in button-branches.ts, shared with the comment walker.
+export { hasButtonBranches, buttonBranch, normReplyText } from "./button-branches";
+import { hasButtonBranches, buttonBranch, normReplyText } from "./button-branches";
+
 /**
  * Which exit of a Wait-for-reply the customer's reply takes: the tapped
  * button / list row (by payload, or by its visible title when typed), else
@@ -2332,7 +2438,7 @@ export function replyBranch(paused: GraphNode, nodes: GraphNode[], edges: GraphE
   const inbound = edges.find((e) => e.target === paused.id);
   const prev = inbound ? nodes.find((n) => n.id === inbound.source) : undefined;
   const opts: any[] = prev?.type === "send_buttons" ? prev.data?.buttons ?? [] : prev?.type === "send_list" ? prev.data?.options ?? [] : [];
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  const norm = normReplyText;
   const byId = replyPayload ? opts.find((o) => norm(o?.id) === norm(replyPayload)) : undefined;
   const byTitle = !byId && message ? opts.find((o) => norm(o?.title) === norm(message)) : undefined;
   const hit = byId ?? byTitle;
@@ -2389,6 +2495,24 @@ async function sendButtons(body: string, buttons: Array<{ id: string; title: str
   let extId: string | null;
   try {
     extId = await adapter.sendInteractiveMessage(sendCtx.credentials, sendCtx.channelAccountExternalId, sendCtx.recipientId, body, buttons);
+  } catch (err: any) {
+    const { sendError } = describeSendError(err, sendCtx.channel as any);
+    await persistOutbound(ctx, body, "interactive", null, { buttons, sendError });
+    throw err;
+  }
+  await persistOutbound(ctx, body, "interactive", extId, { buttons });
+}
+
+async function sendLinkButtons(body: string, buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>, ctx: FlowExecCtx) {
+  const sendCtx = ctx.sendCtx;
+  if (!sendCtx || !body.trim() || !buttons.length) return;
+  const adapter = getOutboundAdapter(sendCtx.channel as any);
+  // The validator keeps URL buttons on the channels that have them; a path that still reaches another fails loudly.
+  if (!adapter?.sendButtonsWithLinks) throw new Error(`send_buttons: ${sendCtx.channel} has no URL buttons`);
+  await refuseOutsideWindow(ctx, sendCtx, body, "interactive", { buttons });
+  let extId: string | null;
+  try {
+    extId = await adapter.sendButtonsWithLinks(sendCtx.credentials, sendCtx.channelAccountExternalId, sendCtx.recipientId, body, buttons);
   } catch (err: any) {
     const { sendError } = describeSendError(err, sendCtx.channel as any);
     await persistOutbound(ctx, body, "interactive", null, { buttons, sendError });
@@ -2478,6 +2602,42 @@ async function aiOneShot(ctx: FlowExecCtx, aiAgentId: string, prompt: string): P
 }
 
 /** A task in the tenant's connected CRM, through the ai service (it owns the CRM connectors). */
+/** The flow's "continue on WhatsApp" step: the ai service sends or makes the link; never throws. */
+export async function continueOnWhatsapp(
+  data: Record<string, any>,
+  ctx: FlowExecCtx,
+  deps: { fetch?: typeof fetch } = {},
+): Promise<{ branch: "next" | "no_number" | "failed"; outcome: string; link?: string; sendCtx?: ChannelSendContext }> {
+  if (!ctx.conversationId || String(ctx.channel ?? "").toLowerCase() !== "webchat") return { branch: "failed", outcome: "not_website_chat" };
+  const mode = data.mode === "code" ? "code" : "phone";
+  const varName = String(data.phoneVariable || "phone").trim() || "phone";
+  const phone = mode === "phone" ? String(ctx.vars?.[varName] ?? "").trim() : "";
+  if (mode === "phone" && !phone) return { branch: "no_number", outcome: "no_phone_in_flow" };
+  try {
+    const r = await (deps.fetch ?? fetch)(`${AI_SERVICE_URL}/api/internal/automation-actions/whatsapp-continue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Key": internalKey(), "x-tenant-id": ctx.tenantId },
+      body: JSON.stringify({ tenantId: ctx.tenantId, conversationId: ctx.conversationId, mode, phone: phone || undefined, flowId: ctx.flowId ?? ctx.run?.flowId ?? null }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    const d = j?.data ?? {};
+    const outcome = String(d.outcome ?? j?.error ?? `http_${r.status}`);
+    if (!r.ok) return { branch: outcome === "no_number" ? "no_number" : "failed", outcome };
+    if (outcome === "link" && typeof d.url === "string") return { branch: "next", outcome, link: d.url };
+    if (outcome === "sent" && d.digits && d.channelAccountId) {
+      const account = await prisma.channelAccount.findFirst({ where: { id: String(d.channelAccountId), tenantId: ctx.tenantId, channel: "WHATSAPP" as any, isActive: true } });
+      if (!account) return { branch: "next", outcome };
+      const raw = (account as any).credentials;
+      const credentials = (typeof raw === "string" ? decryptCredentials(raw) : (raw || {})) as ChannelCredentials;
+      return { branch: "next", outcome, sendCtx: { channel: "WHATSAPP", channelAccountExternalId: account.externalId, credentials, recipientId: String(d.digits) } as ChannelSendContext };
+    }
+    return { branch: outcome === "no_number" ? "no_number" : "failed", outcome };
+  } catch (err: any) {
+    return { branch: "failed", outcome: `unreachable: ${err?.message ?? err}` };
+  }
+}
+
 async function createCrmTask(
   ctx: FlowExecCtx,
   task: { title: string; body: string; dueInMinutes: number | null },

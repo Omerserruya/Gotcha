@@ -1,7 +1,9 @@
 import { toolCallRecord } from "@chatcenter/shared/src/lib/tool-call-record";
 import { routingWithdrawn, releaseWithdrawnRouting } from "./routing-withdrawn.service";
 import { localizedFallback } from "./escalation-language";
-import { emitEscalated } from "./notifications-emit";
+import { emitEscalated, emitAssigned } from "./notifications-emit";
+import { assignOnAiHandover, handoverMessageFor, assignChannelHandler } from "@chatcenter/shared/src/lib/handover-assignment";
+import { sendHandoverGreeting } from "./handover-greeting.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
 import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
 // Deep import: the pure switch, because this file's tests mock the barrel.
@@ -1182,8 +1184,10 @@ export async function escalateToHuman(
   // the agent's voice. Falls back to the agent's configured static
   // `escalationMessage` if the oneshot fails - never block the actual
   // escalation just because copywriting hiccupped.
-  // The engine's own fixed line when it gave one (Omer's approved wording, 2026-11-23); else generated as before.
-  let escalationMessage = reason?.customerLine?.trim() || await generateEscalationHandoff(
+  // The automation step's own hand-over message when it sets one (2026-11-29, Omer), sent as written; else the engine's
+  // own fixed line when it gave one (Omer's approved wording, 2026-11-23); else generated as before.
+  const stepLine = await Promise.resolve().then(() => handoverMessageFor(tenantId, conversationId, aiAgentId ?? null)).catch(() => null);
+  let escalationMessage = stepLine || reason?.customerLine?.trim() || await generateEscalationHandoff(
     tenantId,
     conversationId,
     aiAgentId,
@@ -1213,7 +1217,8 @@ export async function escalateToHuman(
   const escalationMeta = {
     source: "ai_bot",
     escalation: true,
-    aiGenerated: escalationMessage !== fallbackMessage,
+    aiGenerated: !stepLine && escalationMessage !== fallbackMessage,
+    ...(stepLine ? { handoverMessageFrom: "automation" } : {}),
     ...(reason ? { escalationCase: reason.case, ...(reason.summary ? { escalationSummary: reason.summary } : {}) } : {}),
   };
   if (reason?.viaOutbox) {
@@ -1264,15 +1269,55 @@ export async function escalateToHuman(
   // by it, which is what let a refused AI turn keep presenting itself as an
   // AI-owned conversation. recordHandover writes the column and the history in
   // one transaction, so the two cannot drift.
-  await recordHandover({
+  const handover = await recordHandover({
     tenantId,
     conversationId,
     to: "human",
     reason: "escalation",
     data: { isHandedOver: true, status: "WAITING" },
   });
-  // A workspace of one: the handoff is theirs, not a queue's (sole-member.ts).
-  const soleMember = await assignSoleMemberOnHandoff(tenantId, conversationId);
+  // The business's "when the AI hands over" automations (2026-11-26, Omer: the user-facing way): one run per hand-over
+  // (the handover row is the event key). When one runs, it decides whom and what to send; the setting below is then
+  // not applied. Best-effort: a failed run never undoes the hand-over.
+  let automated = false;
+  if (handover) {
+    try {
+      const { runAutomationsForEvent } = await import("./automation-runner.service");
+      // Typed (no cast): Conversation has no contactId (2026-11-26, prod: the cast hid it, and every hand-over's
+      // automations threw before running).
+      const conv = await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true } });
+      const r = await runAutomationsForEvent({
+        tenantId, types: ["ai_handover"], eventKey: `handover:${(handover as any).id}`, conversationId,
+        contactId: null, channel: String(sendContext.channel ?? "").toLowerCase(), message: "",
+        channelAccountId: conv?.channelAccountId ?? null, aiAgentId: aiAgentId ?? null,
+      });
+      automated = r.runs.length > 0;
+      if (automated) console.log(`[handover] automations ran conv=${conversationId} runs=${r.runs.map((x) => `${x.flowId}:${x.status}`).join(",")}`);
+    } catch (err: any) {
+      console.warn(`[handover] automations failed conv=${conversationId}: ${err?.message ?? err}`);
+    }
+  }
+  // Whom it goes to (2026-11-26, Omer: NE'A): the hand-over policy of this number, this employee or the workspace;
+  // with none set, a workspace of one gives it to that one (sole-member.ts), as before.
+  // Automations that left it with nobody: the account's active handler, if it has one (2026-11-29).
+  const automatedAssignment = async () => {
+    const current = (await prisma.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { assignedAgentId: true } }))?.assignedAgentId ?? null;
+    const handler = current ? null : await assignChannelHandler(tenantId, conversationId);
+    return handler
+      ? { assignedAgentId: handler as string | null, departmentId: null, via: "user" as const, policy: null }
+      : { assignedAgentId: current as string | null, departmentId: null, via: "automation" as const, policy: null };
+  };
+  const assignment = automated ? await automatedAssignment() : await assignOnAiHandover(tenantId, conversationId, aiAgentId ?? null);
+  const soleMember = assignment.assignedAgentId;
+  // Outside the business hours with the step's "defer" (2026-11-29, Omer): handed over and in the queue as always, but
+  // the team's alerts wait for the next opening (deferred-alert.ts), and are dropped if a person took it by then.
+  const { heldAlertUntil } = await import("./deferred-alert");
+  const deferUntil = assignment.policy?.outsideHours === "defer"
+    ? heldAlertUntil("defer", (await getBusinessHoursState(tenantId).catch(() => null))?.state ?? null)
+    : null;
+  if (!deferUntil && assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department")) {
+    emitAssigned({ tenantId, conversationId, userId: assignment.assignedAgentId, channel: sendContext.channel });
+  }
 
   await prisma.message.create({
     data: {
@@ -1296,11 +1341,35 @@ export async function escalateToHuman(
   await publishEvent({
     event: "conversation:updated",
     tenantId,
-    data: { id: conversationId, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(reason ? { escalationCase: reason.case } : {}) },
+    // The channel too: the visitor relay tells the widget only for its own channels (2026-11-28, Teva: without it the
+    // bot's own hand-over never reached the web chat or Shopify chat, and the typing dots stayed).
+    data: { id: conversationId, channel: sendContext.channel, isHandedOver: true, ...(soleMember ? { status: "OPEN", assignedAgentId: soleMember } : { status: "WAITING" }), ...(assignment.departmentId ? { departmentId: assignment.departmentId } : {}), ...(reason ? { escalationCase: reason.case } : {}) },
   });
+
+  // The assigned person's first message, after the hand-over line (once, never over a person's own reply).
+  if (handover && assignment.assignedAgentId && assignment.policy?.firstMessage.value) {
+    await sendHandoverGreeting({
+      tenantId, conversationId, assignedAgentId: assignment.assignedAgentId,
+      firstMessage: assignment.policy.firstMessage.value, handoverAt: new Date((handover as any).at ?? Date.now()),
+    }).catch((err: any) => console.warn(`[handover-greeting] conv=${conversationId}: ${err?.message ?? err}`));
+  }
 
   // Tell the team (the notifications service routes it), unless the AI turn
   // that decided this escalation already did.
+  if (deferUntil) {
+    const { scheduleDeferredAlert } = await import("./deferred-alert");
+    await scheduleDeferredAlert({
+      tenantId, conversationId, at: deferUntil, handoverAt: new Date(),
+      escalation: reason?.notify !== false ? { agentId: aiAgentId ?? undefined, reason: reason?.case ?? "handoff", summary: reason?.summary } : null,
+      assignedUserId: assignment.assignedAgentId && (assignment.via === "user" || assignment.via === "department") ? assignment.assignedAgentId : null,
+      channel: String(sendContext.channel ?? ""),
+    }).catch((err: any) => {
+      // Never silent: unschedulable, the alert goes now.
+      console.warn(`[handover] deferred alert not scheduled conv=${conversationId}: ${err?.message ?? err}`);
+      if (reason?.notify !== false) emitEscalated({ tenantId, conversationId, agentId: aiAgentId, reason: reason?.case ?? "handoff", summary: reason?.summary });
+    });
+    return;
+  }
   if (reason?.notify !== false) {
     emitEscalated({ tenantId, conversationId, agentId: aiAgentId, reason: reason?.case ?? "handoff", summary: reason?.summary });
   }
@@ -1381,7 +1450,7 @@ export async function generateOneShotReply(
   tenantId: string,
   aiAgentId: string,
   userInput: string,
-  options: { maxTokens?: number; feature?: string } = {},
+  options: { maxTokens?: number; feature?: string; comment?: { target: "public" | "dm"; instructions?: string; postCaption?: string } } = {},
 ): Promise<string | null> {
   try {
     const res = await axios.post(
@@ -1392,6 +1461,7 @@ export async function generateOneShotReply(
         userInput,
         maxTokens: options.maxTokens,
         feature: options.feature,
+        ...(options.comment ? { comment: options.comment } : {}),
       },
       {
         headers: { "X-Internal-Key": INTERNAL_SERVICE_KEY, "Content-Type": "application/json" },

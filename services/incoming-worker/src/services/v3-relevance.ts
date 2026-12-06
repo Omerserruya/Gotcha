@@ -61,6 +61,19 @@ export async function dispatchRelevance(
   opts: { queuePath: boolean; newConversation: boolean },
   deps: V3RelevanceDeps = defaults,
 ): Promise<DispatchRelevance> {
-  if (!opts.queuePath || opts.newConversation) return labelling;
+  if (!opts.queuePath) return labelling;
+  if (opts.newConversation) {
+    // A new conversation waits in full, as before. A label that did not come in time (2026-11-26, prod: two
+    // conversations labelled hidden a minute later were answered first) is pending now, as on the existing-
+    // conversation path, and the v3 turn's first write waits for it.
+    const r = await labelling;
+    if (r.outcome !== "timeout" || !r.late) return r;
+    await deps.setLabel(conversationId, "pending").catch(() => undefined);
+    void r.late
+      .then((l) => deps.setLabel(conversationId, l.hidden ? "hidden" : "shown"))
+      .catch(() => deps.setLabel(conversationId, "shown").catch(() => undefined));
+    console.log(`[v3] conv=${conversationId}: new conversation's relevance label not ready after ${r.ms} ms, the turn waits for it before its first write`);
+    return { hidden: false, outcome: "pending", category: null, ms: r.ms };
+  }
   return relevanceWithoutWaiting(conversationId, labelling, deps);
 }

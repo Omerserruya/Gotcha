@@ -578,6 +578,8 @@ export * from "./lib/email/email-queue";
 export * from "./lib/email/email-template";
 export * from "./lib/routing-automation";
 export * from "./lib/store-host";
+// Per channel account: what a hand-over does (2026-11-30).
+export * from "./lib/channel-handover";
 export {
   readSessionFlags,
   sessionInfraEnabled,

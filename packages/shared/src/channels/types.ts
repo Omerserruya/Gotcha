@@ -457,6 +457,19 @@ export interface OutboundAdapter {
     emailThread?: EmailThreadContext,
   ): Promise<string | null>;
   /**
+   * Buttons that include a link (2026-12-01, Omer A7: a reply button or a URL button, e.g. a Drive link). WhatsApp:
+   * exactly one URL button and nothing else (interactive cta_url). Messenger and Instagram: a button template, up to
+   * three, postback and web_url mixed; a postback tap comes back as the reply payload. Implemented only where the
+   * channel has it; callers check for it.
+   */
+  sendButtonsWithLinks?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    bodyText: string,
+    buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
+  ): Promise<string | null>;
+  /**
    * A list message (WhatsApp: up to 10 rows behind one button). The reply
    * arrives as an interactive reply whose payload is the row id. Only
    * WhatsApp implements it; callers check for it.
@@ -498,6 +511,20 @@ export interface OutboundAdapter {
     commentId: string,
     text: string,
     quickReplies?: Array<{ id: string; title: string }>
+  ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
+  /**
+   * The private reply as a generic template with buttons (2026-12-01, Instagram: Meta drops quick replies on a private
+   * reply but accepts a generic template with postback or web_url buttons; probed on prod, a real tap arrived as a
+   * postback). Up to three buttons; a postback's payload is the button id. Null when Meta refuses it (nothing sent:
+   * the caller falls back to text). Only Instagram implements it.
+   */
+  sendPrivateReplyTemplate?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    commentId: string,
+    /** A generic template's card (title, subtitle: 80 characters each), or a button template's text (up to 640). */
+    card: { title: string; subtitle?: string } | { text: string },
+    buttons: Array<{ type: "postback"; id: string; title: string } | { type: "web_url"; url: string; title: string }>,
   ): Promise<{ messageId: string | null; recipientPsid: string | null } | null>;
   // Public reply - post a child comment under the original comment, visible to
   // everyone on the post. Distinct from sendPrivateReply: there is no PSID,
