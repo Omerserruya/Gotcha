@@ -457,7 +457,7 @@
       "clientSecretAgain": "The secret is not kept on the page. Type it again.",
       "installLink": "Install link",
       "installLinkHint": "From the Partner Dashboard, starting with https://admin.shopify.com. The link is valid for 7 days.",
-      "installLinkWrong": "Paste the link from the Partner Dashboard. It starts with https://admin.shopify.com/",
+      "installLinkWrong": "Paste the link from the Partner Dashboard. It starts with https://admin.shopify.com.",
       "remove": "Remove the app",
       "confirm": "The private app for {shop} is saved, and the install link is emailed to the owner once they accept the invite.",
       "refused": {
