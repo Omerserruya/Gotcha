@@ -141,7 +141,9 @@ export async function loadHistoryImport(importId?: string): Promise<HistoryImpor
    * change what the screen can say, because neither gives it an import to
    * report on.
    */
-  const status = imports?.find((i) => i.id === importId) ?? imports?.[0] ?? null;
+  // ★ A Glassix import is in the same list, and is never WhatsApp's current one; asked for by id, it opens.
+  const status =
+    imports?.find((i) => i.id === importId) ?? imports?.find((i) => i.source !== 'GLASSIX') ?? null;
   if (status === null) return { status: null, candidates: null, bulkMinConfidence: undefined };
 
   const page = await api
