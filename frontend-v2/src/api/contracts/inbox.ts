@@ -341,12 +341,20 @@ export function channelAccountName(row: {
  * `handledBy` and `lastMessageDirection` no longer fail a row at all; this is
  * the net for the next field nobody has thought of yet.
  */
-export const conversationRowsSchema = z.array(z.unknown()).transform((rows) =>
-  rows.flatMap((row): ConversationRow[] => {
+/*
+ * ★ ONE ROW PER CONVERSATION (dev 06.12: "two children with the same key"). A page can carry the
+ *   same conversation twice (a join on the route's side); the first stands, the rest are dropped,
+ *   so the list never draws a conversation twice and React keys stay unique.
+ */
+export const conversationRowsSchema = z.array(z.unknown()).transform((rows) => {
+  const seen = new Set<string>();
+  return rows.flatMap((row): ConversationRow[] => {
     const parsed = conversationRowSchema.safeParse(row);
-    return parsed.success ? [parsed.data] : [];
-  }),
-);
+    if (!parsed.success || seen.has(parsed.data.id)) return [];
+    seen.add(parsed.data.id);
+    return [parsed.data];
+  });
+});
 
 /* ── The customer-service window (B7) ────────────────────────────────────── */
 
