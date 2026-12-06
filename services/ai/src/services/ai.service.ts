@@ -399,6 +399,8 @@ export const PLATFORM_PAID_AI_TYPES: ReadonlySet<string> = new Set([
   "onboarding_extract_brand",
   // The widget designed from the site during the scan (Omer, 2026-11-11: "on us").
   "onboarding_widget_prefill",
+  // The owner's free text on a fact card read as a rule for the employee (onboarding-rule.service).
+  "onboarding_classify_rule",
 ]);
 
 export async function generateResponse(params: AIRequestParams): Promise<AIResponse> {

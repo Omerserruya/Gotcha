@@ -309,6 +309,15 @@ describe("go-live", () => {
     expect((await goLiveEmployee({ tenantId: "T" })).warnings).toContain("no_reachable_channel");
   });
 
+  it("the rules the owner wrote on the fact cards before there was an employee are its rules, once on every press", async () => {
+    H.discovery.knowledge.factAnswers = { "policy:returns": { verdict: "corrected", text: "x", rule: { type: "never", text: "Never promise delivery dates" } }, hours: { rule: null } };
+    await goLiveEmployee({ tenantId: "T" });
+    expect(H.agents[0].customGuardrails).toContain("Never promise delivery dates");
+    await goLiveEmployee({ tenantId: "T" });
+    expect(H.agents[0].customGuardrails.filter((r: string) => r === "Never promise delivery dates")).toHaveLength(1);
+    expect(H.agents).toHaveLength(1);
+  });
+
   it("refuses before the scan finished: NOT_LEARNED, nothing created", async () => {
     H.discovery = { ...H.discovery, status: "SCANNING" };
     await expect(goLiveEmployee({ tenantId: "T" })).rejects.toMatchObject({ code: "NOT_LEARNED" });
