@@ -7,6 +7,7 @@ import { useSyncExternalStore } from 'react';
  * A module-level store, like the pending click: the rows and the menu sit in
  * a server-rendered list with no client parent in common.
  */
+const NONE: readonly string[] = [];
 let selected: readonly string[] = [];
 const listeners = new Set<() => void>();
 
@@ -36,7 +37,8 @@ export function useSelection(): readonly string[] {
   return useSyncExternalStore(
     subscribe,
     () => selected,
-    () => [],
+    // One empty list, not a new one per call: React warns of an infinite loop otherwise.
+    () => NONE,
   );
 }
 
