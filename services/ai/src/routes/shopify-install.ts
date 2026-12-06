@@ -75,6 +75,7 @@ import {
 } from "../services/shopify-install-intent.service";
 import {
   SHOPIFY_OAUTH_SCOPES,
+  shopifyOAuthScopesFor,
   linkShopifyShopToTenant,
   pendingStoreReplacement,
   findShopOwner,
@@ -257,7 +258,7 @@ router.get(
         hasIntent: true,
         ...(knownApp.kind === "custom" ? { appClientId: knownApp.clientId } : {}),
       });
-      const url = buildShopifyAuthorizeUrl({ shop: known.shopDomain, clientId: knownApp.clientId, scopes: SHOPIFY_OAUTH_SCOPES, redirectUri: identity.redirectUri, state });
+      const url = buildShopifyAuthorizeUrl({ shop: known.shopDomain, clientId: knownApp.clientId, scopes: shopifyOAuthScopesFor(knownApp.kind), redirectUri: identity.redirectUri, state });
       if (url) {
         res.json({ url, mode: "reconnect" });
         return;
@@ -462,7 +463,7 @@ router.get("/connectors/shopify/install", async (req: Request, res: Response) =>
   const url = buildShopifyAuthorizeUrl({
     shop,
     clientId: app.clientId,
-    scopes: SHOPIFY_OAUTH_SCOPES,
+    scopes: shopifyOAuthScopesFor(app.kind),
     redirectUri: identity.redirectUri,
     state,
   });

@@ -86,6 +86,18 @@ export const SHOPIFY_OAUTH_SCOPES = [
   "write_order_edits",
 ].join(",");
 
+/**
+ * The scopes the authorize URL asks for through one app (2026-12-06). The official app: SHOPIFY_OAUTH_SCOPES. A
+ * per-merchant custom app: the same, less SHOPIFY_CUSTOM_APP_SCOPE_EXCLUDE (comma separated; empty by default), for a
+ * protected scope a new custom app has no approval for yet (read_all_orders), which its deployed version leaves out.
+ */
+export function shopifyOAuthScopesFor(kind: "official" | "custom" | string, env: NodeJS.ProcessEnv = process.env): string {
+  if (kind !== "custom") return SHOPIFY_OAUTH_SCOPES;
+  const drop = new Set(String(env.SHOPIFY_CUSTOM_APP_SCOPE_EXCLUDE ?? "").split(",").map((x) => x.trim()).filter(Boolean));
+  if (!drop.size) return SHOPIFY_OAUTH_SCOPES;
+  return SHOPIFY_OAUTH_SCOPES.split(",").filter((x) => !drop.has(x)).join(",");
+}
+
 export type LinkRefusal =
   | "catalog_missing"
   | "shop_taken"

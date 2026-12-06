@@ -657,6 +657,9 @@ services:
       SHOPIFY_API_KEY: ${SHOPIFY_API_KEY:-}
       SHOPIFY_API_SECRET: ${SHOPIFY_API_SECRET:-}
       SHOPIFY_REDIRECT_URI: ${SHOPIFY_REDIRECT_URI:-}
+      # A per-merchant custom app's authorize URL leaves these scopes out (comma separated; empty: none). For a
+      # protected scope a new custom app has no approval for yet, e.g. read_all_orders (2026-12-06).
+      SHOPIFY_CUSTOM_APP_SCOPE_EXCLUDE: ${SHOPIFY_CUSTOM_APP_SCOPE_EXCLUDE:-}
       # ── GOTCHA Shopify CHAT app ───────────────────────────────────
       # RETIRED at the Core/Chat unification. There is ONE Shopify app now,
       # so app-proxy signatures, webhook HMACs and the Theme Editor deep

@@ -171,6 +171,7 @@ vi.mock("../services/shopify-billing-bridge.service", async (importOriginal) => 
 
 vi.mock("../services/shopify-connection-link.service", () => ({
   SHOPIFY_OAUTH_SCOPES: "read_orders,read_products",
+  shopifyOAuthScopesFor: () => "read_orders,read_products",
   linkShopifyShopToTenant: vi.fn(async (input: any) => {
     H.linkCalls.push(input);
     return H.linkResult.current;
