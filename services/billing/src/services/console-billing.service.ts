@@ -23,6 +23,7 @@ import { addMonths, periodKeyFor, creditMonthOf } from "../lib/period";
 import { emitBillingEvent } from "../lib/events";
 import { createCoupon, assignCoupon } from "./coupon.service";
 import { ICOUNT_CAPABILITIES } from "../providers/capabilities";
+import { convertForCharge } from "./payment-quote.service";
 
 // ─── Terms (pure) ───────────────────────────────────────────────────────────
 
@@ -149,6 +150,25 @@ async function consolePlan(planVersionId: string, tenantId?: string | null) {
   if (plan.salesOnly || plan.basePrice == null) throw new ConsoleBillingRefusal("plan_not_active", 400, { reason: "sales_only" });
   if (plan.kind === "CUSTOM" && plan.tenantId && plan.tenantId !== (tenantId ?? null)) throw new ConsoleBillingRefusal("plan_not_found");
   return plan;
+}
+
+/**
+ * Can a price in this currency be charged (2026-12-06)? iCount is sent ILS only (ICOUNT_CAPABILITIES.chargeCurrencies);
+ * a price in another currency (the catalogue is USD) is charged in ILS at a frozen rate (payment-quote.service). So the
+ * question is the payment path's own: an ILS price, or a price convertForCharge converts now (an approved USD to ILS
+ * rate). Checking the price's currency against the charge currencies refused every USD plan (payment-attempt.service
+ * says the same of its own check).
+ */
+export async function chargeableCurrency(currency: string, amount: string | number, now = new Date()): Promise<boolean> {
+  const c = String(currency ?? "").toUpperCase();
+  if ((ICOUNT_CAPABILITIES.chargeCurrencies as readonly string[]).includes(c)) return true;
+  const n = Number(amount);
+  try {
+    await convertForCharge({ commercialAmount: Number.isFinite(n) && n > 0 ? n : 1, commercialCurrency: c, now });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The server's price for a console selection: what Frontend shows, and what create and edit store. */
@@ -290,7 +310,7 @@ export async function provisionConsoleBilling(input: ConsoleBillingInput & { ten
   }
   const q = await consoleQuote(input, now);
   // The quote shows chargeable:false for a currency iCount cannot charge yet; setting it up would only fail later.
-  if (!(ICOUNT_CAPABILITIES.chargeCurrencies as readonly string[]).includes(q.currency)) throw new ConsoleBillingRefusal("currency_not_chargeable", 400, { currency: q.currency });
+  if (!(await chargeableCurrency(q.currency, q.fullAmount, now))) throw new ConsoleBillingRefusal("currency_not_chargeable", 400, { currency: q.currency });
   const tenant = await prisma.tenant.findUnique({ where: { id: input.tenantId }, select: { id: true, status: true } });
   if (!tenant) throw new ConsoleBillingRefusal("tenant_not_found", 404);
   const entityId = await ensureBillableEntity(input.tenantId);

@@ -16,6 +16,7 @@ import styles from './Inbox.module.css';
 import { ltr } from '@/lib/bidi';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
 import { customerLabel } from '@/lib/customer-label';
+import { CustomerFace } from './CustomerFace';
 
 /**
  * How many orders this customer has, or `null` when we cannot say.
@@ -72,7 +73,10 @@ export async function ConversationHeader({
   return (
     <header className={styles.openHeader} data-testid="conversation-header">
       <span className={styles.openAvatar} aria-hidden="true">
-        {initials(conversation.customerName)}
+        <CustomerFace
+          url={conversation.customerAvatarUrl}
+          initials={initials(conversation.customerName)}
+        />
       </span>
 
       <div className={styles.openWho}>

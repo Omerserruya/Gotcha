@@ -107,7 +107,14 @@ export type RealtimeEvent =
       conversationId: string;
       suggestions: readonly string[];
     })
-  | (RealtimeEventBase & { type: 'call.ended'; conversationId: string });
+  | (RealtimeEventBase & { type: 'call.ended'; conversationId: string })
+  /**
+   * A conversation's tags changed (Backend feat/tags 444420654, `conversation:tags`): its whole set, archived
+   * ones included, as TagRefs. `tags` is read loosely by its consumer (`tagsOf`), like the rows' field.
+   */
+  | (RealtimeEventBase & { type: 'conversation.tags'; conversationId: string; tags: unknown })
+  /** A workspace tag was made, renamed, recoloured or archived (`tag:updated`, `{ tag }`). */
+  | (RealtimeEventBase & { type: 'tag.updated'; tag: unknown });
 
 export type RealtimeEventType = RealtimeEvent['type'];
 
@@ -321,6 +328,27 @@ export const translators: readonly EventTranslator[] = [
       : null,
   (wireEvent, payload) =>
     wireEvent === 'conversation:closed' ? conversationEvent('conversation.closed', payload) : null,
+
+  /*
+   * ★ TAGS (Backend feat/tags 444420654), sent to `tenant:{id}`: `conversation:tags` `{ conversationId, tags }`
+   *   and `tag:updated` `{ tag }`. The tenant is required like everywhere here; the emitter adds it to the
+   *   frame (asked of Backend 2026-12-06), and until it does the frames are dropped as unattributable.
+   */
+  (wireEvent, payload) => {
+    if (wireEvent !== 'conversation:tags') return null;
+    const tenantId = str(payload, 'tenantId');
+    const conversationId = str(payload, 'conversationId');
+    const tags = field(payload, 'tags');
+    if (!tenantId || !conversationId || !Array.isArray(tags)) return null;
+    return { type: 'conversation.tags', tenantId, at: Date.now(), conversationId, tags };
+  },
+  (wireEvent, payload) => {
+    if (wireEvent !== 'tag:updated') return null;
+    const tag = field(payload, 'tag');
+    const tenantId = str(payload, 'tenantId') ?? str(tag, 'tenantId');
+    if (!tenantId || typeof tag !== 'object' || tag === null) return null;
+    return { type: 'tag.updated', tenantId, at: Date.now(), tag };
+  },
 
   (wireEvent, payload) => {
     if (wireEvent !== 'voice.transcript') return null;

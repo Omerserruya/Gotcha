@@ -2219,6 +2219,16 @@ export const inboxEndpoints = {
    * are sent. See `unreadCountsSchema`.
    */
   unreadCounts: () => endpoint('/api/conversations/unread-counts'),
+  /**
+   * Tags (Backend feat/tags 444420654, 2026-12-06). `GET ?kind=conversation` answers `{ data: Tag[], meta:
+   * { palette } }` (conversation and "both" kinds); `POST { name }` makes one (AGENT+; the server colours it;
+   * 409 TAG_EXISTS carries the existing tag in `data`).
+   */
+  tags: (kind: 'conversation' | 'customer') => endpoint('/api/tags?kind={kind}', { kind }),
+  createTag: () => endpoint('/api/tags'),
+  /** POST puts one tag on, DELETE takes it off: `{ data: { tags: TagRef[] } }`. One per call. */
+  conversationTag: (conversationId: string, tagId: string) =>
+    endpoint('/api/conversations/{conversationId}/tags/{tagId}', { conversationId, tagId }),
 
   /**
    * The people a conversation can be transferred to.

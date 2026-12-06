@@ -23,6 +23,9 @@ import ui from '../mobile-ui.module.css';
 import styles from './mobile-inbox.module.css';
 import { rowOwner } from './row-owner';
 import { RowUnreadMark } from './RowUnreadMark';
+import { CustomerFace } from '@/features/inbox/CustomerFace';
+import { tagsOf } from '@/features/mobile/tags/tag';
+import tagStyles from '@/features/mobile/tags/tags.module.css';
 
 /**
  * The conversations, as `GOTCHA Mobile App.dc.html` lists them: the person on
@@ -96,6 +99,8 @@ export async function MobileConversationList({
           /* Which number, when the workspace has two or more (Omer, 2026-11-16). */
           const account = channelAccountName(row);
           const kind = relevance ? relevanceTag(row) : null;
+          // Archived tags stay on the conversation's page, greyed; the row shows the live ones.
+          const tags = tagsOf(row.tags).filter((tag) => !tag.archived);
           return (
             <li key={row.id}>
               {/*
@@ -120,7 +125,10 @@ export async function MobileConversationList({
                       data-settled={row.status === 'CLOSED' ? '' : undefined}
                       aria-hidden="true"
                     >
-                      {initials(row.customerName)}
+                      <CustomerFace
+                        url={row.customerAvatarUrl}
+                        initials={initials(row.customerName)}
+                      />
                     </span>
                     <span className={styles.channelBadge}>
                       <ChannelPlate channel={row.channel} label={channel} size="xs" />
@@ -166,7 +174,10 @@ export async function MobileConversationList({
                         }
                       />
                     </span>
-                    {owner === null && account === null && kind === null ? null : (
+                    {owner === null &&
+                    account === null &&
+                    kind === null &&
+                    tags.length === 0 ? null : (
                       <span className={ui.tags}>
                         {owner === null ? null : (
                           <span className={ui.tag} data-tone={owner.tone}>
@@ -185,6 +196,25 @@ export async function MobileConversationList({
                         {kind === null ? null : (
                           <span className={ui.tag} data-testid={`mobile-relevance-${row.id}`}>
                             {inbox(`relevance.tag.${kind}`)}
+                          </span>
+                        )}
+                        {/* Its first live tag in its colour, and how many more (2026-12-06). */}
+                        {tags.length === 0 ? null : (
+                          <span
+                            className={`${ui.tag} ${tagStyles.withDot}`}
+                            data-testid={`mobile-row-tag-${row.id}`}
+                          >
+                            <span
+                              className={tagStyles.dot}
+                              aria-hidden="true"
+                              style={
+                                tags[0]!.color
+                                  ? ({ '--tag-color': tags[0]!.color } as React.CSSProperties)
+                                  : undefined
+                              }
+                            />
+                            <bdi>{tags[0]!.name}</bdi>
+                            {tags.length > 1 ? <span>+{tags.length - 1}</span> : null}
                           </span>
                         )}
                       </span>

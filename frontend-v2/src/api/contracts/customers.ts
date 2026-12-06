@@ -79,6 +79,8 @@ export function isKnownChannel(channel: string): boolean {
  * this screen. Same call as `riskTags` on approvals, for the same reason.
  */
 export const customerRowSchema = z.object({
+  /** The profile photo, when the list route sends it (it selects its fields; avatarUrl is not among them yet). */
+  avatarUrl: z.string().nullable().optional().catch(undefined),
   id: z.string().min(1),
   /** Phone, email or platform id. The channel-native handle. */
   externalId: z.string().default(''),
