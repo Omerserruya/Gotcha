@@ -56,7 +56,7 @@ const show = (cards: readonly FactCard[], { status = 'ready', preview = false, h
       messages={{ onboarding: he ? onboardingHe : onboardingEn }}
     >
       <FactCards
-        initial={{ status: status as 'ready', cards }}
+        initial={{ status: status as 'ready', cards: [...cards] }}
         preview={preview}
         after={<div data-testid="go-live-slot" />}
       />
