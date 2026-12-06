@@ -80,7 +80,7 @@ const kept = {
   discount: null,
 };
 
-const show = (locale: 'en' | 'he' = 'en') =>
+const show = (locale: 'en' | 'he' = 'en', state = 'ACTIVE_POC') =>
   render(
     <NextIntlClientProvider
       locale={locale}
@@ -91,7 +91,7 @@ const show = (locale: 'en' | 'he' = 'en') =>
         plans={plans}
         billing={{
           status: 'ACTIVE',
-          access: planAccessSchema.parse({ state: 'ACTIVE_POC', label: 'POC', active: true }),
+          access: planAccessSchema.parse({ state, label: 'POC', active: true }),
           provisioning: null,
           plans: undefined,
         }}
@@ -117,6 +117,25 @@ describe('★★ edit billing on an existing tenant (PLAN.md 3.8)', () => {
     expect(editEffect(row({ mode: 'PLAN', status: 'CANCELED' }))).toBe('starts');
     expect(editEffect(row({ mode: 'PLAN', status: 'ACTIVE' }))).toBe('pauses');
     expect(editEffect(row({ mode: 'PLAN', status: 'TRIALING' }))).toBe('replaces');
+  });
+
+  it('★★ on a POC the empty plan choice says it moves onto AI Workforce; on any other plan it keeps it (Omer 06.12)', async () => {
+    const empty = () =>
+      screen.getByTestId('edit-plan').querySelector('option[value=""]')?.textContent;
+    const first = show();
+    await openIt();
+    expect(empty()).toBe('Move to AI Workforce');
+    first.unmount();
+    const he = show('he');
+    await openIt();
+    expect(empty()).toBe('מעבר לחבילת צוות הבינה המלאכותית');
+    he.unmount();
+    for (const state of ['ACTIVE_PAID', 'ACTIVE_TRIAL', 'EXPIRED', 'MISSING']) {
+      const other = show('en', state);
+      await openIt();
+      expect(empty()).toBe('Keep the current plan');
+      other.unmount();
+    }
   });
 
   it('★★ a closed card asks nothing', () => {
