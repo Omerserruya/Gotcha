@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { InboxView } from '@/features/inbox/inbox-views';
+
 /**
  * A conversation tag as the phone draws it (Omer's roadmap, 2026-12-06: labels like WhatsApp Business, per chat,
  * with a colour). ★ LOOSE ON PURPOSE: Backend's Tag model (a table with a colour, conversation and customer joins,
@@ -64,4 +66,22 @@ export function tagsOf(raw: unknown): readonly MobileTag[] {
 /** A new tag's name as typed: trimmed, inner spaces collapsed; empty is no name. */
 export function typedTagName(value: string): string {
   return value.trim().replace(/\s+/g, ' ');
+}
+
+/** The tag in the address (`tagIds`), first one only (the phone filters by one): an id, or null. */
+export function tagParam(raw: string | undefined): string | null {
+  const id = (raw ?? '').split(',')[0]?.trim() ?? '';
+  return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+}
+
+/** Each view's query, narrowed to a tag (Backend: `tagIds` + `tagMode`, ANDed with the view and channel). */
+export function withTag(
+  queryOf: (view: InboxView, meId: string | null) => Record<string, string> | null,
+  tagId: string | null,
+): (view: InboxView, meId: string | null) => Record<string, string> | null {
+  if (tagId === null) return queryOf;
+  return (view, meId) => {
+    const query = queryOf(view, meId);
+    return query === null ? null : { ...query, tagIds: tagId, tagMode: 'any' };
+  };
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { tagColor, tagsOf, typedTagName } from './tag';
+import type { InboxView } from '@/features/inbox/inbox-views';
+
+import { tagColor, tagParam, tagsOf, typedTagName, withTag } from './tag';
 
 describe('★ tags are read loosely until Backend’s contract lands', () => {
   it('reads an array or an envelope, keeps what it can, drops what it cannot', () => {
@@ -40,5 +42,25 @@ describe('★ tags are read loosely until Backend’s contract lands', () => {
   it('a typed name is trimmed and its spaces collapsed', () => {
     expect(typedTagName('  לקוח   חוזר ')).toBe('לקוח חוזר');
     expect(typedTagName('   ')).toBe('');
+  });
+});
+
+describe('★ the tag filter in the address', () => {
+  it('one id, safe characters only', () => {
+    expect(tagParam('t1,t2')).toBe('t1');
+    expect(tagParam(undefined)).toBeNull();
+    expect(tagParam('a b')).toBeNull();
+    expect(tagParam('../x')).toBeNull();
+  });
+
+  it('narrows each view’s query with tagIds + tagMode any, and leaves a refused view refused', () => {
+    const base = (view: InboxView) => (view === 'mine' ? null : { view });
+    expect(withTag(base, 't1')('queue', null)).toStrictEqual({
+      view: 'queue',
+      tagIds: 't1',
+      tagMode: 'any',
+    });
+    expect(withTag(base, 't1')('mine', null)).toBeNull();
+    expect(withTag(base, null)).toBe(base);
   });
 });

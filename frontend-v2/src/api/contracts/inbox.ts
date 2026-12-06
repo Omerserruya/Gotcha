@@ -139,6 +139,11 @@ export const conversationRowSchema = z.object({
    */
   customerAvatarUrl: z.string().nullable().catch(null).default(null),
   /**
+   * The conversation's tags, `TagRef[]` { id, name, color, archived } (Backend 2026-12-06). Read with `tagsOf`
+   * (features/mobile/tags); absent before the route ships.
+   */
+  tags: z.unknown().optional().catch(undefined),
+  /**
    * The handle this conversation arrived on - a phone number on WhatsApp, a
    * PSID on Messenger. Required on the model, so nullable only for a route
    * that does not send it.

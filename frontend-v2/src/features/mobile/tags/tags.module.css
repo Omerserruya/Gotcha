@@ -39,4 +39,19 @@
   [data-archived] bdi {
     opacity: 0.5;
   }
+
+  .carried {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8);
+    padding-block: var(--space-8);
+  }
+
+  /* A tag pill with its colour dot. */
+  .withDot {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
 }
