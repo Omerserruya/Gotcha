@@ -59,11 +59,17 @@ describe("layer B never reads layer A", () => {
 
 describe("changing a public estimate never touches money", () => {
   const admin = read(join(SRC, "routes/admin-pricing.ts"));
-  // The estimation publish handler, isolated from the rest of the router.
-  const publishBlock = admin.slice(
+  // The estimation publish handler, isolated from the rest of the router, plus the service it calls (shared with
+  // the operator script, scripts/publish-estimation.ts).
+  const routeBlock = admin.slice(
     admin.indexOf('router.post("/admin/pricing/estimation"'),
     admin.indexOf('// ── Credit packages'),
   );
+  const publishBlock = routeBlock + read(join(SRC, "services/estimation-publish.service.ts"));
+
+  it("the route publishes through the shared service", () => {
+    expect(routeBlock).toContain("publishEstimation(");
+  });
 
   it("writes only the estimation config", () => {
     expect(publishBlock).toContain("publicEstimationConfig.create");

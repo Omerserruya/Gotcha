@@ -35,6 +35,7 @@ import {
 } from "@chatcenter/shared";
 import { listCatalogPlans, quote, declaredVolumeOf, chatFigures, creditSplitFor } from "../services/pricing.service";
 import { syncCreditRows, createPlanVersion, publishPlanVersion } from "../services/plan-versions.service";
+import { publishEstimation } from "../services/estimation-publish.service";
 import { resolveAndValidatePlan } from "../services/paid-provisioning.service";
 import { quote as quotePricing } from "../services/pricing.service";
 import { ICOUNT_CAPABILITIES } from "../providers/capabilities";
@@ -629,47 +630,15 @@ router.post("/admin/pricing/estimation/preview", authenticate, requirePlatformPe
  * Nothing else is written - not the ledger, not an invoice, not a subscription.
  */
 router.post("/admin/pricing/estimation", authenticate, requirePlatformPermission(P.PRICING_PUBLISH), async (req, res) => {
-  const chatRatio = Number(req.body?.chatCreditsPerEstimatedConversation);
-  const voiceRatio = Number(req.body?.voiceCreditsPerEstimatedCall);
-  const businessDays = Number(req.body?.businessDaysPerMonth ?? 25);
-  if (!(chatRatio > 0) || !(voiceRatio > 0) || !(businessDays > 0)) {
-    return res.status(400).json({ error: "ratios_must_be_positive" });
-  }
-
-  const scope = (req.body?.scope ?? "GLOBAL") as "GLOBAL" | "PLAN" | "VOLUME_OPTION";
-  const planId = req.body?.planId ?? null;
-  const volumeOptionId = req.body?.volumeOptionId ?? null;
-  const effectiveFrom = req.body?.effectiveFrom ? new Date(req.body.effectiveFrom) : new Date();
-
-  const previous = await prisma.publicEstimationConfig.findFirst({
-    where: { scope, planId, volumeOptionId, active: true },
-    orderBy: { version: "desc" },
-  });
-
-  const created = await prisma.$transaction(async (tx) => {
-    if (previous) await tx.publicEstimationConfig.update({ where: { id: previous.id }, data: { active: false } });
-    return tx.publicEstimationConfig.create({
-      data: {
-        scope, planId, volumeOptionId,
-        version: (previous?.version ?? 0) + 1,
-        chatCreditsPerEstimatedConversation: chatRatio.toFixed(4),
-        voiceCreditsPerEstimatedCall: voiceRatio.toFixed(4),
-        businessDaysPerMonth: businessDays,
-        effectiveFrom,
-        internalNote: req.body?.internalNote ?? null,
-        createdBy: req.user?.userId,
-        publishedAt: new Date(),
-        publishedBy: req.user?.userId,
-      },
-    });
-  });
-
+  const r = await publishEstimation(req.body ?? {}, req.user?.userId ?? null);
+  if (!r.ok) return res.status(400).json({ error: r.error });
   invalidateEstimationCache();
-  await audit(req, "pricing.estimation_published", "estimation", created.id, {
-    scope, planId, volumeOptionId, chatRatio, voiceRatio, businessDays, version: created.version,
-    previousVersion: previous?.version ?? null,
+  await audit(req, "pricing.estimation_published", "estimation", r.config.id, {
+    scope: r.scope, planId: r.planId, volumeOptionId: r.volumeOptionId,
+    chatRatio: r.ratios.chatRatio, voiceRatio: r.ratios.voiceRatio, businessDays: r.ratios.businessDays,
+    version: r.config.version, previousVersion: r.previousVersion,
   });
-  res.json({ ok: true, config: { id: created.id, version: created.version, scope } });
+  res.json({ ok: true, config: r.config });
 });
 
 // ── Credit packages ─────────────────────────────────────────────────────────
