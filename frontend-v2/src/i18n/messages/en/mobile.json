@@ -239,5 +239,14 @@
     "outreach": "Loading campaigns",
     "campaign": "Loading the campaign",
     "ask": "Opening the conversation with GOTCHA"
+  },
+  "tags": {
+    "open": "Tags",
+    "title": "Conversation tags",
+    "none": "No tags yet. You can make one here.",
+    "newPlaceholder": "New tag",
+    "create": "Add",
+    "chips": "Filter by tag",
+    "failed": "We couldn't save the tag, please try again"
   }
 }
