@@ -131,7 +131,7 @@ export const PLANS: PlanSeed[] = [
     descriptionEn: "Add AI employees that handle conversations, and a copilot for your team.",
     descriptionHe: "הוספת עובדי AI שמטפלים בשיחות, וקופיילוט לצוות שלך.",
     monthlyPriceUsd: "499.00",
-    // 1,250 a month (v4, Omer 2026-12-06). Credits last as long as they last; the
+    // 1,250 a month (Omer 2026-12-06). Credits last as long as they last; the
     // pricing page shows about how many conversations a month they cover, never a
     // per-day count. Existing environments get v4 by publishing a version, not by
     // re-seeding: see org-creation-plan/PLAN.md section 2.

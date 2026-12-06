@@ -109,9 +109,15 @@ async function main(): Promise<void> {
   console.log(`\n  PUBLISHED ${key} v${o.version}; v${o.retired ?? "-"} retired. Audited as ${actor}.\n`);
 }
 
+// Exit explicitly: importing @chatcenter/shared opens handles (clients, timers) that keep the process alive after
+// main() is done, so a dry run used to sit there until killed.
 main()
-  .catch((err) => {
-    console.error(`\n  FAILED: ${err?.message ?? err}\n`);
-    process.exitCode = 1;
+  .then(async () => {
+    await prisma.$disconnect().catch(() => undefined);
+    process.exit(0);
   })
-  .finally(() => prisma.$disconnect());
+  .catch(async (err) => {
+    console.error(`\n  FAILED: ${err?.message ?? err}\n`);
+    await prisma.$disconnect().catch(() => undefined);
+    process.exit(1);
+  });
