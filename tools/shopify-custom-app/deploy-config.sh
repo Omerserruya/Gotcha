@@ -2,7 +2,7 @@
 # Deploy the official GOTCHA Shopify app's configuration to a per-merchant custom distribution app
 # (2026-11-22, Omer, path A, step 3).
 #
-#   tools/shopify-custom-app/deploy-config.sh [--dry-run] <client_id> [app_name]
+#   tools/shopify-custom-app/deploy-config.sh [--dry-run] [--no-app-proxy] <client_id> [app_name]
 #
 # Renders shopify-app/shopify.app.production.toml with this app's client_id (and an optional name) into
 # a temporary config next to it (the CLI reads configs from the app directory, and the theme app extension
@@ -12,6 +12,12 @@
 # the app proxy are exactly the official app's.
 #
 # --dry-run: renders the config and runs `app info --config <name>` (read-only) instead of deploying.
+#
+# --no-app-proxy (2026-12-06): leaves the [app_proxy] section out of the rendered config. Shopify now refuses a NEW
+# app version that has an app proxy unless it requests write_app_proxy ("Version couldn't be created. This app has an
+# app proxy, so it must request `write_app_proxy`"). Without the proxy the storefront chat works anonymously: the
+# widget's /apps/gotcha-chat/identity call fails and it carries on with no logged-in customer (bootstrap fetchIdentity).
+# Deploy again without this flag once write_app_proxy is in the scopes and in our OAuth request.
 #
 # Auth: SHOPIFY_CLI_PARTNERS_TOKEN when it is set (a Partner Dashboard CLI token; NOT our
 # SHOPIFY_PARTNER_API_TOKEN); otherwise the CLI's saved session on this machine (a person who ran
@@ -26,7 +32,15 @@ set -euo pipefail
 
 CLI_VERSION="3.89.0"
 DRY_RUN=0
-if [[ "${1:-}" == "--dry-run" ]]; then DRY_RUN=1; shift; fi
+NO_PROXY=0
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --no-app-proxy) NO_PROXY=1 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
 CLIENT_ID="${1:-}"
 APP_NAME="${2:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -76,6 +90,15 @@ sed -e "s/^client_id = \".*\"$/client_id = \"${CLIENT_ID}\"/" "$SOURCE" > "$TARG
 if [[ -n "$APP_NAME" ]]; then
   ESCAPED_NAME="$(printf '%s' "$APP_NAME" | sed 's/[\/&"]/\\&/g')"
   sed -i -e "s/^name = \".*\"$/name = \"${ESCAPED_NAME}\"/" "$TARGET"
+fi
+if [[ "$NO_PROXY" == "1" ]]; then
+  # From the [app_proxy] header to the next section header (or the end of the file).
+  awk 'BEGIN{skip=0} /^\[app_proxy\][[:space:]]*$/{skip=1; next} skip && /^\[/{skip=0} !skip' "$TARGET" > "$TARGET.tmp" && mv "$TARGET.tmp" "$TARGET"
+  if grep -q '^\[app_proxy\]' "$TARGET" || grep -q '^subpath = "gotcha-chat"' "$TARGET"; then
+    echo "rendering failed: the app proxy is still in $TARGET" >&2
+    exit 7
+  fi
+  echo "no app proxy in this deploy (--no-app-proxy): the storefront chat runs without the logged-in customer"
 fi
 if ! grep -q "^client_id = \"${CLIENT_ID}\"$" "$TARGET"; then
   echo "rendering failed: client_id not set in $TARGET" >&2
