@@ -62,7 +62,9 @@ export function MobileTagSheet({
                     type="button"
                     role="checkbox"
                     aria-checked={on}
-                    className={inbox.filterRow}
+                    className={
+                      tag.archived ? `${inbox.filterRow} ${styles.archived}` : inbox.filterRow
+                    }
                     disabled={busy || (tag.archived && !on)}
                     data-archived={tag.archived ? '' : undefined}
                     data-testid={`mobile-tags-row-${tag.id}`}

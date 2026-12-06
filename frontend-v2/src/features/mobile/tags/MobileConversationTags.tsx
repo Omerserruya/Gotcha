@@ -59,7 +59,7 @@ export function MobileConversationTags({
           {carried.map((tag) => (
             <span
               key={tag.id}
-              className={`${ui.tag} ${styles.withDot}`}
+              className={`${ui.tag} ${styles.withDot}${tag.archived ? ` ${styles.archived}` : ''}`}
               data-archived={tag.archived ? '' : undefined}
               data-testid={`mobile-carried-${tag.id}`}
             >

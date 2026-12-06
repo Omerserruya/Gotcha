@@ -35,8 +35,7 @@
   }
 
   /* Archived: still on the conversation, greyed. */
-  [data-archived] .dot,
-  [data-archived] bdi {
+  .archived {
     opacity: 0.5;
   }
 
@@ -45,7 +44,8 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-8);
-    padding-block: var(--space-8);
+    /* The customer page's own gutter (its header's): the chips sat on the screen's edge. */
+    padding-inline: var(--space-18);
   }
 
   /* A tag pill with its colour dot. */
