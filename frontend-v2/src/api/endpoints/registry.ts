@@ -841,13 +841,8 @@ export const onboardingEndpoints = {
    */
   businessProfile: () => endpoint('/api/onboarding/business-profile'),
   // Finishing is `goLiveEndpoints.complete` - one name for one route.
-  /** 00h (Backend 77da3edd, f4057eaa): ADMIN; a workspace being set up, or ACTIVE. */
-  previewQuestions: () => endpoint('/api/ai-assist/onboarding-preview-questions'),
-  /** `{ question (1-300), locale? }`; 422 / 429 retryAfterSeconds / 402 `{ code }`. */
-  previewAnswer: () => endpoint('/api/ai-assist/onboarding-preview-answer'),
   discovery: () => endpoint('/api/onboarding/discovery'),
   discover: () => endpoint('/api/onboarding/discover'),
-  teach: () => endpoint('/api/onboarding/teach'),
   /**
    * Onboarding v2 (Backend, feat/onboarding-v2). POST `{ domain, locale,
    * legalAccepted }` → 202 `{ data: { jobId, status, resumed } }` (the same
@@ -871,16 +866,20 @@ export const onboardingEndpoints = {
    * e2e8623f). Sent from the browser, through the BFF, like a knowledge file.
    */
   learnedUpload: () => endpoint('/api/onboarding/learned/upload'),
+  /**
+   * Onboarding A (Frontend's proposal, 06.12; not built yet): GET → `{ data: { status, cards } }`, 404 on a
+   * server without it.
+   */
+  factCards: () => endpoint('/api/onboarding/fact-cards'),
+  /**
+   * POST `{ verdict, text? }` → `{ data: { card, effect } }`; a later answer replaces the earlier. 400
+   * TEXT_REQUIRED / TEXT_TOO_LONG, 404 CARD_NOT_FOUND, 409 ONBOARDING_DONE.
+   */
+  factCardAnswer: (id: string) => endpoint('/api/onboarding/fact-cards/{id}/answer', { id }),
   /** GET → the platform's main integration and detected tools in the catalogue. */
   integrationSuggestions: () => endpoint('/api/onboarding/integration-suggestions'),
   /** POST `{ employeeName?, confirm: true }` - the first employee, live on the connected channels. Idempotent. */
   goLive: () => endpoint('/api/onboarding/go-live'),
-  /**
-   * POST `{ question }` - the LIVE employee asked in a sandbox, read-only
-   * tools, nothing sent (Backend's ai-assist.ts). 409 NOT_LIVE, 422
-   * QUESTION_REQUIRED / QUESTION_TOO_LONG, 429 PREVIEW_RATE_LIMITED.
-   */
-  employeeTest: () => endpoint('/api/ai-assist/onboarding-employee-test'),
 } as const;
 
 /**

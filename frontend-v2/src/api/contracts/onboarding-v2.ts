@@ -410,22 +410,88 @@ export const goLiveSchema = z.object({
 });
 export type GoLive = z.infer<typeof goLiveSchema>;
 
+// ─── Step 4's questions: what was learned, one fact at a time ─────────────────
+
 /**
- * The live employee asked in a sandbox (POST
- * /api/ai-assist/onboarding-employee-test, Backend's ai-assist.ts). Read-only
- * tools, a sandbox conversation the inbox never shows, no outbox, no send;
- * 409 NOT_LIVE before go-live.
+ * Onboarding A (Omer via the Supervisor, 2026-12-06): up to 8 facts GOTCHA
+ * will say to customers, each confirmed, rejected or corrected by the owner.
+ * The contract is Frontend's proposal (plans message, 06.12); Backend has not
+ * built it yet. 404 on the GET: a server without it - the old review stays.
  */
-export const employeeTestSchema = z.object({
-  answer: z.string().transform((s) => plainDashes(s)),
-  toolsUsed: listOf(z.object({ name: z.string(), ok: flag })),
-  sources: listOf(z.object({ title: z.string().catch(''), sourceType: text })),
-  usedRealOrder: flag,
-  /** The order the answer came from, when it did; null otherwise. */
-  orderNumber: text,
-  platform: text,
+export const FACT_CATEGORIES = [
+  'shipping',
+  'returns',
+  'exchange',
+  'hours',
+  'payments',
+  'warranty',
+  'sizes',
+  'contact',
+  'other',
+] as const;
+export type FactCategory = (typeof FACT_CATEGORIES)[number];
+
+export const FACT_VERDICTS = ['confirmed', 'rejected', 'corrected'] as const;
+export type FactVerdict = (typeof FACT_VERDICTS)[number];
+
+/** The longest correction the owner may write (the route's limit). */
+export const FACT_TEXT_MAX = 2000;
+
+/** Where a card's fact came from. `history`: the imported WhatsApp/Instagram chats (ai, 06.12). */
+export const FACT_SOURCES = ['website', 'shopify', 'woocommerce', 'upload', 'history'] as const;
+/**
+ * Kinds whose `title` is the owner's own words (a page of their site, a file they named). The
+ * others carry the platform's or our label, in English whatever the workspace speaks: not drawn.
+ */
+export const TITLED_FACT_SOURCES: readonly (typeof FACT_SOURCES)[number][] = ['website', 'upload'];
+
+export const factCardSchema = z.object({
+  id: z.string().min(1),
+  category: z.enum(FACT_CATEGORIES).catch('other'),
+  order: z.number().catch(0).default(0),
+  /** The fact as GOTCHA will say it, one sentence in the workspace's language. Empty on a missing card. */
+  statement: modelText.transform((s) => s ?? ''),
+  details: listOf(z.object({ label: z.string().min(1), value: z.string().min(1) })).transform(
+    (rows) => rows.slice(0, 4),
+  ),
+  source: z
+    .object({
+      /** An unknown kind drops the line: never a wrong "From your website". */
+      kind: z.enum(FACT_SOURCES),
+      url: text,
+      title: text,
+    })
+    .nullable()
+    .catch(null)
+    .default(null),
+  /** Nothing was found for this category: the owner can only tell it, or skip it. */
+  missing: flag,
+  answer: z
+    .object({ verdict: z.enum(FACT_VERDICTS), text, at: text })
+    .nullable()
+    .catch(null)
+    .default(null),
 });
-export type EmployeeTest = z.infer<typeof employeeTestSchema>;
+export type FactCard = z.infer<typeof factCardSchema>;
+
+export const factCardsSchema = z.object({
+  /** `preparing`: the scan or the store import is still running - asked again with backoff. */
+  status: z.enum(['preparing', 'ready', 'none']).catch('ready'),
+  cards: listOf(factCardSchema).transform((cards) => [...cards].sort((a, b) => a.order - b.order)),
+});
+export type FactCards = z.infer<typeof factCardsSchema>;
+
+export const factAnswerSchema = z.object({
+  card: factCardSchema,
+  effect: z
+    .object({
+      knowledge: z.enum(['written', 'removed', 'unchanged']).catch('unchanged'),
+      rule: z.enum(['created', 'updated', 'none', 'pending']).catch('none'),
+    })
+    .catch({ knowledge: 'unchanged', rule: 'none' })
+    .default({ knowledge: 'unchanged', rule: 'none' }),
+});
+export type FactAnswer = z.infer<typeof factAnswerSchema>;
 
 // ─── The step reached ────────────────────────────────────────────────────────
 

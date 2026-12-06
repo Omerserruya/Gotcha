@@ -1,26 +1,14 @@
-import { getLocale } from 'next-intl/server';
+import { isPreview, stepHref } from '@/features/onboarding/preview';
+import { redirect } from '@/i18n/navigation';
 
-import { loadTry } from '@/features/onboarding/load-onboarding';
-import { OnboardingShell } from '@/features/onboarding/OnboardingShell';
-import { isPreview } from '@/features/onboarding/preview';
-import { TryStep } from '@/features/onboarding/TryStep';
-import { pageMetadata } from '@/shell/page-metadata';
-
-/** 00h - Onboarding · Try it (design 6). */
+/** The old sandboxed questions to the employee (00h) are gone (Omer 06.12): step 4 asks the owner instead. Old links still land. */
 export default async function Page({
+  params,
   searchParams,
 }: {
-  readonly searchParams?: Promise<{ readonly skipped?: string; readonly preview?: string }>;
-} = {}) {
-  const params = await searchParams;
-  const preview = isPreview(params);
-  const skippedCore = params?.skipped === '1';
-  const questions = await loadTry(await getLocale());
-  return (
-    <OnboardingShell step="live" screen="try" preview={preview}>
-      <TryStep questions={questions} skippedCore={skippedCore} preview={preview} />
-    </OnboardingShell>
-  );
+  readonly params: Promise<{ readonly locale: string }>;
+  readonly searchParams?: Promise<{ readonly preview?: string }>;
+}) {
+  const [{ locale }, query] = await Promise.all([params, searchParams]);
+  redirect({ href: stepHref('/onboarding/live', isPreview(query)), locale });
 }
-
-export const generateMetadata = pageMetadata('steps.try', 'onboarding');
