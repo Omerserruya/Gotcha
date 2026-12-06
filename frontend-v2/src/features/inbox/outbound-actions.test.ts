@@ -122,6 +122,18 @@ describe('★★ the exact send', () => {
     expect(call(post).body).toMatchObject({ subject: 'Your order' });
   });
 
+  it('★★ a new email thread: newThread with its subject; without a subject it never goes', async () => {
+    post.mockResolvedValueOnce(sent);
+    await startConversation({ ...text, subject: ' A new order ', newThread: true });
+    expect(call(post).body).toMatchObject({ subject: 'A new order', newThread: true });
+    post.mockReset();
+    await expect(startConversation({ ...text, subject: '  ', newThread: true })).resolves.toEqual({
+      ok: false,
+      reason: 'subject_required',
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('★★ template: id and variables trimmed, no body', async () => {
     post.mockResolvedValueOnce(sent);
     await startConversation({
