@@ -17,7 +17,7 @@ import {
   visibilityClause, viewerOf,
 } from "@chatcenter/shared";
 import {
-  AutomationInputError, handoverIssues, normalizeTrigger, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, cartPlanOf, type Via,
+  AutomationInputError, handoverIssues, normalizeTrigger, triggerTakesAccount, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, waitsForReply, cartPlanOf, type Via,
   TRIGGER_TYPES, CHANNELS, type Channel, type TriggerType, type ANode, type AEdge,
 } from "../lib/automation-catalog";
 
@@ -150,7 +150,7 @@ async function findAutomation(tenantId: string, id: string): Promise<FlowRow | n
 }
 
 function fail(res: Response, err: unknown, what: string) {
-  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field }); return; }
+  if (err instanceof AutomationInputError) { res.status(422).json({ error: err.message, field: err.field, ...err.detail }); return; }
   console.error(`[automations] ${what}:`, err);
   res.status(500).json({ error: `Failed to ${what}` });
 }
@@ -197,7 +197,7 @@ async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<
   const userIds = new Set<string>(), deptIds = new Set<string>();
   for (const n of handing) {
     const issue = handoverIssues(n.data.handover)[0];
-    if (issue) throw new AutomationInputError("nodes", issue.message);
+    if (issue) throw new AutomationInputError("nodes", issue.message, { code: issue.code, nodeId: n.id, ...(issue.reason ? { reason: issue.reason } : {}) });
     const a = n.data.handover.assign;
     if (a?.kind === "user") userIds.add(a.userId);
     if (a?.kind === "department") deptIds.add(a.departmentId);
@@ -207,8 +207,39 @@ async function checkHandoverSettings(tenantId: string, nodes: unknown): Promise<
     deptIds.size ? (prisma as any).department.findMany({ where: { tenantId, id: { in: [...deptIds] }, isActive: true }, select: { id: true } }) : Promise.resolve([]),
   ]);
   const okUsers = new Set((users as any[]).map((u) => u.id)), okDepts = new Set((depts as any[]).map((d) => d.id));
-  if ([...userIds].some((id) => !okUsers.has(id))) throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.");
-  if ([...deptIds].some((id) => !okDepts.has(id))) throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.");
+  for (const n of handing) {
+    const a = n.data.handover.assign;
+    if (a?.kind === "user" && !okUsers.has(a.userId)) {
+      throw new AutomationInputError("nodes", "The person picked for the hand-over is not an active member of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_user" });
+    }
+    if (a?.kind === "department" && !okDepts.has(a.departmentId)) {
+      throw new AutomationInputError("nodes", "The department picked for the hand-over is not an active department of this workspace.", { code: "handover_invalid", nodeId: n.id, reason: "inactive_department" });
+    }
+  }
+}
+
+/**
+ * A trigger's chosen accounts (channelAccountIds, 2026-11-29): each one a channel account of this workspace, of a
+ * channel the trigger takes. One already saved on this automation stays accepted when it is gone or switched off since
+ * (a run simply never matches it). Throws the first problem as a 422 { code: "trigger_invalid", reason }.
+ */
+async function checkTriggerAccounts(tenantId: string, type: unknown, config: unknown, saved: unknown): Promise<void> {
+  const ids: string[] = Array.isArray((config as any)?.channelAccountIds) ? (config as any).channelAccountIds : [];
+  if (!ids.length) return;
+  const before = new Set<string>(Array.isArray((saved as any)?.channelAccountIds) ? (saved as any).channelAccountIds.map(String) : (saved as any)?.channelAccountId ? [String((saved as any).channelAccountId)] : []);
+  const rows = await prisma.channelAccount.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, channel: true } });
+  const byId = new Map(rows.map((r: any) => [String(r.id), String(r.channel)]));
+  const field = "trigger.config.channelAccountIds";
+  for (const id of ids) {
+    const ch = byId.get(id);
+    if (!ch) {
+      if (before.has(id)) continue;
+      throw new AutomationInputError(field, "A chosen account is not one of this workspace's connected channels.", { code: "trigger_invalid", reason: "unknown_account" });
+    }
+    if (!triggerTakesAccount(type as any, ch)) {
+      throw new AutomationInputError(field, "This trigger does not run on one of the chosen accounts' channels.", { code: "trigger_invalid", reason: "unsupported_channel" });
+    }
+  }
 }
 
 /** A new automation starts with its trigger step on the canvas. */
@@ -253,7 +284,8 @@ router.get("/catalog", CAN_READ, async (req: Request, res: Response) => {
         afterNodeType = n?.type ?? null;
         firstStep = false;
         // A step added after this one runs on the comment while no Wait for reply came before it.
-        onComment = triggerType === "comment_received" && !!n && n.type !== "wait_for_reply"
+        // After a step that waits for the reply (a branched buttons step too), the customer is in the DM.
+        onComment = triggerType === "comment_received" && !!n && !waitsForReply(n as ANode, arr(f.edges) as AEdge[])
           && beforeFirstWait(arr(f.nodes) as ANode[], arr(f.edges) as AEdge[]).has(n.id);
       } else {
         firstStep = !arr(f.nodes).some((n: any) => n?.type === "automation_trigger") || !triggerType;
@@ -297,6 +329,7 @@ router.post(
     try {
       const data = editable(req.body, false);
       if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
+      await checkTriggerAccounts(req.tenantId!, data.triggerType, data.triggerConfig, null);
       const graph = starterGraph();
       const flow = await prisma.chatbotFlow.create({
         data: {
@@ -321,6 +354,7 @@ router.put("/:id", CAN_WRITE, async (req: Request, res: Response) => {
     }
     const data = editable(req.body, true);
     if (data.nodes) await checkHandoverSettings(req.tenantId!, data.nodes);
+    if (data.triggerConfig !== undefined) await checkTriggerAccounts(req.tenantId!, data.triggerType ?? existing.triggerType, data.triggerConfig, existing.triggerConfig);
     if (isSetupRoute(existing.triggerConfig)) {
       // The setup route stays the "New conversation" route, and keeps its marker
       // (normalizeTrigger rebuilds the config without it).
@@ -351,7 +385,14 @@ router.post("/:id/validate", CAN_READ, async (req: Request, res: Response) => {
     const trigger = req.body?.trigger ? normalizeTrigger(req.body.trigger) : { type: existing.triggerType ?? "", config: existing.triggerConfig };
     const nodes = Array.isArray(req.body?.nodes) ? req.body.nodes : arr(existing.nodes);
     const edges = Array.isArray(req.body?.edges) ? req.body.edges : arr(existing.edges);
-    res.json(validateAutomation(trigger, nodes, edges, await validationCtx(req.tenantId!)));
+    const result = validateAutomation(trigger, nodes, edges, await validationCtx(req.tenantId!));
+    // The chosen accounts, as a save checks them: reported on the trigger.
+    try { await checkTriggerAccounts(req.tenantId!, trigger.type, trigger.config, existing.triggerConfig); } catch (err) {
+      if (!(err instanceof AutomationInputError)) throw err;
+      const trig = arr(nodes).find((n: any) => n?.type === "automation_trigger");
+      result.errors.push({ severity: "error", code: err.detail.code ?? "trigger_invalid", ...(trig?.id ? { nodeId: trig.id } : {}), message: err.message, ...(err.detail.reason ? { reason: err.detail.reason } : {}) } as any);
+    }
+    res.json(result);
   } catch (err) { fail(res, err, "validate the automation"); }
 });
 
