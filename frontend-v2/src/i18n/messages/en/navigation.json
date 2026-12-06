@@ -59,7 +59,8 @@
     "security": "Security",
     "billing": "Usage & billing",
     "billingPlan": "GOTCHA Core plan",
-    "developer": "Developer"
+    "developer": "Developer",
+    "tags": "Tags"
   },
   "groups": {
     "views": "Views"
@@ -74,7 +75,8 @@
     "security": "Who can get in, and a record of everything that happened - by a person or by GOTCHA.",
     "billing": "Your plan, what the month has used, and what it bought you.",
     "developer": "For whoever builds against GOTCHA. Nothing here affects how GOTCHA behaves.",
-    "pending": "Not built yet."
+    "pending": "Not built yet.",
+    "tags": "Your workspace's tags: name, colour and archive."
   },
   "outreach": {
     "campaigns": "Campaigns",

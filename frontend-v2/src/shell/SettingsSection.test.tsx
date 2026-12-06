@@ -14,12 +14,13 @@ import { SETTINGS_SECTIONS } from './navigation';
 import { SettingsSection } from './SettingsSection';
 
 describe('★★ S0 - the Settings frame, as 11-18 draw it', () => {
-  it('★ the nav is exactly 02’s eight - 13b and 17b are not sections', () => {
+  it('★ the nav is 02’s eight plus Tags (2026-12-06) - 13b and 17b are not sections', () => {
     expect(SETTINGS_SECTIONS.map((section) => section.id)).toEqual([
       'workspace',
       'people',
       'channels',
       'systems',
+      'tags',
       'notifications',
       'security',
       'billing',

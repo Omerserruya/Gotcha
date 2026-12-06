@@ -25,7 +25,7 @@ import type { CustomerInfo } from './load-customer-info';
 import styles from './mobile-inbox.module.css';
 import { CustomerFace } from '@/features/inbox/CustomerFace';
 import { MobileConversationTags } from '@/features/mobile/tags/MobileConversationTags';
-import { tagsOf, type MobileTag } from '@/features/mobile/tags/tag';
+import { tagsOf, type MobileTag } from '@/features/tags/tag';
 
 /**
  * The phone's "מידע על הלקוח": what the desktop's Copilot wall knows about
