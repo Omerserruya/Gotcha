@@ -37,6 +37,9 @@ import { ActivityTab, ContactsTab, TemplatesTab } from '@/features/channels/What
 import { loadTemplates } from '@/features/outreach/load-templates';
 import { ChannelLanding } from '@/features/channels/ChannelLanding';
 import { ConnectWhatsApp } from '@/features/channels/ConnectWhatsApp';
+import { GlassixEntry } from '@/features/channels/glassix/GlassixEntry';
+import { GlassixPanel } from '@/features/channels/glassix/GlassixPanel';
+import { loadGlassix } from '@/features/channels/glassix/load-glassix';
 import { channelLandingOf, messengerPickOf } from '@/features/channels/landing';
 import { loadMessengerPages } from '@/features/channels/messenger-actions';
 import { loadRequiredTemplates } from '@/features/channels/required-templates-actions';
@@ -192,6 +195,22 @@ export default async function Page({
       ) : (
         <p>{t('unavailable')}</p>
       )}
+
+      {/* Moving from Glassix: its history, in a panel over this page (`?panel=glassix`). */}
+      <GlassixEntry />
+      {params.panel === 'glassix' ? (
+        <Drawer
+          title={t('glassix.drawer.title')}
+          line={t('glassix.drawer.line')}
+          closeHref="/settings/channels"
+          width={600}
+          testId="drawer-glassix"
+        >
+          <div className={drawer.drawerBody}>
+            <GlassixPanel data={await loadGlassix()} />
+          </div>
+        </Drawer>
+      ) : null}
 
       {/*
         13b: WhatsApp's settings as a panel OVER this page (`?panel=whatsapp`),

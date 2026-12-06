@@ -2470,5 +2470,26 @@ export const customApiToolEndpoints = {
   test: (toolId: string) => endpoint('/api/custom-api-tools/{toolId}/test', { toolId }),
 } as const;
 
+/**
+ * History from Glassix (Backend, ai service, dev/1206-int fe80f343b). Reads: ai:knowledge:read or
+ * ADMIN; check, start and resume: ADMIN. See `contracts/glassix-import.ts`.
+ *
+ *   options  GET    `{ data: { defaultMonths, maxMonths, running } }`
+ *   check    POST   the four fields → `{ ok: true, users }`; stores nothing
+ *   start    POST   the four fields + `monthsBack?` → 201 `{ data: View }`
+ *   one      GET    `{ data: View }`
+ *   resume   POST   `{}` or the four fields (a replaced key) → `{ data: View }`
+ *
+ * ⚠ The body carries the customer's Glassix key and secret: sent from a server action only, never
+ *   logged, never in a URL.
+ */
+export const glassixImportEndpoints = {
+  options: () => endpoint('/api/historical-imports/glassix/options'),
+  check: () => endpoint('/api/historical-imports/glassix/check'),
+  start: () => endpoint('/api/historical-imports/glassix'),
+  one: (id: string) => endpoint('/api/historical-imports/glassix/{id}', { id }),
+  resume: (id: string) => endpoint('/api/historical-imports/glassix/{id}/resume', { id }),
+} as const;
+
 export type { Endpoint as ApiEndpoint };
 export { endpoint as defineEndpoint };

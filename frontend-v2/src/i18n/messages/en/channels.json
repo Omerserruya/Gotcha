@@ -1419,5 +1419,111 @@
       "forbidden": "Only admins can change this.",
       "failed": "We couldn’t save this. Try again."
     }
+  },
+  "glassix": {
+    "entry": {
+      "title": "Moving from Glassix?",
+      "body": "Bring over your conversation history, notes, tags and contacts.",
+      "open": "Import from Glassix"
+    },
+    "drawer": {
+      "title": "Import from Glassix",
+      "line": "Your history, notes, tags and contacts."
+    },
+    "lead": "GOTCHA copies your conversations from Glassix, with their notes, tags and contacts, and then learns from them.",
+    "ownerOnly": "Only an owner of the workspace can connect Glassix and start an import.",
+    "unread": "We couldn't read the Glassix import. Try again in a moment.",
+    "unknownPhase": "We couldn't tell where the import is. Open this panel again in a moment.",
+    "form": {
+      "workspace": "Glassix workspace",
+      "workspaceHint": "The name in your Glassix address, like acme in acme.glassix.com.",
+      "userName": "The Glassix user's email",
+      "userNameHint": "The user the API key belongs to.",
+      "apiKey": "API key",
+      "apiSecret": "API secret",
+      "where": "You'll find the key and the secret in Glassix: Settings, then Developers, then API keys.",
+      "months": "How far back",
+      "monthsValue": "{count, plural, one {# month} other {# months}}",
+      "check": "Check the key",
+      "checking": "Checking…",
+      "checked": "{count, plural, =0 {The key works.} one {The key works. # user in Glassix.} other {The key works. # users in Glassix.}}",
+      "checkedPlain": "The key works.",
+      "start": "Start the import",
+      "starting": "Starting…"
+    },
+    "progress": {
+      "copying": "Copying from Glassix",
+      "analyzing": "Learning from the history",
+      "analyzingSub": "GOTCHA is reading the conversations to learn your answers and your customers.",
+      "windows": "{done} of {total} months copied, newest first",
+      "soFar": "{conversations, plural, one {# conversation} other {# conversations}} and {messages, plural, one {# message} other {# messages}} so far",
+      "waiting": "Glassix paused the copy until {time}. It carries on by itself.",
+      "slow": "Glassix lets other systems copy only slowly, about one conversation a minute on most plans, so a long history can take days. You can close this panel: the copy carries on."
+    },
+    "failure": {
+      "title": "The import stopped",
+      "code": {
+        "auth_failed": "Glassix stopped accepting the key. It may have been changed or revoked.",
+        "no_api": "Your Glassix plan has no API access. Ask Glassix to turn it on, or move what you need by hand.",
+        "workspace_not_found": "Glassix has no workspace by that name.",
+        "copy_failed": "The copy from Glassix stopped partway.",
+        "analysis_failed": "The history was copied, but learning from it stopped.",
+        "unknown": "The import stopped before it finished."
+      },
+      "resume": "Continue the import",
+      "replaceKey": "Use a new key",
+      "resumeWithKey": "Continue with the new key",
+      "keepKey": "Back",
+      "startOver": "Start a new import"
+    },
+    "summary": {
+      "title": "History imported",
+      "count": {
+        "conversations": "Conversations",
+        "messages": "Messages",
+        "attachments": "Attachments",
+        "notes": "Team notes",
+        "contactsCreated": "New contacts",
+        "contactsMatched": "Matched to existing contacts",
+        "tags": "Tags"
+      },
+      "attachmentsFailed": "{count, plural, one {# attachment couldn't be copied.} other {# attachments couldn't be copied.}}",
+      "review": "See what GOTCHA learned",
+      "users": {
+        "title": "Your Glassix team",
+        "here": "In GOTCHA",
+        "invite": "Invite",
+        "weSendNothing": "GOTCHA doesn't invite anyone by itself. Inviting is up to you."
+      },
+      "canned": "{count, plural, one {# quick reply wasn't brought over:} other {# quick replies weren't brought over:}} GOTCHA has no place for them yet.",
+      "cannedPlain": "Quick replies weren't brought over: GOTCHA has no place for them yet.",
+      "manual": {
+        "title": "Set up by hand",
+        "whatsapp_number": "Connect your WhatsApp number",
+        "whatsapp_templates": "Create your WhatsApp templates",
+        "business_hours": "Set your business hours",
+        "away_message": "Write your away message",
+        "bot_flows": "Rebuild your bot flows as automations",
+        "integrations": "Connect your other systems",
+        "invite_users": "Invite your team",
+        "canned_replies": "Add your quick replies as knowledge"
+      }
+    },
+    "error": {
+      "incomplete": "Fill in all four fields.",
+      "invalid_input": "Some fields aren't filled in correctly. Check them and try again.",
+      "invalid_months": "Choose how far back again.",
+      "auth_failed": "Glassix didn't accept the key, the secret or the user. Check all three and try again.",
+      "no_api": "Your Glassix plan has no API access. Ask Glassix to turn it on, or move what you need by hand.",
+      "workspace_not_found": "Glassix has no workspace by that name. Check the name in your Glassix address.",
+      "rate_limited": "Glassix asked us to wait. Try again in a few minutes.",
+      "rate_limited_for": "{minutes, plural, one {Glassix asked us to wait. Try again in a minute.} other {Glassix asked us to wait. Try again in # minutes.}}",
+      "glassix_unavailable": "Glassix isn't answering right now. Try again soon.",
+      "import_running": "An import is already running. Close this panel and open it again to see it.",
+      "not_resumable": "This import can't be continued. Start a new one.",
+      "not_found": "That import wasn't found.",
+      "forbidden": "Only an owner of the workspace can do this.",
+      "failed": "Something went wrong. Try again."
+    }
   }
 }
