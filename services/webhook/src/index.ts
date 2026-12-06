@@ -1,6 +1,7 @@
 import { createServiceApp, startService } from "@chatcenter/shared";
 import express from "express";
 import webhookRoutes from "./routes/webhook";
+import konimboWebhookRoutes from "./routes/konimbo-webhook";
 import triggerRoutes from "./routes/triggers";
 import triggerAdminRoutes from "./routes/trigger-admin";
 
@@ -33,6 +34,8 @@ app.use("/api/webhook", express.json({
 }));
 
 // Routes
+// Konimbo stores (2026-11-27, item C): matched by the callback's own secret, before the channel handlers.
+app.use("/api/webhook", konimboWebhookRoutes);
 app.use("/api/webhook", webhookRoutes);
 
 // Generic inbound webhook triggers (POST /webhooks/:token). Mounted at its own
