@@ -10,6 +10,7 @@ import {
   OUTBOUND_SUBJECT_MAX,
   SEARCH_MIN,
   sendableAs,
+  typedAddress,
   type PersonHit,
   type ReachOption,
   type ReachTemplate,
@@ -25,9 +26,11 @@ import { typedDir } from '@/lib/typed-dir';
 
 import { initials } from './initials';
 import {
+  reachForAddress,
   readReach,
   searchCustomers,
   startConversation,
+  type AddressReachResult,
   type ReachResult,
   type SearchResult,
   type Draft,
@@ -48,7 +51,15 @@ const WINDOW_MOVED: readonly StartRefusal[] = [
   'human_agent_closed',
 ];
 
-const keyOf = (option: ReachOption) => `${option.contactId}|${option.channelAccountId ?? ''}`;
+const keyOf = (option: ReachOption) =>
+  `${option.contactId ?? 'new'}|${option.channelAccountId ?? ''}`;
+
+/** Who the message is to: a customer found, or a number or address typed. */
+type To =
+  | { readonly kind: 'person'; readonly person: PersonHit }
+  | { readonly kind: 'address'; readonly address: string };
+
+const keyOfTo = (to: To) => (to.kind === 'person' ? to.person.id : `address:${to.address}`);
 
 /** The option to write on when the person has not chosen: the only one that can take a message. */
 export function defaultOption(options: readonly ReachOption[]): ReachOption | null {
@@ -87,7 +98,7 @@ export function NewMessage() {
 export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
   const t = useTranslations('inbox.newMessage');
   const router = useRouter();
-  const [person, setPerson] = useState<PersonHit | null>(null);
+  const [to, setTo] = useState<To | null>(null);
   const [sent, setSent] = useState(false);
 
   return (
@@ -98,14 +109,14 @@ export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
         data-testid="new-message-sheet"
       >
         <div className={styles.sheet}>
-          {person === null ? (
-            <FindCustomer onPick={setPerson} />
+          {to === null ? (
+            <FindCustomer onPick={setTo} />
           ) : (
             <>
-              <Chosen person={person} onChange={() => setPerson(null)} disabled={sent} />
+              <Chosen to={to} onChange={() => setTo(null)} disabled={sent} />
               <Write
-                key={person.id}
-                person={person}
+                key={keyOfTo(to)}
+                to={to}
                 onCancel={onClose}
                 onSending={setSent}
                 onSent={(conversationId) => {
@@ -121,7 +132,7 @@ export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
   );
 }
 
-function FindCustomer({ onPick }: { readonly onPick: (person: PersonHit) => void }) {
+function FindCustomer({ onPick }: { readonly onPick: (to: To) => void }) {
   const t = useTranslations('inbox.newMessage');
   const [q, setQ] = useState('');
   const [answer, setAnswer] = useState<{
@@ -149,6 +160,8 @@ function FindCustomer({ onPick }: { readonly onPick: (person: PersonHit) => void
 
   // Only the answer to what is typed now: an older answer is never shown as this one.
   const result = words.length < SEARCH_MIN ? null : answer?.q === words ? answer.result : 'asking';
+  // A number or an email address can be written to as typed, found or not.
+  const typed = typedAddress(words) !== null;
 
   return (
     <div className={styles.step}>
@@ -190,7 +203,7 @@ function FindCustomer({ onPick }: { readonly onPick: (person: PersonHit) => void
                   type="button"
                   className={styles.person}
                   data-testid={`new-message-person-${hit.id}`}
-                  onClick={() => onPick(hit)}
+                  onClick={() => onPick({ kind: 'person', person: hit })}
                 >
                   <Who person={hit} />
                 </button>
@@ -204,6 +217,21 @@ function FindCustomer({ onPick }: { readonly onPick: (person: PersonHit) => void
           ) : null}
         </>
       )}
+      {typed ? (
+        <button
+          type="button"
+          className={styles.person}
+          data-testid="new-message-address"
+          onClick={() => onPick({ kind: 'address', address: words })}
+        >
+          <span className={styles.avatar} aria-hidden>
+            +
+          </span>
+          <span className={styles.personText}>
+            <span className={styles.personName}>{t('writeTo', { address: ltr(words) })}</span>
+          </span>
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -237,11 +265,11 @@ function Who({ person }: { readonly person: PersonHit }) {
 }
 
 function Chosen({
-  person,
+  to,
   onChange,
   disabled,
 }: {
-  readonly person: PersonHit;
+  readonly to: To;
   readonly onChange: () => void;
   readonly disabled: boolean;
 }) {
@@ -250,7 +278,21 @@ function Chosen({
     <div className={styles.chosen} data-testid="new-message-chosen">
       <span className={styles.chosenLabel}>{t('searchLabel')}</span>
       <span className={styles.person} data-static="">
-        <Who person={person} />
+        {to.kind === 'person' ? (
+          <Who person={to.person} />
+        ) : (
+          <>
+            <span className={styles.avatar} aria-hidden>
+              +
+            </span>
+            <span className={styles.personText}>
+              <span className={styles.personName}>
+                <UserText>{ltr(to.address)}</UserText>
+              </span>
+              <span className={styles.personLine}>{t('newCustomer')}</span>
+            </span>
+          </>
+        )}
       </span>
       <button
         type="button"
@@ -266,12 +308,12 @@ function Chosen({
 }
 
 function Write({
-  person,
+  to,
   onCancel,
   onSending,
   onSent,
 }: {
-  readonly person: PersonHit;
+  readonly to: To;
   readonly onCancel: () => void;
   readonly onSending: (sending: boolean) => void;
   readonly onSent: (conversationId: string) => void;
@@ -281,7 +323,7 @@ function Write({
   const [attempt, setAttempt] = useState(0);
   const [reach, setReach] = useState<{
     readonly attempt: number;
-    readonly result: ReachResult;
+    readonly result: ReachResult | AddressReachResult;
   } | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [body, setBody] = useState('');
@@ -294,10 +336,16 @@ function Write({
     null,
   );
 
-  const contactId = person.channels[0]!.contactId;
+  // A found customer: their first contact row (reach reads the person's every row). Typed: the address.
+  const byContact = to.kind === 'person';
+  const target = to.kind === 'person' ? to.person.channels[0]!.contactId : to.address;
+  const typed = to.kind === 'address' ? typedAddress(to.address) : null;
   useEffect(() => {
     let live = true;
-    void readReach(contactId)
+    const read: Promise<ReachResult | AddressReachResult> = byContact
+      ? readReach(target)
+      : reachForAddress(target);
+    void read
       .catch((): ReachResult => ({ ok: false, reason: 'failed' }))
       .then((result) => {
         if (live) setReach({ attempt, result });
@@ -305,7 +353,7 @@ function Write({
     return () => {
       live = false;
     };
-  }, [contactId, attempt]);
+  }, [byContact, target, attempt]);
 
   const result = reach?.attempt === attempt ? reach.result : null;
   const options = result?.ok ? result.options : [];
@@ -329,14 +377,24 @@ function Write({
     setRefusal(null);
     setValues(
       Object.fromEntries(
-        next.placeholders.map((p) => [p.key, prefillValue(p, person.displayName)] as const),
+        next.placeholders.map(
+          (p) =>
+            [p.key, prefillValue(p, to.kind === 'person' ? to.person.displayName : null)] as const,
+        ),
       ),
     );
   };
 
   const draft = (): Draft | null => {
     if (!option?.channelAccountId) return null;
-    const base = { contactId: option.contactId, channelAccountId: option.channelAccountId };
+    // A typed address the server found as a contact is sent by that contact; else by the address.
+    const base =
+      option.contactId !== null
+        ? { contactId: option.contactId, channelAccountId: option.channelAccountId }
+        : to.kind === 'address'
+          ? { address: to.address, channelAccountId: option.channelAccountId }
+          : null;
+    if (base === null) return null;
     // Nothing to send until it is all written: the words, a new email's subject, every variable.
     if (kind === 'text') {
       if (!body.trim() || (askSubject && !subject.trim())) return null;
@@ -388,7 +446,13 @@ function Write({
             ? t('reachForbidden')
             : result.reason === 'not_found'
               ? t('reachGone')
-              : t('reachFailed')}{' '}
+              : result.reason === 'invalid'
+                ? typed === 'email'
+                  ? t('addressInvalidEmail')
+                  : t('addressInvalidPhone', { example: ltr('+972 50 123 4567') })
+                : result.reason === 'no_account'
+                  ? t('addressNoAccount')
+                  : t('reachFailed')}{' '}
           {result.reason === 'failed' ? (
             <button
               type="button"
@@ -600,7 +664,7 @@ function OptionRow({
     <button
       type="button"
       className={styles.option}
-      data-testid={`new-message-option-${option.contactId}-${option.channelAccountId ?? 'none'}`}
+      data-testid={`new-message-option-${option.contactId ?? 'new'}-${option.channelAccountId ?? 'none'}`}
       aria-pressed={chosen}
       data-can={can ? '' : undefined}
       disabled={disabled || !can}

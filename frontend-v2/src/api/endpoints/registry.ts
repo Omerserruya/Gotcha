@@ -1268,6 +1268,8 @@ export const customerEndpoints = {
    */
   search: () => endpoint('/api/contacts/search'),
   reach: (id: string) => endpoint('/api/contacts/{id}/reach', { id }),
+  /** `?channelAccountId=&address=` → `{ data: ReachOption }`, contactId null for a new address (007850e27). */
+  reachForAddress: () => endpoint('/api/contacts/reach-for-address'),
   initiate: () => endpoint('/api/contacts/initiate-conversation'),
   detail: (id: string) => endpoint('/api/contacts/{id}', { id }),
   /**
