@@ -332,11 +332,15 @@ export async function rolloverIncludedOnce(
 ): Promise<boolean> {
   return client.$transaction(async (tx) => {
     await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`included:${tenantId}`}))`;
+    // Once per month: a PLAN lot that GRANTED units for this period is the month's grant (spent or not). A 0-unit lot is
+    // not (2026-12-06: a poc roll's 0-unit lot for 2026-12 made the console edit's grant a no-op and the AI went silent).
     const already = await tx.aiUnitLot.findFirst({
-      where: { tenantId, bucket: "INCLUDED", grantType: "PLAN", periodKey: newPeriodKey },
+      where: { tenantId, bucket: "INCLUDED", grantType: "PLAN", periodKey: newPeriodKey, unitsGranted: { gt: 0 } },
       select: { id: true },
     });
     if (already) return false;
+    // Nothing to grant: never expire what the tenant holds for a 0 allowance.
+    if (!(newAllowance > 0)) return false;
     const stale = await tx.aiUnitLot.findMany({
       where: { tenantId, bucket: "INCLUDED", periodKey: { not: newPeriodKey }, unitsRemaining: { gt: 0 } },
     });

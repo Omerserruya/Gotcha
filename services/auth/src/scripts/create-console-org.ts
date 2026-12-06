@@ -160,6 +160,21 @@ export interface Deps {
   checkApp: typeof checkConsoleCustomApp;
   create: typeof createTenantWithAdmin;
   attach: typeof attachConsoleCustomApp;
+  emailOutcome: (tenantId: string) => Promise<string>;
+}
+
+/** Wait (up to 60s) for the onboarding email's notification_logs row; "sent", "failed: ..." or "not seen". */
+async function waitForOnboardingEmail(tenantId: string, timeoutMs = 60_000): Promise<string> {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const row = await prisma.notificationLog.findFirst({ where: { tenantId, type: "onboarding_email" }, select: { status: true, error: true } });
+    if (row) {
+      await new Promise((r) => setTimeout(r, 3000));
+      return row.status === "sent" ? "sent" : `failed: ${String(row.error ?? "").slice(0, 120)} (resend from the console)`;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return "not seen within 60s: check notification_logs, or resend from the console (POST /api/system/tenants/:id/resend-onboarding)";
 }
 
 const realDeps: Deps = {
@@ -168,6 +183,7 @@ const realDeps: Deps = {
   checkApp: checkConsoleCustomApp,
   create: createTenantWithAdmin,
   attach: attachConsoleCustomApp,
+  emailOutcome: (tenantId) => waitForOnboardingEmail(tenantId),
 };
 
 /** Returns the lines to print. Throws with a code on any refusal; writes nothing unless every check passes. */
@@ -230,6 +246,10 @@ export async function run(a: Args, deps: Deps = realDeps, readSecret?: (p: strin
     return out;
   }
   out.push(`CREATED tenant ${outcome.created.tenantId}, owner user ${outcome.created.adminUserId}`);
+  // The create starts the onboarding email, two audits and the nudge without awaiting them (the route's process lives
+  // on). A script must not exit under them (2026-12-06: the first run's email never went out): wait for the email's
+  // own log row, which is written after the send, then give the rest a moment.
+  out.push(`onboarding email: ${await deps.emailOutcome(outcome.created.tenantId)}`);
   if (customApp?.ok) {
     const r = await deps.attach(outcome.created.tenantId, outcome.created.adminUserId, customApp.value, null);
     out.push(r.shopifyCustomApp ? `custom app attached: ${r.shopifyCustomApp.status}` : `custom app NOT saved (${r.shopifyCustomAppError ?? "unknown"}): attach it on the tenant's console page`);

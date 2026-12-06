@@ -25,6 +25,7 @@ function deps(over: Partial<Deps> = {}): Deps & { [k: string]: any } {
     checkApp: vi.fn(async (r: any) => ({ ok: true, value: r })) as any,
     create: vi.fn(async () => ({ status: 201, body: { data: {} }, created: { tenantId: "t_new", adminUserId: "u_owner" } })) as any,
     attach: vi.fn(async () => ({ shopifyCustomApp: { status: "link_sent" } })) as any,
+    emailOutcome: vi.fn(async () => "sent"),
     ...over,
   };
 }
@@ -78,6 +79,7 @@ describe("the run", () => {
     expect(input).toMatchObject({ name: "Theamitta Store", slug: "theamitta-store", adminEmail: "owner@example.com", adminName: "Owner", locale: "he" });
     expect(input.billing).toMatchObject({ mode: "CONSOLE_PLAN", planVersionId: "plan_v7", billingInterval: "MONTHLY", firstChargeAt: "2026-12-20", monthlyCreditsOverride: 2000 });
     expect((d.attach as any).mock.calls[0].slice(0, 2)).toEqual(["t_new", "u_owner"]);
-    expect(lines.join("\n")).toMatch(/CREATED tenant t_new[\s\S]*custom app attached: link_sent/);
+    expect(lines.join("\n")).toMatch(/CREATED tenant t_new, owner user u_owner\nonboarding email: sent[\s\S]*custom app attached: link_sent/);
+    expect(d.emailOutcome).toHaveBeenCalledWith("t_new");
   });
 });
