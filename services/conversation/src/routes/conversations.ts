@@ -1,6 +1,9 @@
-import { Router, Request, Response } from "express";
+import * as shared from "@chatcenter/shared";
+import { Router, Request, Response, NextFunction } from "express";
 import { authenticate, resolveTenant, requireRole, requireActiveTenant, prisma, latestHandover, replyWindowsFor } from "@chatcenter/shared";
 import { requireVisibleConversation } from "../lib/require-visible-conversation";
+import { contactTagRefs, conversationTagRefs, parseTagIds, setConversationTag } from "../services/tag.service";
+import { sendTagError } from "../lib/tag-http";
 import * as conversationService from "../services/conversation.service";
 import { getIO } from "../lib/socket";
 import { unreadStates } from "../lib/unread-state";
@@ -97,6 +100,8 @@ router.get("/", async (req: Request, res: Response) => {
       hideIrrelevant: req.query.hideIrrelevant === "true",
       // "לא נקראו": only the conversations unread for the requesting person (2026-11-26).
       unread: req.query.unread === "true",
+      tagIds: parseTagIds(req.query.tagIds),
+      tagMode: req.query.tagMode === "all" ? "all" : "any",
       // Present-but-invalid is refused (400), not ignored: a link that says
       // "this week" must never open every conversation.
       from: from === undefined ? undefined : String(from),
@@ -134,7 +139,7 @@ router.get("/unread-counts", async (req: Request, res: Response) => {
       req.tenantId!,
       { userId: req.user!.userId, role: req.user!.role, departmentId: req.user!.departmentId },
       views,
-      { hideIrrelevant: req.query.hideIrrelevant === "true" },
+      { hideIrrelevant: req.query.hideIrrelevant === "true", tagIds: parseTagIds(req.query.tagIds), tagMode: req.query.tagMode === "all" ? "all" : "any" },
     );
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ data: { ...unread, totals } });
@@ -237,11 +242,31 @@ router.get("/:id", async (req: Request, res: Response) => {
       console.warn("[conversations] reply window unavailable:", err?.message);
       return new Map();
     });
-    res.json({ data: { ...conversation, replyWindow: windows.get(conversation.id) ?? null } });
+    // Its tags and the customer's (2026-12-06). Decoration: on failure, none.
+    const contactId = (conversation as any).contactId as string | null | undefined;
+    const [convTags, custTags] = await Promise.all([
+      conversationTagRefs(req.tenantId!, [conversation.id]).catch(() => new Map()),
+      contactId ? contactTagRefs(req.tenantId!, [contactId]).catch(() => new Map()) : Promise.resolve(new Map()),
+    ]);
+    res.json({ data: { ...conversation, replyWindow: windows.get(conversation.id) ?? null, tags: convTags.get(conversation.id) ?? [], customerTags: contactId ? custTags.get(contactId) ?? [] : [] } });
   } catch (err) {
     console.error("Get conversation error:", err);
     res.status(500).json({ error: "Failed to get conversation" });
   }
+});
+
+// Tags on a conversation (2026-12-06): one tag per call, so two agents never overwrite each other.
+// The permission gate is looked up per request (the module loads without it in older route tests).
+const canReply = (req: Request, res: Response, next: NextFunction) => shared.requirePermissionOrRole("conversation:messages:reply", "ADMIN")(req, res, next);
+router.post("/:id/tags/:tagId", canReply, async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setConversationTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), true) } });
+  } catch (err) { sendTagError(res, err, "Failed to tag the conversation"); }
+});
+router.delete("/:id/tags/:tagId", canReply, async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setConversationTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), false) } });
+  } catch (err) { sendTagError(res, err, "Failed to untag the conversation"); }
 });
 
 router.post("/:id/claim", async (req: Request, res: Response) => {

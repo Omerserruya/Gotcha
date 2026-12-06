@@ -22,6 +22,7 @@ import {
 import { conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
 import * as messageService from "./message.service";
 import { takeOverOnHumanReply } from "./reopen-on-send";
+import { contactTagRefs, type TagRef } from "./tag.service";
 
 export const EMAIL_CHANNELS = new Set(["GMAIL", "OUTLOOK", "EMAIL"]);
 /** Delivered over the visitor's socket only: there is no address to start a conversation at. */
@@ -46,6 +47,7 @@ export interface PersonHit {
   email: string | null;
   avatarUrl: string | null;
   channels: Array<{ contactId: string; channel: string; address: string }>;
+  tagRefs?: TagRef[];
 }
 
 /** Digits of a phone query, so "052-123 4567" finds "+972521234567" by its tail. Pure. */
@@ -101,7 +103,15 @@ export async function searchPeople(tenantId: string, q: string, limit = 20, curs
   const siblings = personIds.length
     ? await prisma.contact.findMany({ where: { tenantId, mergedIntoId: null, personId: { in: personIds } }, select: CONTACT_SELECT })
     : [];
-  return { data: foldPeople([...page, ...siblings]), nextCursor };
+  const people = foldPeople([...page, ...siblings]);
+  // Each person's customer tags, from all their rows (2026-12-06). Decoration: on failure, none.
+  const refs = await contactTagRefs(tenantId, [...page, ...siblings].map((r) => r.id)).catch(() => new Map<string, TagRef[]>());
+  for (const p of people) {
+    const seen = new Map<string, TagRef>();
+    for (const c of p.channels) for (const t of refs.get(c.contactId) ?? []) seen.set(t.id, t);
+    p.tagRefs = [...seen.values()];
+  }
+  return { data: people, nextCursor };
 }
 
 const encodeCursor = (at: Date, id: string) => Buffer.from(`${at.toISOString()}|${id}`).toString("base64url");

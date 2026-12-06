@@ -6,6 +6,7 @@ import { initSocket, getIO } from "./lib/socket";
 import conversationRoutes from "./routes/conversations";
 import messageRoutes from "./routes/messages";
 import templateRoutes from "./routes/templates";
+import tagRoutes from "./routes/tags";
 import broadcastRoutes from "./routes/broadcasts";
 import scheduledMessageRoutes from "./routes/scheduled-messages";
 import contactRoutes from "./routes/contacts";
@@ -123,6 +124,7 @@ app.get("/api/media/s/:messageId", signedMediaHandler(uploadsDir));
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/conversations", messageRoutes);
 app.use("/api/templates", templateRoutes);
+app.use("/api/tags", tagRoutes);
 app.use("/api/broadcasts", broadcastRoutes);
 app.use("/api/scheduled-messages", scheduledMessageRoutes);
 // Before the contacts router: its "/:id" must not shadow /insights and /tags.
