@@ -32,7 +32,7 @@ import { enqueueStage } from "../services/historical-intelligence";
  *   GET  /:id                  -> { data: view }
  *   POST /:id/resume           { workspace?, apiKey?, apiSecret?, userName? } -> { data: view }   a failed copy, from its cursor
  *
- * Errors: 400 invalid_input { fields }, 400 invalid_months, 409 import_running { importId }, 409 not_resumable,
+ * Errors: 400 invalid_input { fields }, 400 invalid_months, 409 import_running { importId, data: { importId } }, 409 not_resumable,
  * 404 not_found, 422 auth_failed | no_api | workspace_not_found, 429 rate_limited { retryAfterSeconds },
  * 502 glassix_unavailable. The credentials are stored encrypted on the import and never returned.
  *
@@ -77,7 +77,7 @@ router.post("/", requireRole("ADMIN"), async (req: Request, res: Response) => {
   const tenantId = req.tenantId!;
   try {
     const running = await runningGlassixImport(tenantId);
-    if (running) { res.status(409).json({ error: "import_running", importId: running }); return; }
+    if (running) { res.status(409).json({ error: "import_running", importId: running, data: { importId: running } }); return; }
     let probe: Awaited<ReturnType<typeof probeGlassix>>;
     try {
       probe = await probeGlassix(input.creds);
