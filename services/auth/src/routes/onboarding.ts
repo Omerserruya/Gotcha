@@ -31,6 +31,7 @@ import { enqueueDiscover } from "../services/onboarding-discover/queue";
 import { readLearned, editLearned, LearnedEditRefused, learnFromFile, LearnedUploadRefused, type LearnedEdit } from "../services/onboarding-discover/learned";
 import { integrationSuggestions, aiInternal } from "../services/onboarding-discover/learn";
 import { syncDiscoveryRecommendations, listRecommendations, setRecommendationStatus, addStoreInspectionRecs, reconcileConnectSystemRecs } from "../services/recommendations.service";
+import { answerFactCard, FactAnswerRefused, FACT_TEXT_MAX, readFactCards } from "../services/onboarding-discover/fact-cards";
 import OpenAI from "openai";
 // The platform's model-capability layer (the pure file, so a test mocking the barrel still has it).
 import { shapeChatRequest, withModelAdaptation } from "@chatcenter/shared/src/lib/model-caps";
@@ -2133,6 +2134,32 @@ router.post("/go-live", requireRole("ADMIN"), validate(goLiveSchema), async (req
 });
 
 // ─── What was learned (onboarding v2) ────────────────────────────────────────
+
+// Onboarding A (2026-12-06): "what we learned", one fact at a time. The contract agreed with Frontend is in
+// services/onboarding-discover/fact-cards.ts. Errors in house style: 400 TEXT_REQUIRED / TEXT_TOO_LONG /
+// VERDICT_INVALID, 404 CARD_NOT_FOUND / NOT_LEARNED, 409 ONBOARDING_DONE.
+router.get("/fact-cards", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
+  try {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await readFactCards(req.tenantId!) });
+  } catch (err: any) {
+    console.error("[onboarding] fact cards read failed:", err?.message ?? err);
+    res.status(500).json({ error: "Could not read what was learned", code: "FACT_CARDS_FAILED" });
+  }
+});
+
+router.post("/fact-cards/:id/answer", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id ?? "");
+    if (!id || id.length > 200) { res.status(404).json({ error: "No such card", code: "CARD_NOT_FOUND" }); return; }
+    res.json({ data: await answerFactCard(req.tenantId!, id, { verdict: req.body?.verdict, text: req.body?.text }) });
+  } catch (err: any) {
+    if (err instanceof FactAnswerRefused) { res.status(err.status).json({ error: err.code, code: err.code, ...(err.code === "TEXT_TOO_LONG" ? { max: FACT_TEXT_MAX } : {}) }); return; }
+    if (err instanceof LearnedEditRefused) { res.status(400).json({ error: err.code, code: err.code }); return; }
+    console.error("[onboarding] fact card answer failed:", err?.message ?? err);
+    res.status(500).json({ error: "Could not save the answer", code: "FACT_ANSWER_FAILED" });
+  }
+});
 
 router.get("/learned", requireRole("ADMIN"), async (req: Request, res: Response): Promise<void> => {
   try {
