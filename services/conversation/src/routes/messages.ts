@@ -5,10 +5,11 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { prisma, authenticate, resolveTenant, validate, outgoingMessageQueue, decryptCredentials, requireActiveTenant,
-  withHistoricalRecords, type EmailThreadContext, buildTemplateComponents, renderTemplateText, templatePlaceholders,
+  withHistoricalRecords, type EmailThreadContext, buildTemplateComponents, renderTemplateText,
 } from "@chatcenter/shared";
 import * as messageService from "../services/message.service";
 import { safeUploadExtension } from "@chatcenter/shared/src/lib/upload-safety";
+import { templateView } from "../lib/template-view";
 import { requireVisibleConversation } from "../lib/require-visible-conversation";
 import { replyWindowRefusal } from "../lib/reply-window-gate";
 import { mediaNotFound, serveStoredUpload } from "../lib/media-serving";
@@ -303,22 +304,7 @@ router.get("/:conversationId/reply-templates", async (req: Request, res: Respons
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
       defaultTemplateId,
-      data: templates.map((t: any) => ({
-        id: t.id,
-        name: t.name,
-        language: t.language,
-        category: t.category,
-        body: t.body,
-        headerType: t.headerType ?? null,
-        headerContent: t.headerType === "TEXT" ? t.headerContent ?? null : null,
-        footer: t.footer ?? null,
-        buttons: t.buttons ?? [],
-        // What the agent fills in, in order, with the sample the form can show.
-        placeholders: templatePlaceholders(`${t.headerType === "TEXT" ? t.headerContent ?? "" : ""} ${t.body ?? ""}`).map((key) => ({
-          key,
-          sample: (Array.isArray(t.variables) ? (t.variables as any[]).find((v) => v?.key === key)?.sample : null) ?? null,
-        })),
-      })),
+      data: templates.map(templateView),
     });
   } catch (err) {
     console.error("List reply templates error:", err);

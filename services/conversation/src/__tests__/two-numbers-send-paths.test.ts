@@ -18,8 +18,10 @@ describe("send paths never guess one of two numbers", () => {
   it("starting a conversation from a contact reuses only the open conversation of the number it sends from", () => {
     // Since 2026-12-06 the route's work is in outbound-start.service (outbound to one customer).
     const src = read("../services/outbound-start.service.ts");
-    const scope = src.indexOf("conversationAccountScope(prisma as any, { tenantId, channel: contact.channel as any, channelAccountId: account.id })");
-    const lookup = src.indexOf("await prisma.conversation.findFirst", scope);
+    // One lookup (openConversation) for reach and the send, scoped to the account the send goes from.
+    const scope = src.indexOf("conversationAccountScope(prisma as any, { tenantId, channel: channel as any, channelAccountId })");
+    expect(src).toContain("await openConversation(tenantId, channel, account.id, externalId)");
+    const lookup = src.indexOf("prisma.conversation.findFirst", scope);
     expect(scope).toBeGreaterThan(0);
     expect(lookup).toBeGreaterThan(scope);
     expect(src.slice(lookup, lookup + 300)).toContain("...accountScope");

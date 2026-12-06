@@ -22,6 +22,7 @@ import {
 import { conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
 import * as messageService from "./message.service";
 import { takeOverOnHumanReply } from "./reopen-on-send";
+import { templateView, type TemplateView } from "../lib/template-view";
 
 export const EMAIL_CHANNELS = new Set(["GMAIL", "OUTLOOK", "EMAIL"]);
 /** Delivered over the visitor's socket only: there is no address to start a conversation at. */
@@ -29,6 +30,27 @@ export const BROWSER_CHANNELS = new Set(["WEBCHAT", "SHOPIFY_LIVE_CHAT"]);
 export const SEARCH_MAX = 25;
 export const BODY_MAX = 4096;
 export const SUBJECT_MAX = 200;
+export const NAME_MAX = 100;
+
+/**
+ * A typed address as the contact row keeps it, for the account's channel. Pure.
+ * WhatsApp: E.164 ("+972 50-123-4567") → the digits WhatsApp ids are ("972501234567"). Email: lowercased.
+ * Other channels can't be typed (an Instagram or Messenger id is only learned from the customer's own message).
+ */
+export function addressFor(channel: string, raw: string): { externalId: string; phone?: string; email?: string } {
+  const v = String(raw ?? "").trim();
+  if (channel === "WHATSAPP") {
+    const compact = v.replace(/[\s().-]/g, "");
+    if (!/^\+[1-9]\d{7,14}$/.test(compact)) throw new OutboundError("ADDRESS_INVALID");
+    return { externalId: compact.slice(1), phone: compact };
+  }
+  if (EMAIL_CHANNELS.has(channel)) {
+    const email = v.toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new OutboundError("ADDRESS_INVALID");
+    return { externalId: email, email };
+  }
+  throw new OutboundError("ADDRESS_CHANNEL_UNSUPPORTED");
+}
 const REQUEST_TTL_S = 24 * 60 * 60;
 const REDIS_TIMEOUT_MS = 1500;
 
@@ -128,10 +150,12 @@ export interface ReachOption {
   mode: "free" | "template_only" | "closed" | null;
   window: ReplyWindow | null;
   refusal: ReachRefusal | null;
-  /** WhatsApp only: the number's approved templates. */
-  templates?: Array<{ id: string; name: string; language: string; category: string | null }>;
-  /** Email: a subject is required for a new conversation. */
+  /** WhatsApp only: the number's approved templates, as the customer will read them (lib/template-view). */
+  templates?: TemplateView[];
+  /** Email: a subject is required for a new conversation (none open on this account). */
   needsSubject?: true;
+  /** The OPEN conversation a send on this account continues (the same lookup the send makes), or null. */
+  openConversationId: string | null;
 }
 
 /** The approved templates of one WhatsApp number (the inbox picker's rule: bound to it, or to none). */
@@ -149,6 +173,12 @@ export async function usableTemplates(tenantId: string, channelAccountId: string
 function optedOut(contact: { optOutChannels: unknown }, channel: string): boolean {
   const list = Array.isArray(contact.optOutChannels) ? contact.optOutChannels : [];
   return list.map((x) => String(x).toUpperCase()).includes(channel.toUpperCase());
+}
+
+/** The OPEN conversation with this address on this account: what a send continues. One lookup for reach and send. */
+async function openConversation(tenantId: string, channel: string, channelAccountId: string, customerExternalId: string) {
+  const accountScope = await conversationAccountScope(prisma as any, { tenantId, channel: channel as any, channelAccountId });
+  return prisma.conversation.findFirst({ where: { tenantId, customerExternalId, channel: channel as any, ...accountScope, status: "OPEN" } });
 }
 
 export async function reachFor(tenantId: string, contactId: string, now = new Date()): Promise<ReachOption[]> {
@@ -172,21 +202,20 @@ export async function reachFor(tenantId: string, contactId: string, now = new Da
   for (const r of rows) {
     const channel = String(r.channel);
     const base = { contactId: r.id, channel, address: r.externalId };
-    if (BROWSER_CHANNELS.has(channel)) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "BROWSER_ONLY" }); continue; }
-    if (optedOut(r, channel)) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "OPTED_OUT" }); continue; }
+    if (BROWSER_CHANNELS.has(channel)) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "BROWSER_ONLY", openConversationId: null }); continue; }
+    if (optedOut(r, channel)) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "OPTED_OUT", openConversationId: null }); continue; }
     const mine = accounts.filter((a) => String(a.channel) === channel);
-    if (!mine.length) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "NO_CONNECTED_ACCOUNT" }); continue; }
+    if (!mine.length) { out.push({ ...base, channelAccountId: null, accountName: null, mode: null, window: null, refusal: "NO_CONNECTED_ACCOUNT", openConversationId: null }); continue; }
     for (const a of mine) {
       let window: ReplyWindow | null = null;
       if (hasReplyWindow(channel)) {
         const last = await lastInboundAtForRecipient({ tenantId, channel, channelAccountId: a.id, customerExternalId: r.externalId }).catch(() => null);
         window = replyWindowFor(channel, last, now, { human: true });
       }
-      const option: ReachOption = { ...base, channelAccountId: a.id, accountName: a.displayName, mode: window?.mode ?? "free", window, refusal: null };
-      if (channel === "WHATSAPP") {
-        option.templates = (await usableTemplates(tenantId, a.id)).map((t: any) => ({ id: t.id, name: t.name, language: t.language, category: t.category ?? null }));
-      }
-      if (EMAIL_CHANNELS.has(channel)) option.needsSubject = true;
+      const open = await openConversation(tenantId, channel, a.id, r.externalId);
+      const option: ReachOption = { ...base, channelAccountId: a.id, accountName: a.displayName, mode: window?.mode ?? "free", window, refusal: null, openConversationId: open?.id ?? null };
+      if (channel === "WHATSAPP") option.templates = (await usableTemplates(tenantId, a.id)).map(templateView);
+      if (EMAIL_CHANNELS.has(channel) && !open) option.needsSubject = true;
       out.push(option);
     }
   }
@@ -205,6 +234,15 @@ export interface StartInput {
   templateId?: string;
   variables?: Record<string, string | number>;
   subject?: string;
+  /**
+   * A customer who is no contact yet (2026-12-06, "type a new one"): an E.164 phone for a WhatsApp account, an email
+   * address for an email account. The contact is made only when the send passes every check.
+   */
+  address?: string;
+  /** The new contact's name, when the agent typed one. */
+  name?: string;
+  /** Email, on an open conversation: start a new thread (with this subject) instead of replying in the open one. */
+  newThread?: boolean;
   /** The client's id for this send: the same id within 24 hours returns the first send, never a second one. */
   requestId?: string;
 }
@@ -214,7 +252,8 @@ export interface Sender { userId: string; email?: string | null; isInternal?: bo
 /** Validates the shape before any read. Pure. */
 export function validateStart(input: StartInput): { messageType: "text" | "template"; body: string; subject: string | null } {
   if (!input.channelAccountId || typeof input.channelAccountId !== "string") throw new OutboundError("CHANNEL_ACCOUNT_REQUIRED");
-  if (!input.contactId && !(input.externalId && input.channel)) throw new OutboundError("CONTACT_REQUIRED");
+  if (!input.contactId && !(input.externalId && input.channel) && !(typeof input.address === "string" && input.address.trim())) throw new OutboundError("CONTACT_REQUIRED");
+  if (input.name !== undefined && (typeof input.name !== "string" || input.name.trim().length > NAME_MAX)) throw new OutboundError("NAME_TOO_LONG");
   const messageType = input.messageType === "template" ? "template" : "text";
   if (input.messageType && input.messageType !== "text" && input.messageType !== "template") throw new OutboundError("MESSAGE_TYPE_INVALID");
   if (input.requestId !== undefined && (typeof input.requestId !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(input.requestId))) throw new OutboundError("REQUEST_ID_INVALID");
@@ -264,19 +303,29 @@ export async function startOutbound(tenantId: string, sender: Sender, input: Sta
 }
 
 async function startOnce(tenantId: string, sender: Sender, input: StartInput, messageType: "text" | "template", typedBody: string, subject: string | null) {
-  const contact = input.contactId
-    ? await prisma.contact.findFirst({ where: { id: input.contactId, tenantId } })
-    : await prisma.contact.findFirst({ where: { tenantId, channel: input.channel as any, externalId: String(input.externalId) } });
-  if (!contact) throw new OutboundError("CONTACT_NOT_FOUND", 404);
-  const channel = String(contact.channel);
-  if (BROWSER_CHANNELS.has(channel)) throw new OutboundError("BROWSER_ONLY", 409);
-  if (optedOut(contact as any, channel)) throw new OutboundError("OPTED_OUT", 409);
-
   const account = await prisma.channelAccount.findFirst({
     where: { id: input.channelAccountId, tenantId },
     select: { id: true, channel: true, isActive: true, connectionStatus: true },
   });
   if (!account) throw new OutboundError("CHANNEL_ACCOUNT_NOT_FOUND", 404);
+
+  // The customer: a contact, or a typed address (an existing contact on this channel is used, never a second one).
+  let contact: any = null;
+  let typed: { externalId: string; phone?: string; email?: string } | null = null;
+  if (input.contactId) {
+    contact = await prisma.contact.findFirst({ where: { id: input.contactId, tenantId } });
+  } else if (typeof input.address === "string" && input.address.trim()) {
+    typed = addressFor(String(account.channel), input.address);
+    contact = await prisma.contact.findFirst({ where: { tenantId, channel: account.channel as any, externalId: typed.externalId } });
+    if (contact?.mergedIntoId) contact = (await prisma.contact.findFirst({ where: { id: contact.mergedIntoId, tenantId } })) ?? contact;
+  } else {
+    contact = await prisma.contact.findFirst({ where: { tenantId, channel: input.channel as any, externalId: String(input.externalId) } });
+  }
+  if (!contact && !typed) throw new OutboundError("CONTACT_NOT_FOUND", 404);
+  const channel = String(contact?.channel ?? account.channel);
+  const externalId: string = contact?.externalId ?? typed!.externalId;
+  if (BROWSER_CHANNELS.has(channel)) throw new OutboundError("BROWSER_ONLY", 409);
+  if (contact && optedOut(contact as any, channel)) throw new OutboundError("OPTED_OUT", 409);
   if (String(account.channel) !== channel) throw new OutboundError("CHANNEL_MISMATCH");
   if (!account.isActive || String(account.connectionStatus) !== "CONNECTED") throw new OutboundError("CHANNEL_NOT_CONNECTED", 409);
 
@@ -293,19 +342,36 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
 
   // The window, before anything is written (the B7 rule; a person sends: the Human Agent window counts).
   if (hasReplyWindow(channel)) {
-    const last = await lastInboundAtForRecipient({ tenantId, channel, channelAccountId: account.id, customerExternalId: contact.externalId });
+    // A new address has never written: WhatsApp's window is closed, so a template only.
+    const last = contact ? await lastInboundAtForRecipient({ tenantId, channel, channelAccountId: account.id, customerExternalId: externalId }) : null;
     const window = replyWindowFor(channel, last, new Date(), { human: true });
     const verdict = sendAllowed(window, messageType);
     if (!verdict.ok) throw new OutboundError(verdict.code, 409, { error: verdict.message, replyWindow: window });
   }
 
   const isEmail = EMAIL_CHANNELS.has(channel);
-  const accountScope = await conversationAccountScope(prisma as any, { tenantId, channel: contact.channel as any, channelAccountId: account.id });
-  let conversation: any = await prisma.conversation.findFirst({
-    where: { tenantId, customerExternalId: contact.externalId, channel: contact.channel, ...accountScope, status: "OPEN" },
-  });
+  let conversation: any = contact ? await openConversation(tenantId, channel, account.id, externalId) : null;
   const isNew = !conversation;
-  if (isEmail && isNew && !subject) throw new OutboundError("SUBJECT_REQUIRED");
+  // Email: a new conversation is a new thread; an open one replies in its thread (the subject is not used) unless the
+  // agent asked for a new thread. A new thread needs its subject.
+  const newThread = isEmail && (isNew || input.newThread === true);
+  if (newThread && !subject) throw new OutboundError("SUBJECT_REQUIRED");
+
+  // Every check passed: now a typed address becomes a contact (a concurrent send that made it first is used).
+  let createdContact = false;
+  if (!contact) {
+    const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : null;
+    try {
+      contact = await prisma.contact.create({
+        data: { tenantId, channel: account.channel as any, externalId, displayName: name, ...(typed!.phone ? { phone: typed!.phone } : {}), ...(typed!.email ? { email: typed!.email } : {}), source: "outbound" } as any,
+      });
+      createdContact = true;
+    } catch (err: any) {
+      if (err?.code !== "P2002") throw err;
+      contact = await prisma.contact.findFirst({ where: { tenantId, channel: account.channel as any, externalId } });
+      if (!contact) throw err;
+    }
+  }
 
   if (!conversation) {
     // Human-owned from the first message: the AI never answers the customer's reply on its own.
@@ -314,7 +380,7 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
         tenantId,
         channel: contact.channel,
         channelAccountId: account.id,
-        customerExternalId: contact.externalId,
+        customerExternalId: externalId,
         customerName: contact.displayName,
         assignedAgentId: sender.userId,
         handledBy: "human",
@@ -330,8 +396,7 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
     }
   }
 
-  // A new email conversation is a new thread with the person's subject; an open one replies in its thread.
-  const emailThread = isEmail && subject ? { subject } : undefined;
+  const emailThread = newThread ? { subject: subject! } : undefined;
   const message = await messageService.create({
     tenantId,
     conversationId: conversation.id,
@@ -351,7 +416,7 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
     conversationId: conversation.id,
     channel,
     channelAccountId: account.id,
-    recipientExternalId: contact.externalId,
+    recipientExternalId: externalId,
     body,
     messageType,
     senderName: sender.email ?? undefined,
@@ -369,7 +434,7 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
     action: "conversation.outbound_started",
     targetType: "conversation",
     targetId: conversation.id,
-    metadata: { channel, channelAccountId: account.id, contactId: contact.id, messageType, newConversation: isNew, templateName: tmpl?.name ?? null },
+    metadata: { channel, channelAccountId: account.id, contactId: contact.id, newContact: createdContact, messageType, newConversation: isNew, newThread, templateName: tmpl?.name ?? null },
   });
 
   return { conversation, message };
