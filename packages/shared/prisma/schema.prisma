@@ -7154,6 +7154,9 @@ enum RecordOrigin {
 enum HistoricalImportSource {
   /// Meta Coexistence chat-history sync from the WhatsApp Business app.
   WHATSAPP_BUSINESS_APP
+  /// A business moving from Glassix: tickets, messages, attachments, notes and
+  /// tags read from the Glassix API with the business's own API key.
+  GLASSIX
 }
 
 /// The import's own lifecycle, entirely separate from whether the CHANNEL

@@ -54,6 +54,7 @@ import industryPacksRoutes from "./routes/industry-packs";
 import fieldDefinitionsRoutes from "./routes/field-definitions";
 import intelligenceReviewsRoutes from "./routes/intelligence-reviews";
 import historicalImportRoutes from "./routes/historical-import";
+import glassixImportRoutes from "./routes/glassix-import";
 import learningRoutes from "./routes/learning";
 import customerSnapshotRoutes from "./routes/customer-snapshot";
 import crmAutoLinkRoutes from "./routes/crm-auto-link";
@@ -200,6 +201,8 @@ app.use("/api/post-conversation-config", postConversationConfigRoutes);
 app.use("/api/industry-packs", industryPacksRoutes);
 app.use("/api/field-definitions", fieldDefinitionsRoutes);
 app.use("/api/intelligence-reviews", intelligenceReviewsRoutes);
+// Before the generic router: its /:id would take "glassix".
+app.use("/api/historical-imports/glassix", glassixImportRoutes);
 app.use("/api/historical-imports", historicalImportRoutes);
 // Daily learning from the team's own replies (item 2): reads, undo, the switch.
 app.use("/api/learning", learningRoutes);
