@@ -50,6 +50,10 @@ export interface CustomAppRecord {
   installedAt?: string | null;
   revokedAt?: string | null;
   revokedReason?: string | null;
+  /** "console": attached when the console created the workspace (2026-12-06); absent: the merchant asked. */
+  origin?: "console" | "merchant" | null;
+  /** A console-made link, emailed when the owner accepted the invite (once). */
+  linkEmailedAt?: string | null;
 }
 
 export interface PrivateAppsSettings {
@@ -220,6 +224,59 @@ export function validInstallLink(raw: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+// ─── The console's input, checked in ONE place ───────────────
+//
+// The link route (ai) and the tenant creation (auth, 2026-12-06) take the same pasted app. Both check it
+// here, so the two doors cannot drift.
+
+export type CustomAppInputCode = "invalid_shop_domain" | "invalid_client_id" | "invalid_client_secret" | "invalid_install_link";
+export type CustomAppConflictCode = "client_id_in_use" | "shop_in_use";
+
+/** The store a custom app is made for: a normalized *.myshopify.com domain, else null. */
+export function customAppShopDomain(raw: unknown): string | null {
+  const shop = normalizeShopifyShopDomain(raw);
+  return shop && shop.endsWith(".myshopify.com") ? shop : null;
+}
+
+/** The pasted client id, secret and install link (trimmed), or the first one that is wrong. */
+export function checkCustomAppCredentials(raw: { clientId?: unknown; clientSecret?: unknown; installLink?: unknown } | null | undefined):
+  | { ok: true; clientId: string; clientSecret: string; installLink: string }
+  | { ok: false; code: CustomAppInputCode } {
+  const clientId = typeof raw?.clientId === "string" ? raw.clientId.trim() : "";
+  const clientSecret = typeof raw?.clientSecret === "string" ? raw.clientSecret.trim() : "";
+  const installLink = validInstallLink(raw?.installLink);
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientId)) return { ok: false, code: "invalid_client_id" };
+  if (clientSecret.length < 8 || clientSecret.length > 256) return { ok: false, code: "invalid_client_secret" };
+  if (!installLink) return { ok: false, code: "invalid_install_link" };
+  return { ok: true, clientId, clientSecret, installLink };
+}
+
+/**
+ * A client id is one store's app, never two workspaces' (nor the official app's); a shop is one workspace's.
+ * Only records of OTHER workspaces that are not revoked count. The shop is checked only when given.
+ */
+export function customAppConflict(
+  list: Array<{ tenantId: string; record: CustomAppRecord }>,
+  a: { tenantId?: string | null; clientId: string; shopDomain?: string | null },
+  officialClientId: string = process.env.SHOPIFY_API_KEY || "",
+): CustomAppConflictCode | null {
+  const others = list.filter((x) => x.tenantId !== a.tenantId && x.record.status !== "revoked");
+  if (a.clientId === officialClientId || others.some((x) => x.record.clientId === a.clientId)) return "client_id_in_use";
+  if (a.shopDomain && others.some((x) => x.record.shopDomain === a.shopDomain)) return "shop_in_use";
+  return null;
+}
+
+/** When a pasted link expires: the given time when it is in the future, else a week from now. */
+export function installLinkExpiry(raw: unknown, now: Date = new Date()): string {
+  const t = typeof raw === "string" ? Date.parse(raw) : NaN;
+  return new Date(Number.isFinite(t) && t > now.getTime() ? t : now.getTime() + INSTALL_LINK_TTL_MS).toISOString();
+}
+
+/** A sent link the merchant can still open: link_sent, an install link, and not past its expiry. */
+export function customAppLinkUsable(r: CustomAppRecord | null | undefined, now: number = Date.now()): boolean {
+  return !!r && r.status === "link_sent" && !!r.installLink && (!r.linkExpiresAt || Date.parse(r.linkExpiresAt) > now);
 }
 
 // ─── Signatures, resolved by shop ────────────────────────────

@@ -32,6 +32,7 @@ import {
   ownerOfSetupToken,
 } from "../services/setup-link.service";
 import { sendSetupLinkEmail } from "../services/notification.service";
+import { sendConsoleLinkOnAcceptance } from "../services/console-custom-app.service";
 import { googleSourceSlug } from "../lib/google-sign-in";
 import { acceptanceOf, termsConsentRows } from "../lib/terms-consent";
 
@@ -206,6 +207,8 @@ router.post("/:token/accept", acceptLimiter, async (req: Request, res: Response)
   try {
     const ready = await identityForSetup(link);
     if (ready.status === "already_has_password") {
+      // A Shopify app the console attached at creation: its install link goes out now, once (never blocks, never throws).
+      void sendConsoleLinkOnAcceptance(link.tenantId);
       res.json({
         data: {
           status: "already_has_password",
@@ -246,6 +249,9 @@ router.post("/:token/accept", acceptLimiter, async (req: Request, res: Response)
     if (!flow) throw new Error("recovery link in an unrecognised shape");
 
     await markSetupLinkUsed(link.id);
+    // The owner is in: a Shopify app the console attached at creation sends its install link now, once (never blocks,
+    // never throws).
+    void sendConsoleLinkOnAcceptance(link.tenantId);
     void writeAudit({
       tenantId: link.tenantId,
       actorType: "system",

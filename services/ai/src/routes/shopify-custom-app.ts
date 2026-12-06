@@ -16,7 +16,6 @@ import {
   requireOnboardingOrActiveTenant,
   requirePermission,
   requireSystemAdmin,
-  normalizeShopifyShopDomain,
   getInternalServiceKey,
   readCustomAppRecord,
   writeCustomAppRecord,
@@ -26,7 +25,11 @@ import {
   writePrivateAppsSettings,
   sealClientSecret,
   validInstallLink,
-  INSTALL_LINK_TTL_MS,
+  customAppShopDomain,
+  checkCustomAppCredentials,
+  customAppConflict,
+  installLinkExpiry,
+  customAppLinkUsable,
   prisma,
   withCrossTenantAccess,
   type CustomAppRecord,
@@ -55,8 +58,7 @@ export async function sendCustomAppEmail(body: Record<string, unknown>): Promise
   }
 }
 
-const linkUsable = (r: CustomAppRecord | null, now = Date.now()) =>
-  !!r && r.status === "link_sent" && !!r.installLink && (!r.linkExpiresAt || Date.parse(r.linkExpiresAt) > now);
+const linkUsable = customAppLinkUsable;
 
 // ─── Merchant ─────────────────────────────────────────────────
 
@@ -75,19 +77,23 @@ router.get("/connectors/shopify/custom-app/request", authenticate, resolveTenant
 router.post("/connectors/shopify/custom-app/request", authenticate, resolveTenant, requireOnboardingOrActiveTenant(), canConnectSystems, async (req: Request, res: Response) => {
   const tenantId = req.tenantId!;
   if (!(await readPrivateAppsSettings()).enabled) { res.status(403).json({ error: "private_apps_off" }); return; }
-  const shop = normalizeShopifyShopDomain(req.body?.shopDomain);
-  if (!shop || !shop.endsWith(".myshopify.com")) { res.status(400).json({ error: "invalid_shop_domain" }); return; }
+  const shop = customAppShopDomain(req.body?.shopDomain);
+  if (!shop) { res.status(400).json({ error: "invalid_shop_domain" }); return; }
   const current = await currentStoreOf(tenantId).catch(() => null);
   if (current?.status === "CONNECTED") { res.status(409).json({ error: "store_connected", data: { shopDomain: current.shopDomain } }); return; }
   const mine = await readCustomAppRecord(tenantId);
-  if (mine && mine.status !== "revoked") { res.status(409).json({ error: "already_requested", data: { shopDomain: mine.shopDomain, status: mine.status } }); return; }
+  // A link that expired before it was used, asked again for the SAME store (2026-12-06): back to requested, the app kept,
+  // so the console only has to paste a new link. A different store, or a link still usable, stays refused.
+  const relink = !!mine && mine.status === "link_sent" && mine.shopDomain === shop && !linkUsable(mine);
+  if (mine && mine.status !== "revoked" && !relink) { res.status(409).json({ error: "already_requested", data: { shopDomain: mine.shopDomain, status: mine.status } }); return; }
   // One shop, one workspace: another workspace's live request or store for this shop refuses this one.
   const others = (await listCustomAppRecords()).filter((x) => x.tenantId !== tenantId && x.record.shopDomain === shop && x.record.status !== "revoked");
   if (others.length || shopHeldElsewhere(await findShopOwner(shop).catch(() => null), tenantId)) {
     res.status(409).json({ error: "shop_requested_elsewhere" });
     return;
   }
-  const record: CustomAppRecord = { status: "requested", shopDomain: shop, requestedAt: new Date().toISOString(), requestedBy: (req as any).user?.userId ?? null };
+  const asked = { status: "requested" as const, shopDomain: shop, requestedAt: new Date().toISOString(), requestedBy: (req as any).user?.userId ?? null };
+  const record: CustomAppRecord = relink ? { ...mine!, ...asked, installLink: null } : asked;
   await writeCustomAppRecord(tenantId, record, (req as any).user?.userId);
   const emailed = await sendCustomAppEmail({ kind: "request_notice", tenantId, shopDomain: shop, requestedAt: record.requestedAt });
   console.log(`[shopify-custom-app] request tenant=${tenantId} shop=${shop} notice_emailed=${emailed}`);
@@ -108,49 +114,55 @@ router.get("/system/shopify-custom-apps", ...consoleGate, async (_req: Request, 
     data: rows
       .map(({ tenantId, record }) => {
         const p = publicCustomAppRecord(record)!;
-        return { tenantId, tenantName: nameOf.get(tenantId) ?? null, status: p.status, shopDomain: p.shopDomain, requestedAt: p.requestedAt, clientId: p.clientId ?? null, linkExpiresAt: p.linkExpiresAt ?? null, linkSentAt: p.linkSentAt ?? null, installedAt: p.installedAt ?? null, revokedAt: p.revokedAt ?? null };
+        return { tenantId, tenantName: nameOf.get(tenantId) ?? null, status: p.status, shopDomain: p.shopDomain, requestedAt: p.requestedAt, clientId: p.clientId ?? null, origin: p.origin ?? "merchant", linkEmailedAt: p.linkEmailedAt ?? null, linkExpiresAt: p.linkExpiresAt ?? null, linkSentAt: p.linkSentAt ?? null, installedAt: p.installedAt ?? null, revokedAt: p.revokedAt ?? null };
       })
       .sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt))),
     settings: await readPrivateAppsSettings(),
   });
 });
 
-function expiryOf(raw: unknown, now: Date): string {
-  const t = typeof raw === "string" ? Date.parse(raw) : NaN;
-  return new Date(Number.isFinite(t) && t > now.getTime() ? t : now.getTime() + INSTALL_LINK_TTL_MS).toISOString();
+const expiryOf = installLinkExpiry;
+
+/** A console-made record (2026-12-06) remembers that its link went out, so the invite acceptance does not send it again. */
+async function stampEmailed(tenantId: string, next: CustomAppRecord, emailed: boolean, now: Date, by?: string): Promise<CustomAppRecord> {
+  if (!emailed || next.origin !== "console") return next;
+  const stamped = { ...next, linkEmailedAt: now.toISOString() };
+  await writeCustomAppRecord(tenantId, stamped, by);
+  return stamped;
 }
 
 router.post("/system/shopify-custom-apps/:tenantId/link", ...consoleGate, async (req: Request, res: Response) => {
   const tenantId = String(req.params.tenantId);
   const record = await readCustomAppRecord(tenantId);
   if (!record || (record.status !== "requested" && record.status !== "link_sent")) { res.status(409).json({ error: "not_waiting_for_a_link" }); return; }
-  const clientId = typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
-  const clientSecret = typeof req.body?.clientSecret === "string" ? req.body.clientSecret.trim() : "";
-  const link = validInstallLink(req.body?.installLink);
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientId)) { res.status(400).json({ error: "invalid_client_id" }); return; }
-  if (clientSecret.length < 8 || clientSecret.length > 256) { res.status(400).json({ error: "invalid_client_secret" }); return; }
-  if (!link) { res.status(400).json({ error: "invalid_install_link" }); return; }
+  // The same checks as a console-created workspace's app (shared checkCustomAppCredentials).
+  const input = checkCustomAppCredentials(req.body);
+  if (!input.ok) { res.status(400).json({ error: input.code }); return; }
+  const { clientId, clientSecret, installLink: link } = input;
   // A client id is one store's app: never two workspaces'.
-  const taken = (await listCustomAppRecords()).some((x) => x.tenantId !== tenantId && x.record.clientId === clientId && x.record.status !== "revoked");
-  if (taken || clientId === (process.env.SHOPIFY_API_KEY || "")) { res.status(409).json({ error: "client_id_in_use" }); return; }
+  if (customAppConflict(await listCustomAppRecords(), { tenantId, clientId })) { res.status(409).json({ error: "client_id_in_use" }); return; }
   const now = new Date();
   const next: CustomAppRecord = { ...record, status: "link_sent", clientId, clientSecretEnc: sealClientSecret(clientSecret), installLink: link, linkExpiresAt: expiryOf(req.body?.linkExpiresAt, now), linkSentAt: now.toISOString() };
   await writeCustomAppRecord(tenantId, next, (req as any).user?.userId);
   const emailed = await sendCustomAppEmail({ kind: "install_link", tenantId, userId: record.requestedBy, shopDomain: record.shopDomain, installLink: link, expiresAt: next.linkExpiresAt });
-  res.json({ data: { ...publicCustomAppRecord(next), emailed } });
+  const saved = await stampEmailed(tenantId, next, emailed, now, (req as any).user?.userId);
+  res.json({ data: { ...publicCustomAppRecord(saved), emailed } });
 });
 
 router.post("/system/shopify-custom-apps/:tenantId/new-link", ...consoleGate, async (req: Request, res: Response) => {
   const tenantId = String(req.params.tenantId);
   const record = await readCustomAppRecord(tenantId);
-  if (!record || record.status !== "link_sent") { res.status(409).json({ error: "no_link_to_replace" }); return; }
+  // A sent link, or a request that already has its app (the merchant asked again after the link expired, 2026-12-06).
+  const hasApp = !!record?.clientId && !!record?.clientSecretEnc;
+  if (!record || !(record.status === "link_sent" || (record.status === "requested" && hasApp))) { res.status(409).json({ error: "no_link_to_replace" }); return; }
   const link = validInstallLink(req.body?.installLink);
   if (!link) { res.status(400).json({ error: "invalid_install_link" }); return; }
   const now = new Date();
-  const next: CustomAppRecord = { ...record, installLink: link, linkExpiresAt: expiryOf(req.body?.linkExpiresAt, now), linkSentAt: now.toISOString() };
+  const next: CustomAppRecord = { ...record, status: "link_sent", installLink: link, linkExpiresAt: expiryOf(req.body?.linkExpiresAt, now), linkSentAt: now.toISOString() };
   await writeCustomAppRecord(tenantId, next, (req as any).user?.userId);
   const emailed = await sendCustomAppEmail({ kind: "install_link", tenantId, userId: record.requestedBy, shopDomain: record.shopDomain, installLink: link, expiresAt: next.linkExpiresAt });
-  res.json({ data: { ...publicCustomAppRecord(next), emailed } });
+  const saved = await stampEmailed(tenantId, next, emailed, now, (req as any).user?.userId);
+  res.json({ data: { ...publicCustomAppRecord(saved), emailed } });
 });
 
 router.post("/system/shopify-custom-apps/:tenantId/revoke", ...consoleGate, async (req: Request, res: Response) => {

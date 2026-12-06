@@ -99,6 +99,60 @@ describe("the merchant's request", () => {
   });
 });
 
+describe("an expired link does not dead-end the merchant (2026-12-06)", () => {
+  const sent = (expiresInMs: number, over: any = {}) => H.records.set("T1", { status: "link_sent", shopDomain: SHOP, requestedAt: "2026-11-01T00:00:00Z", requestedBy: "u0", clientId: "custom_client_1", clientSecretEnc: "sealed:s", installLink: LINK, linkExpiresAt: new Date(Date.now() + expiresInMs).toISOString(), linkSentAt: "2026-11-01T00:00:00Z", ...over });
+
+  it("★ the same shop asked again after the link expired: requested, the app kept, the notice sent", async () => {
+    sent(-1000);
+    const r = await ask();
+    expect(r.status).toBe(201);
+    expect(r.body.data).toMatchObject({ status: "requested", shopDomain: SHOP });
+    const rec = H.records.get("T1");
+    expect(rec).toMatchObject({ status: "requested", requestedBy: "u1", installLink: null, clientId: "custom_client_1", clientSecretEnc: "sealed:s" });
+    expect(Date.parse(rec.requestedAt)).toBeGreaterThan(Date.now() - 60_000);
+    expect(H.emails.at(-1)).toMatchObject({ kind: "request_notice", tenantId: "T1", shopDomain: SHOP });
+    expect(JSON.stringify(r.body)).not.toContain("sealed");
+  });
+
+  it("a still-valid link, or a different shop, stays already_requested", async () => {
+    sent(3600_000);
+    expect((await ask()).body.error).toBe("already_requested");
+    sent(-1000);
+    expect((await ask("another-shop.myshopify.com")).body.error).toBe("already_requested");
+    expect(H.records.get("T1").status).toBe("link_sent");
+  });
+
+  it("★ new-link on a requested record that has its app: link_sent with the new link, emailed, stamped when console-made", async () => {
+    sent(-1000, { origin: "console", linkEmailedAt: "2026-11-02T00:00:00Z" });
+    await ask();
+    H.role = "SYSTEM_ADMIN";
+    const NEW = LINK.replace("abc", "fresh");
+    const r = await request(app()).post("/api/system/shopify-custom-apps/T1/new-link").send({ installLink: NEW });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ status: "link_sent", installLink: NEW, emailed: true, clientId: "custom_client_1" });
+    const rec = H.records.get("T1");
+    expect(rec).toMatchObject({ status: "link_sent", installLink: NEW, clientSecretEnc: "sealed:s" });
+    expect(Date.parse(rec.linkExpiresAt) - Date.now()).toBeGreaterThan(6.9 * 24 * 3600_000);
+    expect(Date.parse(rec.linkEmailedAt)).toBeGreaterThan(Date.now() - 60_000);
+    expect(H.emails.at(-1)).toMatchObject({ kind: "install_link", installLink: NEW });
+  });
+
+  it("new-link on a requested record without an app is still refused", async () => {
+    H.role = "SYSTEM_ADMIN";
+    H.records.set("T1", { status: "requested", shopDomain: SHOP, requestedAt: "x", requestedBy: "u1", clientId: "custom_client_1" });
+    expect((await request(app()).post("/api/system/shopify-custom-apps/T1/new-link").send({ installLink: LINK })).body.error).toBe("no_link_to_replace");
+  });
+
+  it("the console list says where a record came from and whether its link was emailed", async () => {
+    H.role = "SYSTEM_ADMIN";
+    sent(3600_000, { origin: "console", linkEmailedAt: "2026-12-06T10:00:00.000Z" });
+    H.records.set("T2", { status: "requested", shopDomain: "b.myshopify.com", requestedAt: "2026-11-02T00:00:00Z", requestedBy: "u2" });
+    const rows = (await request(app()).get("/api/system/shopify-custom-apps")).body.data;
+    expect(rows.find((x: any) => x.tenantId === "T1")).toMatchObject({ origin: "console", linkEmailedAt: "2026-12-06T10:00:00.000Z" });
+    expect(rows.find((x: any) => x.tenantId === "T2")).toMatchObject({ origin: "merchant", linkEmailedAt: null });
+  });
+});
+
 describe("the console", () => {
   beforeEach(() => { H.role = "SYSTEM_ADMIN"; H.records.set("T1", { status: "requested", shopDomain: SHOP, requestedAt: "2026-11-22T20:00:00Z", requestedBy: "u1" }); });
 

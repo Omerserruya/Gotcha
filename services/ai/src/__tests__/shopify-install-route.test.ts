@@ -65,6 +65,8 @@ const H = vi.hoisted(() => {
     retired: [] as any[],
     /** The shop's per-merchant custom app (2026-11-22), when set. */
     customApp: { current: null as any },
+    /** The workspace's own custom-app record (link_sent, expired, ...), when set. */
+    ownRecord: { current: null as any },
     customOutcomes: [] as string[],
     installedCustom: [] as string[],
   };
@@ -100,7 +102,7 @@ vi.mock("@chatcenter/shared/src/lib/shopify-custom-app", async (orig) => ({
   customAppForShop: async () => H.customApp.current,
   // A custom client id resolves only while its app is on record; any other id is the official app.
   appForClientId: async (id: string) => (H.customApp.current && H.customApp.current.clientId === id ? H.customApp.current : String(id).startsWith("custom") ? null : { kind: "official", clientId: id, clientSecret: "x" }),
-  readCustomAppRecord: async () => null,
+  readCustomAppRecord: async () => H.ownRecord.current,
 }));
 vi.mock("../services/shopify-custom-app-billing.service", () => ({
   customAppBillingOutcome: async (t: string) => { H.customOutcomes.push(t); return { state: "CUSTOM_APP_GRANTED", requiresPlanSelection: false, planSelectionUrl: null, grandfathered: false, connectionId: null }; },
@@ -228,6 +230,7 @@ beforeEach(() => {
   H.order = [];
   H.retired = [];
   H.customApp.current = null;
+  H.ownRecord.current = null;
   H.customOutcomes = [];
   H.installedCustom = [];
   H.corePaid.yes = true;
@@ -291,6 +294,18 @@ describe("GET /connectors/shopify/install/start", () => {
     // The redesigned app's flow, so its callback can land in /v2.
     await request(app()).get("/api/connectors/shopify/install/start?flow=redesign_studio");
     expect(H.intents.get(INTENT).flow).toBe("redesign_studio");
+  });
+
+  it("★ a workspace's own custom-app link only while it is unexpired (2026-12-06)", async () => {
+    const LINK = "https://admin.shopify.com/oauth/install_custom_app?client_id=custom_c1&signature=abc";
+    H.ownRecord.current = { status: "link_sent", shopDomain: "s.myshopify.com", requestedAt: "x", requestedBy: null, installLink: LINK, linkExpiresAt: new Date(Date.now() + 3600_000).toISOString() };
+    let res = await request(app()).get("/api/connectors/shopify/install/start");
+    expect(res.body).toEqual({ url: LINK, mode: "custom_app_link" });
+    H.ownRecord.current.linkExpiresAt = new Date(Date.now() - 1000).toISOString();
+    res = await request(app()).get("/api/connectors/shopify/install/start");
+    expect(res.status).toBe(200);
+    expect(res.body.mode).not.toBe("custom_app_link");
+    expect(JSON.stringify(res.body)).not.toContain("install_custom_app");
   });
 
   it("does NOT send the merchant to a listing that is not live yet", async () => {
