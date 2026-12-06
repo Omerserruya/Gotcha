@@ -84,6 +84,10 @@ export const SHOPIFY_OAUTH_SCOPES = [
   "read_products",
   "read_returns", "write_returns",
   "write_order_edits",
+  // The storefront chat's app proxy (/apps/gotcha-chat): an app version with [app_proxy] must declare it (2026-12-06).
+  // Nothing compares a grant with this list (the connection test checks REQUIRED_SCOPES, tools their own scopes), so
+  // a store that has not approved it yet shows no missing scope.
+  "write_app_proxy",
 ].join(",");
 
 export type LinkRefusal =
