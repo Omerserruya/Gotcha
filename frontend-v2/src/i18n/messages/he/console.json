@@ -456,8 +456,8 @@
       "clientSecretWrong": "בין 8 ל‑256 תווים.",
       "clientSecretAgain": "הסוד לא נשמר בדף. הקלידו אותו שוב.",
       "installLink": "קישור ההתקנה",
-      "installLinkHint": "מה‑Partner Dashboard, מתחיל ב‑https://admin.shopify.com/. הקישור בתוקף 7 ימים.",
-      "installLinkWrong": "צריך להדביק את הקישור מה‑Partner Dashboard. הוא מתחיל ב‑https://admin.shopify.com/",
+      "installLinkHint": "מה‑Partner Dashboard, מתחיל ב‑https://admin.shopify.com. הקישור בתוקף 7 ימים.",
+      "installLinkWrong": "צריך להדביק את הקישור מה‑Partner Dashboard. הוא מתחיל ב‑https://admin.shopify.com.",
       "remove": "הסרת האפליקציה",
       "confirm": "האפליקציה הפרטית של {shop} תישמר, וקישור ההתקנה יישלח לבעלים במייל אחרי שיקבלו את ההזמנה.",
       "refused": {
