@@ -224,6 +224,7 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
       ["credit.auto_purchase_succeeded", "Credit was topped up automatically", "services/billing/src/services/purchase.service.ts"],
       ["credit.auto_purchase_failed", "An automatic top-up failed", "services/billing/src/services/purchase.service.ts"],
       ["credit.auto_purchase_ceiling_reached", "The automatic top-up ceiling was reached", "services/billing/src/services/purchase.service.ts"],
+      ["subscription.trial_ending", "A trial is ending", "services/billing/src/services/console-billing.service.ts"],
     ] as const
   ).map(([key, label, file]): CatalogueEntry => ({
     key,
@@ -246,7 +247,6 @@ export const EVENT_CATALOGUE: CatalogueEntry[] = [
       ["system.error.critical", "A critical system error", "system"],
       ["invoice.issued", "An invoice was issued", "billing"],
       ["payment_method.expiring", "A payment method is expiring", "billing"],
-      ["subscription.trial_ending", "A trial is ending", "billing"],
     ] as const
   ).map(([key, label, group]): CatalogueEntry => ({
     key,

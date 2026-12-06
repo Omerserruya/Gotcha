@@ -26,7 +26,8 @@ describe("★ the stock escalation line follows the conversation's language", ()
 
   it("the English line is exactly the one employees are created with, and the Hebrew one has no dash or gendered verb", () => {
     const defaults = readFileSync(join(__dirname, "../../../ai/src/services/ai-agent-defaults.ts"), "utf-8");
-    expect(defaults).toContain(`escalationMessage: "${STOCK_ESCALATION_EN}"`);
+    // The English default lives in ESCALATION_MESSAGE since 80c3969c2 (the hand-over message in the business's language).
+    expect(defaults).toContain(`en: "${STOCK_ESCALATION_EN}"`);
     expect(STOCK_ESCALATION_HE).not.toMatch(/[–—־-]/);
   });
 
