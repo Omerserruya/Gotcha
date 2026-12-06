@@ -609,3 +609,106 @@ describe('★★ the chat options read the route’s estimate, never the key (Om
     expect(optionText('create-chat')).toContain('בערך 74 ביום');
   });
 });
+
+describe('★★ a private Shopify app at create (Supervisor 06.12, Backend 06.12)', () => {
+  const LINK = 'https://admin.shopify.com/oauth/install_custom_app?client_id=cid_12345';
+  const SECRET = 'shpss_secret_123';
+  const ready = async () => {
+    show();
+    fireEvent.click(screen.getByTestId('create-open'));
+    fillWho();
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('create-plan'), { target: { value: 'pv1' } });
+    });
+  };
+  const fill = (id: string, value: string) =>
+    fireEvent.change(screen.getByTestId(`create-app-${id}`), { target: { value } });
+  const fillApp = () => {
+    fireEvent.click(screen.getByTestId('create-app-open'));
+    fill('shop', 'acme');
+    fill('client-id', 'cid_12345');
+    fill('client-secret', SECRET);
+    fill('install-link', LINK);
+  };
+  const submit = async () => {
+    fireEvent.click(screen.getByTestId('create-submit-open'));
+    await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
+  };
+
+  it('collapsed by default: no fields, and the create sends no block', async () => {
+    create.createTenant.mockResolvedValue({ ok: true, tenantId: 't9' });
+    await ready();
+    expect(screen.getByTestId('create-app-open')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('create-app')).toBeNull();
+    await submit();
+    expect(create.createTenant.mock.calls[0]![0]).not.toHaveProperty('shopifyCustomApp');
+  });
+
+  it('★★ filled: sent with the create, the store address made whole, and said in the confirm', async () => {
+    create.createTenant.mockResolvedValue({ ok: true, tenantId: 't9' });
+    await ready();
+    fillApp();
+    expect(screen.getByTestId('create-app-client-secret')).toHaveAttribute('type', 'password');
+    expect(screen.getByTestId('create-app')).toHaveTextContent('The link is valid for 7 days.');
+    fireEvent.click(screen.getByTestId('create-submit-open'));
+    expect(screen.getByRole('group', { name: 'Create tenant' })).toHaveTextContent(
+      'The private app for acme.myshopify.com is saved, and the install link is emailed to the owner once they accept the invite.',
+    );
+    await act(async () => fireEvent.click(screen.getByTestId('create-submit-yes')));
+    expect(create.createTenant.mock.calls[0]![0].shopifyCustomApp).toEqual({
+      shopDomain: 'acme.myshopify.com',
+      clientId: 'cid_12345',
+      clientSecret: SECRET,
+      installLink: LINK,
+    });
+  });
+
+  it('★★ the secret is gone from the page after the send, and a refusal says what to fix', async () => {
+    create.createTenant.mockResolvedValue({ ok: false, reason: 'custom_app', code: 'shop_in_use' });
+    await ready();
+    fillApp();
+    await submit();
+    expect(screen.getByTestId('create-submit-outcome')).toHaveTextContent(
+      'The store acme.myshopify.com already belongs to another organization on GOTCHA. Nothing was created.',
+    );
+    expect(screen.getByTestId('create-app-client-secret')).toHaveValue('');
+    expect(
+      screen.getByText('The secret is not kept on the page. Type it again.'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+    // The other fields stay, to fix the one the server refused.
+    expect(screen.getByTestId('create-app-shop')).toHaveValue('acme');
+  });
+
+  it.each([
+    ['shop', 'acme.com', 'Write an address that ends in myshopify.com'],
+    ['client-id', 'short', '8 to 128 letters, digits, - or _.'],
+    ['client-secret', 'short', '8 to 256 characters.'],
+    ['install-link', 'https://example.com/x', 'Paste the link from the Partner Dashboard.'],
+  ])('★ %s wrong: said at the field, and nothing submits', async (id, value, said) => {
+    await ready();
+    fillApp();
+    expect(screen.getByTestId('create-submit-open')).toBeEnabled();
+    fill(id, value);
+    expect(screen.getByTestId('create-app')).toHaveTextContent(said);
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+  });
+
+  it('remove clears it: the create goes without the app', async () => {
+    create.createTenant.mockResolvedValue({ ok: true, tenantId: 't9' });
+    await ready();
+    fillApp();
+    fill('client-id', 'x');
+    expect(screen.getByTestId('create-submit-open')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('create-app-remove'));
+    expect(screen.queryByTestId('create-app')).toBeNull();
+    await submit();
+    expect(create.createTenant.mock.calls[0]![0]).not.toHaveProperty('shopifyCustomApp');
+    // Opened again: empty, never the old secret.
+    fireEvent.click(screen.getByTestId('create-app-open'));
+    expect(screen.getByTestId('create-app-client-secret')).toHaveValue('');
+    expect(screen.getByTestId('create-app-client-id')).toHaveValue('');
+    expect(screen.getByTestId('create-app-shop')).toHaveValue('');
+    expect(screen.getByTestId('create-app-install-link')).toHaveValue('');
+  });
+});

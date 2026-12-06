@@ -9,6 +9,8 @@ import { Input } from '@/design-system/primitives/input/Input';
 
 import { BillingTermsFields, DEFAULT_TRIAL_DAYS, useBillingTerms } from './billing-terms';
 import { ConfirmedAction } from './ConfirmedAction';
+import { CreateCustomApp } from './CreateCustomApp';
+import { customAppOf, NO_CUSTOM_APP } from './create-custom-app';
 import styles from './Console.module.css';
 import { createTenant, quoteProvisioning, type NewTenant } from './create-actions';
 import { SELECTION_REFUSALS, type SelectionRefusal } from './selection-refusals';
@@ -48,6 +50,7 @@ export function CreateTenant({
   // The workspace's language: its emails and its onboarding (system.ts, 02bd198f). Hebrew first.
   const [locale, setLocale] = useState<NewTenant['locale']>('he');
   const [note, setNote] = useState('');
+  const [app, setApp] = useState(NO_CUSTOM_APP);
   const terms = useBillingTerms({ plans, ask: (selection) => quoteProvisioning(selection) });
 
   if (!open) {
@@ -63,7 +66,9 @@ export function CreateTenant({
     SLUG.test(slug) &&
     adminName.trim() !== '' &&
     /^\S+@\S+\.\S+$/.test(adminEmail.trim()) &&
-    terms.ready;
+    terms.ready &&
+    customAppOf(app).state !== 'invalid';
+  const custom = customAppOf(app);
 
   const input: NewTenant = {
     name: name.trim(),
@@ -81,6 +86,8 @@ export function CreateTenant({
       discount: terms.discount,
       ...(note.trim() ? { commercialNote: note.trim() } : {}),
     },
+    // Left out entirely when there is no app (Backend 06.12).
+    ...(custom.state === 'ok' ? { shopifyCustomApp: custom.value } : {}),
   };
   const date = (day: string) =>
     format.dateTime(new Date(day), { dateStyle: 'long', timeZone: 'UTC' });
@@ -151,6 +158,8 @@ export function CreateTenant({
 
       <BillingTermsFields terms={terms} id="create" />
 
+      <CreateCustomApp draft={app} onChange={setApp} />
+
       <Input
         label={t('note')}
         value={note}
@@ -176,18 +185,33 @@ export function CreateTenant({
             date: terms.firstCharge ? date(terms.firstCharge) : '',
           }),
           t('confirmEmail', { email: input.adminEmail }),
+          ...(custom.state === 'ok'
+            ? [t('customApp.confirm', { shop: custom.value.shopDomain })]
+            : []),
         ]}
         yes={t('yes')}
-        run={() => createTenant(input)}
+        run={async () => {
+          const result = await createTenant(input);
+          // ★★ The secret never stays in the page once it was sent - nor after a refusal.
+          setApp((now) =>
+            now.clientSecret === '' ? now : { ...now, clientSecret: '', secretCleared: true },
+          );
+          return result;
+        }}
         done={() => t('done', { name: input.name })}
         refused={(result) =>
           result.reason === 'setup_incomplete'
             ? t('setupIncomplete', { name: input.name })
-            : (SELECTION_REFUSALS as readonly string[]).includes(result.reason)
-              ? t(`quoteRefused.${result.reason as SelectionRefusal}`)
-              : tRefusal(
-                  result.reason as 'held' | 'slug_taken' | 'invalid' | 'poc_retired' | 'forbidden',
-                )
+            : result.reason === 'custom_app'
+              ? t(`customApp.refused.${result.code}`, {
+                  shop: input.shopifyCustomApp?.shopDomain ?? '',
+                })
+              : (SELECTION_REFUSALS as readonly string[]).includes(result.reason)
+                ? t(`quoteRefused.${result.reason as SelectionRefusal}`)
+                : tRefusal(
+                    result.reason as
+                      'held' | 'slug_taken' | 'invalid' | 'poc_retired' | 'forbidden',
+                  )
         }
         testid="create-submit"
       />

@@ -155,7 +155,12 @@
     },
     "channels": "Channels",
     "connected": "Connected",
-    "notConnected": "Not connected"
+    "notConnected": "Not connected",
+    "shopifyApp": {
+      "title": "Private Shopify app",
+      "unread": "We couldn't read the private app. Reload to try again.",
+      "none": "This organization has no private Shopify app."
+    }
   },
   "billingPanel": {
     "title": "Billing",
@@ -436,7 +441,34 @@
     "confirmEmail": "{email} is emailed a setup link.",
     "done": "{name} was created. Its trial has started.",
     "keepPlan": "Keep the current plan",
-    "creditsKeepHint": "Leave empty for the plan’s own."
+    "creditsKeepHint": "Leave empty for the plan’s own.",
+    "customApp": {
+      "open": "Add a private Shopify app",
+      "title": "Shopify store with a private app",
+      "intro": "Optional. If you already made a custom app for the store in the Partner Dashboard, paste it here. The install link is emailed to the owner once they accept the invite.",
+      "shop": "Store address",
+      "shopHint": "Ends in myshopify.com",
+      "shopWrong": "Write an address that ends in myshopify.com, like your-store.myshopify.com.",
+      "clientId": "Client ID",
+      "clientIdWrong": "8 to 128 letters, digits, - or _.",
+      "clientSecret": "Client secret",
+      "clientSecretHint": "Sent once and never shown again.",
+      "clientSecretWrong": "8 to 256 characters.",
+      "clientSecretAgain": "The secret is not kept on the page. Type it again.",
+      "installLink": "Install link",
+      "installLinkHint": "From the Partner Dashboard, starting with https://admin.shopify.com/. The link is valid for 7 days.",
+      "installLinkWrong": "Paste the link from the Partner Dashboard. It starts with https://admin.shopify.com/",
+      "remove": "Remove the app",
+      "confirm": "The private app for {shop} is saved, and the install link is emailed to the owner once they accept the invite.",
+      "refused": {
+        "invalid_shop_domain": "The server did not accept the store address. Nothing was created.",
+        "invalid_client_id": "The server did not accept the Client ID. Nothing was created.",
+        "invalid_client_secret": "The server did not accept the Client secret. Nothing was created.",
+        "invalid_install_link": "The server did not accept the install link. Nothing was created.",
+        "client_id_in_use": "This Client ID already belongs to another organization's app. Nothing was created.",
+        "shop_in_use": "The store {shop} already belongs to another organization on GOTCHA. Nothing was created."
+      }
+    }
   },
   "edit": {
     "reason": "Reason (saved with the change)",
@@ -913,7 +945,8 @@
       "requested": "Waiting for a link",
       "link_sent": "Link sent",
       "installed": "Installed",
-      "revoked": "Revoked"
+      "revoked": "Revoked",
+      "expired": "Link expired"
     },
     "requestedOn": "asked {day}",
     "expiresOn": "link valid until {day}",
@@ -959,7 +992,9 @@
       "invalid_client_secret": "The client secret isn’t valid: 8 to 256 characters.",
       "client_id_in_use": "That client ID already belongs to another app here. Check you pasted this store’s app."
     },
-    "notEmailed": "Saved, but the email didn’t go out. Use New link to send it again."
+    "notEmailed": "Saved, but the email didn’t go out. Use New link to send it again.",
+    "expiredOn": "expired on {day}",
+    "waitingForOwner": "The link is emailed once the owner accepts the invite."
   },
   "terms": {
     "title": "Billing terms",

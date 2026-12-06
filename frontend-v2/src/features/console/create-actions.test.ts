@@ -16,6 +16,9 @@ vi.mock('@/api/client/billing-writes', () => ({ billingWritesEnabled: () => writ
 vi.mock('@/api/client/signed-out', () => ({ signInIfSignedOut: async () => {} }));
 vi.mock('@/observability/logger', () => ({ logger: { warn: vi.fn() } }));
 
+import { logger } from '@/observability/logger';
+
+import { CUSTOM_APP_REFUSALS } from './create-custom-app';
 import {
   createTenant,
   quoteProvisioning,
@@ -241,5 +244,66 @@ describe('★★ setTenantTerms (PLAN.md 3.8)', () => {
       }),
     );
     expect(await quoteProvisioning(keep, 't1')).toEqual({ ok: false, reason: 'in_dunning' });
+  });
+});
+
+describe('★★ the private Shopify app at create (Backend 06.12)', () => {
+  const SECRET = 'shpss_never_in_a_log_0123';
+  const withApp: NewTenant = {
+    ...paid,
+    shopifyCustomApp: {
+      shopDomain: 'acme.myshopify.com',
+      clientId: 'cid_12345',
+      clientSecret: SECRET,
+      installLink: 'https://admin.shopify.com/oauth/install_custom_app?client_id=cid_12345',
+    },
+  };
+
+  it('the block goes with the form, as the route takes it', async () => {
+    parseWith(created);
+    expect(await createTenant(withApp)).toEqual({ ok: true, tenantId: 't9' });
+    expect(api.post.mock.calls[0]![0].body).toEqual(withApp);
+  });
+
+  it('no app: no block at all, never an empty one', async () => {
+    parseWith(created);
+    await createTenant(paid);
+    expect(api.post.mock.calls[0]![0].body).not.toHaveProperty('shopifyCustomApp');
+  });
+
+  it.each(CUSTOM_APP_REFUSALS)('★ %s is the block refused: nothing created', async (code) => {
+    api.post.mockRejectedValueOnce(
+      new ApiError({
+        kind: 'validation',
+        status: 400,
+        developerMessage: 'Invalid custom app',
+        code,
+      }),
+    );
+    expect(await createTenant(withApp)).toEqual({ ok: false, reason: 'custom_app', code });
+  });
+
+  it('★ by code before status: a store in use answered 409 is never "slug taken"', async () => {
+    api.post.mockRejectedValueOnce(
+      new ApiError({ kind: 'conflict', status: 409, developerMessage: 'x', code: 'shop_in_use' }),
+    );
+    expect(await createTenant(withApp)).toEqual({
+      ok: false,
+      reason: 'custom_app',
+      code: 'shop_in_use',
+    });
+  });
+
+  it('★★ a failure logs the status and code alone: the secret is never written', async () => {
+    const warn = vi.mocked(logger.warn);
+    warn.mockClear();
+    const thrown = new ApiError({ kind: 'server', status: 500, developerMessage: 'boom' });
+    api.post.mockRejectedValueOnce(thrown);
+    expect(await createTenant(withApp)).toEqual({ ok: false, reason: 'failed' });
+    expect(warn).toHaveBeenCalledWith('console.create_tenant_failed', {
+      status: 500,
+      code: 'boom',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET);
   });
 });

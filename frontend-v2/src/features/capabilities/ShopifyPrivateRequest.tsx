@@ -24,7 +24,9 @@ import { requestShopifyPrivateApp } from './shopify-private-actions';
  * - requested: "we're preparing a private install link; it will reach you by
  *   email".
  * - link_sent: a real button to Shopify's install page, and when it expires.
- *   Expired (the server sends no link then): said, with no dead button.
+ *   Expired (the server sends no link then): said, with no dead button, and
+ *   a new link asked for the same store in one press (Supervisor 06.12;
+ *   Backend 06.12: the request is taken again, the app is kept).
  * - installed: the store is connected, and that card is the Systems page's own.
  *   Here, nothing.
  * - `undefined`: the request could not be read. Said, and the form is not
@@ -42,6 +44,14 @@ export function ShopifyPrivateRequest({
   const [refused, setRefused] = useState<RequestRefusal | null>(null);
   const [isPending, startTransition] = useTransition();
   const shop = myshopifyOf(address);
+  const ask = (domain: string) => {
+    setRefused(null);
+    startTransition(async () => {
+      const result = await requestShopifyPrivateApp(domain);
+      if (result.ok) setSent(result.request);
+      else setRefused(result.reason);
+    });
+  };
 
   if (sent === undefined) {
     return (
@@ -90,14 +100,29 @@ export function ShopifyPrivateRequest({
         </span>
       </div>
     ) : (
-      <p
-        className={styles.connectNote}
-        role="status"
-        data-testid="shopify-private-sent"
-        data-state="expired"
-      >
-        {t('linkExpired', { shop: sent.shopDomain })}
-      </p>
+      <div className={styles.connectFoot} data-testid="shopify-private-sent" data-state="expired">
+        <span className={styles.connectNote} role="status">
+          {t('linkExpired', { shop: sent.shopDomain })}
+        </span>
+        <button
+          type="button"
+          className={styles.connectButton}
+          disabled={isPending}
+          data-testid="shopify-private-again"
+          onClick={() => ask(sent.shopDomain)}
+        >
+          {isPending ? t('sending') : t('askAgain')}
+        </button>
+        {refused ? (
+          <span
+            className={styles.connectProblem}
+            role="alert"
+            data-testid="shopify-private-problem"
+          >
+            {t(`error.${refused}`, { shop: sent.shopDomain })}
+          </span>
+        ) : null}
+      </div>
     );
   }
 
@@ -106,12 +131,7 @@ export function ShopifyPrivateRequest({
       setRefused('invalid_shop_domain');
       return;
     }
-    setRefused(null);
-    startTransition(async () => {
-      const result = await requestShopifyPrivateApp(shop);
-      if (result.ok) setSent(result.request);
-      else setRefused(result.reason);
-    });
+    ask(shop);
   };
 
   return (

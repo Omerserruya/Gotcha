@@ -28,6 +28,8 @@ export type ConsoleWrite =
   | { readonly ok: false; readonly reason: ConsoleRefusal };
 
 const PAGE = '/[locale]/system/shopify-apps';
+/** The organization's own page draws the same row (Supervisor 06.12). */
+const TENANT_PAGE = '/[locale]/system/tenants/[id]';
 
 /*
  * ★★ Every catch logs the status alone. The link call carries the client
@@ -52,6 +54,7 @@ export async function saveShopifyPrivateAppsSettings(
       raw: true,
     });
     revalidatePath(PAGE, 'page');
+    revalidatePath(TENANT_PAGE, 'page');
     return { ok: true };
   } catch (cause) {
     await signInIfSignedOut(cause);
@@ -75,6 +78,7 @@ export async function sendShopifyCustomAppLink(
       body,
     });
     revalidatePath(PAGE, 'page');
+    revalidatePath(TENANT_PAGE, 'page');
     return { ok: true, emailed: sent.emailed };
   } catch (cause) {
     await signInIfSignedOut(cause);
@@ -96,6 +100,7 @@ export async function sendShopifyCustomAppNewLink(
       body: { installLink: installLink.trim(), ...expiryOf(linkExpiresAt) },
     });
     revalidatePath(PAGE, 'page');
+    revalidatePath(TENANT_PAGE, 'page');
     return { ok: true, emailed: sent.emailed };
   } catch (cause) {
     await signInIfSignedOut(cause);
@@ -116,6 +121,7 @@ export async function shopifyCustomAppStep(
       raw: true,
     });
     revalidatePath(PAGE, 'page');
+    revalidatePath(TENANT_PAGE, 'page');
     return { ok: true };
   } catch (cause) {
     await signInIfSignedOut(cause);
