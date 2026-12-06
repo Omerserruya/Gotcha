@@ -166,6 +166,38 @@
     gap: var(--space-8);
   }
 
+  /* "Start a new email thread": a checkbox and its two lines. */
+  .threadChoice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-8);
+  }
+
+  .threadChoice label {
+    cursor: pointer;
+  }
+
+  .threadChoice input {
+    margin-block-start: 3px;
+    accent-color: var(--text-primary);
+  }
+
+  .threadChoice > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .threadTitle {
+    font-size: var(--font-size-body-sm);
+    color: var(--text-primary);
+  }
+
+  .threadHint {
+    font-size: var(--font-size-label);
+    color: var(--text-subtle);
+  }
+
   .body {
     inline-size: 100%;
     min-block-size: 120px;

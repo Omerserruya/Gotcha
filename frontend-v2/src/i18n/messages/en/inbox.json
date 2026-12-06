@@ -604,6 +604,10 @@
       "continues": "Continues your open conversation with them"
     },
     "subject": "Subject",
+    "newThread": {
+      "label": "Start a new email thread",
+      "hint": "A new email with its own subject, instead of a reply in the open conversation."
+    },
     "body": "Message",
     "owned": "The conversation will be assigned to you, and GOTCHA won't answer in it on its own.",
     "templatesUnshown": "This number's templates can't be shown here yet, so a template can't be sent from here.",

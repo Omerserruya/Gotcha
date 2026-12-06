@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 
 import { fillTemplate } from '@/api/contracts/inbox';
 import {
+  EMAIL_CHANNELS,
   OUTBOUND_BODY_MAX,
   OUTBOUND_SUBJECT_MAX,
   SEARCH_MIN,
@@ -329,6 +330,7 @@ function Write({
   const [picked, setPicked] = useState<string | null>(null);
   const [body, setBody] = useState('');
   const [subject, setSubject] = useState('');
+  const [newThread, setNewThread] = useState(false);
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const [sending, setSending] = useState(false);
@@ -365,11 +367,20 @@ function Write({
   const shown = option?.templates.filter((each) => each.body !== null) ?? [];
   const template =
     kind === 'template' ? (shown.find((each) => each.id === templateId) ?? null) : null;
-  const askSubject = kind === 'text' && option!.needsSubject && option!.openConversationId === null;
+  // An email to someone with an open email conversation: continue it, or start a new thread.
+  const threadChoice =
+    kind === 'text' &&
+    option!.openConversationId !== null &&
+    (EMAIL_CHANNELS as readonly string[]).includes(option!.channel);
+  const freshThread = threadChoice && newThread;
+  const askSubject =
+    kind === 'text' &&
+    ((option!.needsSubject && option!.openConversationId === null) || freshThread);
 
   const edit = () => setRefusal(null);
   const choose = (next: ReachOption) => {
     setPicked(keyOf(next));
+    setNewThread(false);
     setTemplateId(null);
     setRefusal(null);
   };
@@ -399,7 +410,13 @@ function Write({
     // Nothing to send until it is all written: the words, a new email's subject, every variable.
     if (kind === 'text') {
       if (!body.trim() || (askSubject && !subject.trim())) return null;
-      return { ...base, kind: 'text', body, subject: askSubject ? subject : null };
+      return {
+        ...base,
+        kind: 'text',
+        body,
+        subject: askSubject ? subject : null,
+        ...(freshThread ? { newThread: true as const } : {}),
+      };
     }
     if (kind === 'template' && template) {
       if (template.placeholders.some((p) => !values[p.key]?.trim())) return null;
@@ -485,6 +502,30 @@ function Write({
 
       {kind === 'text' ? (
         <div className={styles.fields}>
+          {threadChoice ? (
+            <div className={styles.threadChoice}>
+              <input
+                id="new-message-new-thread"
+                type="checkbox"
+                checked={newThread}
+                disabled={sending}
+                data-testid="new-message-new-thread"
+                aria-describedby="new-message-new-thread-hint"
+                onChange={(event) => {
+                  setNewThread(event.target.checked);
+                  edit();
+                }}
+              />
+              <span>
+                <label htmlFor="new-message-new-thread" className={styles.threadTitle}>
+                  {t('newThread.label')}
+                </label>
+                <span id="new-message-new-thread-hint" className={styles.threadHint}>
+                  {t('newThread.hint')}
+                </span>
+              </span>
+            </div>
+          ) : null}
           {askSubject ? (
             <Input
               label={t('subject')}

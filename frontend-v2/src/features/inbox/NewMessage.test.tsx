@@ -324,6 +324,72 @@ describe('★★ writing and sending', () => {
     );
     expect(screen.queryByTestId('new-message-owned')).toBeNull();
   });
+
+  describe('★★ an open email conversation: continue it, or a new thread (Backend 06.12)', () => {
+    const openEmail = {
+      contactId: 'c-em',
+      channel: 'GMAIL',
+      address: 'dana@example.test',
+      channelAccountId: 'acc-em',
+      accountName: 'hello@shop',
+      mode: 'free',
+      window: null,
+      templates: [],
+      needsSubject: false,
+      openConversationId: 'conv3',
+    };
+
+    it('★ unticked: a reply in the open conversation - no subject, no newThread', async () => {
+      actions.readReach.mockResolvedValue(reach(option(openEmail)));
+      actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv3' });
+      await toDana();
+      const choice = await screen.findByTestId('new-message-new-thread');
+      expect(choice).not.toBeChecked();
+      expect(choice).toHaveAccessibleName('Start a new email thread');
+      expect(choice).toHaveAccessibleDescription(
+        'A new email with its own subject, instead of a reply in the open conversation.',
+      );
+      expect(screen.queryByTestId('new-message-subject')).toBeNull();
+      await userEvent.type(screen.getByTestId('new-message-body'), 'Hi');
+      await userEvent.click(screen.getByTestId('new-message-send'));
+      expect(actions.startConversation.mock.calls[0]![0]).toMatchObject({ subject: null });
+      expect(actions.startConversation.mock.calls[0]![0]).not.toHaveProperty('newThread');
+    });
+
+    it('★★ ticked: a subject is asked, Send waits for it, and the send says newThread', async () => {
+      actions.readReach.mockResolvedValue(reach(option(openEmail)));
+      actions.startConversation.mockResolvedValue({ ok: true, conversationId: 'conv8' });
+      await toDana();
+      await userEvent.click(await screen.findByTestId('new-message-new-thread'));
+      await userEvent.type(screen.getByTestId('new-message-body'), 'Hi');
+      expect(screen.getByTestId('new-message-send')).toBeDisabled();
+      await userEvent.type(screen.getByTestId('new-message-subject'), 'A new order');
+      await userEvent.click(screen.getByTestId('new-message-send'));
+      expect(actions.startConversation).toHaveBeenCalledWith({
+        contactId: 'c-em',
+        channelAccountId: 'acc-em',
+        kind: 'text',
+        body: 'Hi',
+        subject: 'A new order',
+        newThread: true,
+        requestId: expect.any(String),
+      });
+    });
+
+    it('★ only for email with an open conversation: not WhatsApp, not a new email', async () => {
+      actions.readReach.mockResolvedValue(reach(option({ openConversationId: 'conv1' })));
+      await toDana();
+      await screen.findByTestId('new-message-body');
+      expect(screen.queryByTestId('new-message-new-thread')).toBeNull();
+      cleanup();
+      actions.readReach.mockResolvedValue(
+        reach(option({ ...openEmail, openConversationId: null, needsSubject: true })),
+      );
+      await toDana();
+      await screen.findByTestId('new-message-subject');
+      expect(screen.queryByTestId('new-message-new-thread')).toBeNull();
+    });
+  });
 });
 
 describe('★★ a new number or address, typed (Backend 007850e27)', () => {

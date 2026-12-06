@@ -87,7 +87,16 @@ export type Draft = {
   | { readonly contactId?: undefined; readonly address: string }
 ) &
   (
-    | { readonly kind: 'text'; readonly body: string; readonly subject: string | null }
+    | {
+        readonly kind: 'text';
+        readonly body: string;
+        readonly subject: string | null;
+        /**
+         * An email to someone with an open email conversation: a NEW thread, with its own subject
+         * (Backend 06.12), instead of a reply in the open one.
+         */
+        readonly newThread?: true;
+      }
     | {
         readonly kind: 'template';
         readonly templateId: string;
@@ -231,7 +240,14 @@ export async function startConversation(draft: StartDraft): Promise<StartResult>
     if (!text) return { ok: false, reason: 'text_required' };
     if (text.length > OUTBOUND_BODY_MAX) return { ok: false, reason: 'text_too_long' };
     if (subject.length > OUTBOUND_SUBJECT_MAX) return { ok: false, reason: 'subject_too_long' };
-    body = { messageType: 'text', body: text, ...(subject ? { subject } : {}) };
+    // A new thread is a new email: it has a subject, or it is not sent.
+    if (draft.newThread && !subject) return { ok: false, reason: 'subject_required' };
+    body = {
+      messageType: 'text',
+      body: text,
+      ...(subject ? { subject } : {}),
+      ...(draft.newThread ? { newThread: true } : {}),
+    };
   } else {
     const variables = Object.fromEntries(
       Object.entries(draft.variables).map(([key, value]) => [key, value.trim()]),
