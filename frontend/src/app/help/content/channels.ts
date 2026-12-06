@@ -99,6 +99,75 @@ Meta Business Verification (uploading business documents at business.facebook.co
       ],
     },
     {
+      // Copy awaits Omer's approval (draft 2026-12-06, plans-1206/help-move-whatsapp-number.*.md). Linked from the "?" in the WhatsApp connect path.
+      slug: "whatsapp-number-with-another-provider",
+      title: [
+        "Connecting your WhatsApp number when it's already with another provider",
+        "חיבור מספר הוואטסאפ שלכם כשהוא כבר אצל ספק אחר",
+      ],
+      excerpt: [
+        "Your number already works with Glassix or another provider? Share your WhatsApp account with GOTCHA. Nothing moves and nothing stops.",
+        "המספר שלכם כבר עובד עם Glassix או ספק אחר? משתפים את חשבון הוואטסאפ עם GOTCHA. שום דבר לא עובר ושום דבר לא נעצר.",
+      ],
+      keywords: ["whatsapp", "וואטסאפ", "ווטסאפ", "glassix", "גלסיקס", "provider", "ספק", "share", "שיתוף", "move number", "העברת מספר", "migrate", "מעבר"],
+      body: [
+        `Your WhatsApp Business number already works with another system, such as Glassix or another WhatsApp provider. You can connect the same number to GOTCHA. Nothing moves and nothing stops: your customers keep writing to the number they know, and your conversations carry on.
+
+## Before you start
+- **Access to your Facebook (Meta) business account**, the one your WhatsApp number belongs to. You'll sign in with it.
+- That's all. You don't need a code, a PIN, or anything from your current provider.
+
+## Step by step
+1. In GOTCHA, go to connecting WhatsApp and choose **"My number is already on WhatsApp with another provider"**.
+2. Sign in with Facebook and choose your business account.
+3. Choose the WhatsApp account and the number you already use, and allow GOTCHA access to it.
+4. That's it. GOTCHA shows the number as connected.
+
+## What happens to your current provider
+Both systems are connected to the number until you decide otherwise. When you're ready, remove your old provider's access (or ask them to disconnect), so that only GOTCHA answers. Until then, make sure only one system replies to customers, so nobody gets two answers.
+
+## What comes with the number
+**Comes along:**
+- **The phone number.** Customers keep writing to the same number.
+- **Business name and profile.** Nothing changes.
+- **Quality rating and messaging limit.** They stay with the number.
+
+**Doesn't come by itself:**
+- **Old chat history.** GOTCHA can import it separately (from Glassix, for example).
+- **Approved templates.** Templates belong to each provider. GOTCHA creates the ones you need. New templates start with a fresh quality rating that builds up over a few weeks.
+- **The old system's automations and quick replies.** We'll set them up again in GOTCHA.
+
+Need help? [Contact us](/help#contact) and we'll connect it with you.`,
+        `מספר הוואטסאפ העסקי שלכם כבר עובד עם מערכת אחרת (למשל Glassix או ספק וואטסאפ אחר), ואפשר לחבר את אותו מספר ל-GOTCHA. שום דבר לא עובר ושום דבר לא נעצר: הלקוחות ממשיכים לכתוב לאותו מספר שהם מכירים, והשיחות ממשיכות כרגיל.
+
+## לפני שמתחילים
+- **גישה לחשבון העסקי שלכם בפייסבוק (Meta)**, זה שמספר הוואטסאפ שייך אליו. תתחברו איתו.
+- זה הכול. לא צריך קוד, PIN או משהו מהספק הנוכחי.
+
+## צעד אחר צעד
+1. ב-GOTCHA, בחיבור וואטסאפ, בחרו **"המספר שלי כבר מחובר לוואטסאפ אצל ספק אחר"**.
+2. התחברו עם פייסבוק ובחרו את החשבון העסקי.
+3. בחרו את חשבון הוואטסאפ ואת המספר שאתם כבר משתמשים בו, ואשרו ל-GOTCHA גישה אליו.
+4. זהו. המספר יופיע ב-GOTCHA כמחובר.
+
+## מה קורה עם הספק הנוכחי
+שתי המערכות מחוברות למספר עד שתחליטו אחרת. כשתהיו מוכנים, הסירו את הגישה של הספק הקודם (או בקשו ממנו להתנתק), כך שרק GOTCHA עונה. עד אז, ודאו שרק מערכת אחת עונה ללקוחות, כדי שאף אחד לא יקבל שתי תשובות.
+
+## מה מגיע עם המספר
+**מה מגיע:**
+- **מספר הטלפון.** הלקוחות ממשיכים לכתוב לאותו מספר.
+- **שם העסק והפרופיל.** שום דבר לא משתנה.
+- **דירוג האיכות ומגבלת ההודעות.** הם נשארים עם המספר.
+
+**מה לא מגיע מעצמו:**
+- **היסטוריית השיחות הישנה.** אפשר לייבא אותה ל-GOTCHA בנפרד (למשל מ-Glassix).
+- **תבניות מאושרות.** התבניות שייכות לכל ספק בנפרד. GOTCHA יוצרת את מה שצריך. תבנית חדשה מתחילה עם דירוג איכות חדש שנבנה במשך כמה שבועות.
+- **אוטומציות ותשובות מהירות מהמערכת הישנה.** נגדיר אותן מחדש ב-GOTCHA.
+
+צריכים עזרה? [פנו אלינו](/help#contact) ונחבר את זה יחד.`,
+      ],
+    },
+    {
       slug: "connect-instagram",
       title: ["Connect Instagram", "חיבור אינסטגרם"],
       excerpt: [
