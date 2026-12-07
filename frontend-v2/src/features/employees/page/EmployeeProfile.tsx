@@ -1,6 +1,6 @@
 'use client';
 
-import { useFormatter, useTranslations } from 'next-intl';
+import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { useState, useTransition, type ReactNode } from 'react';
 
 import { humaniseCode } from '@/api/contracts/capabilities';
@@ -78,6 +78,8 @@ export function EmployeeProfile({
   const t = useTranslations('employees.profile');
   const td = useTranslations('employees.detail');
   const format = useFormatter();
+  // Passed to relativeTime: without it next-intl logs ENVIRONMENT_FALLBACK on every render.
+  const now = useNow();
   const router = useRouter();
   const stored = access?.allowed ?? null;
   const [draft, setDraft] = useState<ProfileDraft>(() => draftOf(employee, stored));
@@ -153,7 +155,7 @@ export function EmployeeProfile({
               : t('apply')}
             {employee.updatedAt ? (
               <span className={styles.edited}>
-                {t('edited', { when: format.relativeTime(new Date(employee.updatedAt)) })}
+                {t('edited', { when: format.relativeTime(new Date(employee.updatedAt), now) })}
               </span>
             ) : null}
           </p>

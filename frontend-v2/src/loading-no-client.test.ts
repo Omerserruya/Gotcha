@@ -45,9 +45,10 @@ const SERVER_PACKAGES = new Set([
  * ticket-csp-loading-nonce.md (option 1, the Next nonce patch, fixes them all).
  */
 const KNOWN: Record<string, string> = {
-  'app/[locale]/(app)/customers/loading.tsx': 'The live search and Add in its header (04).',
-  'app/[locale]/(app)/studio/automations/loading.tsx': 'The list and its frame (CanSee, Link, icons).',
-  'app/[locale]/(app)/studio/skills/loading.tsx': 'Its frame (the buttons: Link, the unavailable action).',
+  'app/[locale]/(app)/studio/automations/loading.tsx':
+    'The list and its frame (CanSee, Link, icons).',
+  'app/[locale]/(app)/studio/skills/loading.tsx':
+    'Its frame (the buttons: Link, the unavailable action).',
 };
 
 const walk = (dir: string): string[] =>
@@ -70,7 +71,13 @@ export function valueImports(source: string): string[] {
 
 function resolveFile(spec: string, from: string): string | null {
   const base = spec.startsWith('@/') ? join(SRC, spec.slice(2)) : join(dirname(from), spec);
-  for (const candidate of [base, `${base}.tsx`, `${base}.ts`, join(base, 'index.tsx'), join(base, 'index.ts')]) {
+  for (const candidate of [
+    base,
+    `${base}.tsx`,
+    `${base}.ts`,
+    join(base, 'index.tsx'),
+    join(base, 'index.ts'),
+  ]) {
     if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
   return null;
@@ -115,7 +122,10 @@ describe('a loading.tsx renders no client component', () => {
     const reasons = clientReasons(join(SRC, name));
     if (name in KNOWN) {
       expect(name.includes('(mobile)'), 'a phone loading file cannot be an exception').toBe(false);
-      expect(reasons.length, `${name} is listed as an exception but has no client import`).toBeGreaterThan(0);
+      expect(
+        reasons.length,
+        `${name} is listed as an exception but has no client import`,
+      ).toBeGreaterThan(0);
       return;
     }
     expect(reasons).toEqual([]);
