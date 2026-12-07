@@ -213,7 +213,8 @@ function Card({
 }) {
   const t = useTranslations('onboarding.facts');
   // A missing card opens on its text box: telling it is the only answer it takes.
-  const [fixing, setFixing] = useState(card.missing);
+  // "fix" edits the words as read; "wrong" (Omer, 2026-12-07) asks what is right, from an empty box.
+  const [fixing, setFixing] = useState<false | 'fix' | 'wrong'>(card.missing ? 'fix' : false);
   const [text, setText] = useState(() =>
     card.answer?.verdict === 'corrected' && card.answer.text ? card.answer.text : draftOf(card),
   );
@@ -327,7 +328,7 @@ function Card({
           }}
         >
           <label className={styles.itemTitle} htmlFor={fieldId}>
-            {card.missing ? t('missingLabel') : t('fixLabel')}
+            {card.missing ? t('missingLabel') : fixing === 'wrong' ? t('wrongLabel') : t('fixLabel')}
           </label>
           <textarea
             id={fieldId}
@@ -348,12 +349,24 @@ function Card({
             >
               {isPending ? t('saving') : t('save')}
             </button>
+            {fixing === 'wrong' ? (
+              <button
+                type="button"
+                className={styles.secondary}
+                disabled={isPending}
+                onClick={() => answer('rejected')}
+                data-testid="fact-remove"
+              >
+                {t('justRemove')}
+              </button>
+            ) : null}
             {card.missing ? null : (
               <button
                 type="button"
                 className={styles.secondary}
                 onClick={() => {
                   setFixing(false);
+                  setText(corrected ?? draftOf(card));
                   setRefused(null);
                 }}
                 data-testid="fact-cancel"
@@ -378,7 +391,11 @@ function Card({
             type="button"
             className={styles.secondary}
             disabled={isPending}
-            onClick={() => answer('rejected')}
+            onClick={() => {
+              setRefused(null);
+              setText('');
+              setFixing('wrong');
+            }}
             data-testid="fact-no"
           >
             {t('no')}
@@ -387,7 +404,7 @@ function Card({
             type="button"
             className={styles.secondary}
             disabled={isPending}
-            onClick={() => setFixing(true)}
+            onClick={() => setFixing('fix')}
             data-testid="fact-fix"
           >
             {t('fix')}

@@ -144,11 +144,25 @@ describe('★★ one card at a time', () => {
     expect(screen.getByTestId('fact-progress')).toHaveTextContent('2 of 3');
   });
 
-  it('★★ Wrong saves "rejected"', async () => {
+  it('★★ Wrong asks what is right from an empty box; Save sends it as a correction', async () => {
+    const cards = three();
+    actions.answerFactCard.mockResolvedValue(answered(cards[0]!, 'corrected', 'Free over 400.'));
+    show(cards);
+    await userEvent.click(screen.getByTestId('fact-no'));
+    expect(actions.answerFactCard).not.toHaveBeenCalled();
+    expect(screen.getByText("What's right?")).toBeInTheDocument();
+    expect(screen.getByTestId('fact-text')).toHaveValue('');
+    await userEvent.type(screen.getByTestId('fact-text'), 'Free over 400.');
+    await userEvent.click(screen.getByTestId('fact-save'));
+    expect(actions.answerFactCard).toHaveBeenCalledWith('c1', 'corrected', 'Free over 400.');
+  });
+
+  it('★★ Wrong, then Just remove it, saves "rejected"', async () => {
     const cards = three();
     actions.answerFactCard.mockResolvedValue(answered(cards[0]!, 'rejected'));
     show(cards);
     await userEvent.click(screen.getByTestId('fact-no'));
+    await userEvent.click(screen.getByTestId('fact-remove'));
     expect(actions.answerFactCard.mock.calls[0]?.[1]).toBe('rejected');
   });
 

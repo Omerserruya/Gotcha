@@ -663,6 +663,8 @@
     "skip": "Skip",
     "back": "Back",
     "fixLabel": "How should it be said?",
+    "wrongLabel": "What's right?",
+    "justRemove": "Just remove it",
     "missingLabel": "Your answer",
     "save": "Save",
     "saving": "Saving…",

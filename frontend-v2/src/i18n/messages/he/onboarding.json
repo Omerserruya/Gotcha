@@ -663,6 +663,8 @@
     "skip": "דלגו",
     "back": "הקודם",
     "fixLabel": "איך נכון לומר את זה?",
+    "wrongLabel": "מה נכון?",
+    "justRemove": "פשוט להסיר את זה",
     "missingLabel": "התשובה שלכם",
     "save": "שמירה",
     "saving": "שומרים…",
