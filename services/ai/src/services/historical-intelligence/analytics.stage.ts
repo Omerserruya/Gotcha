@@ -149,6 +149,10 @@ export async function runAnalyticsStage(args: {
       importRow.importedCustomers > 0
         ? importRow.matchedSourceOfTruth / importRow.importedCustomers
         : 0,
+    // Customers the store answered for, and those it could not be asked about
+    // (refused, timed out). Not-checked is never folded into "not a customer".
+    sourceOfTruthChecked: lookupOf(importRow.sourceMetadata).checked,
+    sourceOfTruthNotChecked: lookupOf(importRow.sourceMetadata).notChecked,
     customerMemories: customersWithMemory,
     knowledgeCandidates: pendingCandidates,
     knowledgeConflicts: conflictCandidates,
@@ -213,4 +217,11 @@ function normalizeTopic(topic: string): string {
   const cleaned = topic.trim().replace(/\s+/g, " ").replace(/[.,;:]+$/, "");
   if (!cleaned) return "Other";
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/** The identity stage's lookup counts, kept on sourceMetadata.sourceOfTruthLookup. */
+function lookupOf(meta: unknown): { checked: number | null; notChecked: number | null } {
+  const l = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as any).sourceOfTruthLookup : null;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return { checked: n(l?.checked), notChecked: n(l?.notChecked) };
 }

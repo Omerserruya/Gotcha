@@ -30,8 +30,23 @@ import { recordEvent, type StageResult } from "./stage-utils";
  * the live path creates them the moment that person writes again.
  */
 
-/** External lookups run a few at a time. See `CONCURRENCY` below. */
+/** Customers are worked a few at a time (contact lookups, enrichment). */
 const CONCURRENCY = 4;
+
+/**
+ * The vendor lookups are paced separately, one at a time with a gap between
+ * starts. The connector framework's limiter is per (tenant, provider), shared
+ * with the live AI employee, and allows a burst of 10 then about one call a
+ * second. Firing every customer's lookup at once (prod &soul 2026-12-07: 22
+ * calls in ~80ms) had 12 refused as rate_limited, and those customers were
+ * counted as "not in Shopify". Pacing under the refill rate also leaves room
+ * for live conversations during an import.
+ */
+export const LOOKUP_GAP_MS = 1200;
+/** Attempts per customer when the lookup is refused for rate or answers 429. */
+export const LOOKUP_ATTEMPTS = 4;
+/** Longest single wait between attempts. */
+const LOOKUP_MAX_WAIT_MS = 15_000;
 
 /**
  * A vendor lookup that is merely slow must not be able to stall the stage. Six
@@ -43,9 +58,14 @@ const LOOKUP_TIMEOUT_MS = 6000;
 export async function runIdentityStage(args: {
   tenantId: string;
   importId: string;
+  /** Tests: no real waiting. */
+  sleep?: (ms: number) => Promise<void>;
+  lookupGapMs?: number;
 }): Promise<StageResult> {
   const { tenantId, importId } = args;
   const startedAt = Date.now();
+  const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const lookups = pacedLookups(args.lookupGapMs ?? LOOKUP_GAP_MS, sleep);
 
   const customers = await prisma.historicalCustomer.findMany({
     where: { importId, tenantId },
@@ -66,7 +86,13 @@ export async function runIdentityStage(args: {
   let matchedContacts = 0;
   let matchedSourceOfTruth = 0;
   let enriched = 0;
-  let lookupFailures = 0;
+  // A lookup that got an answer ("found" or "not there") is checked. One that
+  // was refused, threw or timed out after its retries is NOT checked: that
+  // customer may well be in the store, and counting them as "no match" would
+  // understate the overlap and hide the failure.
+  let sourceOfTruthChecked = 0;
+  let sourceOfTruthNotChecked = 0;
+  const notCheckedReasons: Record<string, number> = {};
 
   await forEachLimited(customers, CONCURRENCY, async (customer) => {
     const phone = customer.normalizedPhone || normalizePhone(customer.externalId);
@@ -78,21 +104,20 @@ export async function runIdentityStage(args: {
     let vendor: string | null = null;
     let vendorCustomerId: string | null = null;
     if (canIdentify && phone) {
-      try {
-        const found = await withTimeout(
-          sourceOfTruth!.identifyCustomer({ phone }),
-          LOOKUP_TIMEOUT_MS,
-        );
-        // Adapters report "found nothing" as ok with no id, which is a result
-        // and not a failure. Only a throw or a timeout counts as a failure.
-        const id = (found as any)?.customer?.id ?? (found as any)?.id ?? null;
-        if (found?.ok && id) {
+      const outcome = await identifyWithRetry(
+        () => lookups.run(() => withTimeout(sourceOfTruth!.identifyCustomer({ phone }), LOOKUP_TIMEOUT_MS)),
+        sleep,
+      );
+      if (outcome.checked) {
+        sourceOfTruthChecked += 1;
+        if (outcome.id) {
           vendor = sourceOfTruth!.vendor;
-          vendorCustomerId = String(id);
+          vendorCustomerId = outcome.id;
           matchedSourceOfTruth += 1;
         }
-      } catch {
-        lookupFailures += 1;
+      } else {
+        sourceOfTruthNotChecked += 1;
+        notCheckedReasons[outcome.reason] = (notCheckedReasons[outcome.reason] ?? 0) + 1;
       }
     }
 
@@ -115,6 +140,22 @@ export async function runIdentityStage(args: {
     }
   });
 
+  // The checked / not-checked split has no column; it rides on sourceMetadata,
+  // merged so nothing a source keeps there (Glassix's state) is lost.
+  const current = await prisma.historicalImport.findUnique({ where: { id: importId }, select: { sourceMetadata: true } });
+  const meta =
+    current?.sourceMetadata && typeof current.sourceMetadata === "object" && !Array.isArray(current.sourceMetadata)
+      ? (current.sourceMetadata as Record<string, unknown>)
+      : {};
+  const sourceOfTruthLookup = {
+    vendor: sourceOfTruth?.vendor ?? null,
+    attempted: canIdentify,
+    checked: sourceOfTruthChecked,
+    matched: matchedSourceOfTruth,
+    notChecked: sourceOfTruthNotChecked,
+    notCheckedReasons,
+  };
+
   await prisma.historicalImport.update({
     where: { id: importId },
     data: {
@@ -122,6 +163,7 @@ export async function runIdentityStage(args: {
       customersTotal: customers.length,
       matchedExistingCustomers: matchedContacts,
       matchedSourceOfTruth,
+      sourceMetadata: { ...meta, sourceOfTruthLookup } as any,
       status: "CUSTOMER_LEARNING",
     },
   });
@@ -130,8 +172,11 @@ export async function runIdentityStage(args: {
     customers: customers.length,
     matchedContacts,
     matchedSourceOfTruth,
+    sourceOfTruthChecked,
+    sourceOfTruthNotChecked,
+    notCheckedReasons,
     enrichedContacts: enriched,
-    lookupFailures,
+    lookupFailures: sourceOfTruthNotChecked,
     sourceOfTruthVendor: sourceOfTruth?.vendor ?? null,
     // Stated explicitly because it is the property most worth being able to
     // prove after the fact, and an audit trail that only records successes
@@ -142,7 +187,7 @@ export async function runIdentityStage(args: {
   await recordEvent(
     importId,
     "IDENTITY_RESOLUTION",
-    lookupFailures > 0 ? "PARTIAL" : "SUCCESS",
+    sourceOfTruthNotChecked > 0 ? "PARTIAL" : "SUCCESS",
     null,
     detail,
     Date.now() - startedAt,
@@ -289,6 +334,84 @@ function discoverIdentifiers(bodies: string[]): { email?: string; instagram?: st
     if (email && instagram) break;
   }
   return { email, instagram };
+}
+
+// ─── Vendor lookups: pacing and retry ────────────────────────
+
+export type LookupOutcome =
+  | { checked: true; id: string | null }
+  | { checked: false; reason: string };
+
+/** "rate_limited:shopify:retry_after_ms=240" (the framework's limiter) or a provider 429. */
+function retryableWait(reason: string | undefined): number | null {
+  if (!reason) return null;
+  const m = /retry_after_ms=(\d+)/.exec(reason);
+  if (/^rate_limited:/.test(reason)) return m ? Number(m[1]) : 1000;
+  if (/\b429\b|throttl|too many requests/i.test(reason)) return m ? Number(m[1]) : 2000;
+  return null;
+}
+
+/** Short, PII-free bucket for the counters: the reason's code, never its text. */
+function reasonCode(reason: string | undefined): string {
+  if (!reason) return "unknown";
+  if (/^rate_limited:/.test(reason)) return "rate_limited";
+  if (/^quota_exhausted:/.test(reason)) return "quota_exhausted";
+  if (/^not_connected:/.test(reason)) return "not_connected";
+  if (/\b429\b|throttl|too many requests/i.test(reason)) return "provider_429";
+  if (/timed out/.test(reason)) return "timeout";
+  const code = /^([a-z_]+)/.exec(reason)?.[1];
+  return code && code.length <= 40 ? code : "error";
+}
+
+/**
+ * One customer's lookup, retried while it is refused for rate (honouring the
+ * retry_after_ms it carries, with a growing floor). Found or not found is an
+ * answer; anything else after the last attempt is "not checked".
+ */
+export async function identifyWithRetry(
+  lookup: () => Promise<{ ok?: boolean; contacts?: Array<{ id?: unknown }>; reason?: string } | null | undefined>,
+  sleep: (ms: number) => Promise<void>,
+  attempts: number = LOOKUP_ATTEMPTS,
+): Promise<LookupOutcome> {
+  let last = "unknown";
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let reason: string | undefined;
+    try {
+      const found = await lookup();
+      if (found?.ok) {
+        // CrmAdapterFindResult: { ok, contacts }. An empty list is "not there".
+        const id = found.contacts?.[0]?.id;
+        return { checked: true, id: id != null && id !== "" ? String(id) : null };
+      }
+      reason = found?.reason;
+    } catch (err: any) {
+      reason = String(err?.message ?? err);
+    }
+    last = reasonCode(reason);
+    const wait = retryableWait(reason);
+    if (wait === null || attempt === attempts) break;
+    const floor = 500 * 2 ** (attempt - 1);
+    await sleep(Math.min(LOOKUP_MAX_WAIT_MS, Math.max(wait + 50, floor)));
+  }
+  return { checked: false, reason: last };
+}
+
+/** Vendor calls one at a time, at least `gapMs` apart. */
+function pacedLookups(gapMs: number, sleep: (ms: number) => Promise<void>) {
+  let chain: Promise<unknown> = Promise.resolve();
+  let lastStart = 0;
+  return {
+    run<T>(fn: () => Promise<T>): Promise<T> {
+      const next = chain.then(async () => {
+        const wait = lastStart + gapMs - Date.now();
+        if (lastStart > 0 && wait > 0) await sleep(wait);
+        lastStart = Date.now();
+        return fn();
+      });
+      chain = next.catch(() => undefined);
+      return next;
+    },
+  };
 }
 
 // ─── Small utilities ─────────────────────────────────────────
