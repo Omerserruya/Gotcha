@@ -87,11 +87,9 @@ export async function runFinalizeStage(args: {
     return { ok: true, detail: { emailed: false, reason: "already sent" } };
   }
 
-  // The email's copy is about WhatsApp history (2026-12-06): a Glassix import gets none until its own copy is approved.
-  const recipients = (importRow as any).source === "GLASSIX" ? [] : await resolveOwners(tenantId);
-  if ((importRow as any).source === "GLASSIX") {
-    await recordEvent(importId, "EMAIL", "SKIPPED", "no completion email for a glassix import yet");
-  } else if (recipients.length === 0) {
+  // A Glassix import gets its own words (Omer approved the copy 2026-12-07, "GOTCHA למד").
+  const recipients = await resolveOwners(tenantId);
+  if (recipients.length === 0) {
     await recordEvent(importId, "EMAIL", "SKIPPED", "no owner to notify");
   } else {
     const summary = (importRow.summary ?? {}) as Record<string, any>;
@@ -101,6 +99,7 @@ export async function runFinalizeStage(args: {
       const locale = await safeLocale(tenantId, recipient.userId);
       const { subject, html, text } = buildCompletionEmail({
         locale,
+        source: (importRow as any).source === "GLASSIX" ? "GLASSIX" : "WHATSAPP",
         messages: Number(summary.importedMessages ?? importRow.importedMessages ?? 0),
         customers: Number(summary.importedCustomers ?? importRow.importedCustomers ?? 0),
         candidates: Number(summary.knowledgeCandidates ?? importRow.knowledgeCandidateCount ?? 0),
@@ -190,6 +189,7 @@ async function safeLocale(tenantId: string, userId: string): Promise<string> {
  */
 export function buildCompletionEmail(args: {
   locale: string;
+  source?: "WHATSAPP" | "GLASSIX";
   messages: number;
   customers: number;
   candidates: number;
@@ -199,13 +199,28 @@ export function buildCompletionEmail(args: {
   const he = args.locale === "he";
   const n = (v: number) => v.toLocaleString(he ? "he-IL" : "en-US");
 
-  const subject = he
-    ? "סיימנו ללמוד מהיסטוריית הוואטסאפ שלכם"
-    : "GOTCHA finished learning from your WhatsApp history";
+  const glassix = args.source === "GLASSIX";
+  const subject = glassix
+    ? he
+      ? "סיימנו ללמוד מההיסטוריה שלכם ב-Glassix"
+      : "GOTCHA finished learning from your Glassix history"
+    : he
+      ? "סיימנו ללמוד מהיסטוריית הוואטסאפ שלכם"
+      : "GOTCHA finished learning from your WhatsApp history";
 
-  const headline = he ? "היסטוריית הוואטסאפ שלכם מוכנה" : "Your WhatsApp history is ready";
+  const headline = glassix
+    ? he
+      ? "ההיסטוריה שלכם מ-Glassix מוכנה"
+      : "Your Glassix history is ready"
+    : he
+      ? "היסטוריית הוואטסאפ שלכם מוכנה"
+      : "Your WhatsApp history is ready";
 
-  const intro = he
+  const intro = glassix
+    ? he
+      ? "העתקנו את השיחות שלכם מ-Glassix, התאמנו אותן ללקוחות שלכם, ואספנו את הידע שחוזר בהן שוב ושוב."
+      : "We copied your conversations from Glassix, matched them to your customers, and gathered the knowledge that comes up in them again and again."
+    : he
     ? "עברנו על השיחות הקודמות שלכם, זיהינו את הלקוחות שכבר דיברו איתכם, ואספנו את הידע שחוזר בהן שוב ושוב."
     : "We went through your previous conversations, identified the customers who have already spoken with you, and gathered the knowledge that comes up in them again and again.";
 
@@ -241,6 +256,13 @@ export function buildCompletionEmail(args: {
       ? `${n(args.conflicts)} of them are places where different answers were given to different customers. Worth a look, so you can decide which one is right today.`
       : "Nothing enters your knowledge base until you approve it.";
 
+  // What Glassix's API can't hand over, said once so the owner isn't surprised later.
+  const manualNote = glassix
+    ? he
+      ? "כמה דברים לא עוברים מ-Glassix: תשובות מהירות, שעות פעילות, הודעת היעדרות ותהליכי בוט. בסיכום הייבוא מופיע מה להגדיר ב-GOTCHA."
+      : "A few things don't come over from Glassix: your quick replies, business hours, away message and bot flows. The import summary lists what to set up in GOTCHA."
+    : "";
+
   const html = renderBrandEmail({
     title: subject,
     preheader: he
@@ -250,12 +272,18 @@ export function buildCompletionEmail(args: {
     icon: "📚",
     headline,
     subhead: intro,
-    bodyHtml: `${cards}${topicsBlock}${emailParagraph(escapeHtml(reviewNote), args.locale)}`,
+    bodyHtml: `${cards}${topicsBlock}${emailParagraph(escapeHtml(reviewNote), args.locale)}${
+      manualNote ? emailParagraph(escapeHtml(manualNote), args.locale) : ""
+    }`,
     cta: {
       label: he ? "לראות מה GOTCHA למד" : "Review what GOTCHA learned",
       url: `${appUrl()}/studio/knowledge`,
     },
-    footerNote: he
+    footerNote: glassix
+      ? he
+        ? "קיבלתם את המייל הזה כי ייבאתם את השיחות שלכם מ-Glassix ל-GOTCHA."
+        : "You are receiving this because you imported your conversations from Glassix into GOTCHA."
+      : he
       ? "קיבלתם את המייל הזה כי חיברתם את הוואטסאפ העסקי שלכם ל-GOTCHA."
       : "You are receiving this because you connected your WhatsApp Business account to GOTCHA.",
     locale: args.locale,
@@ -270,6 +298,7 @@ export function buildCompletionEmail(args: {
         `פריטי ידע שנמצאו: ${n(args.candidates)}`,
         "",
         reviewNote,
+        ...(manualNote ? ["", manualNote] : []),
         "",
         `${appUrl()}/studio/knowledge`,
       ].join("\n")
@@ -281,6 +310,7 @@ export function buildCompletionEmail(args: {
         `Knowledge items found: ${n(args.candidates)}`,
         "",
         reviewNote,
+        ...(manualNote ? ["", manualNote] : []),
         "",
         `${appUrl()}/studio/knowledge`,
       ].join("\n");

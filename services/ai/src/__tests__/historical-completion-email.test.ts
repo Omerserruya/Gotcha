@@ -213,6 +213,24 @@ describe("the email quotes real numbers", () => {
     expect(mail.subject).toMatch(/[֐-׿]/);
   });
 
+  it("speaks about Glassix for a Glassix import, with what to set up by hand", () => {
+    for (const locale of ["en", "he"]) {
+      const mail = buildCompletionEmail({
+        source: "GLASSIX",
+        locale,
+        messages: 3,
+        customers: 2,
+        candidates: 1,
+        conflicts: 0,
+        topics: [],
+      });
+      expect(mail.subject).toContain("Glassix");
+      expect(mail.text).toContain("Glassix");
+      expect(mail.subject + mail.text).not.toMatch(/WhatsApp|וואטסאפ/);
+      expect(mail.subject + mail.text + mail.html).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
   it("contains no em dash or en dash in either language", () => {
     // Repository rule: those characters read as machine-written, and this is
     // the first email a new customer gets from us.
