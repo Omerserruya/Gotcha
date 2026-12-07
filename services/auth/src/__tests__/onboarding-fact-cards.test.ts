@@ -20,6 +20,8 @@ const H = vi.hoisted(() => ({
   rules: {} as Record<string, { type: string; text: string }>,
   classifyDown: false,
   topics: {} as Record<string, string>,
+  // The connected store integration (null: none).
+  store: null as string | null,
   employeeRules: null as string[] | null,
 }));
 
@@ -47,11 +49,14 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
           && (!where.knowledgeBaseId || d.knowledgeBaseId === where.knowledgeBaseId) && jsonPath(d, where)) ?? null,
       },
       tenant: { findUnique: async () => ({ status: H.tenantStatus }) },
+      tenantIntegration: {
+        findFirst: async ({ where }: any) => (H.store && where.status === "CONNECTED" && where.integration.slug.in.includes(H.store) ? { integration: { slug: H.store } } : null),
+      },
     },
   };
 });
 
-import { answerFactCard, buildCards, readFactCards, FactAnswerRefused, offTopicOf } from "../services/onboarding-discover/fact-cards";
+import { answerFactCard, buildCards, readFactCards, FactAnswerRefused, offTopicOf, moneyValue, termDetails } from "../services/onboarding-discover/fact-cards";
 import type { AiCall } from "../services/onboarding-discover/learn";
 
 const ai: AiCall = async (_t, method, path, body: any) => {
@@ -104,7 +109,7 @@ const docOf = (key: string) => H.docs.find((d) => d.metadata?.dedupeKey === key)
 
 beforeEach(() => {
   H.kbs = []; H.docs = []; H.calls = []; H.job = null; H.imports = []; H.candidates = []; H.seq = 0; H.tenantStatus = "PENDING_ONBOARDING";
-  H.rules = {}; H.classifyDown = false; H.employeeRules = null; H.topics = {};
+  H.rules = {}; H.classifyDown = false; H.employeeRules = null; H.topics = {}; H.store = null;
   H.disc = {
     business: {}, brand: {}, communication: { contact: { hours: null } }, technology: { platform: { slug: "shopify" } },
     knowledge: { structured: { lang: "en", policies: [policy("shipping", "Delivery in 3 to 5 days.", { terms: { shipping: { times: "3-5 days", freeOver: 250 } } })] } },
@@ -340,5 +345,51 @@ describe("★ an answer is filed by its words, not by the card it was typed on (
     expect(offTopicOf("other", "returns")).toBeNull();
     expect(offTopicOf(null, "returns")).toBeNull();
     expect(offTopicOf("shipping", "other")).toBeNull();
+  });
+});
+
+describe("★ Frontend's fact card fixes (2026-12-07)", () => {
+  it("3. the source names the store only when one is connected; a detected platform alone is the website", async () => {
+    // The scan detected Shopify (technology.platform.slug) but nothing is connected.
+    let [c] = (await readFactCards("t1", ai)).cards;
+    expect(c!.source).toEqual({ kind: "website", url: "https://shop.example/policy", title: null });
+    H.store = "woocommerce";
+    [c] = (await readFactCards("t1", ai)).cards;
+    expect(c!.source).toEqual({ kind: "woocommerce", url: "https://shop.example/policy", title: null });
+  });
+
+  it("4. a 'wrong' on the hours keeps the hours card in its place, not last", async () => {
+    H.disc.communication.contact.hours = "Sun-Thu 9-17";
+    H.disc.knowledge.structured.policies.push(policy("warranty", "1 year warranty."));
+    const before = (await readFactCards("t1", ai)).cards.map((c) => c.id);
+    expect(before).toEqual(["policy:shipping", "hours", "policy:warranty", "missing:returns", "missing:payments"]);
+    await answerFactCard("t1", "hours", { verdict: "rejected" }, ai);
+    expect(H.disc.communication.contact.hours).toBe("");
+    const after = (await readFactCards("t1", ai)).cards;
+    expect(after.map((c) => c.id)).toEqual(before);
+    expect(after.find((c) => c.id === "hours")!.answer).toMatchObject({ verdict: "rejected" });
+  });
+
+  it("8. money rows carry the currency, in the scan's language", () => {
+    expect(moneyValue(347, "he")).toBe("347 ₪");
+    expect(moneyValue("347", "en")).toBe("₪347");
+    expect(moneyValue("30 ש\"ח", "he")).toBe("30 ₪");
+    expect(moneyValue("₪19.90", "en")).toBe("₪19.9");
+    expect(moneyValue(50, "en", "USD")).toBe("US$50");
+    // Words stay as written.
+    expect(moneyValue("free over 250", "en")).toBe("free over 250");
+    expect(moneyValue("חינם", "he")).toBe("חינם");
+    const rows = termDetails({ shipping: { times: "3-5 days", costs: "30", freeOver: 347 }, windowDays: 14 }, "he");
+    expect(rows).toEqual([
+      { label: "חלון החזרה (ימים)", value: "14" },
+      { label: "זמני משלוח", value: "3-5 days" },
+      { label: "עלויות משלוח", value: "30 ₪" },
+      { label: "משלוח חינם מעל", value: "347 ₪" },
+    ]);
+  });
+
+  it("8. the card's details use the store's currency when the scan found one", () => {
+    const [c] = buildCards({ policies: [policy("shipping", "Delivery.", { terms: { shipping: { freeOver: 100 } } })], hours: null, platform: null, lang: "en", answers: {}, candidates: [], currency: "EUR" });
+    expect(c!.details).toEqual([{ label: "Free shipping over", value: "€100" }]);
   });
 });

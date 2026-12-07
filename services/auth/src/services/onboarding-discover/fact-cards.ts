@@ -103,7 +103,11 @@ export function candidateCategory(c: string | null | undefined): FactCategory {
   }
 }
 
-/** Where a policy came from, as the card says it. "pasted" and "upload:<file>" are the owner's own words. Pure. */
+/**
+ * Where a policy came from, as the card says it. "pasted" and "upload:<file>" are the owner's own words. Pure.
+ * `platform` is the store the tenant has CONNECTED (connectedStore), never the platform the scan detected: a card
+ * saying "from WooCommerce" for a workspace with no store connected was wrong (Frontend, 2026-12-07).
+ */
 export function policySource(sourceUrl: unknown, platform: string | null): FactCard["source"] {
   const s = str(sourceUrl);
   if (s.startsWith("upload:")) return { kind: "upload", url: null, title: s.slice(7) || null };
@@ -115,22 +119,55 @@ export function policySource(sourceUrl: unknown, platform: string | null): FactC
   return null;
 }
 
+/** The store's connected platform, for the card's source: shopify or woocommerce when one is CONNECTED, else null. */
+export async function connectedStore(tenantId: string): Promise<"shopify" | "woocommerce" | null> {
+  try {
+    const row = await prisma.tenantIntegration.findFirst({
+      where: { tenantId, status: "CONNECTED", integration: { slug: { in: ["shopify", "woocommerce"] } } },
+      select: { integration: { select: { slug: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    const slug = row?.integration?.slug;
+    return slug === "shopify" || slug === "woocommerce" ? slug : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A plain amount ("347", 347, "₪30", "30 ש\"ח") as money in the scan's language; anything else as written. Pure. */
+export function moneyValue(v: unknown, lang: string, currency: string = "ILS"): string {
+  const raw = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+  const m = /^(?:₪|ils|nis)?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:₪|ש"ח|ש״ח|שח|ils|nis|shekels?|שקלים?)?$/i.exec(raw);
+  if (!m) return raw;
+  const n = Number(m[1]!.replace(",", "."));
+  if (!Number.isFinite(n)) return raw;
+  const code = /^[A-Z]{3}$/.test(currency) ? currency : "ILS";
+  try {
+    return new Intl.NumberFormat(lang === "he" ? "he-IL" : "en-IL", { style: "currency", currency: code, minimumFractionDigits: 0, maximumFractionDigits: 2 })
+      .format(n)
+      .replace(/[\u200e\u200f]/g, "")
+      .replace(/\u00a0/g, " ");
+  } catch {
+    return raw;
+  }
+}
+
 /** A policy's terms as label/value rows, in the scan's language (the review step's own labels). Pure. */
-export function termDetails(terms: unknown, lang: string): FactCard["details"] {
+export function termDetails(terms: unknown, lang: string, currency?: string | null): FactCard["details"] {
   const t = tr(lang);
   const x = obj(terms);
   const rows: FactCard["details"] = [];
-  const add = (label: string | undefined, v: unknown) => {
+  const add = (label: string | undefined, v: unknown, money = false) => {
     if (v === null || v === undefined || v === "") return;
-    const value = typeof v === "boolean" ? (v ? t.yes : t.no) : String(v).trim();
+    const value = typeof v === "boolean" ? (v ? t.yes : t.no) : money ? moneyValue(v, lang, currency ?? undefined) : String(v).trim();
     if (label && value) rows.push({ label, value });
   };
   add(t.window, x.windowDays);
   add(t.exchangeAllowed, obj(x.exchange).allowed);
   add(t.how, obj(x.exchange).how);
   add(t.times, obj(x.shipping).times);
-  add(t.costs, obj(x.shipping).costs);
-  add(t.freeOver, obj(x.shipping).freeOver);
+  add(t.costs, obj(x.shipping).costs, true);
+  add(t.freeOver, obj(x.shipping).freeOver, true);
   add(t.refundMethod, obj(x.refund).method);
   add(t.refundDays, obj(x.refund).days);
   add(t.months, obj(x.warranty).months);
@@ -163,6 +200,8 @@ export function buildCards(input: {
   candidates: Candidate[];
   answers: Record<string, Stored>;
   lang: string;
+  /** The store's currency when the scan found one (ISO code); ILS otherwise. */
+  currency?: string | null;
 }): FactCard[] {
   const t = tr(input.lang);
   const demand = new Map<FactCategory, number>();
@@ -192,7 +231,7 @@ export function buildCards(input: {
     covered.add(category);
     // The chats' answer, when they have one for this category, takes the last of the 4 rows.
     const chats = chatsRow(category);
-    const details = [...termDetails(p.terms, input.lang).slice(0, chats ? MAX_DETAILS - 1 : MAX_DETAILS), ...(chats ? [chats] : [])];
+    const details = [...termDetails(p.terms, input.lang, input.currency).slice(0, chats ? MAX_DETAILS - 1 : MAX_DETAILS), ...(chats ? [chats] : [])];
     found.push(card({ id: `policy:${p.kind}`, category, statement: str(p.summary), details, source: policySource(p.sourceUrl, input.platform) }));
   }
   if (input.hours) {
@@ -213,17 +252,18 @@ export function buildCards(input: {
       if (cat !== "other") covered.add(cat);
     }
   }
+  // Every answered card stays, as it was answered when its source is gone (an approved candidate is no longer pending,
+  // a "wrong" on the hours emptied them). Added BEFORE the sort, so it keeps its place instead of falling to the end.
+  const ids = new Set(found.map((c) => c.id));
+  for (const [id, s] of Object.entries(input.answers)) {
+    if (!ids.has(id) && s?.card) { found.push({ ...s.card }); ids.add(id); if (s.card.missing) covered.add(s.card.category); }
+  }
   const rank = (c: FactCard) => [-(demand.get(c.category) ?? 0), SITE_ORDER.indexOf(c.category), c.source?.kind === "history" ? 1 : 0] as const;
   found.sort((a, b) => {
     const x = rank(a), y = rank(b);
     return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
   });
 
-  // Every answered card stays, as it was answered when its source is gone (an approved candidate is no longer pending).
-  const ids = new Set(found.map((c) => c.id));
-  for (const [id, s] of Object.entries(input.answers)) {
-    if (!ids.has(id) && s?.card) { found.push({ ...s.card }); ids.add(id); if (s.card.missing) covered.add(s.card.category); }
-  }
   const missing = MISSING_ORDER.filter((cat) => !covered.has(cat) && !found.some((c) => c.category === cat))
     .map((cat) => card({ id: `missing:${cat}`, category: cat, statement: "", details: [], source: null, missing: true }));
 
@@ -236,16 +276,18 @@ export function buildCards(input: {
 }
 
 async function discoveryParts(tenantId: string) {
-  const d = await prisma.businessDiscovery.findUnique({ where: { tenantId }, select: { knowledge: true, communication: true, technology: true } });
+  const d = await prisma.businessDiscovery.findUnique({ where: { tenantId }, select: { knowledge: true, communication: true, business: true } });
   if (!d) return null;
   const knowledge = obj(d.knowledge);
   const structured = obj(knowledge.structured);
-  const platform = obj(obj(d.technology).platform).slug ?? null;
+  const currency = obj(obj(obj(d.business).productsSummary).priceRange).currency;
   return {
     knowledge,
     policies: Array.isArray(structured.policies) ? structured.policies : [],
     hours: str(obj(obj(d.communication).contact).hours) || null,
-    platform: typeof platform === "string" ? platform : null,
+    // The connected store, not the scan's detected platform.
+    platform: await connectedStore(tenantId),
+    currency: typeof currency === "string" ? currency.toUpperCase() : null,
     answers: obj(knowledge.factAnswers) as Record<string, Stored>,
   };
 }
@@ -260,7 +302,7 @@ export async function readFactCards(tenantId: string, ai: AiCall = aiInternal): 
   if (isLive(job)) return { status: "preparing", cards: [] };
   if (!parts) return { status: imp.exists ? "preparing" : "none", cards: [] };
   const lang = await scanLanguage(tenantId);
-  const cards = buildCards({ policies: parts.policies, hours: parts.hours, platform: parts.platform, candidates: imp.candidates, answers: parts.answers, lang });
+  const cards = buildCards({ policies: parts.policies, hours: parts.hours, platform: parts.platform, currency: parts.currency, candidates: imp.candidates, answers: parts.answers, lang });
   // The import is still reading the chats and the site gave nothing to ask about yet: worth the wait.
   if (imp.running && !cards.some((c) => !c.missing)) return { status: "preparing", cards: [] };
   return { status: "ready", cards };
