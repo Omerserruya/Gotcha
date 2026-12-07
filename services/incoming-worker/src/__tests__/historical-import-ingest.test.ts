@@ -17,7 +17,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { prisma, historicalIntelligenceQueue, isInboundExcluded } = vi.hoisted(() => ({
   prisma: {
-    tenant: { findUnique: vi.fn() },
+    tenant: { findUnique: vi.fn(), findMany: vi.fn() },
     historicalImport: {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
@@ -28,6 +28,7 @@ const { prisma, historicalIntelligenceQueue, isInboundExcluded } = vi.hoisted(()
     },
     historicalImportChunk: {
       create: vi.fn(),
+      findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
       count: vi.fn(),
@@ -59,7 +60,7 @@ vi.mock("@chatcenter/shared", () => ({
   createWorker: vi.fn(),
 }));
 
-import { processHistoricalChunk, sourceTransferReady, sweepQuietSourceTransfers, SOURCE_QUIET_MS, FINAL_QUIET_MS } from "../services/historical-import.service";
+import { processHistoricalChunk, sourceTransferReady, sweepQuietSourceTransfers, replayHeldChunks, HELD_REPLAY_MIN_AGE_MS, SOURCE_QUIET_MS, FINAL_QUIET_MS } from "../services/historical-import.service";
 
 const IMPORT_ROW = {
   id: "imp1",
@@ -370,12 +371,104 @@ describe("handover to the intelligence pipeline", () => {
   });
 });
 
-describe("an inactive tenant is skipped entirely", () => {
+describe("a closed tenant is refused", () => {
   it("writes nothing for a suspended tenant", async () => {
     prisma.tenant.findUnique.mockResolvedValue({ status: "SUSPENDED" });
     await processHistoricalChunk(job());
     expect(prisma.historicalImportChunk.create).not.toHaveBeenCalled();
     expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+  it("writes nothing for a tenant that no longer exists", async () => {
+    prisma.tenant.findUnique.mockResolvedValue(null);
+    await processHistoricalChunk(job());
+    expect(prisma.historicalImport.create).not.toHaveBeenCalled();
+    expect(prisma.historicalImportChunk.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("★ history for a workspace still being set up is held, not dropped (prod &soul 2026-12-07)", () => {
+  // Meta sends the history ONCE, minutes after the number is connected, which
+  // is while the workspace is still being set up.
+  for (const status of ["PENDING_ADMIN_SETUP", "PENDING_ONBOARDING", "PENDING_PAYMENT"]) {
+    it(`${status}: the chunk is stored as received and nothing is ingested yet`, async () => {
+      prisma.tenant.findUnique.mockResolvedValue({ status });
+      prisma.historicalImport.findUnique.mockResolvedValue({ ...IMPORT_ROW, sourceProgress: 100 });
+      prisma.historicalImportChunk.count.mockResolvedValue(1);
+      await processHistoricalChunk(job({ chunk: { progress: 100 } }));
+      expect(prisma.historicalImportChunk.create).toHaveBeenCalledTimes(1);
+      const stored = prisma.historicalImportChunk.create.mock.calls[0][0].data;
+      expect(stored).toMatchObject({ importId: "imp1", tenantId: "t1", phase: 0, chunkOrder: 1, progress: 100, messageCount: 2 });
+      expect(stored.payload).toHaveLength(2);
+      expect(prisma.message.create).not.toHaveBeenCalled();
+      expect(prisma.conversation.create).not.toHaveBeenCalled();
+      expect(prisma.historicalImportChunk.update).not.toHaveBeenCalled();
+      expect(historicalIntelligenceQueue.add).not.toHaveBeenCalled();
+      const ev = prisma.historicalImportEvent.create.mock.calls.map((c: any) => c[0].data);
+      expect(ev).toContainEqual(expect.objectContaining({ step: "CHUNK_RECEIVED", outcome: "SKIPPED", message: "held until the workspace is active" }));
+      expect(JSON.stringify(ev)).not.toContain("exchange after 30 days");
+      expect(JSON.stringify(ev)).not.toContain("972541111111");
+    });
+  }
+
+  it("a declined source is still recorded for a pending workspace", async () => {
+    prisma.tenant.findUnique.mockResolvedValue({ status: "PENDING_ADMIN_SETUP" });
+    prisma.historicalImport.findUnique.mockResolvedValue({ status: "SOURCE_SYNCING" });
+    await processHistoricalChunk(job({ chunk: { unavailable: { reason: "declined", code: 2593109 } } }));
+    expect(prisma.historicalImport.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "NOT_AVAILABLE" }) }));
+  });
+
+  function held(over: Record<string, any> = {}) {
+    return {
+      id: "chunk1", importId: "imp1", tenantId: "t1", phase: 0, chunkOrder: 1, progress: 100,
+      payload: job().data.chunk.messages,
+      ...over,
+    };
+  }
+
+  it("once the workspace is active, the sweep ingests the stored chunk and hands the import over", async () => {
+    prisma.historicalImportChunk.findMany
+      .mockResolvedValueOnce([{ tenantId: "t1" }])
+      .mockResolvedValueOnce([held()]);
+    prisma.tenant.findMany.mockResolvedValue([{ id: "t1" }]);
+    prisma.historicalImport.findUnique.mockResolvedValue({ id: "imp1", tenantId: "t1", status: "SOURCE_SYNCING", channelAccountId: "ca1", sourceProgress: 100, sourceDeadlineAt: new Date(Date.now() - 60_000) });
+    const now = Date.now();
+    expect(await replayHeldChunks(now)).toBe(1);
+
+    const where = prisma.historicalImportChunk.findMany.mock.calls[0][0].where;
+    expect(where).toMatchObject({ processedAt: null, error: null, receivedAt: { lte: new Date(now - HELD_REPLAY_MIN_AGE_MS) }, historicalImport: { status: { in: ["SOURCE_SYNCING", "PENDING"] } } });
+    expect(prisma.tenant.findMany.mock.calls[0][0].where).toEqual({ id: { in: ["t1"] }, status: "ACTIVE" });
+    expect(prisma.historicalImportChunk.findMany.mock.calls[1][0].where.tenantId).toEqual({ in: ["t1"] });
+
+    expect(prisma.message.create).toHaveBeenCalledTimes(2);
+    expect(prisma.message.create.mock.calls[0][0].data).toMatchObject({ externalMessageId: "wamid.H1", origin: "HISTORICAL_IMPORT" });
+    expect(prisma.conversation.create.mock.calls[0][0].data).toMatchObject({ channelAccountId: "ca1", status: "CLOSED" });
+    expect(prisma.historicalImportChunk.update).toHaveBeenCalledWith({ where: { id: "chunk1" }, data: { processedAt: expect.any(Date) } });
+    expect(historicalIntelligenceQueue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it("a workspace still pending keeps its chunks held", async () => {
+    prisma.historicalImportChunk.findMany.mockResolvedValueOnce([{ tenantId: "t1" }]);
+    prisma.tenant.findMany.mockResolvedValue([]);
+    expect(await replayHeldChunks()).toBe(0);
+    expect(prisma.historicalImportChunk.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it("a chunk whose import has moved on is left alone", async () => {
+    prisma.historicalImportChunk.findMany.mockResolvedValueOnce([{ tenantId: "t1" }]).mockResolvedValueOnce([held()]);
+    prisma.tenant.findMany.mockResolvedValue([{ id: "t1" }]);
+    prisma.historicalImport.findUnique.mockResolvedValue({ id: "imp1", status: "FAILED", channelAccountId: "ca1" });
+    expect(await replayHeldChunks()).toBe(0);
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it("a chunk that fails on replay is marked, so the sweep does not retry it forever", async () => {
+    prisma.historicalImportChunk.findMany.mockResolvedValueOnce([{ tenantId: "t1" }]).mockResolvedValueOnce([held()]);
+    prisma.tenant.findMany.mockResolvedValue([{ id: "t1" }]);
+    prisma.historicalImport.findUnique.mockResolvedValue({ id: "imp1", status: "SOURCE_SYNCING", channelAccountId: "ca1" });
+    prisma.conversation.create.mockRejectedValue(new Error("db down"));
+    expect(await replayHeldChunks()).toBe(0);
+    expect(prisma.historicalImportChunk.update).toHaveBeenCalledWith({ where: { id: "chunk1" }, data: { error: expect.stringContaining("replay failed") } });
   });
 });
 
