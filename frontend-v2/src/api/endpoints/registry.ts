@@ -486,6 +486,21 @@ export const agentEndpoints = {
  * persist, one answer streamed at a time, resumable and cancellable. A thread
  * is its owner's only - another user's id is a 404 on every route.
  */
+/** Studio · Products (Backend 2779a61dd): see `api/contracts/products.ts`. */
+export const productsEndpoints = {
+  index: (q: string, cursor: string | null) => {
+    const query = new URLSearchParams();
+    if (q) query.set('q', q);
+    if (cursor) query.set('cursor', cursor);
+    const search = query.toString();
+    // The route stays one name whatever was searched; only the path carries the words.
+    const base = endpoint('/api/products/index');
+    return search ? { ...base, path: `${base.path}?${search}` } : base;
+  },
+  /** Starts a refresh of the copy from the store. 409 no store; 429 running or too soon. */
+  sync: () => endpoint('/api/products/index/sync'),
+} as const;
+
 /** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */
 export const learningEndpoints = {
   daily: (date: string) => endpoint('/api/learning/daily?date={date}', { date }),

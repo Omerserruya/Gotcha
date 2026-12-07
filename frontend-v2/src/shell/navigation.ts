@@ -229,6 +229,13 @@ export const STUDIO_SECTIONS: readonly NavigationChild[] = [
     permission: PERMISSIONS.ai.employees.read,
   },
   {
+    /* Products (Omer 07.12): the store's product copy GOTCHA keeps, read like knowledge. */
+    id: 'products',
+    labelKey: 'studio.products',
+    href: '/studio/products',
+    permission: PERMISSIONS.ai.knowledge.read,
+  },
+  {
     /* Daily learning (Omer, 29.11): what GOTCHA learned each night, with undo. */
     id: 'learning',
     labelKey: 'studio.learning',

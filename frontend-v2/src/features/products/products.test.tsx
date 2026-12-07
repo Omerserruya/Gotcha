@@ -1,0 +1,320 @@
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { NextIntlClientProvider } from 'next-intl';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { productIndexSchema } from '@/api/contracts/products';
+import en from '@/i18n/messages/en/knowledge.json';
+import he from '@/i18n/messages/he/knowledge.json';
+import { PermissionsProvider } from '@/permissions/permissions-context';
+
+const { syncProducts, refresh } = vi.hoisted(() => ({
+  syncProducts: vi.fn(async (): Promise<unknown> => {
+    throw new Error('a test must never start a real update');
+  }),
+  refresh: vi.fn(),
+}));
+const router = vi.hoisted(() => ({ refresh: (...a: unknown[]) => refresh(...a) }));
+vi.mock('./products-actions', () => ({ syncProducts }));
+vi.mock('server-only', () => ({}));
+vi.mock('@/i18n/navigation', () => ({
+  // One router, as next-intl's is: a new object per render would restart the timer.
+  useRouter: () => router,
+  Link: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string | { pathname: string; query?: Record<string, string> };
+    children: ReactNode;
+  }) => (
+    <a
+      href={
+        typeof href === 'string'
+          ? href
+          : `${href.pathname}${href.query && Object.keys(href.query).length ? `?${new URLSearchParams(href.query)}` : ''}`
+      }
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+import { ProductsScreen } from './ProductsScreen';
+import { SYNC_POLL_MS } from './ProductsSync';
+
+const ADMIN = ['ai:knowledge:read', 'ai:knowledge:write'];
+const wrap = (node: ReactNode, permissions = ADMIN, locale: 'en' | 'he' = 'en') =>
+  render(
+    <NextIntlClientProvider
+      locale={locale}
+      messages={{ knowledge: locale === 'en' ? en : he }}
+      timeZone="UTC"
+    >
+      <PermissionsProvider permissions={permissions as never} tenantId="t1">
+        {node}
+      </PermissionsProvider>
+    </NextIntlClientProvider>,
+  );
+
+const index = (over: Record<string, unknown> = {}) =>
+  productIndexSchema.parse({
+    total: 2,
+    lastSyncedAt: '2026-12-07T10:00:00.000Z',
+    store: { slug: 'shopify' },
+    sync: { state: 'idle', startedAt: null, finishedAt: '2026-12-07T10:00:00.000Z' },
+    items: [
+      {
+        id: 'p1',
+        title: 'Bugaboo Fox 5',
+        price: '4290',
+        currency: 'ILS',
+        inStock: true,
+        categories: ['Strollers'],
+        updatedAt: null,
+      },
+      {
+        id: 'p2',
+        title: 'Rain cover',
+        price: '129.90',
+        currency: null,
+        inStock: null,
+        categories: [],
+        updatedAt: null,
+      },
+    ],
+    nextCursor: null,
+    ...over,
+  });
+
+const show = (
+  props: Partial<Parameters<typeof ProductsScreen>[0]> = {},
+  permissions = ADMIN,
+  locale: 'en' | 'he' = 'en',
+) =>
+  wrap(
+    <ProductsScreen
+      read={{ ok: true, index: index() }}
+      q=""
+      cursor={null}
+      updated="7.12.2026, 10:00"
+      {...props}
+    />,
+    permissions,
+    locale,
+  );
+
+beforeEach(() => {
+  syncProducts.mockReset();
+  refresh.mockReset();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('★★ the products screen (Omer 07.12)', () => {
+  it('how many, from which store, when, and the note that live values are read at the question', () => {
+    show();
+    expect(screen.getByTestId('products-count')).toHaveTextContent('2 products from Shopify');
+    expect(screen.getByTestId('products-updated')).toHaveTextContent(
+      'Last updated 7.12.2026, 10:00',
+    );
+    expect(screen.getByTestId('products-live-note')).toHaveTextContent(
+      'When a customer asks, GOTCHA checks them in the store at that moment.',
+    );
+  });
+
+  it('★ a row is name, price and stock: no image anywhere', () => {
+    const { container } = show();
+    const row = screen.getByTestId('product-p1');
+    expect(row).toHaveTextContent('Bugaboo Fox 5');
+    expect(row).toHaveTextContent('Strollers');
+    expect(row.querySelector('[data-testid="product-price"]')!.textContent).toBe('⁦₪4,290⁩');
+    expect(row.querySelector('[data-testid="product-stock"]')).toHaveTextContent('In stock');
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('★ no currency: the price as written, no symbol guessed; unknown stock is never "in stock"', () => {
+    show();
+    const row = screen.getByTestId('product-p2');
+    expect(row.querySelector('[data-testid="product-price"]')!.textContent).toBe('129.90');
+    const stock = row.querySelector('[data-testid="product-stock"]')!;
+    expect(stock.textContent).toBe('Stock unknown');
+    expect(stock.getAttribute('data-state')).toBe('unknown');
+  });
+
+  it('out of stock; no price', () => {
+    show({
+      read: {
+        ok: true,
+        index: index({
+          items: [
+            { id: 'p3', title: 'X', price: null, currency: 'ILS', inStock: false, categories: [] },
+          ],
+        }),
+      },
+    });
+    expect(screen.getByTestId('product-p3')).toHaveTextContent('No price');
+    expect(screen.getByTestId('product-p3')).toHaveTextContent('Out of stock');
+  });
+
+  it('★ searching: the matches are counted, not called the copy size; the clear link drops the words', () => {
+    show({ q: 'fox', read: { ok: true, index: index({ total: 1 }) } });
+    expect(screen.getByTestId('products-results')).toHaveTextContent('One product matches fox.');
+    expect(screen.getByTestId('products-count')).toHaveTextContent('The copy from Shopify');
+    expect(screen.getByTestId('products-count')).not.toHaveTextContent('1');
+    expect(screen.getByTestId('products-search-clear').getAttribute('href')).toBe(
+      '/studio/products',
+    );
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('fox');
+  });
+
+  it('a search with nothing found says so, and no "copy is empty"', () => {
+    show({ q: 'zzz', read: { ok: true, index: index({ total: 0, items: [] }) } });
+    expect(screen.getByTestId('products-results')).toHaveTextContent('No products match zzz.');
+    expect(screen.queryByTestId('products-none')).toBeNull();
+  });
+
+  it('the next page keeps the search; a later page offers the start', () => {
+    show({ q: 'fox', cursor: 'c1', read: { ok: true, index: index({ nextCursor: 'c2' }) } });
+    expect(screen.getByTestId('products-next').getAttribute('href')).toBe(
+      '/studio/products?q=fox&cursor=c2',
+    );
+    expect(screen.getByTestId('products-first').getAttribute('href')).toBe(
+      '/studio/products?q=fox',
+    );
+  });
+
+  it('★ no store: its own state with the way to connect, no count or list', () => {
+    show({ read: { ok: true, index: index({ store: null, total: 0, items: [] }) } });
+    expect(screen.getByTestId('products-no-store')).toBeInTheDocument();
+    expect(screen.getByTestId('products-connect').getAttribute('href')).toBe(
+      '/studio/capabilities',
+    );
+    expect(screen.queryByTestId('products-count')).toBeNull();
+  });
+
+  it('★ a failed read is said, never "no products"', () => {
+    show({ read: { ok: false, reason: 'failed' } });
+    expect(screen.getByTestId('products-unread')).toHaveTextContent(
+      "We couldn't read the products",
+    );
+    expect(screen.queryByTestId('products-none')).toBeNull();
+    expect(screen.queryByTestId('products-no-store')).toBeNull();
+  });
+
+  it('never updated, and an empty copy', () => {
+    show({
+      updated: null,
+      read: { ok: true, index: index({ total: 0, items: [], lastSyncedAt: null }) },
+    });
+    expect(screen.getByTestId('products-updated')).toHaveTextContent(
+      "The copy hasn't been updated yet.",
+    );
+    expect(screen.getByTestId('products-none')).toBeInTheDocument();
+  });
+
+  it('Hebrew: the count and the store joined with a non-breaking hyphen', () => {
+    show({}, ADMIN, 'he');
+    expect(screen.getByTestId('products-count').textContent).toBe('2 מוצרים מ‑Shopify');
+  });
+});
+
+describe('★★ "Update now"', () => {
+  it('★ pressed: started, the button waits, and the page is read again until it settles', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    syncProducts.mockResolvedValue({ ok: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const { rerender } = show();
+    await user.click(screen.getByTestId('products-sync'));
+    expect(syncProducts).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('products-sync')).toBeDisabled();
+    expect(screen.getByTestId('products-sync-running')).toBeInTheDocument();
+    // The timer starts once the press's answer commits: two periods, not one.
+    await act(async () => {
+      vi.advanceTimersByTime(SYNC_POLL_MS + 10);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(SYNC_POLL_MS + 10);
+    });
+    expect(refresh).toHaveBeenCalled();
+    // The server's answer: done, a new end time. The button is back, the polling stops.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={{ knowledge: en }} timeZone="UTC">
+        <PermissionsProvider permissions={ADMIN as never} tenantId="t1">
+          <ProductsScreen
+            read={{
+              ok: true,
+              index: index({
+                sync: { state: 'idle', startedAt: null, finishedAt: '2026-12-07T10:05:00.000Z' },
+              }),
+            }}
+            q=""
+            cursor={null}
+            updated="7.12.2026, 10:05"
+          />
+        </PermissionsProvider>
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByTestId('products-sync')).toBeEnabled();
+    refresh.mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(SYNC_POLL_MS * 2);
+    });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('★ already running on the server: no button press possible, followed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    show({
+      read: {
+        ok: true,
+        index: index({ sync: { state: 'running', startedAt: null, finishedAt: null } }),
+      },
+    });
+    expect(screen.getByTestId('products-sync')).toBeDisabled();
+    await act(async () => {
+      vi.advanceTimersByTime(SYNC_POLL_MS + 10);
+    });
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('★ 429 running (someone else started it): followed like a start, no refusal said', async () => {
+    syncProducts.mockResolvedValue({ ok: false, reason: 'running' });
+    show();
+    await userEvent.click(screen.getByTestId('products-sync'));
+    expect(screen.getByTestId('products-sync-running')).toBeInTheDocument();
+    expect(screen.queryByTestId('products-sync-refused')).toBeNull();
+  });
+
+  it.each([
+    ['too_soon', 'You can update it again in a few minutes.'],
+    ['no_store', 'No store is connected'],
+    ['failed', "The update didn't start."],
+  ] as const)('refused %s: said, nothing followed', async (reason, text) => {
+    syncProducts.mockResolvedValue({ ok: false, reason });
+    show();
+    await userEvent.click(screen.getByTestId('products-sync'));
+    expect(screen.getByTestId('products-sync-refused')).toHaveTextContent(text);
+    expect(screen.getByTestId('products-sync')).toBeEnabled();
+    expect(screen.queryByTestId('products-sync-running')).toBeNull();
+  });
+
+  it('★ the last update failed: said under the button', () => {
+    show({
+      read: {
+        ok: true,
+        index: index({ sync: { state: 'failed', startedAt: null, finishedAt: null } }),
+      },
+    });
+    expect(screen.getByTestId('products-sync-failed')).toBeInTheDocument();
+  });
+
+  it('★ without ai:knowledge:write: no button, one line why', () => {
+    show({}, ['ai:knowledge:read']);
+    expect(screen.queryByTestId('products-sync')).toBeNull();
+    expect(screen.getByTestId('products-sync-read-only')).toBeInTheDocument();
+  });
+});
