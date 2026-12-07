@@ -12,7 +12,7 @@ import { ShopifyStartButton } from './ShopifyConnect';
 import { claimShopifyInstall, dismissShopifyPending, type ShopifyClaim } from './shopify-actions';
 import styles from './Capabilities.module.css';
 
-type Refusal = Extract<ShopifyClaim, { ok: false }>['reason'];
+export type Refusal = Extract<ShopifyClaim, { ok: false }>['reason'];
 
 /**
  * ★★ A STORE INSTALLED FROM SHOPIFY IS CLAIMED ON ANY PAGE (App Review
@@ -27,7 +27,14 @@ type Refusal = Extract<ShopifyClaim, { ok: false }>['reason'];
  * - `blocked`, and every refusal: its own sentence. An expired one offers
  *   Connect again (a real button to Shopify), never only words.
  */
-export function ShopifyClaimPrompt({ pending }: { readonly pending: PendingInstall }) {
+export function ShopifyClaimPrompt({
+  pending,
+  refused = null,
+}: {
+  readonly pending: PendingInstall;
+  /** A claim already refused (onboarding's own attach on return): its sentence, never "Connect <shop>?". */
+  readonly refused?: Refusal | null;
+}) {
   const t = useTranslations('capabilities.shopify.claim');
   const router = useRouter();
   const [outcome, setOutcome] = useState<
@@ -35,8 +42,9 @@ export function ShopifyClaimPrompt({ pending }: { readonly pending: PendingInsta
     | { readonly kind: 'dismissed' }
     | { readonly kind: 'refused'; readonly reason: Refusal }
     | null
-  >(null);
-  const [asking, setAsking] = useState(false);
+  >(refused && refused !== 'replace_required' ? { kind: 'refused', reason: refused } : null);
+  // Refused as a replace: Omer's question straight away, as a press would have opened it.
+  const [asking, setAsking] = useState(refused === 'replace_required');
   const [current, setCurrent] = useState<string | null>(pending.current?.shopDomain ?? null);
   const [isPending, startTransition] = useTransition();
   const shop = pending.shopDomain;

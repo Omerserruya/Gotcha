@@ -345,7 +345,11 @@
         "store_firewall_challenge": "{name}: חומת האש של החנות עצרה את GOTCHA לפני שהמפתחות נבדקו. כך מאפשרים לה לעבור."
       }
     },
-    "shopifyCoreFirst": "כדי לחבר חנות Shopify צריך קודם תוכנית GOTCHA Core פעילה. אפשר להמשיך בלי, ולחבר את Shopify ברגע ש‑GOTCHA Core תהיה פעילה."
+    "shopifyCoreFirst": "כדי לחבר חנות Shopify צריך קודם תוכנית GOTCHA Core פעילה. אפשר להמשיך בלי, ולחבר את Shopify ברגע ש‑GOTCHA Core תהיה פעילה.",
+    "attach": {
+      "working": "מחברים את {shop} לארגון…",
+      "done": "החנות {shop} מחוברת. ממשיכים לחיבור ערוצים…"
+    }
   },
   "channels": {
     "headline": "איפה הלקוחות שלכם כותבים.",

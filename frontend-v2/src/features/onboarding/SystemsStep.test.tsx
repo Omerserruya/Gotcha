@@ -60,6 +60,11 @@ vi.mock('@/features/capabilities/ShopifyClaimPrompt', () => ({
     />
   ),
 }));
+vi.mock('./ShopifyAttachOnReturn', () => ({
+  ShopifyAttachOnReturn: ({ pending }: { pending: { shopDomain: string } }) => (
+    <span data-testid="shopify-attach-on-return" data-shop={pending.shopDomain} />
+  ),
+}));
 vi.mock('@/features/capabilities/IntegrationLogo', () => ({ IntegrationLogo: () => null }));
 vi.mock('@/features/capabilities/WooFirewallHelp', () => ({
   WooFirewallHelp: () => <div data-testid="woo-firewall-help" />,
@@ -418,6 +423,70 @@ describe('★★ the way back to step 2 (flow=onboarding_systems): each return q
   it('★★ App Review 132211: a pending install is offered without pending=1 too', () => {
     back('', { shopifyClaim: claim('attach') });
     expect(screen.getByTestId('shopify-claim-prompt')).toHaveAttribute('data-action', 'attach');
+  });
+
+  describe('★★ a custom-app store back from Shopify is attached by itself (Omer 07.12)', () => {
+    const custom = { mode: 'custom_app_request', helpUrl: null, customAppRequest: null } as const;
+
+    it('★★ attach: attached on return, no "Connect <shop>?", and no second Install on the card', () => {
+      back('system=shopify&pending=1', {
+        suggestions,
+        shopifyClaim: claim('attach'),
+        shopify: custom,
+      });
+      expect(screen.getByTestId('shopify-attach-on-return')).toHaveAttribute(
+        'data-shop',
+        'avivco.myshopify.com',
+      );
+      expect(screen.queryByTestId('shopify-claim-prompt')).toBeNull();
+      expect(screen.queryByTestId('systems-connect-shopify')).toBeNull();
+      expect(screen.queryByTestId('launcher-shopify')).toBeNull();
+      // The card itself stays: what it gives, said.
+      expect(screen.getByTestId('systems-shopify')).toBeInTheDocument();
+    });
+
+    it('★ Shopify as a row under another system: no Install there either', () => {
+      back('system=shopify&pending=1', {
+        suggestions: integrationSuggestionsSchema.parse([
+          { slug: 'returngo', name: 'ReturnGO', reason: 'platform', connected: false },
+          { slug: 'shopify', name: 'Shopify', reason: 'detected_on_site', connected: false },
+        ]),
+        integrations: [integration('shopify'), integration('returngo')],
+        shopifyClaim: claim('attach'),
+        shopify: custom,
+      });
+      expect(screen.getByTestId('shopify-attach-on-return')).toBeInTheDocument();
+      expect(screen.queryByTestId('launcher-shopify')).toBeNull();
+      expect(screen.getByTestId('launcher-returngo')).toBeInTheDocument();
+    });
+
+    it("★★ replace: never by itself; Omer's question, through the prompt", () => {
+      back('system=shopify&pending=1', {
+        suggestions,
+        shopifyClaim: claim('replace'),
+        shopify: custom,
+      });
+      expect(screen.queryByTestId('shopify-attach-on-return')).toBeNull();
+      expect(screen.getByTestId('shopify-claim-prompt')).toHaveAttribute('data-action', 'replace');
+    });
+
+    it('★ the listed app: the prompt, as before (a store installed from Shopify asks)', () => {
+      back('system=shopify&pending=1', { suggestions, shopifyClaim: claim('attach') });
+      expect(screen.queryByTestId('shopify-attach-on-return')).toBeNull();
+      expect(screen.getByTestId('shopify-claim-prompt')).toBeInTheDocument();
+      expect(screen.getByTestId('launcher-shopify')).toBeInTheDocument();
+    });
+
+    it('★ preview: nothing is claimed', () => {
+      show({ shopifyClaim: claim('attach'), shopify: custom, preview: true });
+      expect(screen.queryByTestId('shopify-attach-on-return')).toBeNull();
+    });
+
+    it("★ nothing pending: the card's own way to connect", () => {
+      show({ shopifyClaim: null, shopify: custom });
+      expect(screen.queryByTestId('shopify-attach-on-return')).toBeNull();
+      expect(screen.getByTestId('launcher-shopify')).toBeInTheDocument();
+    });
   });
 
   it('★ pending with nothing to claim: said, never silence', () => {

@@ -345,7 +345,11 @@
         "store_firewall_challenge": "{name}: the store's firewall stopped GOTCHA before the keys were checked. Here's how to let it through."
       }
     },
-    "shopifyCoreFirst": "Connecting a Shopify store needs an active GOTCHA Core plan first. Continue without it, and connect Shopify once GOTCHA Core is active."
+    "shopifyCoreFirst": "Connecting a Shopify store needs an active GOTCHA Core plan first. Continue without it, and connect Shopify once GOTCHA Core is active.",
+    "attach": {
+      "working": "Connecting {shop} to this workspace…",
+      "done": "{shop} is connected. On to channels…"
+    }
   },
   "channels": {
     "headline": "Where your customers write.",

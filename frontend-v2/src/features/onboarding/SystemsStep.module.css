@@ -43,6 +43,17 @@
     color: var(--text-secondary);
   }
 
+  /* A custom-app store being attached on its return from Shopify: a status, no control. */
+  .attaching {
+    margin: 0;
+    padding: 14px 18px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 12px;
+    background-color: var(--panel-inset);
+    font-size: 13.5px;
+    color: var(--text-primary);
+  }
+
   .link {
     color: var(--text-secondary);
     text-underline-offset: 2px;
