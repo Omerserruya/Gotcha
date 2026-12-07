@@ -26,6 +26,11 @@ export async function coreAllowsShopifyConnect(tenantId: string): Promise<CoreSh
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { status: true } });
   if (!tenant) return { allowed: false, reason: "TENANT_NOT_FOUND", httpStatus: 404, body: null, tenantStatus: null };
   const facts = await tenantPlanGateFacts(tenantId);
+  // A workspace still in onboarding whose plan is already active (a console-created trial, 2026-12-07) may connect
+  // its store: connecting it is an onboarding step, and the plan, not the status, is what Core is about.
+  if ((tenant.status === "PENDING_ADMIN_SETUP" || tenant.status === "PENDING_ONBOARDING") && !facts.unknown && facts.active) {
+    return { allowed: true, reason: null, httpStatus: 200, body: null, tenantStatus: tenant.status };
+  }
   const decision = evaluateTenantAccess(tenant.status, "FULL_APPLICATION", facts.unknown ? undefined : facts);
   if (decision.allow) return { allowed: true, reason: null, httpStatus: 200, body: null, tenantStatus: tenant.status };
   return {
