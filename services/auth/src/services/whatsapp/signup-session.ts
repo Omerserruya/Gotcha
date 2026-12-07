@@ -50,6 +50,8 @@ export interface SignupSession {
   path: string;
   businessPortfolioId?: string;
   wabaIds?: string[];
+  /** Who started it. Checked by readCurrentSignupSession, so a session is resumed only by its own person. */
+  userId?: string;
 }
 
 export function signupSessionKey(tenantId: string, sessionId: string): string {
@@ -127,6 +129,26 @@ export async function readSignupSession(
   } catch {
     return null;
   }
+}
+
+/**
+ * The PERSON's live session, through their "current" pointer, for resuming the connect screen.
+ *
+ * Null when there is no user (the tenant-wide fallback pointer is never read here: it is not this
+ * person's), no pointer, an expired or replaced session, or a session recorded for someone else.
+ * Only reads: the 15-minute expiry is never extended.
+ */
+export async function readCurrentSignupSession(
+  tenantId: string,
+  userId?: string | null,
+): Promise<{ sessionId: string; session: SignupSession } | null> {
+  if (!tenantId || !userId) return null;
+  const sessionId = await getRedis().get(signupCurrentKey(tenantId, userId));
+  if (!sessionId) return null;
+  const session = await readSignupSession(tenantId, sessionId);
+  if (!session) return null;
+  if (session.userId && session.userId !== userId) return null;
+  return { sessionId, session };
 }
 
 /**

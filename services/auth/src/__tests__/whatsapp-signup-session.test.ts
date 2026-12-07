@@ -45,7 +45,7 @@ vi.mock("@chatcenter/shared", async () => {
     // Pass-through middleware: this suite is about the route's own behaviour,
     // and the auth gate has its own tests.
     authenticate: (req: any, _res: any, next: any) => {
-      req.user = { userId: "user_1" };
+      req.user = { userId: req.headers["x-test-user"] || "user_1" };
       next();
     },
     resolveTenant: (req: any, _res: any, next: any) => {
@@ -308,6 +308,81 @@ describe("POST /inspect", () => {
     expect(a).not.toBe(b);
     expect(await readSignupSession("tenant_a", a)).toBeNull();
     expect((await readSignupSession("tenant_a", b))?.path).toBe("business-app");
+  });
+});
+
+// ─── GET /inspect/current ────────────────────────────────────
+
+describe("GET /inspect/current (resume the connect screen, 2026-12-07)", () => {
+  const inspect = (tenant = "tenant_a", user = "user_1", code = "code_1") =>
+    request(app()).post("/api/channels/whatsapp/inspect").set("x-test-tenant", tenant).set("x-test-user", user).send({ code, path: "business-app" });
+  const current = (tenant = "tenant_a", user = "user_1") =>
+    request(app()).get("/api/channels/whatsapp/inspect/current").set("x-test-tenant", tenant).set("x-test-user", user);
+
+  it("returns the caller's own session: the same InspectResponse, no code spent, nothing written", async () => {
+    const first = await inspect();
+    const res = await current();
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("private, no-store");
+    expect(res.body.data.sessionId).toBe(first.body.data.sessionId);
+    expect(Object.keys(res.body.data).sort()).toEqual(Object.keys(first.body.data).sort());
+    expect(res.body.data).toMatchObject({ path: "business-app", candidates: [], outcome: { reason: "NO_CANDIDATES" } });
+    expect(state.exchangedCodes).toEqual(["code_1"]);
+    expect(state.writes).toEqual([]);
+  });
+
+  it("★ the response carries no token", async () => {
+    await inspect();
+    const body = JSON.stringify((await current()).body);
+    expect(body).not.toContain("token-for-code_1");
+    expect(body).not.toMatch(/accessToken|token/i);
+  });
+
+  it("★ another person in the same workspace gets 404", async () => {
+    await inspect("tenant_a", "user_alice");
+    const res = await current("tenant_a", "user_bob");
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe("SESSION_NOT_FOUND");
+  });
+
+  it("★ another workspace gets 404, even for the same user id", async () => {
+    await inspect("tenant_a", "user_1");
+    const res = await current("tenant_b", "user_1");
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe("SESSION_NOT_FOUND");
+  });
+
+  it("★ an expired session gets 404, whether the session or the pointer went first", async () => {
+    const first = await inspect();
+    redisStore.delete(signupSessionKey("tenant_a", first.body.data.sessionId));
+    expect((await current()).status).toBe(404);
+    redisStore.clear();
+    expect((await current()).status).toBe(404);
+  });
+
+  it("a session recorded for someone else is not resumed through a pointer to it", async () => {
+    const id = await startSignupSession("tenant_a", { accessToken: "tok", path: "new", userId: "user_alice" }, "user_alice");
+    redisStore.set("wa_signup_current:tenant_a:user_bob", id);
+    expect((await current("tenant_a", "user_bob")).status).toBe(404);
+  });
+
+  it("a relaunch replaces what is resumed; the read never extends the expiry", async () => {
+    await inspect("tenant_a", "user_1", "code_1");
+    const second = await inspect("tenant_a", "user_1", "code_2");
+    const sets: string[] = [];
+    const orig = redisStore.set.bind(redisStore);
+    (redisStore as any).set = (k: string, v: string) => { sets.push(k); return orig(k, v); };
+    const res = await current();
+    (redisStore as any).set = orig;
+    expect(res.body.data.sessionId).toBe(second.body.data.sessionId);
+    expect(sets).toEqual([]);
+  });
+
+  it("the tenant-wide fallback pointer is never read: no user, 404", async () => {
+    const { readCurrentSignupSession } = await import("../services/whatsapp/signup-session");
+    await startSignupSession("tenant_a", { accessToken: "tok", path: "new" });
+    expect(await readCurrentSignupSession("tenant_a", undefined)).toBeNull();
+    expect(await readCurrentSignupSession("tenant_a", "")).toBeNull();
   });
 });
 
