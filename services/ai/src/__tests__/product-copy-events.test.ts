@@ -21,7 +21,7 @@ beforeEach(() => { process.env.WOO_PRODUCT_WEBHOOKS = "on"; _setCopyColumnsReady
 afterEach(() => { delete process.env.WOO_PRODUCT_WEBHOOKS; _setCopyColumnsReady(null); });
 
 describe("ensureWooProductWebhooks", () => {
-  const db = () => ({ tenantIntegration: { update: vi.fn(async () => ({})) } });
+  const db = (): any => ({ tenantIntegration: { update: vi.fn(async (_q: any) => ({})) } });
 
   it("off unless WOO_PRODUCT_WEBHOOKS is on", async () => {
     delete process.env.WOO_PRODUCT_WEBHOOKS;
@@ -32,7 +32,7 @@ describe("ensureWooProductWebhooks", () => {
 
   it("registers the four topics to this store's own callback; the key's hash in config, the secret encrypted in credentials", async () => {
     let n = 0;
-    const request = vi.fn(async () => ({ id: ++n }));
+    const request: any = vi.fn(async () => ({ id: ++n }));
     const d = db();
     const keys = ["K".repeat(43), "S".repeat(43)];
     const out = await ensureWooProductWebhooks("t", { load: async () => conn() as any, request, db: d, base: "https://app.example", random: () => keys.shift()!, now: Date.parse("2026-12-07T10:00:00Z") });
@@ -48,7 +48,7 @@ describe("ensureWooProductWebhooks", () => {
   });
 
   it("★ a read-only key: no_permission recorded, no secret stored, retried only after a day", async () => {
-    const request = vi.fn(async () => { throw new Error("woocommerce_401: {\"code\":\"woocommerce_rest_cannot_create\"}"); });
+    const request: any = vi.fn(async () => { throw new Error("woocommerce_401: {\"code\":\"woocommerce_rest_cannot_create\"}"); });
     const d = db();
     expect(await ensureWooProductWebhooks("t", { load: async () => conn() as any, request, db: d, base: "https://app.example", now: 0 })).toBe("no_permission");
     const data = d.tenantIntegration.update.mock.calls[0][0].data;
@@ -65,7 +65,7 @@ describe("ensureWooProductWebhooks", () => {
     expect(await ensureWooProductWebhooks("t", { load: async () => conn({ productWebhooks: state }, { productWebhookSecret: "s" }) as any, request: quiet, db: db(), base: "https://app.example", now: 3600_000 })).toBe("active");
     expect(quiet).not.toHaveBeenCalled();
     let n = 20;
-    const request = vi.fn(async (_a: string, method: string) => (method === "GET" ? { status: "disabled" } : method === "POST" ? { id: ++n } : null));
+    const request: any = vi.fn(async (_a: string, method: string) => (method === "GET" ? { status: "disabled" } : method === "POST" ? { id: ++n } : null));
     expect(await ensureWooProductWebhooks("t", { load: async () => conn({ productWebhooks: state }, { productWebhookSecret: "s" }) as any, request, db: db(), base: "https://app.example", now: 2 * 86_400_000 })).toBe("registered");
     const methods = request.mock.calls.map((c: any) => `${c[1]} ${String(c[2]).replace("https://store.example/wp-json/wc/v3", "")}`);
     expect(methods.slice(0, 5)).toEqual(["GET /webhooks/7", "DELETE /webhooks/7?force=true", "DELETE /webhooks/8?force=true", "DELETE /webhooks/9?force=true", "DELETE /webhooks/10?force=true"]);
@@ -73,7 +73,7 @@ describe("ensureWooProductWebhooks", () => {
 
   it("a partial registration is rolled back and recorded as failed", async () => {
     let n = 0;
-    const request = vi.fn(async (_a: string, method: string) => { if (method === "POST" && ++n === 3) throw new Error("woocommerce_500: x"); return method === "POST" ? { id: n } : null; });
+    const request: any = vi.fn(async (_a: string, method: string) => { if (method === "POST" && ++n === 3) throw new Error("woocommerce_500: x"); return method === "POST" ? { id: n } : null; });
     const d = db();
     expect(await ensureWooProductWebhooks("t", { load: async () => conn() as any, request, db: d, base: "https://app.example" })).toBe("failed");
     expect(request.mock.calls.filter((c: any) => c[1] === "DELETE")).toHaveLength(3);
