@@ -26,6 +26,12 @@
  * absent = not read), which is also where go-live finds it when there was no employee yet. A later answer with
  * other text replaces the card's rule (or removes it); the same text is not read again and never adds it twice.
  *
+ * Filed by its words (2026-12-07, Smoovee dev walk): the same read names the text's topic. A correction whose topic
+ * is another category than the card's (a delivery-time instruction typed on the returns card) does not replace the
+ * card's knowledge: it is written as a document of its own (key fact:note:<cardId>, titled by its topic), and the
+ * card's knowledge stays as it was. A later on-topic answer on that card takes that document away. Topic unknown
+ * (no read, an error, "other") means the card's topic, as before.
+ *
  * effect.rule, always present:
  *   "created"  the answer's text is a rule and it is on the employee now (new, or already there from this card);
  *   "pending"  the text is a rule and there is no employee yet: go-live applies it;
@@ -62,7 +68,13 @@ export interface FactCard {
 }
 export interface FactEffect { knowledge: "written" | "removed" | "unchanged"; rule: "created" | "updated" | "none" | "pending" }
 export interface OwnerRule { type: "never" | "handover"; text: string }
-interface Stored { verdict: FactVerdict; text: string | null; at: string; card: FactCard; documentId?: string | null; rule?: OwnerRule | null }
+interface Stored {
+  verdict: FactVerdict; text: string | null; at: string; card: FactCard; documentId?: string | null; rule?: OwnerRule | null;
+  /** The text's topic as read with the rule (absent: not read). */
+  topic?: FactCategory | null;
+  /** Set when the answer was filed under its own topic instead of the card's. */
+  offTopic?: FactCategory | null;
+}
 
 export class FactAnswerRefused extends Error {
   constructor(readonly code: "TEXT_REQUIRED" | "TEXT_TOO_LONG" | "CARD_NOT_FOUND" | "ONBOARDING_DONE" | "VERDICT_INVALID" | "NOT_LEARNED", readonly status: number) {
@@ -268,25 +280,50 @@ const syncRule = (r: any): FactEffect["rule"] => (r?.employeeSync === "updated" 
 const asRule = (v: any): OwnerRule | null =>
   v && (v.type === "never" || v.type === "handover") && typeof v.text === "string" && v.text.trim() ? { type: v.type, text: v.text.trim() } : null;
 
+const asTopic = (v: unknown): FactCategory | null =>
+  typeof v === "string" && (FACT_CATEGORIES as readonly string[]).includes(v) ? (v as FactCategory) : null;
+
+/** Categories one card covers for another: a returns card answers about exchanges too. */
+const SAME_SUBJECT: FactCategory[][] = [["returns", "exchange"]];
+
+/** The topic a correction belongs under instead of the card's, or null when it is the card's own (or unknown). Pure. */
+export function offTopicOf(topic: FactCategory | null | undefined, cardCategory: FactCategory): FactCategory | null {
+  if (!topic || topic === "other" || cardCategory === "other" || topic === cardCategory) return null;
+  if (SAME_SUBJECT.some((g) => g.includes(topic) && g.includes(cardCategory))) return null;
+  return topic;
+}
+
+/**
+ * The answer's text read by the AI service: the rule in it, and its topic. Never throws.
+ * rule: what to keep on the saved answer (undefined when it could not be read: the next answer reads it again).
+ * The same text as last time is not read again.
+ */
+export async function readOwnerText(
+  tenantId: string,
+  input: { text: string; before: Stored | undefined; lang: () => Promise<string> },
+  ai: AiCall,
+): Promise<{ rule: OwnerRule | null | undefined; topic: FactCategory | null | undefined }> {
+  if (!input.text) return { rule: null, topic: null };
+  if (input.before?.text === input.text && input.before.rule !== undefined) {
+    return { rule: asRule(input.before.rule), topic: input.before.topic === undefined ? undefined : asTopic(input.before.topic) };
+  }
+  const r = await ai(tenantId, "POST", "/api/internal/onboarding/classify-rule", { text: input.text, language: await input.lang().catch(() => null) });
+  const v = r.ok ? r.body?.data : null;
+  if (!v || v.source === "error") return { rule: undefined, topic: undefined };
+  return { rule: v.isRule === true ? asRule(v.rule) : null, topic: v.source === "model" ? asTopic(v.topic) : null };
+}
+
 /**
  * The answer's text as a rule for the employee, through the AI service. Never throws.
- * rule: what to keep on the saved answer (undefined when it could not be read: the next answer reads it again).
  * applied: "created" when it is on the employee, "pending" when there is no employee yet, null otherwise.
  */
 export async function ownerRule(
   tenantId: string,
-  input: { text: string; before: Stored | undefined; lang: () => Promise<string> },
+  input: { text: string; before: Stored | undefined; lang: () => Promise<string>; read?: { rule: OwnerRule | null | undefined } },
   ai: AiCall,
 ): Promise<{ rule: OwnerRule | null | undefined; applied: "created" | "pending" | null }> {
   const previous = asRule(input.before?.rule);
-  let rule: OwnerRule | null | undefined;
-  if (!input.text) rule = null;
-  else if (input.before?.text === input.text && input.before.rule !== undefined) rule = previous;
-  else {
-    const r = await ai(tenantId, "POST", "/api/internal/onboarding/classify-rule", { text: input.text, language: await input.lang().catch(() => null) });
-    const v = r.ok ? r.body?.data : null;
-    rule = v && v.source !== "error" ? (v.isRule === true ? asRule(v.rule) : null) : undefined;
-  }
+  const rule = (input.read ?? (await readOwnerText(tenantId, input, ai))).rule;
   if (!rule && !previous) return { rule, applied: null };
   const w = await ai(tenantId, "POST", "/api/internal/onboarding/employee-rule", {
     ...(rule ? { rule } : {}),
@@ -330,7 +367,24 @@ export async function answerFactCard(
     }
   };
 
-  if (cardId.startsWith("policy:")) {
+  // The text is read first: the rule in it, and what it is about, which decides where a correction is filed.
+  const read = await readOwnerText(tenantId, { text, before, lang: () => scanLanguage(tenantId) }, ai);
+  const offTopic = verdict === "corrected" ? offTopicOf(read.topic, card.category) : null;
+  const noteKey = `fact:note:${cardId}`;
+  if (offTopic) {
+    // Filed by its words: its own document, the card's knowledge left as it was.
+    const lang = await scanLanguage(tenantId);
+    const kbId = await ensureWebsiteKb(tenantId);
+    const t = tr(lang);
+    await writeDoc(tenantId, kbId, { key: noteKey, title: t[offTopic] ?? t.other!, content: text, sourceUrl: null }, ai);
+    effect.knowledge = "written";
+  } else if (before?.offTopic) {
+    await removeDoc(tenantId, await ensureWebsiteKb(tenantId), noteKey, ai);
+  }
+
+  if (offTopic) {
+    // nothing more on the card's own knowledge
+  } else if (cardId.startsWith("policy:")) {
     const kind = cardId.slice(7);
     if (verdict === "rejected") {
       const r = await edit({ section: "policies", id: kind, remove: true });
@@ -391,7 +445,7 @@ export async function answerFactCard(
   }
 
   // The text as a rule for the employee, after the knowledge (a rule never stops a fact from being saved).
-  const owner = await ownerRule(tenantId, { text, before, lang: () => scanLanguage(tenantId) }, ai);
+  const owner = await ownerRule(tenantId, { text, before, lang: () => scanLanguage(tenantId), read }, ai);
   if (owner.applied) effect = { ...effect, rule: owner.applied };
 
   const at = new Date().toISOString();
@@ -399,6 +453,8 @@ export async function answerFactCard(
   await saveAnswer(tenantId, cardId, {
     verdict, text: text || null, at, card: shown, documentId: documentId ?? null,
     ...(owner.rule !== undefined ? { rule: owner.rule } : {}),
+    ...(read.topic !== undefined ? { topic: read.topic } : {}),
+    offTopic,
   });
   const after = (await readFactCards(tenantId, ai)).cards.find((c) => c.id === cardId) ?? { ...shown };
   return { card: { ...after, answer: { verdict, text: text || null, at } }, effect };
