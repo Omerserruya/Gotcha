@@ -29,6 +29,7 @@ import { z } from 'zod';
 
 import { inspectResponseSchema, type InspectResponse } from '@/api/contracts/whatsapp-connect';
 import { channelEndpoints } from '@/api/endpoints/registry';
+import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
 import { logger } from '@/observability/logger';
 import { signInIfSignedOut } from '@/api/client/signed-out';
@@ -87,6 +88,28 @@ export async function inspectNumbers(
   }
 }
 
+/**
+ * Where the person left off (Omer 07.12): the numbers their live signup
+ * session found, so a closed connect window opens at number selection again.
+ * Read-only - it spends no code and writes nothing. `null` when there is
+ * nothing to resume (404, the 15 minutes passed or a relaunch replaced it)
+ * or Meta could not be read (502): the normal start, which connects again.
+ */
+export async function resumeInspection(): Promise<InspectResponse | null> {
+  try {
+    return await serverApi().get({
+      endpoint: channelEndpoints.whatsappInspectCurrent(),
+      payload: inspectResponseSchema,
+    });
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    if (!(isApiError(cause) && cause.status === 404)) {
+      logger.warn('whatsapp.resume_inspection_failed', { cause });
+    }
+    return null;
+  }
+}
+
 /** Connect ONE number. Writes at Meta. */
 export async function connectNumber(
   sessionId: string,
@@ -107,6 +130,8 @@ export async function connectNumber(
   } catch (cause) {
     await signInIfSignedOut(cause);
     logger.warn('whatsapp.connect_failed', { cause });
+    // 410 SESSION_EXPIRED: the 15 minutes passed; only Meta's window starts it again.
+    if (isApiError(cause) && cause.status === 410) return { ok: false, message: 'expired' };
     return { ok: false, message: (cause as Error)?.message ?? 'connect_failed' };
   }
 }

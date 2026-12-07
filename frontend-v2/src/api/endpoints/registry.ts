@@ -754,6 +754,13 @@ export const channelEndpoints = {
    */
   whatsappInspect: () => endpoint('/api/channels/whatsapp/inspect'),
   /**
+   * The person's live signup session, read back (Backend 81971e404): the same
+   * body as `whatsappInspect`, candidates read fresh, never a token. 404
+   * SESSION_NOT_FOUND: nothing to resume (none, expired after 15 minutes,
+   * replaced). Spends nothing and does not extend the 15 minutes.
+   */
+  whatsappInspectCurrent: () => endpoint('/api/channels/whatsapp/inspect/current'),
+  /**
    * 13c's launch parameters for Meta's Embedded Signup - the server is the
    * single source (app id, config id, response type, extras); a guessed
    * config id is what once produced the wrong signup experience.
