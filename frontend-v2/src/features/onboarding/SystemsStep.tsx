@@ -8,12 +8,14 @@ import { isLaunchable } from '@/features/capabilities/ConnectFor';
 import { IntegrationLogo } from '@/features/capabilities/IntegrationLogo';
 import type { ShopifyAvailability } from '@/features/capabilities/load-capabilities';
 import type { PendingInstall } from '@/api/contracts/shopify-install';
+import { CUSTOM_APP_MODE } from '@/api/contracts/shopify-private-apps';
 import { ShopifyClaimPrompt } from '@/features/capabilities/ShopifyClaimPrompt';
 import { ShopifyBillingVerify, ShopifyPendingGone } from '@/features/capabilities/ShopifyConnect';
 
 import { connectKind, STORE_SYSTEMS } from './connect-kind';
 import shell from './Onboarding.module.css';
 import { stepHref } from './preview';
+import { ShopifyAttachOnReturn } from './ShopifyAttachOnReturn';
 import { StepLink } from './StepLink';
 import { SystemsConnect } from './SystemsConnect';
 import { CleanReturnQuery, SystemsLanding } from './SystemsLanding';
@@ -126,6 +128,13 @@ export function SystemsStep({
     ) : null;
   const landingShownBelow = returned !== null && shown.some((each) => each.slug === returned.slug);
   const shopifyRow = of('shopify');
+  /*
+   * A custom-app store back from Shopify is attached by itself and the step
+   * moves on (Omer 07.12): no "Connect <shop>?", and no second Install on the
+   * card while it happens. Only an attach: replacing a store always asks.
+   */
+  const attachOnReturn =
+    !preview && shopifyClaim?.action === 'attach' && shopify?.mode === CUSTOM_APP_MODE;
 
   const why = (suggestion: IntegrationSuggestion, name: string) =>
     suggestion.reason ? (
@@ -169,6 +178,7 @@ export function SystemsStep({
     const name = nameOf(suggestion.slug);
     const state = standing(suggestion);
     if (state === 'connected') return null;
+    if (attachOnReturn && suggestion.slug === 'shopify') return null;
     if (integration === null) {
       return (
         <p className={styles.note} data-testid={`systems-not-offered-${suggestion.slug}`}>
@@ -267,7 +277,7 @@ export function SystemsStep({
           </div>
         ) : null}
 
-        {state === 'connected' ? null : (
+        {state === 'connected' || (attachOnReturn && suggestion.slug === 'shopify') ? null : (
           <div className={styles.heroFoot}>
             {connectArea(suggestion, 'hero')}
             {integration !== null && !preview ? (
@@ -292,7 +302,9 @@ export function SystemsStep({
             needsReconnect={shopifyRow !== null && isConnected(shopifyRow)}
           />
         ) : null}
-        {shopifyClaim ? (
+        {shopifyClaim && attachOnReturn ? (
+          <ShopifyAttachOnReturn pending={shopifyClaim} />
+        ) : shopifyClaim ? (
           <ShopifyClaimPrompt pending={shopifyClaim} />
         ) : returned?.kind === 'pending' ? (
           <ShopifyPendingGone read helpUrl={shopify?.helpUrl ?? null} />

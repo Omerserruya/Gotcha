@@ -126,7 +126,9 @@ describe('★★ the press, and what went live', () => {
     fireEvent.change(screen.getByLabelText("Your employee's name"), { target: { value: ' Noa ' } });
     await press();
     expect(actions.goLive).toHaveBeenCalledWith(' Noa ');
-    expect(screen.getByTestId('go-live-done')).toHaveTextContent('Noa is live.');
+    expect(screen.getByTestId('go-live-celebrate')).toHaveTextContent(
+      /^Your employee is starting work$/,
+    );
     expect(screen.getByTestId('go-live-channel-c1')).toHaveTextContent(
       /^WhatsApp: Answering here$/,
     );
@@ -210,7 +212,10 @@ describe('★★ the press, and what went live', () => {
       'href',
       '/en/checkout/payment-required?ref=r1',
     );
-    expect(screen.getByTestId('go-live-done')).not.toHaveTextContent('Noa is live.');
+    // Not live yet: no celebration, and nothing to switch off.
+    expect(screen.queryByTestId('go-live-celebrate')).toBeNull();
+    expect(screen.queryByTestId('go-live-answers-now')).toBeNull();
+    expect(screen.queryByTestId('go-live-stop')).toBeNull();
     // "Answering here" would be false while unpaid.
     expect(screen.queryByTestId('go-live-channels')).toBeNull();
   });
@@ -232,7 +237,7 @@ describe('★★ the press, and what went live', () => {
     await press();
     expect(screen.queryByTestId('go-live-pay')).toBeNull();
     expect(screen.queryByTestId('go-live-awaiting-payment')).toBeNull();
-    expect(screen.getByTestId('go-live-done')).toHaveTextContent('Noa is live.');
+    expect(screen.getByTestId('go-live-celebrate')).toBeInTheDocument();
   });
 
   it('★ a press that rejects reads as failed, never hangs', async () => {
@@ -271,6 +276,95 @@ describe('★★ no test after the press (Omer 06.12: the questions before it ch
     expect(screen.getByTestId('go-live-finish')).toBeInTheDocument();
     expect(screen.queryByTestId('go-live-test')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /question/i })).toBeNull();
+  });
+});
+
+describe('★★ the moment it goes live (Omer 07.12)', () => {
+  it('★★ the title, then "answers by itself on the channels you connected:" and those channels, from the answer', async () => {
+    actions.goLive.mockResolvedValue({ ok: true, live: live() });
+    show();
+    await press();
+    expect(screen.getByRole('status')).toHaveTextContent(/^Your employee is starting work$/);
+    expect(screen.getByTestId('go-live-answers-now')).toHaveTextContent(
+      /^From now on it answers customers by itself on the channels you connected:$/,
+    );
+    // The channels are the press's answer, never a fixed list: only what is connected.
+    const items = screen.getByTestId('go-live-channels').querySelectorAll('li');
+    expect([...items].map((li) => li.textContent)).toEqual([
+      'WhatsApp: Answering here',
+      'Web chat: Waiting for install',
+    ]);
+  });
+
+  it('★★ one channel connected: only that one is named', async () => {
+    actions.goLive.mockResolvedValue({
+      ok: true,
+      live: live({
+        channels: [
+          { id: 'c9', type: 'INSTAGRAM', displayName: 'shop', routed: true, reach: 'live' },
+        ],
+      }),
+    });
+    show();
+    await press();
+    const items = screen.getByTestId('go-live-channels').querySelectorAll('li');
+    expect([...items].map((li) => li.textContent)).toEqual(['Instagram: Answering here']);
+  });
+
+  it('★ nothing connected: no "on the channels you connected:" over an empty list', async () => {
+    actions.goLive.mockResolvedValue({
+      ok: true,
+      live: live({ channels: [], warnings: ['no_channels'] }),
+    });
+    show();
+    await press();
+    expect(screen.getByTestId('go-live-celebrate')).toBeInTheDocument();
+    expect(screen.queryByTestId('go-live-answers-now')).toBeNull();
+    expect(screen.queryByTestId('go-live-channels')).toBeNull();
+    expect(screen.getByTestId('go-live-warning-no_channels')).toBeInTheDocument();
+  });
+
+  it('★★ it can be stopped: the line links to Automations', async () => {
+    actions.goLive.mockResolvedValue({ ok: true, live: live() });
+    show();
+    await press();
+    expect(screen.getByTestId('go-live-stop')).toHaveTextContent(
+      /^Want to stop it\? You can switch it off any time in Automations\.$/,
+    );
+    expect(screen.getByTestId('go-live-to-automations')).toHaveAttribute(
+      'href',
+      '/studio/automations',
+    );
+    expect(screen.getByTestId('go-live-to-automations')).toHaveTextContent(/^in Automations$/);
+  });
+
+  it("★★ Hebrew: Omer's words", async () => {
+    actions.goLive.mockResolvedValue({ ok: true, live: live() });
+    show({}, true);
+    await press();
+    expect(screen.getByTestId('go-live-celebrate')).toHaveTextContent(/^העובד שלכם מתחיל לעבוד$/);
+    expect(screen.getByTestId('go-live-answers-now')).toHaveTextContent(
+      /^מעכשיו הוא עונה בעצמו ללקוחות בערוצים שחיברתם:$/,
+    );
+    expect(screen.getByTestId('go-live-stop')).toHaveTextContent(
+      /^רוצים לעצור אותו\? אפשר לכבות בכל רגע באוטומציות\.$/,
+    );
+    expect(screen.getByTestId('go-live-to-automations')).toHaveTextContent(/^באוטומציות$/);
+  });
+
+  it("★★ a reload after go-live never celebrates again: only the press's answer does", () => {
+    show({ current: { name: 'Dana' } });
+    expect(screen.queryByTestId('go-live-celebrate')).toBeNull();
+    expect(screen.queryByTestId('go-live-stop')).toBeNull();
+  });
+
+  it('★ the confetti is decoration: hidden from assistive tech', async () => {
+    actions.goLive.mockResolvedValue({ ok: true, live: live() });
+    show();
+    await press();
+    const confetti = screen.getByTestId('go-live-celebrate').querySelector('[aria-hidden="true"]');
+    expect(confetti).not.toBeNull();
+    expect(confetti!.children.length).toBeGreaterThan(0);
   });
 });
 
