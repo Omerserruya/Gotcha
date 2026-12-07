@@ -27,6 +27,9 @@ describe("previous widget bundles stay served", () => {
     expect(script).toContain("const keep = new Set([chatName, siteName, ...previous.chat, ...previous.site]);");
     expect(script).toContain("!keep.has(f)");
     expect(script).toContain("a previous bundle an old bootstrap may still load is missing");
+    // The pin is outside the rotation, so no number of releases can push it out.
+    expect(script).toContain('chat: ["gotcha-shopify-chat.fd5d86cae08b.js"]');
+    expect(script).toContain("PINNED[kind]");
     expect(script).not.toMatch(/f !== chatName\) \|\|/);
   });
 });

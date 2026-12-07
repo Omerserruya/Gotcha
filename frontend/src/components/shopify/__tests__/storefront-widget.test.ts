@@ -905,7 +905,8 @@ describe("product card", () => {
   it("shows the sale badge and struck-through original price", async () => {
     const { shadow } = await cardHarness();
     expect(shadow.querySelector(".pr-was")).toBeTruthy();
-    expect(shadow.querySelector(".tag-sale")!.textContent).toBe("-20%");
+    // On the picture's corner since 03.12 (widget-async-parity.test.ts).
+    expect(shadow.querySelector(".card-off")!.textContent).toBe("20% off");
   });
 
   // Smoovee 2026-11-14 21:26: the store prices by rules at render time, its
@@ -924,7 +925,7 @@ describe("product card", () => {
     expect(site.getAttribute("href")).toBe(`https://${SHOP}/products/cloud-pro`);
     expect(shadow.querySelector(".card-pr .pr")).toBeNull();
     expect(shadow.querySelector(".pr-was")).toBeNull();
-    expect(shadow.querySelector(".tag-sale")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
     expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\$|120/);
   });
 
@@ -1620,12 +1621,12 @@ describe("welcome hero", () => {
     expect(v.preload).toBe("none");
   });
 
-  it("fades the cover into the widget over its last 96px, to design 7's #FBF8F3", async () => {
+  it("fades the cover into the widget over its last 96px, to the panel's own colour (--pbg)", async () => {
     const h = await boot({ messages: [], ux: hero() });
     expect(h.shadow.querySelector(".cv .cv-fd")).toBeTruthy();
     const sheet = (h.shadow.querySelector("style") as HTMLStyleElement).textContent ?? "";
     expect(sheet).toContain(".cv-fd{position:absolute;left:0;right:0;bottom:0;height:96px;");
-    expect(sheet).toContain("rgba(251,248,243,0) 0%,rgba(251,248,243,.85) 62%,#FBF8F3 100%");
+    expect(sheet).toContain("rgba(var(--pbg),0) 0%,rgba(var(--pbg),.85) 62%,rgb(var(--pbg)) 100%");
   });
 
   it("the disc carries the merchant's logo when there is one, and its wordmark if the logo fails", async () => {
@@ -1817,13 +1818,13 @@ describe("close button ergonomics", () => {
 describe("★★ design 7's panel (live widget L2)", () => {
   const sheetOf = (shadow: ShadowRoot) => (shadow.querySelector("style") as HTMLStyleElement).textContent ?? "";
 
-  it("400 × min(680), radius 22, 96px up and 22px in, on #FBF8F3 - whatever corner radius was configured", async () => {
+  it("400 × min(680), radius 22, 96px up and 22px in, on design 7's cream 55% toward white (Omer, 03.12) - whatever corner radius was configured", async () => {
     const h = await boot({ appearance: { cornerRadius: 8 } });
     const sheet = sheetOf(h.shadow);
     // 96px up and 22px in at the launcher's default place (--gotcha-*, 22px).
     expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);width:400px;");
     expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;");
-    expect(sheet).toContain(".panel[data-look='gotcha']{background:#FBF8F3;");
+    expect(sheet).toContain(".panel[data-look='gotcha']{--pbg:253,252,250;background:rgb(var(--pbg));");
   });
 
   it("the header: the brand's initial with the online dot, the name, and who answers", async () => {
@@ -2287,6 +2288,6 @@ describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-1
     pick(shadow, "Bamboo");
     expect(priceText(shadow)).toContain("154.05");
     expect(shadow.querySelector(".pr-was")!.textContent).toContain("237");
-    expect(priceText(shadow)).toContain("-35%");
+    expect(shadow.querySelector(".card-off")!.textContent).toBe("35% off");
   });
 });
