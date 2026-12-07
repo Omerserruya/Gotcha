@@ -75,7 +75,7 @@ export interface IndexRow {
   /** Written only where the copy columns exist. */
   copy?: ProductCopy & { copyHash: string };
 }
-export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot"> & { copyHash?: string | null };
+export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot"> & { copyHash?: string | null; currency?: string | null };
 
 /** One variant in the copy. Prices are the store's own strings; a sale counts only inside its window. */
 export interface CopyVariant {
@@ -128,7 +128,7 @@ export const prismaIndexDb: IndexDb = {
   async hashes(tenantId, storeKey) {
     const where = { tenantId, storeKey };
     const ready = await copyColumnsReady();
-    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true, ...(ready ? { copyHash: true } : {}) };
+    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true, ...(ready ? { copyHash: true, currency: true } : {}) };
     return delegate().findMany({ where, select });
   },
   async upsert(tenantId, storeKey, row) {
@@ -944,8 +944,9 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
     if (!docText) continue;
     const docHash = sha(docText);
     const priceSnapshot = priceOf(p), stockSnapshot = stockOf(p);
-    const copy = withCopy ? (() => { const c = productCopy(p, opts.currency ?? null); return { ...c, copyHash: sha(JSON.stringify(c)) }; })() : undefined;
     const had = existing.get(productId);
+    // A webhook brings no currency: the row's own is kept.
+    const copy = withCopy ? (() => { const c = productCopy(p, opts.currency ?? had?.currency ?? null); return { ...c, copyHash: sha(JSON.stringify(c)) }; })() : undefined;
     if (had && had.docHash === docHash) {
       res.unchanged++;
       if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot || (copy && had.copyHash !== undefined && had.copyHash !== copy.copyHash)) {
@@ -995,6 +996,16 @@ export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: s
   }
   const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false, currency: opts.currency ?? null });
   return r.embedded ? "embedded" : "unchanged";
+}
+
+/** The indexed products that hold this Shopify inventory item (an inventory_levels/update), in this store only. */
+export async function productIdsByInventoryItem(tenantId: string, storeKey: string, inventoryItemId: string): Promise<string[]> {
+  if (!/^\d{1,20}$/.test(String(inventoryItemId)) || !(await copyColumnsReady())) return [];
+  const rows: any[] = await (prisma as any).$queryRawUnsafe(
+    `SELECT product_id FROM product_index WHERE tenant_id = $1 AND store_key = $2 AND variants @> $3::jsonb LIMIT 5`,
+    tenantId, storeKey, JSON.stringify([{ inventoryItemId: String(inventoryItemId) }]),
+  );
+  return rows.map((r) => String(r.product_id));
 }
 
 export async function removeIndexedProduct(opts: { tenantId: string; storeKey: string; productId: string }): Promise<number> {

@@ -3717,6 +3717,14 @@ export async function readShopifyCatalogueForIndex(credentials: Record<string, a
   return { storeKey: `shopify:${shop}`, ...got, currency };
 }
 
+/** One shop's products by id, read now for the copy (a product webhook, 2026-12-07). Only active products come back. */
+export async function readShopifyProductsForIndex(credentials: Record<string, any>, config: Record<string, any>, ids: string[]): Promise<any[] | null> {
+  const token = credentials?.accessToken;
+  const shop = config?.shopDomain || credentials?.shopDomain;
+  if (!token || !shop) return null;
+  return shopifyProductsByIds({ token, base: `https://${shop}/admin/api/${apiVersion()}` }, ids);
+}
+
 /** These products read from the shop now (ids from the index), in the given order. One request per 25. */
 async function shopifyProductsByIds(ctx: Ctx, ids: string[]): Promise<any[]> {
   const clean = [...new Set(ids.map(String).filter((x) => /^\d{1,20}$/.test(x)))].slice(0, 50);

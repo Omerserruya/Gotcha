@@ -71,6 +71,7 @@ import unansweredQuestionRoutes from "./routes/unanswered-questions";
 import gdprInternalRoutes from "./routes/gdpr-internal";
 import automationActionsInternalRoutes from "./routes/automation-actions-internal";
 import konimboInternalRoutes from "./routes/konimbo-internal";
+import wooProductEventsInternalRoutes from "./routes/woo-product-events-internal";
 import onboardingRulesInternalRoutes from "./routes/onboarding-rules-internal";
 import { startKonimboSync } from "./services/konimbo-events.service";
 import { startWooCartPoller } from "./services/woo-cart-poller.service";
@@ -224,6 +225,7 @@ app.use("/api", unansweredQuestionRoutes);
 app.use("/api/gdpr-internal", gdprInternalRoutes);
 app.use("/api/internal/automation-actions", automationActionsInternalRoutes);
 app.use("/api/internal/konimbo", konimboInternalRoutes);
+app.use("/api/internal/woocommerce", wooProductEventsInternalRoutes);
 app.use("/api/internal/onboarding", onboardingRulesInternalRoutes);
 // Cart left behind on WooCommerce stores (no cart webhook exists): polls only
 // workspaces that have a live cart automation.

@@ -22,6 +22,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { assertPublicUrl, getRedis } from "@chatcenter/shared";
 import { orderPhoneSearchTerms } from "../../lib/order-phone-search";
 import { rememberListed, setStoreAllowedProducts, wooProductAllowed, wooStoreHasAllowList } from "./woo-listed-products";
+export { wooProductAllowed };
 export { recentlyListedWooProduct } from "./woo-listed-products";
 export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
@@ -2700,6 +2701,11 @@ async function wooRequest(authHeader: string, method: string, url: string, body?
     return out;
   }
   return wooRequestLive(authHeader, method, url, body);
+}
+
+/** One live store request outside any search's scope, for the product webhooks' registration and events (2026-12-07). */
+export function wooStoreRequest(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
+  return searchScope.exit(() => wooRequestLive(authHeader, method, url, body));
 }
 
 async function wooRequestLive(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
