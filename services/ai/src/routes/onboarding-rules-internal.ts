@@ -4,7 +4,8 @@
  * call lives here because new model calls belong only in this service. See services/onboarding-rule.service.ts.
  *
  * POST /api/internal/onboarding/classify-rule  { text, language? }
- *   200 { data: { isRule: boolean, rule?: { type: "never"|"handover", text }, source: "prefilter"|"model"|"error" } }
+ *   200 { data: { isRule: boolean, rule?: { type: "never"|"handover", text }, topic?: shipping|returns|exchange|hours|payments|warranty|sizes|contact|other|null,
+ *                 source: "prefilter"|"model"|"error" } }   (topic only from the model)
  *   Always 200 for a well-formed call: a failure is { isRule: false, source: "error" }.
  * POST /api/internal/onboarding/employee-rule  { rule?: { type, text }, replaces?: string }
  *   200 { data: { result: "created"|"exists"|"removed"|"unchanged"|"no_employee"|"full" } }

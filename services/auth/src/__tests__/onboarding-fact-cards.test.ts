@@ -19,6 +19,7 @@ const H = vi.hoisted(() => ({
   // The AI service's rule routes: which texts are rules, and the go-live employee's rules (null: no employee yet).
   rules: {} as Record<string, { type: string; text: string }>,
   classifyDown: false,
+  topics: {} as Record<string, string>,
   employeeRules: null as string[] | null,
 }));
 
@@ -50,7 +51,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
-import { answerFactCard, buildCards, readFactCards, FactAnswerRefused } from "../services/onboarding-discover/fact-cards";
+import { answerFactCard, buildCards, readFactCards, FactAnswerRefused, offTopicOf } from "../services/onboarding-discover/fact-cards";
 import type { AiCall } from "../services/onboarding-discover/learn";
 
 const ai: AiCall = async (_t, method, path, body: any) => {
@@ -70,7 +71,8 @@ const ai: AiCall = async (_t, method, path, body: any) => {
   if (path === "/api/internal/onboarding/classify-rule") {
     if (H.classifyDown) return { ok: true, status: 200, body: { data: { isRule: false, source: "error" } } };
     const rule = H.rules[body.text];
-    return { ok: true, status: 200, body: { data: rule ? { isRule: true, rule, source: "model" } : { isRule: false, source: "model" } } };
+    const topic = H.topics[body.text] ?? null;
+    return { ok: true, status: 200, body: { data: rule ? { isRule: true, rule, topic, source: "model" } : { isRule: false, topic, source: "model" } } };
   }
   if (path === "/api/internal/onboarding/employee-rule") {
     if (!H.employeeRules) return { ok: true, status: 200, body: { data: { result: "no_employee" } } };
@@ -102,7 +104,7 @@ const docOf = (key: string) => H.docs.find((d) => d.metadata?.dedupeKey === key)
 
 beforeEach(() => {
   H.kbs = []; H.docs = []; H.calls = []; H.job = null; H.imports = []; H.candidates = []; H.seq = 0; H.tenantStatus = "PENDING_ONBOARDING";
-  H.rules = {}; H.classifyDown = false; H.employeeRules = null;
+  H.rules = {}; H.classifyDown = false; H.employeeRules = null; H.topics = {};
   H.disc = {
     business: {}, brand: {}, communication: { contact: { hours: null } }, technology: { platform: { slug: "shopify" } },
     knowledge: { structured: { lang: "en", policies: [policy("shipping", "Delivery in 3 to 5 days.", { terms: { shipping: { times: "3-5 days", freeOver: 250 } } })] } },
@@ -290,5 +292,53 @@ describe("★ the owner's text as a rule for the employee", () => {
     expect("rule" in saved("policy:shipping")).toBe(false);
     H.classifyDown = false;
     expect((await answerFactCard("t1", "policy:shipping", { verdict: "corrected", text: TEXT }, ai)).effect.rule).toBe("created");
+  });
+});
+
+describe("★ an answer is filed by its words, not by the card it was typed on (Smoovee dev walk 2026-12-07)", () => {
+  const DELIVERY = "Don't promise an exact arrival date. If asked, say standard shipping is up to 5 business days and refer them to customer service.";
+  const saved = (id: string) => H.disc.knowledge.factAnswers[id];
+  beforeEach(() => {
+    H.disc.knowledge.structured.policies.push(policy("returns", "Returns within 14 days with the receipt."));
+  });
+
+  it("a delivery instruction typed on the returns card: its own shipping document, the returns policy untouched, the rule on the employee", async () => {
+    H.employeeRules = [];
+    H.rules[DELIVERY] = { type: "never", text: DELIVERY };
+    H.topics[DELIVERY] = "shipping";
+    const r = await answerFactCard("t1", "policy:returns", { verdict: "corrected", text: DELIVERY }, ai);
+    expect(r.effect).toEqual({ knowledge: "written", rule: "created" });
+    const note = docOf("fact:note:policy:returns")!;
+    expect(note).toMatchObject({ title: "Shipping", content: DELIVERY });
+    expect(H.disc.knowledge.structured.policies.find((p: any) => p.kind === "returns").summary).toBe("Returns within 14 days with the receipt.");
+    expect(H.employeeRules).toEqual([DELIVERY]);
+    expect(saved("policy:returns")).toMatchObject({ topic: "shipping", offTopic: "shipping", rule: { type: "never", text: DELIVERY } });
+  });
+
+  it("a later answer about returns goes to the returns policy and takes the shipping note away", async () => {
+    H.rules[DELIVERY] = { type: "never", text: DELIVERY };
+    H.topics[DELIVERY] = "shipping";
+    await answerFactCard("t1", "policy:returns", { verdict: "corrected", text: DELIVERY }, ai);
+    H.topics["Returns within 30 days."] = "returns";
+    await answerFactCard("t1", "policy:returns", { verdict: "corrected", text: "Returns within 30 days." }, ai);
+    expect(docOf("fact:note:policy:returns")).toBeUndefined();
+    expect(H.disc.knowledge.structured.policies.find((p: any) => p.kind === "returns").summary).toBe("Returns within 30 days.");
+    expect(saved("policy:returns").offTopic).toBeNull();
+  });
+
+  it("topic unknown (no read, other, or the AI service down): filed under the card, as before", async () => {
+    H.classifyDown = true;
+    await answerFactCard("t1", "policy:returns", { verdict: "corrected", text: DELIVERY }, ai);
+    expect(docOf("fact:note:policy:returns")).toBeUndefined();
+    expect(H.disc.knowledge.structured.policies.find((p: any) => p.kind === "returns").summary).toBe(DELIVERY);
+  });
+
+  it("the rule for off-topic: same card, same family, other and unknown are on-topic", () => {
+    expect(offTopicOf("shipping", "returns")).toBe("shipping");
+    expect(offTopicOf("exchange", "returns")).toBeNull();
+    expect(offTopicOf("returns", "returns")).toBeNull();
+    expect(offTopicOf("other", "returns")).toBeNull();
+    expect(offTopicOf(null, "returns")).toBeNull();
+    expect(offTopicOf("shipping", "other")).toBeNull();
   });
 });
