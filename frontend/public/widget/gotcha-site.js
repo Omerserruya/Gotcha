@@ -1,6 +1,9 @@
 /**
  * GOTCHA website chat - everything the code snippet draws.
  *
+ * Build stamp 2026-12-03b: a new hash only. The edge cached a 404 for
+ * the previous name (9699ee20124f) before it was deployed.
+ *
  * Loaded by chatcenter-widget.js through widget-manifest.json under a
  * content-hashed name (gotcha-site.<hash>.js), so a CDN or a browser that
  * pinned the loader under its fixed name still picks up a new bubble,
@@ -400,6 +403,9 @@ window.__gotchaSiteMount = function (opts) {
           err.status = res.status;
           // A refusal's own data (the phone hand-off's 409 carries the code link).
           err.data = json.data;
+          // And the whole body, as the Shopify bootstrap keeps it: the image
+          // upload's 413 says its `max` and its 404 `error: "session"` at the top.
+          err.body = json;
           throw err;
         }
         return json;
@@ -443,6 +449,12 @@ window.__gotchaSiteMount = function (opts) {
         createdAt: m.createdAt || m.timestamp || new Date().toISOString(),
         // Product cards (W9b): the same shape as the storefront's.
         commerce: m.commerce || (m.metadata && m.metadata.commerce) || null,
+        // An image either way (visitor images, 02.12): the bundle checks the url.
+        mediaUrl: typeof m.mediaUrl === "string" ? m.mediaUrl : null,
+        // A bot message's quick replies (03.12): the bundle checks each one.
+        quickReplies: Array.isArray(m.quickReplies)
+          ? m.quickReplies
+          : m.metadata && Array.isArray(m.metadata.quickReplies) ? m.metadata.quickReplies : null,
       };
     });
   }
@@ -461,6 +473,10 @@ window.__gotchaSiteMount = function (opts) {
         // ({ data: [...], conversation: { isHandedOver } }). Only an explicit
         // true is "with a person"; an older answer reads as today.
         messages.handedOver = !!(res && res.conversation && res.conversation.isHandedOver === true);
+        // Whether a bot answers this conversation (Backend ai 72b121289); passed
+        // on only when the server says it, so an older answer changes nothing.
+        var ai = res && res.conversation && res.conversation.aiReplies;
+        if (typeof ai === "boolean") messages.aiReplies = ai;
         return messages;
       })
       .catch(function () { return []; });
@@ -492,6 +508,8 @@ window.__gotchaSiteMount = function (opts) {
               conversationId: d.sessionId,
               status: "OPEN",
               isHandedOver: d.isHandedOver === true || messages.handedOver === true,
+              // The read's word is the newer one; /init's when the read had none.
+              aiReplies: typeof messages.aiReplies === "boolean" ? messages.aiReplies : typeof d.aiReplies === "boolean" ? d.aiReplies : undefined,
               messages: messages,
             },
           };
@@ -511,6 +529,19 @@ window.__gotchaSiteMount = function (opts) {
       });
     }
 
+    // Similar items (03.12): the server posts them into the conversation as a
+    // product message and answers with it, read here like any other message.
+    if (path === "/products/similar") {
+      return post(API_PATH + "/products/similar", {
+        sessionId: store.get("conversation"),
+        sessionToken: store.get("token"),
+        productId: body && body.productId,
+      }).then(function (res) {
+        var d = (res && res.data) || {};
+        return { data: { message: d.message ? normalizeMessages([d.message])[0] : null, products: d.products || [] } };
+      });
+    }
+
     // The merchant's texts in the visitor's language (W10).
     if (path === "/texts") {
       return post(API_PATH + "/texts", { widgetId: WIDGET_ID, locale: body && body.locale });
@@ -522,6 +553,9 @@ window.__gotchaSiteMount = function (opts) {
         sessionToken: store.get("token"),
         visitorId: visitorId(),
         body: body && body.body,
+        // A visitor's image: the url /upload gave for this conversation.
+        mediaUrl: (body && body.mediaUrl) || undefined,
+        messageType: (body && body.messageType) || undefined,
         // The page this message was written on (read now: a site can change
         // page without reloading the widget).
         context: pageContext(),
@@ -556,7 +590,7 @@ window.__gotchaSiteMount = function (opts) {
       return Promise.resolve({ data: { messages: [] } });
     }
     return loadMessages(conversationId).then(function (messages) {
-      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, messages: messages } };
+      return { data: { conversationId: conversationId, isHandedOver: messages.handedOver === true, aiReplies: messages.aiReplies, messages: messages } };
     });
   }
 
@@ -730,7 +764,18 @@ window.__gotchaSiteMount = function (opts) {
           sessionToken: store.get("token"),
           locale: opts && opts.locale,
           text: opts && opts.text,
+          // "handover": the in-chat button after a hand-over (02.12).
+          reason: (opts && opts.reason) || undefined,
         }).then(function (res) { return (res && res.data) || {}; });
+      },
+      // Visitor images (02.12): multipart to /upload with this visitor's proof.
+      // Errors keep the route's status and body (413 carries `max`).
+      upload: function (file) {
+        var form = new FormData();
+        form.append("file", file);
+        form.append("sessionId", store.get("conversation") || "");
+        form.append("sessionToken", store.get("token") || "");
+        return request(API_PATH + "/upload", { method: "POST", body: form, credentials: "omit" });
       },
       // "phone" mode (2026-11-22): the visitor's number; the business's own
       // number writes to them in this same conversation. Errors keep the

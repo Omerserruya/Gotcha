@@ -127,6 +127,7 @@ export async function CreditsSection({ credits }: { readonly credits: CreditSumm
     <div
       className={styles.credits}
       data-testid="credits"
+      data-tour="billing-credits"
       data-consumption={trustworthy ? 'shown' : 'withheld'}
     >
       <p className={styles.creditsHead}>

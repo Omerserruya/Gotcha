@@ -1,0 +1,8 @@
+/* Fills the avatar it sits in: that circle keeps its size, shape and place. */
+.face {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}

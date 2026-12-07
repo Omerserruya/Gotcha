@@ -290,6 +290,84 @@ describe('★★ Edited - what ran, and what was asked', () => {
   });
 });
 
+describe('★★ a refusal is not a failure - a rate limit never asks for a reconnect (&soul, 2026-12-07)', () => {
+  const row = (fields: Record<string, number>) =>
+    toolUsageSchema.parse({ toolName: 'shopify.get_order', ...fields });
+
+  it('only refusals (the service’s own rate limit): no failure, no repair link', async () => {
+    const handled = handledToday(
+      [
+        row({
+          executionCount: 30,
+          successCount: 18,
+          refusedCount: 12,
+          erroredCount: 0,
+          unclassifiedFailureCount: 0,
+        }),
+      ],
+      [],
+      NOW,
+    );
+    expect(handled).toMatchObject({ total: 18, failed: 0, failingSystems: [] });
+    render(await HandledCard({ handled }));
+    expect(screen.queryByTestId('handled-failed')).toBeNull();
+    expect(screen.queryByRole('link', { name: /reconnect/i })).toBeNull();
+    expect(screen.getByTestId('handled-total')).toHaveTextContent('18');
+  });
+
+  it('errors and unclassified failures count; the refusals beside them do not', () => {
+    const handled = handledToday(
+      [
+        row({
+          executionCount: 34,
+          successCount: 18,
+          refusedCount: 12,
+          erroredCount: 3,
+          unclassifiedFailureCount: 1,
+        }),
+      ],
+      [],
+      NOW,
+    );
+    expect(handled).toMatchObject({ failed: 4, failingSystems: ['shopify'] });
+  });
+
+  it('errors alone, the unclassified count not sent: the errors', () => {
+    const handled = handledToday(
+      [row({ executionCount: 20, successCount: 10, refusedCount: 8, erroredCount: 2 })],
+      [],
+      NOW,
+    );
+    expect(handled).toMatchObject({ failed: 2, failingSystems: ['shopify'] });
+  });
+
+  it('a service that sends no erroredCount: every run neither a success nor a refusal', () => {
+    const handled = handledToday(
+      [row({ executionCount: 20, successCount: 5, refusedCount: 12 })],
+      [],
+      NOW,
+    );
+    expect(handled).toMatchObject({ failed: 3, failingSystems: ['shopify'] });
+  });
+
+  it('only refusals on a system: that system is not named as failing', () => {
+    const handled = handledToday(
+      [
+        row({ executionCount: 9, successCount: 0, refusedCount: 9, erroredCount: 0 }),
+        toolUsageSchema.parse({
+          toolName: 'hubspot.find_contact',
+          executionCount: 2,
+          successCount: 0,
+          erroredCount: 2,
+        }),
+      ],
+      [],
+      NOW,
+    );
+    expect(handled).toMatchObject({ failed: 2, failingSystems: ['hubspot'] });
+  });
+});
+
 describe('★★ "nothing ran" never hides a broken connection', () => {
   it('failures today: counted, the system named, the repair linked', async () => {
     const handled = handledToday(

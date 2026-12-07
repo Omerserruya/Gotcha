@@ -138,7 +138,10 @@ describe('★★ a whole page on its way: its own title or frame, then the GOTCH
     const { default: Loading } = await import('./customers/loading');
     await show(<Loading />);
     expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument();
-    expect(screen.getByTestId('customer-search-input')).toBeInTheDocument();
+    // Still, server-only copies: a loading file's client chunks carry no CSP nonce.
+    expect(screen.getByRole('searchbox', { name: 'Find someone' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add a customer' })).toBeDisabled();
+    expect(screen.queryByTestId('customer-search-input')).toBeNull();
     expectLoaderIn('customers-loading');
   });
 

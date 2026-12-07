@@ -1,6 +1,8 @@
 import { Router, Request, Response } from "express";
 import { contactLabel } from "../lib/contact-label";
-import { conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
+import { OutboundError, reachFor, reachForAddress, searchPeople, startOutbound, type StartInput } from "../services/outbound-start.service";
+import { contactTagRefs, setContactTag } from "../services/tag.service";
+import { sendTagError } from "../lib/tag-http";
 import {
   prisma,
   authenticate,
@@ -8,7 +10,6 @@ import {
   requireActiveTenant,
   requirePermissionOrRole,
   requireRole,
-  outgoingMessageQueue,
   searchLeads as crmSearchLeads,
   searchContacts as crmSearchContacts,
   getConnectedCrm,
@@ -111,136 +112,73 @@ router.get("/", async (req: Request, res: Response) => {
   }
 });
 
-// POST /initiate-conversation - must be before /:id to avoid conflict
-router.post("/initiate-conversation", async (req: Request, res: Response) => {
-  try {
-    const { contactId, externalId, channel, channelAccountId, body, messageType, templateId, variables } = req.body;
+// ─── Outbound to one customer (Omer's roadmap 1, 2026-12-06) ───
+// All three before /:id. The send rules live in outbound-start.service.
 
-    if (!channelAccountId) {
-      res.status(400).json({ error: "channelAccountId is required" });
-      return;
-    }
-    if (!body) {
-      res.status(400).json({ error: "body is required" });
-      return;
-    }
-    if (!contactId && !(externalId && channel)) {
-      res.status(400).json({ error: "contactId or (externalId + channel) is required" });
-      return;
-    }
-    if (messageType === "template" && !templateId) {
-      res.status(400).json({ error: "templateId is required when messageType is 'template'" });
-      return;
-    }
-
-    // Resolve the contact
-    let contact;
-    if (contactId) {
-      contact = await prisma.contact.findFirst({
-        where: { id: contactId, tenantId: req.tenantId! },
-      });
-    } else {
-      contact = await prisma.contact.findFirst({
-        where: { tenantId: req.tenantId!, channel: channel as any, externalId: externalId as string },
-      });
-    }
-
-    if (!contact) {
-      res.status(404).json({ error: "Contact not found" });
-      return;
-    }
-
-    // Find existing OPEN conversation or create a new one
-    // With two numbers on the channel, the conversation of the number this
-    // message goes out from (prod GOTCHA 2026-11-16); never the other number's.
-    const accountScope = await conversationAccountScope(prisma as any, { tenantId: req.tenantId!, channel: contact.channel, channelAccountId });
-    let conversation = await prisma.conversation.findFirst({
-      where: {
-        tenantId: req.tenantId!,
-        customerExternalId: contact.externalId,
-        channel: contact.channel,
-        ...accountScope,
-        status: "OPEN",
-      },
-    });
-
-    if (!conversation) {
-      conversation = await prisma.conversation.create({
-        data: {
-          tenantId: req.tenantId!,
-          channel: contact.channel,
-          channelAccountId,
-          customerExternalId: contact.externalId,
-          customerName: contact.displayName,
-          assignedAgentId: req.user!.userId,
-          status: "OPEN",
-          lastMessageAt: new Date(),
-        },
-      });
-    } else if (!conversation.assignedAgentId) {
-      conversation = await prisma.conversation.update({
-        where: { id: conversation.id },
-        data: { assignedAgentId: req.user!.userId },
-      });
-    }
-
-    // Create the outbound message with PENDING status
-    const message = await prisma.message.create({
-      data: {
-        tenantId: req.tenantId!,
-        conversationId: conversation.id,
-        direction: "OUTBOUND",
-        body,
-        messageType: messageType || "text",
-        status: "PENDING",
-        senderName: req.user!.email,
-      },
-    });
-
-    // Resolve template data when sending a template message (required for
-    // WhatsApp first-contact outside the 24h service window).
-    let templateData: any = {};
-    if (messageType === "template" && templateId) {
-      const tmpl = await prisma.messageTemplate.findFirst({
-        where: { id: templateId, tenantId: req.tenantId! },
-      });
-      if (!tmpl) {
-        res.status(404).json({ error: "Template not found" });
-        return;
-      }
-      const varEntries = variables && typeof variables === "object" ? Object.entries(variables) : [];
-      const ordered = varEntries
-        .map(([k, v]) => ({ idx: parseInt(k, 10), value: String(v ?? "") }))
-        .filter((e) => !Number.isNaN(e.idx))
-        .sort((a, b) => a.idx - b.idx);
-      templateData = {
-        templateName: tmpl.name,
-        templateLanguage: tmpl.language || "en",
-        templateComponents: ordered.length
-          ? [{ type: "body", parameters: ordered.map((e) => ({ type: "text", text: e.value })) }]
-          : [],
-      };
-    }
-
-    // Enqueue to outgoingMessageQueue
-    await outgoingMessageQueue.add("send", {
-      tenantId: req.tenantId!,
-      conversationId: conversation.id,
-      channel: contact.channel,
-      channelAccountId,
-      recipientExternalId: contact.externalId,
-      body,
-      messageType: messageType || "text",
-      senderName: req.user!.email,
-      messageId: message.id,
-      ...templateData,
-    }, { attempts: 3, backoff: { type: "exponential", delay: 1000 } });
-
-    res.status(201).json({ data: { conversation, message } });
-  } catch (err) {
-    console.error("Initiate conversation error:", err);
-    res.status(500).json({ error: "Failed to initiate conversation" });
+function sendOutboundError(res: Response, err: unknown, fallback: string): void {
+  if (err instanceof OutboundError) {
+    res.status(err.status).json({ error: (err.extra.error as string) ?? err.code, code: err.code, ...Object.fromEntries(Object.entries(err.extra).filter(([k]) => k !== "error")) });
+    return;
   }
+  console.error(`${fallback}:`, (err as any)?.message ?? err);
+  res.status(500).json({ error: fallback, code: "OUTBOUND_FAILED" });
+}
+
+// GET /search?q=&limit=&cursor= - the tenant's own contacts, folded by person, for the compose's "to" field.
+router.get("/search", async (req: Request, res: Response) => {
+  try {
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    const limit = Number.parseInt(String(req.query.limit ?? "20"), 10) || 20;
+    const cursor = typeof req.query.cursor === "string" ? req.query.cursor : null;
+    res.json(await searchPeople(req.tenantId!, q, limit, cursor));
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to search contacts");
+  }
+});
+
+// GET /:id/reach - where this person can be written to now, and what may be sent there.
+router.get("/:id/reach", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    res.json({ data: await reachFor(req.tenantId!, String(req.params.id)) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to read where the contact can be reached");
+  }
+});
+
+// GET /reach-for-address?channelAccountId=&address= - a typed customer (no contact yet, or found by address): one
+// option, the shape /:id/reach gives. Declared before /:id.
+router.get("/reach-for-address", async (req: Request, res: Response) => {
+  try {
+    const channelAccountId = typeof req.query.channelAccountId === "string" ? req.query.channelAccountId : "";
+    const address = typeof req.query.address === "string" ? req.query.address : "";
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ data: await reachForAddress(req.tenantId!, channelAccountId, address) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to read what may be sent");
+  }
+});
+
+// POST /initiate-conversation - a person writes to one customer: new conversation (human-owned) or the open one.
+router.post("/initiate-conversation", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const user = req.user as any;
+    const out = await startOutbound(req.tenantId!, { userId: user.userId, email: user.email, isInternal: user.isInternal, support: user.support }, (req.body ?? {}) as StartInput);
+    res.status(out.replayed ? 200 : 201).json({ data: { conversation: out.conversation, message: out.message }, ...(out.replayed ? { replayed: true } : {}) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to initiate conversation");
+  }
+});
+
+// Tags on a customer (2026-12-06): one tag per call; also written to the legacy string list.
+router.post("/:id/tags/:tagId", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setContactTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), true) } });
+  } catch (err) { sendTagError(res, err, "Failed to tag the contact"); }
+});
+router.delete("/:id/tags/:tagId", requirePermissionOrRole("conversation:messages:reply", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    res.json({ data: { tags: await setContactTag(req.tenantId!, req.user!.userId, String(req.params.id), String(req.params.tagId), false) } });
+  } catch (err) { sendTagError(res, err, "Failed to untag the contact"); }
 });
 
 // GET /:id - Get single contact with conversation history count per channel
@@ -403,13 +341,15 @@ router.post("/segment", async (req: Request, res: Response) => {
       // personId]) and @@index([mergedIntoId])) and neither was ever selected
       // or queried. personId is what lets one human on WhatsApp and Instagram
       // collapse to one row instead of two.
-      select: { id: true, externalId: true, displayName: true, channel: true, phone: true, email: true, tags: true, lastInteractionAt: true, source: true, personId: true, mergedIntoId: true },
+      select: { id: true, externalId: true, displayName: true, channel: true, phone: true, email: true, avatarUrl: true, tags: true, lastInteractionAt: true, source: true, personId: true, mergedIntoId: true },
       orderBy: { lastSeenAt: "desc" },
     });
 
     // displayLabel: what to call each row, never a raw Instagram/Messenger id
     // (lib/contact-label.ts).
-    res.json({ data: contacts.map((c) => ({ ...c, displayLabel: contactLabel(c) })), total: count });
+    // Each row's tags (2026-12-06); the legacy string `tags` stays. Decoration: on failure, none.
+    const refs = await contactTagRefs(req.tenantId!, contacts.map((c) => c.id)).catch(() => new Map());
+    res.json({ data: contacts.map((c) => ({ ...c, displayLabel: contactLabel(c), tagRefs: refs.get(c.id) ?? [] })), total: count });
   } catch (err) {
     console.error("Segment query error:", err);
     res.status(500).json({ error: "Failed to query contacts" });

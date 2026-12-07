@@ -4,6 +4,12 @@ import { useEffect } from 'react';
 
 /** How close to the end counts as the end, in px. */
 const AT_END = 4;
+/** How often a window React has not hydrated yet is looked at again. */
+const RETRY_MS = 250;
+
+/** React has hydrated (or rendered) this element: it carries React's own key. */
+const hydrated = (el: HTMLElement) =>
+  Object.keys(el).some((key) => key.startsWith('__reactFiber$'));
 
 /**
  * ★★ A WINDOW THAT HAS MORE SAYS SO (Omer on a 14", 2026-10-07).
@@ -16,10 +22,17 @@ const AT_END = 4;
  * stylesheet fades that edge. Scrolled to the end, the fade goes.
  *
  * Draws nothing. One per app shell.
+ *
+ * ★ ONLY A WINDOW REACT HAS HYDRATED (dev 06.12, a hydration mismatch on `data-more`): a
+ *   streamed section's HTML is in the page before React hydrates it, and an attribute written
+ *   on it then is one React did not render. Until it is hydrated it waits, looked at again
+ *   every `RETRY_MS`.
  */
 export function ScrollFades() {
   useEffect(() => {
     const known = new Set<HTMLElement>();
+    const waiting = new Set<HTMLElement>();
+    let retry = 0;
 
     const update = (el: HTMLElement) => {
       const more = el.scrollHeight - el.scrollTop - el.clientHeight > AT_END;
@@ -32,9 +45,26 @@ export function ScrollFades() {
       for (const el of [root, ...root.querySelectorAll('*')]) {
         if (!(el instanceof HTMLElement) || known.has(el)) continue;
         const overflow = getComputedStyle(el).overflowY;
-        if (overflow === 'auto' || overflow === 'scroll') known.add(el);
+        if (overflow !== 'auto' && overflow !== 'scroll') continue;
+        if (hydrated(el)) known.add(el);
+        else waiting.add(el);
       }
+      if (waiting.size > 0 && !retry) retry = window.setTimeout(again, RETRY_MS);
     };
+
+    /** The windows that were waiting for React: those hydrated now join, the rest wait on. */
+    function again() {
+      retry = 0;
+      for (const el of waiting) {
+        if (!el.isConnected) waiting.delete(el);
+        else if (hydrated(el)) {
+          waiting.delete(el);
+          known.add(el);
+          update(el);
+        }
+      }
+      if (waiting.size > 0) retry = window.setTimeout(again, RETRY_MS);
+    }
 
     const updateAll = () => {
       for (const el of known) {
@@ -76,6 +106,7 @@ export function ScrollFades() {
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     return () => {
       cancelAnimationFrame(frame);
+      window.clearTimeout(retry);
       document.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', onResize);
       watch.disconnect();

@@ -307,6 +307,8 @@ export const SETTINGS_SECTIONS: readonly NavigationChild[] = [
     href: '/settings/systems',
     permission: PERMISSIONS.businessSystems.connections.read,
   },
+  // The workspace's tags (2026-12-06): everyone may look; ADMIN changes them (the page says so).
+  { id: 'tags', labelKey: 'settings.tags', href: '/settings/tags' },
   { id: 'notifications', labelKey: 'settings.notifications', href: '/settings/notifications' },
   { id: 'security', labelKey: 'settings.security', href: '/settings/security' },
   { id: 'billing', labelKey: 'settings.billing', href: '/settings/billing' },
@@ -418,3 +420,32 @@ export const CONSOLE_SECTIONS: readonly NavigationChild[] = [
   { id: 'tools', labelKey: 'sections.tools', href: '/system/tools' },
   { id: 'ai-failures', labelKey: 'sections.aiFailures', href: '/system/ai-failures' },
 ];
+
+/**
+ * ★★ THE KEY A PAGE NEEDS, BY ITS PATH - the rail's own gate, applied to a typed URL (dev 06.12:
+ *   an AGENT opened /settings/channels and /studio/knowledge by URL; the rail hid both, the pages
+ *   drew "could not load" over a 403).
+ *
+ * The most specific destination the path is under decides; one with no key of its own takes its
+ * parent's, as the rail does by drawing a child only under its parent. `undefined`: nothing gates
+ * it (Home, the console, a path no destination names).
+ */
+export function permissionForPath(pathname: string): PermissionString | undefined {
+  const entries: { href: string; permission?: PermissionString }[] = [];
+  const add = (parent: { permission?: PermissionString }, children: readonly NavigationChild[]) => {
+    for (const child of children) {
+      if (child.href)
+        entries.push({ href: child.href, permission: child.permission ?? parent.permission });
+    }
+  };
+  for (const item of PRIMARY_NAVIGATION) {
+    entries.push({ href: item.href, permission: item.permission });
+    add(item, item.children ?? []);
+  }
+  entries.push({ href: SETTINGS_NAVIGATION.href, permission: SETTINGS_NAVIGATION.permission });
+  add(SETTINGS_NAVIGATION, SETTINGS_SECTIONS);
+  const match = entries
+    .filter((entry) => under(pathname, entry.href))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+  return match?.permission;
+}

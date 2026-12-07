@@ -8,7 +8,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { Readable } from "stream";
-import { deliverProductVideo, videoDelivery, type DeliveryDeps, type VideoRef } from "../services/product-video-delivery";
+import { deliverProductVideo, videoDelivery, videoLine, type DeliveryDeps, type VideoRef } from "../services/product-video-delivery";
 
 const V = (o: Partial<VideoRef> = {}): VideoRef => ({ fileId: "f_abcdef", name: "חרדון.mp4", size: 5_000_000, mimeType: "video/mp4", md5: "m1", productId: "1", productTitle: "חרדון מזוקן", ...o });
 const OLD = "11111111-1111-1111-1111-111111111111.mp4";
@@ -67,12 +67,12 @@ describe("delivery", () => {
     expect(updates[0]).toMatchObject({ externalMessageId: "wamid.1", status: "SENT" });
     expect(reports.at(-1)).toMatchObject({ added: { fileId: "f_abcdef", bytes: 2000 }, evicted: [OLD] });
   });
-  it("WhatsApp, over 16 MB: a text with a 7-day signed link", async () => {
+  it("WhatsApp, over 16 MB: the fixed too-large line with a 7-day signed link", async () => {
     const adapter = { sendMediaMessage: vi.fn(), sendTextMessage: vi.fn(async () => "wamid.2") };
     expect(await deliverProductVideo(IN("WHATSAPP", V({ size: 30 * 1024 ** 2 })), deps({}, adapter))).toBe("link");
     expect(adapter.sendMediaMessage).not.toHaveBeenCalled();
     const text = (adapter.sendTextMessage.mock.calls[0] as any[])[3] as string;
-    expect(text).toMatch(/^חרדון מזוקן\nhttps:\/\/api\.example\.com\/api\/media\/s\//);
+    expect(text).toMatch(/^הסרטון כבד מדי לשליחה כאן, אפשר לצפות בו בקישור: https:\/\/api\.example\.com\/api\/media\/s\//);
     const exp = Number(/exp=(\d+)/.exec(text)![1]);
     expect(exp - Date.now() / 1000).toBeGreaterThan(6 * 24 * 3600);
   });
@@ -100,5 +100,42 @@ describe("delivery", () => {
     expect(rows).toHaveLength(0);
     const bad = deps({ content: async () => { throw new Error("video content 502"); } });
     expect(await deliverProductVideo(IN("WEBCHAT"), bad)).toBe("skipped");
+  });
+});
+
+describe("the business's link after the video (v2, 2026-12-06: keys video.followup_link and video.too_large_link)", () => {
+  const LINK = "https://shop.example/guide";
+  it("the lines: Hebrew as approved; English (no approved wording yet) is the link alone", () => {
+    expect(videoLine("video.followup_link", "he", LINK)).toBe(`לפרטים נוספים: ${LINK}`);
+    expect(videoLine("video.too_large_link", null, LINK)).toBe(`הסרטון כבד מדי לשליחה כאן, אפשר לצפות בו בקישור: ${LINK}`);
+    expect(videoLine("video.followup_link", "en", LINK)).toBe(LINK);
+  });
+  it("WhatsApp: the video first, then the link line, each its own row", async () => {
+    const order: string[] = [];
+    const adapter = { sendMediaMessage: vi.fn(async () => { order.push("video"); return "wamid.1"; }), sendTextMessage: vi.fn(async (_c, _a, _r, body: string) => { order.push(body); return "wamid.2"; }) };
+    expect(await deliverProductVideo(IN("WHATSAPP", V({ link: LINK, locale: "he", productId: null, productTitle: null })), deps({}, adapter))).toBe("native");
+    expect(order).toEqual(["video", `לפרטים נוספים: ${LINK}`]);
+    expect(rows.map((r) => r.messageType)).toEqual(["video", "text"]);
+    expect(rows[1]).toMatchObject({ direction: "OUTBOUND", body: `לפרטים נוספים: ${LINK}` });
+  });
+  it("too large: the too-large line, then the business's link", async () => {
+    const adapter = { sendMediaMessage: vi.fn(), sendTextMessage: vi.fn(async () => "wamid.3") };
+    await deliverProductVideo(IN("WHATSAPP", V({ size: 30 * 1024 ** 2, link: LINK })), deps({}, adapter));
+    const texts = adapter.sendTextMessage.mock.calls.map((c: any[]) => c[3]);
+    expect(texts[0]).toMatch(/^הסרטון כבד מדי/);
+    expect(texts[1]).toBe(`לפרטים נוספים: ${LINK}`);
+  });
+  it("a video the provider refused: no link line", async () => {
+    const adapter = { sendMediaMessage: vi.fn(async () => null), sendTextMessage: vi.fn(async () => "x") };
+    await deliverProductVideo(IN("WHATSAPP", V({ link: LINK })), deps({}, adapter));
+    expect(adapter.sendTextMessage).not.toHaveBeenCalled();
+    expect(rows.map((r) => r.messageType)).toEqual(["video"]);
+  });
+  it("the site chat: the video row, then the link row; no link set, no line", async () => {
+    await deliverProductVideo(IN("WEBCHAT", V({ link: LINK })), deps({}, null, null));
+    expect(rows.map((r) => [r.messageType, r.body])).toEqual([["video", "חרדון מזוקן"], ["text", `לפרטים נוספים: ${LINK}`]]);
+    rows = [];
+    await deliverProductVideo(IN("WEBCHAT"), deps({}, null, null));
+    expect(rows.map((r) => r.messageType)).toEqual(["video"]);
   });
 });

@@ -474,7 +474,12 @@ describe('⚠⚠ the rows were not clickable, on the screen whose job is clickin
      */
     render(await ConversationList({ rows: queue(), cap: 10, now: NOW, hasMore: false }));
 
-    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    // The rule is about the rows: the header's "New message" pen is a button and is no row.
+    const list = screen.getAllByRole('list')[0]!;
+    expect(within(list).queryAllByRole('button')).toHaveLength(0);
+    expect(rowLinks().length).toBeGreaterThan(0);
+    // …and that list is the one holding them.
+    for (const row of rowLinks()) expect(list.contains(row)).toBe(true);
     for (const row of rowLinks()) {
       expect(row.tagName).toBe('A');
     }

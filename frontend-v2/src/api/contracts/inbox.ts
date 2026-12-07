@@ -134,6 +134,16 @@ export const conversationRowSchema = z.object({
    */
   customerName: z.string().nullable().default(null),
   /**
+   * The customer's profile photo (Instagram / Messenger, captured by the incoming worker). A Meta CDN link that
+   * expires after days, so it is a hint: the avatar falls back to the initials when it does not load.
+   */
+  customerAvatarUrl: z.string().nullable().catch(null).default(null),
+  /**
+   * The conversation's tags, `TagRef[]` { id, name, color, archived } (Backend 2026-12-06). Read with `tagsOf`
+   * (features/mobile/tags); absent before the route ships.
+   */
+  tags: z.unknown().optional().catch(undefined),
+  /**
    * The handle this conversation arrived on - a phone number on WhatsApp, a
    * PSID on Messenger. Required on the model, so nullable only for a route
    * that does not send it.
@@ -331,12 +341,20 @@ export function channelAccountName(row: {
  * `handledBy` and `lastMessageDirection` no longer fail a row at all; this is
  * the net for the next field nobody has thought of yet.
  */
-export const conversationRowsSchema = z.array(z.unknown()).transform((rows) =>
-  rows.flatMap((row): ConversationRow[] => {
+/*
+ * ★ ONE ROW PER CONVERSATION (dev 06.12: "two children with the same key"). A page can carry the
+ *   same conversation twice (a join on the route's side); the first stands, the rest are dropped,
+ *   so the list never draws a conversation twice and React keys stay unique.
+ */
+export const conversationRowsSchema = z.array(z.unknown()).transform((rows) => {
+  const seen = new Set<string>();
+  return rows.flatMap((row): ConversationRow[] => {
     const parsed = conversationRowSchema.safeParse(row);
-    return parsed.success ? [parsed.data] : [];
-  }),
-);
+    if (!parsed.success || seen.has(parsed.data.id)) return [];
+    seen.add(parsed.data.id);
+    return [parsed.data];
+  });
+});
 
 /* ── The customer-service window (B7) ────────────────────────────────────── */
 

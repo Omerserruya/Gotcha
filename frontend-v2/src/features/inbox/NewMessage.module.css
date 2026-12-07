@@ -1,0 +1,225 @@
+@layer features {
+  /* The queue header's pen: the size of the count beside it, quiet until hovered. */
+  .trigger {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    flex: none;
+    border: 0;
+    border-radius: var(--radius-chip);
+    background: transparent;
+    color: var(--text-subtle);
+    cursor: pointer;
+  }
+
+  .trigger:hover {
+    background-color: var(--panel-inset);
+    color: var(--text-primary);
+  }
+
+  .trigger:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  /* The queue header's end: the count, then the pen. */
+  .headEnd {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    flex: none;
+  }
+
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-16);
+    margin-block-start: var(--space-16);
+    line-height: normal;
+  }
+
+  .step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+    min-inline-size: 0;
+  }
+
+  .stepLabel,
+  .label,
+  .chosenLabel {
+    margin: 0;
+    font-size: var(--font-size-label);
+    color: var(--text-subtle);
+  }
+
+  .people,
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .person,
+  .option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+    inline-size: 100%;
+    padding: var(--space-8) var(--space-10);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-item);
+    background-color: var(--panel-field);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .person[data-static] {
+    border-color: transparent;
+    background: transparent;
+    padding-inline: 0;
+    cursor: default;
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .person:hover:not([data-static]),
+  .option:hover:not(:disabled) {
+    border-color: var(--border-default);
+  }
+
+  .option {
+    align-items: flex-start;
+  }
+
+  .option[aria-pressed='true'] {
+    border-color: var(--border-focus);
+    border-width: var(--border-width-thick);
+  }
+
+  .option:disabled {
+    cursor: not-allowed;
+    background-color: var(--panel-well);
+  }
+
+  .option:disabled:not([data-can]) .optionName {
+    color: var(--text-muted);
+  }
+
+  .avatar {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 30px;
+    block-size: 30px;
+    flex: none;
+    border-radius: var(--radius-round);
+    background-color: var(--panel-inset);
+    color: var(--text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .personText,
+  .optionText {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .personName,
+  .optionName {
+    font-weight: var(--font-weight-semibold);
+    overflow-wrap: anywhere;
+  }
+
+  .personLine,
+  .optionLine,
+  .optionStatus {
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+    overflow-wrap: anywhere;
+  }
+
+  .marks {
+    display: inline-flex;
+    gap: var(--space-4);
+    flex: none;
+  }
+
+  .chosen {
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+  }
+
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+  }
+
+  /* "Start a new email thread": a checkbox and its two lines. */
+  .threadChoice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-8);
+  }
+
+  .threadChoice label {
+    cursor: pointer;
+  }
+
+  .threadChoice input {
+    margin-block-start: 3px;
+    accent-color: var(--text-primary);
+  }
+
+  .threadChoice > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .threadTitle {
+    font-size: var(--font-size-body-sm);
+    color: var(--text-primary);
+  }
+
+  .threadHint {
+    font-size: var(--font-size-label);
+    color: var(--text-subtle);
+  }
+
+  .body {
+    inline-size: 100%;
+    min-block-size: 120px;
+    resize: vertical;
+    background-color: var(--panel-field);
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: var(--radius-control);
+    padding: var(--space-12) 15px;
+    color: var(--text-primary);
+    font: inherit;
+    line-height: 1.5;
+  }
+
+  .body:focus {
+    outline: none;
+    border-color: var(--border-focus);
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-8);
+    margin-block-start: var(--space-4);
+  }
+}

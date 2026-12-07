@@ -16,6 +16,8 @@ import {
 import { initials } from './initials';
 import { quoteOf } from './media';
 import { QueueMenu } from './QueueMenu';
+import { NewMessage } from './NewMessage';
+import newMessage from './NewMessage.module.css';
 import { QueueRowLink } from './QueueRowLink';
 import { slaTargetFor, type SlaClock } from './sla-clock';
 import { SlaMark } from './SlaMark';
@@ -39,6 +41,11 @@ import {
 } from './inbox-views';
 import { relevanceTag } from './relevance';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerFace } from './CustomerFace';
+import { QueueTagBar } from '@/features/tags/QueueTagBar';
+import { liveTagsOf, RowTags } from '@/features/tags/RowTags';
+import { TagFilters } from '@/features/tags/TagFilters';
+import type { Tag } from '@/features/tags/tag';
 
 /**
  * Screen 02's queue.
@@ -90,7 +97,16 @@ export async function ConversationList({
   clear = null,
   sla = null,
   chips = FALLBACK_FILTER_CHIPS,
+  tags = null,
+  tag = null,
 }: {
+  /**
+   * The workspace's conversation tags (Backend feat/tags), for the chip row, the rows and the select mode's
+   * picker; `null` - the route is not there or the read failed - draws none of it.
+   */
+  readonly tags?: readonly Tag[] | null;
+  /** The tag in force (`?tagIds=`), or none. */
+  readonly tag?: string | null;
   /** The filter row's chips: the channels this workspace has (I2). */
   readonly chips?: readonly FilterChip[];
   /** The response target the rows are timed by (W2); `null` - none known, no marks. */
@@ -195,6 +211,8 @@ export async function ConversationList({
    * names into `inbox` keeps one set of words for one set of things.
    */
   const channelNames = await getTranslations('channels');
+  /* Every link in the list keeps the tag in force, as it keeps the channel. */
+  const query = (state: Parameters<typeof inboxQuery>[0]) => inboxQuery({ ...state, tag });
 
   if (rows === null) {
     return (
@@ -266,7 +284,7 @@ export async function ConversationList({
           <QueueRowLink
             href={{
               pathname: '/inbox',
-              query: inboxQuery({ view, channel, period, unread, c: conversation.id }),
+              query: query({ view, channel, period, unread, c: conversation.id }),
             }}
             className={styles.queueRow}
             data-testid={testid}
@@ -327,7 +345,10 @@ export async function ConversationList({
                 className={styles.avatar}
                 data-settled={conversation.status === 'CLOSED' ? '' : undefined}
               >
-                {initials(conversation.customerName)}
+                <CustomerFace
+                  url={conversation.customerAvatarUrl}
+                  initials={initials(conversation.customerName)}
+                />
               </span>
               {/*
                 ★★ THE BRAND'S OWN MARK (Omer, 2026-10-11), labelled: the badge
@@ -462,6 +483,16 @@ export async function ConversationList({
               </span>
 
               <span className={styles.rowTags}>
+                {(() => {
+                  const live = liveTagsOf(conversation.tags);
+                  return (
+                    <RowTags
+                      tags={live}
+                      id={conversation.id}
+                      more={live.length > 1 ? t('tags.more', { count: live.length - 1 }) : null}
+                    />
+                  );
+                })()}
                 {(() => {
                   const target = slaTargetFor(conversation, sla);
                   return target ? (
@@ -599,7 +630,7 @@ export async function ConversationList({
   };
 
   return (
-    <div className={styles.queue} data-testid="conversation-list">
+    <div className={styles.queue} data-testid="conversation-list" data-tour="inbox-list">
       {/*
         ════════════════════════════════════════════════════════════════════
         ★★ THE PANEL'S OWN HEADER. 02: `padding:14px 18px`, a bottom hairline,
@@ -625,16 +656,20 @@ export async function ConversationList({
             route's total when it sends one; the page's count when the page is
             all there is; otherwise what is shown, and that more follow.
           */}
-          <span
-            className={styles.queueCount}
-            data-testid="queue-count"
-            data-partial={viewTotal === undefined && hasMore ? '' : undefined}
-          >
-            {viewTotal !== undefined
-              ? viewTotal
-              : hasMore
-                ? t('queue.shownMore', { count: rows?.length ?? 0 })
-                : (rows?.length ?? 0)}
+          <span className={newMessage.headEnd}>
+            <span
+              className={styles.queueCount}
+              data-testid="queue-count"
+              data-partial={viewTotal === undefined && hasMore ? '' : undefined}
+            >
+              {viewTotal !== undefined
+                ? viewTotal
+                : hasMore
+                  ? t('queue.shownMore', { count: rows?.length ?? 0 })
+                  : (rows?.length ?? 0)}
+            </span>
+            {/* Writing to one customer (Backend 8a8adeefc): a person's press, then a sheet. */}
+            <NewMessage />
           </span>
         </div>
 
@@ -656,11 +691,12 @@ export async function ConversationList({
           className={styles.queueFilters}
           aria-label={t('queue.filter.label')}
           data-testid="queue-filters"
+          data-tour="inbox-filters"
         >
           <Link
             href={{
               pathname: '/inbox',
-              query: inboxQuery({ view, channel: null, period, unread }),
+              query: query({ view, channel: null, period, unread }),
             }}
             prefetch={false}
             className={styles.filterAll}
@@ -679,7 +715,7 @@ export async function ConversationList({
                 key={filter}
                 href={{
                   pathname: '/inbox',
-                  query: inboxQuery({ view, channel: filter, period, unread }),
+                  query: query({ view, channel: filter, period, unread }),
                 }}
                 prefetch={false}
                 className={styles.filterChannel}
@@ -700,7 +736,7 @@ export async function ConversationList({
           <Link
             href={{
               pathname: '/inbox',
-              query: inboxQuery({ view, channel, period, unread: !unread }),
+              query: query({ view, channel, period, unread: !unread }),
             }}
             prefetch={false}
             className={styles.filterAll}
@@ -710,6 +746,20 @@ export async function ConversationList({
             {t('queue.filter.unread')}
           </Link>
         </nav>
+        {/* The workspace's tags (Backend feat/tags): one at a time, kept with everything else in the address. */}
+        {tags ? (
+          <TagFilters
+            tags={tags}
+            active={tag}
+            label={t('tags.filter')}
+            hrefFor={(next) => ({
+              pathname: '/inbox',
+              query: inboxQuery({ view, channel, period, unread, tag: next }),
+            })}
+          />
+        ) : null}
+        {/* Select mode and "תיוג": one tag on many conversations. */}
+        {tags ? <QueueTagBar tags={tags} /> : null}
         {/*
           The period the list is narrowed to (an assistant's source links here,
           "Conversations in September") - said, with the way out of it. The ×
@@ -719,7 +769,7 @@ export async function ConversationList({
           <Link
             href={{
               pathname: '/inbox',
-              query: inboxQuery({ view, channel, period: null, unread }),
+              query: query({ view, channel, period: null, unread }),
             }}
             prefetch={false}
             className={styles.periodChip}
@@ -786,7 +836,7 @@ export async function ConversationList({
               <div className={styles.clearHead} data-testid="queue-empty-unread">
                 <p className={styles.clearTitle}>{t('queue.filter.emptyUnread.title')}</p>
                 <Link
-                  href={{ pathname: '/inbox', query: inboxQuery({ view, channel, period }) }}
+                  href={{ pathname: '/inbox', query: query({ view, channel, period }) }}
                   prefetch={false}
                   className={styles.emptyWayOut}
                   data-testid="queue-empty-unread-way-out"
@@ -834,8 +884,8 @@ export async function ConversationList({
                     pathname: '/inbox',
                     query:
                       channel !== null
-                        ? inboxQuery({ view, channel: null, period, unread })
-                        : inboxQuery({ view, channel, period: null, unread }),
+                        ? query({ view, channel: null, period, unread })
+                        : query({ view, channel, period: null, unread }),
                   }}
                   prefetch={false}
                   className={styles.emptyWayOut}

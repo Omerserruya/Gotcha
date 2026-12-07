@@ -170,7 +170,7 @@ export async function ChannelList({
           ) : null}
         </section>
       ) : null}
-      <ul className={styles.list} data-testid="channel-list">
+      <ul className={styles.list} data-testid="channel-list" data-tour="channels-list">
         {rows.map((row) => {
           if (row.kind === 'widget') {
             return (
@@ -390,6 +390,7 @@ function WidgetListRow({
       // The whole row opens the widget's settings.
       className={`${styles.row} ${rowLink.row}`}
       data-testid="channel-widget"
+      data-tour="channels-website"
       data-kind="widget"
       data-troubled={troubled ? 'yes' : 'no'}
     >

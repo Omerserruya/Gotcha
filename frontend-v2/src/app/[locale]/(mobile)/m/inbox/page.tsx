@@ -22,6 +22,9 @@ import { MobileConversationList } from '@/features/mobile/inbox/MobileConversati
 import { searchQuery } from '@/features/mobile/inbox/inbox-search';
 import { MobileInboxSearch } from '@/features/mobile/inbox/MobileInboxSearch';
 import ui from '@/features/mobile/mobile-ui.module.css';
+import { loadConversationTags } from '@/features/tags/load-tags';
+import { MobileTagChips } from '@/features/mobile/tags/MobileTagChips';
+import { tagParam, withTag } from '@/features/tags/tag';
 import { Link, redirect } from '@/i18n/navigation';
 import { MobileBar } from '@/shell/mobile/MobileBar';
 import { MobileViewCount } from '@/shell/mobile/MobileViewCount';
@@ -48,19 +51,28 @@ export default async function Page({
     readonly cursor?: string;
     readonly channel?: string;
     readonly q?: string;
+    readonly tagIds?: string;
   }>;
 }) {
   const t = await getTranslations('mobile');
   const nav = await getTranslations('navigation');
   const channelNames = await getTranslations('channels');
-  const { view: rawView, cursor, channel: rawChannel, q: rawQ } = await searchParams;
+  const {
+    view: rawView,
+    cursor,
+    channel: rawChannel,
+    q: rawQ,
+    tagIds: rawTag,
+  } = await searchParams;
+  const tagId = tagParam(rawTag);
+  const tagKeep: Record<string, string> = tagId === null ? {} : { tagIds: tagId, tagMode: 'any' };
   const relevance = inboxRelevanceOn();
   const askedView = parseInboxView(rawView, relevance);
   const explicit = rawView === askedView;
   const channels = parseChannelFilters(rawChannel);
   const channelParam = channels.join(',');
   const q = searchQuery(rawQ ?? '');
-  const [data, chips] = await Promise.all([
+  const [data, chips, tags] = await Promise.all([
     loadInbox(
       undefined,
       cursor,
@@ -69,9 +81,10 @@ export default async function Page({
       null,
       explicit,
       q === '' ? null : q,
-      withRelevance(phoneViewQuery, relevance),
+      withTag(withRelevance(phoneViewQuery, relevance), tagId),
     ),
     loadFilterChips(channels),
+    loadConversationTags(),
   ]);
   /*
    * One person: a named queue, "mine" or "active" is "Open", as on the
@@ -86,6 +99,7 @@ export default async function Page({
           view: solo,
           ...(channelParam === '' ? {} : { channel: channelParam }),
           ...(q === '' ? {} : { q }),
+          ...tagKeep,
         },
       },
       locale: await getLocale(),
@@ -94,9 +108,19 @@ export default async function Page({
   const view = shownView(askedView, explicit, data.meId !== null, data.soleHuman);
   const now = new Date();
 
-  const keepFilter = { view, ...(q === '' ? {} : { q }) };
-  const keepSearch = { view, ...(channelParam === '' ? {} : { channel: channelParam }) };
+  const keepFilter = { view, ...(q === '' ? {} : { q }), ...tagKeep };
+  const keepSearch = {
+    view,
+    ...(channelParam === '' ? {} : { channel: channelParam }),
+    ...tagKeep,
+  };
   const keepView = {
+    ...(channelParam === '' ? {} : { channel: channelParam }),
+    ...(q === '' ? {} : { q }),
+    ...tagKeep,
+  };
+  const keepTag = {
+    view,
     ...(channelParam === '' ? {} : { channel: channelParam }),
     ...(q === '' ? {} : { q }),
   };
@@ -132,18 +156,20 @@ export default async function Page({
               data-testid={`mobile-view-${id}`}
             >
               <span>{id === 'all' ? t('inbox.all') : nav(`inbox.${id}`)}</span>
-              {id === 'all' ? null : (
+              {/* A tag in force: the counts are the whole view's, not the tag's - none rather than a wrong one. */}
+              {id === 'all' || tagId !== null ? null : (
                 <MobileViewCount view={phoneCountView(id)} className={ui.chipCount} />
               )}
             </Link>
           ))}
         </nav>
+        <MobileTagChips tags={tags ?? []} current={tagId} keep={keepTag} label={t('tags.chips')} />
         <MobileConversationList
           rows={data.rows}
           now={now}
           meId={data.meId}
           colleagues={data.colleagues}
-          filtered={channels.length > 0 || q !== ''}
+          filtered={channels.length > 0 || q !== '' || tagId !== null}
           soleHuman={data.soleHuman}
           relevance={relevance}
           role={data.role}

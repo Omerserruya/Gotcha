@@ -47,98 +47,6 @@
     "elsewhereWhy": "Starting from these isn't available yet. For now GOTCHA starts from a website",
     "consent": "By continuing you agree to the <terms>Terms of Service</terms> and the <privacy>Privacy Policy</privacy>"
   },
-  "learned": {
-    "title": "What GOTCHA knows now",
-    "count": "{facts, plural, =1 {1 topic from your website} other {# topics from your website}}",
-    "countFromPages": "{facts, plural, =1 {1 topic} other {# topics}} from {pages, plural, =1 {1 page} other {# pages}}",
-    "none": "Nothing from your website is in Knowledge yet",
-    "unread": "Couldn't read Knowledge just now",
-    "inKnowledge": "In Knowledge",
-    "learning": "Learning…",
-    "whereToChange": "It's all in Knowledge already, and you can change any of it there. <knowledge>Open Knowledge</knowledge>",
-    "readAgain": "Read the website again",
-    "conflictsWhy": "Pages that say different things aren't checked against each other yet. If two pages disagree, fix the page, and GOTCHA learns again.",
-    "voice": {
-      "title": "How you sound",
-      "unread": "Couldn't read the voice just now.",
-      "formal": "Formal",
-      "casual": "Casual",
-      "scaleWhy": "A formal to casual setting isn't available yet. Describe it in the voice below",
-      "says": "Says",
-      "never": "Never says",
-      "guidance": "The voice GOTCHA writes in",
-      "placeholder": "Warm and short. First names, no emoji, never \"Dear customer\"",
-      "tooShort": "At least {min} characters",
-      "reply": "A reply in your voice",
-      "sampleAsk": "Ask for a reply to hear it",
-      "sampleNeedsVoice": "Describe the voice first, then ask for a reply",
-      "sampleUnavailable": "Replies can't be written just now. Try again in a moment",
-      "sampleFailed": "Couldn't write a reply just now",
-      "ask": "Write a reply in this voice",
-      "asking": "Writing…",
-      "save": "Save the voice",
-      "saving": "Saving…",
-      "saved": "Saved",
-      "saveFailed": "The voice wasn't saved. Try again",
-      "cancel": "Cancel",
-      "later": "Do this later",
-      "soundsLikeUs": "Sounds like us",
-      "adjust": "Adjust"
-    }
-  },
-  "try": {
-    "title": "Try GOTCHA on real questions",
-    "leadNone": "No customer questions to try yet. Ask your own below",
-    "unread": "Couldn't read your customers' questions just now. You can still ask your own below",
-    "asked": "{count, plural, =1 {Asked once} other {Asked # times}}",
-    "answerLabel": "The answer",
-    "placeholder": "The answer, the way you'd give it to a customer",
-    "save": "Teach it",
-    "teaching": "Teaching…",
-    "cancel": "Cancel",
-    "failed": "It wasn't learned. Try again in a moment",
-    "open": "Open my workspace",
-    "nextOnHome": "Next on Home: connect WhatsApp and invite your team",
-    "finishing": "Opening your workspace and hiring your AI employee…",
-    "noKnowledge": {
-      "title": "Your workspace is open, but GOTCHA has nothing to answer from yet",
-      "lead": "Nothing in Knowledge is ready to use: the website read added nothing it can answer from. Until you add some, your AI employee will hand most questions to your team.",
-      "add": "Add knowledge"
-    },
-    "refused": {
-      "core_system_required": "Finishing needs your main business system connected (HubSpot, Salesforce, Zoho, Fireberry, Airtable or Shopify), or skipped on the previous step.",
-      "toTruth": "Back to Source of truth",
-      "needs_profile": "Finishing needs your business's name and a short description, and the website read didn't find them.",
-      "toWebsite": "Read your website",
-      "refused": "It couldn't finish yet. Try again in a moment, or ask GOTCHA's team.",
-      "failed": "It didn't finish. Try again in a moment."
-    },
-    "real": "Your real questions",
-    "suggested": "Questions customers usually ask",
-    "see": "See how GOTCHA answers",
-    "answering": "GOTCHA is answering…",
-    "source": "Knowledge · {title}",
-    "notLearned": "Not in what GOTCHA learned yet",
-    "good": "Good",
-    "goodLine": "Good, this is how it'll answer",
-    "fix": "Fix",
-    "relearned": "Learned. This is how it answers now",
-    "own": {
-      "label": "Ask your own question",
-      "placeholder": "Something a customer might ask",
-      "ask": "Ask"
-    },
-    "refusedAsk": {
-      "required": "Write a question first",
-      "too_long": "That's too long. Keep the question under 300 characters",
-      "rate": "That's a lot of questions at once. Try again in {seconds, plural, =1 {a second} other {# seconds}}",
-      "no_ai": "GOTCHA can't answer right now: this workspace has no AI available (no active plan, or its units are used up)",
-      "forbidden": "Only an admin can try GOTCHA's answers",
-      "failed": "It couldn't answer just now. Try again in a moment"
-    },
-    "subtitle": "Answered from what GOTCHA just learned, with where each answer came from",
-    "home": "Back to Home"
-  },
   "gate": {
     "waiting": {
       "title": "Your workspace is still being set up",
@@ -161,7 +69,7 @@
   "preview": {
     "tag": "Preview",
     "why": "In preview nothing here changes your workspace",
-    "banner": "A preview of onboarding. Your workspace is live, and nothing here changes it",
+    "banner": "A preview of onboarding. Nothing here changes your workspace",
     "home": "Back to Home"
   },
   "scan": {
@@ -706,31 +614,82 @@
       "playbook_customized": "You had changed how conversations are routed, so we left it as it was.",
       "employee_customized": "You had changed this employee before, so we kept your changes."
     },
-    "test": {
-      "title": "Try {name}",
-      "lead": "One question, as a customer would ask it. The answer stays here: nothing is sent to anyone.",
-      "question": "Question",
-      "ask": "Ask",
-      "asking": "Asking…",
-      "fromOrder": "The answer is based on order #{number} {inPlatform}.",
-      "fromOrderNoPlatform": "The answer is based on order #{number}.",
-      "orderUnread": "We tried to read the order in the store and couldn't, so the answer isn't based on it.",
-      "fromKnowledge": "The answer is based on what we learned: {sources}",
-      "refused": {
-        "not_live": "{name} isn't live yet. Press “Go live” first.",
-        "question_required": "Write a question.",
-        "too_long": "The question is too long.",
-        "rate_limited": "Too many questions in a row. Try again in {seconds, plural, one {# second} other {# seconds}}.",
-        "rate_limited_soon": "Too many questions in a row. Try again in a moment.",
-        "failed": "The test didn't run this time. You can try again.",
-        "ai_paused": "Automatic answers are paused for this account, so there was no answer. Check the plan and its AI units.",
-        "no_answer": "No answer came back for this question. Try asking it another way."
-      },
-      "titleNoName": "Try your employee"
-    },
     "finish": "Done, to Home",
     "nameHintLive": "This is the name customers see today. Changing it here renames it.",
     "ready": "Everything is ready. {name} starts answering as soon as payment clears.",
     "toPayment": "Go to payment"
+  },
+  "facts": {
+    "title": "Did we get it right?",
+    "subtitle": "Up to 8 things GOTCHA will tell your customers. Confirm, correct or skip: anything you skip stays as we learned it.",
+    "progress": "{n} of {total}",
+    "category": {
+      "shipping": "Shipping",
+      "returns": "Returns",
+      "exchange": "Exchanges",
+      "hours": "Opening hours",
+      "payments": "Payment",
+      "warranty": "Warranty",
+      "sizes": "Sizes",
+      "contact": "Contact",
+      "other": "Something else"
+    },
+    "missing": {
+      "shipping": "We didn't find a shipping policy. How does it work for you?",
+      "returns": "We didn't find a returns policy. How does it work for you?",
+      "exchange": "We didn't find an exchange policy. How does it work for you?",
+      "hours": "We didn't find your opening hours. When are you available?",
+      "payments": "We didn't find how customers pay. Which payment methods do you take?",
+      "warranty": "We didn't find a warranty policy. What warranty do your products have?",
+      "sizes": "We didn't find a size guide. How do customers choose a size?",
+      "contact": "We didn't find contact details. How can customers reach you?",
+      "other": "We didn't find this. Tell us in a few words."
+    },
+    "source": {
+      "website": "From your website",
+      "shopify": "From Shopify",
+      "woocommerce": "From WooCommerce",
+      "upload": "From a file you uploaded",
+      "history": "From your chats with customers"
+    },
+    "answered": {
+      "confirmed": "You confirmed this",
+      "rejected": "You marked this wrong",
+      "corrected": "You corrected this"
+    },
+    "yes": "Right",
+    "no": "Wrong",
+    "fix": "Correct it",
+    "skip": "Skip",
+    "back": "Back",
+    "fixLabel": "How should it be said?",
+    "wrongLabel": "What's right?",
+    "justRemove": "Just remove it",
+    "missingLabel": "Your answer",
+    "save": "Save",
+    "saving": "Saving…",
+    "cancel": "Cancel",
+    "refused": {
+      "text_required": "Write the answer before saving.",
+      "text_too_long": "The answer is too long. Shorten it.",
+      "card_not_found": "This question no longer exists. Refresh the page.",
+      "onboarding_done": "Setup is already finished. You can change what was learned on the Knowledge page.",
+      "failed": "Saving failed, try again"
+    },
+    "preparing": "Preparing the questions from your website and store…",
+    "preparingLong": "This is taking longer than usual. Check again, or carry on without the questions.",
+    "checkAgain": "Check again",
+    "carryOn": "Carry on without them",
+    "none": "We have no questions this time.",
+    "summary": {
+      "title": "That's all of them",
+      "confirmed": "Confirmed: {count}",
+      "corrected": "Corrected: {count}",
+      "rejected": "Marked wrong: {count}",
+      "left": "Left as learned: {count}",
+      "back": "Back to the questions"
+    },
+    "unread": "We couldn't load the questions just now. Try again, or carry on without them.",
+    "retry": "Try again"
   }
 }

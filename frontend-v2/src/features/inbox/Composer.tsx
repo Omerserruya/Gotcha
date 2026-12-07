@@ -297,6 +297,7 @@ export function Composer({
     <form
       className={styles.composer}
       data-variant={variant}
+      data-tour="inbox-composer"
       data-dragging={dragging ? 'yes' : undefined}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files') || busy) return;

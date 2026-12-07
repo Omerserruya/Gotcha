@@ -48,6 +48,9 @@ export interface ChunkPayload {
   documentTitle: string;
   content: string;
   chunkIndex: number;
+  /** The document's sourceType. Set on points written since 2026-12-06; "video" points are the video entries
+   * (product-video.service), searched only on their own and never returned as knowledge. */
+  sourceType?: string;
 }
 
 export async function upsertChunks(
@@ -108,11 +111,15 @@ export interface SearchResult {
   documentId?: string;
 }
 
+/** The video entries' sourceType (product-video.service): their points are kept out of the knowledge search. */
+export const VIDEO_SOURCE_TYPE = "video";
+
 export async function searchSimilar(
   tenantId: string,
   queryVector: number[],
   limit = 5,
-  activeKnowledgeBaseIds?: string[]
+  activeKnowledgeBaseIds?: string[],
+  opts: { only?: typeof VIDEO_SOURCE_TYPE } = {},
 ): Promise<SearchResult[]> {
   const qdrant = getQdrantClient();
   await ensureCollection();
@@ -120,6 +127,9 @@ export async function searchSimilar(
   const filter: any = {
     must: [{ key: "tenantId", match: { value: tenantId } }],
   };
+  // A point written before sourceType was stored has none: must_not lets it through, as the knowledge it is.
+  if (opts.only === VIDEO_SOURCE_TYPE) filter.must.push({ key: "sourceType", match: { value: VIDEO_SOURCE_TYPE } });
+  else filter.must_not = [{ key: "sourceType", match: { value: VIDEO_SOURCE_TYPE } }];
 
   if (activeKnowledgeBaseIds?.length) {
     filter.must.push({

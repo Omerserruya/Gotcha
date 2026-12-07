@@ -55,9 +55,9 @@
   // bootstrap can only ever load the exact bundle it was built against -
   // a hand-typed ?v= let four commits change the bundle without changing
   // its URL, and every cache kept serving the old one.
-  var CHAT_BUNDLE = "gotcha-shopify-chat.b926a72960c4.js";
+  var CHAT_BUNDLE = "gotcha-shopify-chat.77e1e03acf62.js";
   // The shared WhatsApp widget (the WhatsApp kind), stamped the same way.
-  var SITE_BUNDLE = "gotcha-site.95dd53fa2557.js";
+  var SITE_BUNDLE = "gotcha-site.fb84165a4173.js";
 
   // The App Proxy subpath on the MERCHANT's domain. Must match `subpath`
   // and `prefix` in shopify.app.toml, or the request 404s and every
@@ -128,6 +128,40 @@
     });
   }
 
+  /**
+   * Visitor images (02.12): multipart to /api/shopify-chat/upload with the
+   * visitor's token in the header, as the other routes take it. Errors keep
+   * the status and the body (413 carries `max`).
+   */
+  function upload(file, token) {
+    var form = new FormData();
+    form.append("file", file);
+    var headers = {};
+    if (token) headers["X-Visitor-Token"] = token;
+    return fetch(API + "/api/shopify-chat/upload", {
+      method: "POST",
+      headers: headers,
+      body: form,
+      credentials: "omit",
+      mode: "cors",
+    }).then(function (res) {
+      return res
+        .json()
+        .catch(function () {
+          return {};
+        })
+        .then(function (json) {
+          if (!res.ok) {
+            var err = new Error(json.error || "request_failed");
+            err.status = res.status;
+            err.body = json;
+            throw err;
+          }
+          return json;
+        });
+    });
+  }
+
   // ── Host element ────────────────────────────────────────────────
   //
   // One fixed-position host, one closed-ish shadow root. `all: initial`
@@ -147,6 +181,7 @@
     context: context,
     store: store,
     post: post,
+    upload: upload,
     shadow: shadow,
     host: host,
     session: null,
@@ -181,7 +216,8 @@
   //
   // The same bubble and pop-up the code snippet draws (gotcha-site.js):
   // a 56px bubble in the main colour with the brand's initial and the
-  // online dot, 22px from the bottom and the chosen side; the pop-up says
+  // online dot, at the merchant's distance from the bottom and the chosen
+  // side (22px unless set; placeLauncher below); the pop-up says
   // who is writing, types, then shows the merchant's message. The legacy
   // launcher size, shape, shadow, label and custom icon are no longer read
   // (supervisor-approved, 2026-10-14).
@@ -269,6 +305,33 @@
     badge.setAttribute("data-show", n > 0 && !state.open ? "1" : "0");
   }
 
+  /**
+   * Where the launcher sits: the merchant's distance from the chosen side
+   * and from the bottom, on a computer and on a phone (ux.launcher
+   * offsetSide / offsetBottom / mobileOffsetSide / mobileOffsetBottom,
+   * 0-200px, the editor's range). Unset or unreadable is design 7's 22px.
+   * The host carries them as --gotcha-side / --gotcha-bottom, which the
+   * chat bundle's panel reads, so the panel moves with the launcher; the
+   * pop-up sits inside the host and moves with it anyway. Mirrors
+   * __gotchaLauncherPlace in gotcha-site.js, which this page never loads.
+   */
+  function placeLauncher(L, side, mobile) {
+    function px(v) {
+      var n = Number(v);
+      return v != null && v !== "" && isFinite(n) ? Math.max(0, Math.min(200, Math.round(n))) : 22;
+    }
+    var at = {
+      side: px(L ? (mobile ? L.mobileOffsetSide : L.offsetSide) : null),
+      bottom: px(L ? (mobile ? L.mobileOffsetBottom : L.offsetBottom) : null),
+    };
+    host.style.setProperty(side, at.side + "px");
+    host.style.setProperty("bottom", at.bottom + "px");
+    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    host.style.setProperty("--gotcha-side", at.side + "px");
+    host.style.setProperty("--gotcha-bottom", at.bottom + "px");
+    return at;
+  }
+
   function paintLauncher(widget) {
     var a = widget.appearance || {};
     var L = (widget.ux && widget.ux.launcher) || null;
@@ -281,9 +344,7 @@
     launcherSide = side;
     showDot = !wa && state.availability !== "offline";
 
-    host.style.setProperty(side, "22px");
-    host.style.setProperty("bottom", "22px");
-    host.style.setProperty(side === "left" ? "right" : "left", "auto");
+    placeLauncher(L, side, mobile);
 
     launcherStyle.textContent = [
       ":host { all: initial; }",
@@ -309,7 +370,7 @@
       "  padding:0 5px;background:#C4552F;color:#fff;border:2px solid #FBF8F3;",
       "  font:700 11.5px/16px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;display:none;}",
       ".bdg[data-show='1']{display:block;}",
-      // The pop-up, above the bubble on its side (the host sits 22px in).
+      // The pop-up, above the bubble on its side (it moves with the host).
       ".pop{position:absolute;bottom:68px;" + side + ":0;width:min(330px, calc(100vw - 44px));",
       "  font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;",
       "  color:#2B2622;animation:pin .35s cubic-bezier(.2,.75,.2,1);}",

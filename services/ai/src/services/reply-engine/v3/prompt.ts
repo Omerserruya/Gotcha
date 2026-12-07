@@ -149,6 +149,7 @@ export const V3_RESPOND_TOOL = {
         },
         handoff: { type: ["string", "null"], description: "null when you answered. Else a reason starting with person_requested:, needs_human_action:, missing_fact: or owner_rule:." },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
+        send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
         card: {
           type: "object",
           additionalProperties: false,

@@ -1,18 +1,13 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { integrationSchema } from '@/api/contracts/integrations';
-import {
-  discoverySchema,
-  previewAnswerSchema,
-  previewQuestionsSchema,
-} from '@/api/contracts/onboarding';
 import { discoverJobSchema } from '@/api/contracts/onboarding-v2';
-import { workspaceVoiceSchema } from '@/api/contracts/workspace';
 import capabilitiesMessages from '@/i18n/messages/en/capabilities.json';
 import onboardingMessages from '@/i18n/messages/en/onboarding.json';
+import heOnboarding from '@/i18n/messages/he/onboarding.json';
 import workspaceMessages from '@/i18n/messages/en/workspace.json';
 
 /** An href as the browser would get it: a string, or pathname?query. */
@@ -33,9 +28,7 @@ vi.mock('@/i18n/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 const actions = vi.hoisted(() => ({
-  teachAnswer: vi.fn(),
   finishOnboarding: vi.fn(),
-  askPreview: vi.fn(),
 }));
 vi.mock('./onboarding-actions', () => actions);
 const scanActions = vi.hoisted(() => ({
@@ -60,11 +53,9 @@ vi.mock('@/features/capabilities/shopify-actions', () => ({
   verifyShopifyBilling: vi.fn(),
 }));
 
-const { LearnedStep } = await import('./LearnedStep');
 const { OnboardingShell } = await import('./OnboardingShell');
 const { ReadingStep } = await import('./ReadingStep');
 const { SystemsStep } = await import('./SystemsStep');
-const { TryStep } = await import('./TryStep');
 const { WebsiteStep } = await import('./WebsiteStep');
 const { isPreview, stepHref } = await import('./preview');
 
@@ -116,6 +107,13 @@ describe('stepHref', () => {
   });
 });
 
+describe('★ the banner is true before go-live too (smovee walk, 2026-12-07)', () => {
+  it('neither language says the workspace is already live', () => {
+    expect(onboardingMessages.preview.banner).not.toMatch(/live|active/i);
+    expect(heOnboarding.preview.banner).not.toMatch(/פעיל|באוויר/);
+  });
+});
+
 describe('★★ the shell in preview: says what it is, Home one click away, the steps are links', () => {
   it('previewing', () => {
     const { container } = wrap(
@@ -123,7 +121,9 @@ describe('★★ the shell in preview: says what it is, Home one click away, the
         <p>work</p>
       </OnboardingShell>,
     );
-    expect(screen.getByTestId('onboarding-preview')).toHaveTextContent('nothing here changes it');
+    expect(screen.getByTestId('onboarding-preview')).toHaveTextContent(
+      'A preview of onboarding. Nothing here changes your workspace',
+    );
     expect(screen.getByTestId('onboarding-preview-home')).toHaveAttribute('href', '/home');
     // One frame with the step, so the banner is the column's width (dev: it ran past it).
     expect(screen.getByTestId('onboarding-preview').parentElement).toBe(
@@ -182,33 +182,6 @@ describe('★★ each step in preview: every write a status, every step link sti
     expect(stepLinks(container)).toEqual(['/onboarding/systems?preview=1']);
   });
 
-  it('00f: saving the voice is a status; the sample (a read) still asks; its links stay previews', async () => {
-    voiceActions.previewVoiceSample.mockResolvedValue({ ok: true, reply: 'Hi Dana!' });
-    const { container } = wrap(
-      <LearnedStep
-        discovery={discoverySchema.parse({ status: 'COMPLETE' })}
-        facts={[]}
-        voice={workspaceVoiceSchema.parse({
-          guidance: 'Warm and short. First names, no emoji, never Dear customer.',
-          source: 'learned',
-        })}
-        preview
-      />,
-    );
-    expect(stepLinks(container).sort()).toEqual([
-      '/onboarding/truth?preview=1',
-      '/onboarding/website?preview=1',
-    ]);
-    fireEvent.click(screen.getByTestId('voice-adjust'));
-    isStatus(screen.getByTestId('voice-save'));
-    fireEvent.click(screen.getByTestId('voice-save'));
-    expect(voiceActions.saveWorkspaceVoice).not.toHaveBeenCalled();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('voice-ask'));
-    });
-    expect(voiceActions.previewVoiceSample).toHaveBeenCalled();
-  });
-
   it('step 2: no connect of any kind - a status; the way on stays a preview', () => {
     const shopify = integrationSchema.parse({
       id: 'i-shopify',
@@ -241,31 +214,6 @@ describe('★★ each step in preview: every write a status, every step link sti
     const hrefs = stepLinks(container);
     expect(hrefs.length).toBeGreaterThan(0);
     for (const href of hrefs) expect(href).toContain('preview=1');
-  });
-
-  it('00h: asking still answers; Fix is a status; the finish is "Back to Home" and never /complete', async () => {
-    actions.askPreview.mockResolvedValue({
-      ok: true,
-      answer: previewAnswerSchema.parse({
-        data: { answer: 'We do.', grounded: true, sources: [] },
-      }).data,
-    });
-    const questions = previewQuestionsSchema.parse({
-      data: { real: [{ question: 'Do you deliver to Eilat?', askCount: 2 }], suggested: [] },
-    }).data;
-    wrap(<TryStep questions={questions} skippedCore={false} preview />);
-    expect(screen.queryByTestId('try-open')).toBeNull();
-    expect(screen.getByTestId('try-home')).toHaveAttribute('href', '/home');
-    expect(screen.getByTestId('try-home')).toHaveTextContent('Back to Home');
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('try-real-0-see'));
-    });
-    expect(screen.getByTestId('try-real-0-answer')).toHaveTextContent('We do.');
-    isStatus(screen.getByTestId('try-real-0-fix'));
-    fireEvent.click(screen.getByTestId('try-real-0-fix'));
-    expect(screen.queryByTestId('try-real-0-fix-text')).toBeNull();
-    expect(actions.finishOnboarding).not.toHaveBeenCalled();
-    expect(actions.teachAnswer).not.toHaveBeenCalled();
   });
 });
 

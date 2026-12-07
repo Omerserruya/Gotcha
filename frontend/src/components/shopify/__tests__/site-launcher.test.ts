@@ -267,6 +267,63 @@ describe("★★ a conversation with a person reads as one (gotcha-site.js, Omer
   });
 });
 
+describe("★★ whether a bot answers reaches the chat (gotcha-site.js, Backend ai 72b121289, 02.12)", () => {
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  const answer = (body: unknown) => vi.fn(async (..._args: unknown[]) => ({ ok: true, status: 200, json: async () => body }));
+  const opened = (init: unknown, read: unknown) =>
+    vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => init })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => read });
+
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it.each([false, true])("★★ a poll passes the server's aiReplies: %s", async (value) => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer({ data: [], conversation: { isHandedOver: false, aiReplies: value } });
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.aiReplies).toBe(value);
+  });
+
+  it.each([
+    ["an older answer (no aiReplies)", { data: [], conversation: { isHandedOver: false } }],
+    ["not a boolean", { data: [], conversation: { aiReplies: "no" } }],
+  ])("★ %s passes nothing, so the chat keeps what it had", async (_name, body) => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(body);
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.aiReplies).toBeUndefined();
+  });
+
+  it("★★ opening: the read's word wins over /init's (it is the newer)", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened(
+      { data: { sessionId: "sess_1", sessionToken: "tok_1", aiReplies: true } },
+      { data: [], conversation: { aiReplies: false } },
+    );
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBe(false);
+  });
+
+  it("★ opening: /init's word when the read has none", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened({ data: { sessionId: "sess_1", sessionToken: "tok_1", aiReplies: false } }, { data: [] });
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBe(false);
+  });
+
+  it("★ opening against an older server: nothing passed", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = opened({ data: { sessionId: "sess_1", sessionToken: "tok_1" } }, { data: [] });
+    const res = await adapter().post("/api/embedded-chat/conversation", {});
+    expect(res.data.aiReplies).toBeUndefined();
+  });
+});
+
 describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => {
   const phone = (on: boolean) => {
     (window as any).matchMedia = vi.fn().mockImplementation((q: string) => ({
@@ -336,5 +393,84 @@ describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => 
     expect([h.style.right, h.style.bottom]).toEqual(["18px", "22px"]);
     draw({ position: "right", offsetSide: 30, offsetBottom: 70 });
     expect([h.style.right, h.style.bottom]).toEqual(["30px", "70px"]);
+  });
+});
+
+describe("★★ a bot message's quick replies reach the bundle (gotcha-site.js, 03.12)", () => {
+  /*
+   * The adapter rebuilds every message from named fields, so a field it does
+   * not name never reaches the chat: the chips would never draw on the web
+   * chat. Backend stores them in metadata and surfaces them beside it.
+   */
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it("★★ beside the message or in its metadata; null when there are none", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [
+      { id: "a", direction: "OUTBOUND", body: "Which size?", quickReplies: ["S", "M"] },
+      { id: "b", direction: "OUTBOUND", body: "Anything else?", metadata: { quickReplies: ["Yes", "No"] } },
+      { id: "c", direction: "OUTBOUND", body: "Hi" },
+      { id: "d", direction: "OUTBOUND", body: "Odd", quickReplies: "S,M" },
+    ] }) }));
+    const res = await adapter().get("/api/embedded-chat/messages");
+    expect(res.data.messages.map((m: any) => m.quickReplies)).toEqual([["S", "M"], ["Yes", "No"], null, null]);
+  });
+
+  it("★ a pushed message goes through the same reader", () => {
+    mountSite(widget());
+    const [m] = adapter().normalize([{ id: "a", direction: "OUTBOUND", body: "x", metadata: { quickReplies: ["Show me"] } }]);
+    expect(m.quickReplies).toEqual(["Show me"]);
+  });
+});
+
+describe("★★ similar items reach the server (gotcha-site.js, 03.12)", () => {
+  /*
+   * The adapter answers any path it does not name with { data: {} }, which the
+   * bundle would read as "nothing similar" and hide the button: it must ask
+   * the server, with the visitor's own session, and read the message it gets.
+   */
+  const KEY = "cc_widget_test_";
+  const adapter = () => (window as any).__gotchaShopifyChatApp.mock.calls[0][0];
+  const answer = (status: number, body: unknown) =>
+    vi.fn(async (..._args: unknown[]) => ({ ok: status < 400, status, json: async () => body }));
+  beforeEach(() => {
+    localStorage.setItem(KEY + "conversation", "sess_1");
+    localStorage.setItem(KEY + "token", "tok_1");
+  });
+
+  it("★★ posts the session, the token and the product; the message comes back in the bundle's shape", async () => {
+    mountSite(widget());
+    const fetchMock = answer(200, { data: { message: {
+      id: "s1", direction: "OUTBOUND", body: "", senderDisplayName: "Noa", timestamp: "2026-12-03T10:00:05Z",
+      metadata: { commerce: { addToCartEnabled: false, products: [{ productId: "201" }] } },
+    } } });
+    (globalThis as any).fetch = fetchMock;
+    const res = await adapter().post("/api/embedded-chat/products/similar", { productId: "111" });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://dev.gotcha.co.il/api/embedded-chat/products/similar");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ sessionId: "sess_1", sessionToken: "tok_1", productId: "111" });
+    expect(res.data.message).toMatchObject({
+      id: "s1", author: "Noa", createdAt: "2026-12-03T10:00:05Z",
+      commerce: { addToCartEnabled: false, products: [{ productId: "201" }] },
+    });
+  });
+
+  it("★ nothing similar reads as null", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(200, { data: { message: null, products: [] } });
+    const res = await adapter().post("/api/embedded-chat/products/similar", { productId: "111" });
+    expect(res).toEqual({ data: { message: null, products: [] } });
+  });
+
+  it("★ a refusal rejects with its status and body, never a quiet empty answer", async () => {
+    mountSite(widget());
+    (globalThis as any).fetch = answer(404, { error: "product_not_found" });
+    await expect(adapter().post("/api/embedded-chat/products/similar", { productId: "x" })).rejects.toMatchObject({ status: 404, body: { error: "product_not_found" } });
   });
 });

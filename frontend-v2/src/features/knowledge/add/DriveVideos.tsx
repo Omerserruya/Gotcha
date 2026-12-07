@@ -14,12 +14,16 @@ import {
   type DriveVideos as Videos,
 } from './sources';
 import styles from './AddKnowledge.module.css';
+import { VideoCards } from './VideoCards';
 import { SkeletonRows } from '@/design-system/primitives/skeleton/Skeleton';
 
 /** WhatsApp's own limit: a bigger video goes as a link (ai 63cfd734b). */
 const WHATSAPP_VIDEO_BYTES = 16 * 1024 * 1024;
 
 /**
+ * Video v2 (06.12, ai 6ab4785d4): when the server sends `cards`, each video is a card the business fills
+ * (VideoCards); a server before v2 sends none and the v1 list below is drawn as it was.
+ *
  * Product videos (2026-12-02, Omer, first customer The Amazonas): ONE folder in this Drive whose videos are named
  * exactly as the products are named on the site. When a customer asks about one of them, the AI employee sends the
  * video. Picking browses folders only; each video then shows the product it is sent for, or that none (with the
@@ -87,12 +91,14 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
     );
   }
   const files = view?.files ?? [];
+  // v2's cards; `null` (or absent) from a server before v2: the v1 list.
+  const cards = view.cards ?? null;
   const matched = files.filter((f) => f.productId !== null).length;
 
   return (
     <div data-testid={`drive-videos-${intId}`}>
       <p className={styles.sourceSection}>{t('title')}</p>
-      <p className={styles.sourceMeta}>{t('explain')}</p>
+      <p className={styles.sourceMeta}>{cards === null ? t('explain') : t('cards.explain')}</p>
       {problem ? (
         <p className={styles.problem} role="alert" data-testid="drive-videos-problem">
           {t(`problem.${problem}`)}
@@ -104,11 +110,21 @@ export function DriveVideos({ intId }: { readonly intId: string }) {
           <p className={styles.sourceMeta} data-testid="drive-videos-folder">
             <Folder size={14} aria-hidden="true" className={styles.folderMark} />
             {view.folderName ?? view.folderId}
-            {' · '}
-            {t('matched', { matched, total: files.length })}
+            {cards === null ? (
+              <>
+                {' · '}
+                {t('matched', { matched, total: files.length })}
+              </>
+            ) : null}
           </p>
           {view.error ? <p className={styles.problem}>{t('readFailed')}</p> : null}
-          {files.length === 0 ? (
+          {cards !== null ? (
+            cards.length === 0 ? (
+              <p className={styles.sourceMeta}>{t('empty')}</p>
+            ) : (
+              <VideoCards intId={intId} cards={cards} />
+            )
+          ) : files.length === 0 ? (
             <p className={styles.sourceMeta}>{t('empty')}</p>
           ) : (
             <ul className={styles.sourceList} data-testid="drive-videos-files">

@@ -23,6 +23,9 @@ import {
 } from './customer-info';
 import type { CustomerInfo } from './load-customer-info';
 import styles from './mobile-inbox.module.css';
+import { CustomerFace } from '@/features/inbox/CustomerFace';
+import { MobileConversationTags } from '@/features/mobile/tags/MobileConversationTags';
+import { tagsOf, type MobileTag } from '@/features/tags/tag';
 
 /**
  * The phone's "מידע על הלקוח": what the desktop's Copilot wall knows about
@@ -33,7 +36,14 @@ import styles from './mobile-inbox.module.css';
  * ★ A SECTION THAT COULD NOT LOAD SAYS SO, AND THE REST STAND. An empty one
  *   is a quiet line, never a zero (`customer-info.ts`).
  */
-export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo }) {
+export async function MobileCustomerInfo({
+  info,
+  tags = null,
+}: {
+  readonly info: CustomerInfo;
+  /** The workspace's conversation tags; null when unread (the route not there), and then none are drawn. */
+  readonly tags?: readonly MobileTag[] | null;
+}) {
   const t = await getTranslations('mobile.customerInfo');
   const channels = await getTranslations('channels');
   const inbox = await getTranslations('inbox');
@@ -60,7 +70,10 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
     <div className={styles.info} data-testid="mobile-customer-info">
       <header className={styles.infoHead}>
         <span className={ui.avatar} aria-hidden="true">
-          {initials(conversation.customerName)}
+          <CustomerFace
+            url={conversation.customerAvatarUrl}
+            initials={initials(conversation.customerName)}
+          />
         </span>
         <span className={styles.infoWho}>
           <span className={styles.infoName}>
@@ -69,6 +82,11 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
           {channel === null ? null : <span className={ui.rowSub}>{channel}</span>}
         </span>
       </header>
+      <MobileConversationTags
+        conversationId={conversation.id}
+        initial={tagsOf(conversation.tags)}
+        workspace={tags}
+      />
       {hasContact ? null : <p className={ui.lead}>{t('noContact')}</p>}
 
       <InfoSection id="memory" title={t('memory.title')} section={memory} t={t}>
@@ -103,7 +121,11 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
                   />
                   <span className={ui.rowBody}>
                     <span className={styles.infoRowTitle}>
-                      {row.summary === null ? t('history.noSummary') : <UserText>{row.summary}</UserText>}
+                      {row.summary === null ? (
+                        t('history.noSummary')
+                      ) : (
+                        <UserText>{row.summary}</UserText>
+                      )}
                     </span>
                     <span className={ui.rowSub}>
                       {[
@@ -116,7 +138,12 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
                     </span>
                   </span>
                   <DirectionalIcon>
-                    <ChevronRight aria-hidden size={18} strokeWidth={2} className={styles.infoChevron} />
+                    <ChevronRight
+                      aria-hidden
+                      size={18}
+                      strokeWidth={2}
+                      className={styles.infoChevron}
+                    />
                   </DirectionalIcon>
                 </Link>
               </li>
@@ -132,7 +159,9 @@ export async function MobileCustomerInfo({ info }: { readonly info: CustomerInfo
               <li key={order.id} className={`${ui.cardRow} ${styles.infoOrder}`}>
                 <span className={ui.rowBody}>
                   <span className={styles.infoRowTitle}>
-                    {order.number === '' ? t('orders.unnumbered') : t('orders.number', { number: order.number })}
+                    {order.number === ''
+                      ? t('orders.unnumbered')
+                      : t('orders.number', { number: order.number })}
                   </span>
                   <span className={ui.rowSub}>
                     {[date(order.createdAt), order.cancelled ? t('orders.cancelled') : order.status]

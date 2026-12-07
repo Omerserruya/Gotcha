@@ -9,8 +9,10 @@ import { ScrollFades } from './ScrollFades';
  * window, not by a list - and gone at the end. jsdom has no layout, so the
  * sizes are set by hand.
  */
-function scroller(content: number, box: number, top = 0): HTMLDivElement {
+/** React's own key on an element it has hydrated; `hydrated: false` is streamed HTML not yet. */
+function scroller(content: number, box: number, top = 0, hydrated = true): HTMLDivElement {
   const el = document.createElement('div');
+  if (hydrated) Object.assign(el, { __reactFiber$test: {} });
   el.style.overflowY = 'auto';
   Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => content });
   Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => box });
@@ -74,5 +76,25 @@ describe('★★ ScrollFades', () => {
     });
     await frame();
     expect(late.hasAttribute('data-more')).toBe(true);
+  });
+
+  it('★★ streamed HTML React has not hydrated yet is not touched until it is (no hydration mismatch)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const streamed = scroller(900, 300, 0, false);
+    document.body.appendChild(streamed);
+    render(<ScrollFades />);
+    await frame();
+    expect(streamed.hasAttribute('data-more')).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(streamed.hasAttribute('data-more')).toBe(false);
+    // React hydrates it: the next look marks it.
+    Object.assign(streamed, { __reactFiber$test: {} });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(streamed.hasAttribute('data-more')).toBe(true);
+    vi.useRealTimers();
   });
 });

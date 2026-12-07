@@ -108,6 +108,9 @@ export function ListLive({ openId }: { readonly openId: string | null }) {
 
   useRealtimeEvent('conversation.updated', poke);
   useRealtimeEvent('conversation.closed', poke);
+  // Rows show their tags and the phone's chip row the workspace's (Backend feat/tags).
+  useRealtimeEvent('conversation.tags', poke);
+  useRealtimeEvent('tag.updated', poke);
 
   useRealtimeEvent(
     'message.delivery_changed',

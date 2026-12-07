@@ -1,27 +1,14 @@
-import { LearnedStep } from '@/features/onboarding/LearnedStep';
-import { loadLearned } from '@/features/onboarding/load-onboarding';
-import { OnboardingShell } from '@/features/onboarding/OnboardingShell';
-import { isPreview } from '@/features/onboarding/preview';
-import { pageMetadata } from '@/shell/page-metadata';
+import { isPreview, stepHref } from '@/features/onboarding/preview';
+import { redirect } from '@/i18n/navigation';
 
-/** 00f - Onboarding · What it learned (design 6). */
+/** The old 00f (what it learned) is step 4's questions now (Omer 06.12). Old links still land. */
 export default async function Page({
+  params,
   searchParams,
 }: {
+  readonly params: Promise<{ readonly locale: string }>;
   readonly searchParams?: Promise<{ readonly preview?: string }>;
-} = {}) {
-  const preview = isPreview(await searchParams);
-  const read = await loadLearned();
-  return (
-    <OnboardingShell step="live" screen="learned" preview={preview}>
-      <LearnedStep
-        discovery={read.discovery}
-        facts={read.facts}
-        voice={read.voice}
-        preview={preview}
-      />
-    </OnboardingShell>
-  );
+}) {
+  const [{ locale }, query] = await Promise.all([params, searchParams]);
+  redirect({ href: stepHref('/onboarding/live', isPreview(query)), locale });
 }
-
-export const generateMetadata = pageMetadata('steps.learned', 'onboarding');

@@ -9,7 +9,9 @@ import { AccountControl } from './AccountControl';
 import { CommandHint } from './CommandHint';
 import { CommandPalette } from './CommandPalette';
 import { ConsoleNavigation, PrimaryNavigation, SettingsNavigation } from './PrimaryNavigation';
+import { PermittedPage } from './PermittedPage';
 import { RecentThreads } from './RecentThreads';
+import { TourHost } from './tours/TourHost';
 import { serverApi } from '@/api/client/server-api';
 import { currentUserSchema } from '@/api/contracts/identity';
 import { authEndpoints } from '@/api/endpoints/registry';
@@ -70,17 +72,24 @@ export async function AppShell({
           {consoleOnly ? null : <CommandHint />}
           <ConsoleNavigation />
           {consoleOnly ? null : <SettingsNavigation />}
-          <AccountControl name={me?.name ?? null} workspace={me?.workspace ?? null} />
+          <AccountControl
+            name={me?.name ?? null}
+            workspace={me?.workspace ?? null}
+            tours={!consoleOnly}
+          />
         </div>
       </div>
 
       {/* 19: ⌘K from every screen, inside a sheet too. */}
       {consoleOnly ? null : <CommandPalette />}
 
+      {/* D: the general tour after onboarding, then each main page's on its first visit. */}
+      {consoleOnly ? null : <TourHost />}
+
       <div className={styles.surface}>
         {/* `tabIndex={-1}` so the skip link can actually move focus here. */}
         <main id="main-content" className={styles.main} tabIndex={-1}>
-          {children}
+          <PermittedPage>{children}</PermittedPage>
         </main>
       </div>
     </div>

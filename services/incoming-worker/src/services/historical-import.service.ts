@@ -54,16 +54,23 @@ async function ingestHistoricalChunk(job: Job<HistoricalImportChunkJob>): Promis
   const startedAt = Date.now();
   const { tenantId, channelAccountId, source, chunk } = job.data;
 
+  // Only a closed workspace refuses history. Meta sends it ONCE, minutes after
+  // the number is connected, and a workspace that is still being set up
+  // (PENDING_ADMIN_SETUP, PENDING_ONBOARDING, PENDING_PAYMENT) is exactly when
+  // that happens: &soul 2026-12-07 lost its whole history to a "not ACTIVE"
+  // check here. Such a chunk is stored as received and held; the sweep ingests
+  // it once the workspace is active (replayHeldChunks).
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     select: { status: true },
   });
-  if (!tenant || tenant.status !== "ACTIVE") {
+  if (!tenant || tenant.status === "SUSPENDED") {
     console.log(
-      `[historical-import] skipping chunk for non-active tenant ${tenantId} (status: ${tenant?.status})`,
+      `[historical-import] refusing chunk for closed tenant ${tenantId} (status: ${tenant?.status ?? "missing"})`,
     );
     return;
   }
+  const held = tenant.status !== "ACTIVE";
 
   const importRow = await resolveActiveImport({ tenantId, channelAccountId, source });
 
@@ -138,15 +145,65 @@ async function ingestHistoricalChunk(job: Job<HistoricalImportChunkJob>): Promis
     chunkRow = existing;
   }
 
+  if (held) {
+    // Stored, not ingested: the raw payload above is everything needed later.
+    await refreshProgress(importRow.id, chunk.progress, chunk.phase);
+    await recordEvent(importRow.id, STEP.CHUNK, "SKIPPED", "held until the workspace is active", {
+      phase: chunk.phase,
+      chunkOrder: chunk.chunkOrder,
+      progress: chunk.progress,
+      tenantStatus: tenant.status,
+    });
+    console.log(
+      `[historical-import] import=${importRow.id} phase=${chunk.phase} chunk=${chunk.chunkOrder} ` +
+        `held (tenant ${tenantId} status ${tenant.status})`,
+    );
+    return;
+  }
+
+  await ingestStoredChunk({
+    tenantId,
+    channelAccountId,
+    importId: importRow.id,
+    importStatus: importRow.status as HistoricalImportStatus,
+    chunkRowId: chunkRow.id,
+    phase: chunk.phase,
+    chunkOrder: chunk.chunkOrder,
+    progress: chunk.progress,
+    messages: chunk.messages,
+    startedAt,
+  });
+}
+
+/**
+ * Ingest one stored chunk and mark it processed. Shared by the live path and
+ * by the replay of chunks held while the workspace was not yet active.
+ */
+async function ingestStoredChunk(args: {
+  tenantId: string;
+  channelAccountId: string;
+  importId: string;
+  importStatus: HistoricalImportStatus;
+  chunkRowId: string;
+  phase: number;
+  chunkOrder: number;
+  progress: number;
+  messages: HistoricalImportChunkJob["chunk"]["messages"];
+  startedAt: number;
+}): Promise<void> {
+  const { tenantId, channelAccountId, importStatus, startedAt } = args;
+  const importRow = { id: args.importId, status: importStatus };
+  const chunk = { phase: args.phase, chunkOrder: args.chunkOrder, progress: args.progress };
+
   const result = await ingestChunk({
     tenantId,
     channelAccountId,
     importId: importRow.id,
-    messages: chunk.messages,
+    messages: args.messages,
   });
 
   await prisma.historicalImportChunk.update({
-    where: { id: chunkRow.id },
+    where: { id: args.chunkRowId },
     data: { processedAt: new Date() },
   });
 
@@ -367,10 +424,94 @@ export async function sweepQuietSourceTransfers(now: number = Date.now()): Promi
   for (const r of open) await withHistoricalRecords(() => maybeCompleteSourceSync(r.id, now));
   return open.length;
 }
+
+/**
+ * A stored chunk this old and still not ingested was held (its workspace was
+ * not active when it arrived) or its job died after storing it. The live path
+ * finishes a chunk in seconds, so this age keeps the replay off a chunk that a
+ * job is still working on.
+ */
+export const HELD_REPLAY_MIN_AGE_MS = 10 * 60_000;
+const HELD_REPLAY_BATCH = 50;
+
+/**
+ * Ingest the chunks held for a workspace that has since become active. The
+ * raw payload was stored on arrival, so this needs nothing from Meta and works
+ * whenever the activation comes, inside the 24h window or after it (past the
+ * deadline the handover then goes ahead on what arrived, rule (c)). A
+ * workspace still pending keeps its chunks held; a closed one is not replayed.
+ */
+export async function replayHeldChunks(now: number = Date.now()): Promise<number> {
+  const where = {
+    processedAt: null,
+    error: null,
+    receivedAt: { lte: new Date(now - HELD_REPLAY_MIN_AGE_MS) },
+    historicalImport: { status: { in: ["SOURCE_SYNCING", "PENDING"] as HistoricalImportStatus[] } },
+  };
+  const waiting = await prisma.historicalImportChunk.findMany({
+    where: where as any,
+    distinct: ["tenantId"],
+    select: { tenantId: true },
+    take: HELD_REPLAY_BATCH,
+  });
+  if (waiting.length === 0) return 0;
+  const active = await prisma.tenant.findMany({
+    where: { id: { in: waiting.map((w: { tenantId: string }) => w.tenantId) }, status: "ACTIVE" },
+    select: { id: true },
+  });
+  if (active.length === 0) return 0;
+
+  const chunks = await prisma.historicalImportChunk.findMany({
+    where: { ...(where as any), tenantId: { in: active.map((t: { id: string }) => t.id) } },
+    orderBy: [{ importId: "asc" }, { phase: "asc" }, { chunkOrder: "asc" }],
+    select: { id: true, importId: true, tenantId: true, phase: true, chunkOrder: true, progress: true, payload: true },
+    take: HELD_REPLAY_BATCH,
+  });
+  let replayed = 0;
+  for (const c of chunks) {
+    const startedAt = Date.now();
+    try {
+      await withHistoricalRecords(async () => {
+        const row = await prisma.historicalImport.findUnique({
+          where: { id: c.importId },
+          select: { id: true, status: true, channelAccountId: true },
+        });
+        if (!row?.channelAccountId || (row.status !== "SOURCE_SYNCING" && row.status !== "PENDING")) return;
+        await ingestStoredChunk({
+          tenantId: c.tenantId,
+          channelAccountId: row.channelAccountId,
+          importId: row.id,
+          importStatus: row.status as HistoricalImportStatus,
+          chunkRowId: c.id,
+          phase: c.phase,
+          chunkOrder: c.chunkOrder,
+          progress: c.progress,
+          messages: (Array.isArray(c.payload) ? c.payload : []) as unknown as HistoricalImportChunkJob["chunk"]["messages"],
+          startedAt,
+        });
+        replayed += 1;
+      });
+    } catch (err: any) {
+      // Recorded on the chunk so the next sweep does not retry it forever.
+      const reason = String(err?.message ?? err).slice(0, 500);
+      await prisma.historicalImportChunk
+        .update({ where: { id: c.id }, data: { error: `replay failed: ${reason}` } })
+        .catch(() => undefined);
+      await recordEvent(c.importId, STEP.INGEST, "FAILED", "held chunk replay failed", { phase: c.phase, chunkOrder: c.chunkOrder });
+      console.error(`[historical-import] import=${c.importId} chunk=${c.chunkOrder} replay failed: ${reason}`);
+    }
+  }
+  if (replayed > 0) console.log(`[historical-import] replayed ${replayed} held chunk(s)`);
+  return replayed;
+}
+
 export function startHistoricalSourceSweep(): void {
   if (sourceSweep) return;
   sourceSweep = setInterval(() => {
-    sweepQuietSourceTransfers().catch((err: any) => console.error(`[historical-import] source sweep failed: ${err?.message}`));
+    replayHeldChunks()
+      .catch((err: any) => console.error(`[historical-import] held replay failed: ${err?.message}`))
+      .then(() => sweepQuietSourceTransfers())
+      .catch((err: any) => console.error(`[historical-import] source sweep failed: ${err?.message}`));
   }, SOURCE_SWEEP_MS);
   sourceSweep.unref?.();
 }

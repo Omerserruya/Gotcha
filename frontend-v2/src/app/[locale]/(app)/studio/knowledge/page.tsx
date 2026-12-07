@@ -25,6 +25,7 @@ import { loadWorkspaceFacts } from '@/features/workspace/load-workspace';
 import { Link } from '@/i18n/navigation';
 import { Drawer } from '@/shell/Drawer';
 import { PageContainer } from '@/shell/PageContainer';
+import { NotPermitted } from '@/shell/NotPermitted';
 import { pageMetadata } from '@/shell/page-metadata';
 
 /**
@@ -76,8 +77,11 @@ export default async function Page({
   const kind = isKnowledgeKind(params.kind) ? params.kind : null;
   const search = params.q !== undefined ? await searchKnowledge(params.q) : null;
   const t = await getTranslations('knowledge');
-  const [{ sources, unanswered, conflicts, everImported, importReview }, workspace, scanRun] =
-    await Promise.all([loadKnowledge(), loadWorkspaceFacts(), loadScanRun()]);
+  const [
+    { sources, forbidden, unanswered, conflicts, everImported, importReview },
+    workspace,
+    scanRun,
+  ] = await Promise.all([loadKnowledge(), loadWorkspaceFacts(), loadScanRun()]);
   /*
     "Scan again" (11b), moved here from Settings · Workspace (Omer,
     2026-10-11). Drawn only when the workspace read answers - the gate it had
@@ -118,6 +122,7 @@ export default async function Page({
           id={ADD_KNOWLEDGE_OPENER}
           className={styles.add}
           data-testid="add-knowledge"
+          data-tour="knowledge-add"
           scroll={false}
         >
           {t('add')}
@@ -144,7 +149,9 @@ export default async function Page({
           {t('importReview', { count: importReview.pending })}
         </Link>
       ) : null}
-      {sources === null && unanswered === null ? (
+      {forbidden ? (
+        <NotPermitted />
+      ) : sources === null && unanswered === null ? (
         <p data-testid="knowledge-unavailable">{t('unavailable')}</p>
       ) : (
         <KnowledgeScreen

@@ -16,6 +16,7 @@ import styles from './Customers.module.css';
 import { ltr } from '@/lib/bidi';
 import { PersonName } from './PersonName';
 import { storedShopper } from '@/lib/shopper-name';
+import { CustomerFace } from '@/features/inbox/CustomerFace';
 
 /**
  * Screen 04 - the customer list.
@@ -160,7 +161,9 @@ export async function CustomerList({
                   title={handle ? t('today.phone', { handle: ltr(handle) }) : undefined}
                 >
                   <span className={styles.avatarStack} aria-hidden="true">
-                    <span className={styles.avatar}>{initialsOf(label)}</span>
+                    <span className={styles.avatar}>
+                      <CustomerFace url={row.avatarUrl} initials={initialsOf(label)} />
+                    </span>
                     {/* The shared plate in the badge's cut; the stack is hidden, so decorative. */}
                     <span className={styles.channelBadge}>
                       <ChannelPlate

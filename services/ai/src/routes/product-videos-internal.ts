@@ -1,5 +1,5 @@
 /**
- * The incoming worker's side of videos per product (2026-12-02). Internal only (X-Internal-Key). The worker owns the
+ * The incoming worker's side of the business's videos (2026-12-02; v2 2026-12-06: any sendable video, not only a matched one). Internal only (X-Internal-Key). The worker owns the
  * uploads volume, so it keeps the cached files; this service owns the Drive grant and the manifest.
  *   POST /api/internal/videos/reserve  { tenantId, fileId, bytes? }  -> cached entry, or what to evict before caching
  *   GET  /api/internal/videos/content?tenantId&fileId                  -> the file's bytes from Drive (read-only)
@@ -8,7 +8,7 @@
 import { Router, Request, Response } from "express";
 import { Readable } from "stream";
 import { prisma, requireInternalKey } from "@chatcenter/shared";
-import { videoManifest, recordVideoCache, evictionsFor, VIDEO_MAX_BYTES, VIDEO_CACHE_CAP_BYTES } from "../services/product-video.service";
+import { videoManifest, recordVideoCache, evictionsFor, sendableFile, VIDEO_MAX_BYTES, VIDEO_CACHE_CAP_BYTES } from "../services/product-video.service";
 import { downloadDriveFile } from "../services/google-drive.service";
 
 const router = Router();
@@ -20,8 +20,9 @@ const TENANT = /^[A-Za-z0-9_-]{5,64}$/;
 router.post("/reserve", async (req: Request, res: Response) => {
   const tenantId = String(req.body?.tenantId ?? ""), fileId = String(req.body?.fileId ?? "");
   if (!TENANT.test(tenantId) || !ID.test(fileId)) { res.status(400).json({ error: "bad request" }); return; }
+  // Only a video the business described or linked to a product (v2, 2026-12-06), still in the folder.
   const m = await videoManifest(tenantId).catch(() => null);
-  const f = m?.files.find((x) => x.fileId === fileId && x.productId);
+  const f = m ? await sendableFile(tenantId, fileId) : null;
   if (!m || !f) { res.status(404).json({ error: "not in the videos folder" }); return; }
   const size = f.size ?? Number(req.body?.bytes ?? 0);
   if (!size || size > VIDEO_MAX_BYTES) { res.status(413).json({ error: "too large" }); return; }
@@ -38,7 +39,7 @@ router.get("/content", async (req: Request, res: Response) => {
   if (!TENANT.test(tenantId) || !ID.test(fileId)) { res.status(400).json({ error: "bad request" }); return; }
   try {
     const m = await videoManifest(tenantId);
-    const f = m?.files.find((x) => x.fileId === fileId && x.productId);
+    const f = m ? await sendableFile(tenantId, fileId) : null;
     if (!f || (f.size != null && f.size > VIDEO_MAX_BYTES)) { res.status(404).json({ error: "not in the videos folder" }); return; }
     const integ: any = await (prisma as any).knowledgeIntegration.findFirst({ where: { tenantId, provider: "google_drive", isActive: true, config: { path: ["videoFolderId"], equals: m!.folderId } as any } });
     if (!integ) { res.status(404).json({ error: "no connection" }); return; }

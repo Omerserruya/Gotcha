@@ -841,13 +841,8 @@ export const onboardingEndpoints = {
    */
   businessProfile: () => endpoint('/api/onboarding/business-profile'),
   // Finishing is `goLiveEndpoints.complete` - one name for one route.
-  /** 00h (Backend 77da3edd, f4057eaa): ADMIN; a workspace being set up, or ACTIVE. */
-  previewQuestions: () => endpoint('/api/ai-assist/onboarding-preview-questions'),
-  /** `{ question (1-300), locale? }`; 422 / 429 retryAfterSeconds / 402 `{ code }`. */
-  previewAnswer: () => endpoint('/api/ai-assist/onboarding-preview-answer'),
   discovery: () => endpoint('/api/onboarding/discovery'),
   discover: () => endpoint('/api/onboarding/discover'),
-  teach: () => endpoint('/api/onboarding/teach'),
   /**
    * Onboarding v2 (Backend, feat/onboarding-v2). POST `{ domain, locale,
    * legalAccepted }` → 202 `{ data: { jobId, status, resumed } }` (the same
@@ -871,16 +866,26 @@ export const onboardingEndpoints = {
    * e2e8623f). Sent from the browser, through the BFF, like a knowledge file.
    */
   learnedUpload: () => endpoint('/api/onboarding/learned/upload'),
+  /**
+   * Onboarding A (Frontend's proposal, 06.12; not built yet): GET → `{ data: { status, cards } }`, 404 on a
+   * server without it.
+   */
+  factCards: () => endpoint('/api/onboarding/fact-cards'),
+  /**
+   * POST `{ verdict, text? }` → `{ data: { card, effect } }`; a later answer replaces the earlier. 400
+   * TEXT_REQUIRED / TEXT_TOO_LONG, 404 CARD_NOT_FOUND, 409 ONBOARDING_DONE.
+   */
+  factCardAnswer: (id: string) => endpoint('/api/onboarding/fact-cards/{id}/answer', { id }),
   /** GET → the platform's main integration and detected tools in the catalogue. */
   integrationSuggestions: () => endpoint('/api/onboarding/integration-suggestions'),
   /** POST `{ employeeName?, confirm: true }` - the first employee, live on the connected channels. Idempotent. */
   goLive: () => endpoint('/api/onboarding/go-live'),
   /**
-   * POST `{ question }` - the LIVE employee asked in a sandbox, read-only
-   * tools, nothing sent (Backend's ai-assist.ts). 409 NOT_LIVE, 422
-   * QUESTION_REQUIRED / QUESTION_TOO_LONG, 429 PREVIEW_RATE_LIMITED.
+   * The person's own guide state, any role: GET → `{ data: { guides } }`; PATCH `{ feature, state }`
+   * (feature ≤ 64 characters; unseen | snoozed | done) → the same. The server reads, merges and writes
+   * the whole map, so two PATCHes at once can lose one: send them one after another.
    */
-  employeeTest: () => endpoint('/api/ai-assist/onboarding-employee-test'),
+  guides: () => endpoint('/api/onboarding/guides'),
 } as const;
 
 /**
@@ -1258,6 +1263,19 @@ export const customerEndpoints = {
     endpoint('/api/commerce-context/customers/{contactId}/orders', { contactId }),
   insights: () => endpoint('/api/contacts/insights'),
   tags: () => endpoint('/api/contacts/tags'),
+  /**
+   * Writing to one customer (Backend 8a8adeefc). See `api/contracts/outbound.ts`.
+   *   search    ?q=&limit=&cursor= → { data: PersonHit[], nextCursor } - read raw
+   *   reach     → { data: ReachOption[] }; reply permission or ADMIN
+   *   initiate  POST { contactId, channelAccountId, messageType, body?, subject?, templateId?,
+   *             variables?, requestId } → 201 | 200 { data: { conversation, message }, replayed }
+   * ⚠⚠ `initiate` SENDS A REAL MESSAGE TO A REAL PERSON. Only a person's press; tests mock it.
+   */
+  search: () => endpoint('/api/contacts/search'),
+  reach: (id: string) => endpoint('/api/contacts/{id}/reach', { id }),
+  /** `?channelAccountId=&address=` → `{ data: ReachOption }`, contactId null for a new address (007850e27). */
+  reachForAddress: () => endpoint('/api/contacts/reach-for-address'),
+  initiate: () => endpoint('/api/contacts/initiate-conversation'),
   detail: (id: string) => endpoint('/api/contacts/{id}', { id }),
   /**
    * Screen 04b's timeline. CONTACT-keyed, and the only one of the three
@@ -1713,6 +1731,23 @@ export const knowledgeEndpoints = {
   /** POST: lists and matches the videos folder again. Same answer as driveVideos. */
   driveVideosSync: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/drive/videos/sync', { intId }),
+  /**
+   * PUT `{ description?, whenToSend?, link?, productRef? }` - one video's card (video v2, ai 6ab4785d4); all
+   * empty removes it. 400/404 `{ error, code }`: file_invalid, file_not_in_folder, product_not_found,
+   * link_invalid, description_too_long, when_too_long, integration_not_found. DELETE (ai cefcacac2): a card
+   * whose file left the folder - `{ data: { fileId, deleted } }`, 404 entry_not_found.
+   */
+  driveVideo: (intId: string, fileId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos/{fileId}', { intId, fileId }),
+  /** GET - the video's thumbnail bytes (404 none), read with the tenant's Drive grant; an <img> through the BFF. */
+  driveVideoThumbnail: (intId: string, fileId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos/{fileId}/thumbnail', {
+      intId,
+      fileId,
+    }),
+  /** GET `?q=` (2 characters or more) - the store's products whose title has the words, at most 20. */
+  driveVideoProducts: (intId: string) =>
+    endpoint('/api/knowledge/integrations/{intId}/drive/videos-products', { intId }),
   confluenceSpaces: (intId: string) =>
     endpoint('/api/knowledge/integrations/{intId}/confluence/spaces', { intId }),
   /** `{ spaceKeys }` - learns those spaces' pages. */
@@ -2203,6 +2238,20 @@ export const inboxEndpoints = {
    * are sent. See `unreadCountsSchema`.
    */
   unreadCounts: () => endpoint('/api/conversations/unread-counts'),
+  /**
+   * Tags (Backend feat/tags 444420654, 2026-12-06). `GET ?kind=conversation` answers `{ data: Tag[], meta:
+   * { palette } }` (conversation and "both" kinds); `POST { name }` makes one (AGENT+; the server colours it;
+   * 409 TAG_EXISTS carries the existing tag in `data`).
+   */
+  tags: (kind: 'conversation' | 'customer') => endpoint('/api/tags?kind={kind}', { kind }),
+  createTag: () => endpoint('/api/tags'),
+  /** PATCH `{ name?, color?, archived? }`, ADMIN only (403 otherwise); 409 TAG_EXISTS on a taken name. */
+  tag: (tagId: string) => endpoint('/api/tags/{tagId}', { tagId }),
+  /** The settings screen's read: archived tags too, and `meta.palette`. */
+  allTags: () => endpoint('/api/tags?kind=conversation&includeArchived=true'),
+  /** POST puts one tag on, DELETE takes it off: `{ data: { tags: TagRef[] } }`. One per call. */
+  conversationTag: (conversationId: string, tagId: string) =>
+    endpoint('/api/conversations/{conversationId}/tags/{tagId}', { conversationId, tagId }),
 
   /**
    * The people a conversation can be transferred to.
@@ -2429,6 +2478,27 @@ export const customApiToolEndpoints = {
   tool: (toolId: string) => endpoint('/api/custom-api-tools/{toolId}', { toolId }),
   /** POST `{ args }` → `{ ok, result?, reason?, meta? }`. Fires the real request. */
   test: (toolId: string) => endpoint('/api/custom-api-tools/{toolId}/test', { toolId }),
+} as const;
+
+/**
+ * History from Glassix (Backend, ai service, dev/1206-int fe80f343b). Reads: ai:knowledge:read or
+ * ADMIN; check, start and resume: ADMIN. See `contracts/glassix-import.ts`.
+ *
+ *   options  GET    `{ data: { defaultMonths, maxMonths, running } }`
+ *   check    POST   the four fields → `{ ok: true, users }`; stores nothing
+ *   start    POST   the four fields + `monthsBack?` → 201 `{ data: View }`
+ *   one      GET    `{ data: View }`
+ *   resume   POST   `{}` or the four fields (a replaced key) → `{ data: View }`
+ *
+ * ⚠ The body carries the customer's Glassix key and secret: sent from a server action only, never
+ *   logged, never in a URL.
+ */
+export const glassixImportEndpoints = {
+  options: () => endpoint('/api/historical-imports/glassix/options'),
+  check: () => endpoint('/api/historical-imports/glassix/check'),
+  start: () => endpoint('/api/historical-imports/glassix'),
+  one: (id: string) => endpoint('/api/historical-imports/glassix/{id}', { id }),
+  resume: (id: string) => endpoint('/api/historical-imports/glassix/{id}/resume', { id }),
 } as const;
 
 export type { Endpoint as ApiEndpoint };

@@ -21,7 +21,7 @@
  */
 import crypto from "crypto";
 import {
-  prisma, readDurableSetting, writeDurableSetting, defaultIntegrationAccess,
+  prisma, readDurableSetting, writeDurableSetting, defaultIntegrationAccess, readGuardrails, MAX_RULE_LEN, MAX_RULES,
   buildRoutingGraph, straightRouteStep, routingChannels, isSetupRoute, setupTriggerConfig, SETUP_ROUTE_NAME, ROUTING_TRIGGER,
 } from "@chatcenter/shared";
 import { buildAgentFields, type BusinessProfileData, type DepartmentData } from "./agent-config-generator";
@@ -29,6 +29,7 @@ import { whereEmployeeAnswers } from "./employee-reach.service";
 import { installOf } from "./website-widget.service";
 import { logAudit } from "./audit.service";
 import { executeAdapterTool } from "./connectors/integration-framework";
+import { ruleKey } from "../lib/rule-key";
 
 
 /**
@@ -168,6 +169,34 @@ export function policyGuidelines(policies: any[]): string[] {
     out.push(`Store policy (${p.kind}): ${p.summary.trim()}${facts.length ? ` [${facts.join("; ")}]` : ""}`);
   }
   return out.slice(0, 10);
+}
+
+/**
+ * The rules the owner wrote on onboarding's fact cards (auth fact-cards.ts keeps each on the card's saved answer:
+ * knowledge.factAnswers[cardId].rule = { type, text }). Pure.
+ */
+export function factRulesOf(knowledge: unknown): string[] {
+  const answers = obj(obj(knowledge).factAnswers);
+  const out: string[] = [];
+  for (const a of Object.values(answers)) {
+    const text = typeof a?.rule?.text === "string" ? a.rule.text.trim() : "";
+    if (text) out.push(text.slice(0, MAX_RULE_LEN));
+  }
+  return out;
+}
+
+/** The employee's rules with the owner's fact-card rules added, each once (by ruleKey), within MAX_RULES. Pure. */
+export function withOwnerRules(current: unknown, owner: string[]): string[] {
+  const out = readGuardrails(current);
+  const seen = new Set(out.map(ruleKey));
+  for (const r of owner) {
+    if (out.length >= MAX_RULES) break;
+    const k = ruleKey(r);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(r);
+  }
+  return out;
 }
 
 export type PolicySync = "updated" | "unchanged" | "customized" | "no_employee";
@@ -325,6 +354,12 @@ export async function goLiveEmployee(input: { tenantId: string; actor?: string |
   const lastWritten = existing ? await readDurableSetting(tenantId, EMPLOYEE_HASH_SETTING) : null;
   if (existing && lastWritten && employeeFingerprint(existing) !== lastWritten) {
     return customizedResult(tenantId, existing.id, existing.name, input.actor ?? null);
+  }
+  // The rules the owner wrote on the fact cards before there was an employee (or that a regenerated set of rules
+  // would drop): every go-live carries them.
+  const ownerRules = factRulesOf(discovery.knowledge);
+  if (ownerRules.length) {
+    fields.customGuardrails = withOwnerRules(fields.customGuardrails !== undefined ? fields.customGuardrails : existing?.customGuardrails, ownerRules);
   }
   // A name the owner typed wins; an update without one keeps the employee's
   // current name; the recommendation or the default only names a new one.

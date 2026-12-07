@@ -36,7 +36,7 @@ vi.mock('@/i18n/navigation', () => ({
   ),
 }));
 
-import { ConnectWhatsApp } from './ConnectWhatsApp';
+import { ConnectWhatsApp, otherProviderHelp } from './ConnectWhatsApp';
 
 const launch = embeddedSignupLaunchSchema.parse({
   appId: 'app',
@@ -409,5 +409,65 @@ describe('★★ 13d - exactly one number per pass', () => {
     }
     await userEvent.click(screen.getByTestId('connect-back'));
     expect(screen.getByTestId('path-business_app')).toBeInTheDocument();
+  });
+});
+
+describe('★★ a number with another provider is its own answer (Backend 06.12)', () => {
+  it('★ three answers, in order; the provider one says the number is shared, not moved', () => {
+    show();
+    const radios = screen.getAllByRole('radio');
+    expect(radios.map((radio) => radio.dataset.testid)).toEqual([
+      'path-business_app',
+      'path-other_provider',
+      'path-new',
+    ]);
+    expect(screen.getByTestId('path-other_provider')).toHaveTextContent(
+      'With another provider (Glassix, etc.)',
+    );
+    expect(screen.getByTestId('path-other_provider')).toHaveTextContent(
+      'stays where it is and is shared with GOTCHA',
+    );
+    expect(screen.getByTestId('path-new')).toHaveTextContent('Not on WhatsApp yet');
+    expect(screen.getByTestId('path-new')).not.toHaveTextContent('another provider');
+  });
+
+  it('★★ it opens Meta exactly as "Not on WhatsApp yet" does (the newNumber launch)', async () => {
+    inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates: [] });
+    show();
+    await userEvent.click(screen.getByTestId('path-other_provider'));
+    expect(screen.getByTestId('path-other_provider')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(screen.getByTestId('continue-meta'));
+    expect(login.mock.calls[0]![1].config_id).toBe('cfg-new');
+    await act(async () => {
+      login.mock.calls[0]![0]({ authResponse: { code: 'abc' } });
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(inspectNumbers.mock.calls[0]![2]).toBe('new');
+  });
+
+  it('★ its "?" opens the help article in a new tab, beside the card (never inside its button)', async () => {
+    show();
+    const help = screen.getByTestId('path-other_provider-help');
+    expect(help).toHaveAttribute(
+      'href',
+      'https://help.gotcha.co.il/channels/whatsapp-number-with-another-provider',
+    );
+    expect(help).toHaveAttribute('target', '_blank');
+    expect(help).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(help).toHaveAccessibleName('About a number with another provider (opens in a new tab)');
+    expect(screen.getByTestId('path-other_provider').contains(help)).toBe(false);
+    // Pressing it does not choose the answer.
+    await userEvent.click(help);
+    expect(screen.getByTestId('path-business_app')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getAllByTestId(/-help$/)).toHaveLength(1);
+  });
+
+  it('the article in the reader’s language', () => {
+    expect(otherProviderHelp('he')).toBe(
+      'https://help.gotcha.co.il/he/channels/whatsapp-number-with-another-provider',
+    );
+    expect(otherProviderHelp('en')).toBe(
+      'https://help.gotcha.co.il/channels/whatsapp-number-with-another-provider',
+    );
   });
 });

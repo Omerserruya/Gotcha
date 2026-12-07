@@ -19,7 +19,28 @@ import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 import { signMediaUrl, signedMediaPath, storedUploadName } from "@chatcenter/shared/src/lib/media-url";
 
-export interface VideoRef { fileId: string; name: string; size: number | null; mimeType: string; md5: string | null; productId: string; productTitle: string | null }
+export interface VideoRef {
+  fileId: string; name: string; size: number | null; mimeType: string; md5: string | null;
+  /** The product the business confirmed for it, if any (v2: a video need not be about a product). */
+  productId: string | null; productTitle: string | null;
+  /** The business's link to send after the video (its card), if any. */
+  link?: string | null;
+  /** The conversation's language, for the fixed lines. */
+  locale?: "he" | "en" | null;
+}
+
+/**
+ * The fixed customer lines around a video (2026-12-06; the Hebrew approved by Omer, keys video.followup_link and
+ * video.too_large_link). English has no approved wording yet: the link goes alone.
+ */
+export const VIDEO_LINES: Record<"video.followup_link" | "video.too_large_link", { he: string; en: string }> = {
+  "video.followup_link": { he: "לפרטים נוספים: {link}", en: "{link}" },
+  "video.too_large_link": { he: "הסרטון כבד מדי לשליחה כאן, אפשר לצפות בו בקישור: {link}", en: "{link}" },
+};
+export function videoLine(key: keyof typeof VIDEO_LINES, locale: string | null | undefined, link: string): string {
+  const l = VIDEO_LINES[key][locale === "en" ? "en" : "he"];
+  return l.replace("{link}", link);
+}
 
 /** What a channel takes as a native video. Others: a link (provider channels) or the row alone (the site chats). */
 export const CHANNEL_VIDEO_LIMITS: Record<string, { maxBytes: number; types: string[] }> = {
@@ -112,6 +133,7 @@ export async function deliverProductVideo(input: { tenantId: string; conversatio
       mediaUrl: `/api/uploads/${upload}`, senderName: "AI Bot", status: "SENT",
       metadata: { source: "ai_bot", video: { ...video, sentAs } },
     });
+    let accepted = SITE_CHAT.has(ch);
     if (PROVIDER.has(ch) && deps.adapter) {
       let ext: string | null = null;
       try {
@@ -119,22 +141,41 @@ export async function deliverProductVideo(input: { tenantId: string; conversatio
           const url = `${base}${signedMediaPath(row.id, signMediaUrl({ messageId: row.id, tenantId, ttlSeconds: SEND_TTL_SECONDS }))}`;
           ext = await deps.adapter.sendMediaMessage(input.credentials, input.accountId, input.recipientId, url, "video", video.name, input.caption || undefined);
         } else {
+          // Too large (or a type) for the channel: the fixed line with a link valid 7 days.
           const url = `${base}${signedMediaPath(row.id, signMediaUrl({ messageId: row.id, tenantId, ttlSeconds: VIDEO_LINK_TTL_SECONDS }))}`;
-          ext = await deps.adapter.sendTextMessage(input.credentials, input.accountId, input.recipientId, `${input.caption ? `${input.caption}\n` : ""}${url}`);
+          ext = await deps.adapter.sendTextMessage(input.credentials, input.accountId, input.recipientId, videoLine("video.too_large_link", video.locale, url));
         }
         await deps.updateMessage(row.id, { externalMessageId: ext, status: ext ? "SENT" : "FAILED" });
+        accepted = !!ext;
       } catch (e: any) {
         await deps.updateMessage(row.id, { status: "FAILED", errorMessage: String(e?.message ?? e).slice(0, 300) }).catch(() => undefined);
         console.error(`[AI-Bot] video send failed conv=${conversationId} file=${video.fileId}: ${String(e?.message ?? e).slice(0, 200)}`);
       }
     }
     await deps.publish({ ...row, messageType: "video" }).catch(() => undefined);
-    console.log(`[AI-Bot] video conv=${conversationId} product=${video.productId} file=${video.fileId} as=${sentAs}`);
+    // The business's link after the video, only once the video went (the provider took it, or the site chat row).
+    if (accepted && video.link) await sendFollowupLink(input, deps).catch((e: any) => console.error(`[AI-Bot] video link line failed conv=${conversationId}: ${String(e?.message ?? e).slice(0, 200)}`));
+    console.log(`[AI-Bot] video conv=${conversationId} product=${video.productId ?? "-"} file=${video.fileId} as=${sentAs}${video.link ? " +link" : ""}`);
     return sentAs as any;
   } catch (e: any) {
     console.error(`[AI-Bot] video skipped conv=${conversationId} file=${video.fileId}: ${String(e?.message ?? e).slice(0, 200)}`);
     return "skipped";
   }
+}
+
+/** The fixed "more details" line with the business's link: its own OUTBOUND text row, sent on a provider channel. */
+async function sendFollowupLink(input: { tenantId: string; conversationId: string; channel: string; credentials: any; accountId: string; recipientId: string; video: VideoRef }, deps: DeliveryDeps): Promise<void> {
+  const ch = String(input.channel ?? "").toUpperCase();
+  const body = videoLine("video.followup_link", input.video.locale, String(input.video.link));
+  const row = await deps.createMessage({
+    tenantId: input.tenantId, conversationId: input.conversationId, channel: input.channel, direction: "OUTBOUND", body, messageType: "text",
+    senderName: "AI Bot", status: "SENT", metadata: { source: "ai_bot", videoLink: { fileId: input.video.fileId } },
+  });
+  if (PROVIDER.has(ch) && deps.adapter) {
+    const ext = await deps.adapter.sendTextMessage(input.credentials, input.accountId, input.recipientId, body).catch(() => null);
+    await deps.updateMessage(row.id, { externalMessageId: ext, status: ext ? "SENT" : "FAILED" }).catch(() => undefined);
+  }
+  await deps.publish(row).catch(() => undefined);
 }
 
 /** The AI service calls (X-Internal-Key), over axios. */

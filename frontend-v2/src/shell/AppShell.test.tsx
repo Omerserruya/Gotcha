@@ -21,6 +21,8 @@ vi.mock('@/api/client/server-api', () => ({
     }),
   }),
 }));
+// The tours read their own store; not this test's.
+vi.mock('./tours/TourHost', () => ({ TourHost: () => null }));
 vi.mock('@/i18n/navigation', () => ({
   Link: ({
     href,
@@ -41,6 +43,11 @@ vi.mock('./AccountControl', () => ({ AccountControl: marker('account') }));
 vi.mock('./CommandHint', () => ({ CommandHint: marker('command-hint') }));
 vi.mock('./CommandPalette', () => ({ CommandPalette: marker('command-palette') }));
 vi.mock('./RecentThreads', () => ({ RecentThreads: marker('recent-threads') }));
+vi.mock('./PermittedPage', () => ({
+  PermittedPage: ({ children }: { children: ReactNode }) => (
+    <div data-testid="permitted-page">{children}</div>
+  ),
+}));
 vi.mock('./PrimaryNavigation', () => ({
   PrimaryNavigation: marker('primary-nav'),
   SettingsNavigation: marker('settings-nav'),
@@ -73,5 +80,12 @@ describe('the rail', () => {
     expect(screen.getByTestId('account')).toBeInTheDocument();
     expect(screen.getByTestId('brand')).toHaveAttribute('href', '/system');
     expect(screen.getByText('page')).toBeInTheDocument();
+  });
+});
+
+describe('★★ the page is drawn through the rail’s own gate (a typed URL, dev 06.12)', () => {
+  it('the page sits inside PermittedPage', async () => {
+    render(await AppShell({ children: <p>page</p> }));
+    expect(screen.getByTestId('permitted-page')).toHaveTextContent('page');
   });
 });

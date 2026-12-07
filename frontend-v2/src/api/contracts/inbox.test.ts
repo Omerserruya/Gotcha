@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  conversationRowsSchema,
   parseUnreadCounts,
   parseViewTotals,
   rowIsUnread,
@@ -676,5 +677,21 @@ describe("★ sendError keeps Meta's code and the channel (2026-11-15)", () => {
       type: 'OAuthException',
     });
     expect(meta({ channel: 'WHATSAPP', code: 'x' })).toEqual({ channel: 'WHATSAPP' });
+  });
+});
+
+describe('★★ one row per conversation (dev 06.12: two children with the same key)', () => {
+  it('a conversation the page carries twice is drawn once - the first stands', () => {
+    const rows = conversationRowsSchema.parse([
+      { id: 'c1', status: 'OPEN', channel: 'WHATSAPP' },
+      { id: 'c2', status: 'OPEN' },
+      { id: 'c1', status: 'OPEN', channel: 'GMAIL' },
+    ]);
+    expect(rows.map((row) => row.id)).toEqual(['c1', 'c2']);
+    expect(rows[0]).toMatchObject({ channel: 'WHATSAPP' });
+    // Both copies are valid rows: the second is dropped as a repeat, not as unreadable.
+    expect(
+      conversationRowsSchema.parse([{ id: 'c1', status: 'OPEN', channel: 'GMAIL' }]),
+    ).toHaveLength(1);
   });
 });

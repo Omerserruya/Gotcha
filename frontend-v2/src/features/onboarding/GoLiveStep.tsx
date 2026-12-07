@@ -3,13 +3,13 @@
 import { useLocale, useTranslations } from 'next-intl';
 import { useState, useTransition } from 'react';
 
-import type { EmployeeTest, GoLive } from '@/api/contracts/onboarding-v2';
+import type { GoLive } from '@/api/contracts/onboarding-v2';
 import { channelName } from '@/api/contracts/inbox';
 import { Input } from '@/design-system/primitives/input/Input';
 import { UnavailableAction } from '@/design-system/primitives/unavailable/Unavailable';
 import { Link, useRouter } from '@/i18n/navigation';
 
-import { askEmployee, goLive, type EmployeeTestResult, type GoLiveResult } from './live-actions';
+import { goLive, type GoLiveResult } from './live-actions';
 import { inPlace } from './channel-reach';
 import styles from './Onboarding.module.css';
 import { stepHref } from './preview';
@@ -28,12 +28,10 @@ type Warning = (typeof WARNINGS)[number];
 const isWarning = (value: string): value is Warning =>
   (WARNINGS as readonly string[]).includes(value);
 
-/** A tool that reads an order or its shipment (the store's read tools, by name). */
-const ORDER_TOOL = /order|shipment|tracking/i;
-
 /**
  * Step 4's end: the one press that makes the first employee and puts it to
- * work, then one sandboxed question to see it answer.
+ * work. (The sandboxed question to the employee after it was removed, Omer
+ * 06.12: the questions before the press check what it learned.)
  *
  * ★ Before the press it says plainly what happens: where the employee will
  *   answer (only channels a customer can write on now), or that it will be
@@ -41,9 +39,6 @@ const ORDER_TOOL = /order|shipment|tracking/i;
  * ★ After it, each channel says whether it answers there now or waits for
  *   install, as Backend found it; order tools are said as looking up orders,
  *   never more.
- * ★ The test runs in a sandbox: nothing is sent, no conversation is shown.
- *   It says when the answer came from a real order, and plainly when the
- *   order could not be read.
  */
 export function GoLiveStep({
   reach,
@@ -148,13 +143,6 @@ export function GoLiveStep({
         </>
       )}
 
-      {live || alreadyLive ? (
-        <Test
-          who={live?.employee.name ?? current?.name ?? null}
-          suggested={live?.test.suggestedOrderQuestion ?? live?.test.suggestedQuestion ?? ''}
-          preview={preview}
-        />
-      ) : null}
       {live || alreadyLive ? <Finish preview={preview} /> : null}
     </section>
   );
@@ -211,111 +199,6 @@ function Result({ live, payAt }: { readonly live: GoLive; readonly payAt: string
           {t(`warn.${warning}`, { name })}
         </p>
       ))}
-    </div>
-  );
-}
-
-/** One question to the live employee, in a sandbox: nothing is sent to anyone. */
-function Test({
-  who,
-  suggested,
-  preview,
-}: {
-  /** The employee's name; `null` after a reload, when only the step says it is live. */
-  readonly who: string | null;
-  readonly suggested: string;
-  readonly preview: boolean;
-}) {
-  const t = useTranslations('onboarding.goLive.test');
-  const tg = useTranslations('onboarding.goLive');
-  const name = who ?? tg('someone');
-  const [question, setQuestion] = useState(suggested);
-  const [result, setResult] = useState<EmployeeTestResult | null>(null);
-  const [isPending, start] = useTransition();
-  const ask = () => {
-    if (!question.trim() || isPending) return;
-    start(async () => {
-      setResult(
-        await askEmployee(question).catch((): EmployeeTestResult => ({
-          ok: false,
-          reason: 'failed',
-        })),
-      );
-    });
-  };
-  return (
-    <form
-      className={styles.addMissing}
-      onSubmit={(event) => {
-        event.preventDefault();
-        ask();
-      }}
-      data-testid="go-live-test"
-    >
-      <p className={styles.itemTitle}>{who ? t('title', { name: who }) : t('titleNoName')}</p>
-      <p className={styles.quiet}>{t('lead')}</p>
-      <Input
-        dir="auto"
-        label={t('question')}
-        value={question}
-        onChange={(event) => setQuestion(event.target.value)}
-        maxLength={300}
-        disabled={preview}
-      />
-      <span className={styles.actions}>
-        <button
-          type="submit"
-          className={styles.primary}
-          disabled={preview || isPending || !question.trim()}
-          data-testid="go-live-ask"
-        >
-          {isPending ? t('asking') : t('ask')}
-        </button>
-      </span>
-      {result?.ok ? <Answer test={result.test} /> : null}
-      {result && !result.ok ? (
-        <p className={styles.problem} role="alert" data-testid="go-live-test-refused">
-          {result.reason === 'rate_limited'
-            ? result.retryAfterSeconds
-              ? t('refused.rate_limited', { seconds: result.retryAfterSeconds })
-              : t('refused.rate_limited_soon')
-            : t(`refused.${result.reason}`, { name })}
-        </p>
-      ) : null}
-    </form>
-  );
-}
-
-/** The answer, and where it came from: a real order, an order it couldn't read, or what was learned. */
-function Answer({ test }: { readonly test: EmployeeTest }) {
-  const t = useTranslations('onboarding.goLive.test');
-  const locale = useLocale();
-  // Said only when no order number came back ("from order #N" is checked first).
-  const orderFailed = test.toolsUsed.some((tool) => !tool.ok && ORDER_TOOL.test(tool.name));
-  const titles = test.sources.map((source) => source.title).filter(Boolean);
-  return (
-    <div className={styles.connectHere} data-testid="go-live-answer">
-      <p className={styles.answer}>
-        <bdi dir="auto">{test.answer}</bdi>
-      </p>
-      {test.orderNumber ? (
-        <p className={styles.connected} data-testid="go-live-from-order">
-          {test.platform
-            ? t('fromOrder', {
-                number: test.orderNumber,
-                inPlatform: inPlace(nameOf(test.platform), locale),
-              })
-            : t('fromOrderNoPlatform', { number: test.orderNumber })}
-        </p>
-      ) : orderFailed ? (
-        <p className={styles.why} data-testid="go-live-order-unread">
-          {t('orderUnread')}
-        </p>
-      ) : titles.length ? (
-        <p className={styles.quiet} data-testid="go-live-from-knowledge">
-          {t('fromKnowledge', { sources: titles.join(' · ') })}
-        </p>
-      ) : null}
     </div>
   );
 }

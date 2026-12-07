@@ -18,7 +18,8 @@ export interface HandledToday {
   readonly lookups: number;
   readonly returns: number;
   /**
-   * Runs that were tried and did not succeed today. A broken connection makes
+   * Runs that were tried and broke today (`brokenRuns`: a refusal, a rate
+   * limit included, is not one). A broken connection makes
    * "nothing ran" technically true and hides the state - 356 Shopify lookups
    * failing on dev - so the failures are counted, and by whose system.
    */
@@ -35,6 +36,25 @@ const KIND = {
   lookups: /^(get_order|get_orders|order_lookup|find_latest_order|get_order_items)$/,
   returns: /^create_return$/,
 } as const;
+
+/**
+ * Runs that broke, never runs that were refused.
+ *
+ * ★ A REFUSAL IS THE PRODUCT WORKING. The service files a rule saying no, a
+ * missing approval and its own rate limit (`rate_limited:shopify:...`,
+ * written `failure: "refused"`) under `refusedCount`. Counted as failures,
+ * they told &soul "12 tried and failed - Shopify needs fixing. Reconnect it"
+ * on a healthy store (2026-12-07). What is counted: the recorded errors and
+ * the failures the service could not classify (it refuses to guess, and
+ * neither is a refusal). A service that does not send `erroredCount` gets
+ * every run that was not a success and not a refusal.
+ */
+export function brokenRuns(row: ToolUsage): number {
+  if (row.erroredCount === undefined) {
+    return Math.max(0, row.executionCount - row.successCount - row.refusedCount);
+  }
+  return row.erroredCount + (row.unclassifiedFailureCount ?? 0);
+}
 
 export function startOfToday(now: Date): Date {
   const day = new Date(now);
@@ -69,7 +89,7 @@ export function handledToday(
   for (const row of usage) {
     const slug = slugOf(row.toolName);
     alone.set(slug, (alone.get(slug) ?? 0) + row.successCount);
-    const misses = Math.max(0, row.executionCount - row.successCount);
+    const misses = brokenRuns(row);
     if (misses > 0) {
       failed += misses;
       if (row.toolName.includes('.')) failing.add(row.toolName.split('.')[0]!);

@@ -6,6 +6,7 @@ import { initSocket, getIO } from "./lib/socket";
 import conversationRoutes from "./routes/conversations";
 import messageRoutes from "./routes/messages";
 import templateRoutes from "./routes/templates";
+import tagRoutes from "./routes/tags";
 import broadcastRoutes from "./routes/broadcasts";
 import scheduledMessageRoutes from "./routes/scheduled-messages";
 import contactRoutes from "./routes/contacts";
@@ -27,6 +28,7 @@ import { uploadsStatic } from "./lib/uploads-static";
 import { widgetImagesRouter } from "./routes/widget-images";
 import { internalUploadsRouter } from "./routes/internal-uploads";
 import { internalVisitorImagesRouter } from "./routes/internal-visitor-images";
+import { internalImportAttachmentsRouter } from "./routes/internal-import-attachments";
 import { internalRelevanceRouter } from "./routes/internal-relevance";
 import { signedMediaHandler } from "./lib/media-serving";
 import { relayBusEvent } from "./lib/socket-bridge";
@@ -111,6 +113,7 @@ if (!uploadsProbe.ok) {
 app.use(internalUploadsRouter(uploadsDir));
 // A chat visitor's image, handed over by ai after its session check (internal key, not under /api).
 app.use(internalVisitorImagesRouter(uploadsDir));
+app.use(internalImportAttachmentsRouter(uploadsDir));
 app.use(internalRelevanceRouter());
 app.use("/api/uploads", widgetImagesRouter(uploadsDir));
 app.use("/api/uploads", uploadsStatic(uploadsDir));
@@ -123,6 +126,7 @@ app.get("/api/media/s/:messageId", signedMediaHandler(uploadsDir));
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/conversations", messageRoutes);
 app.use("/api/templates", templateRoutes);
+app.use("/api/tags", tagRoutes);
 app.use("/api/broadcasts", broadcastRoutes);
 app.use("/api/scheduled-messages", scheduledMessageRoutes);
 // Before the contacts router: its "/:id" must not shadow /insights and /tags.

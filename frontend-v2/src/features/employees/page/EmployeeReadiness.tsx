@@ -1,6 +1,6 @@
 'use client';
 
-import { useFormatter, useTranslations } from 'next-intl';
+import { useFormatter, useNow, useTranslations } from 'next-intl';
 import { useEffect, useState, useTransition } from 'react';
 
 import type { Employee, ReadinessQuestion } from '@/api/contracts/employees';
@@ -54,6 +54,8 @@ export function EmployeeReadiness({
 }) {
   const t = useTranslations('employees.readiness');
   const format = useFormatter();
+  // Passed to relativeTime: without it next-intl logs ENVIRONMENT_FALLBACK on every render.
+  const now = useNow();
   const router = useRouter();
   const [problem, setProblem] = useState<
     Exclude<ReadinessRunResult, { ok: true }>['reason'] | null
@@ -130,7 +132,7 @@ export function EmployeeReadiness({
             </span>
             {report.generatedAt ? (
               <span className={styles.edited}>
-                {t('tested', { when: format.relativeTime(new Date(report.generatedAt)) })}
+                {t('tested', { when: format.relativeTime(new Date(report.generatedAt), now) })}
               </span>
             ) : null}
             <button

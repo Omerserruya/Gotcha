@@ -180,10 +180,28 @@ describe("widget asset CORS (gateway templates)", () => {
 
     // Only a content-hashed name (<name>.<12 hex>.js) is cached forever: new
     // bytes are a new URL. Its block keeps the wildcard origin and nosniff.
+    //
+    // ★ "Forever" only for bytes that exist (2026-12-03): the header is
+    // mapped from the status, so a 200, 206 or 304 is immutable for a year
+    // and anything else (a 404 for a bundle not deployed yet) is no-store.
+    // A literal immutable header let the edge keep that 404 for a year.
     const hashedIdx = conf.indexOf('location ~ "^/widget/[A-Za-z0-9_-]+\\.[0-9a-f]{12}\\.js$"');
     expect(hashedIdx).toBeGreaterThan(-1);
     const hashedBody = conf.slice(hashedIdx, conf.indexOf("\n        }", hashedIdx));
-    expect(hashedBody).toMatch(/Cache-Control "public, max-age=31536000, immutable"/);
+    expect(hashedBody).toMatch(/add_header Cache-Control \$widget_hashed_cc always;/);
+    expect(hashedBody).not.toMatch(/Cache-Control "[^"]*"/);
+    const mapIdx = conf.indexOf("map $status $widget_hashed_cc {");
+    expect(mapIdx).toBeGreaterThan(-1);
+    const mapBody = conf.slice(mapIdx, conf.indexOf("}", mapIdx));
+    const entries = Object.fromEntries(
+      [...mapBody.matchAll(/^\s*(\S+)\s+"([^"]*)";/gm)].map((m) => [m[1], m[2]]),
+    );
+    expect(entries).toEqual({
+      "200": "public, max-age=31536000, immutable",
+      "206": "public, max-age=31536000, immutable",
+      "304": "public, max-age=31536000, immutable",
+      default: "no-store",
+    });
     expect(hashedBody).toContain('add_header Access-Control-Allow-Origin "*"');
     expect(hashedBody).toContain('add_header X-Content-Type-Options "nosniff"');
     expect(new RegExp("^/widget/[A-Za-z0-9_-]+\\.[0-9a-f]{12}\\.js$").test("/widget/gotcha-shopify-chat.5b4a888ca14a.js")).toBe(true);

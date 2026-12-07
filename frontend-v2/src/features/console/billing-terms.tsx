@@ -254,9 +254,15 @@ export type BillingTerms = ReturnType<typeof useBillingTerms>;
 export function BillingTermsFields({
   terms,
   id,
+  keepLabel = 'keepPlan',
 }: {
   readonly terms: BillingTerms;
   readonly id: 'create' | 'edit';
+  /**
+   * The plan's empty choice on an edit. A POC kept moves onto AI Workforce
+   * (the server's rule), so it says so (Omer 06.12): "keepPlanPoc".
+   */
+  readonly keepLabel?: 'keepPlan' | 'keepPlanPoc';
 }) {
   const t = useTranslations('console.create');
   const format = useFormatter();
@@ -324,7 +330,7 @@ export function BillingTermsFields({
                 onChange={(event) => terms.choosePlan(event.target.value)}
                 data-testid={`${id}-plan`}
               >
-                <option value="">{terms.planOptional ? t('keepPlan') : t('choosePlan')}</option>
+                <option value="">{terms.planOptional ? t(keepLabel) : t('choosePlan')}</option>
                 {plans.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
                     {candidate.name}

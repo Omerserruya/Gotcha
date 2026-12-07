@@ -82,7 +82,7 @@ export function CommandSurface({
         : [t('suggestions.summarise'), t('suggestions.waiting'), t('suggestions.campaign')];
 
   return (
-    <form className={styles.surface} onSubmit={submit}>
+    <form className={styles.surface} onSubmit={submit} data-tour="home-ask">
       <label className="srOnly" htmlFor="command-input">
         {t('label')}
       </label>
