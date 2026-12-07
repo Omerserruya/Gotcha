@@ -3660,6 +3660,7 @@ const PRODUCT_NODE_FIELDS = `
       availableForSale
       inventoryQuantity
       inventoryPolicy
+      inventoryItem { legacyResourceId }
       selectedOptions { name value }
     }
   }`;
@@ -3703,12 +3704,17 @@ async function readAllShopifyProducts(ctx: Ctx): Promise<{ products: any[]; comp
 }
 
 /** A connected shop's active catalogue for the index sync (product-index-sync.service). Null without a token or shop. */
-export async function readShopifyCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean } | null> {
+export async function readShopifyCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null } | null> {
   const token = credentials?.accessToken;
   const shop = config?.shopDomain || credentials?.shopDomain;
   if (!token || !shop) return null;
-  const got = await readAllShopifyProducts({ token, base: `https://${shop}/admin/api/${apiVersion()}` });
-  return { storeKey: `shopify:${shop}`, ...got };
+  const ctx = { token, base: `https://${shop}/admin/api/${apiVersion()}` };
+  const got = await readAllShopifyProducts(ctx);
+  // The shop's currency, for the copy (2026-12-07). Null when it cannot be read.
+  const currency = await shopifyGraphQL(ctx, `query { shop { currencyCode } }`, {})
+    .then((d: any) => (/^[A-Z]{3}$/.test(String(d?.shop?.currencyCode ?? "")) ? String(d.shop.currencyCode) : null))
+    .catch(() => null);
+  return { storeKey: `shopify:${shop}`, ...got, currency };
 }
 
 /** These products read from the shop now (ids from the index), in the given order. One request per 25. */
@@ -3842,6 +3848,7 @@ function mapGraphQLProduct(p: any): any {
       available: v?.availableForSale === true,
       inventory_quantity: v?.inventoryQuantity ?? null,
       inventory_policy: String(v?.inventoryPolicy ?? "").toLowerCase() || null,
+      inventory_item_id: v?.inventoryItem?.legacyResourceId ?? null,
       option1: opts[0] ?? null,
       option2: opts[1] ?? null,
       option3: opts[2] ?? null,

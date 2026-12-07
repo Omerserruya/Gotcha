@@ -27,7 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { copyColumnsReady, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1256,7 +1256,7 @@ async function readAllWooProducts(auth: string, base: string, lang: string | nul
  * A connected store's catalogue for the index sync (product-index-sync.service): its key and its products.
  * Null without credentials or a store URL.
  */
-export async function readWooCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean } | null> {
+export async function readWooCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null } | null> {
   const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
   const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
   const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
@@ -1267,7 +1267,46 @@ export async function readWooCatalogueForIndex(credentials: Record<string, any>,
   const allowedCats = categoryAllowList(config);
   setStoreAllowedProducts(storeUrl, allowedCats ? await allowedProductIds(auth, base, allowedCats) : null);
   const got = await readAllWooProducts(auth, base, lang, storeUrl);
-  return { storeKey: wooIndexStoreKey(storeUrl, lang), ...got };
+  // The copy (2026-12-07): each variable product's variations (its prices, sales and stock live there), and the
+  // store's currency. Only where the copy columns exist; in the background lane, a few at a time.
+  let currency: string | null = null;
+  if (await copyColumnsReady()) {
+    await withWooVariations(auth, base, lang, got.products);
+    currency = await wooCurrency(auth, base);
+  }
+  return { storeKey: wooIndexStoreKey(storeUrl, lang), ...got, currency };
+}
+
+const VARIATION_READS_AT_ONCE = 3;
+/** Each variable product's variations into `_variations` (one request per product, 100 a page). A failed read leaves it without. */
+export async function withWooVariations(auth: string, base: string, lang: string | null, products: any[]): Promise<void> {
+  const todo = products.filter((p) => p?.type === "variable" && Array.isArray(p?.variations) && p.variations.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const p = todo[next++];
+      const q = new URLSearchParams({ per_page: "100" });
+      if (lang) q.set("lang", lang);
+      try {
+        const v: any = await searchScope.exit(() => inBackgroundLane(() => wooRequestLive(auth, "GET", `${base}/products/${encodeURIComponent(String(p.id))}/variations?${q}`)));
+        if (Array.isArray(v)) p._variations = v;
+      } catch (err: any) {
+        console.warn(`[woo-index] variations of product ${p.id} not read: ${String(err?.message ?? err).slice(0, 120)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(VARIATION_READS_AT_ONCE, todo.length) }, worker));
+}
+
+/** The store's currency (Woo settings, general group). Null when the key may not read settings. */
+export async function wooCurrency(auth: string, base: string): Promise<string | null> {
+  try {
+    const r: any = await searchScope.exit(() => wooRequestLive(auth, "GET", `${base}/settings/general/woocommerce_currency`));
+    const v = String(r?.value ?? "").trim().toUpperCase();
+    return /^[A-Z]{3}$/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** These products read from the store now (ids from the index), in the given order, visible and allowed only. One request. */
