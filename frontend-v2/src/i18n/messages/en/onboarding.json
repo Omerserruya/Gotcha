@@ -69,7 +69,7 @@
   "preview": {
     "tag": "Preview",
     "why": "In preview nothing here changes your workspace",
-    "banner": "A preview of onboarding. Your workspace is live, and nothing here changes it",
+    "banner": "A preview of onboarding. Nothing here changes your workspace",
     "home": "Back to Home"
   },
   "scan": {

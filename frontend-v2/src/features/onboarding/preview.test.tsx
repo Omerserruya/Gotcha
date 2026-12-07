@@ -7,6 +7,7 @@ import { integrationSchema } from '@/api/contracts/integrations';
 import { discoverJobSchema } from '@/api/contracts/onboarding-v2';
 import capabilitiesMessages from '@/i18n/messages/en/capabilities.json';
 import onboardingMessages from '@/i18n/messages/en/onboarding.json';
+import heOnboarding from '@/i18n/messages/he/onboarding.json';
 import workspaceMessages from '@/i18n/messages/en/workspace.json';
 
 /** An href as the browser would get it: a string, or pathname?query. */
@@ -106,6 +107,13 @@ describe('stepHref', () => {
   });
 });
 
+describe('★ the banner is true before go-live too (smovee walk, 2026-12-07)', () => {
+  it('neither language says the workspace is already live', () => {
+    expect(onboardingMessages.preview.banner).not.toMatch(/live|active/i);
+    expect(heOnboarding.preview.banner).not.toMatch(/פעיל|באוויר/);
+  });
+});
+
 describe('★★ the shell in preview: says what it is, Home one click away, the steps are links', () => {
   it('previewing', () => {
     const { container } = wrap(
@@ -113,7 +121,9 @@ describe('★★ the shell in preview: says what it is, Home one click away, the
         <p>work</p>
       </OnboardingShell>,
     );
-    expect(screen.getByTestId('onboarding-preview')).toHaveTextContent('nothing here changes it');
+    expect(screen.getByTestId('onboarding-preview')).toHaveTextContent(
+      'A preview of onboarding. Nothing here changes your workspace',
+    );
     expect(screen.getByTestId('onboarding-preview-home')).toHaveAttribute('href', '/home');
     // One frame with the step, so the banner is the column's width (dev: it ran past it).
     expect(screen.getByTestId('onboarding-preview').parentElement).toBe(
