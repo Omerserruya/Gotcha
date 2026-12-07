@@ -21,7 +21,7 @@ const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const QUEUE_NAME = "product-index-sync";
 const SYNC_CRON = process.env.PRODUCT_INDEX_SYNC_CRON || "0 */4 * * *";
 
-type Reader = (credentials: Record<string, any>, config: Record<string, any>) => Promise<{ storeKey: string; products: any[]; complete: boolean } | null>;
+type Reader = (credentials: Record<string, any>, config: Record<string, any>) => Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null } | null>;
 
 export interface IndexSyncDeps {
   stores?: () => Promise<Array<{ tenantId: string; slug: "woocommerce" | "shopify" }>>;
@@ -61,7 +61,7 @@ export async function syncAllProductIndexes(deps: IndexSyncDeps = {}): Promise<A
       const read = deps.readers?.[s.slug] ?? (await defaultReader(s.slug));
       const got = await read(conn.credentials, conn.config);
       if (!got) { out.push({ ...s, result: null }); continue; }
-      const result = await (deps.sync ?? syncProductIndex)({ tenantId: s.tenantId, storeKey: got.storeKey, products: got.products, complete: got.complete });
+      const result = await (deps.sync ?? syncProductIndex)({ tenantId: s.tenantId, storeKey: got.storeKey, products: got.products, complete: got.complete, currency: got.currency ?? null });
       out.push({ ...s, result });
     } catch (err: any) {
       console.warn(`[product-index-sync] tenant=${s.tenantId} ${s.slug} failed: ${err?.message ?? err}`);

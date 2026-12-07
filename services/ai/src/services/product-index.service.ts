@@ -72,14 +72,43 @@ export interface IndexRow {
   embedding: number[];
   priceSnapshot: string | null;
   stockSnapshot: string | null;
+  /** Written only where the copy columns exist. */
+  copy?: ProductCopy & { copyHash: string };
 }
-export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot">;
+export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot"> & { copyHash?: string | null };
+
+/** One variant in the copy. Prices are the store's own strings; a sale counts only inside its window. */
+export interface CopyVariant {
+  id: string;
+  title: string | null;
+  price: string | null;
+  regularPrice: string | null;
+  salePrice: string | null;
+  saleFrom: string | null;
+  saleTo: string | null;
+  inStock: boolean | null;
+  qty: number | null;
+  inventoryItemId?: string | null;
+}
+/** What the employee answers from (2026-12-07, Omer): prices, the sale window, currency, image, variants. */
+export interface ProductCopy {
+  regularPrice: string | null;
+  salePrice: string | null;
+  saleFrom: string | null;
+  saleTo: string | null;
+  currency: string | null;
+  imageUrl: string | null;
+  variants: CopyVariant[];
+}
 
 export interface IndexDb {
   list(tenantId: string, storeKey: string): Promise<IndexRow[]>;
   hashes(tenantId: string, storeKey: string): Promise<IndexHash[]>;
   upsert(tenantId: string, storeKey: string, row: IndexRow): Promise<void>;
-  updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null): Promise<void>;
+  /** `copy` is written too when given (the copy columns exist). */
+  updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null, copy?: ProductCopy & { copyHash: string }): Promise<void>;
+  /** Mark rows as confirmed now (refreshed_at), without changing anything else. */
+  touch?(tenantId: string, storeKey: string, productIds: string[], at: Date): Promise<void>;
   remove(tenantId: string, storeKey: string, productIds: string[]): Promise<number>;
   /** A cheap fingerprint of a store's rows (count and newest update): unchanged means the cached rows still hold. */
   version?(tenantId: string, storeKey: string): Promise<string>;
@@ -98,17 +127,27 @@ export const prismaIndexDb: IndexDb = {
   },
   async hashes(tenantId, storeKey) {
     const where = { tenantId, storeKey };
-    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true };
+    const ready = await copyColumnsReady();
+    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true, ...(ready ? { copyHash: true } : {}) };
     return delegate().findMany({ where, select });
   },
   async upsert(tenantId, storeKey, row) {
     const where = { tenantId_storeKey_productId: { tenantId, storeKey, productId: row.productId } };
-    const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot };
+    const ready = await copyColumnsReady();
+    const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot, ...(ready && row.copy ? copyData(row.copy) : {}) };
     await delegate().upsert({ where, create: { tenantId, storeKey, productId: row.productId, ...fields }, update: fields });
   },
-  async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot) {
+  async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy) {
     const where = { tenantId, storeKey, productId };
-    await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot } });
+    const ready = await copyColumnsReady();
+    await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot, ...(ready && copy ? copyData(copy) : {}) } });
+  },
+  async touch(tenantId, storeKey, productIds, at) {
+    if (!productIds.length || !(await copyColumnsReady())) return;
+    for (let i = 0; i < productIds.length; i += 500) {
+      const where = { tenantId, storeKey, productId: { in: productIds.slice(i, i + 500) } };
+      await delegate().updateMany({ where, data: { refreshedAt: at } });
+    }
   },
   async remove(tenantId, storeKey, productIds) {
     if (!productIds.length) return 0;
@@ -123,6 +162,38 @@ export const prismaIndexDb: IndexDb = {
     return `${Number(r?._count?._all ?? 0)}|${at instanceof Date ? at.toISOString() : String(at ?? "")}`;
   },
 };
+
+/** The copy's columns as Prisma data. refreshed_at is set by every write of the copy. */
+function copyData(c: ProductCopy & { copyHash: string }) {
+  const at = (x: string | null) => (x && Number.isFinite(Date.parse(x)) ? new Date(x) : null);
+  return {
+    regularPrice: c.regularPrice, salePrice: c.salePrice, saleFrom: at(c.saleFrom), saleTo: at(c.saleTo),
+    currency: c.currency, imageUrl: c.imageUrl, variants: c.variants, copyHash: c.copyHash, refreshedAt: new Date(),
+  };
+}
+
+/**
+ * Whether product_index has the copy columns (migration 20261207180000_product_index_copy). Asked once per process
+ * and remembered when true: a deploy that runs ahead of its migration keeps writing the old columns only.
+ */
+let copyReady: boolean | null = null;
+let copyCheckedAt = 0;
+export async function copyColumnsReady(): Promise<boolean> {
+  if (copyReady === true) return true;
+  if (copyReady === false && Date.now() - copyCheckedAt < 10 * 60_000) return false;
+  try {
+    const rows: any[] = await (prisma as any).$queryRawUnsafe(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'product_index' AND column_name = 'copy_hash' LIMIT 1`,
+    );
+    copyReady = Array.isArray(rows) && rows.length > 0;
+  } catch {
+    copyReady = false;
+  }
+  copyCheckedAt = Date.now();
+  return copyReady;
+}
+/** Test seam. */
+export function _setCopyColumnsReady(v: boolean | null): void { copyReady = v; copyCheckedAt = Date.now(); }
 
 type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
 const defaultEmbed: Embed = (tenantId, inputs) => generateEmbeddings({ tenantId, inputs, feature: "product_index" });
@@ -199,6 +270,80 @@ function priceOf(p: any): string | null {
 }
 
 const inStockSnap = (s: string | null) => s === "instock" || s === "onbackorder";
+
+const str = (v: unknown): string | null => (v == null || String(v).trim() === "" ? null : String(v).trim());
+const num = (v: unknown): number | null => { const n = Number(v); return v == null || v === "" || !Number.isFinite(n) ? null : n; };
+/** A Woo GMT date ("2026-12-01T00:00:00", no zone) or any ISO date, as ISO; null when absent or unreadable. */
+function isoDate(v: unknown): string | null {
+  const s = str(v);
+  if (!s) return null;
+  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+const wooStock = (x: any): boolean | null => (typeof x?.stock_status === "string" ? x.stock_status === "instock" || x.stock_status === "onbackorder" : null);
+
+/**
+ * The copy of a product as a sync or a webhook brings it (2026-12-07): Woo (REST, with its variations in
+ * `_variations` when read) or Shopify (REST webhook or our GraphQL mapping, the same field names). Shopify has no
+ * sale window: a compare-at price above the price is the regular price, the price is the sale price.
+ */
+export function productCopy(p: any, currency: string | null = null): ProductCopy {
+  const imageUrl = str(p?.image?.src) ?? str(Array.isArray(p?.images) ? p.images[0]?.src : null);
+  const isShopify = Array.isArray(p?.variants) && p.variants.length > 0 && !("stock_status" in (p ?? {}));
+  if (isShopify) {
+    const variants: CopyVariant[] = p.variants.map((v: any) => {
+      const price = str(v?.price);
+      const cmp = str(v?.compare_at_price);
+      const onSale = price != null && cmp != null && Number(cmp) > Number(price);
+      const qty = num(v?.inventory_quantity);
+      const inStock = v?.available === true || v?.availableForSale === true || (qty != null && qty > 0) || String(v?.inventory_policy ?? "") === "continue"
+        ? true : v?.available === false || qty != null ? false : null;
+      return { id: String(v?.id ?? ""), title: str(v?.title), price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
+    }).filter((v: CopyVariant) => v.id);
+    const cheapest = [...variants].filter((v) => v.price != null).sort((a, b) => Number(a.price) - Number(b.price))[0];
+    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants };
+  }
+  const variants: CopyVariant[] = (Array.isArray(p?._variations) ? p._variations : []).map((v: any) => ({
+    id: String(v?.id ?? ""),
+    title: Array.isArray(v?.attributes) && v.attributes.length ? v.attributes.map((a: any) => str(a?.option)).filter(Boolean).join(" / ") : str(v?.name),
+    price: str(v?.price),
+    regularPrice: str(v?.regular_price),
+    salePrice: str(v?.sale_price),
+    saleFrom: isoDate(v?.date_on_sale_from_gmt ?? v?.date_on_sale_from),
+    saleTo: isoDate(v?.date_on_sale_to_gmt ?? v?.date_on_sale_to),
+    inStock: wooStock(v),
+    qty: num(v?.stock_quantity),
+  })).filter((v: CopyVariant) => v.id);
+  let regularPrice = str(p?.regular_price);
+  let salePrice = str(p?.sale_price);
+  if (!regularPrice && variants.length) {
+    const cheapest = [...variants].filter((v) => v.regularPrice != null).sort((a, b) => Number(a.regularPrice) - Number(b.regularPrice))[0];
+    regularPrice = cheapest?.regularPrice ?? null;
+    salePrice = null;
+  }
+  return {
+    regularPrice,
+    salePrice,
+    saleFrom: isoDate(p?.date_on_sale_from_gmt ?? p?.date_on_sale_from),
+    saleTo: isoDate(p?.date_on_sale_to_gmt ?? p?.date_on_sale_to),
+    currency,
+    imageUrl,
+    variants,
+  };
+}
+
+/**
+ * The price a customer pays now, from the copy: the sale price only inside its window (open ends count), else the
+ * regular price. An ended or a future sale is not on.
+ */
+export function priceNow(c: Pick<CopyVariant, "price" | "regularPrice" | "salePrice" | "saleFrom" | "saleTo">, now = Date.now()): { price: string | null; regularPrice: string | null; onSale: boolean; saleEnds: string | null } {
+  const from = c.saleFrom ? Date.parse(c.saleFrom) : null;
+  const to = c.saleTo ? Date.parse(c.saleTo) : null;
+  const inWindow = (from == null || from <= now) && (to == null || now < to);
+  const onSale = !!c.salePrice && inWindow && (c.regularPrice == null || Number(c.salePrice) < Number(c.regularPrice));
+  const regular = c.regularPrice ?? c.price;
+  return { price: onSale ? c.salePrice : regular, regularPrice: regular, onSale, saleEnds: onSale ? c.saleTo : null };
+}
 
 // ── Words ───────────────────────────────────────────────────────────────
 
@@ -782,11 +927,14 @@ export interface SyncResult { total: number; embedded: number; unchanged: number
  * products no longer in it. An incomplete listing (a read cut short) never
  * deletes.
  */
-export async function syncProductIndex(opts: { tenantId: string; storeKey: string; products: any[]; complete: boolean }): Promise<SyncResult> {
+export async function syncProductIndex(opts: { tenantId: string; storeKey: string; products: any[]; complete: boolean; currency?: string | null }): Promise<SyncResult> {
   const { tenantId, storeKey } = opts;
+  const withCopy = deps.db === prismaIndexDb ? await copyColumnsReady() : true;
   const existing = new Map((await deps.db.hashes(tenantId, storeKey)).map((h) => [h.productId, h]));
   const seen = new Set<string>();
   const todo: IndexRow[] = [];
+  /** Unchanged rows this read confirmed: their refreshed_at moves, nothing else. */
+  const confirmed: string[] = [];
   const res: SyncResult = { total: 0, embedded: 0, unchanged: 0, snapshots: 0, removed: 0 };
   for (const p of opts.products) {
     const productId = productIdOf(p);
@@ -796,16 +944,19 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
     if (!docText) continue;
     const docHash = sha(docText);
     const priceSnapshot = priceOf(p), stockSnapshot = stockOf(p);
+    const copy = withCopy ? (() => { const c = productCopy(p, opts.currency ?? null); return { ...c, copyHash: sha(JSON.stringify(c)) }; })() : undefined;
     const had = existing.get(productId);
     if (had && had.docHash === docHash) {
       res.unchanged++;
-      if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot) {
-        await deps.db.updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot);
+      if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot || (copy && had.copyHash !== undefined && had.copyHash !== copy.copyHash)) {
+        await deps.db.updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy);
         res.snapshots++;
+      } else if (copy) {
+        confirmed.push(productId);
       }
       continue;
     }
-    todo.push({ productId, title: String(p?.name ?? p?.title ?? ""), categories: productCategories(p), docText, docHash, embedding: [], priceSnapshot, stockSnapshot });
+    todo.push({ productId, title: String(p?.name ?? p?.title ?? ""), categories: productCategories(p), docText, docHash, embedding: [], priceSnapshot, stockSnapshot, ...(copy ? { copy } : {}) });
   }
   for (let i = 0; i < todo.length; i += BATCH) {
     const part = todo.slice(i, i + BATCH);
@@ -816,6 +967,7 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
       res.embedded++;
     }
   }
+  if (confirmed.length && deps.db.touch) await deps.db.touch(tenantId, storeKey, confirmed, new Date());
   if (opts.complete) {
     const gone = [...existing.keys()].filter((id) => !seen.has(id));
     res.removed = await deps.db.remove(tenantId, storeKey, gone);
@@ -834,14 +986,14 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
  * deleted). A product no longer published or active is removed. The webhook
  * wiring itself is not built yet; this is its entry point.
  */
-export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: string; product: any }): Promise<"embedded" | "unchanged" | "removed" | "skipped"> {
+export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: string; product: any; currency?: string | null }): Promise<"embedded" | "unchanged" | "removed" | "skipped"> {
   const id = productIdOf(opts.product);
   if (!id) return "skipped";
   const status = String(opts.product?.status ?? "publish").toLowerCase();
   if (!(status === "publish" || status === "active") || opts.product?.catalog_visibility === "hidden") {
     return (await removeIndexedProduct({ tenantId: opts.tenantId, storeKey: opts.storeKey, productId: id })) ? "removed" : "skipped";
   }
-  const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false });
+  const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false, currency: opts.currency ?? null });
   return r.embedded ? "embedded" : "unchanged";
 }
 
