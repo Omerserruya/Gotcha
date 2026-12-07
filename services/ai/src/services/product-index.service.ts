@@ -81,6 +81,8 @@ export interface IndexDb {
   upsert(tenantId: string, storeKey: string, row: IndexRow): Promise<void>;
   updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null): Promise<void>;
   remove(tenantId: string, storeKey: string, productIds: string[]): Promise<number>;
+  /** A cheap fingerprint of a store's rows (count and newest update): unchanged means the cached rows still hold. */
+  version?(tenantId: string, storeKey: string): Promise<string>;
 }
 
 // The ProductIndex model is new in this change and the shared Prisma client in
@@ -113,6 +115,12 @@ export const prismaIndexDb: IndexDb = {
     const where = { tenantId, storeKey, productId: { in: productIds } };
     const r = await delegate().deleteMany({ where });
     return Number(r?.count ?? 0);
+  },
+  async version(tenantId, storeKey) {
+    const where = { tenantId, storeKey };
+    const r = await delegate().aggregate({ where, _count: { _all: true }, _max: { updatedAt: true } });
+    const at = r?._max?.updatedAt;
+    return `${Number(r?._count?._all ?? 0)}|${at instanceof Date ? at.toISOString() : String(at ?? "")}`;
   },
 };
 
@@ -149,7 +157,9 @@ let deps: { db: IndexDb; embed: Embed; rewrite: Rewrite } = { db: prismaIndexDb,
 export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed; rewrite: Rewrite }>): void {
   deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed, rewrite: d?.rewrite ?? defaultRewrite };
   rowsCache.clear();
+  rowsPending.clear();
   queries.clear();
+  queriesPending.clear();
   kicked.clear();
   rewrites.clear();
 }
@@ -262,17 +272,47 @@ const hebrewSounds = (words: string[]): string[] => words.filter((x) => /^[א-ת
 
 // ── Rows, cached briefly per process ────────────────────────────────────
 
-interface Loaded { at: number; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string>; titleSounds: Set<string> }> }
+/**
+ * A store's rows stay in process until they change (2026-12-07, prod: the 5-minute re-read of every row and its
+ * embedding cost 0.1 s at 50 products and 1.8 s at 3,200, on most turns of a quiet store). Every
+ * PRODUCT_INDEX_RECHECK_MS (30 s) a cheap fingerprint (count, newest update) is compared; a sync's writes change it,
+ * so the next read reloads. A store unused for an hour is dropped. A storage without a fingerprint keeps the old
+ * 5-minute expiry. The raw embedding arrays are not kept: only their Float32 copies.
+ */
+interface Loaded { at: number; checkedAt: number; usedAt: number; version: string | null; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string>; titleSounds: Set<string> }> }
 const rowsCache = new Map<string, Loaded>();
+const rowsPending = new Map<string, Promise<Loaded["rows"]>>();
 const rk = (tenantId: string, storeKey: string) => `${tenantId}|${storeKey}`;
+const recheckMs = (): number => { const n = Number(process.env.PRODUCT_INDEX_RECHECK_MS); return Number.isFinite(n) && n >= 0 ? n : 30_000; };
+const ROWS_IDLE_MS = 60 * 60_000;
 
 async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["rows"]> {
   const key = rk(tenantId, storeKey);
   const hit = rowsCache.get(key);
-  if (hit && Date.now() - hit.at < ROWS_TTL_MS) return hit.rows;
+  const now = Date.now();
+  if (hit) {
+    hit.usedAt = now;
+    if (deps.db.version && hit.version !== null) {
+      if (now - hit.checkedAt < recheckMs()) return hit.rows;
+      const v = await deps.db.version(tenantId, storeKey).catch(() => null);
+      if (v !== null && v === hit.version) { hit.checkedAt = now; return hit.rows; }
+    } else if (now - hit.at < ROWS_TTL_MS) return hit.rows;
+  }
+  let p = rowsPending.get(key);
+  if (!p) {
+    p = fetchRows(tenantId, storeKey).finally(() => rowsPending.delete(key));
+    rowsPending.set(key, p);
+  }
+  return p;
+}
+
+async function fetchRows(tenantId: string, storeKey: string): Promise<Loaded["rows"]> {
+  // The fingerprint is read BEFORE the rows: a write in between leaves it stale, so the next check reloads.
+  const version = deps.db.version ? await deps.db.version(tenantId, storeKey).catch(() => null) : null;
   const raw = await deps.db.list(tenantId, storeKey);
   const rows = raw.map((r) => ({
     ...r,
+    embedding: [],
     categories: Array.isArray(r.categories) ? r.categories : [],
     vec: Array.isArray(r.embedding) && r.embedding.length ? Float32Array.from(r.embedding) : null,
     titleStems: stemsOf(r.title),
@@ -280,8 +320,21 @@ async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["row
     catStems: stemsOf((r.categories ?? []).join(" ")),
     docStems: stemsOf(r.docText),
   }));
-  rowsCache.set(key, { at: Date.now(), rows });
+  const at = Date.now();
+  for (const [k, v] of rowsCache) if (at - v.usedAt > ROWS_IDLE_MS) rowsCache.delete(k);
+  rowsCache.set(rk(tenantId, storeKey), { at, checkedAt: at, usedAt: at, version, rows });
   return rows;
+}
+
+/**
+ * Start what a search will need while the store's own search runs (2026-12-07, prod: index read, query embedding
+ * and store search ran one after another): the rows and the query's embedding, into their caches. Never throws;
+ * the search itself reads them and reports a failure as before.
+ */
+export function prepareIndexSearch(tenantId: string, storeKey: string, query: string): void {
+  void loadRows(tenantId, storeKey).catch(() => undefined);
+  const q = String(query ?? "").trim();
+  if (q) void queryVec(tenantId, q).catch(() => undefined);
 }
 
 /** The index's own facts of these products (title, categories, doc text), in the ids' order; never price or stock. */
@@ -310,16 +363,25 @@ function cosine(a: Float32Array, b: Float32Array): number {
 }
 
 const queries = new Map<string, Float32Array>();
+/** One embedding call per query at a time: a search started by prepareIndexSearch is awaited, not repeated. */
+const queriesPending = new Map<string, Promise<Float32Array | null>>();
 async function queryVec(tenantId: string, q: string): Promise<Float32Array | null> {
   const key = normalize(q);
   const hit = queries.get(key);
   if (hit) return hit;
-  const [v] = await deps.embed(tenantId, [q]);
-  if (!v?.length) return null;
-  const f = Float32Array.from(v);
-  if (queries.size > 2000) queries.clear();
-  queries.set(key, f);
-  return f;
+  let p = queriesPending.get(key);
+  if (!p) {
+    p = (async () => {
+      const [v] = await deps.embed(tenantId, [q]);
+      if (!v?.length) return null;
+      const f = Float32Array.from(v);
+      if (queries.size > 2000) queries.clear();
+      queries.set(key, f);
+      return f;
+    })().finally(() => queriesPending.delete(key));
+    queriesPending.set(key, p);
+  }
+  return p;
 }
 
 /** Rows by meaning: best first, above the floor and within the band of the best. */
@@ -759,7 +821,10 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
     res.removed = await deps.db.remove(tenantId, storeKey, gone);
   }
   res.total = seen.size;
+  // A store in use is read again now, off the turn, so its next search does not pay the reload.
+  const wasLoaded = rowsCache.has(rk(tenantId, storeKey));
   rowsCache.delete(rk(tenantId, storeKey));
+  if (wasLoaded) void loadRows(tenantId, storeKey).catch(() => undefined);
   console.log(`[product-index] sync store=${storeKey.slice(0, 60)} total=${res.total} embedded=${res.embedded} unchanged=${res.unchanged} snapshots=${res.snapshots} removed=${res.removed} complete=${opts.complete}`);
   return res;
 }

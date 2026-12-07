@@ -59,7 +59,7 @@ import { quoteExchange, verifyExchange } from "./shopify-exchange";
 import { getShop } from "./shopify-gql-shop";
 import { escapeSearchValue } from "./shopify-graphql";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch } from "../product-index.service";
 import {
   getOrderById,
   getOrderByName,
@@ -3738,6 +3738,8 @@ async function shopifyIndexedSearch(o: {
     kickIndexBuild(tenantId, storeKey, () => readAllShopifyProducts(ctx));
     return null;
   }
+  // The query's embedding starts now, alongside the shop's own search (2026-12-07: they ran one after the other).
+  prepareIndexSearch(tenantId, storeKey, q);
   const narrow = (l: any[]) => filterByOption(narrowProducts(l, bounds, inStockOnly), option);
   if (!args.product_type && !args.tag && !args.vendor && await isCategoryAsk(tenantId, storeKey, q)) {
     const cands = await categoryCandidates({ tenantId, storeKey, query: q, limit: Math.min(50, Math.max(limit * 2, 20)) });

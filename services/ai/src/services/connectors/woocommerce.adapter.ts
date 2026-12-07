@@ -27,7 +27,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1329,6 +1329,9 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
     kickIndexBuild(tenantId, storeKey, () => inBackgroundLane(() => readAllWooProducts(auth, base, lang, storeUrl)));
     return null;
   }
+  // The query's embedding starts now, alongside the store's own search (2026-12-07, prod: index read, embedding,
+  // store search and the live read ran one after another).
+  prepareIndexSearch(tenantId, storeKey, q || String(kind));
   const per = Math.min(100, Number(args.per_page ?? 10));
   const minP = Number(args.price_min), maxP = Number(args.price_max);
   const inPrice = (p: any) => (!(minP > 0) || Number(p?.price) >= minP) && (!(maxP > 0) || Number(p?.price) <= maxP);
