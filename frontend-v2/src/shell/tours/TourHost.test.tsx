@@ -141,6 +141,30 @@ describe('★★ the general tour', () => {
     expect(screen.getByRole('heading', { name: 'Approvals' })).toBeInTheDocument();
   });
 
+  it('★★ a phone (the whole rail hidden): the general tour steps aside unmarked, and Home’s tour runs', async () => {
+    actions.readTours.mockResolvedValue({ ok: true, guides: {} });
+    const user = userEvent.setup();
+    render(<Page anchors={[...RAIL, ...HOME]} hidden={RAIL} />);
+    expect(await screen.findByRole('heading', { name: 'Ask GOTCHA' }, SLOW)).toBeInTheDocument();
+    expect(screen.queryByText('Welcome to GOTCHA')).toBeNull();
+    for (let step = 1; step < 4; step++) {
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+    }
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(actions.markTour).toHaveBeenCalledWith('tour:home:v1', 'done');
+    // A computer still shows the general tour: it was never drawn, so never marked.
+    expect(actions.markTour).not.toHaveBeenCalledWith(GENERAL, expect.anything());
+  });
+
+  it('★ no rail anchor ever comes: after the wait, the general tour still never blocks the page’s own', async () => {
+    actions.readTours.mockResolvedValue({ ok: true, guides: {} });
+    render(<Page anchors={HOME} />);
+    expect(
+      await screen.findByRole('heading', { name: 'Ask GOTCHA' }, { timeout: 8000 }),
+    ).toBeInTheDocument();
+    expect(actions.markTour).not.toHaveBeenCalled();
+  }, 10000);
+
   it('★★ "Later": snoozed on the server, and not again this visit', async () => {
     actions.readTours.mockResolvedValue({ ok: true, guides: {} });
     const user = userEvent.setup();

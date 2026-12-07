@@ -13,7 +13,14 @@ import { useSupport } from '@/support/support-context';
 import styles from './Tour.module.css';
 import { markTour, readTours, restartTours } from './tour-actions';
 import { TOUR_RESTART_EVENT } from './tour-events';
-import { placeCard, presentSteps, tourFor, type Box, type Placement } from './tour-model';
+import {
+  hiddenHere,
+  placeCard,
+  presentSteps,
+  tourFor,
+  type Box,
+  type Placement,
+} from './tour-model';
 import type { Tour, TourStep } from './tour-registry';
 
 export { TOUR_RESTART_EVENT };
@@ -72,6 +79,8 @@ export function TourHost() {
     typeof window === 'undefined' ? new Set() : readLater(),
   );
   const [endedOn, setEndedOn] = useState<string | null>(null);
+  /** Tours this screen could not draw, this visit: never marked, never in the way. */
+  const [unshown, setUnshown] = useState<ReadonlySet<string>>(() => new Set());
   const writes = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
@@ -92,6 +101,7 @@ export function TourHost() {
       keepLater(none);
       setLater(none);
       setEndedOn(null);
+      setUnshown(new Set());
       setGuides({});
       // After any write still on its way, so the last word is "unseen".
       writes.current = writes.current.then(() => restartTours());
@@ -101,7 +111,9 @@ export function TourHost() {
   }, [support]);
 
   const tour =
-    guides === null || support || endedOn === pathname ? null : tourFor(pathname, guides, later);
+    guides === null || support || endedOn === pathname
+      ? null
+      : tourFor(pathname, guides, later, unshown);
 
   function end(ended: Tour, state: Extract<GuideState, 'snoozed' | 'done'>) {
     setGuides((now) => ({ ...now, [ended.key]: state }));
@@ -116,7 +128,12 @@ export function TourHost() {
   }
 
   return tour ? (
-    <TourRun key={`${tour.key} ${pathname}`} tour={tour} onEnd={(state) => end(tour, state)} />
+    <TourRun
+      key={`${tour.key} ${pathname}`}
+      tour={tour}
+      onEnd={(state) => end(tour, state)}
+      onUnshown={() => setUnshown((now) => new Set(now).add(tour.key))}
+    />
   ) : null;
 }
 
@@ -124,11 +141,18 @@ export function TourHost() {
 function TourRun({
   tour,
   onEnd,
+  onUnshown,
 }: {
   readonly tour: Tour;
   readonly onEnd: (state: 'snoozed' | 'done') => void;
+  /** This screen cannot draw it: hidden by the layout, or no anchor came at all. */
+  readonly onUnshown: () => void;
 }) {
   const [steps, setSteps] = useState<readonly TourStep[] | null>(null);
+  const onUnshownRef = useRef(onUnshown);
+  useEffect(() => {
+    onUnshownRef.current = onUnshown;
+  });
 
   useEffect(() => {
     const started = Date.now();
@@ -138,8 +162,17 @@ function TourRun({
         setSteps(here);
         return;
       }
-      // Not this page load: no anchor came, or a dialog stayed open. Not marked seen.
-      if (Date.now() - started < GIVE_UP_MS) timer = window.setTimeout(look, LOOK_MS);
+      // Hidden by the layout (the rail on a phone): it will not draw here, so it steps aside now.
+      if (!dialogOpen() && hiddenHere(tour, (target) => anchor(target) !== null, drawn)) {
+        onUnshownRef.current();
+        return;
+      }
+      if (Date.now() - started < GIVE_UP_MS) {
+        timer = window.setTimeout(look, LOOK_MS);
+        return;
+      }
+      // No anchor came, or a dialog stayed open: not marked seen; it steps aside for this visit.
+      onUnshownRef.current();
     }, SETTLE_MS);
     return () => window.clearTimeout(timer);
   }, [tour]);
