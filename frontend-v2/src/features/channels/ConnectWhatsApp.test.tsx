@@ -242,6 +242,24 @@ describe('★★ 13c - one question before Meta', () => {
   });
 });
 
+describe('★★ a number is drawn in one piece (a 390 phone broke it mid-number, 07.12)', () => {
+  it('left to right, isolated, and never wrapped inside', async () => {
+    await toNumbers([candidate({ phoneNumber: '+972 52-611-0290' })]);
+    const number = screen.getByTestId('candidate-number');
+    expect(number.tagName).toBe('BDI');
+    expect(number).toHaveAttribute('dir', 'ltr');
+    expect(number).toHaveTextContent(/^\+972 52-611-0290$/);
+    expect(number.className).toContain(styles.pathNumber!);
+    // jsdom has no layout: the rule itself, read from the stylesheet (measured in Chromium at 390 and 360).
+    const css = readFileSync(
+      join(process.cwd(), 'src/features/channels/Channels.module.css'),
+      'utf8',
+    );
+    expect(/\.pathNumber \{([^}]*)\}/.exec(css)?.[1]).toMatch(/white-space:\s*nowrap/);
+    expect(/\.candidateTitle \{([^}]*)\}/.exec(css)?.[1]).toMatch(/flex-wrap:\s*wrap/);
+  });
+});
+
 describe('★★ a closed window resumes at number selection (Omer 07.12)', () => {
   const resumedSession = (candidates: unknown[]) =>
     resumeInspection.mockResolvedValue({ sessionId: 's-kept', candidates });

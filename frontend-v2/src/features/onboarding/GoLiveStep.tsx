@@ -5,6 +5,7 @@ import { useState, useTransition, type CSSProperties } from 'react';
 
 import type { GoLive } from '@/api/contracts/onboarding-v2';
 import { channelName } from '@/api/contracts/inbox';
+import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { Input } from '@/design-system/primitives/input/Input';
 import { UnavailableAction } from '@/design-system/primitives/unavailable/Unavailable';
 import { Link, useRouter } from '@/i18n/navigation';
@@ -180,13 +181,24 @@ function Result({ live, payAt }: { readonly live: GoLive; readonly payAt: string
         </p>
       ) : null}
       {live.channels.length && !live.paymentRequired ? (
-        <ul className={styles.terms} data-testid="go-live-channels">
+        <ul className={styles.liveChannels} data-testid="go-live-channels">
           {live.channels.map((channel) => (
-            <li key={channel.id} data-testid={`go-live-channel-${channel.id}`}>
+            <li
+              key={channel.id}
+              className={styles.liveChannel}
+              data-testid={`go-live-channel-${channel.id}`}
+            >
+              {/* The channels step's own mark (Omer 07.12); the name beside it says the channel. */}
+              <ChannelPlate channel={channel.type} size="lg" decorative />
               {/* The channel by its kind ("WhatsApp"): an account's name is often the business's own. */}
               <bdi dir="auto">{channelName(channel.type, tc) ?? channel.displayName}</bdi>
-              {': '}
-              {channel.reach === 'live' ? t('reachLive') : t('reachWaiting')}
+              {/*
+               * No "answering here" beside each (Omer 07.12): the line above says it. A channel
+               * still waiting for install says so, or the list would claim it answers.
+               */}
+              {channel.reach === 'live' ? null : (
+                <span className={styles.liveChannelWaiting}>{t('reachWaiting')}</span>
+              )}
             </li>
           ))}
         </ul>
