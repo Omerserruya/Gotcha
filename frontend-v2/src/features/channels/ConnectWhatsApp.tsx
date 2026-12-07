@@ -460,8 +460,11 @@ function NumberStep({
             >
               <span className={styles.pathRadio} aria-hidden="true" />
               <span className={styles.pathBody}>
-                <span className={styles.pathTitle}>
-                  <bdi dir="ltr">{c.phoneNumber ?? c.phoneNumberId}</bdi>
+                <span className={`${styles.pathTitle} ${styles.candidateTitle}`}>
+                  {/* One piece, left to right: a 390 phone broke "+972 52-611-" from "0290". */}
+                  <bdi dir="ltr" className={styles.pathNumber} data-testid="candidate-number">
+                    {c.phoneNumber ?? c.phoneNumberId}
+                  </bdi>
                   {c.name ? <span className={styles.pathName}>{c.name}</span> : null}
                 </span>
                 <span className={styles.pathText}>

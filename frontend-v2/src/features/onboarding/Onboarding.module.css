@@ -97,7 +97,8 @@
   }
 
   /* Letter-spacing is for Latin: Hebrew is set at 0 everywhere (supervisor, 2026-10-23). */
-  :root:lang(he) :is(.eyebrow, .wordmark, .title, .title[data-long], .headline, .trackCount) {
+  :root:lang(he)
+    :is(.eyebrow, .wordmark, .title, .title[data-long], .headline, .trackCount, .celebrateTitle) {
     letter-spacing: normal;
     text-transform: none;
   }

@@ -160,7 +160,7 @@ describe('★★ CSS: the phone shows the one line; Hebrew is never letter-space
       .map((m) => m[1])
       .filter((name) => name !== 'brand');
     const he =
-      /:root:lang\(he\) :is\(([^)]*(?:\)[^)]*)*)\)\s*\{\s*letter-spacing:\s*normal;/.exec(
+      /:root:lang\(he\)\s+:is\(([^)]*(?:\)[^)]*)*)\)\s*\{\s*letter-spacing:\s*normal;/.exec(
         css,
       )?.[1] ?? '';
     for (const name of new Set(spaced)) expect(he).toContain(`.${name}`);
