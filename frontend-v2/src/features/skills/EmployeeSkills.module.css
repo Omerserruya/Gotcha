@@ -10,6 +10,13 @@
     flex: 1;
     flex-direction: column;
     min-block-size: 0;
+    /*
+     * A flex item in the page's row: without this it never narrows below its
+     * content's widest line (the tab row, the description), and on a phone
+     * every employee tab was 564px in a 366px page, cut at the start edge
+     * (smovee walk, 2026-12-07; measured in Chromium).
+     */
+    min-inline-size: 0;
     line-height: normal;
   }
 

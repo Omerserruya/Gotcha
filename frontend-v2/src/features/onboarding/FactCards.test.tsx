@@ -270,6 +270,37 @@ describe('★★ after the last card', () => {
     expect(screen.getByTestId('fact-text')).toHaveValue('Free over 250.');
   });
 
+  it('★★ a corrected card is the owner’s words alone: no detail or source from the old text', async () => {
+    const c = card({
+      statement: 'Returns within 14 days.',
+      details: [{ label: 'Return window (days)', value: '14' }],
+      source: { kind: 'woocommerce', url: 'https://shop.test/returns', title: null },
+      answer: { verdict: 'corrected', text: 'We never promise a delivery date.', at: null },
+    });
+    show([c, card({ id: 'c2', order: 2 })]);
+    await userEvent.click(screen.getByTestId('fact-back'));
+    expect(screen.getByTestId('fact-statement')).toHaveTextContent(
+      /^We never promise a delivery date\.$/,
+    );
+    expect(screen.queryByTestId('fact-details')).toBeNull();
+    expect(screen.queryByTestId('fact-source')).toBeNull();
+    expect(screen.getByTestId('fact-answered')).toHaveTextContent('You corrected this');
+  });
+
+  it('confirmed or rejected: the details and the source stay', async () => {
+    show([
+      // A text left on a non-correction does not replace what was read.
+      card({ answer: { verdict: 'confirmed', text: 'A stray text.', at: null } }),
+      card({ id: 'c2', order: 2 }),
+    ]);
+    await userEvent.click(screen.getByTestId('fact-back'));
+    expect(screen.getByTestId('fact-statement')).toHaveTextContent(
+      /^Shipping is free over 300 NIS\.$/,
+    );
+    expect(screen.getByTestId('fact-details')).toHaveTextContent('3-5 business days');
+    expect(screen.getByTestId('fact-source')).toBeInTheDocument();
+  });
+
   it('★ no cards: said, and the go-live press at once', () => {
     show([]);
     expect(screen.getByTestId('facts-none')).toHaveTextContent('We have no questions this time.');

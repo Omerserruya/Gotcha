@@ -9,16 +9,31 @@ import { GENERAL_TOUR, PAGE_TOURS, type Tour, type TourStep } from './tour-regis
  * - "Later" (`snoozed`) holds a tour for the rest of this visit (`later`); the next visit asks again.
  * - A page tour belongs to its page and the pages under it (`/inbox` and `/inbox/…`).
  * - A key the server does not have is `unseen`.
+ * - ★ A tour this screen cannot draw (`unshown`: the general tour points at the side rail, and a
+ *   phone has no rail) steps aside for this visit WITHOUT being marked: the page tours run, and a
+ *   computer still shows it later. It never blocks the rest (smovee walk, 2026-12-07).
  */
-export function tourFor(pathname: string, guides: Guides, later: ReadonlySet<string>): Tour | null {
-  if ((guides[GENERAL_TOUR.key] ?? 'unseen') !== 'done') {
+export function tourFor(
+  pathname: string,
+  guides: Guides,
+  later: ReadonlySet<string>,
+  unshown: ReadonlySet<string> = new Set(),
+): Tour | null {
+  if ((guides[GENERAL_TOUR.key] ?? 'unseen') !== 'done' && !unshown.has(GENERAL_TOUR.key)) {
     return later.has(GENERAL_TOUR.key) ? null : GENERAL_TOUR;
   }
   const page = PAGE_TOURS.find(
     (tour) =>
       tour.page !== null && (pathname === tour.page || pathname.startsWith(`${tour.page}/`)),
   );
-  if (!page || later.has(page.key) || (guides[page.key] ?? 'unseen') === 'done') return null;
+  if (
+    !page ||
+    later.has(page.key) ||
+    unshown.has(page.key) ||
+    (guides[page.key] ?? 'unseen') === 'done'
+  ) {
+    return null;
+  }
   return page;
 }
 
@@ -32,6 +47,20 @@ export function presentSteps(
 ): readonly TourStep[] | null {
   const steps = tour.steps.filter((step) => step.target === null || isHere(step.target));
   return steps.some((step) => step.target !== null) ? steps : null;
+}
+
+/**
+ * Can this screen never draw the tour? Every anchored step's anchor is in the page and not one is
+ * drawn: hidden by the layout (the rail on a phone), not still loading. A missing anchor may yet
+ * come, so it is not this.
+ */
+export function hiddenHere(
+  tour: Tour,
+  exists: (target: string) => boolean,
+  isDrawn: (target: string) => boolean,
+): boolean {
+  const anchored = tour.steps.flatMap((step) => (step.target === null ? [] : [step.target]));
+  return anchored.length > 0 && anchored.every((target) => exists(target) && !isDrawn(target));
 }
 
 export interface Box {

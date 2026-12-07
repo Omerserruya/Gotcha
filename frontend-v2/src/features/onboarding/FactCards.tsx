@@ -220,6 +220,9 @@ function Card({
   const [refused, setRefused] = useState<Refusal | null>(null);
   const [isPending, start] = useTransition();
   const fieldId = `fact-text-${card.id}`;
+  /** The owner's correction, when this card has one: it replaces what was read. */
+  const corrected =
+    card.answer?.verdict === 'corrected' && card.answer.text?.trim() ? card.answer.text : null;
 
   const answer = (verdict: FactVerdict) =>
     start(async () => {
@@ -278,9 +281,13 @@ function Card({
         <>
           {/* The whole line is the store's words: its own direction, whatever the screen's language. */}
           <p className={styles.qStatement} dir="auto" data-testid="fact-statement">
-            {card.statement}
+            {corrected ? corrected : card.statement}
           </p>
-          {card.details.length ? (
+          {/*
+            ★ Corrected, the card is the owner's words alone: the details and the source described
+            the old text ("חלון החזרה (ימים) 14" under a new rule, smovee walk 2026-12-07).
+          */}
+          {card.details.length && !corrected ? (
             <dl className={styles.qDetails} data-testid="fact-details">
               {card.details.map((row) => (
                 <div key={row.label}>
@@ -290,7 +297,7 @@ function Card({
               ))}
             </dl>
           ) : null}
-          {card.source ? (
+          {card.source && !corrected ? (
             <p className={styles.quiet} data-testid="fact-source">
               {t(`source.${card.source.kind}`)}
               {card.source.title && TITLED_FACT_SOURCES.includes(card.source.kind) ? (

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { GAP, placeCard, presentSteps, tourFor } from './tour-model';
+import { GAP, hiddenHere, placeCard, presentSteps, tourFor } from './tour-model';
 import { GENERAL_TOUR, PAGE_TOURS } from './tour-registry';
 
 const home = PAGE_TOURS.find((tour) => tour.id === 'home')!;
@@ -43,6 +43,39 @@ describe('★★ which tour a page shows', () => {
     expect(tourFor('/home', { ...generalDone, [home.key]: 'done' }, none)).toBeNull();
     expect(tourFor('/home', generalDone, new Set([home.key]))).toBeNull();
     expect(tourFor('/home', { ...generalDone, [home.key]: 'snoozed' }, none)).toBe(home);
+  });
+});
+
+describe('★★ a tour this screen cannot draw never blocks the rest', () => {
+  const none = new Set<string>();
+  const home = PAGE_TOURS.find((tour) => tour.id === 'home')!;
+
+  it('the general tour unshown: the page’s own, the general tour left unseen', () => {
+    expect(tourFor('/home', {}, none, new Set([GENERAL_TOUR.key]))).toBe(home);
+    expect(tourFor('/customers', {}, none, new Set([GENERAL_TOUR.key]))).toBeNull();
+    expect(tourFor('/home', {}, none, new Set())).toBe(GENERAL_TOUR);
+  });
+
+  it('a page tour unshown: nothing on that page', () => {
+    const generalDone = { [GENERAL_TOUR.key]: 'done' } as const;
+    expect(tourFor('/home', generalDone, none, new Set([home.key]))).toBeNull();
+  });
+
+  it('hidden here: every anchor in the page and none drawn; a missing anchor may still come', () => {
+    const rail = GENERAL_TOUR.steps.flatMap((step) => (step.target ? [step.target] : []));
+    const inPage = (targets: readonly string[]) => (target: string) => targets.includes(target);
+    expect(hiddenHere(GENERAL_TOUR, inPage(rail), () => false)).toBe(true);
+    expect(hiddenHere(GENERAL_TOUR, inPage(rail), (target) => target === 'nav-settings')).toBe(
+      false,
+    );
+    expect(hiddenHere(GENERAL_TOUR, inPage(rail.slice(1)), () => false)).toBe(false);
+    expect(
+      hiddenHere(
+        { ...GENERAL_TOUR, steps: [{ id: 'welcome', target: null }] },
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
   });
 });
 
