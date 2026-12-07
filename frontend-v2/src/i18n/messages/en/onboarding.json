@@ -607,7 +607,6 @@
       "failed": "We couldn't go live, and nothing changed. You can try again.",
       "no_admin": "This account has no active admin right now, so nothing went live. Please contact us."
     },
-    "reachLive": "Answering here",
     "reachWaiting": "Waiting for install",
     "orders": "{name} can look up orders {inPlatform}.",
     "warn": {

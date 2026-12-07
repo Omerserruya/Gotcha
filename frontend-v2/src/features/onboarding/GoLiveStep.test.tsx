@@ -129,11 +129,9 @@ describe('★★ the press, and what went live', () => {
     expect(screen.getByTestId('go-live-celebrate')).toHaveTextContent(
       /^Your employee is starting work$/,
     );
-    expect(screen.getByTestId('go-live-channel-c1')).toHaveTextContent(
-      /^WhatsApp: Answering here$/,
-    );
+    expect(screen.getByTestId('go-live-channel-c1')).toHaveTextContent(/^WhatsApp$/);
     expect(screen.getByTestId('go-live-channel-c2')).toHaveTextContent(
-      /^Web chat: Waiting for install$/,
+      /^Web chatWaiting for install$/,
     );
     expect(screen.queryByTestId('go-live-press')).toBeNull();
   });
@@ -291,9 +289,12 @@ describe('★★ the moment it goes live (Omer 07.12)', () => {
     // The channels are the press's answer, never a fixed list: only what is connected.
     const items = screen.getByTestId('go-live-channels').querySelectorAll('li');
     expect([...items].map((li) => li.textContent)).toEqual([
-      'WhatsApp: Answering here',
-      'Web chat: Waiting for install',
+      'WhatsApp',
+      'Web chatWaiting for install',
     ]);
+    // ★ Omer 07.12: each with the channels step's mark, and no "answering here" beside it.
+    for (const li of items) expect(li.querySelector('[data-channel-plate="lg"]')).not.toBeNull();
+    expect(screen.getByTestId('go-live-channels')).not.toHaveTextContent('Answering here');
   });
 
   it('★★ one channel connected: only that one is named', async () => {
@@ -308,7 +309,7 @@ describe('★★ the moment it goes live (Omer 07.12)', () => {
     show();
     await press();
     const items = screen.getByTestId('go-live-channels').querySelectorAll('li');
-    expect([...items].map((li) => li.textContent)).toEqual(['Instagram: Answering here']);
+    expect([...items].map((li) => li.textContent)).toEqual(['Instagram']);
   });
 
   it('★ nothing connected: no "on the channels you connected:" over an empty list', async () => {
