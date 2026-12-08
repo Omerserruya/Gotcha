@@ -109,6 +109,30 @@
     font-style: italic;
   }
 
+  .deletedNote {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: var(--font-size-caption);
+    font-style: italic;
+  }
+
+  /* Reactions (08.12): a small pill hung on the bubble's lower edge, at its start. */
+  .reactions {
+    position: relative;
+    display: inline-flex;
+    gap: 2px;
+    margin-block: -14px 0;
+    margin-inline: 10px;
+    padding: 1px 6px;
+    border: 1px solid var(--border-default);
+    border-radius: 999px;
+    background-color: var(--panel-field);
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
   /* A voice note's automatic transcript: small and muted, under the player. */
   .transcript {
     display: flex;
@@ -2964,5 +2988,17 @@
   /* The arrow points back along the line: mirrored in Hebrew. */
   .swipeReply:dir(rtl) svg {
     transform: scaleX(-1);
+  }
+
+  /*
+   * Deleted in WhatsApp (08.12): an outline where the message was, on either
+   * side and in both looks - after the phone's bubbles, and above both
+   * directions' fills, which set no border at all.
+   */
+  .stream .message[data-deleted][data-direction] .bubble.deletedBubble {
+    border: 1px dashed var(--border-strong);
+    background-color: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
   }
 }

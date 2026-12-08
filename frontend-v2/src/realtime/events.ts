@@ -61,6 +61,12 @@ export type RealtimeEvent =
       conversationId: string;
       messageId: string;
     })
+  /** A stored message deleted or reacted to (Backend 26c241e74): the thread re-reads it. */
+  | (RealtimeEventBase & {
+      type: 'message.updated';
+      conversationId: string;
+      messageId: string;
+    })
   | (RealtimeEventBase & { type: 'approval.requested'; approvalId: string })
   | (RealtimeEventBase & { type: 'approval.resolved'; approvalId: string })
   /**
@@ -289,6 +295,22 @@ export const translators: readonly EventTranslator[] = [
       conversationId,
       messageId,
     };
+  },
+
+  /*
+   * ★ A MESSAGE CHANGED AFTER IT ARRIVED (Backend 26c241e74, 08.12): deleted
+   *   in WhatsApp, or reacted to. `data = { tenantId, conversationId,
+   *   messageId, change, deletedAt, reactions }`, to the tenant room. The new
+   *   state rides along; the stream re-reads instead, one source of truth.
+   */
+  (wireEvent, payload) => {
+    if (wireEvent !== 'message:updated') return null;
+    const data = field(payload, 'data') ?? payload;
+    const tenantId = str(payload, 'tenantId') ?? str(data, 'tenantId');
+    const conversationId = str(data, 'conversationId');
+    const messageId = str(data, 'messageId');
+    if (!tenantId || !conversationId || !messageId) return null;
+    return { type: 'message.updated', tenantId, at: Date.now(), conversationId, messageId };
   },
 
   (wireEvent, payload) => {

@@ -44,9 +44,22 @@
       "moved_to_whatsapp": "השיחה עברה ל‑WhatsApp"
     },
     "reaction": {
-      "toMessage": "הם הגיבו {emoji} ל״{preview}״",
-      "toEarlier": "הם הגיבו {emoji} להודעה קודמת",
-      "removed": "הם ביטלו את התגובה שלהם"
+      "removedBy": {
+        "theirs": "הם ביטלו את התגובה שלהם",
+        "ours": "ביטלתם את התגובה שלכם"
+      },
+      "someEarlier": {
+        "theirs": "הם הגיבו להודעה קודמת",
+        "ours": "הגבתם להודעה קודמת"
+      },
+      "toEarlierBy": {
+        "theirs": "הם הגיבו {emoji} להודעה קודמת",
+        "ours": "הגבתם {emoji} להודעה קודמת"
+      },
+      "on": {
+        "theirs": "הם הגיבו {emoji}",
+        "ours": "הגבתם {emoji}"
+      }
     },
     "undelivered": {
       "phoneOnly": "ההודעה הזו מוצגת רק באפליקציית הוואטסאפ בטלפון.",
@@ -108,7 +121,12 @@
       "today": "היום",
       "yesterday": "אתמול"
     },
-    "videoGone": "הסרטון כבר לא זמין"
+    "videoGone": "הסרטון כבר לא זמין",
+    "deleted": "ההודעה נמחקה",
+    "deletedEarlier": {
+      "theirs": "הם מחקו הודעה קודמת",
+      "ours": "מחקתם הודעה קודמת"
+    }
   },
   "queue": {
     "daysAgo": "{days, plural, =1 {אתמול} other {לפני # ימים}}",

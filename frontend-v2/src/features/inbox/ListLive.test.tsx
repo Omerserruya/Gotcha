@@ -122,6 +122,18 @@ describe('★★ with no conversation open, the list re-reads on each event', ()
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['the open conversation', 'c1'],
+    ['another conversation (its preview may be the deleted message)', 'c2'],
+  ])('★ a message deleted or reacted to (08.12) in %s re-reads', (_, conversationId) => {
+    render(<ListLive openId="c1" />);
+    act(() =>
+      deliver({ type: 'message.updated', tenantId: 't1', at: 0, conversationId, messageId: 'm2' }),
+    );
+    settle();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('★ a delivery change re-reads only for the open conversation', () => {
     render(<ListLive openId="c1" />);
     act(() => deliver(status('c2')));
