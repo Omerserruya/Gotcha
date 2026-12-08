@@ -551,6 +551,21 @@ function askStems(t: string): string[] {
  * answers that same word: the hand-over stays, beside the answer. "מה המידות של הקייס?" + "המידות לא מצוינות" is a
  * hand-over; "האם המוצרים עמידים?" + "הטינט עמיד. על עמידות הגלוס לא מצוין" is an answer.
  */
+/** "Cannot confirm / cannot say" (אי אפשר לאשר, אין לי אפשרות לאשר, can't confirm): no answer, said another way. */
+const CANT_CONFIRM = /(?<![\u0590-\u05FF])(?:אי\s+אפשר|לא\s+ניתן|אין\s+(?:לי\s+|לנו\s+)?(?:אפשרות|דרך))\s+ל(?:אשר|ענות|דעת|בדוק|ומר|הגיד)|(?<![\u0590-\u05FF])לא\s+(?:יכול(?:ה|ים)?|נוכל|אוכל)\s+ל(?:אשר|ענות|הגיד|ומר)|\bcan(?:no|')t\s+(?:confirm|say|tell)\b/iu;
+const LEAD = /^(?:ו?אז|ולכן|לכן|so|therefore)\s+/iu;
+/**
+ * Every clause of the reply says only that what was asked is not known or cannot be confirmed (2026-12-08, dev 3x of
+ * 2adbccb9d: "אין כאן מידע אם יש משלוחים לחו״ל, אז אי אפשר לאשר זאת כרגע." stood with no hand-over). Omer 23.11:
+ * missing information is a real hand-over, never "I don't know" left standing. A question is never this.
+ */
+export function onlyNotKnown(reply: string): boolean {
+  const t = String(reply ?? "");
+  if (!t.trim() || /[?？]/.test(t)) return false;
+  const clauses = t.split(/[.;,!\n]+/).map((x) => x.trim().replace(LEAD, "")).filter((x) => x && /\p{L}{2,}/u.test(x));
+  return clauses.length > 0 && clauses.every((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x) || CANT_CONFIRM.test(x));
+}
+
 export function missingWhatSheAsked(reply: string, incoming: string): boolean {
   const clauses = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter(Boolean);
   const nk = clauses.filter((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x));
@@ -669,7 +684,7 @@ export function withoutStyleSentences(reply: string, failed: any[]): string {
 /** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
 export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
   // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld) return true;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld || trace.onlyNotKnownHandoff || trace.deadEndHandoff) return true;
   const r = String(h ?? "").trim();
   if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
@@ -2333,6 +2348,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       handoff = out.handoff;
       (trace as any).deadEndHandoff = true;
     }
+  }
+  // Nothing but "not known" or "cannot confirm", with no claim (onlyNotKnown; dev 3x of 2adbccb9d), even after a resolve
+  // round (Omer 27.11 kept "not stated" beside what IS stated; here nothing is): a person takes it, the line alone.
+  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming) && !(out.claims ?? []).length && onlyNotKnown(out.reply)) {
+    out = { ...out, reply: "", handoff: "missing_fact: the reply only said that what the customer asked is not known" };
+    handoff = out.handoff;
+    (trace as any).onlyNotKnownHandoff = true;
   }
   // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
   // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the

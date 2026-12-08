@@ -34,7 +34,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, UNCLEAR_ASK_NOTE } from "../services/reply-engine/v3/engine";
+import { runV3Turn, UNCLEAR_ASK_NOTE, onlyNotKnown } from "../services/reply-engine/v3/engine";
 import { rulesSendingHere, talksAboutRules, sameChannelRuleNote, deadEnd } from "../services/reply-engine/v3/same-channel";
 import { CUE_PHRASES } from "../services/reply-engine/v3/cues";
 
@@ -125,6 +125,38 @@ describe("★ a dead end: neither an answer nor a hand-over (dev 3x of f51556d75
     expect(String(r.trace?.firstDraft?.reasons ?? "")).toMatch(/keep asking here/);
     expect(r.handoff).toBeTruthy();
     expect(String(r.reply ?? "")).not.toMatch(/לא מצוין|לברר את זה כאן/);
+  });
+});
+
+describe("★ only \"not known\" is a hand-over (Omer 23.11; dev 3x of 2adbccb9d)", () => {
+  const A = "אין כאן מידע אם אפשר לשלוח לחו״ל.";
+  const B = "המידע על משלוחים לחו״ל לא מצוין כאן, אז אין לי אפשרות לאשר אם אתם שולחים לחו״ל.";
+  const C = "אין כאן מידע אם יש משלוחים לחו״ל, אז אי אפשר לאשר זאת כרגע.";
+  it("the three dev replies; not a partial answer, a question or an answer", () => {
+    for (const r of [A, B, C]) expect(onlyNotKnown(r), r).toBe(true);
+    expect(onlyNotKnown("יש משלוח עד הבית בכל הארץ, ולגבי חו״ל זה לא מצוין.")).toBe(false);
+    expect(onlyNotKnown("לא מצוין כאן. על איזה מוצר מדובר?")).toBe(false);
+    expect(onlyNotKnown("המשלוח לוקח שלושה ימים.")).toBe(false);
+  });
+  it("★ through the engine, after a resolve round that checks out (the dev path): a hand-over with the line alone", async () => {
+    // No here-rule: nothing else catches it, the resolve round's draft checks out, and that used to stand.
+    (H as any).rules = [];
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: C }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.handoff).toBeTruthy();
+    expect(String(r.reply ?? "")).not.toMatch(/אין כאן מידע|אי אפשר לאשר/);
+    expect(r.trace?.onlyNotKnownHandoff).toBe(true);
+  });
+  it("★ a dead-end hand-over survives a resolve round whose draft checks out", async () => {
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    // First drafts: the dead end; the resolve round's draft: the same dead end (no claim to fail).
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: DEAD }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.handoff).toBeTruthy();
+    expect(r.trace?.resolveRound?.handoffDropped).toBeUndefined();
   });
 });
 
