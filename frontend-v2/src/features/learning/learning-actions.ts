@@ -20,7 +20,11 @@ const refused = (cause: unknown): LearningResult => {
   return { ok: false, reason: 'failed' };
 };
 
-const revalidate = () => revalidatePath('/[locale]/studio/learning', 'page');
+const revalidate = () => {
+  revalidatePath('/[locale]/studio/learning', 'page');
+  // Its switch is on Knowledge too (08.12).
+  revalidatePath('/[locale]/studio/knowledge', 'page');
+};
 
 /** Daily learning on or off (`PUT /api/learning/settings`, ADMIN only). */
 export async function setLearningEnabled(enabled: boolean): Promise<LearningResult> {

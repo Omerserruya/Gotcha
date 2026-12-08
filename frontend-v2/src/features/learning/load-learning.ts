@@ -65,3 +65,21 @@ export async function loadLearning(date: string | null): Promise<LearningData> {
   }
   return { enabled: settings?.enabled ?? day?.enabled ?? null, days, day, dayFailed };
 }
+
+/**
+ * Only whether daily learning runs, for its switch on Knowledge (Omer 08.12).
+ * `null`: unread, never said to be off when we could not ask.
+ */
+export async function loadLearningEnabled(): Promise<boolean | null> {
+  try {
+    const settings = await serverApi().get({
+      endpoint: learningEndpoints.settings(),
+      payload: learningSettingsSchema,
+      raw: true,
+    });
+    return settings.enabled;
+  } catch (cause) {
+    logger.warn('learning.settings_failed', { cause });
+    return null;
+  }
+}

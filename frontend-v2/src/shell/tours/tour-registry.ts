@@ -87,7 +87,8 @@ export const PAGE_TOURS: readonly Tour[] = [
       { id: 'sources', target: 'knowledge-sources' },
       { id: 'add', target: 'knowledge-add' },
       { id: 'gaps', target: 'knowledge-gaps' },
-      { id: 'learning', target: 'nav-child-learning' },
+      // Daily learning's row on Knowledge (08.12): the menu has no entry for it now.
+      { id: 'learning', target: 'knowledge-learning' },
     ],
   },
   {

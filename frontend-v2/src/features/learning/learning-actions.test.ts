@@ -34,6 +34,7 @@ describe('★★ daily learning writes (Backend, 29.11)', () => {
     expect(path(api.put)).toBe('/api/learning/settings');
     expect((api.put.mock.calls[0]![0] as { body: unknown }).body).toEqual({ enabled: true });
     expect(revalidatePath).toHaveBeenCalledWith('/[locale]/studio/learning', 'page');
+    expect(revalidatePath).toHaveBeenCalledWith('/[locale]/studio/knowledge', 'page');
   });
 
   it('undo one item, or a run, each by its own route', async () => {

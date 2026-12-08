@@ -18,6 +18,8 @@ import { isKnowledgeKind } from '@/features/knowledge/knowledge-type';
 import { searchKnowledge } from '@/features/knowledge/search-knowledge';
 import { loadKnowledge } from '@/features/knowledge/load-knowledge';
 import { loadKnowledgeDocument } from '@/features/knowledge/load-document';
+import { LearningInKnowledge } from '@/features/learning/LearningInKnowledge';
+import { loadLearningEnabled } from '@/features/learning/load-learning';
 import styles from '@/features/knowledge/Knowledge.module.css';
 import { ScanPanel } from '@/features/knowledge/ScanPanel';
 import { loadScanRun } from '@/features/knowledge/load-scan-run';
@@ -81,7 +83,13 @@ export default async function Page({
     { sources, forbidden, unanswered, conflicts, everImported, importReview },
     workspace,
     scanRun,
-  ] = await Promise.all([loadKnowledge(), loadWorkspaceFacts(), loadScanRun()]);
+    learningEnabled,
+  ] = await Promise.all([
+    loadKnowledge(),
+    loadWorkspaceFacts(),
+    loadScanRun(),
+    loadLearningEnabled(),
+  ]);
   /*
     "Scan again" (11b), moved here from Settings · Workspace (Omer,
     2026-10-11). Drawn only when the workspace read answers - the gate it had
@@ -154,16 +162,20 @@ export default async function Page({
       ) : sources === null && unanswered === null ? (
         <p data-testid="knowledge-unavailable">{t('unavailable')}</p>
       ) : (
-        <KnowledgeScreen
-          sources={sources}
-          unanswered={unanswered}
-          conflicts={conflicts}
-          everImported={everImported}
-          rescan={rescan}
-          kind={kind}
-          search={search}
-          importReviewId={importReview?.importId ?? null}
-        />
+        <>
+          {/* Daily learning is a row here, not an area of Studio (Omer 08.12). */}
+          <LearningInKnowledge enabled={learningEnabled} />
+          <KnowledgeScreen
+            sources={sources}
+            unanswered={unanswered}
+            conflicts={conflicts}
+            everImported={everImported}
+            rescan={rescan}
+            kind={kind}
+            search={search}
+            importReviewId={importReview?.importId ?? null}
+          />
+        </>
       )}
       {docRead ? (
         <Drawer

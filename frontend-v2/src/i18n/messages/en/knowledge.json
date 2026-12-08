@@ -487,6 +487,10 @@
       "forbidden": "Only admins can change this.",
       "gone": "This was already undone.",
       "failed": "We couldn’t save this. Try again."
+    },
+    "inKnowledge": {
+      "line": "Each night GOTCHA learns from the team's replies and adds to the knowledge.",
+      "days": "What was learned"
     }
   },
   "products": {
