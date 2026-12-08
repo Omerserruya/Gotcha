@@ -2775,6 +2775,15 @@
     color: var(--frame-text-secondary);
   }
 
+  /*
+   * The phone's time is inside the bubble, at its inline end, on both sides
+   * (Mobile-Team 08.12: an outbound pill hid half of "21:17"). Its reaction
+   * pill hangs on the other corner.
+   */
+  .stream[data-variant='phone'] .reactions {
+    align-self: flex-start;
+  }
+
   .bubbleTick {
     display: inline-flex;
   }
