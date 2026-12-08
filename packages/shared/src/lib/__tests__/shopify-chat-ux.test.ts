@@ -121,6 +121,18 @@ describe("launcher", () => {
     expect(normalizeLauncher({ size: 9999 }).size).toBe(96);
   });
 
+  it("★ size: null when never chosen; a choice is kept; null clears it; absent keeps the stored one (2026-12-08)", () => {
+    expect(defaultLauncher().size).toBeNull();
+    expect(normalizeLauncher({}).size).toBeNull();
+    expect(normalizeLauncher({ size: 64 }).size).toBe(64);
+    expect(normalizeLauncher({ size: "56" }).size).toBe(56);
+    const stored = normalizeLauncher({ size: 64 });
+    expect(normalizeLauncher({ shape: "pill" }, stored).size).toBe(64);
+    expect(normalizeLauncher({ size: null }, stored).size).toBeNull();
+    expect(normalizeLauncher({ size: "junk" }, stored).size).toBe(64);
+    expect(normalizeLauncher({ size: "" }, stored).size).toBe(64);
+  });
+
   it("falls back to a built-in icon when a custom one is unusable", () => {
     // Case 8: a rejected URL must not leave a broken image where the
     // launcher should be.
@@ -332,7 +344,8 @@ describe("configuration bundle", () => {
     const ux = normalizeShopifyChatUx(undefined);
     expect(ux).toEqual(defaultShopifyChatUx());
     expect(ux.schemaVersion).toBe(SHOPIFY_CHAT_UX_SCHEMA_VERSION);
-    expect(ux.launcher.size).toBeGreaterThan(0);
+    // Never chosen: null, the widget draws its own size (2026-12-08).
+    expect(ux.launcher.size).toBeNull();
     expect(Array.isArray(ux.proactive.excludeUrls)).toBe(true);
   });
 
@@ -512,10 +525,9 @@ describe("welcome screen proportions", () => {
   });
 
   // (11) A launcher that does not announce itself before being asked.
-  it("defaults the launcher to a restrained size, at the offset every widget draws (22px; 2026-11-24)", () => {
+  it("defaults the launcher to no chosen size (the widget's own), at the offset every widget draws (22px; 2026-11-24)", () => {
     const l = defaultLauncher();
-    expect(l.size).toBeLessThanOrEqual(48);
-    expect(l.size).toBeGreaterThanOrEqual(40);
+    expect(l.size).toBeNull();
     expect([l.offsetSide, l.offsetBottom, l.mobileOffsetSide, l.mobileOffsetBottom]).toEqual([22, 22, 22, 22]);
   });
   it("the phone's side offset: its own, clamped 0-200, the default when missing", () => {
