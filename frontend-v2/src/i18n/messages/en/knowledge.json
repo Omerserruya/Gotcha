@@ -540,6 +540,14 @@
     "unread": {
       "failed": "We couldn't read the products just now. You can reload the page.",
       "forbidden": "Your role can't see the products."
+    },
+    "price": {
+      "sale": "Sale price",
+      "was": "instead of"
+    },
+    "variants": {
+      "count": "{count, plural, one {One variant} other {# variants}}",
+      "untitled": "Unnamed variant"
     }
   }
 }

@@ -173,49 +173,152 @@ function Search({ q }: { readonly q: string }) {
   );
 }
 
+/** A store's image, drawn only over https: the app's CSP refuses anything else, and so would a mixed page. */
+export function imageOf(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 function List({ items }: { readonly items: readonly Product[] }) {
   const t = useTranslations('knowledge.products');
+  // A page with any image keeps a column for it, so the names line up row under row.
+  const withImages = items.some((item) => imageOf(item.imageUrl) !== null);
   return (
     <ul className={styles.list} aria-label={t('listLabel')} data-testid="products-list">
-      {items.map((item) => (
-        <li key={item.id} className={styles.row} data-testid={`product-${item.id}`}>
-          <span className={styles.name}>
-            <bdi dir="auto" className={styles.title}>
-              {item.title || t('untitled')}
-            </bdi>
-            {item.categories.length ? (
-              <span className={styles.categories}>
-                <bdi dir="auto">{item.categories.join(' · ')}</bdi>
+      {items.map((item) => {
+        const image = imageOf(item.imageUrl);
+        return (
+          <li key={item.id} className={styles.row} data-testid={`product-${item.id}`}>
+            <span className={styles.name}>
+              {withImages ? (
+                image ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- the store's own host, any of thousands
+                  <img
+                    src={image}
+                    alt=""
+                    width={40}
+                    height={40}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className={styles.thumb}
+                    data-testid="product-image"
+                  />
+                ) : (
+                  <span className={styles.thumb} aria-hidden="true" />
+                )
+              ) : null}
+              <span className={styles.nameText}>
+                <bdi dir="auto" className={styles.title}>
+                  {item.title || t('untitled')}
+                </bdi>
+                {item.categories.length ? (
+                  <span className={styles.categories}>
+                    <bdi dir="auto">{item.categories.join(' · ')}</bdi>
+                  </span>
+                ) : null}
+                <Variants item={item} />
               </span>
-            ) : null}
-          </span>
-          <Price item={item} />
-          <Stock inStock={item.inStock} />
-        </li>
-      ))}
+            </span>
+            <Price
+              price={item.regularPrice ?? item.price}
+              salePrice={item.salePrice}
+              currency={item.currency}
+            />
+            <Stock inStock={item.inStock} />
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
-/** The copy's price; with its currency's symbol only when the copy names one. */
-function Price({ item }: { readonly item: Product }) {
-  const t = useTranslations('knowledge.products');
+/**
+ * "N variants", opening each one's name, price and stock. Only from two up: a
+ * Shopify product with no options comes as one variant, "Default Title".
+ * Native `<details>`: it opens without the page's script.
+ */
+function Variants({ item }: { readonly item: Product }) {
+  const t = useTranslations('knowledge.products.variants');
+  if (item.variants.length < 2) return null;
+  return (
+    <details className={styles.variants} data-testid="product-variants">
+      <summary className={styles.variantsToggle}>
+        {t('count', { count: item.variants.length })}
+      </summary>
+      <ul className={styles.variantList}>
+        {item.variants.map((variant, index) => (
+          // No id comes with a variant: its place in the store's order is its key.
+          <li key={index} className={styles.variant} data-testid="product-variant">
+            <bdi dir="auto" className={styles.variantTitle}>
+              {variant.title || t('untitled')}
+            </bdi>
+            <Price price={variant.price} salePrice={variant.salePrice} currency={item.currency} />
+            <Stock inStock={variant.inStock} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** An amount as the copy wrote it, with its currency's symbol only when the copy names one. */
+function useMoney() {
   const locale = useLocale();
-  if (item.price === null || item.price.trim() === '') {
+  return (value: string, currency: string | null) => {
+    const amount = Number(value);
+    return currency && Number.isFinite(amount) ? moneyText(amount, currency, locale) : value;
+  };
+}
+
+const given = (value: string | null): value is string => value !== null && value.trim() !== '';
+
+/**
+ * The price. On a sale (Backend sends `salePrice` only while it is on): the
+ * sale price strong, the regular one struck through beside it.
+ */
+function Price({
+  price,
+  salePrice,
+  currency,
+}: {
+  readonly price: string | null;
+  readonly salePrice: string | null;
+  readonly currency: string | null;
+}) {
+  const t = useTranslations('knowledge.products');
+  const money = useMoney();
+  if (given(salePrice)) {
+    return (
+      <span className={styles.price} data-testid="product-price" data-sale="yes">
+        <span className={styles.srOnly}>{t('price.sale')} </span>
+        <strong className={styles.salePrice}>
+          <bdi dir="ltr">{money(salePrice, currency)}</bdi>
+        </strong>
+        {given(price) && price !== salePrice ? (
+          <>
+            <span className={styles.srOnly}> {t('price.was')} </span>
+            <s className={styles.wasPrice} data-testid="product-was-price">
+              <bdi dir="ltr">{money(price, currency)}</bdi>
+            </s>
+          </>
+        ) : null}
+      </span>
+    );
+  }
+  if (!given(price)) {
     return (
       <span className={styles.priceNone} data-testid="product-price">
         {t('noPrice')}
       </span>
     );
   }
-  const amount = Number(item.price);
-  const text =
-    item.currency && Number.isFinite(amount)
-      ? moneyText(amount, item.currency, locale)
-      : item.price;
   return (
     <span className={styles.price} data-testid="product-price">
-      <bdi dir="ltr">{text}</bdi>
+      <bdi dir="ltr">{money(price, currency)}</bdi>
     </span>
   );
 }
