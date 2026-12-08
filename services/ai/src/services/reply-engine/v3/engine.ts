@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
 import { shortenChangesMeaning } from "./shorten-meaning";
-import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO, deadEnd } from "./same-channel";
+import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO, deadEnd, continuesHere } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -499,6 +499,11 @@ export function withoutCardTalk(text: string): string | null {
  * A short reply that names nothing, with no product in the conversation (2026-12-08, prod: "כמה?" was answered with a
  * random product's price): the employee asks what it is about, and no product is read this turn.
  */
+/** The unclear-ask note with the question to ask, verbatim, in the conversation's language (dev 3x of 96ed47c98: a
+ * paraphrase drifted back to "מה המחיר של איזה מוצר?"). */
+export function unclearAskNote(locale: string): string {
+  return `${UNCLEAR_ASK_NOTE}\nAsk exactly: "${locale === "he" ? "על איזה מוצר מדובר?" : "Which product do you mean?"}"`;
+}
 export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir message does not say what it refers to, and no product is being discussed. Ask in one short, natural question which product (or which subject) they mean, in their language, the way a person would (\"Which product do you mean?\"). Do not repeat their words back, do not offer a list of choices, and do not guess a product or quote any price.";
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
@@ -559,6 +564,11 @@ const LEAD = /^(?:ו?אז|ולכן|לכן|so|therefore)\s+/iu;
  * 2adbccb9d: "אין כאן מידע אם יש משלוחים לחו״ל, אז אי אפשר לאשר זאת כרגע." stood with no hand-over). Omer 23.11:
  * missing information is a real hand-over, never "I don't know" left standing. A question is never this.
  */
+/** Claims that state something: a claim whose value only says "not known" answers nothing. */
+export function realClaims(claims: unknown): any[] {
+  return (Array.isArray(claims) ? claims : []).filter((c: any) => { const v = String(c?.value ?? ""); return !(saysNotKnown(v) || V3_NOT_KNOWN.test(v) || CANT_CONFIRM.test(v)); });
+}
+
 export function onlyNotKnown(reply: string): boolean {
   const t = String(reply ?? "");
   if (!t.trim() || /[?？]/.test(t)) return false;
@@ -684,7 +694,7 @@ export function withoutStyleSentences(reply: string, failed: any[]): string {
 /** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
 export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
   // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld || trace.onlyNotKnownHandoff || trace.deadEndHandoff) return true;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld || trace.onlyNotKnownHandoff || trace.deadEndHandoff || trace.answeredNoHandoff) return true;
   const r = String(h ?? "").trim();
   if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
@@ -1526,7 +1536,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? UNCLEAR_ASK_NOTE : undefined, sameChannelRuleNote(hereRules, conversation.channel), discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1714,7 +1724,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the store's order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -1741,7 +1751,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -1840,7 +1850,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -1856,7 +1866,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -1873,7 +1883,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -2072,7 +2082,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
         modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
@@ -2191,7 +2201,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: handoverNotMetNote(citedRule) });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video } : null;
+        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered } : null;
         const sameRule = second?.handoff ? citedHandoverRule(second.handoff, numberedRules(ownerRules))?.n === citedRule.n : false;
         if (second && !sameRule && (!checkDraft || checkDraft(second).ok)) {
           out = second;
@@ -2227,13 +2237,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
           // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
           // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
-          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown } | null = null;
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
           if (d.now() < deadline + 3000) {
             messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
             messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
             const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
             const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video };
+            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered };
           }
           const claimsOk = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => !checkDraft || checkDraft(o).ok;
           let sent = false;
@@ -2342,16 +2352,23 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // asking here". A person takes it, with the approved line; "ask here" goes, and under a rule that sends the customer
   // here the "not stated" goes too.
   if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming)) {
-    const dead = deadEnd(out.reply, { claims: (out.claims ?? []).length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) });
+    const dead = deadEnd(out.reply, { claims: realClaims(out.claims).length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) });
     if (dead) {
       out = { ...out, reply: dead.kept, handoff: "missing_fact: the reply answered nothing and only said the customer can keep asking here" };
       handoff = out.handoff;
       (trace as any).deadEndHandoff = true;
     }
   }
+  // The model's own word (respond.answered, dev 3x of 96ed47c98: the regex gates lose to paraphrase): nothing from a
+  // source answers her, and no hand-over. A person takes it, the line alone. Never on small talk or a question back.
+  if (!handoff && out && !skipModel && out.answered === "no" && !realClaims(out.claims).length && !smallTalk(incoming) && !/[?？]/.test(String(out.reply ?? ""))) {
+    out = { ...out, reply: "", handoff: "missing_fact: the reply said nothing from a source answers what the customer asked" };
+    handoff = out.handoff;
+    (trace as any).answeredNoHandoff = true;
+  }
   // Nothing but "not known" or "cannot confirm", with no claim (onlyNotKnown; dev 3x of 2adbccb9d), even after a resolve
   // round (Omer 27.11 kept "not stated" beside what IS stated; here nothing is): a person takes it, the line alone.
-  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming) && !(out.claims ?? []).length && onlyNotKnown(out.reply)) {
+  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming) && !realClaims(out.claims).length && onlyNotKnown(out.reply)) {
     out = { ...out, reply: "", handoff: "missing_fact: the reply only said that what the customer asked is not known" };
     handoff = out.handoff;
     (trace as any).onlyNotKnownHandoff = true;
@@ -2543,7 +2560,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video } : null;
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered } : null;
     let cv = draft ? checkDraft(draft) : null;
     // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
     // the sentences that hold it go, and what is left is checked again.
@@ -2589,10 +2606,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
     // מעבירים..."): the hand-over says it.
-    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x) && !passesOn(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
+    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x) && !passesOn(x) && !continuesHere(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
     // The grounded answer stays beside the line (2026-11-23); the line goes alone when what is left asks, requests a detail
     // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
-    reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
+    // A hand-over the code forced for "nothing answers" (dead end, only not known, answered no): the line alone.
+    const forced = !!((trace as any).deadEndHandoff || (trace as any).onlyNotKnownHandoff || (trace as any).answeredNoHandoff);
+    reply = out?.handoff && kept && besideLine(kept) && !forced ? `${kept} ${line}` : line;
   }
   // No availability sentence here (2026-12-02, prod Amazonas 96013: "נציג יהיה זמין היום בשעה 10:00." and then the
   // owner's "נציג אנושי יחזור אליך בשעות פעילות"): the hand-over path (escalateToHuman) adds the one line, the owner's

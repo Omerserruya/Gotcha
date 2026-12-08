@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.12";
+export const V3_PROMPT_VERSION = "reply-engine-v3.13";
 
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
@@ -29,6 +29,9 @@ that tool first, and respond after its result. Never call a tool for a greeting,
 
 respond fields:
 - reply: the message to the customer, short, in the customer's language.
+- answered: "yes" when a source answers what the customer asked, "partly" when a source answers part of it and you say
+  the rest is not stated, "no" when no source answers it, "asking" for a greeting, small talk or one question back.
+  "no" with handoff null is never right: when nothing answers it, set handoff (missing_fact) and write no "not stated".
 - claims: the sensitive facts the reply states, each with the id of its source and its value in the source's own words:
   price, stock, status (of an order), material, size; action ONLY for something a tool you called did this turn; fact
   for a policy or business fact from the knowledge or from the business's rules (sourceId business_rules). Declare only what the reply really states. The code checks each
@@ -150,6 +153,7 @@ export const V3_RESPOND_TOOL = {
             required: ["kind", "value", "sourceId"],
           },
         },
+        answered: { type: "string", enum: ["yes", "partly", "no", "asking"], description: "Whether the reply answers what the customer asked, from a source: yes, partly (part from a source, the rest said not stated), no (nothing from a source answers it), asking (a greeting, small talk, or one question back to the customer)." },
         handoff: { type: ["string", "null"], description: "null when you answered. Else a reason starting with person_requested:, needs_human_action:, missing_fact: or owner_rule:." },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
@@ -164,7 +168,7 @@ export const V3_RESPOND_TOOL = {
           },
         },
       },
-      required: ["reply", "claims", "handoff"],
+      required: ["reply", "answered", "claims", "handoff"],
     },
   },
 } as const;

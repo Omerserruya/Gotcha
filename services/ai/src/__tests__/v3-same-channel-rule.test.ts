@@ -34,7 +34,7 @@ vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
-import { runV3Turn, UNCLEAR_ASK_NOTE, onlyNotKnown } from "../services/reply-engine/v3/engine";
+import { runV3Turn, UNCLEAR_ASK_NOTE, onlyNotKnown, unclearAskNote, realClaims } from "../services/reply-engine/v3/engine";
 import { rulesSendingHere, talksAboutRules, sameChannelRuleNote, deadEnd } from "../services/reply-engine/v3/same-channel";
 import { CUE_PHRASES } from "../services/reply-engine/v3/cues";
 
@@ -157,6 +157,47 @@ describe("★ only \"not known\" is a hand-over (Omer 23.11; dev 3x of 2adbccb9d
     const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
     expect(r.handoff).toBeTruthy();
     expect(r.trace?.resolveRound?.handoffDropped).toBeUndefined();
+  });
+});
+
+describe("★ respond.answered (dev 3x of 96ed47c98: the regex gates lose to paraphrase)", () => {
+  const PARA = "אין מידע זמין כאן שמאשר אם אנחנו שולחים לחו״ל. אפשר לברר את זה כאן.";
+  it("the schema asks for it, and the prompt says what each value means", async () => {
+    const { V3_RESPOND_TOOL } = await import("../services/reply-engine/v3/prompt");
+    const p: any = (V3_RESPOND_TOOL as any).function.parameters;
+    expect(p.properties.answered.enum).toEqual(["yes", "partly", "no", "asking"]);
+    expect(p.required).toContain("answered");
+  });
+  it("★ answered no, no hand-over, any wording: a hand-over with the line alone", async () => {
+    (H as any).rules = [];
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: "בדקתי ואין לי תשובה ודאית לגבי זה.", answered: "no" }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.handoff).toBeTruthy();
+    expect(String(r.reply ?? "")).not.toMatch(/תשובה ודאית/);
+  });
+  it("answered asking (a question back) or partly: no forced hand-over", async () => {
+    (H as any).rules = [];
+    H.history = [{ direction: "INBOUND", body: "כמה?", createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: "על איזה מוצר מדובר?", answered: "asking" }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: "כמה?" }, d as any);
+    expect(r.trace?.answeredNoHandoff).toBeUndefined();
+  });
+  it("★ the paraphrase with a claim that only says 'not known': still a dead end; the hand-over line goes alone", async () => {
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: PARA, claims: [{ kind: "fact", value: "אין מידע זמין", sourceId: "business_rules" }] }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.handoff).toBeTruthy();
+    expect(String(r.reply ?? "")).not.toMatch(/לברר את זה כאן|אין מידע/);
+    expect(realClaims([{ value: "אין מידע זמין" }, { value: "המשלוח 3 ימים" }])).toHaveLength(1);
+  });
+  it("★ item 1: the question to ask, verbatim, in the conversation's language", () => {
+    expect(unclearAskNote("he")).toContain('Ask exactly: "על איזה מוצר מדובר?"');
+    expect(unclearAskNote("en")).toContain('Ask exactly: "Which product do you mean?"');
+    expect(UNCLEAR_ASK_NOTE).not.toMatch(/[֐-׿]/);
   });
 });
 
