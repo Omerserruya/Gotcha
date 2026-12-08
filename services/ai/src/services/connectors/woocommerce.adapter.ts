@@ -1262,6 +1262,13 @@ export async function readWooCatalogueForIndex(credentials: Record<string, any>,
   const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
   const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
   if (!consumerKey || !consumerSecret || !storeUrl) return null;
+  // Every read of the sync in the background lane (2026-12-08, prod on 0c85a804: only the variations were; the
+  // catalogue pages, the category list and the currency ran as a customer's reads, at a customer's priority, while
+  // aleadesign's 1401 products took 47 minutes and its customers' reads queued beside them).
+  return inBackgroundLane(() => readWooCatalogueInBackground(storeUrl, consumerKey, consumerSecret, config));
+}
+
+async function readWooCatalogueInBackground(storeUrl: string, consumerKey: string, consumerSecret: string, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null }> {
   const base = `${storeUrl}/wp-json/wc/v3`;
   const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
   const lang = productLanguage({}, config);
@@ -2756,9 +2763,12 @@ async function wooRequest(authHeader: string, method: string, url: string, body?
   return wooRequestLive(authHeader, method, url, body);
 }
 
-/** One live store request outside any search's scope, for the product webhooks' registration and events (2026-12-07). */
+/**
+ * One live store request outside any search's scope, for the product webhooks' registration and events (2026-12-07).
+ * No customer waits on it: the background lane, behind any customer's read (2026-12-08).
+ */
 export function wooStoreRequest(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
-  return searchScope.exit(() => wooRequestLive(authHeader, method, url, body));
+  return searchScope.exit(() => inBackgroundLane(() => wooRequestLive(authHeader, method, url, body)));
 }
 
 async function wooRequestLive(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
