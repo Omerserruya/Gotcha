@@ -2111,3 +2111,99 @@ describe('★★ W9: products, cart and deals from a WooCommerce store connected
     expect(screen.getByTestId('webchat-deals-unavailable')).toBeInTheDocument();
   });
 });
+
+describe('★★ the launcher placed by hand keeps its place (08.12)', () => {
+  // A widget whose launcher was set by hand in its stored settings: its own phone side and distances.
+  const placed = webchatSettingsSchema.parse({
+    data: {
+      ...config,
+      ux: {
+        ...config.ux,
+        launcher: {
+          position: 'right',
+          mobilePosition: 'left',
+          offsetSide: 40,
+          offsetBottom: 90,
+          mobileOffsetSide: 10,
+          mobileOffsetBottom: 120,
+        },
+      },
+    },
+  }).data;
+
+  it('★★ an unrelated change saves the hand-set side and distances as they were', async () => {
+    show('appearance', { initial: placed });
+    fireEvent.click(screen.getByTestId('webchat-swatch-4F7A2E'));
+    await pause();
+    expect(sentAt().ux.launcher).toMatchObject({
+      position: 'right',
+      mobilePosition: 'left',
+      offsetSide: 40,
+      offsetBottom: 90,
+      mobileOffsetSide: 10,
+      mobileOffsetBottom: 120,
+    });
+    expect(bodyOfWidget(sentAt()).ux.launcher).toMatchObject({
+      position: 'right',
+      mobilePosition: 'left',
+      offsetSide: 40,
+      offsetBottom: 90,
+      mobileOffsetSide: 10,
+      mobileOffsetBottom: 120,
+    });
+  });
+
+  it('★ the phone has its own side: pressing it moves only the phone', async () => {
+    show('appearance');
+    expect(screen.getByTestId('webchat-mobile-position-right')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    fireEvent.click(screen.getByTestId('webchat-mobile-position-left'));
+    await pause();
+    expect(sentAt().ux.launcher).toMatchObject({ position: 'right', mobilePosition: 'left' });
+  });
+
+  it('★ never set: the phone follows the computer, as before', async () => {
+    show('appearance');
+    fireEvent.click(screen.getByTestId('webchat-position-left'));
+    expect(screen.getByTestId('webchat-mobile-position-left')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await pause();
+    // Unset stays unset in the settings; the body sent says the computer's side, as it always did.
+    expect(sentAt().ux.launcher.mobilePosition).toBeUndefined();
+    expect(bodyOfWidget(sentAt()).ux.launcher).toMatchObject({
+      position: 'left',
+      mobilePosition: 'left',
+    });
+  });
+
+  it('★ set: moving the computer does not move the phone', async () => {
+    show('appearance', { initial: placed });
+    fireEvent.click(screen.getByTestId('webchat-position-left'));
+    await pause();
+    expect(sentAt().ux.launcher).toMatchObject({ position: 'left', mobilePosition: 'left' });
+    fireEvent.click(screen.getByTestId('webchat-position-right'));
+    await pause();
+    expect(sentAt(1).ux.launcher).toMatchObject({ position: 'right', mobilePosition: 'left' });
+  });
+
+  it('★★ the preview places the launcher as set, on a computer and on a phone, live', () => {
+    show('appearance', { initial: placed });
+    const stage = screen.getByTestId('webchat-preview-stage');
+    expect(stage).toHaveAttribute('data-side', 'right');
+    expect(stage.style.getPropertyValue('--place-side')).toBe('40px');
+    expect(stage.style.getPropertyValue('--place-bottom')).toBe('90px');
+    fireEvent.click(screen.getByTestId('webchat-preview-device-mobile'));
+    expect(stage).toHaveAttribute('data-side', 'left');
+    expect(stage.style.getPropertyValue('--place-side')).toBe('10px');
+    expect(stage.style.getPropertyValue('--place-bottom')).toBe('120px');
+    // A distance typed moves it at once, before the save.
+    fireEvent.change(screen.getByTestId('webchat-place-bottom-mobile'), {
+      target: { value: '60' },
+    });
+    expect(stage.style.getPropertyValue('--place-bottom')).toBe('60px');
+  });
+});

@@ -119,6 +119,12 @@ export const webchatConfigSchema = z.object({
     }),
     launcher: z.object({
       position: z.enum(['left', 'right']).catch('right'),
+      /**
+       * The side on a phone (08.12), kept as stored: a widget placed by hand
+       * (Alea's) must not be moved by a save. Absent: the computer's side, as
+       * the save used to force. Read it through `phoneSide`.
+       */
+      mobilePosition: z.enum(['left', 'right']).optional().catch(undefined),
       offsetSide: placePx,
       offsetBottom: placePx,
       mobileOffsetSide: placePx,
@@ -221,6 +227,14 @@ export type WebchatConfig = z.infer<typeof webchatConfigSchema>;
 /* Strict envelope: an unreadable answer is "couldn't read", never a default widget. */
 export const webchatSettingsSchema = z.object({ data: webchatConfigSchema });
 
+/** The launcher's side on a phone: its own when set, else the computer's. */
+export function phoneSide(launcher: {
+  readonly position: 'left' | 'right';
+  readonly mobilePosition?: 'left' | 'right' | undefined;
+}): 'left' | 'right' {
+  return launcher.mobilePosition ?? launcher.position;
+}
+
 /** The body a change sends - every edited field, merged server-side into the rest. */
 export function bodyOfConfig(config: WebchatConfig) {
   const color = config.appearance.primaryColor;
@@ -241,10 +255,10 @@ export function bodyOfConfig(config: WebchatConfig) {
           .map((q) => q.trim())
           .filter(Boolean),
       },
-      // The launcher wears the main colour too, and sits on the same side on a phone.
+      // The launcher wears the main colour too. On a phone, its own side, else the computer's.
       launcher: {
         position: config.ux.launcher.position,
-        mobilePosition: config.ux.launcher.position,
+        mobilePosition: phoneSide(config.ux.launcher),
         offsetSide: config.ux.launcher.offsetSide,
         offsetBottom: config.ux.launcher.offsetBottom,
         mobileOffsetSide: config.ux.launcher.mobileOffsetSide,

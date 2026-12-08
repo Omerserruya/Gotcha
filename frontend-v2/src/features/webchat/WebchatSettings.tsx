@@ -17,6 +17,7 @@ import {
   useState,
   useTransition,
   type PointerEvent,
+  type CSSProperties,
   type ReactNode,
 } from 'react';
 
@@ -31,6 +32,7 @@ import {
   WEBCHAT_LANGUAGES,
   fullHex,
   isHex,
+  phoneSide,
   WIDGET_KINDS,
   type LauncherPlaceKey,
   type WebchatConfig,
@@ -93,6 +95,7 @@ interface Setters {
   readonly logo: (url: string | null) => void;
   readonly cover: (url: string | null) => void;
   readonly position: (side: 'left' | 'right') => void;
+  readonly mobilePosition: (side: 'left' | 'right') => void;
   readonly place: (key: LauncherPlaceKey, px: number) => void;
   readonly assistantName: (name: string) => void;
   readonly questions: (questions: readonly string[]) => void;
@@ -231,6 +234,7 @@ export function WebchatSettings({
     logo: (logoUrl) => appearance({ logoUrl }),
     cover: (mediaUrl) => ux({ hero: { mediaType: mediaUrl ? 'image' : 'none', mediaUrl } }),
     position: (position) => ux({ launcher: { ...config.ux.launcher, position } }),
+    mobilePosition: (mobilePosition) => ux({ launcher: { ...config.ux.launcher, mobilePosition } }),
     place: (key, px) => ux({ launcher: { ...config.ux.launcher, [key]: px } }),
     assistantName: (assistantName) => ux({ welcome: { ...config.ux.welcome, assistantName } }),
     questions: (suggestedQuestions) =>
@@ -641,20 +645,47 @@ function Appearance({ config, set }: { readonly config: WebchatConfig; readonly 
           )}
         </>
       )}
+      {/*
+        ★ A side for each (08.12): a phone's own side, kept as stored, so a
+          widget placed by hand is not moved by a save.
+      */}
       <Row label={t('position')} testid="webchat-position">
-        <span className={styles.segments} role="radiogroup" aria-label={t('position')}>
-          {(['right', 'left'] as const).map((side) => (
-            <button
-              key={side}
-              type="button"
-              role="radio"
-              aria-checked={config.ux.launcher.position === side}
-              className={styles.segment}
-              onClick={() => set.position(side)}
-              data-testid={`webchat-position-${side}`}
-            >
-              {t(`side.${side}`)}
-            </button>
+        <span className={styles.placeFields}>
+          {(
+            [
+              ['desktop', config.ux.launcher.position, set.position, 'webchat-position'],
+              [
+                'mobile',
+                phoneSide(config.ux.launcher),
+                set.mobilePosition,
+                'webchat-mobile-position',
+              ],
+            ] as const
+          ).map(([device, chosen, choose, testid]) => (
+            <span key={device} className={styles.placeField}>
+              <span className={styles.rowHint} id={`${testid}-label`}>
+                {t(`place.${device}`)}
+              </span>
+              <span
+                className={styles.segments}
+                role="radiogroup"
+                aria-label={`${t('position')} ${t(`place.${device}`)}`}
+              >
+                {(['right', 'left'] as const).map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    role="radio"
+                    aria-checked={chosen === side}
+                    className={styles.segment}
+                    onClick={() => choose(side)}
+                    data-testid={`${testid}-${side}`}
+                  >
+                    {t(`side.${side}`)}
+                  </button>
+                ))}
+              </span>
+            </span>
           ))}
         </span>
       </Row>
@@ -1753,6 +1784,17 @@ function Preview({
     a Hebrew preview, an English en-US store).
   */
   const auto = config.appearance.language === 'auto';
+  /*
+    ★ Where the launcher sits, as the merchant set it (08.12): the computer's
+    or the phone's side and distances, at their real size in px - the stage
+    is the bottom corner of a page.
+  */
+  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+  const L = config.ux.launcher;
+  const place =
+    device === 'desktop'
+      ? { side: L.position, inline: L.offsetSide, block: L.offsetBottom }
+      : { side: phoneSide(L), inline: L.mobileOffsetSide, block: L.mobileOffsetBottom };
   const [shown, setShown] = useState<'he' | 'en'>(locale === 'he' ? 'he' : 'en');
   const language = config.appearance.language === 'auto' ? shown : config.appearance.language;
   const colour = isHex(config.appearance.primaryColor) ? config.appearance.primaryColor : '#121212';
@@ -1798,13 +1840,37 @@ function Preview({
           <span className={styles.rowHint}>{t('languageHint')}</span>
         </div>
       ) : null}
+      <div className={styles.previewLanguage} data-testid="webchat-preview-device">
+        <span className={styles.segments} role="radiogroup" aria-label={t('device.label')}>
+          {(['desktop', 'mobile'] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              role="radio"
+              aria-checked={device === d}
+              className={styles.segment}
+              onClick={() => setDevice(d)}
+              data-testid={`webchat-preview-device-${d}`}
+            >
+              {t(`device.${d}`)}
+            </button>
+          ))}
+        </span>
+      </div>
       {/*
         ★★ W2 (design 7): a store page with the widget on it - the widget at
         the top, its pop-up and button at the bottom, on its side.
       */}
       <div
         className={styles.stage}
-        data-side={config.ux.launcher.position}
+        data-side={place.side}
+        data-testid="webchat-preview-stage"
+        style={
+          {
+            '--place-side': `${place.inline}px`,
+            '--place-bottom': `${place.block}px`,
+          } as CSSProperties
+        }
         data-teaser={teaser ? '' : undefined}
       >
         {whatsapp ? (
