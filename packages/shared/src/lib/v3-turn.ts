@@ -392,6 +392,8 @@ export interface V3TurnJob {
   inflightKey?: string;
   /** A turn the brain aborted without being asked is tried once more (then a person takes it). */
   retries?: number;
+  /** Tries so far while the ai service was not reached (transport failure); a person takes it after the last. */
+  unreachable?: number;
   startSkillId?: string | null;
 }
 

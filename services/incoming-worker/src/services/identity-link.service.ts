@@ -1,4 +1,5 @@
 import { getInternalServiceKey } from "@chatcenter/shared";
+import { isTransportFailure } from "../lib/transport-failure";
 /**
  * Identifier extraction + identity-link helper for the incoming-worker.
  *
@@ -54,6 +55,18 @@ async function callAutoLinkIdentifier(
     identifier?: { type: "email" | "phone"; value: string } | null;
   },
 ): Promise<{ ok: boolean; status?: number; data?: any; error?: string }> {
+  // The ai service not reached (a restart, 2026-12-08): tried again after 2 and 4 s, then skipped. Never decides.
+  for (let i = 0; ; i++) {
+    const r = await callAutoLinkOnce(body);
+    if (!r.transport || i >= AUTO_LINK_RETRY_MS.length) return r;
+    await new Promise((res) => setTimeout(res, AUTO_LINK_RETRY_MS[i]));
+  }
+}
+const AUTO_LINK_RETRY_MS = [2_000, 4_000];
+
+async function callAutoLinkOnce(
+  body: { tenantId: string; conversationId: string; identifier?: { type: "email" | "phone"; value: string } | null },
+): Promise<{ ok: boolean; status?: number; data?: any; error?: string; transport?: boolean }> {
   const url = `${AI_SERVICE_URL.replace(/\/$/, "")}/api/crm/auto-link-identifier`;
   try {
     const res = await fetch(url, {
@@ -66,11 +79,11 @@ async function callAutoLinkIdentifier(
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      return { ok: false, status: res.status, data, error: (data as any)?.error || `upstream ${res.status}` };
+      return { ok: false, status: res.status, data, error: (data as any)?.error || `upstream ${res.status}`, transport: res.status === 502 || res.status === 503 };
     }
     return { ok: true, status: res.status, data };
   } catch (err: any) {
-    return { ok: false, error: err?.message ?? "fetch failed" };
+    return { ok: false, error: err?.message ?? "fetch failed", transport: isTransportFailure(err) };
   }
 }
 

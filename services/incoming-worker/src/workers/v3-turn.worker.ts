@@ -1,4 +1,5 @@
 import axios from "axios";
+import { isTransportFailure, UNREACHABLE_BACKOFF_MS } from "../lib/transport-failure";
 import { DelayedError, type Job } from "bullmq";
 import {
   prisma,
@@ -126,6 +127,8 @@ export async function callBrain(input: V3BrainInput, signal: AbortSignal): Promi
 export type V3TurnOutcome =
   | { kind: "wait"; ms: number; lockWaitFrom?: number }
   | { kind: "retry" }
+  /** The ai service was not reached: the inbounds are back, the job is tried again after ms (attempt counts from 1). */
+  | { kind: "unreachable"; ms: number; attempt: number }
   | { kind: "nothing" }
   | { kind: "gated" }
   | { kind: "cancelled" }
@@ -283,6 +286,21 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
           await setTurnStage(turnId, "cancelled");
           console.warn(`[v3] turn=${turnId} conv=${conversationId}: the brain aborted a turn nobody cancelled, trying once more`);
           return { kind: "retry" };
+        }
+      }
+      // ★ The ai service was not reached (2026-12-08, prod: ECONNREFUSED in the second ai was recreated, a person got
+      // the conversation 0.26 s later): nothing was decided. With no side effect the inbounds go back and the job is
+      // tried again after 2, 4, 8, 15, 30 s; a newer message meanwhile is answered with them by whichever turn runs
+      // first. A person takes it only after that. A real error from the brain keeps the hand-over below.
+      if (!(failure instanceof V3BrainAborted) && why === null && isTransportFailure(failure)) {
+        const attempt = (data.unreachable ?? 0) + 1;
+        const rec = await readTurnRecord(turnId);
+        if (!rec?.sideEffect && attempt <= UNREACHABLE_BACKOFF_MS.length) {
+          await restorePendingInbounds(conversationId, inboundIds);
+          await setTurnStage(turnId, "cancelled");
+          const ms = UNREACHABLE_BACKOFF_MS[attempt - 1];
+          console.warn(`[v3] turn=${turnId} conv=${conversationId}: the brain was not reached (${String((failure as any)?.code ?? (failure as any)?.message ?? "").slice(0, 60)}), try ${attempt} of ${UNREACHABLE_BACKOFF_MS.length} in ${ms} ms`);
+          return { kind: "unreachable", ms, attempt };
         }
       }
       if (failure instanceof V3BrainAborted && why === "shutdown") {
@@ -533,7 +551,7 @@ export async function processV3TurnJob(
   job: Job<V3TurnJob>,
   token: string | undefined,
   fx: V3TurnEffects = liveEffects,
-  requeue: (data: V3TurnJob, jobId: string) => Promise<unknown> = (data, jobId) => v3TurnQueue().add("turn", data, { jobId, attempts: 3, backoff: { type: "fixed", delay: 1000 }, removeOnComplete: 1000, removeOnFail: 1000 }),
+  requeue: (data: V3TurnJob, jobId: string, delayMs?: number) => Promise<unknown> = (data, jobId, delayMs) => v3TurnQueue().add("turn", data, { jobId, attempts: 3, backoff: { type: "fixed", delay: 1000 }, removeOnComplete: 1000, removeOnFail: 1000, ...(delayMs ? { delay: delayMs } : {}) }),
 ): Promise<void> {
   const started = Date.now();
   const outcome = await runV3TurnJob(job.data, fx);
@@ -544,6 +562,10 @@ export async function processV3TurnJob(
   if (outcome.kind === "retry") {
     const retries = (job.data.retries ?? 0) + 1;
     await requeue({ ...job.data, retries, lockWaitFrom: undefined }, `${job.id}-r${retries}`);
+    return;
+  }
+  if (outcome.kind === "unreachable") {
+    await requeue({ ...job.data, unreachable: outcome.attempt, lockWaitFrom: undefined }, `${job.id}-u${outcome.attempt}`, outcome.ms);
     return;
   }
   if (outcome.kind === "wait") {
