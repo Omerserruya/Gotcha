@@ -1096,6 +1096,10 @@ export function copyAsWooProduct(r: IndexRow, now = Date.now()): any {
   return {
     id: /^\d+$/.test(r.productId) ? Number(r.productId) : r.productId,
     name: r.title,
+    // Only published, visible products are in the copy (upsertIndexedProduct removes the rest): the card builder
+    // reads these two.
+    status: "publish",
+    catalog_visibility: "visible",
     permalink: r.permalink ?? null,
     type: variants.length ? "variable" : "simple",
     price: n.price ?? r.priceSnapshot,

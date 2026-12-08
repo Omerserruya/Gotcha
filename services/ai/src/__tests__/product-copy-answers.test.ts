@@ -41,6 +41,8 @@ describe("★ the sale counts only inside its dates", () => {
     const p = copyAsWooProduct(row({}), NOW);
     expect(p).toMatchObject({ id: 11, name: "Linen shirt", price: "80", regular_price: "100", sale_price: "80", on_sale: true, date_on_sale_to_gmt: "2026-12-10T00:00:00", stock_status: "instock", permalink: "https://store.example/product/linen", currency: "ILS", from_copy: true });
     expect(p.images).toEqual([{ src: "https://s.example/a.jpg" }]);
+    // The widget's card builder keeps only published, visible products.
+    expect(p).toMatchObject({ status: "publish", catalog_visibility: "visible" });
   });
   it("before it starts and after it ends: the regular price, no sale", () => {
     for (const now of [Date.parse("2026-11-30T23:00:00Z"), Date.parse("2026-12-10T00:00:01Z")]) {
