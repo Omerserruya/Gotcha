@@ -30,8 +30,8 @@ const href = (q: string, cursor: string | null) => {
  * updated, a search by name, the list (name, price and stock from the copy,
  * no image: the copy has none), and "Update now".
  *
- * ★ Price and stock are the copy's: the screen says plainly that a
- *   customer's question reads them from the store at that moment.
+ * ★ The employee answers from this copy, and the copy follows the store as
+ *   soon as something changes there (Omer 07.12): the screen says so.
  * ★ A failed read is said, never "no products"; no store connected is its
  *   own state, with the way to connect one.
  */

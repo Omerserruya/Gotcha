@@ -115,14 +115,14 @@ afterEach(() => {
 });
 
 describe('★★ the products screen (Omer 07.12)', () => {
-  it('how many, from which store, when, and the note that live values are read at the question', () => {
+  it('how many, from which store, when, and that the copy follows the store and GOTCHA answers from it', () => {
     show();
     expect(screen.getByTestId('products-count')).toHaveTextContent('2 products from Shopify');
     expect(screen.getByTestId('products-updated')).toHaveTextContent(
       'Last updated 7.12.2026, 10:00',
     );
     expect(screen.getByTestId('products-live-note')).toHaveTextContent(
-      'When a customer asks, GOTCHA checks them in the store at that moment.',
+      'Price and stock update from the store as soon as something changes, and GOTCHA answers customers from here.',
     );
   });
 
@@ -218,6 +218,9 @@ describe('★★ the products screen (Omer 07.12)', () => {
 
   it('Hebrew: the count and the store joined with a non-breaking hyphen', () => {
     show({}, ADMIN, 'he');
+    expect(screen.getByTestId('products-live-note').textContent).toBe(
+      'המחיר והמלאי מתעדכנים מהחנות מיד כשמשהו משתנה, ומכאן GOTCHA עונה ללקוחות.',
+    );
     expect(screen.getByTestId('products-count').textContent).toBe('2 מוצרים מ‑Shopify');
   });
 });
