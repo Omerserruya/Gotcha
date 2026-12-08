@@ -594,12 +594,24 @@ function keywordRank(rows: Loaded["rows"], words: string[], raw: string[] = []):
     .map((x) => x.id);
 }
 
-/** The whole query is in the title, or the whole title is in the query: the customer named it. */
+/**
+ * The customer named this product: the whole query is in the title, the whole title is in the query, or every word of
+ * a title of two words or more is in the query, in any order and among other words (2026-12-08, dev demo: "כמה עולה
+ * טייץ Brush כיווצים? יש עליו מבצע?" is "Brush טייץ כיווצים", not "Brush טייץ מתרחב כיווצים", whose "מתרחב" was
+ * not asked). Compared by word stem.
+ */
 export function exactTitleHit(title: string, query: string): boolean {
   const t = normalize(title), q = normalize(query);
   if (!t || !q || q.length < 3) return false;
-  return ` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `));
+  if (` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `))) return true;
+  const titleWords = t.split(" ").filter(Boolean);
+  if (titleWords.length < 2) return false;
+  const asked = new Set(q.split(" ").filter(Boolean).map(stem));
+  return titleWords.every((w) => asked.has(stem(w)));
 }
+
+/** How specific a title is (its word count): of two exact hits, the one that names more of the query comes first. */
+const titleWordCount = (title: string): number => normalize(title).split(" ").filter(Boolean).length;
 
 // ── Fusion ──────────────────────────────────────────────────────────────
 
@@ -632,7 +644,9 @@ export function fuseRankings(input: {
   add(input.meaning, false);
   const exact = new Set([...(input.exactIds ?? [])].filter((id) => score.has(id)));
   const order = (a: string, b: string) => (score.get(b)! - score.get(a)!) || (firstSeen.get(a)! - firstSeen.get(b)!);
-  const exactOrdered = [...exact].sort((a, b) => firstSeen.get(a)! - firstSeen.get(b)!);
+  // In the caller's order (most specific title first), then as first seen.
+  const exactInput = [...(input.exactIds ?? [])];
+  const exactOrdered = [...exact].sort((a, b) => (exactInput.indexOf(a) - exactInput.indexOf(b)) || (firstSeen.get(a)! - firstSeen.get(b)!));
   const rest = [...score.keys()].filter((id) => !exact.has(id)).sort(order);
   return [...exactOrdered, ...rest].slice(0, Math.max(1, input.limit)).map((id) => ({
     productId: id,
@@ -699,7 +713,9 @@ export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | 
   // A Hebrew word that sounds like the WHOLE Latin name ("ויויאן" = VIVIENNE) is the name asked for, as an exact hit is.
   const asked = new Set(hebrewSounds(normalize(q).split(" ")));
   const soundExact = (id: string): boolean => { const r = rows.find((x) => x.productId === id); return !!r && r.titleSounds.size > 0 && normalize(r.title).split(" ").every((w) => /^[a-z]{4,}$/.test(w) && asked.has(soundKey(w) ?? "")); };
-  const exactIds = [...opts.keywordIds, ...indexKw].filter((id) => exactTitleHit(titleOf.get(id) ?? "", q) || soundExact(id));
+  const exactIds = [...new Set([...opts.keywordIds.map(String), ...indexKw])]
+    .filter((id) => exactTitleHit(titleOf.get(id) ?? "", q) || soundExact(id))
+    .sort((a, b) => titleWordCount(titleOf.get(b) ?? "") - titleWordCount(titleOf.get(a) ?? ""));
   return fuseRankings({ keywordLists: [opts.keywordIds.map(String), indexKw], meaning, exactIds, limit: opts.limit ?? 10 });
 }
 
@@ -1179,4 +1195,31 @@ export async function copiedProducts(opts: { tenantId: string; storeKey: string;
     products.set(id, opts.platform === "woo" ? copyAsWooProduct(r, now) : copyAsShopifyProduct(r, now));
   }
   return { products, stale };
+}
+
+/**
+ * The store's products on sale now, from the copy (the promotions source, PRODUCT_COPY_ANSWERS): a product counts when
+ * its own sale or any variant's is inside its window. Fresh rows only; null when the copy holds no fresh row for this
+ * store (the caller reads live).
+ */
+export async function copiedOnSale(opts: { tenantId: string; storeKey: string; limit: number; platform: "woo" | "shopify"; now?: number }): Promise<any[] | null> {
+  let rows: Loaded["rows"] = [];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return null; }
+  const now = opts.now ?? Date.now();
+  const fresh = rows.filter((r) => copyIsFresh(r, now) && (opts.platform === "woo" || r.permalink));
+  if (!fresh.length) return null;
+  const saleOf = (r: IndexRow): number => {
+    const own = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: iso(r.saleFrom), saleTo: iso(r.saleTo) }, now);
+    const offs = [own, ...shownVariants(r.variants).map((v) => priceNow(v, now))]
+      .filter((n) => n.onSale && Number(n.regularPrice) > 0)
+      .map((n) => 1 - Number(n.price) / Number(n.regularPrice));
+    return offs.length ? Math.max(...offs) : 0;
+  };
+  const inStock = (r: IndexRow) => r.stockSnapshot !== "outofstock";
+  return fresh
+    .map((r) => ({ r, off: saleOf(r) }))
+    .filter((x) => x.off > 0 && inStock(x.r))
+    .sort((a, b) => b.off - a.off || a.r.title.localeCompare(b.r.title))
+    .slice(0, Math.max(1, opts.limit))
+    .map((x) => (opts.platform === "woo" ? copyAsWooProduct(x.r, now) : copyAsShopifyProduct(x.r, now)));
 }

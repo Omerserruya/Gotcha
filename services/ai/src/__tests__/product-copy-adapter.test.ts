@@ -59,3 +59,33 @@ describe("get_product from the copy", () => {
     expect(calls.some((u) => u.includes("/products/11"))).toBe(true);
   });
 });
+
+describe("the promotions source (list_products on_sale) from the copy", () => {
+  const list = (tenantId: string) =>
+    Woo.execute({ toolName: "list_products", args: { on_sale: true, per_page: 6 }, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId } } as any);
+  const day = 86_400_000;
+  it("on: products on sale now (own or a variant's), biggest cut first; ended sales and sold-out left out; no store read", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "t-sale";
+    rows = [
+      row({ productId: "1", title: "A", regularPrice: "100", salePrice: "90" }),
+      row({ productId: "2", title: "B", regularPrice: "100", salePrice: "50" }),
+      row({ productId: "3", title: "C", regularPrice: "100", salePrice: "70", saleTo: new Date(Date.now() - day).toISOString() }),
+      row({ productId: "4", title: "D", regularPrice: "200", salePrice: null, variants: [
+        { id: "41", title: "S", price: "200", regularPrice: "200", salePrice: "140", saleFrom: null, saleTo: null, inStock: true, qty: 1 },
+        { id: "42", title: "M", price: "200", regularPrice: "200", salePrice: null, saleFrom: null, saleTo: null, inStock: true, qty: 1 },
+      ] }),
+      row({ productId: "5", title: "E", regularPrice: "100", salePrice: "10", stockSnapshot: "outofstock" }),
+      row({ productId: "6", title: "F", regularPrice: "100", salePrice: null }),
+    ];
+    const out: any = await list("t-sale");
+    expect(out.map((p: any) => p.id)).toEqual([2, 4, 1]);
+    expect(out[0]).toMatchObject({ price: "50", regular_price: "100", on_sale: true, from_copy: true });
+    expect(calls).toEqual([]);
+  });
+  it("off for this tenant: the store's on-sale list, as before", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "t-sale";
+    rows = [row({ productId: "2", regularPrice: "100", salePrice: "50" })];
+    await list("t-not-listed");
+    expect(calls.some((u) => u.includes("on_sale=true"))).toBe(true);
+  });
+});
