@@ -714,6 +714,10 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     replyToMessageId = quoted?.id;
   }
 
+  // A reaction or a delete whose message is not stored here (it predates GOTCHA): dispatch() applied what it could and
+  // sent the rest on. Its row is the thin line in the thread, and nothing answers it (support gap 5, 2026-12-08: it
+  // reached message_received automations and the AI as "[reaction message]").
+  const unappliedEvent = normalizedMessage?.messageEvent ?? null;
   const message = await prisma.message.create({
     data: {
       tenantId,
@@ -731,9 +735,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       // under the interactive reply so a channel can attach its own
       // context - e.g. the Shopify storefront page a visitor asked from.
       metadata:
-        interactiveReply || producerMetadata || mediaError || media
+        interactiveReply || producerMetadata || mediaError || media || unappliedEvent
           ? {
               ...(producerMetadata ?? {}),
+              // A reaction or a delete naming a message not stored here (the thin line): what it names, as on echoes.
+              ...(unappliedEvent ? { messageEvent: unappliedEvent } : {}),
               ...(interactiveReply ? { interactiveReply } : {}),
               // Why the attachment is not here. The bubble reads this to
               // explain itself rather than showing an empty "[Document]".
@@ -896,7 +902,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // bot handles it - the same test as the bot branch below (no assignee, or
   // handledBy is the bot's) - and fire-and-forget like the analytics above.
   if (hidden) logHiddenSkip("inbound_push", conversation.id);
-  let announced = hidden ? true : emitInboundMessage({
+  let announced = hidden || unappliedEvent ? true : emitInboundMessage({
     tenantId,
     conversation: conversation as any,
     messageId: message.id,
@@ -970,6 +976,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // inbox's "not relevant" view; that is all.
   if (hidden) {
     logHiddenSkip("responders", conversation.id);
+    return;
+  }
+  // The thin line (unappliedEvent above): stored and shown, never answered: no automation, routing, flow or AI.
+  if (unappliedEvent) {
+    console.log(`[incoming] conv=${conversation.id}: a ${unappliedEvent.kind} on a message not stored here, kept as a line, nothing answers it`);
     return;
   }
 
