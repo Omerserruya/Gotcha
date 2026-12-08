@@ -28,7 +28,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { copyColumnsReady, productCopyAnswersOn, copiedProducts, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { copyColumnsReady, productCopyAnswersOn, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -2088,6 +2088,12 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
         // they are. The flag stops the inner call from wrapping again.
         // PRODUCT_INDEX_SEARCH on (2026-11-30, product-index.service): keyword and meaning on EVERY search, from
         // the store's persistent index, and a category ask from the index; null = no index yet, the path below.
+        // The products on sale (the reply engine's promotions source), from the copy when it answers for this tenant
+        // (2026-12-08): no store read. A search, a category or ids keep the paths below; no fresh copy, the store.
+        if (args.on_sale === true && ctx?.tenantId && productCopyAnswersOn(String(ctx.tenantId)) && !String(args.customer_query ?? args.query ?? args.search ?? "").trim() && !args.category && !args.include) {
+          const onSale = await copiedOnSale({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), limit: Math.min(100, Number(args.per_page ?? 10) || 10), platform: "woo" });
+          if (onSale) { console.log(`[woo-search] copy on_sale results=${onSale.length}`); return onSale; }
+        }
         if (productIndexSearchOn() && !args._semantic && ctx?.tenantId && !args.include && !args.category) {
           const indexed = await wooIndexedSearch({ toolName, args, credentials, config, ctx, auth, base, storeUrl, lang });
           if (indexed) return indexed;
