@@ -853,6 +853,13 @@
           "logo": "Remove the logo",
           "cover": "Remove the cover image"
         }
+      },
+      "size": {
+        "label": "Button size",
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "own": "Set earlier: {px}px"
       }
     },
     "conversation": {

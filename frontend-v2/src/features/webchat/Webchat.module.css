@@ -1134,7 +1134,7 @@
   .frame {
     /* The stage is narrower than a page: the panel keeps its place across, and rises with the launcher. */
     --place-side: 14px;
-    inset-block: 0 calc(var(--place-bottom, 16px) + 60px);
+    inset-block: 0 calc(var(--place-bottom, 16px) + var(--place-size, 46px) + 14px);
     inline-size: min(400px, 100%);
   }
 
@@ -1393,7 +1393,7 @@
 
   /* The pop-up: 220px, white, over the button. */
   .bubble {
-    inset-block-end: calc(var(--place-bottom, 16px) + 56px);
+    inset-block-end: calc(var(--place-bottom, 16px) + var(--place-size, 46px) + 10px);
     inline-size: 220px;
     padding: 10px 12px;
     border-radius: 14px;
@@ -1411,8 +1411,8 @@
     display: grid;
     place-items: center;
     inset-block-end: var(--place-bottom, 16px);
-    inline-size: 46px;
-    block-size: 46px;
+    inline-size: var(--place-size, 46px);
+    block-size: var(--place-size, 46px);
     border-radius: 50%;
     box-shadow: 0 8px 20px rgb(43 38 34 / 28%);
     font-family: var(--font-serif);

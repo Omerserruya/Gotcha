@@ -2207,3 +2207,66 @@ describe('★★ the launcher placed by hand keeps its place (08.12)', () => {
     expect(stage.style.getPropertyValue('--place-bottom')).toBe('60px');
   });
 });
+
+describe('★★ the launcher size (Omer, 08.12)', () => {
+  const sized = (size: unknown) =>
+    webchatSettingsSchema.parse({
+      data: { ...config, ux: { ...config.ux, launcher: { position: 'right', size } } },
+    }).data;
+  const checked = () =>
+    ['small', 'medium', 'large'].filter(
+      (n) => screen.getByTestId(`webchat-size-${n}`).getAttribute('aria-checked') === 'true',
+    );
+
+  it.each([
+    ['never chosen (null)', null, ['medium']],
+    ['the old default 48', 48, ['medium']],
+    ['small', 50, ['small']],
+    ['a stored 56', 56, ['medium']],
+    ['large', 64, ['large']],
+    ['a stored 60', 60, []],
+  ])('★ %s: %s reads as %o', (_, size, names) => {
+    show('appearance', { initial: sized(size) });
+    expect(checked()).toEqual(names);
+  });
+
+  it('★ a size from the old editor says what it is, and an unrelated save keeps it', async () => {
+    show('appearance', { initial: sized(67) });
+    expect(screen.getByTestId('webchat-size-own')).toHaveTextContent('Set earlier: 67px');
+    fireEvent.click(screen.getByTestId('webchat-swatch-4F7A2E'));
+    await pause();
+    expect(bodyOfWidget(sentAt()).ux.launcher.size).toBe(67);
+  });
+
+  it('★ one of the three: no note', () => {
+    show('appearance', { initial: sized(null) });
+    expect(screen.queryByTestId('webchat-size-own')).toBeNull();
+  });
+
+  it('★★ an older server sends no size: a save sends none (the stored value is kept)', async () => {
+    show('appearance');
+    fireEvent.click(screen.getByTestId('webchat-swatch-4F7A2E'));
+    await pause();
+    expect(bodyOfWidget(sentAt()).ux.launcher).not.toHaveProperty('size');
+  });
+
+  it.each([
+    ['small', 50],
+    ['medium', null],
+    ['large', 64],
+  ])('★★ %s saves %s', async (name, size) => {
+    show('appearance', { initial: sized(60) });
+    fireEvent.click(screen.getByTestId(`webchat-size-${name}`));
+    await pause();
+    expect(bodyOfWidget(sentAt()).ux.launcher.size).toBe(size);
+    expect(checked()).toEqual([name]);
+  });
+
+  it('★ the preview draws the chosen size to its own scale (56 at 46)', () => {
+    show('appearance', { initial: sized(null) });
+    const stage = screen.getByTestId('webchat-preview-stage');
+    expect(stage.style.getPropertyValue('--place-size')).toBe('46px');
+    fireEvent.click(screen.getByTestId('webchat-size-large'));
+    expect(stage.style.getPropertyValue('--place-size')).toBe('53px');
+  });
+});

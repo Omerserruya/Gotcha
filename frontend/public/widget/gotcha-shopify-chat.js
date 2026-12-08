@@ -1015,7 +1015,7 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".panel{",
     // Above the launcher, wherever the host put it (--gotcha-*, from
     // ux.launcher; unset is 80px up and 16px in, as before).
-    "  position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);" + side + ":max(0px, calc(var(--gotcha-side, 22px) - 6px));width:392px;",
+    "  position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 2px);" + side + ":max(0px, calc(var(--gotcha-side, 22px) - 6px));width:392px;",
     // Never wider than the viewport, whatever the theme is doing. A
     // storefront with its own horizontal overflow must not be able to
     // drag the widget wider and make its own bug worse.
@@ -1423,12 +1423,13 @@ window.__gotchaShopifyChatApp = function (boot) {
     // up and 22px in from the bubble's side, on #FBF8F3. The legacy editor's
     // corner radius, hero height, fade and avatar size are not read.
     "@media (min-width: 561px){",
-    // 74px above the launcher's bottom edge and on its side line (96px and
-    // 22px at the default place); a raised launcher shortens the panel.
-    "  .panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);" + side + ":var(--gotcha-side, 22px);width:400px;max-width:min(400px, calc(100vw - 44px));",
-    "    height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;",
+    // 18px above the launcher's top edge and on its side line (96px and
+    // 22px at the default place and size); a raised or larger launcher
+    // shortens the panel.
+    "  .panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 18px);" + side + ":var(--gotcha-side, 22px);width:400px;max-width:min(400px, calc(100vw - 44px));",
+    "    height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)));border-radius:22px;",
     "    box-shadow:0 0 0 1px rgba(43,38,34,.08),0 2px 4px rgba(43,38,34,.04),0 28px 64px -12px rgba(43,38,34,.30);}",
-    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));min-height:0;max-height:none;}",
+    "  .panel[data-look='gotcha'][data-view='welcome']{height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)));min-height:0;max-height:none;}",
     "}",
     ".panel[data-look='gotcha']{--pbg:253,252,250;background:rgb(var(--pbg));color:#2B2622;font:400 15px/1.5 Heebo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;}",
     // Header (the conversation): a 38px avatar with the initial and the dot,

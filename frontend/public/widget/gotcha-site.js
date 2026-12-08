@@ -24,6 +24,20 @@
    * them as --gotcha-side / --gotcha-bottom so the pop-up and the panel move
    * with the launcher (the chat bundle reads the same two).
    */
+  /**
+   * The launcher's size (Omer, 08.12): ux.launcher.size in px, 44-96. Unset is
+   * the design's own size: null, nothing, junk - and 48, the old default every
+   * save used to write, which no merchant chose (Backend's prod count). The
+   * host carries it as --gotcha-size, so the pop-up and the panel sit above a
+   * launcher of any size.
+   */
+  window.__gotchaLauncherSize = function (L, unset) {
+    var v = L && L.size;
+    var n = Number(v);
+    if (v == null || v === "" || !isFinite(n) || Math.round(n) === 48) return unset;
+    return Math.max(44, Math.min(96, Math.round(n)));
+  };
+
   window.__gotchaLauncherPlace = function (host, L, side, mobile, defaultSide) {
     function px(v, d) {
       var n = Number(v);
@@ -86,16 +100,19 @@
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
     window.__gotchaLauncherPlace(host, L, side, mobile, 18);
+    // The WhatsApp button's own default is 58px; a chosen size applies to it too.
+    var fabSize = window.__gotchaLauncherSize(L, 58);
+    host.style.setProperty("--gotcha-size", fabSize + "px");
 
     var style = document.createElement("style");
     style.textContent = [
       // The button's physical side, in either direction (flex-start is the right in RTL).
       ".wa{position:relative;display:flex;flex-direction:column;align-items:" + ((side === "right") !== rtl ? "flex-end" : "flex-start") + ";gap:10px;",
       "  font:400 15px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#111B21;}",
-      ".fab{width:58px;height:58px;border-radius:50%;border:0;padding:0;cursor:pointer;background:#25D366;color:#fff;",
+      ".fab{width:" + fabSize + "px;height:" + fabSize + "px;border-radius:50%;border:0;padding:0;cursor:pointer;background:#25D366;color:#fff;",
       "  display:flex;align-items:center;justify-content:center;flex:none;",
       "  box-shadow:0 10px 26px rgba(37,211,102,.34),0 2px 6px rgba(11,20,26,.12);}",
-      ".fab svg{width:32px;height:32px;}",
+      ".fab svg{width:" + Math.round(fabSize * 0.55) + "px;height:" + Math.round(fabSize * 0.55) + "px;}",
       ".fab .x{font-size:21px;line-height:1;}",
       ".fab:focus-visible,.pn button:focus-visible,.ts button:focus-visible,.pn textarea:focus-visible{outline:2px solid #008069;outline-offset:2px;}",
       ".ts{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:10px 13px;",
@@ -906,7 +923,7 @@ window.__gotchaSiteMount = function (opts) {
     var L = (widget.ux && widget.ux.launcher) || {};
     // The WhatsApp look: a round green launcher with the WhatsApp mark.
     var wa = !!(widget.ux && widget.ux.look === "whatsapp");
-    if (wa) L = { size: 56, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetSide: L.mobileOffsetSide, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
+    if (wa) L = { size: L.size, position: L.position, mobilePosition: L.mobilePosition, offsetSide: L.offsetSide, offsetBottom: L.offsetBottom, mobileOffsetSide: L.mobileOffsetSide, mobileOffsetBottom: L.mobileOffsetBottom, shape: "circle", backgroundColor: "#25D366", iconColor: "#fff", shadow: 2 };
     var appearance = widget.appearance || {};
     var mobile = window.matchMedia("(max-width: 560px)").matches;
     var side = (mobile ? L.mobilePosition : L.position) === "left" ? "left" : "right";
@@ -916,10 +933,12 @@ window.__gotchaSiteMount = function (opts) {
     // Design 7's place for both looks, 22px from the side and the bottom,
     // unless the merchant moved it (the pop-up and the panel follow).
     window.__gotchaLauncherPlace(host, L, side, mobile, 22);
+    var size = window.__gotchaLauncherSize(L, 56);
+    host.style.setProperty("--gotcha-size", size + "px");
 
     var style = document.createElement("style");
     style.textContent = [
-      ".ldr{position:relative;width:56px;height:56px;border-radius:50%;padding:0;border:0;cursor:pointer;",
+      ".ldr{position:relative;width:" + size + "px;height:" + size + "px;border-radius:50%;padding:0;border:0;cursor:pointer;",
       "  display:flex;align-items:center;justify-content:center;",
       // A pale main colour must not get pale text.
       "  background:" + (wa ? "#25D366" : accent) + ";color:" + (wa ? "#fff" : inkOn(accent)) + ";",
@@ -929,11 +948,11 @@ window.__gotchaSiteMount = function (opts) {
       ".ldr:focus-visible{outline:3px solid " + (wa ? "#25D366" : accent) + ";outline-offset:3px;}",
       ".ldr svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;}",
       ".ldr .chev{width:22px;height:22px;}",
-      ".mark{font:500 24px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;color:inherit;}",
+      ".mark{font:500 " + Math.round(size * 0.43) + "px/1 'Cormorant Garamond',Georgia,'Times New Roman',serif;color:inherit;}",
       // A logo sits on white, as in the chat's disc: a merchant's mark is drawn for a light ground.
       ".ldr[data-logo='1']{background:#fff;}",
       ".ldr[data-logo='1'] .on{border-color:#fff;}",
-      ".mark-img{display:block;max-width:34px;max-height:34px;object-fit:contain;}",
+      ".mark-img{display:block;max-width:" + Math.round(size * 0.6) + "px;max-height:" + Math.round(size * 0.6) + "px;object-fit:contain;}",
       // The online dot: someone is answering right now.
       ".on{position:absolute;top:3px;left:3px;width:11px;height:11px;border-radius:50%;box-sizing:border-box;",
       "  background:#5FA578;border:2px solid " + accent + ";}",
@@ -946,8 +965,8 @@ window.__gotchaSiteMount = function (opts) {
       ".bdg[data-show='1']{display:block;}",
 
       // ── The pop-up (design 7): who is writing, typing, then the message ──
-      // 68px above the launcher's bottom edge (90px at the default 22).
-      ".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 68px);" + side + ":var(--gotcha-side, 22px);width:min(330px, calc(100vw - 44px));z-index:1;",
+      // 12px above the launcher's top edge (90px at the default 22 and 56).
+      ".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 12px);" + side + ":var(--gotcha-side, 22px);width:min(330px, calc(100vw - 44px));z-index:1;",
       "  font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;",
       "  color:#2B2622;animation:pin .35s cubic-bezier(.2,.75,.2,1);}",
       ".pop-c{position:relative;background:#fff;border-radius:" + (side === "right" ? "18px 18px 6px 18px" : "18px 18px 18px 6px") + ";",

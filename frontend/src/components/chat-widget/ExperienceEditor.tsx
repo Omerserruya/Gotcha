@@ -179,8 +179,8 @@ export function LauncherSection({ ux, patch, t }: SectionProps) {
               options={["circle", "rounded", "pill"].map((v) => ({ value: v, label: t(`shopifyChat.shape.${v}`) }))}
             />
           </Field>
-          <Field label={`${t("shopifyChat.launcherSize")}: ${ux?.launcher?.size ?? 60}px`}>
-            <input type="range" min={44} max={96} value={ux?.launcher?.size ?? 60}
+          <Field label={`${t("shopifyChat.launcherSize")}: ${ux?.launcher?.size ?? 56}px`}>
+            <input type="range" min={44} max={96} value={ux?.launcher?.size ?? 56}
               onChange={(e) => patch("ux.launcher.size", Number(e.target.value))} className="w-full" />
           </Field>
           <Field label={t("shopifyChat.launcherBg")}>

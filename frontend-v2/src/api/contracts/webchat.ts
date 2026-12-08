@@ -73,6 +73,29 @@ export const LAUNCHER_PLACE_KEYS = [
 ] as const;
 export type LauncherPlaceKey = (typeof LAUNCHER_PLACE_KEYS)[number];
 
+/**
+ * The launcher's size (Omer, 08.12): three choices, in px. Medium is the
+ * design's own 56 and saves `null` (never chosen), so a later design change
+ * reaches it. Unset is 56 - and so is a stored 48, the old default every save
+ * used to write (Backend's prod count: no merchant chose it). Any other stored
+ * number (the old editor's 44-96 slider) is drawn as stored.
+ */
+export const LAUNCHER_SIZES = [
+  ['small', 50],
+  ['medium', null],
+  ['large', 64],
+] as const;
+export const LAUNCHER_SIZE = { default: 56, oldDefault: 48, min: 44, max: 96 } as const;
+
+/** The px the widget draws: the same rule as gotcha-site.js `__gotchaLauncherSize`. */
+export function launcherSize(launcher: { readonly size?: number | null }): number {
+  const n = launcher.size;
+  if (n == null || !Number.isFinite(n) || Math.round(n) === LAUNCHER_SIZE.oldDefault) {
+    return LAUNCHER_SIZE.default;
+  }
+  return Math.max(LAUNCHER_SIZE.min, Math.min(LAUNCHER_SIZE.max, Math.round(n)));
+}
+
 const placePx = z
   .number()
   .int()
@@ -125,6 +148,12 @@ export const webchatConfigSchema = z.object({
        * the save used to force. Read it through `phoneSide`.
        */
       mobilePosition: z.enum(['left', 'right']).optional().catch(undefined),
+      /**
+       * As stored: `null` never chosen, absent an older server. Optional and
+       * not defaulted, so a save sends it back only when there is one to send
+       * (an omitted size keeps the stored value). Read it through `launcherSize`.
+       */
+      size: z.number().nullable().optional().catch(undefined),
       offsetSide: placePx,
       offsetBottom: placePx,
       mobileOffsetSide: placePx,
@@ -263,6 +292,8 @@ export function bodyOfConfig(config: WebchatConfig) {
         offsetBottom: config.ux.launcher.offsetBottom,
         mobileOffsetSide: config.ux.launcher.mobileOffsetSide,
         mobileOffsetBottom: config.ux.launcher.mobileOffsetBottom,
+        // As stored or as chosen; never invented (an absent one keeps the server's).
+        ...(config.ux.launcher.size === undefined ? {} : { size: config.ux.launcher.size }),
         backgroundColor: color,
       },
       hero: { mediaType: cover ? 'image' : 'none', mediaUrl: cover },
