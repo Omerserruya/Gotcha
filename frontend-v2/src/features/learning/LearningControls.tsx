@@ -13,7 +13,17 @@ import { setLearningEnabled, undoLearned, type LearningProblem } from './learnin
  * Daily learning on or off (Omer, 29.11; Backend: off by default, ADMIN only).
  * Optimistic: it moves at once; a refusal moves it back and says why.
  */
-export function LearningSwitch({ enabled }: { readonly enabled: boolean }) {
+export function LearningSwitch({
+  enabled,
+  label,
+  className,
+}: {
+  readonly enabled: boolean;
+  /** The switch's own words; the daily screen's sentence when not given. */
+  readonly label?: string;
+  /** Its row's look where it sits elsewhere (Knowledge, 08.12); the daily screen's box when not given. */
+  readonly className?: string;
+}) {
   const t = useTranslations('knowledge.learning');
   const { canSee } = usePermissions();
   const canChange = canSee(PERMISSIONS.ai.knowledge.write);
@@ -36,7 +46,7 @@ export function LearningSwitch({ enabled }: { readonly enabled: boolean }) {
   };
 
   return (
-    <div className={styles.switchRow} data-testid="learning-switch-row">
+    <div className={className ?? styles.switchRow} data-testid="learning-switch-row">
       <button
         type="button"
         role="switch"
@@ -49,7 +59,7 @@ export function LearningSwitch({ enabled }: { readonly enabled: boolean }) {
         data-testid="learning-switch"
       />
       <span id={`${id}-label`} className={styles.switchLabel}>
-        {t('switch.label')}
+        {label ?? t('switch.label')}
         {canChange ? null : <span className={styles.quiet}> {t('switch.readOnly')}</span>}
       </span>
       {problem ? (

@@ -22,12 +22,13 @@ import { AsyncLocalStorage } from "async_hooks";
 import { assertPublicUrl, getRedis } from "@chatcenter/shared";
 import { orderPhoneSearchTerms } from "../../lib/order-phone-search";
 import { rememberListed, setStoreAllowedProducts, wooProductAllowed, wooStoreHasAllowList } from "./woo-listed-products";
+export { wooProductAllowed };
 export { recentlyListedWooProduct } from "./woo-listed-products";
 export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { copyColumnsReady, copyAnswersFor, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1256,7 +1257,7 @@ async function readAllWooProducts(auth: string, base: string, lang: string | nul
  * A connected store's catalogue for the index sync (product-index-sync.service): its key and its products.
  * Null without credentials or a store URL.
  */
-export async function readWooCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean } | null> {
+export async function readWooCatalogueForIndex(credentials: Record<string, any>, config: Record<string, any>): Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null } | null> {
   const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
   const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
   const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
@@ -1267,7 +1268,46 @@ export async function readWooCatalogueForIndex(credentials: Record<string, any>,
   const allowedCats = categoryAllowList(config);
   setStoreAllowedProducts(storeUrl, allowedCats ? await allowedProductIds(auth, base, allowedCats) : null);
   const got = await readAllWooProducts(auth, base, lang, storeUrl);
-  return { storeKey: wooIndexStoreKey(storeUrl, lang), ...got };
+  // The copy (2026-12-07): each variable product's variations (its prices, sales and stock live there), and the
+  // store's currency. Only where the copy columns exist; in the background lane, a few at a time.
+  let currency: string | null = null;
+  if (await copyColumnsReady()) {
+    await withWooVariations(auth, base, lang, got.products);
+    currency = await wooCurrency(auth, base);
+  }
+  return { storeKey: wooIndexStoreKey(storeUrl, lang), ...got, currency };
+}
+
+const VARIATION_READS_AT_ONCE = 3;
+/** Each variable product's variations into `_variations` (one request per product, 100 a page). A failed read leaves it without. */
+export async function withWooVariations(auth: string, base: string, lang: string | null, products: any[]): Promise<void> {
+  const todo = products.filter((p) => p?.type === "variable" && Array.isArray(p?.variations) && p.variations.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const p = todo[next++];
+      const q = new URLSearchParams({ per_page: "100" });
+      if (lang) q.set("lang", lang);
+      try {
+        const v: any = await searchScope.exit(() => inBackgroundLane(() => wooRequestLive(auth, "GET", `${base}/products/${encodeURIComponent(String(p.id))}/variations?${q}`)));
+        if (Array.isArray(v)) p._variations = v;
+      } catch (err: any) {
+        console.warn(`[woo-index] variations of product ${p.id} not read: ${String(err?.message ?? err).slice(0, 120)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(VARIATION_READS_AT_ONCE, todo.length) }, worker));
+}
+
+/** The store's currency (Woo settings, general group). Null when the key may not read settings. */
+export async function wooCurrency(auth: string, base: string): Promise<string | null> {
+  try {
+    const r: any = await searchScope.exit(() => wooRequestLive(auth, "GET", `${base}/settings/general/woocommerce_currency`));
+    const v = String(r?.value ?? "").trim().toUpperCase();
+    return /^[A-Z]{3}$/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** These products read from the store now (ids from the index), in the given order, visible and allowed only. One request. */
@@ -1296,8 +1336,35 @@ const wooInStock = (p: any) => p?.stock_status === "instock" || p?.stock_status 
  * facts, title, categories and text, and never a price or a stock (marked from_index: what was not read now is not
  * said), while the store read finishes in the background.
  */
-async function productsWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string }, ids: string[]): Promise<any[]> {
+async function productsWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string; copy?: boolean }, ids: string[]): Promise<any[]> {
   if (!ids.length) return [];
+  // From the copy (PRODUCT_COPY_ANSWERS, 2026-12-07, Omer): price, stock and promotions as the copy holds them, no
+  // store read; only products the copy cannot answer for (no row, or not confirmed within PRODUCT_COPY_FRESH_MS) are
+  // read live, and that read refreshes their rows in the background.
+  if (o.copy) {
+    const { products, stale } = await copiedProducts({ tenantId: o.tenantId, storeKey: o.storeKey, ids, platform: "woo" });
+    if (!stale.length) return ids.map(String).map((id) => products.get(id)).filter(Boolean);
+    const live = await liveWithin(deadline, o, stale);
+    void refreshCopyFromLive(o, live.filter((p: any) => !p?.from_index));
+    const byId = new Map(live.map((p: any) => [String(p?.id), p]));
+    console.log(`[woo-search] copy answered ${products.size}, live ${stale.length}`);
+    return ids.map(String).map((id) => products.get(id) ?? byId.get(id)).filter(Boolean);
+  }
+  return liveWithin(deadline, o, ids);
+}
+
+/** Live products just read: their rows in the copy brought up to date (variations included), off the turn. */
+async function refreshCopyFromLive(o: { auth: string; base: string; lang: string | null; tenantId: string; storeKey: string }, products: any[]): Promise<void> {
+  if (!products.length) return;
+  try {
+    await withWooVariations(o.auth, o.base, o.lang, products);
+    for (const product of products) await upsertIndexedProduct({ tenantId: o.tenantId, storeKey: o.storeKey, product });
+  } catch (err: any) {
+    console.warn(`[woo-search] copy refresh failed: ${String(err?.message ?? err).slice(0, 120)}`);
+  }
+}
+
+async function liveWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string }, ids: string[]): Promise<any[]> {
   const read = wooProductsByIds(o.auth, o.base, o.storeUrl, ids, o.lang).catch(() => [] as any[]);
   const left = Math.max(0, deadline - Date.now());
   const LATE = Symbol("late");
@@ -1321,7 +1388,8 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   const tenantId = String(ctx.tenantId);
   const storeKey = wooIndexStoreKey(storeUrl, lang);
   const deadline = Date.now() + indexLiveBudgetMs();
-  const within = (ids: string[]) => productsWithin(deadline, { auth, base, storeUrl, lang, tenantId, storeKey }, ids);
+  const copy = copyAnswersFor(ctx);
+  const within = (ids: string[]) => productsWithin(deadline, { auth, base, storeUrl, lang, tenantId, storeKey, copy }, ids);
   const q = String(args.customer_query || args.query || "").trim();
   const kind = typeof args.kind === "string" && args.kind.trim() ? args.kind.trim() : null;
   if (!q && !kind) return null;
@@ -1329,6 +1397,9 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
     kickIndexBuild(tenantId, storeKey, () => inBackgroundLane(() => readAllWooProducts(auth, base, lang, storeUrl)));
     return null;
   }
+  // The query's embedding starts now, alongside the store's own search (2026-12-07, prod: index read, embedding,
+  // store search and the live read ran one after another).
+  prepareIndexSearch(tenantId, storeKey, q || String(kind));
   const per = Math.min(100, Number(args.per_page ?? 10));
   const minP = Number(args.price_min), maxP = Number(args.price_max);
   const inPrice = (p: any) => (!(minP > 0) || Number(p?.price) >= minP) && (!(maxP > 0) || Number(p?.price) <= maxP);
@@ -1344,6 +1415,19 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
       if (out.length) return out;
     }
     if (kind) return null;
+  }
+  // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no store search. Who it is for,
+  // or a base size, are facts the index does not hold: those keep the store's search. Nothing found: the store's search.
+  if (copy && q && !args.audience && !args.fits_cm) {
+    const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit: per });
+    if (ranked?.length) {
+      const have = new Map((await within(ranked.map((r) => r.productId))).map((p: any) => [String(p?.id), p]));
+      let hits = ranked.filter((r) => have.has(r.productId) && inPrice(have.get(r.productId)));
+      if (args.in_stock === true) hits = hits.filter((r) => wooInStock(have.get(r.productId)));
+      const out = hits.map((r) => (r.via === "meaning" ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
+      console.log(`[woo-search] index copy query=${JSON.stringify(q.slice(0, 60))} ranked=${ranked.length} results=${out.length} exact=${ranked.filter((r) => r.exact).length}`);
+      if (out.length) return out;
+    }
   }
   const plain: any = await WooCommerceAdapter.execute({ toolName: o.toolName, args: { ...args, _semantic: true }, credentials: o.credentials, config: o.config, ctx } as any);
   if (!Array.isArray(plain)) return plain;
@@ -2005,6 +2089,12 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
         // they are. The flag stops the inner call from wrapping again.
         // PRODUCT_INDEX_SEARCH on (2026-11-30, product-index.service): keyword and meaning on EVERY search, from
         // the store's persistent index, and a category ask from the index; null = no index yet, the path below.
+        // The products on sale (the reply engine's promotions source), from the copy when it answers for this tenant
+        // (2026-12-08): no store read. A search, a category or ids keep the paths below; no fresh copy, the store.
+        if (args.on_sale === true && copyAnswersFor(ctx) && !String(args.customer_query ?? args.query ?? args.search ?? "").trim() && !args.category && !args.include) {
+          const onSale = await copiedOnSale({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), limit: Math.min(100, Number(args.per_page ?? 10) || 10), platform: "woo" });
+          if (onSale) { console.log(`[woo-search] copy on_sale results=${onSale.length}`); return onSale; }
+        }
         if (productIndexSearchOn() && !args._semantic && ctx?.tenantId && !args.include && !args.category) {
           const indexed = await wooIndexedSearch({ toolName, args, credentials, config, ctx, auth, base, storeUrl, lang });
           if (indexed) return indexed;
@@ -2354,6 +2444,12 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
           if (!Array.isArray(list) || !list[0] || !wooProductAllowed(storeUrl, list[0])) throw new Error("woocommerce_404: product_not_found");
           return list[0];
         }
+        // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the store, as before.
+        if (copyAnswersFor(ctx) && /^\d{1,12}$/.test(String(args.product_id ?? ""))) {
+          const { products } = await copiedProducts({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), ids: [String(args.product_id)], platform: "woo" });
+          const fromCopy = products.get(String(args.product_id));
+          if (fromCopy) return fromCopy;
+        }
         const one: any = await wooRequest(auth, "GET", `${base}/products/${encodeURIComponent(String(args.product_id))}${lang ? `?lang=${lang}` : ""}`);
         // Outside the allowed categories is not a product this store offers.
         if (!wooProductAllowed(storeUrl, one)) throw new Error("woocommerce_404: product_not_found");
@@ -2658,6 +2754,11 @@ async function wooRequest(authHeader: string, method: string, url: string, body?
     return out;
   }
   return wooRequestLive(authHeader, method, url, body);
+}
+
+/** One live store request outside any search's scope, for the product webhooks' registration and events (2026-12-07). */
+export function wooStoreRequest(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {
+  return searchScope.exit(() => wooRequestLive(authHeader, method, url, body));
 }
 
 async function wooRequestLive(authHeader: string, method: string, url: string, body?: unknown): Promise<unknown> {

@@ -425,7 +425,8 @@
           "businessAppConfirmation": "Confirm the connection in your WhatsApp Business app before this number works.",
           "businessVerification": "Meta needs your business to finish Business Verification before this number works.",
           "displayNameReview": "Meta is reviewing this number's display name. It works once the name is approved."
-        }
+        },
+        "expired": "The connection expired. Start it again in Meta."
       },
       "problem": {
         "notConfigured": "Meta's sign-up isn't set up for this workspace yet.",
@@ -434,7 +435,8 @@
         "noCode": "Meta didn't hand back a way to read your numbers. Nothing was connected - try again.",
         "inspectFailed": "We couldn't read the numbers on that account. Nothing was connected - try again."
       },
-      "continue": "Continue"
+      "continue": "Continue",
+      "resuming": "One moment, checking where you left off…"
     },
     "decide": {
       "approved": "Approved - GOTCHA answers with it now.",

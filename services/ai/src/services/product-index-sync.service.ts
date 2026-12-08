@@ -21,13 +21,14 @@ const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 const QUEUE_NAME = "product-index-sync";
 const SYNC_CRON = process.env.PRODUCT_INDEX_SYNC_CRON || "0 */4 * * *";
 
-type Reader = (credentials: Record<string, any>, config: Record<string, any>) => Promise<{ storeKey: string; products: any[]; complete: boolean } | null>;
+type Reader = (credentials: Record<string, any>, config: Record<string, any>) => Promise<{ storeKey: string; products: any[]; complete: boolean; currency?: string | null } | null>;
 
 export interface IndexSyncDeps {
   stores?: () => Promise<Array<{ tenantId: string; slug: "woocommerce" | "shopify" }>>;
   load?: typeof loadConnection;
   readers?: Partial<Record<"woocommerce" | "shopify", Reader>>;
   sync?: typeof syncProductIndex;
+  ensureWooHooks?: (tenantId: string) => Promise<unknown>;
 }
 
 /** Every tenant's CONNECTED WooCommerce or Shopify store. */
@@ -61,8 +62,11 @@ export async function syncAllProductIndexes(deps: IndexSyncDeps = {}): Promise<A
       const read = deps.readers?.[s.slug] ?? (await defaultReader(s.slug));
       const got = await read(conn.credentials, conn.config);
       if (!got) { out.push({ ...s, result: null }); continue; }
-      const result = await (deps.sync ?? syncProductIndex)({ tenantId: s.tenantId, storeKey: got.storeKey, products: got.products, complete: got.complete });
+      const result = await (deps.sync ?? syncProductIndex)({ tenantId: s.tenantId, storeKey: got.storeKey, products: got.products, complete: got.complete, currency: got.currency ?? null });
       out.push({ ...s, result });
+      // The store's product webhooks keep the copy current between ticks (WOO_PRODUCT_WEBHOOKS; Shopify's come
+      // from the app's TOML). Checked here, so existing stores get them and a hook Woo disabled comes back.
+      if (s.slug === "woocommerce") await (deps.ensureWooHooks ?? (await import("./product-copy-events.service")).ensureWooProductWebhooks)(s.tenantId).catch(() => undefined);
     } catch (err: any) {
       console.warn(`[product-index-sync] tenant=${s.tenantId} ${s.slug} failed: ${err?.message ?? err}`);
       out.push({ ...s, result: null });

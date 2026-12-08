@@ -1539,6 +1539,19 @@
     color: var(--text-muted);
   }
 
+  /*
+   * Step 3's number cards: the number never breaks inside itself (a 390 phone
+   * drew "+972 52-611-" over "0290"); the name moves under it instead.
+   */
+  .candidateTitle {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pathNumber {
+    white-space: nowrap;
+  }
+
   .pathBadge {
     padding: 3px var(--space-8);
     border-radius: 6px;

@@ -19,6 +19,7 @@ vi.mock("ioredis", () => ({ default: class { on = vi.fn(); quit = vi.fn(); async
 const H = vi.hoisted(() => ({
   user: { userId: "owner", role: "ADMIN", tenantId: "T1" } as any,
   settings: new Map<string, string>(),
+  tenants: undefined as string[] | undefined,
   convs: [] as any[],
   messages: [] as any[],
   docs: [] as any[],
@@ -88,6 +89,9 @@ vi.mock("@chatcenter/shared", async () => {
         findFirst: async (a: any) => H.agents.find((x) => matches(x, a.where)) ?? null,
         findMany: async (a: any) => H.agents.filter((x) => matches(x, a.where)),
         updateMany: async (a: any) => { const x = H.agents.find((y) => matches(y, a.where)); if (x) Object.assign(x, a.data); return { count: x ? 1 : 0 }; },
+      },
+      tenant: {
+        findMany: async () => (H.tenants ?? ["T1"]).map((id: string) => ({ id })),
       },
       tenantSetting: {
         findMany: async (a: any) => [...H.settings.entries()].filter(([k]) => k.endsWith(`|${a.where.key}`)).map(([k, v]) => ({ tenantId: k.split("|")[0], value: JSON.parse(v) })),
@@ -161,6 +165,7 @@ const learnedDocs = () => H.docs.filter((d) => d.metadata?.origin === "daily_lea
 beforeEach(() => {
   H.user = { userId: "owner", role: "ADMIN", tenantId: "T1" };
   H.settings = new Map([["T1|learning:enabled", "true"]]);
+  H.tenants = undefined;
   H.convs = []; H.messages = []; H.docs = []; H.audits = []; H.embedded = []; H.vectorsDropped = []; H.locks = new Set();
   H.kbs = [{ id: "kb_off", tenantId: "T1", isActive: false, scope: "all", createdAt: 1 }, { id: "kb_on", tenantId: "T1", isActive: true, scope: "all", createdAt: 2 }];
   H.agents = [{ id: "agent1", tenantId: "T1", name: "Noa", customGuardrails: ["Be kind"] }, { id: "agent_other", tenantId: "T2", name: "Other", customGuardrails: [] }];
@@ -355,16 +360,23 @@ describe("caps", () => {
 });
 
 describe("switches and the run record", () => {
-  it("off by default: the daily job skips a workspace that never switched it on", async () => {
+  it("on by default (2026-12-07): the daily job runs for an active workspace that never touched the switch", async () => {
     H.settings = new Map();
     conv("cv1");
     H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes", teamRefs(t)));
-    expect(await svc.learningEnabled("T1")).toBe(false);
+    expect(await svc.learningEnabled("T1")).toBe(true);
+    await svc.runDailyLearning();
+    expect(H.modelCalls).toEqual(["cv1"]);
+    expect((await request(app).get("/api/learning/settings")).body).toEqual({ enabled: true });
+  });
+
+  it("only active workspaces: none active, no run", async () => {
+    H.settings = new Map();
+    H.tenants = [];
+    conv("cv1");
     expect(await svc.runDailyLearning()).toEqual({});
     expect(H.modelCalls).toEqual([]);
-    const { outcome } = await run("daily");
-    expect(outcome).toMatchObject({ status: "failed", reason: "not_enabled" });
-    expect(H.modelCalls).toEqual([]);
+    H.tenants = undefined;
   });
 
   it("switched off: the daily job does not even start a run for the workspace", async () => {
@@ -530,8 +542,10 @@ describe("routes", () => {
     expect((await request(app).delete("/api/learning/runs/lr_nope")).status).toBe(404);
   });
 
-  it("GET/PUT /settings: off when absent; ADMIN switches it; a non-boolean is 422", async () => {
+  it("GET/PUT /settings: on when absent; ADMIN switches it; a non-boolean is 422", async () => {
     H.settings = new Map();
+    expect((await request(app).get("/api/learning/settings")).body).toEqual({ enabled: true });
+    expect((await request(app).put("/api/learning/settings").send({ enabled: false })).body).toEqual({ enabled: false });
     expect((await request(app).get("/api/learning/settings")).body).toEqual({ enabled: false });
     const put = await request(app).put("/api/learning/settings").send({ enabled: true });
     expect(put.status).toBe(200);

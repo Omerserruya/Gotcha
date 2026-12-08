@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const post = vi.hoisted(() => vi.fn());
+const get = vi.hoisted(() => vi.fn());
 vi.mock('server-only', () => ({}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
-vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ post }) }));
+vi.mock('@/api/client/server-api', () => ({ serverApi: () => ({ post, get }) }));
 
-import { connectNumber, inspectNumbers, resumeNumber } from './whatsapp-actions';
+import { ApiError } from '@/api/client/api-error';
+
+import { connectNumber, inspectNumbers, resumeInspection, resumeNumber } from './whatsapp-actions';
 
 beforeEach(() => {
   post.mockReset();
@@ -108,5 +111,36 @@ describe('★★ connect and resume at the wire', () => {
     post.mockResolvedValue({});
     await resumeNumber('n1', '123456');
     expect(body()).toStrictEqual({ twoStepPin: '123456' });
+  });
+});
+
+describe('★★ resuming where the person left off (Backend 81971e404)', () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it('★ reads GET /inspect/current - no body, no code spent - as the numbers', async () => {
+    get.mockResolvedValue({ sessionId: 's-kept', candidates: [] });
+    expect(await resumeInspection()).toStrictEqual({ sessionId: 's-kept', candidates: [] });
+    const call = get.mock.calls[0]![0] as { endpoint: { path: string }; body?: unknown };
+    expect(JSON.stringify(call.endpoint)).toContain('/api/channels/whatsapp/inspect/current');
+    expect(call.body).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [404, 'not_found'],
+    [502, 'integration'],
+    [500, 'server'],
+  ] as const)('%s: nothing to resume (the normal start)', async (status, kind) => {
+    get.mockRejectedValue(new ApiError({ kind, status }));
+    expect(await resumeInspection()).toBeNull();
+  });
+
+  it("★★ connect answered 410 SESSION_EXPIRED reads as expired, never the route's English", async () => {
+    post.mockRejectedValue(
+      new ApiError({ kind: 'conflict', status: 410, developerMessage: 'Session expired' }),
+    );
+    expect(await connectNumber('s', 'p1')).toStrictEqual({ ok: false, message: 'expired' });
   });
 });

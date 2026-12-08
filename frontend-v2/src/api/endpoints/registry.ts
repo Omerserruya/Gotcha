@@ -486,6 +486,21 @@ export const agentEndpoints = {
  * persist, one answer streamed at a time, resumable and cancellable. A thread
  * is its owner's only - another user's id is a 404 on every route.
  */
+/** Studio · Products (Backend 2779a61dd): see `api/contracts/products.ts`. */
+export const productsEndpoints = {
+  index: (q: string, cursor: string | null) => {
+    const query = new URLSearchParams();
+    if (q) query.set('q', q);
+    if (cursor) query.set('cursor', cursor);
+    const search = query.toString();
+    // The route stays one name whatever was searched; only the path carries the words.
+    const base = endpoint('/api/products/index');
+    return search ? { ...base, path: `${base.path}?${search}` } : base;
+  },
+  /** Starts a refresh of the copy from the store. 409 no store; 429 running or too soon. */
+  sync: () => endpoint('/api/products/index/sync'),
+} as const;
+
 /** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */
 export const learningEndpoints = {
   daily: (date: string) => endpoint('/api/learning/daily?date={date}', { date }),
@@ -753,6 +768,13 @@ export const channelEndpoints = {
    * spends the single-use code and replaces the tenant's signup session.
    */
   whatsappInspect: () => endpoint('/api/channels/whatsapp/inspect'),
+  /**
+   * The person's live signup session, read back (Backend 81971e404): the same
+   * body as `whatsappInspect`, candidates read fresh, never a token. 404
+   * SESSION_NOT_FOUND: nothing to resume (none, expired after 15 minutes,
+   * replaced). Spends nothing and does not extend the 15 minutes.
+   */
+  whatsappInspectCurrent: () => endpoint('/api/channels/whatsapp/inspect/current'),
   /**
    * 13c's launch parameters for Meta's Embedded Signup - the server is the
    * single source (app id, config id, response type, extras); a guessed

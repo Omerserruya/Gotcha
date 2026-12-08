@@ -487,6 +487,71 @@
       "forbidden": "Only admins can change this.",
       "gone": "This was already undone.",
       "failed": "We couldn’t save this. Try again."
+    },
+    "inKnowledge": {
+      "line": "Each night GOTCHA learns from the team's replies and adds to the knowledge.",
+      "days": "What was learned"
+    }
+  },
+  "products": {
+    "title": "Products",
+    "description": "The copy of your store's products that GOTCHA finds products in during a conversation.",
+    "summaryLabel": "The copy",
+    "count": "{count, plural, one {One product} other {# products}} from {store}",
+    "storeOnly": "The copy from {store}",
+    "updated": "Last updated {when}",
+    "neverUpdated": "The copy hasn't been updated yet.",
+    "liveNote": "Price and stock update from the store as soon as something changes, and GOTCHA answers customers from here.",
+    "listLabel": "Products",
+    "untitled": "Unnamed product",
+    "noPrice": "No price",
+    "stock": {
+      "in": "In stock",
+      "out": "Out of stock",
+      "unknown": "Stock unknown"
+    },
+    "search": {
+      "label": "Search by name",
+      "placeholder": "Product name or category",
+      "submit": "Search",
+      "clear": "Clear search",
+      "results": "{count, plural, =0 {No products match <term></term>.} one {One product matches <term></term>.} other {# products match <term></term>.}}"
+    },
+    "pager": {
+      "label": "Product pages",
+      "next": "Next products",
+      "first": "Back to the start"
+    },
+    "sync": {
+      "press": "Update now",
+      "running": "Updating…",
+      "runningWhy": "Updating the copy from the store. The list follows when it's done.",
+      "failedLast": "The last update didn't work. You can try again.",
+      "readOnly": "Updating the copy is open to people who can edit knowledge.",
+      "refused": {
+        "too_soon": "The copy was just updated. You can update it again in a few minutes.",
+        "no_store": "No store is connected, so there's nothing to update from.",
+        "forbidden": "Your role can't update the copy.",
+        "failed": "The update didn't start. You can try again.",
+        "running": "The copy is already updating."
+      }
+    },
+    "empty": {
+      "noStore": "No store is connected, so there's no product copy.",
+      "connect": "Connect a store",
+      "none": "The copy is empty. You can update it from the store now."
+    },
+    "unread": {
+      "failed": "We couldn't read the products just now. You can reload the page.",
+      "forbidden": "Your role can't see the products."
+    },
+    "price": {
+      "sale": "Sale price",
+      "was": "instead of"
+    },
+    "variants": {
+      "count": "{count, plural, one {One variant} other {# variants}}",
+      "untitled": "Unnamed variant"
     }
   }
 }

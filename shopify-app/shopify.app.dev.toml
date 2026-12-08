@@ -60,6 +60,24 @@ api_version = "2026-07"
   topics = [ "app/uninstalled" ]
   uri = "https://dev.gotcha.co.il/api/shopify-chat/webhooks/app-uninstalled"
 
+  # The product copy (2026-12-07): the employee answers price, stock and promotions from it, so it changes when
+  # the product does. read_products and read_inventory only; no protected customer data.
+  [[webhooks.subscriptions]]
+  topics = [ "products/create" ]
+  uri = "https://dev.gotcha.co.il/api/connectors/shopify/webhooks/products-create"
+
+  [[webhooks.subscriptions]]
+  topics = [ "products/update" ]
+  uri = "https://dev.gotcha.co.il/api/connectors/shopify/webhooks/products-update"
+
+  [[webhooks.subscriptions]]
+  topics = [ "products/delete" ]
+  uri = "https://dev.gotcha.co.il/api/connectors/shopify/webhooks/products-delete"
+
+  [[webhooks.subscriptions]]
+  topics = [ "inventory_levels/update" ]
+  uri = "https://dev.gotcha.co.il/api/connectors/shopify/webhooks/inventory-levels-update"
+
   # Mandatory compliance topics for public App Store distribution.
   #
   # These are NOT ordinary subscriptions. Declaring them as

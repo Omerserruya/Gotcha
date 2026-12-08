@@ -39,12 +39,12 @@ describe("★ a used-up quota is visible to the owner (2026-11-30, Omer: alert o
     expect(data.status).toBeUndefined();
   });
   it("a successful call clears only a quota note; after a restart one clear, then only when flagged", async () => {
-    await clearQuotaLimit("ti2");
-    await clearQuotaLimit("ti2");
+    await clearQuotaLimit("ti2", "t2");
+    await clearQuotaLimit("ti2", "t2");
     expect(P.updateMany).toHaveBeenCalledTimes(1);
-    expect((P.updateMany.mock.calls[0] as any)[0].where).toEqual({ id: "ti2", lastError: { startsWith: "[QUOTA_EXCEEDED]" } });
+    expect((P.updateMany.mock.calls[0] as any)[0].where).toEqual({ id: "ti2", tenantId: "t2", lastError: { startsWith: "[QUOTA_EXCEEDED]" } });
     await noteQuotaLimit("ti2");
-    await clearQuotaLimit("ti2");
+    await clearQuotaLimit("ti2", "t2");
     expect(P.updateMany).toHaveBeenCalledTimes(2);
   });
 });

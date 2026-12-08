@@ -155,3 +155,14 @@ describe("executeAdapterTool - OAuth auto-refresh + retry", () => {
     expect(row.status).toBe("ERROR");
   });
 });
+
+describe("the caller's scope reaches the adapter (2026-12-08, the product copy answers only customer reads)", () => {
+  it("customer, internal and unset are passed through as they were given", async () => {
+    execute.mockResolvedValue({ done: true });
+    await executeAdapterTool({ tenantId: "t1", toolFunctionName: "mockcrm.do", args: {}, accessScope: "customer" });
+    await executeAdapterTool({ tenantId: "t1", toolFunctionName: "mockcrm.do", args: {}, accessScope: "internal" });
+    await call();
+    expect(execute.mock.calls.map((c: any) => c[0].ctx.accessScope)).toEqual(["customer", "internal", null]);
+  });
+});
+

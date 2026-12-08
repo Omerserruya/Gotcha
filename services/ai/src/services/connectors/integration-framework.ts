@@ -73,6 +73,8 @@ export interface AdapterContext {
   /** Optional conversation/contact for audit + idempotency keys. */
   conversationId?: string;
   contactId?: string;
+  /** The caller's scope ("customer" = the model's or the customer's read; "internal" or unset = our own code). */
+  accessScope?: "internal" | "customer" | null;
 }
 
 export interface ProviderAdapter {
@@ -328,7 +330,7 @@ export async function noteFirewallChallenge(tenantIntegrationId: string, message
 }
 // Connections this process has checked for a stale note (one clear after a restart, then only when flagged).
 const firewallChecked = new Set<string>();
-export async function clearFirewallChallenge(tenantIntegrationId: string): Promise<void> {
+export async function clearFirewallChallenge(tenantIntegrationId: string, tenantId: string): Promise<void> {
   if (!tenantIntegrationId) return;
   if (!firewallFlagged.has(tenantIntegrationId) && firewallChecked.has(tenantIntegrationId)) return;
   firewallFlagged.delete(tenantIntegrationId);
@@ -336,7 +338,9 @@ export async function clearFirewallChallenge(tenantIntegrationId: string): Promi
   // Never a successful call's problem: a clear that cannot be written is only logged.
   try {
     await (prisma as any).tenantIntegration.updateMany({
-      where: { id: tenantIntegrationId, lastError: { startsWith: FIREWALL_ERROR_PREFIX } },
+      // The connection's own tenant in the where (2026-12-08, dev: the tenant guard refused an updateMany without it,
+      // so a cleared firewall note never left the card). One row, never across tenants.
+      where: { id: tenantIntegrationId, tenantId, lastError: { startsWith: FIREWALL_ERROR_PREFIX } },
       data: { lastError: null },
     });
   } catch (e: any) {
@@ -361,14 +365,15 @@ export async function noteQuotaLimit(tenantIntegrationId: string): Promise<void>
     console.warn("[integration-framework] quota note failed:", e?.message);
   }
 }
-export async function clearQuotaLimit(tenantIntegrationId: string): Promise<void> {
+export async function clearQuotaLimit(tenantIntegrationId: string, tenantId: string): Promise<void> {
   if (!tenantIntegrationId) return;
   // One clear per connection after a restart, then only when this process flagged it.
   if (!quotaFlagged.has(tenantIntegrationId) && quotaChecked.has(tenantIntegrationId)) return;
   quotaFlagged.delete(tenantIntegrationId);
   quotaChecked.add(tenantIntegrationId);
   try {
-    await prisma.tenantIntegration.updateMany({ where: { id: tenantIntegrationId, lastError: { startsWith: "[QUOTA_EXCEEDED]" } }, data: { lastError: null } });
+    // Scoped to the connection's tenant: the tenant guard refuses an updateMany without it (2026-12-08, dev).
+    await prisma.tenantIntegration.updateMany({ where: { id: tenantIntegrationId, tenantId, lastError: { startsWith: "[QUOTA_EXCEEDED]" } }, data: { lastError: null } });
   } catch (e: any) {
     console.warn("[integration-framework] quota clear failed:", e?.message);
   }
@@ -1260,6 +1265,9 @@ export async function executeAdapterTool(opts: {
           tenantIntegrationId: conn.tenantIntegrationId,
           conversationId: opts.conversationId,
           contactId: opts.contactId,
+          // Who reads (2026-12-08): the product copy answers only the model's and the customer's reads; internal ones
+          // (cross-sell, cards, cart checks) get the store's whole product.
+          accessScope: opts.accessScope ?? null,
         },
         toolName,
         args: opts.args,
@@ -1372,9 +1380,9 @@ export async function executeAdapterTool(opts: {
       result = redactPrivateWooData(result);
     }
     // The store answered: a firewall note from an earlier call no longer holds.
-    if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId);
+    if (slug === "woocommerce") await clearFirewallChallenge(conn.tenantIntegrationId, opts.tenantId);
     // The provider answered: a used-up quota no longer holds.
-    await clearQuotaLimit(conn.tenantIntegrationId);
+    await clearQuotaLimit(conn.tenantIntegrationId, opts.tenantId);
     return { ok: true, result };
   } catch (err: any) {
     const message = err?.message || "execution_failed";

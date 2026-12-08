@@ -58,7 +58,7 @@ import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, conf
 /** The live order verification effects. */
 // Calls, not references: a test that mocks @chatcenter/shared without these exports still loads the engine.
 const liveOrderGateDeps: OrderGateDeps = { latest: (...a) => latestOrderChallengeFor(...a), confirm: (...a) => confirmOrderCode(...a), start: (a) => startOrderVerification(a), granted: (...a) => orderGranted(...a) };
-import { STORE_CODE_FACT } from "../prompt";
+import { STORE_CODE_FACT, voiceForPrompt } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
@@ -1474,7 +1474,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const skills = await skillsP;
   const feminine = (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine";
   const prefix = router === "micro"
-    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED })
+    ? buildV3MicroPrefix({ businessName: String((company as any)?.organizationName ?? ""), agentName: String(config.name ?? ""), locale, feminine, banned: MICRO_BANNED, persona: (config as any).persona, voice: voiceForPrompt((company as any)?.observedVoice, feminine ? "feminine" : null) })
     : buildV3Prefix({
     customerAddress: (ownerAddressForm(ownerRules.rules) ?? styleAddress) === "feminine" ? "feminine" : null,
     agent: { name: config.name, role: config.role, persona: config.persona, goal: config.goal, successCriteria: config.successCriteria, salesContext: config.salesContext, escalationMessage: config.escalationMessage },

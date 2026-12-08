@@ -27,6 +27,7 @@
  */
 
 import { attributeShopifyOrder } from "../services/commerce-measure/attribution";
+import { handleShopifyProductEvent } from "../services/product-copy-events.service";
 import { Router, Request, Response } from "express";
 import {
   prisma,
@@ -63,6 +64,10 @@ type Topic =
   | "orders/paid"
   | "orders/fulfilled"
   | "orders/cancelled"
+  | "products/create"
+  | "products/update"
+  | "products/delete"
+  | "inventory_levels/update"
   | "app/uninstalled"
   | "customers/data_request"
   | "customers/redact"
@@ -534,6 +539,36 @@ core.post("/orders-create", commerceRoute("orders/create", (t, b) => [{ name: "c
 core.post("/orders-paid", commerceRoute("orders/paid", (t, b) => [order("paid")(t, b)]));
 core.post("/orders-fulfilled", commerceRoute("orders/fulfilled", (t, b) => [order("fulfilled")(t, b)]));
 core.post("/orders-cancelled", commerceRoute("orders/cancelled", (t, b) => [order("cancelled")(t, b)]));
+
+// ── Product copy (2026-12-07): the copy the employee answers from changes when the product does ─────
+//
+// products/create|update|delete and inventory_levels/update (read_products, read_inventory; no protected customer
+// data). Verified and idempotent as every core webhook, answered 200 at once. Catalogue access is the Connector's
+// shopify_catalog_sync: without it, acknowledged and dropped.
+function productRoute(topic: Topic) {
+  return async (req: Request, res: Response) => {
+    const hook = await verify(req, res, process.env.SHOPIFY_API_SECRET || "", topic);
+    if (!hook) return;
+    res.status(200).json({ ok: true });
+    if (await alreadyProcessed("core", hook.webhookId)) return;
+    try {
+      const tenantId = await tenantForShop(hook.shopDomain);
+      if (!tenantId || !hook.shopDomain) return;
+      if (!(await isShopifyAuthorized(tenantId, "shopify_catalog_sync"))) {
+        await recordDelivery({ app: "core", hook, tenantId, outcome: "not_entitled" });
+        return;
+      }
+      const outcome = await withCrossTenantAccess(() => handleShopifyProductEvent(tenantId, hook.shopDomain!, topic, hook.body));
+      console.log(`[shopify-webhook] ${topic} tenant=${tenantId}: ${outcome}`);
+    } catch (err: any) {
+      console.warn(`[shopify-webhook] ${topic} failed:`, err?.message);
+    }
+  };
+}
+core.post("/products-create", productRoute("products/create"));
+core.post("/products-update", productRoute("products/update"));
+core.post("/products-delete", productRoute("products/delete"));
+core.post("/inventory-levels-update", productRoute("inventory_levels/update"));
 
 router.use("/shopify-chat/webhooks", chat);
 router.use("/connectors/shopify/webhooks", core);

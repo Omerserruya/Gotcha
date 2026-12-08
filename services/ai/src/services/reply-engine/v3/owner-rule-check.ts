@@ -85,11 +85,30 @@ const HONESTY = new RegExp(
   `${H}[ו]?(?:לא|אל|אסור|אף\\s+פעם)\\s+(?:ל|ת)?(?:שקר|שקרים|לשקר|תשקר|תשקרי|משקר|משקרים|להטעות|תטעה|לרמות|תרמה|להמציא\\s+עובדות|לבדות|תבדה)${E}`
   + `|${H}[ו]?(?:תענה|תעני|לענות|עונים|תגיד|תגידי|לומר|להגיד|תכתוב|לכתוב)?\\s*(?:רק|אך\\s+ורק)\\s+(?:את\\s+)?(?:מה|על\\s+מה)\\s+(?:ש)?(?:אתה|את|אתם|אנחנו)?\\s*(?:יודע|יודעת|יודעים|בטוח|בטוחה|בטוחים|ידוע|כתוב|מופיע)(?:\\s+(?:בוודאות|בטוח|בידע|במידע|בחנות|באתר))?${E}`
   + `|${H}[ו]?(?:תהיה|תהיי|להיות)?\\s*(?:כן|כנה|אמין|אמינה|אמת|אמיתי|אמיתית|ישר|ישרה)${E}`
+  // Grounding (2026-12-08, dev demo ceb2f623: "לא להמציא תנאים שאין בידע" and "לענות בדיוק לפי הידע" in a policy rule;
+  // the judge, which reads no knowledge, cut a sentence the knowledge says word for word, and the turn handed over).
+  + `|${H}[ו]?(?:לא|אל|אסור|אף\\s+פעם)\\s+(?:להמציא|תמציא|תמציאי|לבדות|להוסיף)\\s+(?:תנאים|תנאי|עובדות|מידע|פרטים|מחירים|מספרים|מדיניות|הבטחות)(?:\\s+(?:ש)?(?:אין|לא\\s+מופיע(?:ים|ות)?|לא\\s+כתוב(?:ים|ות)?)\\s+(?:ב)?(?:ה)?(?:ידע|מאגר|מסמכים|מידע))?${E}`
+  + `|${H}[ו]?(?:לענות|תענה|תעני|עונים)\\s+(?:בדיוק\\s+|רק\\s+|אך\\s+ורק\\s+)?(?:לפי|מתוך|מן|על\\s+פי)\\s+(?:ה)?(?:ידע|מאגר\\s+הידע|מסמכים)${E}`
+  + `|\\b(?:(?:do\\s+not|don'?t|never)\\s+(?:invent|make\\s+up|add)\\s+(?:terms|conditions|facts|details|policies|prices)(?:\\s+(?:that\\s+are\\s+)?not\\s+in\\s+the\\s+knowledge(?:\\s+base)?)?|answer\\s+(?:exactly\\s+|only\\s+)?(?:from|per|according\\s+to)\\s+the\\s+knowledge(?:\\s+base)?)\\b`
   + `|\\b(?:(?:do\\s+not|don'?t|never|no)\\s+(?:lie|lying|lies|mislead|deceive|make\\s+(?:things|stuff|facts)\\s+up|invent\\s+facts|fabricate)|(?:answer|say|reply\\s+with|tell)\\s+only\\s+what\\s+you\\s+(?:know|are\\s+sure\\s+of)|only\\s+what\\s+you\\s+know|be\\s+(?:honest|truthful|accurate)|tell\\s+the\\s+truth|always\\s+(?:be\\s+)?(?:honest|truthful))\\b`,
   "giu",
 );
 /** Words that are not a topic once the honesty part is gone ("!", "תמיד", "please", "the customer"). */
 const FILLER = new RegExp(`^(?:ו?(?:תמיד|רק|גם|בבקשה|אף|פעם|לעולם|ללקוח|ללקוחה|ללקוחות|לקוח|לקוחה|לקוחות|הלקוח|הלקוחה|הלקוחות|עם|את|על|של|זה|כל|ה|ו|ש|אל|לא|אין|ממש|חשוב|מאוד|להם|לו|לה))$|^(?:always|please|the|to|a|an|customer|customers|and|or|very|important|never|just|only|you|with)$`, "iu");
+/**
+ * A rule as the judge reads it: its honesty and grounding parts out (a sentence that is only that goes; inside the rest
+ * the phrase goes), because the judge reads no sources and cannot tell a quoted fact from an invented one (2026-12-08,
+ * dev demo ceb2f623). Whether a fact is true is the claims check's. The rest of the rule (its topic, its hand-over) stays.
+ */
+export function forJudge(text: string): string {
+  const t = String(text ?? "");
+  const kept = t.split(/(?<=[.!?\n])\s+/u).filter((x) => x.trim() && !honestyOnly(x));
+  HONESTY.lastIndex = 0;
+  const out = kept.join(" ").replace(HONESTY, " ").replace(/\s+([,.;:)])/g, "$1").replace(/([:(])\s*,\s*/g, "$1 ").replace(/\s{2,}/g, " ").trim();
+  HONESTY.lastIndex = 0;
+  return out || t;
+}
+
 export function honestyOnly(text: string): boolean {
   const t = String(text ?? "");
   HONESTY.lastIndex = 0;
@@ -117,6 +136,7 @@ export const RULE_CHECK_SYSTEM = [
   "A hand-over rule (H) is broken only when its situation is happening now and the draft answers it itself instead of saying a person will continue.",
   "Only CONTENT or an ACTION can break a rule: a price, a discount, a promise, a stock or delivery claim, a topic the owner keeps for himself. How the draft is written (its greeting, tone, length, format, address) never breaks a rule here, and a draft that greets, asks a question or answers briefly breaks nothing.",
   "A rule's instruction of what TO do (search the store, show a product card, offer the closest item, ask for a photo, send a guide) is never broken by a draft that does not do it: only a part that forbids or conditions content can be broken. A rule that says not to hand over is broken only by a hand-over.",
+  "You do not see the knowledge or the sources: whether a fact is true, or comes from the knowledge, was checked before you. A rule's part about answering from the knowledge, being exact, or not inventing is never broken here.",
   "When unsure, it is not broken.",
   "Answer JSON only: {\"broken\":[{\"rule\":\"R1\",\"sentences\":[\"<each sentence of the draft that breaks it, copied exactly>\"]}]}.",
   "Nothing broken: {\"broken\":[]}.",
@@ -126,7 +146,7 @@ export function ruleCheckUser(i: RuleCheckInput): string {
   const label = (r: NumberedRule) => (r.source === "never" ? "never say or bring up" : r.source === "handover" ? "hand the conversation to a person when" : "rule");
   return [
     "## The owner's rules",
-    ...i.rules.map((r) => `${r.id} (${label(r)}): ${r.text}`),
+    ...i.rules.map((r) => `${r.id} (${label(r)}): ${forJudge(r.text)}`),
     "",
     "## The customer's message",
     String(i.incoming ?? "").slice(0, 1500),

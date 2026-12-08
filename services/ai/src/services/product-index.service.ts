@@ -72,15 +72,59 @@ export interface IndexRow {
   embedding: number[];
   priceSnapshot: string | null;
   stockSnapshot: string | null;
+  /** Written only where the copy columns exist. */
+  copy?: ProductCopy & { copyHash: string };
+  /** Read back from the copy columns (where they exist). */
+  regularPrice?: string | null;
+  salePrice?: string | null;
+  saleFrom?: Date | string | null;
+  saleTo?: Date | string | null;
+  currency?: string | null;
+  imageUrl?: string | null;
+  variants?: CopyVariant[] | null;
+  permalink?: string | null;
+  copyHash?: string | null;
+  refreshedAt?: Date | string | null;
 }
-export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot">;
+export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot"> & { copyHash?: string | null; currency?: string | null };
+
+/** One variant in the copy. Prices are the store's own strings; a sale counts only inside its window. */
+export interface CopyVariant {
+  id: string;
+  title: string | null;
+  price: string | null;
+  regularPrice: string | null;
+  salePrice: string | null;
+  saleFrom: string | null;
+  saleTo: string | null;
+  inStock: boolean | null;
+  qty: number | null;
+  inventoryItemId?: string | null;
+}
+/** What the employee answers from (2026-12-07, Omer): prices, the sale window, currency, image, variants. */
+export interface ProductCopy {
+  regularPrice: string | null;
+  salePrice: string | null;
+  saleFrom: string | null;
+  saleTo: string | null;
+  currency: string | null;
+  imageUrl: string | null;
+  variants: CopyVariant[];
+  /** The product's page: Woo permalink, Shopify onlineStoreUrl. */
+  permalink?: string | null;
+}
 
 export interface IndexDb {
   list(tenantId: string, storeKey: string): Promise<IndexRow[]>;
   hashes(tenantId: string, storeKey: string): Promise<IndexHash[]>;
   upsert(tenantId: string, storeKey: string, row: IndexRow): Promise<void>;
-  updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null): Promise<void>;
+  /** `copy` is written too when given (the copy columns exist). */
+  updateSnapshots(tenantId: string, storeKey: string, productId: string, priceSnapshot: string | null, stockSnapshot: string | null, copy?: ProductCopy & { copyHash: string }): Promise<void>;
+  /** Mark rows as confirmed now (refreshed_at), without changing anything else. */
+  touch?(tenantId: string, storeKey: string, productIds: string[], at: Date): Promise<void>;
   remove(tenantId: string, storeKey: string, productIds: string[]): Promise<number>;
+  /** A cheap fingerprint of a store's rows (count and newest update): unchanged means the cached rows still hold. */
+  version?(tenantId: string, storeKey: string): Promise<string>;
 }
 
 // The ProductIndex model is new in this change and the shared Prisma client in
@@ -91,22 +135,37 @@ const delegate = (): any => (prisma as any).productIndex;
 export const prismaIndexDb: IndexDb = {
   async list(tenantId, storeKey) {
     const where = { tenantId, storeKey };
-    const select = { productId: true, title: true, categories: true, docText: true, docHash: true, embedding: true, priceSnapshot: true, stockSnapshot: true };
+    const copy = (await copyColumnsReady())
+      ? { regularPrice: true, salePrice: true, saleFrom: true, saleTo: true, currency: true, imageUrl: true, variants: true, copyHash: true, refreshedAt: true, ...((await columnReady("permalink")) ? { permalink: true } : {}) }
+      : {};
+    const select = { productId: true, title: true, categories: true, docText: true, docHash: true, embedding: true, priceSnapshot: true, stockSnapshot: true, ...copy };
     return delegate().findMany({ where, select });
   },
   async hashes(tenantId, storeKey) {
     const where = { tenantId, storeKey };
-    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true };
+    const ready = await copyColumnsReady();
+    const select = { productId: true, docHash: true, priceSnapshot: true, stockSnapshot: true, ...(ready ? { copyHash: true, currency: true } : {}) };
     return delegate().findMany({ where, select });
   },
   async upsert(tenantId, storeKey, row) {
     const where = { tenantId_storeKey_productId: { tenantId, storeKey, productId: row.productId } };
-    const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot };
+    const ready = await copyColumnsReady();
+    if (ready) await columnReady("permalink");
+    const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot, ...(ready && row.copy ? copyData(row.copy) : {}) };
     await delegate().upsert({ where, create: { tenantId, storeKey, productId: row.productId, ...fields }, update: fields });
   },
-  async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot) {
+  async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy) {
     const where = { tenantId, storeKey, productId };
-    await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot } });
+    const ready = await copyColumnsReady();
+    if (ready) await columnReady("permalink");
+    await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot, ...(ready && copy ? copyData(copy) : {}) } });
+  },
+  async touch(tenantId, storeKey, productIds, at) {
+    if (!productIds.length || !(await copyColumnsReady())) return;
+    for (let i = 0; i < productIds.length; i += 500) {
+      const where = { tenantId, storeKey, productId: { in: productIds.slice(i, i + 500) } };
+      await delegate().updateMany({ where, data: { refreshedAt: at } });
+    }
   },
   async remove(tenantId, storeKey, productIds) {
     if (!productIds.length) return 0;
@@ -114,7 +173,53 @@ export const prismaIndexDb: IndexDb = {
     const r = await delegate().deleteMany({ where });
     return Number(r?.count ?? 0);
   },
+  async version(tenantId, storeKey) {
+    const where = { tenantId, storeKey };
+    const r = await delegate().aggregate({ where, _count: { _all: true }, _max: { updatedAt: true } });
+    const at = r?._max?.updatedAt;
+    return `${Number(r?._count?._all ?? 0)}|${at instanceof Date ? at.toISOString() : String(at ?? "")}`;
+  },
 };
+
+/** The copy's columns as Prisma data. refreshed_at is set by every write of the copy. */
+function copyData(c: ProductCopy & { copyHash: string }) {
+  const at = (x: string | null) => (x && Number.isFinite(Date.parse(x)) ? new Date(x) : null);
+  return {
+    regularPrice: c.regularPrice, salePrice: c.salePrice, saleFrom: at(c.saleFrom), saleTo: at(c.saleTo),
+    currency: c.currency, imageUrl: c.imageUrl, variants: c.variants, copyHash: c.copyHash, refreshedAt: new Date(),
+    ...(permalinkReady ? { permalink: c.permalink ?? null } : {}),
+  };
+}
+
+/**
+ * Whether product_index has the copy columns (migration 20261207180000_product_index_copy). Asked once per process
+ * and remembered when true: a deploy that runs ahead of its migration keeps writing the old columns only.
+ */
+const columnState = new Map<string, { ready: boolean; at: number }>();
+/** Whether product_index has this column. Remembered when true; asked again after 10 minutes when false. */
+export async function columnReady(column: string): Promise<boolean> {
+  const hit = columnState.get(column);
+  if (hit?.ready) return true;
+  if (hit && Date.now() - hit.at < 10 * 60_000) return false;
+  let ready = false;
+  try {
+    const rows: any[] = await (prisma as any).$queryRawUnsafe(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'product_index' AND column_name = $1 LIMIT 1`, column,
+    );
+    ready = Array.isArray(rows) && rows.length > 0;
+  } catch { ready = false; }
+  columnState.set(column, { ready, at: Date.now() });
+  if (column === "permalink") permalinkReady = ready;
+  return ready;
+}
+/** The copy columns (migration 20261207180000_product_index_copy): a deploy ahead of its migration writes the old columns only. */
+export const copyColumnsReady = (): Promise<boolean> => columnReady("copy_hash");
+let permalinkReady = false;
+/** Test seam: set a column's state (null forgets it). */
+export function _setCopyColumnsReady(v: boolean | null, column = "copy_hash"): void {
+  if (v === null) columnState.delete(column); else columnState.set(column, { ready: v, at: Date.now() });
+  if (column === "permalink") permalinkReady = v === true;
+}
 
 type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
 const defaultEmbed: Embed = (tenantId, inputs) => generateEmbeddings({ tenantId, inputs, feature: "product_index" });
@@ -149,7 +254,9 @@ let deps: { db: IndexDb; embed: Embed; rewrite: Rewrite } = { db: prismaIndexDb,
 export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed; rewrite: Rewrite }>): void {
   deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed, rewrite: d?.rewrite ?? defaultRewrite };
   rowsCache.clear();
+  rowsPending.clear();
   queries.clear();
+  queriesPending.clear();
   kicked.clear();
   rewrites.clear();
 }
@@ -189,6 +296,90 @@ function priceOf(p: any): string | null {
 }
 
 const inStockSnap = (s: string | null) => s === "instock" || s === "onbackorder";
+
+const str = (v: unknown): string | null => (v == null || String(v).trim() === "" ? null : String(v).trim());
+const num = (v: unknown): number | null => { const n = Number(v); return v == null || v === "" || !Number.isFinite(n) ? null : n; };
+/** A Woo GMT date ("2026-12-01T00:00:00", no zone) or any ISO date, as ISO; null when absent or unreadable. */
+function isoDate(v: unknown): string | null {
+  const s = str(v);
+  if (!s) return null;
+  const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+const wooStock = (x: any): boolean | null => (typeof x?.stock_status === "string" ? x.stock_status === "instock" || x.stock_status === "onbackorder" : null);
+
+/**
+ * The copy of a product as a sync or a webhook brings it (2026-12-07): Woo (REST, with its variations in
+ * `_variations` when read) or Shopify (REST webhook or our GraphQL mapping, the same field names). Shopify has no
+ * sale window: a compare-at price above the price is the regular price, the price is the sale price.
+ */
+export function productCopy(p: any, currency: string | null = null): ProductCopy {
+  const imageUrl = str(p?.image?.src) ?? str(Array.isArray(p?.images) ? p.images[0]?.src : null);
+  const isShopify = Array.isArray(p?.variants) && p.variants.length > 0 && !("stock_status" in (p ?? {}));
+  if (isShopify) {
+    const variants: CopyVariant[] = p.variants.map((v: any) => {
+      const price = str(v?.price);
+      const cmp = str(v?.compare_at_price);
+      const onSale = price != null && cmp != null && Number(cmp) > Number(price);
+      const qty = num(v?.inventory_quantity);
+      const inStock = v?.available === true || v?.availableForSale === true || (qty != null && qty > 0) || String(v?.inventory_policy ?? "") === "continue"
+        ? true : v?.available === false || qty != null ? false : null;
+      // A product with no options has one variant Shopify titles "Default Title": kept (its inventory item maps
+      // inventory events to the product), untitled, and never shown (shownVariants).
+      const title = p.variants.length === 1 && /^default title$/i.test(String(v?.title ?? "").trim()) ? null : str(v?.title);
+      return { id: String(v?.id ?? ""), title, price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
+    }).filter((v: CopyVariant) => v.id);
+    const cheapest = [...variants].filter((v) => v.price != null).sort((a, b) => Number(a.price) - Number(b.price))[0];
+    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants, permalink: str(p?.online_store_url) };
+  }
+  const variants: CopyVariant[] = (Array.isArray(p?._variations) ? p._variations : []).map((v: any) => ({
+    id: String(v?.id ?? ""),
+    title: Array.isArray(v?.attributes) && v.attributes.length ? v.attributes.map((a: any) => str(a?.option)).filter(Boolean).join(" / ") : str(v?.name),
+    price: str(v?.price),
+    regularPrice: str(v?.regular_price),
+    salePrice: str(v?.sale_price),
+    saleFrom: isoDate(v?.date_on_sale_from_gmt ?? v?.date_on_sale_from),
+    saleTo: isoDate(v?.date_on_sale_to_gmt ?? v?.date_on_sale_to),
+    inStock: wooStock(v),
+    qty: num(v?.stock_quantity),
+  })).filter((v: CopyVariant) => v.id);
+  let regularPrice = str(p?.regular_price);
+  let salePrice = str(p?.sale_price);
+  let saleFrom = isoDate(p?.date_on_sale_from_gmt ?? p?.date_on_sale_from);
+  let saleTo = isoDate(p?.date_on_sale_to_gmt ?? p?.date_on_sale_to);
+  // A variable product's own prices are empty: its "from" price is the cheapest variation's, with that variation's
+  // sale and window (dev demo store, 2026-12-07: 49 regular, 19.90 on sale, said as 49 without this).
+  if (!regularPrice && variants.length) {
+    const cheapest = [...variants].filter((v) => v.price != null || v.regularPrice != null).sort((a, b) => Number(a.price ?? a.regularPrice) - Number(b.price ?? b.regularPrice))[0];
+    regularPrice = cheapest?.regularPrice ?? cheapest?.price ?? null;
+    salePrice = cheapest?.salePrice ?? null;
+    saleFrom = cheapest?.saleFrom ?? null;
+    saleTo = cheapest?.saleTo ?? null;
+  }
+  return {
+    regularPrice,
+    salePrice,
+    saleFrom,
+    saleTo,
+    currency,
+    imageUrl,
+    variants,
+    permalink: str(p?.permalink),
+  };
+}
+
+/**
+ * The price a customer pays now, from the copy: the sale price only inside its window (open ends count), else the
+ * regular price. An ended or a future sale is not on.
+ */
+export function priceNow(c: Pick<CopyVariant, "price" | "regularPrice" | "salePrice" | "saleFrom" | "saleTo">, now = Date.now()): { price: string | null; regularPrice: string | null; onSale: boolean; saleEnds: string | null } {
+  const from = c.saleFrom ? Date.parse(c.saleFrom) : null;
+  const to = c.saleTo ? Date.parse(c.saleTo) : null;
+  const inWindow = (from == null || from <= now) && (to == null || now < to);
+  const onSale = !!c.salePrice && inWindow && (c.regularPrice == null || Number(c.salePrice) < Number(c.regularPrice));
+  const regular = c.regularPrice ?? c.price;
+  return { price: onSale ? c.salePrice : regular, regularPrice: regular, onSale, saleEnds: onSale ? c.saleTo : null };
+}
 
 // ── Words ───────────────────────────────────────────────────────────────
 
@@ -262,17 +453,47 @@ const hebrewSounds = (words: string[]): string[] => words.filter((x) => /^[א-ת
 
 // ── Rows, cached briefly per process ────────────────────────────────────
 
-interface Loaded { at: number; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string>; titleSounds: Set<string> }> }
+/**
+ * A store's rows stay in process until they change (2026-12-07, prod: the 5-minute re-read of every row and its
+ * embedding cost 0.1 s at 50 products and 1.8 s at 3,200, on most turns of a quiet store). Every
+ * PRODUCT_INDEX_RECHECK_MS (30 s) a cheap fingerprint (count, newest update) is compared; a sync's writes change it,
+ * so the next read reloads. A store unused for an hour is dropped. A storage without a fingerprint keeps the old
+ * 5-minute expiry. The raw embedding arrays are not kept: only their Float32 copies.
+ */
+interface Loaded { at: number; checkedAt: number; usedAt: number; version: string | null; rows: Array<IndexRow & { vec: Float32Array | null; titleStems: Set<string>; catStems: Set<string>; docStems: Set<string>; titleSounds: Set<string> }> }
 const rowsCache = new Map<string, Loaded>();
+const rowsPending = new Map<string, Promise<Loaded["rows"]>>();
 const rk = (tenantId: string, storeKey: string) => `${tenantId}|${storeKey}`;
+const recheckMs = (): number => { const n = Number(process.env.PRODUCT_INDEX_RECHECK_MS); return Number.isFinite(n) && n >= 0 ? n : 30_000; };
+const ROWS_IDLE_MS = 60 * 60_000;
 
 async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["rows"]> {
   const key = rk(tenantId, storeKey);
   const hit = rowsCache.get(key);
-  if (hit && Date.now() - hit.at < ROWS_TTL_MS) return hit.rows;
+  const now = Date.now();
+  if (hit) {
+    hit.usedAt = now;
+    if (deps.db.version && hit.version !== null) {
+      if (now - hit.checkedAt < recheckMs()) return hit.rows;
+      const v = await deps.db.version(tenantId, storeKey).catch(() => null);
+      if (v !== null && v === hit.version) { hit.checkedAt = now; return hit.rows; }
+    } else if (now - hit.at < ROWS_TTL_MS) return hit.rows;
+  }
+  let p = rowsPending.get(key);
+  if (!p) {
+    p = fetchRows(tenantId, storeKey).finally(() => rowsPending.delete(key));
+    rowsPending.set(key, p);
+  }
+  return p;
+}
+
+async function fetchRows(tenantId: string, storeKey: string): Promise<Loaded["rows"]> {
+  // The fingerprint is read BEFORE the rows: a write in between leaves it stale, so the next check reloads.
+  const version = deps.db.version ? await deps.db.version(tenantId, storeKey).catch(() => null) : null;
   const raw = await deps.db.list(tenantId, storeKey);
   const rows = raw.map((r) => ({
     ...r,
+    embedding: [],
     categories: Array.isArray(r.categories) ? r.categories : [],
     vec: Array.isArray(r.embedding) && r.embedding.length ? Float32Array.from(r.embedding) : null,
     titleStems: stemsOf(r.title),
@@ -280,8 +501,21 @@ async function loadRows(tenantId: string, storeKey: string): Promise<Loaded["row
     catStems: stemsOf((r.categories ?? []).join(" ")),
     docStems: stemsOf(r.docText),
   }));
-  rowsCache.set(key, { at: Date.now(), rows });
+  const at = Date.now();
+  for (const [k, v] of rowsCache) if (at - v.usedAt > ROWS_IDLE_MS) rowsCache.delete(k);
+  rowsCache.set(rk(tenantId, storeKey), { at, checkedAt: at, usedAt: at, version, rows });
   return rows;
+}
+
+/**
+ * Start what a search will need while the store's own search runs (2026-12-07, prod: index read, query embedding
+ * and store search ran one after another): the rows and the query's embedding, into their caches. Never throws;
+ * the search itself reads them and reports a failure as before.
+ */
+export function prepareIndexSearch(tenantId: string, storeKey: string, query: string): void {
+  void loadRows(tenantId, storeKey).catch(() => undefined);
+  const q = String(query ?? "").trim();
+  if (q) void queryVec(tenantId, q).catch(() => undefined);
 }
 
 /** The index's own facts of these products (title, categories, doc text), in the ids' order; never price or stock. */
@@ -310,16 +544,25 @@ function cosine(a: Float32Array, b: Float32Array): number {
 }
 
 const queries = new Map<string, Float32Array>();
+/** One embedding call per query at a time: a search started by prepareIndexSearch is awaited, not repeated. */
+const queriesPending = new Map<string, Promise<Float32Array | null>>();
 async function queryVec(tenantId: string, q: string): Promise<Float32Array | null> {
   const key = normalize(q);
   const hit = queries.get(key);
   if (hit) return hit;
-  const [v] = await deps.embed(tenantId, [q]);
-  if (!v?.length) return null;
-  const f = Float32Array.from(v);
-  if (queries.size > 2000) queries.clear();
-  queries.set(key, f);
-  return f;
+  let p = queriesPending.get(key);
+  if (!p) {
+    p = (async () => {
+      const [v] = await deps.embed(tenantId, [q]);
+      if (!v?.length) return null;
+      const f = Float32Array.from(v);
+      if (queries.size > 2000) queries.clear();
+      queries.set(key, f);
+      return f;
+    })().finally(() => queriesPending.delete(key));
+    queriesPending.set(key, p);
+  }
+  return p;
 }
 
 /** Rows by meaning: best first, above the floor and within the band of the best. */
@@ -351,12 +594,29 @@ function keywordRank(rows: Loaded["rows"], words: string[], raw: string[] = []):
     .map((x) => x.id);
 }
 
-/** The whole query is in the title, or the whole title is in the query: the customer named it. */
+/**
+ * The customer named this product: the whole query is in the title, the whole title is in the query, or every word of
+ * a title of two words or more is in the query, in any order and among other words (2026-12-08, dev demo: "כמה עולה
+ * טייץ Brush כיווצים? יש עליו מבצע?" is "Brush טייץ כיווצים", not "Brush טייץ מתרחב כיווצים", whose "מתרחב" was
+ * not asked). Compared by word stem.
+ */
 export function exactTitleHit(title: string, query: string): boolean {
   const t = normalize(title), q = normalize(query);
   if (!t || !q || q.length < 3) return false;
-  return ` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `));
+  if (` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `))) return true;
+  // The title's words that the query's own cleaning would keep: a stop word or a one-letter word ("v", "עם") is never
+  // required of the question (2026-12-08, dev demo: "Astra טייץ v עם פס סיליקון" lost to "Astra טייץ סיליקון").
+  const titleWords = meaningfulWords(t);
+  if (titleWords.length < 2) return false;
+  const asked = new Set(q.split(" ").filter(Boolean).map(stem));
+  return titleWords.every((w) => asked.has(stem(w)));
 }
+
+/** A text's words as the query cleaning keeps them: two letters or more, no stop word. */
+const meaningfulWords = (text: string): string[] => normalize(text).split(" ").filter((w) => w.length >= 2 && !STOP.has(w));
+
+/** How specific a title is (its meaningful words): of two exact hits, the one that names more of the query comes first. */
+const titleWordCount = (title: string): number => meaningfulWords(title).length;
 
 // ── Fusion ──────────────────────────────────────────────────────────────
 
@@ -389,7 +649,9 @@ export function fuseRankings(input: {
   add(input.meaning, false);
   const exact = new Set([...(input.exactIds ?? [])].filter((id) => score.has(id)));
   const order = (a: string, b: string) => (score.get(b)! - score.get(a)!) || (firstSeen.get(a)! - firstSeen.get(b)!);
-  const exactOrdered = [...exact].sort((a, b) => firstSeen.get(a)! - firstSeen.get(b)!);
+  // In the caller's order (most specific title first), then as first seen.
+  const exactInput = [...(input.exactIds ?? [])];
+  const exactOrdered = [...exact].sort((a, b) => (exactInput.indexOf(a) - exactInput.indexOf(b)) || (firstSeen.get(a)! - firstSeen.get(b)!));
   const rest = [...score.keys()].filter((id) => !exact.has(id)).sort(order);
   return [...exactOrdered, ...rest].slice(0, Math.max(1, input.limit)).map((id) => ({
     productId: id,
@@ -456,7 +718,9 @@ export async function hybridProductSearch(opts: HybridOpts): Promise<Ranked[] | 
   // A Hebrew word that sounds like the WHOLE Latin name ("ויויאן" = VIVIENNE) is the name asked for, as an exact hit is.
   const asked = new Set(hebrewSounds(normalize(q).split(" ")));
   const soundExact = (id: string): boolean => { const r = rows.find((x) => x.productId === id); return !!r && r.titleSounds.size > 0 && normalize(r.title).split(" ").every((w) => /^[a-z]{4,}$/.test(w) && asked.has(soundKey(w) ?? "")); };
-  const exactIds = [...opts.keywordIds, ...indexKw].filter((id) => exactTitleHit(titleOf.get(id) ?? "", q) || soundExact(id));
+  const exactIds = [...new Set([...opts.keywordIds.map(String), ...indexKw])]
+    .filter((id) => exactTitleHit(titleOf.get(id) ?? "", q) || soundExact(id))
+    .sort((a, b) => titleWordCount(titleOf.get(b) ?? "") - titleWordCount(titleOf.get(a) ?? ""));
   return fuseRankings({ keywordLists: [opts.keywordIds.map(String), indexKw], meaning, exactIds, limit: opts.limit ?? 10 });
 }
 
@@ -720,11 +984,14 @@ export interface SyncResult { total: number; embedded: number; unchanged: number
  * products no longer in it. An incomplete listing (a read cut short) never
  * deletes.
  */
-export async function syncProductIndex(opts: { tenantId: string; storeKey: string; products: any[]; complete: boolean }): Promise<SyncResult> {
+export async function syncProductIndex(opts: { tenantId: string; storeKey: string; products: any[]; complete: boolean; currency?: string | null }): Promise<SyncResult> {
   const { tenantId, storeKey } = opts;
+  const withCopy = deps.db === prismaIndexDb ? await copyColumnsReady() : true;
   const existing = new Map((await deps.db.hashes(tenantId, storeKey)).map((h) => [h.productId, h]));
   const seen = new Set<string>();
   const todo: IndexRow[] = [];
+  /** Unchanged rows this read confirmed: their refreshed_at moves, nothing else. */
+  const confirmed: string[] = [];
   const res: SyncResult = { total: 0, embedded: 0, unchanged: 0, snapshots: 0, removed: 0 };
   for (const p of opts.products) {
     const productId = productIdOf(p);
@@ -735,15 +1002,19 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
     const docHash = sha(docText);
     const priceSnapshot = priceOf(p), stockSnapshot = stockOf(p);
     const had = existing.get(productId);
+    // A webhook brings no currency: the row's own is kept.
+    const copy = withCopy ? (() => { const c = productCopy(p, opts.currency ?? had?.currency ?? null); return { ...c, copyHash: sha(JSON.stringify(c)) }; })() : undefined;
     if (had && had.docHash === docHash) {
       res.unchanged++;
-      if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot) {
-        await deps.db.updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot);
+      if (had.priceSnapshot !== priceSnapshot || had.stockSnapshot !== stockSnapshot || (copy && had.copyHash !== undefined && had.copyHash !== copy.copyHash)) {
+        await deps.db.updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy);
         res.snapshots++;
+      } else if (copy) {
+        confirmed.push(productId);
       }
       continue;
     }
-    todo.push({ productId, title: String(p?.name ?? p?.title ?? ""), categories: productCategories(p), docText, docHash, embedding: [], priceSnapshot, stockSnapshot });
+    todo.push({ productId, title: String(p?.name ?? p?.title ?? ""), categories: productCategories(p), docText, docHash, embedding: [], priceSnapshot, stockSnapshot, ...(copy ? { copy } : {}) });
   }
   for (let i = 0; i < todo.length; i += BATCH) {
     const part = todo.slice(i, i + BATCH);
@@ -754,12 +1025,16 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
       res.embedded++;
     }
   }
+  if (confirmed.length && deps.db.touch) await deps.db.touch(tenantId, storeKey, confirmed, new Date());
   if (opts.complete) {
     const gone = [...existing.keys()].filter((id) => !seen.has(id));
     res.removed = await deps.db.remove(tenantId, storeKey, gone);
   }
   res.total = seen.size;
+  // A store in use is read again now, off the turn, so its next search does not pay the reload.
+  const wasLoaded = rowsCache.has(rk(tenantId, storeKey));
   rowsCache.delete(rk(tenantId, storeKey));
+  if (wasLoaded) void loadRows(tenantId, storeKey).catch(() => undefined);
   console.log(`[product-index] sync store=${storeKey.slice(0, 60)} total=${res.total} embedded=${res.embedded} unchanged=${res.unchanged} snapshots=${res.snapshots} removed=${res.removed} complete=${opts.complete}`);
   return res;
 }
@@ -769,15 +1044,25 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
  * deleted). A product no longer published or active is removed. The webhook
  * wiring itself is not built yet; this is its entry point.
  */
-export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: string; product: any }): Promise<"embedded" | "unchanged" | "removed" | "skipped"> {
+export async function upsertIndexedProduct(opts: { tenantId: string; storeKey: string; product: any; currency?: string | null }): Promise<"embedded" | "unchanged" | "removed" | "skipped"> {
   const id = productIdOf(opts.product);
   if (!id) return "skipped";
   const status = String(opts.product?.status ?? "publish").toLowerCase();
   if (!(status === "publish" || status === "active") || opts.product?.catalog_visibility === "hidden") {
     return (await removeIndexedProduct({ tenantId: opts.tenantId, storeKey: opts.storeKey, productId: id })) ? "removed" : "skipped";
   }
-  const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false });
+  const r = await syncProductIndex({ tenantId: opts.tenantId, storeKey: opts.storeKey, products: [opts.product], complete: false, currency: opts.currency ?? null });
   return r.embedded ? "embedded" : "unchanged";
+}
+
+/** The indexed products that hold this Shopify inventory item (an inventory_levels/update), in this store only. */
+export async function productIdsByInventoryItem(tenantId: string, storeKey: string, inventoryItemId: string): Promise<string[]> {
+  if (!/^\d{1,20}$/.test(String(inventoryItemId)) || !(await copyColumnsReady())) return [];
+  const rows: any[] = await (prisma as any).$queryRawUnsafe(
+    `SELECT product_id FROM product_index WHERE tenant_id = $1 AND store_key = $2 AND variants @> $3::jsonb LIMIT 5`,
+    tenantId, storeKey, JSON.stringify([{ inventoryItemId: String(inventoryItemId) }]),
+  );
+  return rows.map((r) => String(r.product_id));
 }
 
 export async function removeIndexedProduct(opts: { tenantId: string; storeKey: string; productId: string }): Promise<number> {
@@ -805,4 +1090,151 @@ export function kickIndexBuild(tenantId: string, storeKey: string, read: () => P
     if (!got?.products.length) return;
     await syncProductIndex({ tenantId, storeKey, products: got.products, complete: got.complete });
   })().catch((err: any) => console.warn(`[product-index] first build failed store=${storeKey.slice(0, 60)}: ${err?.message ?? err}`));
+}
+
+// ── Answers from the copy (2026-12-07, Omer) ────────────────────────────
+
+/**
+ * Whether this read is answered from the copy: PRODUCT_COPY_ANSWERS on for its tenant AND a read for the model or the
+ * customer (accessScope "customer"). Internal reads, or reads that name no scope, get the store's whole product
+ * (2026-12-08, dev demo: the cross-sell after add-to-cart read its anchor from the copy, which carries no linked
+ * products and no category ids, and found nothing).
+ */
+export function copyAnswersFor(ctx: { tenantId?: unknown; accessScope?: unknown } | null | undefined): boolean {
+  return !!ctx?.tenantId && ctx.accessScope === "customer" && productCopyAnswersOn(String(ctx.tenantId));
+}
+
+/** The variants worth showing: none for a product whose only variant is untitled (Shopify's "Default Title"). */
+export function shownVariants(variants: CopyVariant[] | null | undefined): CopyVariant[] {
+  const list = Array.isArray(variants) ? variants : [];
+  return list.length === 1 && !list[0].title ? [] : list;
+}
+
+/**
+ * The switch: the employee's product answers (price, stock, promotions) from the copy. PRODUCT_COPY_ANSWERS: "on" for
+ * every tenant; a comma-separated list of tenant ids for those tenants only (a check on one tenant first); unset or
+ * anything else, off.
+ */
+export function productCopyAnswersOn(tenantId?: string | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = String(env.PRODUCT_COPY_ANSWERS ?? "").trim();
+  if (/^(on|true|1|yes)$/i.test(v)) return true;
+  if (!v || !tenantId) return false;
+  return v.split(",").map((x) => x.trim()).filter(Boolean).includes(String(tenantId));
+}
+/** A row older than this (no sync and no webhook confirmed it) is read live instead: PRODUCT_COPY_FRESH_MS, 6 hours. */
+export function copyFreshMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.PRODUCT_COPY_FRESH_MS);
+  return Number.isFinite(n) && n > 0 ? n : 6 * 60 * 60_000;
+}
+
+const iso = (d: Date | string | null | undefined): string | null => (d == null ? null : d instanceof Date ? d.toISOString() : String(d));
+
+/** A row the copy can answer for: the copy was written, and confirmed within copyFreshMs. */
+export function copyIsFresh(row: Pick<IndexRow, "copyHash" | "refreshedAt">, now = Date.now()): boolean {
+  if (!row.copyHash || !row.refreshedAt) return false;
+  const at = Date.parse(iso(row.refreshedAt) ?? "");
+  return Number.isFinite(at) && now - at <= copyFreshMs();
+}
+
+/** A Woo-shaped product from the copy: the price said now (a sale only inside its window), stock, image, link. */
+export function copyAsWooProduct(r: IndexRow, now = Date.now()): any {
+  const n = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: iso(r.saleFrom), saleTo: iso(r.saleTo) }, now);
+  const variants = shownVariants(r.variants);
+  return {
+    id: /^\d+$/.test(r.productId) ? Number(r.productId) : r.productId,
+    name: r.title,
+    // Only published, visible products are in the copy (upsertIndexedProduct removes the rest): the card builder
+    // reads these two.
+    status: "publish",
+    catalog_visibility: "visible",
+    permalink: r.permalink ?? null,
+    type: variants.length ? "variable" : "simple",
+    price: n.price ?? r.priceSnapshot,
+    regular_price: n.regularPrice ?? "",
+    sale_price: n.onSale ? n.price : "",
+    on_sale: n.onSale,
+    ...(n.saleEnds ? { date_on_sale_to_gmt: n.saleEnds.replace(/\.\d{3}Z$/, "") } : {}),
+    stock_status: r.stockSnapshot ?? null,
+    images: r.imageUrl ? [{ src: r.imageUrl }] : [],
+    categories: (r.categories ?? []).map((name) => ({ name })),
+    short_description: String(r.docText ?? "").slice(0, 600),
+    ...(variants.length ? {
+      variations_detail: variants.map((v) => {
+        const vn = priceNow(v, now);
+        return { id: v.id, title: v.title, price: vn.price, regular_price: vn.regularPrice, on_sale: vn.onSale, ...(vn.saleEnds ? { sale_ends: vn.saleEnds } : {}), in_stock: v.inStock, ...(v.qty != null ? { stock_quantity: v.qty } : {}) };
+      }),
+    } : {}),
+    ...(r.currency ? { currency: r.currency } : {}),
+    from_copy: true,
+    copy_refreshed_at: iso(r.refreshedAt),
+  };
+}
+
+/** A Shopify-shaped product (as mapGraphQLProduct) from the copy. Shopify's sale is a compare-at price, no window. */
+export function copyAsShopifyProduct(r: IndexRow, now = Date.now()): any {
+  const variants = shownVariants(r.variants).map((v) => {
+    const vn = priceNow(v, now);
+    return { id: v.id, title: v.title, price: vn.price, compare_at_price: vn.onSale ? vn.regularPrice : null, available: v.inStock === true, inventory_quantity: v.qty };
+  });
+  const handle = (() => { try { return r.permalink ? decodeURIComponent(new URL(r.permalink).pathname.split("/products/")[1]?.split("/")[0] ?? "") || null : null; } catch { return null; } })();
+  return {
+    id: r.productId,
+    title: r.title,
+    handle,
+    status: "active",
+    online_store_url: r.permalink ?? null,
+    tags: r.categories ?? [],
+    image: r.imageUrl ? { src: r.imageUrl } : null,
+    images: r.imageUrl ? [{ src: r.imageUrl }] : [],
+    variants,
+    ...(r.currency ? { currency: r.currency } : {}),
+    from_copy: true,
+    copy_refreshed_at: iso(r.refreshedAt),
+  };
+}
+
+/**
+ * These products from the copy, in the ids' order, for the ones it can answer for; the rest are `stale` (no row, no
+ * copy, older than copyFreshMs, or a Shopify product with no page): the caller reads those live.
+ */
+export async function copiedProducts(opts: { tenantId: string; storeKey: string; ids: string[]; platform: "woo" | "shopify"; now?: number }): Promise<{ products: Map<string, any>; stale: string[] }> {
+  const products = new Map<string, any>();
+  let rows: Loaded["rows"] = [];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return { products, stale: opts.ids.map(String) }; }
+  const byId = new Map(rows.map((r) => [r.productId, r]));
+  const now = opts.now ?? Date.now();
+  const stale: string[] = [];
+  for (const id of opts.ids.map(String)) {
+    const r = byId.get(id);
+    if (!r || !copyIsFresh(r, now) || (opts.platform === "shopify" && !r.permalink)) { stale.push(id); continue; }
+    products.set(id, opts.platform === "woo" ? copyAsWooProduct(r, now) : copyAsShopifyProduct(r, now));
+  }
+  return { products, stale };
+}
+
+/**
+ * The store's products on sale now, from the copy (the promotions source, PRODUCT_COPY_ANSWERS): a product counts when
+ * its own sale or any variant's is inside its window. Fresh rows only; null when the copy holds no fresh row for this
+ * store (the caller reads live).
+ */
+export async function copiedOnSale(opts: { tenantId: string; storeKey: string; limit: number; platform: "woo" | "shopify"; now?: number }): Promise<any[] | null> {
+  let rows: Loaded["rows"] = [];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return null; }
+  const now = opts.now ?? Date.now();
+  const fresh = rows.filter((r) => copyIsFresh(r, now) && (opts.platform === "woo" || r.permalink));
+  if (!fresh.length) return null;
+  const saleOf = (r: IndexRow): number => {
+    const own = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: iso(r.saleFrom), saleTo: iso(r.saleTo) }, now);
+    const offs = [own, ...shownVariants(r.variants).map((v) => priceNow(v, now))]
+      .filter((n) => n.onSale && Number(n.regularPrice) > 0)
+      .map((n) => 1 - Number(n.price) / Number(n.regularPrice));
+    return offs.length ? Math.max(...offs) : 0;
+  };
+  const inStock = (r: IndexRow) => r.stockSnapshot !== "outofstock";
+  return fresh
+    .map((r) => ({ r, off: saleOf(r) }))
+    .filter((x) => x.off > 0 && inStock(x.r))
+    .sort((a, b) => b.off - a.off || a.r.title.localeCompare(b.r.title))
+    .slice(0, Math.max(1, opts.limit))
+    .map((x) => (opts.platform === "woo" ? copyAsWooProduct(x.r, now) : copyAsShopifyProduct(x.r, now)));
 }

@@ -1,0 +1,342 @@
+@layer features {
+  /*
+   * Studio · Products (Omer 07.12). No image column: the copy has none. A row is
+   * the name (and its categories), the price and the stock; on a phone the price
+   * and stock move under the name.
+   */
+  .screen {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-16);
+    min-inline-size: 0;
+    line-height: normal;
+  }
+
+  .summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-12) var(--space-16);
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-14) var(--space-16);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-well);
+  }
+
+  .summaryText {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-inline-size: 0;
+  }
+
+  .count {
+    margin: 0;
+    font-size: 15px;
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .sync {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+    max-inline-size: 320px;
+  }
+
+  .note {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .search {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+    align-items: center;
+  }
+
+  .searchInput {
+    flex: 1 1 160px;
+    min-inline-size: 0;
+    max-inline-size: 420px;
+    padding: 9px 12px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+    font: inherit;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .searchInput:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 1px;
+  }
+
+  .results {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-field);
+    list-style: none;
+  }
+
+  .row {
+    display: grid;
+    /* Price and stock in fixed columns, so the prices line up row under row. */
+    grid-template-columns: minmax(0, 1fr) minmax(120px, max-content) 112px;
+    gap: var(--space-12);
+    align-items: center;
+    padding: var(--space-12) var(--space-16);
+  }
+
+  .row + .row {
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  .name {
+    display: flex;
+    gap: var(--space-12);
+    align-items: flex-start;
+    min-inline-size: 0;
+  }
+
+  .nameText {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  /* The store's image, small; the same box stays empty on a row without one. */
+  .thumb {
+    display: block;
+    flex: none;
+    inline-size: 40px;
+    block-size: 40px;
+    border-radius: 8px;
+    background-color: var(--panel-inset);
+    object-fit: cover;
+  }
+
+  .salePrice {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .wasPrice {
+    margin-inline-start: 6px;
+    font-size: 12px;
+    color: var(--text-subtle);
+  }
+
+  .variants {
+    margin-block-start: 4px;
+  }
+
+  .variantsToggle {
+    inline-size: fit-content;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .variantsToggle:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .variantList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background-color: var(--panel-well);
+    list-style: none;
+  }
+
+  /* Fixed price and stock columns: each variant is its own grid, and the prices must line up. */
+  .variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px 96px;
+    gap: var(--space-10);
+    align-items: center;
+    font-size: 12.5px;
+  }
+
+  .variantTitle {
+    overflow-wrap: anywhere;
+    color: var(--text-primary);
+  }
+
+  .title {
+    overflow-wrap: anywhere;
+    font-size: 13.5px;
+    font-weight: var(--font-weight-medium);
+    color: var(--text-primary);
+  }
+
+  .categories {
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    color: var(--text-subtle);
+  }
+
+  .price {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--text-primary);
+  }
+
+  .priceNone {
+    font-size: 12.5px;
+    white-space: nowrap;
+    color: var(--text-subtle);
+  }
+
+  .stock {
+    justify-self: start;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background-color: var(--panel-inset);
+    font-size: 11.5px;
+    white-space: nowrap;
+    color: var(--text-secondary);
+  }
+
+  .stock[data-state='in'] {
+    background-color: var(--signal-done-surface);
+    color: var(--signal-done-text);
+  }
+
+  .stock[data-state='out'] {
+    background-color: var(--approval-chip-surface);
+    color: var(--intent-blocked-text);
+  }
+
+  @media (max-width: 560px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 6px;
+    }
+
+    .name {
+      grid-column: 1 / -1;
+    }
+
+    /* A variant: its name on a line of its own, then price and stock. */
+    .variant {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 4px;
+    }
+
+    .variantTitle {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-12);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .empty {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-12);
+    align-items: flex-start;
+    padding: var(--space-16);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-well);
+  }
+
+  .emptyText {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .quiet {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-subtle);
+  }
+
+  .problem {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--danger-action);
+  }
+
+  .link {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .primary,
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    padding: 9px 16px;
+    border-radius: 9px;
+    font: inherit;
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .primary {
+    border: 0;
+    background-color: var(--text-primary);
+    color: var(--frame-text);
+  }
+
+  .secondary {
+    border: var(--border-width-thin) solid var(--border-muted);
+    background-color: var(--panel-field);
+    color: var(--text-secondary);
+  }
+
+  .primary:disabled,
+  .secondary:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .primary:focus-visible,
+  .secondary:focus-visible,
+  .link:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .srOnly {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

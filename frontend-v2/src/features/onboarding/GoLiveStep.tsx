@@ -1,10 +1,11 @@
 'use client';
 
 import { useLocale, useTranslations } from 'next-intl';
-import { useState, useTransition } from 'react';
+import { useState, useTransition, type CSSProperties } from 'react';
 
 import type { GoLive } from '@/api/contracts/onboarding-v2';
 import { channelName } from '@/api/contracts/inbox';
+import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { Input } from '@/design-system/primitives/input/Input';
 import { UnavailableAction } from '@/design-system/primitives/unavailable/Unavailable';
 import { Link, useRouter } from '@/i18n/navigation';
@@ -172,18 +173,32 @@ function Result({ live, payAt }: { readonly live: GoLive; readonly payAt: string
           ) : null}
         </>
       ) : (
-        <p className={styles.itemTitle} role="status">
-          {t('live', { name })}
-        </p>
+        <Celebration />
       )}
       {live.channels.length && !live.paymentRequired ? (
-        <ul className={styles.terms} data-testid="go-live-channels">
+        <p className={styles.itemTitle} data-testid="go-live-answers-now">
+          {t('celebrate.body')}
+        </p>
+      ) : null}
+      {live.channels.length && !live.paymentRequired ? (
+        <ul className={styles.liveChannels} data-testid="go-live-channels">
           {live.channels.map((channel) => (
-            <li key={channel.id} data-testid={`go-live-channel-${channel.id}`}>
+            <li
+              key={channel.id}
+              className={styles.liveChannel}
+              data-testid={`go-live-channel-${channel.id}`}
+            >
+              {/* The channels step's own mark (Omer 07.12); the name beside it says the channel. */}
+              <ChannelPlate channel={channel.type} size="lg" decorative />
               {/* The channel by its kind ("WhatsApp"): an account's name is often the business's own. */}
               <bdi dir="auto">{channelName(channel.type, tc) ?? channel.displayName}</bdi>
-              {': '}
-              {channel.reach === 'live' ? t('reachLive') : t('reachWaiting')}
+              {/*
+               * No "answering here" beside each (Omer 07.12): the line above says it. A channel
+               * still waiting for install says so, or the list would claim it answers.
+               */}
+              {channel.reach === 'live' ? null : (
+                <span className={styles.liveChannelWaiting}>{t('reachWaiting')}</span>
+              )}
             </li>
           ))}
         </ul>
@@ -199,6 +214,51 @@ function Result({ live, payAt }: { readonly live: GoLive; readonly payAt: string
           {t(`warn.${warning}`, { name })}
         </p>
       ))}
+      {/* Live, so it can be stopped: the setup route go-live made is an automation (Omer 07.12). */}
+      {live.paymentRequired ? null : (
+        <p className={styles.quiet} data-testid="go-live-stop">
+          {t.rich('celebrate.stop', {
+            link: (chunks) => (
+              <Link
+                href="/studio/automations"
+                className={styles.inlineLink}
+                data-testid="go-live-to-automations"
+              >
+                {chunks}
+              </Link>
+            ),
+          })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Confetti pieces: a fixed set, so the server and the browser draw the same thing. */
+const CONFETTI = Array.from({ length: 18 }, (_, i) => i);
+
+/**
+ * The moment it goes live (Omer 07.12): drawn only in the press's answer, so a
+ * reload after go-live never celebrates again, and never for a workspace that
+ * has not paid (it answers no one yet). The confetti is decoration: hidden
+ * from assistive tech, and not drawn at all under prefers-reduced-motion.
+ */
+function Celebration() {
+  const t = useTranslations('onboarding.goLive');
+  return (
+    <div className={styles.celebrate} data-testid="go-live-celebrate">
+      <span className={styles.confetti} aria-hidden="true">
+        {CONFETTI.map((i) => (
+          <i
+            key={i}
+            className={styles.piece}
+            style={{ '--x': `${(i * 37) % 97}%`, '--d': `${(i % 6) * 90}ms` } as CSSProperties}
+          />
+        ))}
+      </span>
+      <p className={styles.celebrateTitle} role="status">
+        {t('celebrate.title')}
+      </p>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import type { RealtimeEvent } from '@/realtime/events';
 import { useRealtimeConnectionState, useRealtimeEvent } from '@/realtime/realtime-provider';
 
 import { refreshScheduler, type RefreshScheduler } from './live-refresh';
+import { ReconnectingNote } from './ReconnectingNote';
 
 /**
  * Keeps the inbox current - the list and the open conversation - by
@@ -146,5 +147,6 @@ export function ListLive({ openId }: { readonly openId: string | null }) {
     previous.current = state;
   }, [state, poke]);
 
-  return null;
+  // The inbox looked live while it was not (prod, 08.12): say so while the connection is back on its way.
+  return <ReconnectingNote state={state} />;
 }

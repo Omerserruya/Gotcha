@@ -96,6 +96,8 @@ vi.mock("@chatcenter/shared/src/lib/shopify-custom-app", async (orig) => ({
   customAppForShop: async (shop: string) => (H.custom.current && H.custom.current.shop === shop ? H.custom.current : null),
   webhookSecretForShop: async (shop: string) => (H.custom.current && H.custom.current.shop === shop ? H.custom.current.clientSecret : null),
 }));
+const productEvents = vi.hoisted(() => ({ handle: vi.fn(async () => "embedded") }));
+vi.mock("../services/product-copy-events.service", () => ({ handleShopifyProductEvent: productEvents.handle }));
 vi.mock("../services/shopify-custom-app-billing.service", () => ({
   revokeCustomAppEntitlements: async (t: string) => { H.customRevoked.push(t); return 4; },
 }));
@@ -436,5 +438,38 @@ describe("a per-merchant custom app's webhooks (2026-11-22)", () => {
     H.custom.current = { shop: SHOP, kind: "custom", clientId: "c1", clientSecret: "custom-secret", tenantId: "t1" };
     expect((await post("/api/connectors/shopify/webhooks/app-uninstalled", "someone-elses")).status).toBe(401);
     expect((await post("/api/connectors/shopify/webhooks/app-uninstalled", "core-app-secret", { shop_domain: SHOP }, { "X-Shopify-Webhook-Id": "delivery-2" })).status).toBe(200);
+  });
+});
+
+describe("★ product copy webhooks (2026-12-07)", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  it("a signed products/update reaches the copy for this shop's tenant, once per delivery", async () => {
+    const r = await postTopic("/api/connectors/shopify/webhooks/products-update", "products/update", { id: 55 }, "p-1");
+    expect(r.status).toBe(200);
+    await postTopic("/api/connectors/shopify/webhooks/products-update", "products/update", { id: 55 }, "p-1");
+    await settle();
+    expect(productEvents.handle).toHaveBeenCalledTimes(1);
+    expect(productEvents.handle).toHaveBeenCalledWith("t1", SHOP, "products/update", { id: 55 });
+  });
+  it("each topic has its own route: delete and inventory are named as such", async () => {
+    await postTopic("/api/connectors/shopify/webhooks/products-delete", "products/delete", { id: 56 }, "p-2");
+    await postTopic("/api/connectors/shopify/webhooks/inventory-levels-update", "inventory_levels/update", { inventory_item_id: 9 }, "p-3");
+    await settle();
+    expect(productEvents.handle.mock.calls.map((c: any) => c[2])).toEqual(["products/delete", "inventory_levels/update"]);
+  });
+  it("★ a bad signature is 401 and never reaches the copy", async () => {
+    const r = await postTopic("/api/connectors/shopify/webhooks/products-update", "products/update", { id: 55 }, "p-4", "forged");
+    expect(r.status).toBe(401);
+    await settle();
+    expect(productEvents.handle).not.toHaveBeenCalled();
+  });
+  it("★ a shop with no connection here, or without catalogue entitlement, is acknowledged and dropped", async () => {
+    H.connections.current = [{ id: "ti2", tenantId: "t2", config: { shopDomain: "other.myshopify.com" } }];
+    expect((await postTopic("/api/connectors/shopify/webhooks/products-update", "products/update", { id: 55 }, "p-5")).status).toBe(200);
+    H.connections.current = [{ id: "ti1", tenantId: "t1", config: { shopDomain: SHOP } }];
+    H.entitled.yes = false;
+    await postTopic("/api/connectors/shopify/webhooks/products-update", "products/update", { id: 55 }, "p-6");
+    await settle();
+    expect(productEvents.handle).not.toHaveBeenCalled();
   });
 });

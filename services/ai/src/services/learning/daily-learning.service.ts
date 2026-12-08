@@ -3,8 +3,8 @@
  * learnt from what PEOPLE on the business's team answered customers, never
  * from what the AI said, each with its source trail and a one-click undo.
  *
- * - Off until a person switches it on: the durable setting "learning:enabled"
- *   (absent = off). DAILY_LEARNING_DISABLED=1 stops every run (the env kill
+ * - On for every active workspace unless switched off: the durable setting
+ *   "learning:enabled" (absent = on, only "false" is off; Omer 2026-12-07). DAILY_LEARNING_DISABLED=1 stops every run (the env kill
  *   switch). The daily job runs only workspaces that are on; a run a person
  *   starts from the Command Center (trigger "command_center") is a person's
  *   explicit ask and does not need the switch (the conversation-analysis rule:
@@ -139,10 +139,14 @@ interface TranscriptMessage {
 
 // ─── Settings ───────────────────────────────────────────────
 
-/** Absent, unreadable or anything but true is off. */
+/**
+ * On unless the workspace turned it off (Omer, 2026-12-07: on for everyone, new and existing).
+ * Only a stored "false" is off; absent is on. Unreadable stays off for this run (never learn on a guess).
+ */
 export async function learningEnabled(tenantId: string): Promise<boolean> {
-  const raw = await readDurableSetting(tenantId, ENABLED_KEY).catch(() => null);
-  return raw === "true";
+  let raw: string | null;
+  try { raw = await readDurableSetting(tenantId, ENABLED_KEY); } catch { return false; }
+  return raw !== "false";
 }
 
 export async function setLearningEnabled(tenantId: string, enabled: boolean, userId?: string): Promise<void> {
@@ -728,13 +732,17 @@ const QUEUE_NAME = "daily-learning";
 const CRON = process.env.DAILY_LEARNING_CRON || "0 3 * * *";
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 
-/** Workspaces with learning on; one run each, in turn, at most one daily run per workspace day. */
+/** Active workspaces with learning on (the default); one run each, in turn, at most one daily run per workspace day. */
 export async function runDailyLearning(now = new Date()): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   if (killSwitchOn()) return counts;
-  const rows = await prisma.tenantSetting.findMany({ where: { key: ENABLED_KEY }, select: { tenantId: true, value: true } });
-  for (const row of rows) {
-    if (row.value !== true && row.value !== "true") continue;
+  // Every active workspace but the ones that switched it off (on by default since 2026-12-07).
+  const [tenants, settings] = await Promise.all([
+    prisma.tenant.findMany({ where: { status: "ACTIVE" }, select: { id: true } }),
+    prisma.tenantSetting.findMany({ where: { key: ENABLED_KEY }, select: { tenantId: true, value: true } }),
+  ]);
+  const off = new Set(settings.filter((r) => r.value === false || r.value === "false").map((r) => r.tenantId));
+  for (const row of tenants.filter((t) => !off.has(t.id)).map((t) => ({ tenantId: t.id }))) {
     const tz = await workspaceTimezone(row.tenantId);
     const today = dayOf(now, tz);
     const ranToday = (await readRuns(row.tenantId)).some((r) => r?.trigger === "daily" && r.learnedOn === today && r.status !== "failed");

@@ -10,7 +10,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 
 import {
   blockReason,
@@ -19,6 +19,7 @@ import {
   pendingAction,
   type Candidate,
   type EmbeddedSignupLaunch,
+  type InspectResponse,
 } from '@/api/contracts/whatsapp-connect';
 import drawer from '@/design-system/styles/drawer.module.css';
 import { Link, useRouter } from '@/i18n/navigation';
@@ -26,7 +27,7 @@ import { Link, useRouter } from '@/i18n/navigation';
 import { useMetaSignup } from './signup/use-meta-signup';
 import { requiredForConnected } from './required-templates-actions';
 import { RequiredTemplates } from './RequiredTemplates';
-import { connectNumber } from './whatsapp-actions';
+import { connectNumber, resumeInspection } from './whatsapp-actions';
 import styles from './Channels.module.css';
 import { CenteredLoader } from '@/design-system/primitives/loader/Loader';
 
@@ -94,11 +95,35 @@ export function ConnectWhatsApp({
     null,
   );
   const [connected, setConnected] = useState(false);
+  /*
+   * ★ Where the person left off (Omer 07.12): a window closed at number
+   *   selection opens there again. The server keeps what Meta returned for 15
+   *   minutes (Backend 81971e404); the browser keeps nothing. Read once on
+   *   open; until it answers, nothing can be started, so a fresh Meta window
+   *   never races a resumed session.
+   */
+  const [resumed, setResumed] = useState<InspectResponse | null>(null);
+  const [resuming, setResuming] = useState(true);
+  useEffect(() => {
+    let open = true;
+    resumeInspection()
+      .catch(() => null)
+      .then((found) => {
+        if (!open) return;
+        setResumed(found);
+        setResuming(false);
+      });
+    return () => {
+      open = false;
+    };
+  }, []);
+  // A window Meta answered in this visit wins; the resumed session only while nothing has started.
+  const inspection = meta.inspection ?? (meta.stage === 'idle' ? resumed : null);
 
-  const candidates = meta.inspection?.candidates ?? [];
+  const candidates = inspection?.candidates ?? [];
   const step: (typeof STEPS)[number] = connected
     ? 'templates'
-    : meta.inspection
+    : inspection
       ? 'number'
       : meta.stage === 'idle'
         ? 'where'
@@ -107,15 +132,29 @@ export function ConnectWhatsApp({
   const pick = candidates.find((c) => c.phoneNumberId === chosen) ?? null;
   const pinNeeded = pick !== null && needsPin(pick);
 
+  /** Back to the start: Meta's window is the only way to a new session. */
+  function restart() {
+    meta.reset();
+    setResumed(null);
+    setChosen(null);
+  }
+
   function connect() {
-    if (!meta.inspection || !pick) return;
+    if (!inspection || !pick) return;
+    const { sessionId } = inspection;
     setFailure(null);
     startTransition(async () => {
       const result = await connectNumber(
-        meta.inspection!.sessionId,
+        sessionId,
         pick.phoneNumberId,
         pinNeeded ? pin : undefined,
       );
+      if (!result.ok && result.message === 'expired') {
+        // The 15 minutes passed: said plainly, and the start - nothing here can revive it.
+        restart();
+        setFailure(t('number.expired'));
+        return;
+      }
       if (!result.ok) {
         setFailure(result.message === 'pin' ? t('number.pinInvalid') : t('number.failed'));
         return;
@@ -174,6 +213,10 @@ export function ConnectWhatsApp({
             onPin={setPin}
             pinNeeded={pinNeeded}
           />
+        ) : resuming && step === 'where' ? (
+          <div data-testid="connect-resuming">
+            <CenteredLoader size={32} minHeight={120} label={t('resuming')} />
+          </div>
         ) : (
           <>
             <h3 className={styles.connectQuestion}>{t('where.question')}</h3>
@@ -301,10 +344,7 @@ export function ConnectWhatsApp({
               type="button"
               className={styles.connectCancel}
               data-testid="connect-back"
-              onClick={() => {
-                meta.reset();
-                setChosen(null);
-              }}
+              onClick={restart}
             >
               {t('number.back')}
             </button>
@@ -314,7 +354,7 @@ export function ConnectWhatsApp({
             <button
               type="button"
               className={styles.connectPrimary}
-              disabled={!launch?.configured || meta.sdk !== 'ready' || step === 'meta'}
+              disabled={resuming || !launch?.configured || meta.sdk !== 'ready' || step === 'meta'}
               title={
                 !launch?.configured
                   ? t('problem.notConfigured')
@@ -420,8 +460,11 @@ function NumberStep({
             >
               <span className={styles.pathRadio} aria-hidden="true" />
               <span className={styles.pathBody}>
-                <span className={styles.pathTitle}>
-                  <bdi dir="ltr">{c.phoneNumber ?? c.phoneNumberId}</bdi>
+                <span className={`${styles.pathTitle} ${styles.candidateTitle}`}>
+                  {/* One piece, left to right: a 390 phone broke "+972 52-611-" from "0290". */}
+                  <bdi dir="ltr" className={styles.pathNumber} data-testid="candidate-number">
+                    {c.phoneNumber ?? c.phoneNumberId}
+                  </bdi>
                   {c.name ? <span className={styles.pathName}>{c.name}</span> : null}
                 </span>
                 <span className={styles.pathText}>

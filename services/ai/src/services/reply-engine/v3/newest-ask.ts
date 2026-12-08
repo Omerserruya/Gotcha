@@ -30,7 +30,8 @@ function stem(w: string): string {
 export function contentStems(text: string): Set<string> {
   const out = new Set<string>();
   for (const w of String(text ?? "").split(/[^\p{L}\p{N}"'״׳]+/u)) {
-    if (!w || STOP.has(w.toLowerCase())) continue;
+    // A question word with "ו" before it is still a question word ("ואיך", "ומה", 2026-12-08, dev demo ceb2f623).
+    if (!w || STOP.has(w.toLowerCase()) || /^ו[֐-׿]{2,}$/u.test(w) && STOP.has(w.slice(1))) continue;
     const s = stem(w);
     if (s.length >= 3 && !STOP.has(s)) out.add(s);
   }

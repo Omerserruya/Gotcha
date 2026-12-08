@@ -66,3 +66,20 @@ describe("the final reply and the hand-over agree", () => {
     expect(promiseAndHandover("Got it. Our team will be in touch today.", null, "x").handoff).toBe("promised_person");
   });
 });
+
+describe("★ present-tense passive is a promise too (2026-12-08, dev demo c105776f)", () => {
+  it("'הבירור מועבר לנציגה' becomes a real hand-over, the reply kept", () => {
+    const reply = "תודה, יש לי את מספר ההזמנה 3414 ואת השם רונית לוי. הבירור מועבר לנציגה כדי לשמור על פרטיותך.";
+    expect(promisesPersonV3(reply)).toBe(true);
+    expect(promiseAndHandover(reply, null, "LINE")).toEqual({ reply, handoff: "promised_person", changed: "promised_person" });
+  });
+  it("the other present forms, and one word between", () => {
+    for (const s of ["הפנייה מועברת לצוות.", "הפרטים מועברים לנציג להמשך טיפול.", "השאלות מועברות לנציגות.", "הבקשה מועברת עכשיו לנציגה.", "הבירור יועבר לנציגה."]) {
+      expect(promisesPersonV3(s), s).toBe(true);
+    }
+  });
+  it("an offer or a question stays an offer", () => {
+    expect(promisesPersonV3("אם תרצי, הבירור מועבר לנציגה.")).toBe(false);
+    expect(promisesPersonV3("שהבירור יועבר לנציגה?")).toBe(false);
+  });
+});

@@ -11,13 +11,15 @@ import { requiredTemplatesSchema } from '@/api/contracts/required-templates';
 import { embeddedSignupLaunchSchema } from '@/api/contracts/whatsapp-connect';
 import drawer from '@/design-system/styles/drawer.module.css';
 import messages from '@/i18n/messages/en/channels.json';
+import heMessages from '@/i18n/messages/he/channels.json';
 
 import styles from './Channels.module.css';
 
 /* Nothing here reaches Meta: the SDK is stubbed; inspect and connect are spies. */
 const inspectNumbers = vi.hoisted(() => vi.fn());
 const connectNumber = vi.hoisted(() => vi.fn());
-vi.mock('./whatsapp-actions', () => ({ inspectNumbers, connectNumber }));
+const resumeInspection = vi.hoisted(() => vi.fn());
+vi.mock('./whatsapp-actions', () => ({ inspectNumbers, connectNumber, resumeInspection }));
 /* The required templates' reads and writes are spies too: a submit is a real Meta write. */
 const required = vi.hoisted(() => ({
   requiredForConnected: vi.fn(),
@@ -51,8 +53,9 @@ const fresh = embeddedSignupLaunchSchema.parse({
   configId: 'cfg-new',
   inspectPath: 'new',
 });
-const show = (l: typeof launch | null = launch, n: typeof launch | null = fresh) =>
-  render(
+/** Drawn, and the resume read answered (nothing to resume unless a test says so). */
+const show = async (l: typeof launch | null = launch, n: typeof launch | null = fresh) => {
+  const drawn = render(
     <NextIntlClientProvider locale="en" messages={{ channels: messages }}>
       <ConnectWhatsApp
         launches={{ coexistence: l, newNumber: n }}
@@ -60,12 +63,17 @@ const show = (l: typeof launch | null = launch, n: typeof launch | null = fresh)
       />
     </NextIntlClientProvider>,
   );
+  await act(async () => {});
+  return drawn;
+};
 
 const login = vi.fn();
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   inspectNumbers.mockReset();
   connectNumber.mockReset();
+  resumeInspection.mockReset();
+  resumeInspection.mockResolvedValue(null);
   required.requiredForConnected.mockReset();
   required.saveRequiredTemplate.mockReset();
   required.requiredForConnected.mockResolvedValue(null);
@@ -122,7 +130,7 @@ function expectLeadsInAGappedColumn() {
 
 async function toNumbers(candidates: unknown[]) {
   inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates });
-  show();
+  await show();
   await userEvent.click(screen.getByTestId('continue-meta'));
   await act(async () => {
     login.mock.calls[0]![0]({ authResponse: { code: 'abc' } });
@@ -132,7 +140,7 @@ async function toNumbers(candidates: unknown[]) {
 
 describe('★★ 13c - one question before Meta', () => {
   it('step 1: two paths, "You’ll need", and nothing opened until Continue', async () => {
-    show();
+    await show();
     expect(
       screen.getByTestId('connect-steps').querySelector('[aria-current="step"]'),
     ).toHaveTextContent('Where it lives');
@@ -151,7 +159,7 @@ describe('★★ 13c - one question before Meta', () => {
   });
 
   it('Continue opens Meta with exactly the server’s config; the stepper moves to Meta', async () => {
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('continue-meta'));
     expect(login.mock.calls[0]![1]).toStrictEqual({
       config_id: 'cfg-1',
@@ -167,7 +175,7 @@ describe('★★ 13c - one question before Meta', () => {
 
   it('★ each choice launches with ITS parameters, and inspect follows its path (294adc0c)', async () => {
     inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates: [] });
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('path-new'));
     await userEvent.click(screen.getByTestId('continue-meta'));
     expect(login.mock.calls[0]![1].config_id).toBe('cfg-new');
@@ -180,7 +188,7 @@ describe('★★ 13c - one question before Meta', () => {
 
   it('the Business app choice inspects as business-app', async () => {
     inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates: [] });
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('continue-meta'));
     expect(login.mock.calls[0]![1].config_id).toBe('cfg-1');
     await act(async () => {
@@ -190,16 +198,16 @@ describe('★★ 13c - one question before Meta', () => {
     expect(inspectNumbers.mock.calls[0]![2]).toBe('business-app');
   });
 
-  it('not set up on the server: Continue is off, with why', () => {
+  it('not set up on the server: Continue is off, with why', async () => {
     const off = embeddedSignupLaunchSchema.parse({ ...launch, configured: false });
-    show(off, off);
+    await show(off, off);
     expect(screen.getByTestId('continue-meta')).toBeDisabled();
     expect(screen.getByTestId('continue-meta').getAttribute('title')).toMatch(/isn't set up/);
   });
 
   it('the window’s assets are believed from Meta only', async () => {
     inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates: [] });
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('continue-meta'));
     const post = (origin: string, waba: string) =>
       act(() => {
@@ -225,12 +233,132 @@ describe('★★ 13c - one question before Meta', () => {
   });
 
   it('closed without a code: back on step 1, nothing inspected - and SAID, never silent', async () => {
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('continue-meta'));
     act(() => login.mock.calls[0]![0]({ authResponse: null, status: 'unknown' }));
     expect(inspectNumbers).not.toHaveBeenCalled();
     expect(screen.getByTestId('path-business_app')).toBeInTheDocument();
     expect(screen.getByTestId('launcher-problem')).toHaveTextContent('You closed Meta');
+  });
+});
+
+describe('★★ a number is drawn in one piece (a 390 phone broke it mid-number, 07.12)', () => {
+  it('left to right, isolated, and never wrapped inside', async () => {
+    await toNumbers([candidate({ phoneNumber: '+972 52-611-0290' })]);
+    const number = screen.getByTestId('candidate-number');
+    expect(number.tagName).toBe('BDI');
+    expect(number).toHaveAttribute('dir', 'ltr');
+    expect(number).toHaveTextContent(/^\+972 52-611-0290$/);
+    expect(number.className).toContain(styles.pathNumber!);
+    // jsdom has no layout: the rule itself, read from the stylesheet (measured in Chromium at 390 and 360).
+    const css = readFileSync(
+      join(process.cwd(), 'src/features/channels/Channels.module.css'),
+      'utf8',
+    );
+    expect(/\.pathNumber \{([^}]*)\}/.exec(css)?.[1]).toMatch(/white-space:\s*nowrap/);
+    expect(/\.candidateTitle \{([^}]*)\}/.exec(css)?.[1]).toMatch(/flex-wrap:\s*wrap/);
+  });
+});
+
+describe('★★ a closed window resumes at number selection (Omer 07.12)', () => {
+  const resumedSession = (candidates: unknown[]) =>
+    resumeInspection.mockResolvedValue({ sessionId: 's-kept', candidates });
+  const current = () => screen.getByTestId('connect-steps').querySelector('[aria-current="step"]');
+
+  it('★★ a live session: straight to the numbers Meta returned, with no Meta window and no code spent', async () => {
+    resumedSession([
+      candidate({ phoneNumberId: 'p1' }),
+      candidate({ phoneNumberId: 'p2', phoneNumber: '+972 3 555 0000' }),
+    ]);
+    await show();
+    expect(resumeInspection).toHaveBeenCalledTimes(1);
+    expect(current()).toHaveTextContent('Number');
+    expect(screen.getByTestId('candidate-p2')).toBeInTheDocument();
+    expect(screen.queryByTestId('continue-meta')).toBeNull();
+    expect(login).not.toHaveBeenCalled();
+    expect(inspectNumbers).not.toHaveBeenCalled();
+  });
+
+  it('★★ Connect uses the kept session, as the window that made it would have', async () => {
+    connectNumber.mockResolvedValue({ ok: true, pendingAction: null });
+    resumedSession([candidate({ phoneNumberId: 'p1' })]);
+    await show();
+    await userEvent.click(screen.getByTestId('candidate-p1'));
+    await userEvent.click(screen.getByTestId('connect-number'));
+    expect(connectNumber).toHaveBeenCalledWith('s-kept', 'p1', undefined);
+    expect(await screen.findByTestId('connect-templates')).toBeInTheDocument();
+  });
+
+  it('★ until the read answers: a wait, and nothing can open Meta', async () => {
+    resumeInspection.mockReturnValue(new Promise(() => {}));
+    render(
+      <NextIntlClientProvider locale="en" messages={{ channels: messages }}>
+        <ConnectWhatsApp launches={{ coexistence: launch, newNumber: fresh }} closeHref="/x" />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByTestId('connect-resuming')).toBeInTheDocument();
+    expect(screen.queryByTestId('path-business_app')).toBeNull();
+    expect(screen.getByTestId('continue-meta')).toBeDisabled();
+  });
+
+  it('★ nothing to resume (404, 15 minutes passed, Meta unreadable): the normal start', async () => {
+    resumeInspection.mockResolvedValue(null);
+    await show();
+    expect(screen.getByTestId('path-business_app')).toBeInTheDocument();
+    expect(screen.getByTestId('continue-meta')).toBeEnabled();
+    expect(screen.queryByTestId('connect-resuming')).toBeNull();
+  });
+
+  it('★ Back from a resumed session: the start, and it stays there', async () => {
+    resumedSession([candidate({ phoneNumberId: 'p1' })]);
+    await show();
+    await userEvent.click(screen.getByTestId('connect-back'));
+    expect(screen.getByTestId('path-business_app')).toBeInTheDocument();
+    expect(current()).toHaveTextContent('Where');
+  });
+
+  it('★★ a fresh Meta window after Back: its own session, never the kept one', async () => {
+    connectNumber.mockResolvedValue({ ok: true, pendingAction: null });
+    resumedSession([candidate({ phoneNumberId: 'p1' })]);
+    inspectNumbers.mockResolvedValue({ sessionId: 's-new', candidates: [candidate({})] });
+    await show();
+    await userEvent.click(screen.getByTestId('connect-back'));
+    await userEvent.click(screen.getByTestId('continue-meta'));
+    await act(async () => {
+      login.mock.calls[0]![0]({ authResponse: { code: 'abc' } });
+    });
+    await userEvent.click(await screen.findByTestId('candidate-p1'));
+    await userEvent.click(screen.getByTestId('connect-number'));
+    expect(connectNumber).toHaveBeenCalledWith('s-new', 'p1', undefined);
+  });
+
+  it('★★ the session ran out (410): said plainly, and back to the start', async () => {
+    connectNumber.mockResolvedValue({ ok: false, message: 'expired' });
+    resumedSession([candidate({ phoneNumberId: 'p1' })]);
+    await show();
+    await userEvent.click(screen.getByTestId('candidate-p1'));
+    await userEvent.click(screen.getByTestId('connect-number'));
+    expect(await screen.findByTestId('connect-failure')).toHaveTextContent(
+      /^The connection expired\. Start it again in Meta\.$/,
+    );
+    expect(screen.getByTestId('path-business_app')).toBeInTheDocument();
+    expect(screen.getByTestId('continue-meta')).toBeEnabled();
+  });
+
+  it("★★ Hebrew: Omer's words for an expired session", async () => {
+    connectNumber.mockResolvedValue({ ok: false, message: 'expired' });
+    resumedSession([candidate({ phoneNumberId: 'p1' })]);
+    render(
+      <NextIntlClientProvider locale="he" messages={{ channels: heMessages }}>
+        <ConnectWhatsApp launches={{ coexistence: launch, newNumber: fresh }} closeHref="/x" />
+      </NextIntlClientProvider>,
+    );
+    await act(async () => {});
+    await userEvent.click(screen.getByTestId('candidate-p1'));
+    await userEvent.click(screen.getByTestId('connect-number'));
+    expect(await screen.findByTestId('connect-failure')).toHaveTextContent(
+      /^החיבור פג, צריך להתחיל שוב את החיבור במטא\.$/,
+    );
   });
 });
 
@@ -413,8 +541,8 @@ describe('★★ 13d - exactly one number per pass', () => {
 });
 
 describe('★★ a number with another provider is its own answer (Backend 06.12)', () => {
-  it('★ three answers, in order; the provider one says the number is shared, not moved', () => {
-    show();
+  it('★ three answers, in order; the provider one says the number is shared, not moved', async () => {
+    await show();
     const radios = screen.getAllByRole('radio');
     expect(radios.map((radio) => radio.dataset.testid)).toEqual([
       'path-business_app',
@@ -433,7 +561,7 @@ describe('★★ a number with another provider is its own answer (Backend 06.12
 
   it('★★ it opens Meta exactly as "Not on WhatsApp yet" does (the newNumber launch)', async () => {
     inspectNumbers.mockResolvedValue({ sessionId: 's1', candidates: [] });
-    show();
+    await show();
     await userEvent.click(screen.getByTestId('path-other_provider'));
     expect(screen.getByTestId('path-other_provider')).toHaveAttribute('aria-checked', 'true');
     await userEvent.click(screen.getByTestId('continue-meta'));
@@ -446,7 +574,7 @@ describe('★★ a number with another provider is its own answer (Backend 06.12
   });
 
   it('★ its "?" opens the help article in a new tab, beside the card (never inside its button)', async () => {
-    show();
+    await show();
     const help = screen.getByTestId('path-other_provider-help');
     expect(help).toHaveAttribute(
       'href',

@@ -24,6 +24,8 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }));
 /** The listeners `useRealtimeEvent` registered, so a frame can be delivered. */
 const listeners = vi.hoisted(() => new Map<string, ((event: RealtimeEvent) => void)[]>());
 const connection = vi.hoisted(() => ({ state: 'connected' as ConnectionState }));
+// The note has its own test (reconnecting-note.test.tsx); here it would need the catalogue.
+vi.mock('./ReconnectingNote', () => ({ ReconnectingNote: () => null }));
 vi.mock('@/realtime/realtime-provider', () => ({
   useRealtimeEvent: (type: RealtimeEventType, listener: (event: RealtimeEvent) => void) => {
     // One call site per type in ListLive: a re-render replaces, it does not add.

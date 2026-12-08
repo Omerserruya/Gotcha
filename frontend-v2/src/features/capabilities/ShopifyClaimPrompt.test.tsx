@@ -316,3 +316,33 @@ describe('★★ the prompt is on the pages, not only in this file', () => {
     );
   });
 });
+
+describe('★★ started from a refusal (onboarding attached it by itself, Omer 07.12)', () => {
+  const drawRefused = (
+    reason: 'expired' | 'custom_app_for_another_workspace' | 'replace_required',
+  ) =>
+    render(
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ capabilities: messages, billing: billingMessages }}
+      >
+        <ShopifyClaimPrompt pending={pending()} refused={reason} />
+      </NextIntlClientProvider>,
+    );
+
+  it('★★ its sentence, and never "Connect <shop>?"', () => {
+    drawRefused('custom_app_for_another_workspace');
+    expect(screen.getByTestId('shopify-claim-problem')).toHaveAttribute(
+      'data-reason',
+      'custom_app_for_another_workspace',
+    );
+    expect(screen.queryByTestId('shopify-claim-go')).toBeNull();
+    expect(claimShopifyInstall).not.toHaveBeenCalled();
+  });
+
+  it("★ a replace: Omer's question, open", () => {
+    drawRefused('replace_required');
+    expect(screen.getByTestId('shopify-replace-dialog')).toBeInTheDocument();
+    expect(claimShopifyInstall).not.toHaveBeenCalled();
+  });
+});

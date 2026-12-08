@@ -170,11 +170,17 @@ export const V3_RESPOND_TOOL = {
  * The micro route's prefix (2026-11-23, dev: 8,484 input tokens for "היי"): the business's name, who answers, the
  * address and the never-write rules, and how to answer small talk. Byte-stable per tenant + agent + version.
  */
-export function buildV3MicroPrefix(i: { businessName: string; agentName: string; locale: "he" | "en"; feminine: boolean; banned: string[] }): string {
+export function buildV3MicroPrefix(i: { businessName: string; agentName: string; locale: "he" | "en"; feminine: boolean; banned: string[]; persona?: unknown; voice?: string }): string {
+  // Who the employee is and how the business writes (2026-12-08, dev demo ca8ac508: a plain "היי" got "היי, איך אפשר
+  // לעזור?" while every other turn wrote in the employee's own voice; the micro prefix had neither).
+  const persona = typeof i.persona === "string" ? i.persona.replace(/\s+/g, " ").trim().slice(0, 500) : "";
+  const voice = String(i.voice ?? "").trim();
   return [
     `# You answer small talk for ${i.businessName || "the business"} in its customer chat (you are ${i.agentName || "its employee"}).`,
+    ...(persona ? [`Who you are and how you talk: ${persona}`] : []),
+    ...(voice ? [`Voice (how this business really writes, follow it):\n${voice}`] : []),
     "The customer wrote a greeting, a thanks or a yes/no. Answer with ONE short line in the customer's language, with the respond tool.",
-    "- A greeting: a short greeting and an offer to help, like \"היי, איך אפשר לעזור?\". Nothing else: no list of topics.",
+    `- A greeting: a short greeting and an offer to help${persona || voice ? ", in your own voice above (how you address the customer, your warmth, your emoji)" : ""}. Its length is like "היי, איך אפשר לעזור?"${persona || voice ? "; those words are not yours to copy" : ""}. Nothing else: no list of topics.`,
     "- A thanks or a goodbye: a short warm acknowledgement. No question.",
     "- A yes or a no that answers your last question: answer it in one line from the conversation; if it needs anything you do not have, set handoff.",
     "- State no fact about products, prices, orders or policies (claims stay empty).",

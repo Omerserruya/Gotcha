@@ -229,10 +229,10 @@ export const STUDIO_SECTIONS: readonly NavigationChild[] = [
     permission: PERMISSIONS.ai.employees.read,
   },
   {
-    /* Daily learning (Omer, 29.11): what GOTCHA learned each night, with undo. */
-    id: 'learning',
-    labelKey: 'studio.learning',
-    href: '/studio/learning',
+    /* Products (Omer 07.12): the store's product copy GOTCHA keeps, read like knowledge. */
+    id: 'products',
+    labelKey: 'studio.products',
+    href: '/studio/products',
     permission: PERMISSIONS.ai.knowledge.read,
   },
   {
@@ -422,6 +422,16 @@ export const CONSOLE_SECTIONS: readonly NavigationChild[] = [
 ];
 
 /**
+ * Routes with no menu entry that keep their own permission. Without this one
+ * the nearest entry (Studio, ai:employees:read) would decide them.
+ *
+ * - /studio/learning: the days GOTCHA learned, with undo. Since 08.12 (Omer)
+ *   it is reached from its row on Knowledge and from Home, not from the menu.
+ */
+const UNLISTED_ROUTES: readonly { readonly href: string; readonly permission: PermissionString }[] =
+  [{ href: '/studio/learning', permission: PERMISSIONS.ai.knowledge.read }];
+
+/**
  * ★★ THE KEY A PAGE NEEDS, BY ITS PATH - the rail's own gate, applied to a typed URL (dev 06.12:
  *   an AGENT opened /settings/channels and /studio/knowledge by URL; the rail hid both, the pages
  *   drew "could not load" over a 403).
@@ -443,6 +453,7 @@ export function permissionForPath(pathname: string): PermissionString | undefine
     add(item, item.children ?? []);
   }
   entries.push({ href: SETTINGS_NAVIGATION.href, permission: SETTINGS_NAVIGATION.permission });
+  for (const route of UNLISTED_ROUTES) entries.push(route);
   add(SETTINGS_NAVIGATION, SETTINGS_SECTIONS);
   const match = entries
     .filter((entry) => under(pathname, entry.href))

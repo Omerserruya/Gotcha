@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  STUDIO_SECTIONS,
   isCurrentHrefChild,
   permissionForPath,
   PRIMARY_NAVIGATION,
@@ -72,6 +73,9 @@ describe('★★ the key a page needs by its path - the rail’s gate for a type
     expect(permissionForPath('/settings/channels')).toBe('channels:manage:read');
     expect(permissionForPath('/studio/knowledge')).toBe('ai:knowledge:read');
     expect(permissionForPath('/studio/knowledge/doc-1')).toBe('ai:knowledge:read');
+    // No menu entry since 08.12, and still read through knowledge, not Studio's employees permission.
+    expect(permissionForPath('/studio/learning')).toBe('ai:knowledge:read');
+    expect(STUDIO_SECTIONS.map((section) => section.id)).not.toContain('learning');
   });
 
   it('★ every destination the rail names, by itself and below it: the rail’s own key', () => {

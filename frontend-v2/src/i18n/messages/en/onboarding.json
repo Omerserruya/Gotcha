@@ -345,7 +345,11 @@
         "store_firewall_challenge": "{name}: the store's firewall stopped GOTCHA before the keys were checked. Here's how to let it through."
       }
     },
-    "shopifyCoreFirst": "Connecting a Shopify store needs an active GOTCHA Core plan first. Continue without it, and connect Shopify once GOTCHA Core is active."
+    "shopifyCoreFirst": "Connecting a Shopify store needs an active GOTCHA Core plan first. Continue without it, and connect Shopify once GOTCHA Core is active.",
+    "attach": {
+      "working": "Connecting {shop} to this workspace…",
+      "done": "{shop} is connected. On to channels…"
+    }
   },
   "channels": {
     "headline": "Where your customers write.",
@@ -603,8 +607,6 @@
       "failed": "We couldn't go live, and nothing changed. You can try again.",
       "no_admin": "This account has no active admin right now, so nothing went live. Please contact us."
     },
-    "live": "{name} is live.",
-    "reachLive": "Answering here",
     "reachWaiting": "Waiting for install",
     "orders": "{name} can look up orders {inPlatform}.",
     "warn": {
@@ -617,7 +619,12 @@
     "finish": "Done, to Home",
     "nameHintLive": "This is the name customers see today. Changing it here renames it.",
     "ready": "Everything is ready. {name} starts answering as soon as payment clears.",
-    "toPayment": "Go to payment"
+    "toPayment": "Go to payment",
+    "celebrate": {
+      "title": "Your employee is starting work",
+      "body": "From now on it answers customers by itself on the channels you connected:",
+      "stop": "Want to stop it? You can switch it off any time <link>in Automations</link>."
+    }
   },
   "facts": {
     "title": "Did we get it right?",

@@ -12,6 +12,8 @@
  *   POST   /inspect                   Phase 3 pre-flight: what does this
  *                                     customer actually have, and which flow
  *                                     would run
+ *   GET    /inspect/current           the caller's own live inspection, to resume
+ *                                     (404 SESSION_NOT_FOUND when none)
  *   POST   /connect                   inspect -> decide -> onboard, ONE number
  *   POST   /numbers/:id/resume        supply what the customer was asked for
  *   POST   /numbers/:id/refresh       re-read health from Meta
@@ -51,6 +53,7 @@ import { wabaOfToken } from "../services/whatsapp/waba-of-token";
 import {
   startSignupSession,
   readSignupSession,
+  readCurrentSignupSession,
 } from "../services/whatsapp/signup-session";
 import {
   buildHealthReport,
@@ -280,89 +283,143 @@ router.post(
     // the first learned about it only as an unexplained failure on Connect.
     const sessionId = await startSignupSession(
       req.tenantId!,
-      { accessToken, path, businessPortfolioId, wabaIds },
+      { accessToken, path, businessPortfolioId, wabaIds, userId: req.user?.userId ?? undefined },
       req.user?.userId,
     );
 
-    const known = await prisma.whatsAppNumber.findMany({
-      select: { phoneNumberId: true, tenantId: true },
-    });
-
     try {
-      const inspection = await inspectMetaAssets({
-        client: new MetaWhatsAppClient({ accessToken }),
-        appId: META_APP_ID,
-        appSecret: META_APP_SECRET,
-        ourAppId: META_APP_ID,
-        knownNumbers: new Map(known.map((n) => [n.phoneNumberId, n.tenantId])),
-        tenantId: req.tenantId!,
-        hints: { businessPortfolioId, wabaIds },
-        includeHealth: true,
-      });
-
-      // One decision per number, so the UI can label each candidate with what
-      // would actually happen to it before the customer commits.
-      const candidates = inspection.numbers.map((n) => {
-        const decision = selectFlow({ inspection, targetPhoneNumberId: n.phoneNumberId });
-        return {
-          phoneNumberId: n.phoneNumberId,
-          phoneNumber: n.displayPhoneNumber,
-          name: n.verifiedName,
-          usesBusinessApp: n.isOnBizApp,
-          alreadyConnectedHere: n.connectedToThisTenant,
-          scenario: decision.scenario,
-          message: decision.customerMessage,
-          customerAction: decision.customerAction,
-          blockers: decision.blockers,
-          ...(decision.migrationOffer ? { migrationOffer: decision.migrationOffer } : {}),
-          ...(n.isOnBizApp ? { businessAppOptions: businessAppOptions() } : {}),
-        };
-      });
-
-      // Verification trail for dev runs. Logs only IDs and counts, never the
-      // token and never customer message content, so it is safe to leave on.
-      // `[wa-verify]` is greppable in `docker compose logs auth`.
-      console.log(
-        `[wa-verify] inspect tenant=${req.tenantId} path=${path} ` +
-          `business_id=${businessPortfolioId || "-"} waba_ids=${(wabaIds || []).join(",") || "-"} ` +
-          `candidates=${candidates.length} ` +
-          `granted=${inspection.grantedScopes.join("|") || "-"} ` +
-          `missing=${inspection.missingPermissions.join("|") || "-"} ` +
-          `degraded=${inspection.degraded}`,
-      );
-
-      // What to tell the customer when this flow yielded nothing usable.
-      // Computed server-side so the UI cannot drift from the rule, and so the
-      // logic stays unit-tested rather than living in a component.
-      const outcome = evaluatePathOutcome(path, candidates);
-
-      return res.json({
-        data: {
-          /** Opaque handle to the server-held token. Not a credential. */
-          sessionId,
-          path,
-          outcome,
-          candidates,
-          // Surfaced so the UI can say what it could NOT check, rather than
-          // silently reporting a narrower view as complete.
-          degraded: inspection.degraded,
-          degradedReasons: inspection.degradedReasons,
-          missingPermissions: inspection.missingPermissions,
-          portfolios: inspection.portfolios,
-          inspectedAt: inspection.inspectedAt,
-        },
-      });
+      const view = await inspectView({ tenantId: req.tenantId!, accessToken, path, businessPortfolioId, wabaIds });
+      return res.json({ data: { sessionId, ...view } });
     } catch (err: any) {
       // debug_token failing is the one unrecoverable case: we do not know what
       // the token can do, so every later call would be a guess.
       console.error("[wa-numbers] inspect failed:", err?.message);
-      return res.status(502).json({
-        error: "We could not read your WhatsApp setup from Meta. Try connecting again.",
-        code: "META_UNREADABLE",
-      });
+      return res.status(502).json(META_UNREADABLE);
     }
   },
 );
+
+/**
+ * The caller's own in-flight inspection, for resuming the connect screen after a reload (2026-12-07).
+ *
+ * Reads the PERSON's "current" pointer and the session it names, then inspects again with the
+ * server-held token, so the answer is the same InspectResponse /inspect gave (sessionId plus candidates),
+ * with each number's state as it is now (a number connected since shows alreadyConnectedHere).
+ * Read-only: no code is spent, nothing is written, and the session's 15-minute expiry is not extended.
+ *
+ * 404 SESSION_NOT_FOUND when there is nothing to resume: no pointer, an expired or replaced session,
+ * another person's or another workspace's. No user on the request is also 404: the tenant-wide pointer
+ * fallback is never read here, because it is not this person's. The token is never in the response.
+ */
+router.get(
+  "/inspect/current",
+  authenticate,
+  resolveTenant,
+  requirePermission("channels:manage:update"),
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    const current = await readCurrentSignupSession(req.tenantId!, req.user?.userId);
+    if (!current) {
+      return res.status(404).json({ error: "There is no WhatsApp connection in progress.", code: "SESSION_NOT_FOUND" });
+    }
+    const { sessionId, session } = current;
+    try {
+      const view = await inspectView({
+        tenantId: req.tenantId!,
+        accessToken: session.accessToken,
+        path: session.path === "business-app" ? "business-app" : "new",
+        businessPortfolioId: session.businessPortfolioId,
+        wabaIds: session.wabaIds,
+      });
+      return res.json({ data: { sessionId, ...view } });
+    } catch (err: any) {
+      console.error("[wa-numbers] inspect current failed:", err?.message);
+      return res.status(502).json(META_UNREADABLE);
+    }
+  },
+);
+
+const META_UNREADABLE = {
+  error: "We could not read your WhatsApp setup from Meta. Try connecting again.",
+  code: "META_UNREADABLE",
+} as const;
+
+/**
+ * What a token can see, as the InspectResponse body without the sessionId. Shared by /inspect and
+ * /inspect/current. Logs ids and counts only, never the token.
+ */
+async function inspectView(input: {
+  tenantId: string;
+  accessToken: string;
+  path: "new" | "business-app";
+  businessPortfolioId?: string;
+  wabaIds?: string[];
+}) {
+  const { tenantId, accessToken, path, businessPortfolioId, wabaIds } = input;
+  const known = await prisma.whatsAppNumber.findMany({
+    select: { phoneNumberId: true, tenantId: true },
+  });
+
+  const inspection = await inspectMetaAssets({
+    client: new MetaWhatsAppClient({ accessToken }),
+    appId: META_APP_ID,
+    appSecret: META_APP_SECRET,
+    ourAppId: META_APP_ID,
+    knownNumbers: new Map(known.map((n) => [n.phoneNumberId, n.tenantId])),
+    tenantId,
+    hints: { businessPortfolioId, wabaIds },
+    includeHealth: true,
+  });
+
+  // One decision per number, so the UI can label each candidate with what
+  // would actually happen to it before the customer commits.
+  const candidates = inspection.numbers.map((n) => {
+    const decision = selectFlow({ inspection, targetPhoneNumberId: n.phoneNumberId });
+    return {
+      phoneNumberId: n.phoneNumberId,
+      phoneNumber: n.displayPhoneNumber,
+      name: n.verifiedName,
+      usesBusinessApp: n.isOnBizApp,
+      alreadyConnectedHere: n.connectedToThisTenant,
+      scenario: decision.scenario,
+      message: decision.customerMessage,
+      customerAction: decision.customerAction,
+      blockers: decision.blockers,
+      ...(decision.migrationOffer ? { migrationOffer: decision.migrationOffer } : {}),
+      ...(n.isOnBizApp ? { businessAppOptions: businessAppOptions() } : {}),
+    };
+  });
+
+  // Verification trail for dev runs. Logs only IDs and counts, never the
+  // token and never customer message content, so it is safe to leave on.
+  // `[wa-verify]` is greppable in `docker compose logs auth`.
+  console.log(
+    `[wa-verify] inspect tenant=${tenantId} path=${path} ` +
+      `business_id=${businessPortfolioId || "-"} waba_ids=${(wabaIds || []).join(",") || "-"} ` +
+      `candidates=${candidates.length} ` +
+      `granted=${inspection.grantedScopes.join("|") || "-"} ` +
+      `missing=${inspection.missingPermissions.join("|") || "-"} ` +
+      `degraded=${inspection.degraded}`,
+  );
+
+  // What to tell the customer when this flow yielded nothing usable.
+  // Computed server-side so the UI cannot drift from the rule, and so the
+  // logic stays unit-tested rather than living in a component.
+  const outcome = evaluatePathOutcome(path, candidates);
+
+  return {
+    path,
+    outcome,
+    candidates,
+    // Surfaced so the UI can say what it could NOT check, rather than
+    // silently reporting a narrower view as complete.
+    degraded: inspection.degraded,
+    degradedReasons: inspection.degradedReasons,
+    missingPermissions: inspection.missingPermissions,
+    portfolios: inspection.portfolios,
+    inspectedAt: inspection.inspectedAt,
+  };
+}
 
 // ─── Connect ONE number ──────────────────────────────────────
 
