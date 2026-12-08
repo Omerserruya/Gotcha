@@ -1151,6 +1151,11 @@ const SEARCH_FILLER = new Set(["היי", "הי", "שלום", "אהלן", "אני
   // Question words name no product (2026-11-25, Tehila: "מה לגבי סוליקה בנדנה גינס?" searched "מה לגבי סוליקה בנדנה" and
   // lost "גינס" to the four-word cap).
   "מה", "לגבי", "האם", "איזה", "איזו", "אילו", "כמה", "עולה", "עולים", "גם", "עוד", "קצת", "בעצם", "what", "about", "is", "there", "any",
+  // Asking to be told or shown names no product either (2026-12-08, dev demo c30a0451: "ספרי לי על Astra טייץ v עם פס
+  // סיליקון" searched "ספרי לי Astra טייץ", the four-word cap took "פס סיליקון", and the shorter title's card came).
+  // Not "ספר" alone: it is also a book.
+  "ספרי", "ספרו", "תספרי", "תספר", "תספרו", "לי", "לנו", "הראי", "הראה", "הראו", "תראי", "תראה", "תראו", "אשמח", "לשמוע", "לדעת",
+  "tell", "me", "show", "us",
   "hi", "hello", "i", "am", "looking", "for", "want", "need", "do", "you", "have", "please", "the", "a"]);
 /** A how-to or video ask, for the link fallback. */
 const HOWTO_LINK_ASK = /(?<![\u0590-\u05FF])[וה]?(?:סרטון|סרטונים|הדרכה|מדריך|קישור|לינק)(?![\u0590-\u05FF])|\b(?:video|tutorial|guide|link)\b/iu;
