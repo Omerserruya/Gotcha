@@ -114,3 +114,19 @@ describe("copiedProducts: the copy answers what it can, the rest is read live", 
     expect(r.products.get("8")).toMatchObject({ handle: "x" });
   });
 });
+
+describe("Shopify's \"Default Title\" variant (a product with no options)", () => {
+  it("is kept untitled at write time (its inventory item still maps stock events), and never shown", () => {
+    const c = productCopy({ id: 9, title: "Mug", status: "active", variants: [{ id: 91, title: "Default Title", price: "40.00", compare_at_price: "50.00", inventory_quantity: 2, inventory_item_id: 777 }] }, "ILS");
+    expect(c.variants).toEqual([expect.objectContaining({ id: "91", title: null, inventoryItemId: "777" })]);
+    expect(c).toMatchObject({ regularPrice: "50.00", salePrice: "40.00" });
+    const r = row({ productId: "9", title: "Mug", permalink: "https://a.example/products/mug", variants: c.variants });
+    expect(copyAsShopifyProduct(r, NOW).variants).toEqual([]);
+    expect(copyAsWooProduct(r, NOW).type).toBe("simple");
+    expect(JSON.stringify(copyAsShopifyProduct(r, NOW))).not.toContain("Default Title");
+  });
+  it("a product with options keeps a variant that happens to be titled so", () => {
+    const c = productCopy({ id: 8, title: "Cap", status: "active", variants: [{ id: 81, title: "Default Title", price: "1" }, { id: 82, title: "Red", price: "1" }] }, null);
+    expect(c.variants.map((v) => v.title)).toEqual(["Default Title", "Red"]);
+  });
+});
