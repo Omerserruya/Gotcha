@@ -4,7 +4,12 @@ import express from "express";
 import request from "supertest";
 import crypto from "crypto";
 
-vi.mock("@chatcenter/shared", async (orig) => ({ ...((await orig()) as any), getInternalServiceKey: () => "internal-key" }));
+const X = vi.hoisted(() => ({ cross: false }));
+vi.mock("@chatcenter/shared", async (orig) => ({
+  ...((await orig()) as any),
+  getInternalServiceKey: () => "internal-key",
+  withCrossTenantAccess: async (fn: any) => { X.cross = true; try { return await fn(); } finally { X.cross = false; } },
+}));
 import { wooProductWebhookRouter, wooWebhookKeyHash, verifyWooSignature } from "../routes/woo-product-webhook";
 
 const KEY_A = "a".repeat(43);
@@ -16,6 +21,8 @@ const stores: Record<string, { tenantId: string; secret: string }> = {
 const db = () => ({
   tenantIntegration: {
     findFirst: vi.fn(async (q: any) => {
+      // As the tenant guard: a query without a tenant id only inside cross-tenant access (dev 2026-12-08).
+      if (!X.cross) throw new Error("[TenantGuard] TenantIntegration.findFirst blocked");
       const s = q.where.status === "CONNECTED" && q.where.integration.slug === "woocommerce" ? stores[q.where.config.equals] : null;
       return s ? { tenantId: s.tenantId, credentials: { productWebhookSecret: s.secret } } : null;
     }),
@@ -88,5 +95,16 @@ describe("★ WooCommerce product webhook", () => {
     expect(verifyWooSignature(Buffer.from("{}"), "short", "s")).toBe(false);
     expect(verifyWooSignature(undefined, "x", "s")).toBe(false);
     expect(wooWebhookKeyHash("k")).toBe(crypto.createHash("sha256").update("woo-products:k").digest("hex"));
+  });
+
+  it("a failure before verification is a 500 (Woo retries), never a 200", async () => {
+    const f = vi.fn() as any;
+    const a = express();
+    a.use("/api/webhook", express.json({ verify: (req: any, _res, buf) => { req.rawBody = buf; } }));
+    a.use("/api/webhook", wooProductWebhookRouter({ db: { tenantIntegration: { findFirst: async () => { throw new Error("db down"); } } }, fetch: f, decrypt: (c: any) => c }));
+    const raw = JSON.stringify({ id: 1 });
+    const r = await request(a).post(`/api/webhook/integrations/woocommerce/${KEY_A}`).set("content-type", "application/json").set("x-wc-webhook-signature", sign(raw, "secret-A")).send(raw);
+    expect(r.status).toBe(500);
+    expect(f).not.toHaveBeenCalled();
   });
 });

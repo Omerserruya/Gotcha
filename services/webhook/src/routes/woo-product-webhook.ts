@@ -11,7 +11,7 @@
  */
 import crypto from "crypto";
 import { Router, type Request, type Response } from "express";
-import { prisma, getInternalServiceKey, decryptCredentials } from "@chatcenter/shared";
+import { prisma, getInternalServiceKey, decryptCredentials, withCrossTenantAccess } from "@chatcenter/shared";
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://ai:4006";
 export const wooWebhookKeyHash = (key: string) => crypto.createHash("sha256").update(`woo-products:${key}`).digest("hex");
@@ -37,10 +37,12 @@ export function wooProductWebhookRouter(deps: WooProductWebhookDeps = {}) {
     if (!/^[A-Za-z0-9_-]{30,80}$/.test(key)) { res.status(410).json({ error: "gone" }); return; }
     try {
       const db = deps.db ?? prisma;
-      const row = await db.tenantIntegration.findFirst({
+      // The key names the store, so the lookup is across tenants by design (dev 2026-12-08: the tenant guard refused
+      // it unwrapped); only the store whose key hash matches is read, and its own secret then verifies the body.
+      const row: any = await withCrossTenantAccess(() => db.tenantIntegration.findFirst({
         where: { status: "CONNECTED", integration: { slug: "woocommerce" }, config: { path: ["productWebhooks", "keyHash"], equals: wooWebhookKeyHash(key) } },
         select: { tenantId: true, credentials: true },
-      });
+      }));
       if (!row) { res.status(410).json({ error: "gone" }); return; }
       const creds = typeof row.credentials === "string" ? (deps.decrypt ?? decryptCredentials)(row.credentials) : row.credentials;
       if (!verifyWooSignature((req as any).rawBody, signature, String(creds?.productWebhookSecret ?? ""))) {
@@ -60,7 +62,8 @@ export function wooProductWebhookRouter(deps: WooProductWebhookDeps = {}) {
       if (!r.ok) console.warn(`[woo-product-webhook] ai answered ${r.status} for tenant=${row.tenantId} topic=${topic}`);
     } catch (e: any) {
       console.warn(`[woo-product-webhook] not forwarded: ${String(e?.message ?? e).slice(0, 160)}`);
-      if (!res.headersSent) res.status(200).json({ ok: true });
+      // Not verified yet: never a 200 (Woo retries a 5xx later).
+      if (!res.headersSent) res.status(500).json({ error: "failed" });
     }
   });
   return router;

@@ -1070,9 +1070,16 @@ export function kickIndexBuild(tenantId: string, storeKey: string, read: () => P
 
 // ── Answers from the copy (2026-12-07, Omer) ────────────────────────────
 
-/** The switch: the employee's product answers (price, stock, promotions) from the copy. Off unless PRODUCT_COPY_ANSWERS is on. */
-export function productCopyAnswersOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_COPY_ANSWERS ?? "").trim());
+/**
+ * The switch: the employee's product answers (price, stock, promotions) from the copy. PRODUCT_COPY_ANSWERS: "on" for
+ * every tenant; a comma-separated list of tenant ids for those tenants only (a check on one tenant first); unset or
+ * anything else, off.
+ */
+export function productCopyAnswersOn(tenantId?: string | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = String(env.PRODUCT_COPY_ANSWERS ?? "").trim();
+  if (/^(on|true|1|yes)$/i.test(v)) return true;
+  if (!v || !tenantId) return false;
+  return v.split(",").map((x) => x.trim()).filter(Boolean).includes(String(tenantId));
 }
 /** A row older than this (no sync and no webhook confirmed it) is read live instead: PRODUCT_COPY_FRESH_MS, 6 hours. */
 export function copyFreshMs(env: NodeJS.ProcessEnv = process.env): number {
