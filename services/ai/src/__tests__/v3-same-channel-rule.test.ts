@@ -201,3 +201,28 @@ describe("★ respond.answered (dev 3x of 96ed47c98: the regex gates lose to par
   });
 });
 
+describe("★ the model's own missing_fact hand-over is not dropped after a resolve round (dev g4b of 05f8d8610)", () => {
+  const G4B = "לא מצוין כאן אם יש משלוחים לחו״ל.";
+  it("the exact text is only not known", () => {
+    expect(onlyNotKnown(G4B)).toBe(true);
+  });
+  it("★ through the engine: hand-over kept, the line alone", async () => {
+    (H as any).rules = [];
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: G4B, handoff: "missing_fact: האם העסק שולח לחו״ל לא מצוין במקורות הזמינים" }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.handoff).toBeTruthy();
+    expect(String(r.reply ?? "")).not.toContain("לא מצוין");
+    expect(r.trace?.resolveRound?.handoffDropped).toBeUndefined();
+  });
+  it("a real answer beside the model's non-binding hand-over is still kept as the answer (the drop's purpose)", async () => {
+    (H as any).rules = [];
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: "יש משלוח עד הבית בכל הארץ תוך שלושה ימים.", handoff: "missing_fact: abroad not stated" }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(r.trace?.onlyNotKnownHandoff).toBeUndefined();
+  });
+});
+

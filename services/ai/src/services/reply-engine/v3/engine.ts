@@ -2590,7 +2590,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         // The draft's own words when a gate emptied the reply; a question asking again for what she gave is left out.
         let answer = String(reply ?? "").trim() || String(draft2.reply ?? "").trim();
         if ((trace as any).reaskedGiven) answer = (answer.match(/(?:https?:\/\/\S+|[^.!?？\n]|(?<=\d)\.(?=\d))+[.!?？]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !/[?？]/.test(x)).join(" ").trim();
-        if (!allowedHandoffReason(String(handoff), trace as any) && answer.split(/\s+/).filter(Boolean).length >= 3) {
+        // An "answer" that only says what was asked is not known (onlyNotKnown, or the model's own answered "no") with no
+        // real claim is no answer: the hand-over stands, the line alone (2026-12-08, dev g4b of 05f8d8610: the model's own
+        // missing_fact hand-over was dropped here and "לא מצוין כאן אם יש משלוחים לחו״ל." went out alone).
+        const noAnswer = !realClaims(draft2.claims).length && (onlyNotKnown(answer) || (draft2 as any).answered === "no") && !smallTalk(incoming);
+        if (noAnswer) (trace as any).onlyNotKnownHandoff = true;
+        if (!noAnswer && !allowedHandoffReason(String(handoff), trace as any) && answer.split(/\s+/).filter(Boolean).length >= 3) {
           (trace as any).resolveRound.handoffDropped = String(handoff).slice(0, 200);
           handoff = null;
           reply = answer;
