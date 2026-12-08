@@ -45,3 +45,18 @@ describe("★ hybrid ranking: the product named comes first, the longer similar 
     expect(r!.slice(0, 2).map((x) => x.productId)).toEqual(["2219", "2145"]);
   });
 });
+
+describe("★ title words the query cleaning drops are not required (2026-12-08, dev demo 1428/1476)", () => {
+  it("'Astra טייץ v עם פס סיליקון' is exact for its own name, with or without the dropped words", () => {
+    expect(exactTitleHit("Astra טייץ v עם פס סיליקון", "Astra טייץ פס סיליקון")).toBe(true);
+    expect(exactTitleHit("Astra טייץ v עם פס סיליקון", "כמה עולה Astra טייץ v עם פס סיליקון? יש עליו מבצע?")).toBe(true);
+    expect(exactTitleHit("Astra טייץ v עם פס סיליקון", "Astra טייץ סיליקון")).toBe(false);
+  });
+  it("the named product ranks first, ahead of the shorter title it contains", async () => {
+    const rows = [row("1476", "Astra טייץ סיליקון", ["טייצים"]), row("1428", "Astra טייץ v עם פס סיליקון", ["טייצים"]), row("1545", "Astra חזיית ספורט", ["חזיות"])];
+    _setProductIndexDeps({ db: { list: async () => rows, hashes: async () => [], upsert: async () => {}, updateSnapshots: async () => {}, remove: async () => 0 } as any, embed: async () => { throw new Error("no embedding in tests"); } });
+    const r = await hybridProductSearch({ tenantId: "t9", storeKey: "s9", query: "Astra טייץ פס סיליקון", keywordIds: [], limit: 5 });
+    expect(r!.slice(0, 2).map((x) => `${x.productId}${x.exact ? "*" : ""}`)).toEqual(["1428*", "1476*"]);
+  });
+});
+
