@@ -497,7 +497,7 @@
     "storeOnly": "The copy from {store}",
     "updated": "Last updated {when}",
     "neverUpdated": "The copy hasn't been updated yet.",
-    "liveNote": "Price and stock here are the copy's. When a customer asks, GOTCHA checks them in the store at that moment.",
+    "liveNote": "Price and stock update from the store as soon as something changes, and GOTCHA answers customers from here.",
     "listLabel": "Products",
     "untitled": "Unnamed product",
     "noPrice": "No price",
@@ -540,6 +540,14 @@
     "unread": {
       "failed": "We couldn't read the products just now. You can reload the page.",
       "forbidden": "Your role can't see the products."
+    },
+    "price": {
+      "sale": "Sale price",
+      "was": "instead of"
+    },
+    "variants": {
+      "count": "{count, plural, one {One variant} other {# variants}}",
+      "untitled": "Unnamed variant"
     }
   }
 }

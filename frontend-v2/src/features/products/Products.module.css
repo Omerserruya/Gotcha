@@ -97,7 +97,7 @@
   .row {
     display: grid;
     /* Price and stock in fixed columns, so the prices line up row under row. */
-    grid-template-columns: minmax(0, 1fr) 120px 112px;
+    grid-template-columns: minmax(0, 1fr) minmax(120px, max-content) 112px;
     gap: var(--space-12);
     align-items: center;
     padding: var(--space-12) var(--space-16);
@@ -109,9 +109,79 @@
 
   .name {
     display: flex;
+    gap: var(--space-12);
+    align-items: flex-start;
+    min-inline-size: 0;
+  }
+
+  .nameText {
+    display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: 2px;
     min-inline-size: 0;
+  }
+
+  /* The store's image, small; the same box stays empty on a row without one. */
+  .thumb {
+    display: block;
+    flex: none;
+    inline-size: 40px;
+    block-size: 40px;
+    border-radius: 8px;
+    background-color: var(--panel-inset);
+    object-fit: cover;
+  }
+
+  .salePrice {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .wasPrice {
+    margin-inline-start: 6px;
+    font-size: 12px;
+    color: var(--text-subtle);
+  }
+
+  .variants {
+    margin-block-start: 4px;
+  }
+
+  .variantsToggle {
+    inline-size: fit-content;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .variantsToggle:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .variantList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background-color: var(--panel-well);
+    list-style: none;
+  }
+
+  /* Fixed price and stock columns: each variant is its own grid, and the prices must line up. */
+  .variant {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px 96px;
+    gap: var(--space-10);
+    align-items: center;
+    font-size: 12.5px;
+  }
+
+  .variantTitle {
+    overflow-wrap: anywhere;
+    color: var(--text-primary);
   }
 
   .title {
@@ -167,6 +237,16 @@
     }
 
     .name {
+      grid-column: 1 / -1;
+    }
+
+    /* A variant: its name on a line of its own, then price and stock. */
+    .variant {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 4px;
+    }
+
+    .variantTitle {
       grid-column: 1 / -1;
     }
   }

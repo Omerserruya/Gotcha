@@ -86,10 +86,40 @@ describe('★★ the products read', () => {
       id: 'p2',
       title: 'x',
       price: '10',
+      regularPrice: null,
+      salePrice: null,
+      saleTo: null,
+      imageUrl: null,
+      variants: [],
       currency: null,
       inStock: null,
       categories: [],
       updatedAt: null,
     });
+  });
+
+  it('★ before the copy migration the new fields are absent: the row still reads', () => {
+    // As the route answered before Backend 4d42a76f2: none of the copy's fields.
+    const index = productIndexSchema.parse(body);
+    expect(index.items[0]).toMatchObject({
+      regularPrice: null,
+      salePrice: null,
+      imageUrl: null,
+      variants: [],
+    });
+  });
+
+  it('a variant without an id or a title still reads; a bad one does not take the product down', () => {
+    const index = productIndexSchema.parse({
+      ...body,
+      items: [
+        {
+          ...body.items[0],
+          variants: [{ title: null, price: '10', salePrice: null, inStock: true, qty: 3 }, 'junk'],
+        },
+      ],
+    });
+    expect(index.items[0]!.title).toBe('עגלת Bugaboo Fox 5');
+    expect(index.items[0]!.variants).toStrictEqual([]);
   });
 });

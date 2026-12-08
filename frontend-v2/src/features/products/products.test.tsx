@@ -115,14 +115,14 @@ afterEach(() => {
 });
 
 describe('★★ the products screen (Omer 07.12)', () => {
-  it('how many, from which store, when, and the note that live values are read at the question', () => {
+  it('how many, from which store, when, and that the copy follows the store and GOTCHA answers from it', () => {
     show();
     expect(screen.getByTestId('products-count')).toHaveTextContent('2 products from Shopify');
     expect(screen.getByTestId('products-updated')).toHaveTextContent(
       'Last updated 7.12.2026, 10:00',
     );
     expect(screen.getByTestId('products-live-note')).toHaveTextContent(
-      'When a customer asks, GOTCHA checks them in the store at that moment.',
+      'Price and stock update from the store as soon as something changes, and GOTCHA answers customers from here.',
     );
   });
 
@@ -218,7 +218,115 @@ describe('★★ the products screen (Omer 07.12)', () => {
 
   it('Hebrew: the count and the store joined with a non-breaking hyphen', () => {
     show({}, ADMIN, 'he');
+    expect(screen.getByTestId('products-live-note').textContent).toBe(
+      'המחיר והמלאי מתעדכנים מהחנות מיד כשמשהו משתנה, ומכאן GOTCHA עונה ללקוחות.',
+    );
     expect(screen.getByTestId('products-count').textContent).toBe('2 מוצרים מ‑Shopify');
+  });
+});
+
+const item = (over: Record<string, unknown>) => ({
+  id: 'p9',
+  title: 'Bugaboo Fox 5',
+  price: '4290',
+  currency: 'ILS',
+  inStock: true,
+  categories: [],
+  updatedAt: null,
+  ...over,
+});
+const showItems = (items: Record<string, unknown>[], locale: 'en' | 'he' = 'en') =>
+  show({ read: { ok: true, index: index({ items }) } }, ADMIN, locale);
+const priceOf = (id: string) =>
+  screen.getByTestId(`product-${id}`).querySelector('[data-testid="product-price"]')!;
+
+describe("★★ the copy's fields (Supervisor 08.12, Backend 4d42a76f2)", () => {
+  it('★ a sale: the sale price strong, the regular one struck through beside it', () => {
+    showItems([item({ price: '3990', regularPrice: '4290', salePrice: '3990' })]);
+    const price = priceOf('p9');
+    expect(price.getAttribute('data-sale')).toBe('yes');
+    expect(price.querySelector('strong')!.textContent).toBe('⁦₪3,990⁩');
+    expect(price.querySelector('s')!.textContent).toBe('⁦₪4,290⁩');
+    // Said, not only drawn: a struck line is silent to a screen reader.
+    expect(price.textContent).toBe('Sale price ⁦₪3,990⁩ instead of ⁦₪4,290⁩');
+  });
+
+  it("no sale: the regular price, nothing struck; it wins over the store's current price string", () => {
+    showItems([item({ price: '4100', regularPrice: '4290', salePrice: null })]);
+    expect(priceOf('p9').textContent).toBe('⁦₪4,290⁩');
+    expect(priceOf('p9').querySelector('s')).toBeNull();
+  });
+
+  it('a sale with no regular price known: the sale price alone, nothing struck', () => {
+    showItems([item({ price: '3990', regularPrice: null, salePrice: '3990' })]);
+    expect(priceOf('p9').querySelector('strong')).not.toBeNull();
+    expect(priceOf('p9').querySelector('s')).toBeNull();
+  });
+
+  it('★ an image: small, decorative (the name beside it says it), https only', () => {
+    showItems([
+      item({ id: 'a', imageUrl: 'https://cdn.shopify.com/a.jpg' }),
+      item({ id: 'b', imageUrl: 'http://shop.example/b.jpg' }),
+      item({ id: 'c', imageUrl: 'javascript:alert(1)' }),
+    ]);
+    const images = screen.getAllByTestId('product-image');
+    expect(images).toHaveLength(1);
+    expect(images[0]!.getAttribute('src')).toBe('https://cdn.shopify.com/a.jpg');
+    expect(images[0]!.getAttribute('alt')).toBe('');
+    expect(images[0]!.getAttribute('referrerpolicy')).toBe('no-referrer');
+    // The rows without one keep the column, so the names line up.
+    expect(
+      screen.getByTestId('product-b').querySelector('span[aria-hidden="true"]'),
+    ).not.toBeNull();
+  });
+
+  it('★ variants: "3 variants", opening each one\'s name, price and stock', () => {
+    showItems([
+      item({
+        variants: [
+          { title: 'S', price: '4290', salePrice: '3990', inStock: true, qty: 2 },
+          { title: 'M', price: '4290', salePrice: null, inStock: false, qty: 0 },
+          { title: null, price: null, salePrice: null, inStock: null, qty: null },
+        ],
+      }),
+    ]);
+    const details = screen.getByTestId('product-variants');
+    expect(details.tagName).toBe('DETAILS');
+    expect(details.querySelector('summary')!.textContent).toBe('3 variants');
+    const rows = screen.getAllByTestId('product-variant');
+    expect(rows.map((r) => r.textContent)).toStrictEqual([
+      'SSale price ⁦₪3,990⁩ instead of ⁦₪4,290⁩In stock',
+      'M⁦₪4,290⁩Out of stock',
+      'Unnamed variantNo priceStock unknown',
+    ]);
+  });
+
+  it('★ one variant (Shopify\'s "Default Title") or none: no variants control', () => {
+    showItems([
+      item({
+        id: 'one',
+        variants: [{ title: 'Default Title', price: '10', salePrice: null, inStock: true, qty: 1 }],
+      }),
+      item({ id: 'none', variants: [] }),
+    ]);
+    expect(screen.queryByTestId('product-variants')).toBeNull();
+  });
+
+  it('Hebrew: the count', () => {
+    showItems(
+      [
+        item({
+          variants: [
+            { title: 'S', price: '1', salePrice: null, inStock: true, qty: 1 },
+            { title: 'M', price: '1', salePrice: null, inStock: true, qty: 1 },
+          ],
+        }),
+      ],
+      'he',
+    );
+    expect(screen.getByTestId('product-variants').querySelector('summary')!.textContent).toBe(
+      '2 וריאציות',
+    );
   });
 });
 
