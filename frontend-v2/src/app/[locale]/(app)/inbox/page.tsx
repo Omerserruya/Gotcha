@@ -236,7 +236,7 @@ export default async function Page({
         data-owns-panels=""
       >
         {/*
-          Renders nothing. It re-reads this page when the platform says a
+          Renders only "Reconnecting…" while the live connection is down. It re-reads this page when the platform says a
           message arrived or a conversation changed - the list (rows, order,
           previews, new conversations, the total) and the open conversation's
           delivery, which is what makes the composer's "it will say so if it

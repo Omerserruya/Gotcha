@@ -32,6 +32,9 @@ export class SocketTransport implements RealtimeTransport {
   /** Conversation rooms asked for, counted: two screens on one conversation leave once. */
   private readonly rooms = new Map<string, number>();
   private supportEnded = false;
+  /** Refused handshakes in a row, for the backoff; and the pending retry. */
+  private refusals = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly options: {
@@ -60,8 +63,30 @@ export class SocketTransport implements RealtimeTransport {
         return;
       }
 
+      /*
+       * ★★ A FRESH TICKET FOR EVERY ATTEMPT (prod, 08.12). A ticket is spent by
+       *   its redemption (conversation lib/socket.ts), and socket.io resends an
+       *   `auth` OBJECT unchanged on its own reconnects - so after any drop the
+       *   tab knocked with a dead ticket for ever, deaf until a reload. A
+       *   function is called on every attempt: the first uses the ticket just
+       *   fetched, each later one mints its own. A ticket that cannot be had
+       *   (offline, a blip) sends none; that attempt fails and socket.io tries
+       *   again, so the tab recovers when the network does.
+       */
+      let unused: typeof auth | null = auth;
       const socket = io(this.options.url, {
-        auth,
+        auth: (send: (data: object) => void) => {
+          if (unused) {
+            const first = unused;
+            unused = null;
+            send(first);
+            return;
+          }
+          void this.options
+            .credentials()
+            .then((next) => send(next ?? {}))
+            .catch(() => send({}));
+        },
         // Skip the HTTP long-poll handshake: the gateway advertises a
         // websocket upgrade, and going straight there halves connect latency.
         transports: ['websocket'],
@@ -71,6 +96,7 @@ export class SocketTransport implements RealtimeTransport {
       });
 
       socket.on('connect', () => {
+        this.refusals = 0;
         this.setState('connected');
         /*
          * ★ EVERY CONNECT, NOT THE FIRST. A room is the server's memory of this
@@ -93,6 +119,13 @@ export class SocketTransport implements RealtimeTransport {
           return;
         }
         this.setState('reconnecting');
+        /*
+         * ★★ REFUSED BY THE SERVER, socket.io STOPS (`active` false): it retries
+         *   a network fault by itself, never a refused handshake. A refusal
+         *   here is a ticket that could not be had or did not redeem; the next
+         *   attempt mints its own, so ask again, backing off to 30s.
+         */
+        if (!socket.active) this.retryRefused(socket);
       });
       /*
        * ★★ ENDED WHILE CONNECTED (Backend ae81a9de): the console's end, a
@@ -116,6 +149,16 @@ export class SocketTransport implements RealtimeTransport {
     });
   }
 
+  private retryRefused(socket: Socket): void {
+    if (this.retryTimer !== null) return;
+    const delay = Math.min(30_000, 1000 * 2 ** this.refusals);
+    this.refusals += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.socket === socket && !this.supportEnded && !socket.active) socket.connect();
+    }, delay);
+  }
+
   /** Once: the event, the refused join and the refused handshake can all say it. */
   private endSupport(): void {
     if (this.supportEnded) return;
@@ -126,6 +169,8 @@ export class SocketTransport implements RealtimeTransport {
   }
 
   disconnect(): void {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.socket?.removeAllListeners();
     this.socket?.disconnect();
     this.socket = null;
