@@ -131,6 +131,32 @@ describe('★★ no name: the number, never "Someone" (prod 2026-11-17)', () => 
   });
 });
 
+describe('★★ the phone row says what the last message was, in words (08.12)', () => {
+  const preview = async (over: Record<string, unknown>) => {
+    render(
+      await MobileConversationList({
+        rows: [{ ...handoff, ...over } as never],
+        now: new Date('2026-11-15T10:00:00Z'),
+        meId: 'u1',
+        colleagues: [],
+        filtered: false,
+      }),
+    );
+    return document.querySelector('[data-kind]');
+  };
+
+  it('★★ deleted since (Backend f51556d75): "הודעה נמחקה", from the flag', async () => {
+    const line = await preview({ lastMessageBody: null, lastMessageDeleted: true });
+    expect(line?.textContent).toBe('הודעה נמחקה');
+    expect(line).toHaveAttribute('data-kind', 'deleted');
+  });
+
+  it('★ a reaction row as the newest: "תגובה להודעה", never the bracket', async () => {
+    const line = await preview({ lastMessageBody: '[reaction message]' });
+    expect(line?.textContent).toBe('תגובה להודעה');
+  });
+});
+
 describe('★★ not relevant on the phone row (INBOX_RELEVANCE, Omer 2026-11-17)', () => {
   const list = async (category: string, relevance: boolean) =>
     render(

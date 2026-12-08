@@ -265,6 +265,25 @@ describe('★ the contract', () => {
   });
 });
 
+describe('★★ a reply quoting a deleted message (Backend f51556d75)', () => {
+  const reply = (replyTo: Record<string, unknown>) =>
+    message({ id: 'm9', body: 'what about this?', replyToMessageId: 'm5', replyTo });
+
+  it('★★ the quote says it was deleted, never an empty line', async () => {
+    await stream([
+      reply({ id: 'm5', body: '', direction: 'OUTBOUND', deletedAt: '2026-12-08T09:10:00.000Z' }),
+    ]);
+    expect(screen.getByTestId('quote-m9')).toHaveTextContent(en.stream.quote.kind.deleted);
+    expect(screen.getByTestId('quote-m9')).not.toHaveTextContent(en.stream.quote.noText);
+  });
+
+  it('a quote not deleted reads as before; an older service sends no deletedAt', async () => {
+    await stream([reply({ id: 'm5', body: 'Your order ships tomorrow', direction: 'OUTBOUND' })]);
+    expect(screen.getByTestId('quote-m9')).toHaveTextContent('Your order ships tomorrow');
+    expect(screen.getByTestId('quote-m9')).not.toHaveTextContent(en.stream.quote.kind.deleted);
+  });
+});
+
 describe('★ live: message:updated re-reads the thread', () => {
   it('is translated with its conversation and message; unattributable is dropped', () => {
     expect(

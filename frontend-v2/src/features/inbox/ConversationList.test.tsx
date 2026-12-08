@@ -562,6 +562,27 @@ describe('⚠⚠ the row the design draws, and the line it exists for', () => {
     expect(preview).not.toHaveTextContent('[unsupported message]');
   });
 
+  it('★★ a last message deleted since: "deleted", from the flag (Backend f51556d75)', async () => {
+    render(
+      await ConversationList({
+        rows: [
+          row({
+            id: 'c1',
+            lastMessageBody: null,
+            lastMessageType: 'text',
+            lastMessageDeleted: true,
+          }),
+          row({ id: 'c2', lastMessageBody: null, lastMessageDeleted: false }),
+        ],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+      }),
+    );
+    expect(screen.getByTestId('preview-c1').textContent).toBe(messages.stream.quote.kind.deleted);
+    expect(screen.getByTestId('preview-c2').textContent).toBe('');
+  });
+
   it('⚠ keeps an EMPTY line when there is no body - no text invented', async () => {
     // No body and no known kind: nothing true to write. Dropping the line
     // made those rows 69 tall among 82s; 02 has three lines on every row.

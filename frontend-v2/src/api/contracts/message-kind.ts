@@ -35,7 +35,7 @@ export type QuoteKind =
   | 'undeliveredPhoneOnly'
   /** A WhatsApp reaction stored as its own row (the adapter's "[reaction message]"). */
   | 'reaction'
-  /** A WhatsApp delete stored as its own row (the adapter's "[revoke message]"). */
+  /** Deleted in WhatsApp: a delete row ("[revoke message]"), or the message itself since. */
   | 'deleted';
 
 /**
@@ -80,7 +80,13 @@ export function quoteOf(message: {
   readonly messageType?: string | null;
   /** A message's metadata, where the reader has it: only Meta's error code is read. */
   readonly metadata?: unknown;
+  /**
+   * Deleted in WhatsApp since (Backend f51556d75): a row's `lastMessageDeleted`,
+   * a quote's `deletedAt`. Its text is gone, and the server's word wins.
+   */
+  readonly deleted?: boolean;
 }): { readonly text: string } | { readonly kind: QuoteKind } | null {
+  if (message.deleted) return { kind: 'deleted' };
   const body = message.body.trim();
   const type = (message.messageType ?? '').trim().toLowerCase();
   /*

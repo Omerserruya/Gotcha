@@ -152,6 +152,18 @@ describe('★★ a conversation hit’s last word: words, or the kind of message
     ...(type === undefined ? {} : { lastMessageType: type }),
   });
 
+  it('★ a last message deleted since: its kind, from the flag (Backend f51556d75)', async () => {
+    expect(
+      await hitsOf([
+        { ...conv(null, 'text'), lastMessageDeleted: true },
+        conv('[reaction message]', 'text'),
+      ]),
+    ).toEqual([
+      { word: null, kind: 'deleted' },
+      { word: null, kind: 'reaction' },
+    ]);
+  });
+
   it('by its type (conversation 33e6216a), as the inbox list says it', async () => {
     expect(
       await hitsOf([

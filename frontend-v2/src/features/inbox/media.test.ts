@@ -111,6 +111,12 @@ describe('★★ a reaction or a delete row is never a bracketed preview (08.12)
     expect(quoteOf({ body: ' [revoke message] ', messageType: null })).toEqual({ kind: 'deleted' });
   });
 
+  it('★ deleted since: the flag wins over any body', () => {
+    expect(quoteOf({ body: '', deleted: true })).toEqual({ kind: 'deleted' });
+    expect(quoteOf({ body: 'leftover text', deleted: true })).toEqual({ kind: 'deleted' });
+    expect(quoteOf({ body: 'kept', deleted: false })).toEqual({ text: 'kept' });
+  });
+
   it('a customer who types the words is not this', () => {
     expect(quoteOf({ body: '[reaction message] haha' })).toEqual({
       text: '[reaction message] haha',

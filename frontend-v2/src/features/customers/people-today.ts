@@ -14,6 +14,7 @@ export interface ConversationFact {
   readonly status: 'OPEN' | 'WAITING' | 'CLOSED';
   readonly lastMessageAt: string | null;
   readonly lastMessageBody: string | null;
+  readonly lastMessageDeleted?: boolean;
   /** The last message's type (conversation 33e6216a); absent from an older service. */
   readonly lastMessageType?: string | null;
   readonly lastMessageDirection: 'INBOUND' | 'OUTBOUND' | null;
@@ -78,7 +79,11 @@ export function peopleToday(
       // A month-old open conversation is not "now" (02: 37 of 4,180).
       const talking = isOpen && at !== null && Date.parse(at) >= now.getTime() - NOW_WINDOW_MS;
       const said = latest
-        ? quoteOf({ body: latest.lastMessageBody ?? '', messageType: latest.lastMessageType })
+        ? quoteOf({
+            body: latest.lastMessageBody ?? '',
+            messageType: latest.lastMessageType,
+            deleted: latest.lastMessageDeleted === true,
+          })
         : null;
       return {
         ...person,

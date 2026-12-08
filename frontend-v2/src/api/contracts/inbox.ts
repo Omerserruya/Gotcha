@@ -175,6 +175,12 @@ export const conversationRowSchema = z.object({
    */
   lastMessageType: z.string().nullable().catch(null).default(null),
   /**
+   * The last message was deleted in WhatsApp since (Backend f51556d75): the
+   * body is null then, and the row says so. Optional, never defaulted: an older
+   * service sends nothing and no other parse changes.
+   */
+  lastMessageDeleted: z.boolean().optional().catch(undefined),
+  /**
    * ★★ WHO SPOKE LAST, WHICH IS NOT THE SAME AS "UNREAD" AND IS STILL USEFUL.
    *
    * Not unread: that is `unread` below, per person, and `Message.readAt` is
@@ -864,6 +870,8 @@ export const messageSchema = z.object({
       direction: z.enum(['INBOUND', 'OUTBOUND']),
       messageType: z.string().nullish().default('text'),
       senderName: z.string().nullish().default(null),
+      /** The quoted message was deleted since (Backend f51556d75): its body is "" then. */
+      deletedAt: z.string().nullish().catch(null),
     })
     .nullish()
     .default(null),

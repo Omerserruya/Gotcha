@@ -321,7 +321,10 @@ export async function MessageStream({
                     <span className={styles.quoteText}>
                       {(() => {
                         // The adapter's filler ("[Image]") is not what they wrote: say what it was.
-                        const quoted = quoteOf(message.replyTo);
+                        const quoted = quoteOf({
+                          ...message.replyTo,
+                          deleted: message.replyTo.deletedAt != null,
+                        });
                         return quoted === null ? (
                           t('stream.quote.noText')
                         ) : 'text' in quoted ? (
