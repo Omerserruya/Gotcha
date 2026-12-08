@@ -35,7 +35,7 @@ vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig())
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
 import { runV3Turn, UNCLEAR_ASK_NOTE } from "../services/reply-engine/v3/engine";
-import { rulesSendingHere, talksAboutRules, sameChannelRuleNote } from "../services/reply-engine/v3/same-channel";
+import { rulesSendingHere, talksAboutRules, sameChannelRuleNote, deadEnd } from "../services/reply-engine/v3/same-channel";
 import { CUE_PHRASES } from "../services/reply-engine/v3/cues";
 
 const respond = (a: any, id = "r1") => ({ content: "", toolCalls: [{ id, type: "function", function: { name: "respond", arguments: JSON.stringify({ claims: [], handoff: null, ...a }) } }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, cached_tokens: 80 } });
@@ -102,3 +102,29 @@ describe("★ through the engine in the website chat", () => {
     expect(JSON.stringify(seen[0]?.messages ?? [])).not.toContain("A rule that sends the customer where they already are");
   });
 });
+
+const DEAD = "המידע על משלוחים לחו״ל לא מצוין כאן. אפשר להמשיך לברר את זה כאן.";
+const nk = (x: string) => /לא\s+מצוין|not stated/.test(x);
+
+describe("★ a dead end: neither an answer nor a hand-over (dev 3x of f51556d75)", () => {
+  it("found: beside a not-stated or under a here-rule; not alone, with a claim, or on an ordinary line", () => {
+    expect(deadEnd(DEAD, { claims: 0, hereRule: true, notKnown: nk })).toEqual({ kept: "" });
+    expect(deadEnd(DEAD, { claims: 0, hereRule: false, notKnown: nk })).toEqual({ kept: "המידע על משלוחים לחו״ל לא מצוין כאן." });
+    // Alone it can be the answer to "how do I reach you?" (reply-engine-v3.test #4): not a dead end.
+    expect(deadEnd("אפשר לכתוב כאן ונמשיך מכאן.", { claims: 0, hereRule: false, notKnown: nk })).toBeNull();
+    expect(deadEnd("אפשר לכתוב כאן ונמשיך מכאן.", { claims: 0, hereRule: true, notKnown: nk })).toEqual({ kept: "" });
+    expect(deadEnd("המשלוח לוקח 3 ימים. אפשר לשאול כאן עוד.", { claims: 1, hereRule: false, notKnown: nk })).toBeNull();
+    expect(deadEnd("יש לנו משלוח עד הבית. אפשר לשאול כאן עוד.", { claims: 0, hereRule: false, notKnown: nk })).toBeNull();
+    expect(deadEnd("נציג ימשיך איתך כאן בשיחה.", { claims: 0, hereRule: false, notKnown: nk })).toBeNull();
+  });
+  it("★ through the engine: the dead end twice becomes a real hand-over, with neither sentence", async () => {
+    H.history = [{ direction: "INBOUND", body: ASK, createdAt: new Date() }];
+    const { seen, d } = deps();
+    (d as any).generate = vi.fn(async (o: any) => { seen.push(o); return respond({ reply: DEAD }, `r${seen.length}`); });
+    const r: any = await runV3Turn({ ...IN, incomingMessage: ASK }, d as any);
+    expect(String(r.trace?.firstDraft?.reasons ?? "")).toMatch(/keep asking here/);
+    expect(r.handoff).toBeTruthy();
+    expect(String(r.reply ?? "")).not.toMatch(/לא מצוין|לברר את זה כאן/);
+  });
+});
+

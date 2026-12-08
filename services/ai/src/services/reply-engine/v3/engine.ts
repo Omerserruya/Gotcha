@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
 import { shortenChangesMeaning } from "./shorten-meaning";
-import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO } from "./same-channel";
+import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO, deadEnd } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -1922,6 +1922,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A rule that only sends her where she already is says nothing about the answer (dev 3x: an invented "כן" to
       // "do you ship abroad?"): a yes or no with no source claimed is an invented fact.
       if (hereRules.length && !o.handoff && OPENS_YES_NO.test(o.reply) && claims.length === 0) st.push("the reply answers yes or no and no source says so: a rule that sends the customer to the channel they are on is no answer. Answer only from the sources, or set handoff (missing_fact) so a person continues here");
+      // A dead end (dev 3x f51556d75: "not stated here. You can keep asking here." with no hand-over): re-asked once;
+      // the gate in decide() turns what is left into the hand-over.
+      if (!o.handoff && !smallTalk(incoming) && deadEnd(o.reply, { claims: claims.length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) })) st.push("the reply answers nothing and tells the customer they can keep asking here, where nobody will answer: answer from a source, or set handoff (missing_fact) so a person continues; never say both \"not stated\" and \"ask here\"");
       // Our own lookup failing is never the customer's news (2026-11-30, replay of Teva's turn: "ובדיקת הפרטים נכשלה").
       if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
@@ -2320,6 +2323,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Every gate that turns a reply into a hand-over, in one place, so a resolve round can run them again.
   const decide = () => {
   handoff = out?.handoff ?? handoffWhy;
+  // A dead end (same-channel.ts deadEnd; dev 3x of f51556d75): neither an answer nor a hand-over, only "you can keep
+  // asking here". A person takes it, with the approved line; "ask here" goes, and under a rule that sends the customer
+  // here the "not stated" goes too.
+  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming)) {
+    const dead = deadEnd(out.reply, { claims: (out.claims ?? []).length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) });
+    if (dead) {
+      out = { ...out, reply: dead.kept, handoff: "missing_fact: the reply answered nothing and only said the customer can keep asking here" };
+      handoff = out.handoff;
+      (trace as any).deadEndHandoff = true;
+    }
+  }
   // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
   // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the
   // answer stays beside the approved line. Omer: truly missing goes to a human.

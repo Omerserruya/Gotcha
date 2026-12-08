@@ -57,3 +57,28 @@ export function talksAboutRules(reply: string): string | null {
 
 /** A reply that opens with a bare yes or no ("כן, ...", "No, ..."). */
 export const OPENS_YES_NO = /^\s*(?:כן|לא|yes|no)(?![\p{L}])/iu;
+
+/** "You can keep asking here" (אפשר להמשיך לברר את זה כאן): a sentence that only points at this conversation. */
+const HERE = /(?<![\p{L}])(?:כאן|פה|here)(?![\p{L}])/iu;
+const ASK_ON = /(?<![\p{L}])(?:ל?המשיך|ממשיכים|ל?ברר|ל?שאול|ל?כתוב|ask|asking|continue|keep)(?![\p{L}])/iu;
+const sentences = (t: string) => (String(t ?? "").match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+export const continuesHere = (s: string) => HERE.test(s) && ASK_ON.test(s);
+
+/**
+ * A dead end (2026-12-08, dev 3x of f51556d75: "המידע על משלוחים לחו״ל לא מצוין כאן. אפשר להמשיך לברר את זה כאן." with
+ * no hand-over: the customer is told to keep asking where nobody will answer). With no claim, a sentence that says they
+ * can continue or ask here, beside a "not stated" or under a rule that sends them here, means the turn neither
+ * answers nor hands over. Returns the reply without the sentences that go (those, and under such a rule the "not
+ * stated" ones too), else null.
+ */
+export function deadEnd(reply: string, o: { claims: number; hereRule: boolean; notKnown: (s: string) => boolean }): { kept: string } | null {
+  if (o.claims > 0) return null;
+  const all = sentences(reply);
+  const here = all.filter(continuesHere);
+  const unknown = all.filter((s) => o.notKnown(s));
+  // Alone it can be the answer ("how do I reach you?" -> "write here and we continue from here"): not a dead end.
+  const dead = here.length > 0 ? unknown.length > 0 || o.hereRule : o.hereRule && unknown.length > 0;
+  if (!dead) return null;
+  const drop = new Set([...here, ...(o.hereRule ? unknown : [])]);
+  return { kept: all.filter((s) => !drop.has(s)).join(" ").trim() };
+}
