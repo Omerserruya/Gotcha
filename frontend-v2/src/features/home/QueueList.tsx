@@ -6,6 +6,7 @@ import { Link } from '@/i18n/navigation';
 import styles from './Home.module.css';
 import { initials, TONE_BY_INTENT, waitLabel } from './queue-row';
 import { channelName } from '@/api/contracts/inbox';
+import { quoteOf } from '@/api/contracts/message-kind';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
 
@@ -56,6 +57,9 @@ export type NeedsYouItem = Pick<
 > & {
   readonly intent: string | null;
   readonly waitingSince: string | null;
+  /** The open list's last message type and its deleted flag; the ranked queue has neither. */
+  readonly previewType?: string | null;
+  readonly previewDeleted?: boolean;
 };
 
 export async function QueueList({
@@ -132,8 +136,25 @@ export async function QueueList({
                   {channelName(item.channel, channelNames) ?? channelNames('name.other')}
                 </span>
               </span>
+              {/*
+                ★ The last message in words (Supervisior, 08.12): the adapter's
+                "[Image]" or "[reaction message]" is not what they said, and a
+                message deleted since is said, never an empty line - as the
+                inbox list says it.
+              */}
               <span className={styles.queueRowPreview}>
-                <UserText>{item.preview}</UserText>
+                {(() => {
+                  const said = quoteOf({
+                    body: item.preview,
+                    messageType: item.previewType,
+                    deleted: item.previewDeleted === true,
+                  });
+                  return said === null ? null : 'text' in said ? (
+                    <UserText>{said.text}</UserText>
+                  ) : (
+                    inbox(`stream.quote.kind.${said.kind}`)
+                  );
+                })()}
               </span>
             </span>
 
