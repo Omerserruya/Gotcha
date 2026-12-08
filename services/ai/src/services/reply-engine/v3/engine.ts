@@ -29,7 +29,7 @@ import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
-import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee } from "./newest-ask";
+import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -493,6 +493,11 @@ export function withoutCardTalk(text: string): string | null {
   }).filter(Boolean).join(" ").trim();
   return kept || null;
 }
+/**
+ * A short reply that names nothing, with no product in the conversation (2026-12-08, prod: "כמה?" was answered with a
+ * random product's price): the employee asks what it is about, and no product is read this turn.
+ */
+export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir message does not say what it refers to, and no product is being discussed. Ask in one short line what they mean (which product or which subject). Do not guess a product and do not quote any price.";
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
@@ -1155,7 +1160,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // follow-up, nothing was searched, and the reply was "בשמחה!"): a question mark alone is no cue of its own.
   const bareAgain = String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 2 && !KNOWLEDGE_CUE.test(incoming);
   const shortFollowUp = !answersBot && (!kw0.knowledge || bareAgain) && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && (/[\p{L}\p{N}]/u.test(incoming) || bareAgain && /\?/.test(incoming));
-  const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || !!storePlatform, why: [...kw0.why, "short_follow_up"] } : kw0;
+  // A short reply with nothing to search for (2026-12-08, prod: "שלום\nכמה?" with no product in the conversation searched
+  // the store for those words, the model read a random hit and quoted its price): no content word and no number. It is
+  // read with the product in play when there is one (products:in_play below); with none, the employee asks what is meant.
+  const noTarget = shortFollowUp && !contentStems(incoming).size && !/\p{N}/u.test(String(incoming ?? ""));
+  const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || (!!storePlatform && !noTarget), why: [...kw0.why, noTarget ? "short_follow_up:no_target" : "short_follow_up"] } : kw0;
   // A word of the store's own (2026-11-25, live-build replay, Tehila: "מה לגבי סוליקה בנדנה גינס?" cued no product, no
   // search ran, and it was handed over; "בנדנה" is her category): when no fixed product word is in the message, the
   // store's category names and held titles are, so its products are read. Bounded; late or failed, no cue.
@@ -1206,6 +1215,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (inPlay && !kw2.products && !kw2.orders && !skipModel && !smallTalk(incoming) && /[\p{L}]{2,}/u.test(String(incoming ?? "").replace(/\[[^\]]*\]/g, " "))) {
     kw2 = { ...kw2, products: true, why: [...kw2.why, "products:in_play"] };
   }
+  // Nothing named and nothing in play: no product is read or offered this turn (unclearAsk: the tools too, and a note).
+  const unclearAsk = noTarget && !inPlay && !skipModel && !kw2.products;
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   // An invoice of her order (2026-12-02, Teva): her orders are read, and the invoice chain runs (invoice.ts).
@@ -1483,7 +1494,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const surface = await surfaceP;
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
-  const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) ? withoutHeldTools(lookups0) : lookups0;
+  const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) || unclearAsk ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
   // workspace able to (a connected number; the template for the phone send, else the link).
@@ -1496,7 +1507,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? UNCLEAR_ASK_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
