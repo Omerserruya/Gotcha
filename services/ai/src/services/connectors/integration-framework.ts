@@ -73,6 +73,8 @@ export interface AdapterContext {
   /** Optional conversation/contact for audit + idempotency keys. */
   conversationId?: string;
   contactId?: string;
+  /** The caller's scope ("customer" = the model's or the customer's read; "internal" or unset = our own code). */
+  accessScope?: "internal" | "customer" | null;
 }
 
 export interface ProviderAdapter {
@@ -1263,6 +1265,9 @@ export async function executeAdapterTool(opts: {
           tenantIntegrationId: conn.tenantIntegrationId,
           conversationId: opts.conversationId,
           contactId: opts.contactId,
+          // Who reads (2026-12-08): the product copy answers only the model's and the customer's reads; internal ones
+          // (cross-sell, cards, cart checks) get the store's whole product.
+          accessScope: opts.accessScope ?? null,
         },
         toolName,
         args: opts.args,

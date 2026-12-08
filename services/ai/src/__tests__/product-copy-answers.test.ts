@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
 vi.mock("../services/ai.service", () => ({ generateEmbeddings: vi.fn(async () => []) }));
 
-import { copiedProducts, copyAsWooProduct, copyAsShopifyProduct, copyIsFresh, productCopyAnswersOn, copyFreshMs, productCopy, _setProductIndexDeps, type IndexRow } from "../services/product-index.service";
+import { copyAnswersFor, copiedProducts, copyAsWooProduct, copyAsShopifyProduct, copyIsFresh, productCopyAnswersOn, copyFreshMs, productCopy, _setProductIndexDeps, type IndexRow } from "../services/product-index.service";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
 const fresh = new Date(NOW - 60 * 60_000);
@@ -130,3 +130,15 @@ describe("Shopify's \"Default Title\" variant (a product with no options)", () =
     expect(c.variants.map((v) => v.title)).toEqual(["Default Title", "Red"]);
   });
 });
+
+describe("copyAnswersFor: the copy answers only the model's and the customer's reads", () => {
+  it("customer with the switch on: yes; internal, unset, or the switch off: no (Woo and Shopify share it)", () => {
+    process.env.PRODUCT_COPY_ANSWERS = "t1";
+    expect(copyAnswersFor({ tenantId: "t1", accessScope: "customer" })).toBe(true);
+    expect(copyAnswersFor({ tenantId: "t1", accessScope: "internal" })).toBe(false);
+    expect(copyAnswersFor({ tenantId: "t1" })).toBe(false);
+    expect(copyAnswersFor({ tenantId: "t2", accessScope: "customer" })).toBe(false);
+    expect(copyAnswersFor(null)).toBe(false);
+  });
+});
+

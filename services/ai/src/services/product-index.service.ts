@@ -1089,6 +1089,16 @@ export function kickIndexBuild(tenantId: string, storeKey: string, read: () => P
 
 // ── Answers from the copy (2026-12-07, Omer) ────────────────────────────
 
+/**
+ * Whether this read is answered from the copy: PRODUCT_COPY_ANSWERS on for its tenant AND a read for the model or the
+ * customer (accessScope "customer"). Internal reads, or reads that name no scope, get the store's whole product
+ * (2026-12-08, dev demo: the cross-sell after add-to-cart read its anchor from the copy, which carries no linked
+ * products and no category ids, and found nothing).
+ */
+export function copyAnswersFor(ctx: { tenantId?: unknown; accessScope?: unknown } | null | undefined): boolean {
+  return !!ctx?.tenantId && ctx.accessScope === "customer" && productCopyAnswersOn(String(ctx.tenantId));
+}
+
 /** The variants worth showing: none for a product whose only variant is untitled (Shopify's "Default Title"). */
 export function shownVariants(variants: CopyVariant[] | null | undefined): CopyVariant[] {
   const list = Array.isArray(variants) ? variants : [];

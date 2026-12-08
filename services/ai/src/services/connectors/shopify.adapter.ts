@@ -59,7 +59,7 @@ import { quoteExchange, verifyExchange } from "./shopify-exchange";
 import { getShop } from "./shopify-gql-shop";
 import { escapeSearchValue } from "./shopify-graphql";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productCopyAnswersOn, copiedProducts, upsertIndexedProduct } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, copyAnswersFor, copiedProducts, upsertIndexedProduct } from "../product-index.service";
 import {
   getOrderById,
   getOrderByName,
@@ -1577,7 +1577,7 @@ const ShopifyAdapter: ProviderAdapter = {
       case "get_product": {
         // Admin GraphQL; the return shape is unchanged - see mapProduct.
         // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the shop, as before.
-        if (args.product_id && callCtx?.tenantId && productCopyAnswersOn(String(callCtx.tenantId)) && /^\d{1,20}$/.test(String(args.product_id))) {
+        if (args.product_id && copyAnswersFor(callCtx) && /^\d{1,20}$/.test(String(args.product_id))) {
           const { products } = await copiedProducts({ tenantId: String(callCtx.tenantId), storeKey: `shopify:${shop}`, ids: [String(args.product_id)], platform: "shopify" });
           const fromCopy = products.get(String(args.product_id));
           if (fromCopy) return fromCopy;
@@ -3728,8 +3728,8 @@ export async function readShopifyCatalogueForIndex(credentials: Record<string, a
  * These products for an answer: from the copy when PRODUCT_COPY_ANSWERS is on and it can answer for them (2026-12-07,
  * Omer), the rest read live (and their rows refreshed off the turn); all live otherwise.
  */
-async function productsForAnswer(ctx: Ctx, tenantId: string, shop: string, ids: string[]): Promise<any[]> {
-  if (!tenantId || !productCopyAnswersOn(tenantId)) return shopifyProductsByIds(ctx, ids);
+async function productsForAnswer(ctx: Ctx, tenantId: string, shop: string, ids: string[], copy: boolean): Promise<any[]> {
+  if (!tenantId || !copy) return shopifyProductsByIds(ctx, ids);
   const storeKey = `shopify:${shop}`;
   const { products, stale } = await copiedProducts({ tenantId, storeKey, ids, platform: "shopify" });
   let live: any[] = [];
@@ -3773,6 +3773,7 @@ async function shopifyIndexedSearch(o: {
   const { args, ctx, q, limit, bounds, inStockOnly, option } = o;
   const tenantId = String(o.callCtx.tenantId);
   const storeKey = `shopify:${o.shop}`;
+  const copy = copyAnswersFor(o.callCtx);
   if (!(await indexedCount(tenantId, storeKey))) {
     kickIndexBuild(tenantId, storeKey, () => readAllShopifyProducts(ctx));
     return null;
@@ -3783,7 +3784,7 @@ async function shopifyIndexedSearch(o: {
   if (!args.product_type && !args.tag && !args.vendor && await isCategoryAsk(tenantId, storeKey, q)) {
     const cands = await categoryCandidates({ tenantId, storeKey, query: q, limit: Math.min(50, Math.max(limit * 2, 20)) });
     if (cands.length) {
-      const live = await productsForAnswer(ctx, tenantId, o.shop, cands.map((c) => c.productId));
+      const live = await productsForAnswer(ctx, tenantId, o.shop, cands.map((c) => c.productId), copy);
       const out = sortProducts(narrow(live), args.sort, inStockOnly).slice(0, limit);
       console.log(`[shopify-search] index category query=${JSON.stringify(q.slice(0, 60))} candidates=${cands.length} live=${live.length} results=${out.length}`);
       if (out.length) return out;
@@ -3791,10 +3792,10 @@ async function shopifyIndexedSearch(o: {
   }
   // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no shop search; nothing found,
   // the shop's search as before. A vendor, type or tag filter keeps the shop's search (its own facets).
-  if (productCopyAnswersOn(tenantId) && q && !args.product_type && !args.tag && !args.vendor) {
+  if (copy && q && !args.product_type && !args.tag && !args.vendor) {
     const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit });
     if (ranked?.length) {
-      const have = new Map<string, any>(narrow(await productsForAnswer(ctx, tenantId, o.shop, ranked.map((r) => r.productId)).catch(() => [] as any[])).map((p: any) => [String(p.id), p]));
+      const have = new Map<string, any>(narrow(await productsForAnswer(ctx, tenantId, o.shop, ranked.map((r) => r.productId), copy).catch(() => [] as any[])).map((p: any) => [String(p.id), p]));
       const out = ranked.filter((r) => have.has(r.productId)).map((r) => (r.via === "meaning" ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
       console.log(`[shopify-search] index copy query=${JSON.stringify(q.slice(0, 60))} ranked=${ranked.length} results=${out.length}`);
       if (out.length) return out;
@@ -3809,7 +3810,7 @@ async function shopifyIndexedSearch(o: {
   const plainIds = new Set(plain.map((p: any) => String(p?.id)));
   const have = new Map<string, any>(plain.map((p: any) => [String(p?.id), p]));
   const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
-  if (missing.length) for (const p of narrow(await productsForAnswer(ctx, tenantId, o.shop, missing).catch(() => [] as any[]))) have.set(String(p.id), p);
+  if (missing.length) for (const p of narrow(await productsForAnswer(ctx, tenantId, o.shop, missing, copy).catch(() => [] as any[]))) have.set(String(p.id), p);
   const out = ranked
     .filter((r) => have.has(r.productId))
     .map((r) => (r.via === "meaning" && !plainIds.has(r.productId) ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
