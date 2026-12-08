@@ -8607,6 +8607,7 @@ model ProductIndex {
   saleTo        DateTime? @map("sale_to")
   currency      String?
   imageUrl      String?   @map("image_url")
+  permalink     String?
   variants      Json?
   copyHash      String?   @map("copy_hash")
   /// The last time a sync or a webhook confirmed this row.

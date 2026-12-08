@@ -8,12 +8,13 @@
  *     tenant only, in the background. One at a time per tenant, and at most one start per 10 minutes.
  *     Its state is kept in Redis and read back by the list, so the screen polls GET.
  *
- * product_index holds no image and no currency: imageUrl is never filled, and currency is the store
- * connection's own when it has one, else null.
+ * Where the copy columns exist (2026-12-07) each item also carries the copy: regular price, the sale price only while
+ * its window is open (priceNow), when it ends, the image, the row's currency (else the connection's), and up to 50
+ * variants. Before that migration those fields are null and variants empty.
  */
 import { prisma, getRedis, SHOPIFY_OPERATION } from "@chatcenter/shared";
 import { loadConnection } from "./connectors/integration-framework";
-import { normalize, stem } from "./product-index.service";
+import { normalize, stem, priceNow, copyColumnsReady, type CopyVariant } from "./product-index.service";
 import { syncAllProductIndexes, type IndexSyncDeps } from "./product-index-sync.service";
 
 export const PRODUCTS_PAGE_SIZE = 50;
@@ -30,6 +31,33 @@ export interface ScreenRow {
   priceSnapshot: string | null;
   stockSnapshot: string | null;
   updatedAt: Date;
+  regularPrice?: string | null;
+  salePrice?: string | null;
+  saleFrom?: Date | string | null;
+  saleTo?: Date | string | null;
+  currency?: string | null;
+  imageUrl?: string | null;
+  variants?: CopyVariant[] | null;
+}
+
+export const SCREEN_VARIANTS_MAX = 50;
+const isoOf = (d: Date | string | null | undefined): string | null => (d == null ? null : d instanceof Date ? d.toISOString() : String(d));
+
+/** The copy fields of one screen item, a sale only while its window is open. */
+export function screenCopy(r: ScreenRow, fallbackCurrency: string | null, now = Date.now()) {
+  const n = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: isoOf(r.saleFrom), saleTo: isoOf(r.saleTo) }, now);
+  const hasCopy = r.regularPrice != null || r.salePrice != null;
+  return {
+    regularPrice: hasCopy ? n.regularPrice : null,
+    salePrice: n.onSale ? n.price : null,
+    saleTo: n.onSale ? n.saleEnds : null,
+    imageUrl: r.imageUrl ?? null,
+    currency: r.currency ?? fallbackCurrency,
+    variants: (Array.isArray(r.variants) ? r.variants : []).slice(0, SCREEN_VARIANTS_MAX).map((v) => {
+      const vn = priceNow(v, now);
+      return { title: v.title ?? null, price: vn.regularPrice, salePrice: vn.onSale ? vn.price : null, inStock: v.inStock ?? null, qty: v.qty ?? null };
+    }),
+  };
 }
 
 export interface TenantStore { slug: StoreSlug; storeKey: string; currency: string | null }
@@ -68,7 +96,8 @@ export async function tenantStore(tenantId: string, deps: ScreenDeps = {}): Prom
 
 const defaultRows = async (tenantId: string, storeKey: string): Promise<ScreenRow[]> => {
   const where = { tenantId, storeKey };
-  const select = { productId: true, title: true, categories: true, priceSnapshot: true, stockSnapshot: true, updatedAt: true };
+  const copy = (await copyColumnsReady()) ? { regularPrice: true, salePrice: true, saleFrom: true, saleTo: true, currency: true, imageUrl: true, variants: true } : {};
+  const select = { productId: true, title: true, categories: true, priceSnapshot: true, stockSnapshot: true, updatedAt: true, ...copy };
   return (prisma as any).productIndex.findMany({ where, select });
 };
 
@@ -128,7 +157,7 @@ export async function listIndexedProducts(opts: { tenantId: string; q?: unknown;
       id: r.productId,
       title: r.title,
       price: r.priceSnapshot,
-      currency: store.currency,
+      ...screenCopy(r, store.currency),
       inStock: r.stockSnapshot === "instock" || r.stockSnapshot === "onbackorder" ? true : r.stockSnapshot ? false : null,
       categories: r.categories ?? [],
       updatedAt: r.updatedAt?.toISOString?.() ?? null,
