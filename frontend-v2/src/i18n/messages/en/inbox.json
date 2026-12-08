@@ -674,5 +674,8 @@
       "saveFailed": "The change wasn't saved, please try again",
       "forbidden": "Only admins can change tags"
     }
+  },
+  "live": {
+    "reconnecting": "Reconnecting…"
   }
 }
