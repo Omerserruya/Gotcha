@@ -31,6 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
 import { shortenChangesMeaning } from "./shorten-meaning";
+import { sameChannelRedirect, channelName } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -1909,6 +1910,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
+      // Never to the channel she is writing on (2026-12-08, prod cmxeo3gi: "send the team a WhatsApp" on WhatsApp).
+      const sameCh = sameChannelRedirect(o.reply, conversation.channel);
+      if (sameCh) st.push(`style: the reply sends the customer to ${channelName(conversation.channel)}, and this conversation is already on ${channelName(conversation.channel)}: never send them to the channel they are writing on; say what happens here instead ("${sameCh.replace(/"/g, "'")}")`);
       // Our own lookup failing is never the customer's news (2026-11-30, replay of Teva's turn: "ובדיקת הפרטים נכשלה").
       if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
