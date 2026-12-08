@@ -30,6 +30,7 @@ import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
+import { shortenChangesMeaning } from "./shorten-meaning";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -2047,6 +2048,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
         // A second failure: the failing sentences go when a real answer remains, else the hand-over line.
         out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
+        // A length re-ask that changed the meaning (2026-12-08, prod cmxeo1s1: the short draft flipped a "no" into "it is
+        // on the site"): the first draft goes, its only fault was its length.
+        const lengthOnly = firstV.failed.length > 0 && firstV.failed.every((f: any) => !f.claim && /^the reply is far longer than this business writes/.test(String(f.reason ?? "")));
+        const changed = out === second && lengthOnly ? shortenChangesMeaning(firstOut.reply, second.reply) : null;
+        if (changed) { out = firstOut; (trace as any).lengthKeptFirst = changed; (trace as any).lengthAccepted = true; }
         // Only the length is still wrong: style, never a fact; the shorter of the drafts is sent, never a hand-over
         // (2026-11-26, replay of 3470dd85, Teva "יש מבצעים או הטבות למועדון?").
         if (!out && onlyLength(v)) { out = second; (trace as any).lengthAccepted = true; }
