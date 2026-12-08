@@ -74,6 +74,17 @@ export interface IndexRow {
   stockSnapshot: string | null;
   /** Written only where the copy columns exist. */
   copy?: ProductCopy & { copyHash: string };
+  /** Read back from the copy columns (where they exist). */
+  regularPrice?: string | null;
+  salePrice?: string | null;
+  saleFrom?: Date | string | null;
+  saleTo?: Date | string | null;
+  currency?: string | null;
+  imageUrl?: string | null;
+  variants?: CopyVariant[] | null;
+  permalink?: string | null;
+  copyHash?: string | null;
+  refreshedAt?: Date | string | null;
 }
 export type IndexHash = Pick<IndexRow, "productId" | "docHash" | "priceSnapshot" | "stockSnapshot"> & { copyHash?: string | null; currency?: string | null };
 
@@ -99,6 +110,8 @@ export interface ProductCopy {
   currency: string | null;
   imageUrl: string | null;
   variants: CopyVariant[];
+  /** The product's page: Woo permalink, Shopify onlineStoreUrl. */
+  permalink?: string | null;
 }
 
 export interface IndexDb {
@@ -122,7 +135,10 @@ const delegate = (): any => (prisma as any).productIndex;
 export const prismaIndexDb: IndexDb = {
   async list(tenantId, storeKey) {
     const where = { tenantId, storeKey };
-    const select = { productId: true, title: true, categories: true, docText: true, docHash: true, embedding: true, priceSnapshot: true, stockSnapshot: true };
+    const copy = (await copyColumnsReady())
+      ? { regularPrice: true, salePrice: true, saleFrom: true, saleTo: true, currency: true, imageUrl: true, variants: true, copyHash: true, refreshedAt: true, ...((await columnReady("permalink")) ? { permalink: true } : {}) }
+      : {};
+    const select = { productId: true, title: true, categories: true, docText: true, docHash: true, embedding: true, priceSnapshot: true, stockSnapshot: true, ...copy };
     return delegate().findMany({ where, select });
   },
   async hashes(tenantId, storeKey) {
@@ -134,12 +150,14 @@ export const prismaIndexDb: IndexDb = {
   async upsert(tenantId, storeKey, row) {
     const where = { tenantId_storeKey_productId: { tenantId, storeKey, productId: row.productId } };
     const ready = await copyColumnsReady();
+    if (ready) await columnReady("permalink");
     const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot, ...(ready && row.copy ? copyData(row.copy) : {}) };
     await delegate().upsert({ where, create: { tenantId, storeKey, productId: row.productId, ...fields }, update: fields });
   },
   async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy) {
     const where = { tenantId, storeKey, productId };
     const ready = await copyColumnsReady();
+    if (ready) await columnReady("permalink");
     await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot, ...(ready && copy ? copyData(copy) : {}) } });
   },
   async touch(tenantId, storeKey, productIds, at) {
@@ -169,6 +187,7 @@ function copyData(c: ProductCopy & { copyHash: string }) {
   return {
     regularPrice: c.regularPrice, salePrice: c.salePrice, saleFrom: at(c.saleFrom), saleTo: at(c.saleTo),
     currency: c.currency, imageUrl: c.imageUrl, variants: c.variants, copyHash: c.copyHash, refreshedAt: new Date(),
+    ...(permalinkReady ? { permalink: c.permalink ?? null } : {}),
   };
 }
 
@@ -176,24 +195,31 @@ function copyData(c: ProductCopy & { copyHash: string }) {
  * Whether product_index has the copy columns (migration 20261207180000_product_index_copy). Asked once per process
  * and remembered when true: a deploy that runs ahead of its migration keeps writing the old columns only.
  */
-let copyReady: boolean | null = null;
-let copyCheckedAt = 0;
-export async function copyColumnsReady(): Promise<boolean> {
-  if (copyReady === true) return true;
-  if (copyReady === false && Date.now() - copyCheckedAt < 10 * 60_000) return false;
+const columnState = new Map<string, { ready: boolean; at: number }>();
+/** Whether product_index has this column. Remembered when true; asked again after 10 minutes when false. */
+export async function columnReady(column: string): Promise<boolean> {
+  const hit = columnState.get(column);
+  if (hit?.ready) return true;
+  if (hit && Date.now() - hit.at < 10 * 60_000) return false;
+  let ready = false;
   try {
     const rows: any[] = await (prisma as any).$queryRawUnsafe(
-      `SELECT 1 FROM information_schema.columns WHERE table_name = 'product_index' AND column_name = 'copy_hash' LIMIT 1`,
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'product_index' AND column_name = $1 LIMIT 1`, column,
     );
-    copyReady = Array.isArray(rows) && rows.length > 0;
-  } catch {
-    copyReady = false;
-  }
-  copyCheckedAt = Date.now();
-  return copyReady;
+    ready = Array.isArray(rows) && rows.length > 0;
+  } catch { ready = false; }
+  columnState.set(column, { ready, at: Date.now() });
+  if (column === "permalink") permalinkReady = ready;
+  return ready;
 }
-/** Test seam. */
-export function _setCopyColumnsReady(v: boolean | null): void { copyReady = v; copyCheckedAt = Date.now(); }
+/** The copy columns (migration 20261207180000_product_index_copy): a deploy ahead of its migration writes the old columns only. */
+export const copyColumnsReady = (): Promise<boolean> => columnReady("copy_hash");
+let permalinkReady = false;
+/** Test seam: set a column's state (null forgets it). */
+export function _setCopyColumnsReady(v: boolean | null, column = "copy_hash"): void {
+  if (v === null) columnState.delete(column); else columnState.set(column, { ready: v, at: Date.now() });
+  if (column === "permalink") permalinkReady = v === true;
+}
 
 type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
 const defaultEmbed: Embed = (tenantId, inputs) => generateEmbeddings({ tenantId, inputs, feature: "product_index" });
@@ -301,7 +327,7 @@ export function productCopy(p: any, currency: string | null = null): ProductCopy
       return { id: String(v?.id ?? ""), title: str(v?.title), price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
     }).filter((v: CopyVariant) => v.id);
     const cheapest = [...variants].filter((v) => v.price != null).sort((a, b) => Number(a.price) - Number(b.price))[0];
-    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants };
+    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants, permalink: str(p?.online_store_url) };
   }
   const variants: CopyVariant[] = (Array.isArray(p?._variations) ? p._variations : []).map((v: any) => ({
     id: String(v?.id ?? ""),
@@ -316,19 +342,26 @@ export function productCopy(p: any, currency: string | null = null): ProductCopy
   })).filter((v: CopyVariant) => v.id);
   let regularPrice = str(p?.regular_price);
   let salePrice = str(p?.sale_price);
+  let saleFrom = isoDate(p?.date_on_sale_from_gmt ?? p?.date_on_sale_from);
+  let saleTo = isoDate(p?.date_on_sale_to_gmt ?? p?.date_on_sale_to);
+  // A variable product's own prices are empty: its "from" price is the cheapest variation's, with that variation's
+  // sale and window (dev demo store, 2026-12-07: 49 regular, 19.90 on sale, said as 49 without this).
   if (!regularPrice && variants.length) {
-    const cheapest = [...variants].filter((v) => v.regularPrice != null).sort((a, b) => Number(a.regularPrice) - Number(b.regularPrice))[0];
-    regularPrice = cheapest?.regularPrice ?? null;
-    salePrice = null;
+    const cheapest = [...variants].filter((v) => v.price != null || v.regularPrice != null).sort((a, b) => Number(a.price ?? a.regularPrice) - Number(b.price ?? b.regularPrice))[0];
+    regularPrice = cheapest?.regularPrice ?? cheapest?.price ?? null;
+    salePrice = cheapest?.salePrice ?? null;
+    saleFrom = cheapest?.saleFrom ?? null;
+    saleTo = cheapest?.saleTo ?? null;
   }
   return {
     regularPrice,
     salePrice,
-    saleFrom: isoDate(p?.date_on_sale_from_gmt ?? p?.date_on_sale_from),
-    saleTo: isoDate(p?.date_on_sale_to_gmt ?? p?.date_on_sale_to),
+    saleFrom,
+    saleTo,
     currency,
     imageUrl,
     variants,
+    permalink: str(p?.permalink),
   };
 }
 
@@ -1033,4 +1066,97 @@ export function kickIndexBuild(tenantId: string, storeKey: string, read: () => P
     if (!got?.products.length) return;
     await syncProductIndex({ tenantId, storeKey, products: got.products, complete: got.complete });
   })().catch((err: any) => console.warn(`[product-index] first build failed store=${storeKey.slice(0, 60)}: ${err?.message ?? err}`));
+}
+
+// ── Answers from the copy (2026-12-07, Omer) ────────────────────────────
+
+/** The switch: the employee's product answers (price, stock, promotions) from the copy. Off unless PRODUCT_COPY_ANSWERS is on. */
+export function productCopyAnswersOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(on|true|1|yes)$/i.test(String(env.PRODUCT_COPY_ANSWERS ?? "").trim());
+}
+/** A row older than this (no sync and no webhook confirmed it) is read live instead: PRODUCT_COPY_FRESH_MS, 6 hours. */
+export function copyFreshMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.PRODUCT_COPY_FRESH_MS);
+  return Number.isFinite(n) && n > 0 ? n : 6 * 60 * 60_000;
+}
+
+const iso = (d: Date | string | null | undefined): string | null => (d == null ? null : d instanceof Date ? d.toISOString() : String(d));
+
+/** A row the copy can answer for: the copy was written, and confirmed within copyFreshMs. */
+export function copyIsFresh(row: Pick<IndexRow, "copyHash" | "refreshedAt">, now = Date.now()): boolean {
+  if (!row.copyHash || !row.refreshedAt) return false;
+  const at = Date.parse(iso(row.refreshedAt) ?? "");
+  return Number.isFinite(at) && now - at <= copyFreshMs();
+}
+
+/** A Woo-shaped product from the copy: the price said now (a sale only inside its window), stock, image, link. */
+export function copyAsWooProduct(r: IndexRow, now = Date.now()): any {
+  const n = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: iso(r.saleFrom), saleTo: iso(r.saleTo) }, now);
+  const variants = Array.isArray(r.variants) ? r.variants : [];
+  return {
+    id: /^\d+$/.test(r.productId) ? Number(r.productId) : r.productId,
+    name: r.title,
+    permalink: r.permalink ?? null,
+    type: variants.length ? "variable" : "simple",
+    price: n.price ?? r.priceSnapshot,
+    regular_price: n.regularPrice ?? "",
+    sale_price: n.onSale ? n.price : "",
+    on_sale: n.onSale,
+    ...(n.saleEnds ? { date_on_sale_to_gmt: n.saleEnds.replace(/\.\d{3}Z$/, "") } : {}),
+    stock_status: r.stockSnapshot ?? null,
+    images: r.imageUrl ? [{ src: r.imageUrl }] : [],
+    categories: (r.categories ?? []).map((name) => ({ name })),
+    short_description: String(r.docText ?? "").slice(0, 600),
+    ...(variants.length ? {
+      variations_detail: variants.map((v) => {
+        const vn = priceNow(v, now);
+        return { id: v.id, title: v.title, price: vn.price, regular_price: vn.regularPrice, on_sale: vn.onSale, ...(vn.saleEnds ? { sale_ends: vn.saleEnds } : {}), in_stock: v.inStock, ...(v.qty != null ? { stock_quantity: v.qty } : {}) };
+      }),
+    } : {}),
+    ...(r.currency ? { currency: r.currency } : {}),
+    from_copy: true,
+    copy_refreshed_at: iso(r.refreshedAt),
+  };
+}
+
+/** A Shopify-shaped product (as mapGraphQLProduct) from the copy. Shopify's sale is a compare-at price, no window. */
+export function copyAsShopifyProduct(r: IndexRow, now = Date.now()): any {
+  const variants = (Array.isArray(r.variants) ? r.variants : []).map((v) => {
+    const vn = priceNow(v, now);
+    return { id: v.id, title: v.title, price: vn.price, compare_at_price: vn.onSale ? vn.regularPrice : null, available: v.inStock === true, inventory_quantity: v.qty };
+  });
+  const handle = (() => { try { return r.permalink ? decodeURIComponent(new URL(r.permalink).pathname.split("/products/")[1]?.split("/")[0] ?? "") || null : null; } catch { return null; } })();
+  return {
+    id: r.productId,
+    title: r.title,
+    handle,
+    status: "active",
+    online_store_url: r.permalink ?? null,
+    tags: r.categories ?? [],
+    image: r.imageUrl ? { src: r.imageUrl } : null,
+    images: r.imageUrl ? [{ src: r.imageUrl }] : [],
+    variants,
+    ...(r.currency ? { currency: r.currency } : {}),
+    from_copy: true,
+    copy_refreshed_at: iso(r.refreshedAt),
+  };
+}
+
+/**
+ * These products from the copy, in the ids' order, for the ones it can answer for; the rest are `stale` (no row, no
+ * copy, older than copyFreshMs, or a Shopify product with no page): the caller reads those live.
+ */
+export async function copiedProducts(opts: { tenantId: string; storeKey: string; ids: string[]; platform: "woo" | "shopify"; now?: number }): Promise<{ products: Map<string, any>; stale: string[] }> {
+  const products = new Map<string, any>();
+  let rows: Loaded["rows"] = [];
+  try { rows = await loadRows(opts.tenantId, opts.storeKey); } catch { return { products, stale: opts.ids.map(String) }; }
+  const byId = new Map(rows.map((r) => [r.productId, r]));
+  const now = opts.now ?? Date.now();
+  const stale: string[] = [];
+  for (const id of opts.ids.map(String)) {
+    const r = byId.get(id);
+    if (!r || !copyIsFresh(r, now) || (opts.platform === "shopify" && !r.permalink)) { stale.push(id); continue; }
+    products.set(id, opts.platform === "woo" ? copyAsWooProduct(r, now) : copyAsShopifyProduct(r, now));
+  }
+  return { products, stale };
 }

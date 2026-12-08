@@ -49,7 +49,9 @@ vi.mock("../services/connectors/woocommerce.adapter", () => ({
   productLanguage: (_a: any, c: any) => c?.lang ?? null,
 }));
 vi.mock("../services/product-index-sync.service", () => ({ syncAllProductIndexes: (...a: any[]) => H.sync(...a) }));
-vi.mock("../services/product-index.service", () => ({
+vi.mock("../services/product-index.service", async (orig) => ({
+  priceNow: ((await orig()) as any).priceNow,
+  copyColumnsReady: async () => true,
   normalize: (t: unknown) => String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(),
   stem: (w: string) => (w.length > 3 && /s$/.test(w) ? w.slice(0, -1) : w),
 }));
@@ -88,7 +90,7 @@ describe("GET /api/products/index", () => {
       store: { slug: "shopify" },
       lastSyncedAt: "2026-12-01T10:00:00.000Z",
       sync: { state: "idle", startedAt: null, finishedAt: null },
-      items: [{ id: "1", title: "Blue dress", price: "347", currency: "ILS", inStock: true, categories: ["Dresses", "summer"], updatedAt: "2026-12-01T10:00:00.000Z" }],
+      items: [{ id: "1", title: "Blue dress", price: "347", regularPrice: null, salePrice: null, saleTo: null, imageUrl: null, currency: "ILS", variants: [], inStock: true, categories: ["Dresses", "summer"], updatedAt: "2026-12-01T10:00:00.000Z" }],
       nextCursor: null,
     });
     const b = await request(app()).get("/api/products/index").set("x-tenant", "tB");
@@ -203,5 +205,22 @@ describe("POST /api/products/index/sync", () => {
     expect((await request(app()).post("/api/products/index/sync").set("x-tenant", "tC")).body).toEqual({ error: "no_store" });
     expect((await request(app()).post("/api/products/index/sync").set("x-deny", "ai:knowledge:write")).status).toBe(403);
     expect(H.sync).not.toHaveBeenCalled();
+  });
+});
+
+describe("★ the screen shows the copy (2026-12-07)", () => {
+  it("regular price, the sale only inside its window, image, the row's currency, variants (50 at most)", async () => {
+    const { screenCopy } = await import("../services/product-index-screen.service");
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    const variants = Array.from({ length: 60 }, (_, i) => ({ id: String(i), title: `V${i}`, price: "90", regularPrice: "120", salePrice: i === 0 ? "90" : null, saleFrom: null, saleTo: i === 0 ? "2026-12-31T00:00:00.000Z" : null, inStock: i % 2 === 0, qty: i }));
+    const base = { productId: "1", title: "Dress", categories: [], priceSnapshot: "90", stockSnapshot: "instock", updatedAt: new Date(now), regularPrice: "120", salePrice: "90", saleFrom: null, saleTo: "2026-12-10T00:00:00.000Z", currency: "USD", imageUrl: "https://s.example/d.jpg", variants };
+    const c = screenCopy(base as any, "ILS", now);
+    expect(c).toMatchObject({ regularPrice: "120", salePrice: "90", saleTo: "2026-12-10T00:00:00.000Z", imageUrl: "https://s.example/d.jpg", currency: "USD" });
+    expect(c.variants).toHaveLength(50);
+    expect(c.variants[0]).toEqual({ title: "V0", price: "120", salePrice: "90", inStock: true, qty: 0 });
+    expect(c.variants[1]).toEqual({ title: "V1", price: "120", salePrice: null, inStock: false, qty: 1 });
+    const after = screenCopy(base as any, "ILS", Date.parse("2026-12-11T00:00:00Z"));
+    expect(after).toMatchObject({ regularPrice: "120", salePrice: null, saleTo: null });
+    expect(screenCopy({ ...base, currency: null } as any, "ILS", now).currency).toBe("ILS");
   });
 });

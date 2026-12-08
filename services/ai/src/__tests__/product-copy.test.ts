@@ -33,14 +33,15 @@ describe("productCopy", () => {
   it("a Woo simple product: regular and sale price, the sale window from the GMT dates, image, currency", () => {
     expect(productCopy(wooSimple, "ILS")).toEqual({
       regularPrice: "100", salePrice: "80", saleFrom: "2026-12-01T00:00:00.000Z", saleTo: "2026-12-10T00:00:00.000Z",
-      currency: "ILS", imageUrl: "https://s.example/a.jpg", variants: [],
+      currency: "ILS", imageUrl: "https://s.example/a.jpg", variants: [], permalink: null,
     });
   });
 
-  it("a Woo variable product: each variation with its own prices, window and stock; the product's regular price is the lowest", () => {
+  it("a Woo variable product: each variation with its own prices, window and stock; the product's prices are the cheapest variation's, its sale included", () => {
     const c = productCopy(wooVariable, "ILS");
     expect(c.regularPrice).toBe("200");
-    expect(c.salePrice).toBeNull();
+    expect(c.salePrice).toBe("150");
+    expect(c.saleTo).toBe("2026-11-30T00:00:00.000Z");
     expect(c.variants).toEqual([
       { id: "121", title: "S / Red", price: "150", regularPrice: "200", salePrice: "150", saleFrom: null, saleTo: "2026-11-30T00:00:00.000Z", inStock: true, qty: 2 },
       { id: "122", title: "M / Red", price: "220", regularPrice: "220", salePrice: null, saleFrom: null, saleTo: null, inStock: false, qty: 0 },

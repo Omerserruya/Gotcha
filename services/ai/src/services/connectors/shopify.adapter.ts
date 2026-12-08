@@ -59,7 +59,7 @@ import { quoteExchange, verifyExchange } from "./shopify-exchange";
 import { getShop } from "./shopify-gql-shop";
 import { escapeSearchValue } from "./shopify-graphql";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch } from "../product-index.service";
+import { productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productCopyAnswersOn, copiedProducts, upsertIndexedProduct } from "../product-index.service";
 import {
   getOrderById,
   getOrderByName,
@@ -1576,6 +1576,12 @@ const ShopifyAdapter: ProviderAdapter = {
       // ── Products ──
       case "get_product": {
         // Admin GraphQL; the return shape is unchanged - see mapProduct.
+        // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the shop, as before.
+        if (args.product_id && productCopyAnswersOn() && callCtx?.tenantId && /^\d{1,20}$/.test(String(args.product_id))) {
+          const { products } = await copiedProducts({ tenantId: String(callCtx.tenantId), storeKey: `shopify:${shop}`, ids: [String(args.product_id)], platform: "shopify" });
+          const fromCopy = products.get(String(args.product_id));
+          if (fromCopy) return fromCopy;
+        }
         if (args.product_id) return await getProductById(ctx, String(args.product_id));
         // REST filtered `/products.json?handle=` and took the first row;
         // `productByIdentifier` is a direct lookup, so an unknown handle is null
@@ -3648,6 +3654,7 @@ const PRODUCT_NODE_FIELDS = `
   productType
   tags
   featuredImage { url }
+  onlineStoreUrl
   images(first: 5) { nodes { url } }
   options { name }
   variants(first: 50) {
@@ -3717,6 +3724,24 @@ export async function readShopifyCatalogueForIndex(credentials: Record<string, a
   return { storeKey: `shopify:${shop}`, ...got, currency };
 }
 
+/**
+ * These products for an answer: from the copy when PRODUCT_COPY_ANSWERS is on and it can answer for them (2026-12-07,
+ * Omer), the rest read live (and their rows refreshed off the turn); all live otherwise.
+ */
+async function productsForAnswer(ctx: Ctx, tenantId: string, shop: string, ids: string[]): Promise<any[]> {
+  if (!productCopyAnswersOn() || !tenantId) return shopifyProductsByIds(ctx, ids);
+  const storeKey = `shopify:${shop}`;
+  const { products, stale } = await copiedProducts({ tenantId, storeKey, ids, platform: "shopify" });
+  let live: any[] = [];
+  if (stale.length) {
+    live = await shopifyProductsByIds(ctx, stale);
+    void (async () => { for (const product of live) await upsertIndexedProduct({ tenantId, storeKey, product }); })().catch(() => undefined);
+    console.log(`[shopify-search] copy answered ${products.size}, live ${stale.length}`);
+  }
+  const byId = new Map(live.map((p: any) => [String(p?.id), p]));
+  return ids.map(String).map((id) => products.get(id) ?? byId.get(id)).filter(Boolean);
+}
+
 /** One shop's products by id, read now for the copy (a product webhook, 2026-12-07). Only active products come back. */
 export async function readShopifyProductsForIndex(credentials: Record<string, any>, config: Record<string, any>, ids: string[]): Promise<any[] | null> {
   const token = credentials?.accessToken;
@@ -3758,9 +3783,20 @@ async function shopifyIndexedSearch(o: {
   if (!args.product_type && !args.tag && !args.vendor && await isCategoryAsk(tenantId, storeKey, q)) {
     const cands = await categoryCandidates({ tenantId, storeKey, query: q, limit: Math.min(50, Math.max(limit * 2, 20)) });
     if (cands.length) {
-      const live = await shopifyProductsByIds(ctx, cands.map((c) => c.productId));
+      const live = await productsForAnswer(ctx, tenantId, o.shop, cands.map((c) => c.productId));
       const out = sortProducts(narrow(live), args.sort, inStockOnly).slice(0, limit);
       console.log(`[shopify-search] index category query=${JSON.stringify(q.slice(0, 60))} candidates=${cands.length} live=${live.length} results=${out.length}`);
+      if (out.length) return out;
+    }
+  }
+  // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no shop search; nothing found,
+  // the shop's search as before. A vendor, type or tag filter keeps the shop's search (its own facets).
+  if (productCopyAnswersOn() && q && !args.product_type && !args.tag && !args.vendor) {
+    const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit });
+    if (ranked?.length) {
+      const have = new Map<string, any>(narrow(await productsForAnswer(ctx, tenantId, o.shop, ranked.map((r) => r.productId)).catch(() => [] as any[])).map((p: any) => [String(p.id), p]));
+      const out = ranked.filter((r) => have.has(r.productId)).map((r) => (r.via === "meaning" ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
+      console.log(`[shopify-search] index copy query=${JSON.stringify(q.slice(0, 60))} ranked=${ranked.length} results=${out.length}`);
       if (out.length) return out;
     }
   }
@@ -3773,7 +3809,7 @@ async function shopifyIndexedSearch(o: {
   const plainIds = new Set(plain.map((p: any) => String(p?.id)));
   const have = new Map<string, any>(plain.map((p: any) => [String(p?.id), p]));
   const missing = ranked.map((r) => r.productId).filter((id) => !have.has(id));
-  if (missing.length) for (const p of narrow(await shopifyProductsByIds(ctx, missing).catch(() => [] as any[]))) have.set(String(p.id), p);
+  if (missing.length) for (const p of narrow(await productsForAnswer(ctx, tenantId, o.shop, missing).catch(() => [] as any[]))) have.set(String(p.id), p);
   const out = ranked
     .filter((r) => have.has(r.productId))
     .map((r) => (r.via === "meaning" && !plainIds.has(r.productId) ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
@@ -3867,6 +3903,7 @@ function mapGraphQLProduct(p: any): any {
     id: p?.legacyResourceId ?? null,
     title: p?.title ?? null,
     handle: p?.handle ?? null,
+    online_store_url: p?.onlineStoreUrl ?? null,
     status: String(p?.status ?? "ACTIVE").toLowerCase(),
     vendor: p?.vendor ?? null,
     product_type: p?.productType ?? null,
