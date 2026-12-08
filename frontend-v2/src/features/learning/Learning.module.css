@@ -233,4 +233,37 @@
     opacity: 0.55;
     cursor: default;
   }
+
+  /* On Knowledge (Omer 08.12): one row, the switch with its name, a line, and the way to the days. */
+  .inKnowledge {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-16);
+    align-items: center;
+    padding: var(--space-12) var(--space-14);
+    border: var(--border-width-thin) solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-well);
+    line-height: normal;
+  }
+
+  .inKnowledgeSwitch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6) var(--space-10);
+    align-items: center;
+  }
+
+  .inKnowledgeSwitch > span,
+  .inKnowledgeTitle {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .inKnowledge > .quiet {
+    flex: 1 1 240px;
+    min-inline-size: 0;
+  }
 }
