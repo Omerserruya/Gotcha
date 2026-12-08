@@ -14,7 +14,7 @@
  */
 import { Queue } from "bullmq";
 import { createWorker, prisma, withCrossTenantAccess, SHOPIFY_OPERATION } from "@chatcenter/shared";
-import { loadConnection } from "./connectors/integration-framework";
+import { loadConnection, withFreshCredentials } from "./connectors/integration-framework";
 import { productIndexSearchOn, syncProductIndex, type SyncResult } from "./product-index.service";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
@@ -29,6 +29,7 @@ export interface IndexSyncDeps {
   readers?: Partial<Record<"woocommerce" | "shopify", Reader>>;
   sync?: typeof syncProductIndex;
   ensureWooHooks?: (tenantId: string) => Promise<unknown>;
+  fresh?: typeof withFreshCredentials;
 }
 
 /** Every tenant's CONNECTED WooCommerce or Shopify store. */
@@ -60,7 +61,8 @@ export async function syncAllProductIndexes(deps: IndexSyncDeps = {}): Promise<A
       const conn = await (deps.load ?? loadConnection)({ tenantId: s.tenantId, slug: s.slug, ...(s.slug === "shopify" ? { capability: SHOPIFY_OPERATION.CATALOG } : {}) });
       if (!conn) { out.push({ ...s, result: null }); continue; }
       const read = deps.readers?.[s.slug] ?? (await defaultReader(s.slug));
-      const got = await read(conn.credentials, conn.config);
+      // The token refreshed as executeAdapterTool does (Shopify's expiring tokens last about an hour).
+      const got = await (deps.fresh ?? withFreshCredentials)(conn as any, s.slug, (credentials) => read(credentials, conn.config));
       if (!got) { out.push({ ...s, result: null }); continue; }
       const result = await (deps.sync ?? syncProductIndex)({ tenantId: s.tenantId, storeKey: got.storeKey, products: got.products, complete: got.complete, currency: got.currency ?? null });
       out.push({ ...s, result });
