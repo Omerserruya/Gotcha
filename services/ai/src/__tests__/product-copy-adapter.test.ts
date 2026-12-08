@@ -17,8 +17,8 @@ const row = (o: any = {}) => ({
   copyHash: "c", refreshedAt: new Date(), ...o,
 });
 let rows: any[] = [];
-const run = (args: any, tenantId = "t1") =>
-  Woo.execute({ toolName: "get_product", args, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId } } as any);
+const run = (args: any, tenantId = "t1", accessScope: string | null = "customer") =>
+  Woo.execute({ toolName: "get_product", args, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId, accessScope } } as any);
 
 beforeEach(() => {
   calls.length = 0;
@@ -61,8 +61,8 @@ describe("get_product from the copy", () => {
 });
 
 describe("the promotions source (list_products on_sale) from the copy", () => {
-  const list = (tenantId: string) =>
-    Woo.execute({ toolName: "list_products", args: { on_sale: true, per_page: 6 }, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId } } as any);
+  const list = (tenantId: string, accessScope = "customer") =>
+    Woo.execute({ toolName: "list_products", args: { on_sale: true, per_page: 6 }, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId, accessScope } } as any);
   const day = 86_400_000;
   it("on: products on sale now (own or a variant's), biggest cut first; ended sales and sold-out left out; no store read", async () => {
     process.env.PRODUCT_COPY_ANSWERS = "t-sale";
@@ -89,3 +89,39 @@ describe("the promotions source (list_products on_sale) from the copy", () => {
     expect(calls.some((u) => u.includes("on_sale=true"))).toBe(true);
   });
 });
+
+describe("★ internal reads always get the store's whole product (2026-12-08, dev demo: an empty cross-sell)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url);
+      // The store's product: its linked add-ons and its categories by id, which the copy does not carry.
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ id: 2862, name: "Comfort", price: "190", status: "publish", cross_sell_ids: [2291, 2453], upsell_ids: [], categories: [{ id: 31, name: "טייצים" }] }), text: async () => "" };
+    }));
+  });
+  it("internal (cross-sell, cards): the store, with cross_sell_ids and category ids, even with the copy on and fresh", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "on";
+    rows = [row({ productId: "2862" })];
+    const p: any = await run({ product_id: 2862 }, "t1", "internal");
+    expect(p.from_copy).toBeUndefined();
+    expect(p.cross_sell_ids).toEqual([2291, 2453]);
+    expect(p.categories).toEqual([{ id: 31, name: "טייצים" }]);
+    expect(calls.some((u) => u.includes("/products/2862"))).toBe(true);
+  });
+  it("a read that names no scope is internal too (the cart check, older helpers)", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "on";
+    rows = [row({ productId: "2862" })];
+    expect(((await run({ product_id: 2862 }, "t1", null)) as any).from_copy).toBeUndefined();
+  });
+  it("the same read for the customer comes from the copy", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "on";
+    rows = [row({ productId: "2862" })];
+    expect(((await run({ product_id: 2862 }, "t1", "customer")) as any).from_copy).toBe(true);
+  });
+  it("the promotions list read internally goes to the store", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "on";
+    rows = [row({ productId: "2", regularPrice: "100", salePrice: "50" })];
+    await Woo.execute({ toolName: "list_products", args: { on_sale: true, per_page: 6 }, credentials: { consumerKey: "ck", consumerSecret: "cs" }, config: { storeUrl: "https://shop.example.com" }, ctx: { tenantId: "t1", accessScope: "internal" } } as any);
+    expect(calls.some((u) => u.includes("on_sale=true"))).toBe(true);
+  });
+});
+

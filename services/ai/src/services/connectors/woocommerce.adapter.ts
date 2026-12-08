@@ -28,7 +28,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { copyColumnsReady, productCopyAnswersOn, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { copyColumnsReady, copyAnswersFor, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -1336,12 +1336,12 @@ const wooInStock = (p: any) => p?.stock_status === "instock" || p?.stock_status 
  * facts, title, categories and text, and never a price or a stock (marked from_index: what was not read now is not
  * said), while the store read finishes in the background.
  */
-async function productsWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string }, ids: string[]): Promise<any[]> {
+async function productsWithin(deadline: number, o: { auth: string; base: string; storeUrl: string; lang: string | null; tenantId: string; storeKey: string; copy?: boolean }, ids: string[]): Promise<any[]> {
   if (!ids.length) return [];
   // From the copy (PRODUCT_COPY_ANSWERS, 2026-12-07, Omer): price, stock and promotions as the copy holds them, no
   // store read; only products the copy cannot answer for (no row, or not confirmed within PRODUCT_COPY_FRESH_MS) are
   // read live, and that read refreshes their rows in the background.
-  if (productCopyAnswersOn(o.tenantId)) {
+  if (o.copy) {
     const { products, stale } = await copiedProducts({ tenantId: o.tenantId, storeKey: o.storeKey, ids, platform: "woo" });
     if (!stale.length) return ids.map(String).map((id) => products.get(id)).filter(Boolean);
     const live = await liveWithin(deadline, o, stale);
@@ -1388,7 +1388,8 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   const tenantId = String(ctx.tenantId);
   const storeKey = wooIndexStoreKey(storeUrl, lang);
   const deadline = Date.now() + indexLiveBudgetMs();
-  const within = (ids: string[]) => productsWithin(deadline, { auth, base, storeUrl, lang, tenantId, storeKey }, ids);
+  const copy = copyAnswersFor(ctx);
+  const within = (ids: string[]) => productsWithin(deadline, { auth, base, storeUrl, lang, tenantId, storeKey, copy }, ids);
   const q = String(args.customer_query || args.query || "").trim();
   const kind = typeof args.kind === "string" && args.kind.trim() ? args.kind.trim() : null;
   if (!q && !kind) return null;
@@ -1417,7 +1418,7 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   }
   // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no store search. Who it is for,
   // or a base size, are facts the index does not hold: those keep the store's search. Nothing found: the store's search.
-  if (productCopyAnswersOn(tenantId) && q && !args.audience && !args.fits_cm) {
+  if (copy && q && !args.audience && !args.fits_cm) {
     const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit: per });
     if (ranked?.length) {
       const have = new Map((await within(ranked.map((r) => r.productId))).map((p: any) => [String(p?.id), p]));
@@ -2090,7 +2091,7 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
         // the store's persistent index, and a category ask from the index; null = no index yet, the path below.
         // The products on sale (the reply engine's promotions source), from the copy when it answers for this tenant
         // (2026-12-08): no store read. A search, a category or ids keep the paths below; no fresh copy, the store.
-        if (args.on_sale === true && ctx?.tenantId && productCopyAnswersOn(String(ctx.tenantId)) && !String(args.customer_query ?? args.query ?? args.search ?? "").trim() && !args.category && !args.include) {
+        if (args.on_sale === true && copyAnswersFor(ctx) && !String(args.customer_query ?? args.query ?? args.search ?? "").trim() && !args.category && !args.include) {
           const onSale = await copiedOnSale({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), limit: Math.min(100, Number(args.per_page ?? 10) || 10), platform: "woo" });
           if (onSale) { console.log(`[woo-search] copy on_sale results=${onSale.length}`); return onSale; }
         }
@@ -2444,7 +2445,7 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
           return list[0];
         }
         // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the store, as before.
-        if (ctx?.tenantId && productCopyAnswersOn(String(ctx.tenantId)) && /^\d{1,12}$/.test(String(args.product_id ?? ""))) {
+        if (copyAnswersFor(ctx) && /^\d{1,12}$/.test(String(args.product_id ?? ""))) {
           const { products } = await copiedProducts({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), ids: [String(args.product_id)], platform: "woo" });
           const fromCopy = products.get(String(args.product_id));
           if (fromCopy) return fromCopy;
