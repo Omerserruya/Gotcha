@@ -170,7 +170,7 @@ describe("GET /api/conversations - lastMessageType", () => {
   // WhatsApp rows at once. It cannot fold into the last-message include: Prisma takes one include per
   // relation, and that one is the last message. A second query (the website side) runs only when the page
   // has such an event; here it has none.
-  it("★ one list query, one batched badge query per page (never per row), and the select grew by messageType only", async () => {
+  it("★ one list query, one batched badge query and one batched deleted-last read per page (never per row); the select grew by messageType and id only", async () => {
     H.messageQueries = 0;
     H.messageFindManyArgs = [];
     H.conversations = Array.from({ length: 20 }, (_, i) => conv(`c${i}`, i + 1));
@@ -178,13 +178,15 @@ describe("GET /api/conversations - lastMessageType", () => {
     const r = await request(app).get("/api/conversations?cursor=&limit=20");
     expect(r.body.data).toHaveLength(20);
     expect(H.findManyArgs).toHaveLength(1);
-    expect(H.messageQueries).toBe(1);
+    // The badge query, and since 2026-12-08 (support gap 5) one read of the page's last messages' ids for deletedAt.
+    expect(H.messageQueries).toBe(2);
     expect(H.messageFindManyArgs[0].where.conversationId.in).toHaveLength(20);
+    expect(H.messageFindManyArgs[1].where.id.in).toHaveLength(20);
     expect(H.messageFindManyArgs[0].where.messageType).toBe("system");
     // metadata stays unselected: the nested take is applied in memory, so
     // selecting it would read the JSON of every message on the page.
     expect(H.findManyArgs[0].include.messages.select).toEqual({
-      direction: true, body: true, createdAt: true, messageType: true,
+      id: true, direction: true, body: true, createdAt: true, messageType: true,
     });
     expect(r.body.data[0]).not.toHaveProperty("lastMessageLocationName");
   });

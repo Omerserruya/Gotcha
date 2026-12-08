@@ -22,4 +22,13 @@ describe("★ deletedAt and reactions on every message", () => {
     presentRelayedMessage(data);
     expect(data.message).toMatchObject({ deletedAt: null, reactions: [] });
   });
+  it("★ a reply quoting a message deleted since: the quote has no text, media or file name, and says when", () => {
+    const m = presentMessageMedia({ id: "m2", conversationId: "c1", body: "answer", metadata: {}, replyTo: { id: "m1", body: "secret", direction: "INBOUND", mediaUrl: "https://lookaside.fbsbx.com/x", fileName: "a.pdf", metadata: { deletedAt: "2026-12-08T14:00:00.000Z" } } } as any) as any;
+    expect(m.replyTo).toEqual({ id: "m1", body: "", direction: "INBOUND", mediaUrl: null, fileName: null, deletedAt: "2026-12-08T14:00:00.000Z" });
+    expect(m.body).toBe("answer");
+  });
+  it("a quote not deleted: as before, deletedAt null, no metadata out", () => {
+    const m = presentMessageMedia({ id: "m2", conversationId: "c1", body: "answer", replyTo: { id: "m1", body: "hi", direction: "INBOUND", metadata: { source: "x" } } } as any) as any;
+    expect(m.replyTo).toEqual({ id: "m1", body: "hi", direction: "INBOUND", deletedAt: null });
+  });
 });

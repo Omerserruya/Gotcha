@@ -24,11 +24,22 @@ export function presentMessageEvents<M extends EventCarrier>(m: M): M & { delete
   const meta = (m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {}) as Record<string, any>;
   const deletedAt = typeof meta.deletedAt === "string" ? meta.deletedAt : null;
   const reactions = Array.isArray(meta.reactions) ? meta.reactions.filter((r: any) => r && typeof r.emoji === "string") : [];
+  // The message it quotes (support gap 5 follow-up): deleted since, it leaves without its text, media or file name, and
+  // says when. Its metadata was read only for that and does not leave.
+  const q = (m as any).replyTo;
+  const replyTo = q && typeof q === "object"
+    ? (() => {
+        const { metadata: qm, ...rest } = q as Record<string, any>;
+        const qDeleted = qm && typeof qm === "object" && typeof (qm as any).deletedAt === "string" ? (qm as any).deletedAt : null;
+        return { ...rest, deletedAt: qDeleted, ...(qDeleted ? { body: "", mediaUrl: null, fileName: null } : {}) };
+      })()
+    : undefined;
   return {
     ...m,
     deletedAt,
     reactions,
     ...(deletedAt ? { body: "", mediaUrl: null, fileName: null } : {}),
+    ...(replyTo ? { replyTo } : {}),
   };
 }
 
