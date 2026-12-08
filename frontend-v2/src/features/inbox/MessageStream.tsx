@@ -1,13 +1,11 @@
-import { Check, CheckCheck, Clock } from 'lucide-react';
+import { Ban, Check, CheckCheck, Clock } from 'lucide-react';
 import { getFormatter, getTranslations } from 'next-intl/server';
 import type { ReactNode } from 'react';
 
 import {
   quotedState,
   senderLabel,
-  reactionOf,
   renderableType,
-  resolveExternal,
   systemEventOf,
   unsupportedType,
   type InboxMessage,
@@ -19,6 +17,7 @@ import {
 import styles from './Inbox.module.css';
 import { ContactCards, LocationCard, MessageMedia, ProductCards } from './MessageMedia';
 import { isLocationMessage, isPlaceholderCaption, mediaKind, quoteOf } from './media';
+import { foldMessageEvents, messageEventOf } from './message-events';
 import { ReplyButton } from './ReplyButton';
 import { SwipeReply } from './SwipeReply';
 import { STREAM_SCROLLER } from './stream-scroller';
@@ -48,7 +47,7 @@ import { UserText } from '@/design-system/primitives/text/UserText';
  * field at all, and the one that looks like it belongs to the other party.
  */
 export async function MessageStream({
-  messages,
+  messages: read,
   channel,
   variant,
 }: {
@@ -61,6 +60,8 @@ export async function MessageStream({
 }) {
   const t = await getTranslations('inbox');
   const format = await getFormatter();
+  // Reactions and deletes onto the messages they name (08.12): never rows of their own.
+  const messages = read === null ? null : foldMessageEvents(read);
 
   if (messages === null) {
     return (
@@ -182,22 +183,68 @@ export async function MessageStream({
           Inbound only, and not by restraint: `whatsAppOutboundAdapter` has
           no reaction send, so there is nothing a picker could call.
         */
-          const reaction = reactionOf(message);
-          if (reaction) {
-            const target = resolveExternal(reaction.toExternalId, messages);
-            const preview = target ? target.body.trim().slice(0, 40) : '';
+          /*
+            ★★ DELETED IN WHATSAPP (Omer, 08.12): said in its place, on its
+              side, with its time - and nothing of what it was. Not "[revoke
+              message]" on our side, which read as something we sent.
+          */
+          if (message.deletedAt) {
+            return (
+              <li
+                key={message.id}
+                className={styles.message}
+                data-testid={`message-${message.id}`}
+                data-direction={message.direction}
+                data-deleted=""
+              >
+                <div className={`${styles.bubble} ${styles.deletedBubble}`}>
+                  <p className={styles.deletedNote} data-testid={`deleted-${message.id}`}>
+                    <Ban size={13} aria-hidden="true" />
+                    {t('stream.deleted')}
+                  </p>
+                  {variant === 'phone' ? (
+                    <PhoneStamp message={message} format={format} t={t} />
+                  ) : null}
+                </div>
+                {variant === 'phone' ? null : (
+                  <p className={styles.meta}>
+                    <time dateTime={message.createdAt}>
+                      {format.dateTime(new Date(message.createdAt), {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })}
+                    </time>
+                  </p>
+                )}
+              </li>
+            );
+          }
+
+          /*
+            ★ A REACTION OR A DELETE WHOSE MESSAGE IS NOT HERE: an earlier page,
+              or before GOTCHA. A thin line saying what happened, by whom - the
+              rows whose message is here were folded onto it above.
+          */
+          const event = messageEventOf(message);
+          if (event) {
+            const who = message.direction === 'OUTBOUND' ? 'ours' : 'theirs';
             return (
               <li
                 key={message.id}
                 className={styles.reaction}
-                data-testid={`reaction-${message.id}`}
-                data-kind={reaction.kind}
+                data-testid={`${event.kind === 'revoke' ? 'revoke' : 'reaction'}-${message.id}`}
+                data-kind={
+                  event.kind === 'revoke' ? 'revoke' : event.emoji === '' ? 'removed' : 'added'
+                }
               >
-                {reaction.kind === 'removed'
-                  ? t('stream.reaction.removed')
-                  : preview !== ''
-                    ? t('stream.reaction.toMessage', { emoji: reaction.emoji, preview })
-                    : t('stream.reaction.toEarlier', { emoji: reaction.emoji })}
+                {event.kind === 'revoke'
+                  ? t(`stream.deletedEarlier.${who}`)
+                  : event.emoji === ''
+                    ? t(`stream.reaction.removedBy.${who}`)
+                    : event.emoji === null
+                      ? t(`stream.reaction.someEarlier.${who}`)
+                      : t(`stream.reaction.toEarlierBy.${who}`, { emoji: event.emoji })}
               </li>
             );
           }
@@ -274,7 +321,10 @@ export async function MessageStream({
                     <span className={styles.quoteText}>
                       {(() => {
                         // The adapter's filler ("[Image]") is not what they wrote: say what it was.
-                        const quoted = quoteOf(message.replyTo);
+                        const quoted = quoteOf({
+                          ...message.replyTo,
+                          deleted: message.replyTo.deletedAt != null,
+                        });
                         return quoted === null ? (
                           t('stream.quote.noText')
                         ) : 'text' in quoted ? (
@@ -374,6 +424,25 @@ export async function MessageStream({
                   <PhoneStamp message={message} format={format} t={t} />
                 ) : null}
               </div>
+              {/* ★ Reactions on the message they react to (Omer, 08.12), one per side. */}
+              {(message.reactions?.length ?? 0) > 0 ? (
+                <p className={styles.reactions} data-testid={`reactions-${message.id}`}>
+                  {message.reactions!.map((r) => (
+                    <span
+                      key={r.direction}
+                      role="img"
+                      className={styles.reactionEmoji}
+                      aria-label={t(
+                        `stream.reaction.on.${r.direction === 'OUTBOUND' ? 'ours' : 'theirs'}`,
+                        { emoji: r.emoji },
+                      )}
+                      data-direction={r.direction}
+                    >
+                      {r.emoji}
+                    </span>
+                  ))}
+                </p>
+              ) : null}
 
               {variant === 'phone' && deliveryOf(message) !== 'failed' ? null : (
                 <p className={styles.meta}>

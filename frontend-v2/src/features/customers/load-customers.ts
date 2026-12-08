@@ -88,6 +88,8 @@ const conversationsSchema = z.object({
         lastMessageAt: z.string().nullable().catch(null).default(null),
         lastMessageBody: z.string().nullable().catch(null).default(null),
         lastMessageType: z.string().nullable().catch(null).default(null),
+        // Deleted in WhatsApp since (Backend f51556d75); absent from an older service.
+        lastMessageDeleted: z.boolean().optional().catch(undefined),
         lastMessageDirection: z.enum(['INBOUND', 'OUTBOUND']).nullable().catch(null).default(null),
       }),
     )

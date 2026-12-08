@@ -36,6 +36,8 @@ const resultSchema = z.object({
         lastMessageAt: z.string().nullable().catch(null).default(null),
         lastMessageBody: z.string().nullable().catch(null).default(null),
         lastMessageType: z.string().nullable().catch(null).default(null),
+        // Deleted in WhatsApp since (Backend f51556d75); absent from an older service.
+        lastMessageDeleted: z.boolean().optional().catch(undefined),
       }),
     )
     .catch([])
@@ -77,6 +79,7 @@ export async function searchConversations(
         const said = quoteOf({
           body: row.lastMessageBody ?? '',
           messageType: row.lastMessageType,
+          deleted: row.lastMessageDeleted === true,
         });
         return {
           id: row.id,

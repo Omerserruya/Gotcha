@@ -91,13 +91,14 @@ describe('★★ the reason, by Meta’s code', () => {
   });
 
   it('★ every other unmodelled type keeps its own line', async () => {
-    const revoke = message({
+    // A delete (revoke) has its own drawing since 08.12; an edit is still only named.
+    const edit = message({
       id: 'x1',
-      body: '[revoke message]',
-      metadata: { unsupported: { providerType: 'revoke' } },
+      body: '[edit message]',
+      metadata: { unsupported: { providerType: 'edit' } },
     });
-    expect(undeliveredReason(revoke)).toBeNull();
-    await stream([revoke]);
+    expect(undeliveredReason(edit)).toBeNull();
+    await stream([edit]);
     expect(screen.queryByTestId('undelivered-x1')).toBeNull();
     expect(screen.getByTestId('unsupported-x1')).toBeInTheDocument();
   });
@@ -153,7 +154,9 @@ describe('★★ an album: announced as unsupported, its pictures follow (Superv
   });
 
   it('exactly 60 s is inside; 61 s is not', () => {
-    expect(streamUndelivered(announced, [announced, photo('p1', '2026-11-17T09:01:00.000Z')])).toBe('albumPart');
+    expect(streamUndelivered(announced, [announced, photo('p1', '2026-11-17T09:01:00.000Z')])).toBe(
+      'albumPart',
+    );
     expect(streamUndelivered(announced, [announced, photo('p1', '2026-11-17T09:01:01.000Z')])).toBe(
       'notForwarded',
     );
@@ -161,12 +164,20 @@ describe('★★ an album: announced as unsupported, its pictures follow (Superv
 
   it('our own picture, a picture before it, or a text after it: not an album', () => {
     expect(
-      streamUndelivered(announced, [announced, photo('p1', '2026-11-17T09:00:10.000Z', 'OUTBOUND')]),
+      streamUndelivered(announced, [
+        announced,
+        photo('p1', '2026-11-17T09:00:10.000Z', 'OUTBOUND'),
+      ]),
     ).toBe('notForwarded');
     expect(streamUndelivered(announced, [photo('p0', '2026-11-17T08:59:50.000Z'), announced])).toBe(
       'notForwarded',
     );
-    const text = message({ id: 't1', body: 'hi', createdAt: '2026-11-17T09:00:10.000Z', metadata: null });
+    const text = message({
+      id: 't1',
+      body: 'hi',
+      createdAt: '2026-11-17T09:00:10.000Z',
+      metadata: null,
+    });
     expect(streamUndelivered(announced, [announced, text])).toBe('notForwarded');
   });
 
@@ -185,8 +196,14 @@ describe('★★ an album: announced as unsupported, its pictures follow (Superv
   });
 
   it('a bad time is no album, never a throw', () => {
-    const odd = message({ id: 'a3', createdAt: 'not a date', metadata: unsupported(131051).metadata });
-    expect(streamUndelivered(odd, [odd, photo('p1', '2026-11-17T09:00:10.000Z')])).toBe('notForwarded');
+    const odd = message({
+      id: 'a3',
+      createdAt: 'not a date',
+      metadata: unsupported(131051).metadata,
+    });
+    expect(streamUndelivered(odd, [odd, photo('p1', '2026-11-17T09:00:10.000Z')])).toBe(
+      'notForwarded',
+    );
   });
 
   it('the soft line in both languages, no English word or dash in Hebrew', () => {

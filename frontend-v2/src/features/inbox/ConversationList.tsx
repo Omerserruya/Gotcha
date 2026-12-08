@@ -445,6 +445,7 @@ export async function ConversationList({
                   const said = quoteOf({
                     body: conversation.lastMessageBody ?? '',
                     messageType: conversation.lastMessageType,
+                    deleted: conversation.lastMessageDeleted === true,
                   });
                   return (
                     <span
