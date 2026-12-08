@@ -1111,19 +1111,19 @@
   }
 
   .stage[data-side='right'] .pin {
-    inset-inline-end: 14px;
+    inset-inline-end: var(--place-side, 14px);
   }
 
   .stage[data-side='left'] .pin {
-    inset-inline-start: 14px;
+    inset-inline-start: var(--place-side, 14px);
   }
 
   .stage[data-side='right']:dir(rtl) .pin {
-    inset-inline: 14px auto;
+    inset-inline: var(--place-side, 14px) auto;
   }
 
   .stage[data-side='left']:dir(rtl) .pin {
-    inset-inline: auto 14px;
+    inset-inline: auto var(--place-side, 14px);
   }
 
   /*
@@ -1132,13 +1132,15 @@
    * transparent; the panel inside it is the widget's own.
    */
   .frame {
-    inset-block: 0 76px;
+    /* The stage is narrower than a page: the panel keeps its place across, and rises with the launcher. */
+    --place-side: 14px;
+    inset-block: 0 calc(var(--place-bottom, 16px) + 60px);
     inline-size: min(400px, 100%);
   }
 
   /* With a pop-up on the stage, the widget stops above it: nothing drawn over the composer. */
   .stage[data-teaser] .frame {
-    inset-block-end: 176px;
+    inset-block-end: calc(var(--place-bottom, 16px) + 160px);
   }
 
   .frameWindow {
@@ -1391,7 +1393,7 @@
 
   /* The pop-up: 220px, white, over the button. */
   .bubble {
-    inset-block-end: 72px;
+    inset-block-end: calc(var(--place-bottom, 16px) + 56px);
     inline-size: 220px;
     padding: 10px 12px;
     border-radius: 14px;
@@ -1408,7 +1410,7 @@
   .launcher {
     display: grid;
     place-items: center;
-    inset-block-end: 16px;
+    inset-block-end: var(--place-bottom, 16px);
     inline-size: 46px;
     block-size: 46px;
     border-radius: 50%;
@@ -1525,6 +1527,7 @@
 
   /* The WhatsApp widget (design 7): WhatsApp's own panel - no chat on the site. */
   .waWidget {
+    --place-side: 14px;
     display: flex;
     flex-direction: column;
     inset-block-start: 14px;
