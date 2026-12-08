@@ -484,6 +484,40 @@ export async function ensureFreshToken(opts: {
   }
 }
 
+// Lenient 401/expiry detection (superset of the original `/401|unauthorized|
+// invalid.*token/`). NB: a bare `\b401\b` does NOT match "hubspot_401" (an
+// underscore is a word char, so there's no boundary before the digits) - match
+// 401 as a substring instead, as adapters embed it in messages like that.
+export function isAdapterAuthError(m: string): boolean {
+  return /401|unauthorized|invalid.*token|token.*expired|expired.*token|expired_authentication|tokens? (?:are )?no longer accepted/i.test(m);
+}
+
+/**
+ * Run a read that uses a connection's credentials outside executeAdapterTool (the product index sync, the store's
+ * product events) with the same token care (2026-12-08, prod: Shopify expiring offline tokens last about an hour;
+ * the sync and the events read the stored token as it was, so after an hour every read was a 401 and a store's copy
+ * stopped being refreshed). Refresh when expired or near it (forced when the row is ERROR), the rotated token
+ * persisted; one auth error refreshes once more and retries once.
+ */
+export async function withFreshCredentials<T>(
+  conn: { tenantIntegrationId: string; credentials: Record<string, any>; status?: string },
+  slug: string,
+  fn: (credentials: Record<string, any>) => Promise<T>,
+  deps: { adapter?: ProviderAdapter | null; ensure?: typeof ensureFreshToken } = {},
+): Promise<T> {
+  const adapter = deps.adapter !== undefined ? deps.adapter : getAdapter(slug);
+  if (!adapter) return fn(conn.credentials);
+  const ensure = deps.ensure ?? ensureFreshToken;
+  const creds = await ensure({ tenantIntegrationId: conn.tenantIntegrationId, credentials: conn.credentials, adapter, force: conn.status === "ERROR", currentStatus: conn.status });
+  try {
+    return await fn(creds);
+  } catch (err: any) {
+    if (!isAdapterAuthError(String(err?.message ?? err))) throw err;
+    const again = await ensure({ tenantIntegrationId: conn.tenantIntegrationId, credentials: creds, adapter, force: true, currentStatus: conn.status });
+    return fn(again);
+  }
+}
+
 // ─── Missing-scope capability state ─────────────────────────
 //
 // Some providers (Shopify) stay CONNECTED while the merchant never granted a
@@ -1275,12 +1309,7 @@ export async function executeAdapterTool(opts: {
         config: conn.config,
       }),
     );
-  // Lenient 401/expiry detection (superset of the original `/401|unauthorized|
-  // invalid.*token/`). NB: a bare `\b401\b` does NOT match "hubspot_401" (an
-  // underscore is a word char, so there's no boundary before the digits) - match
-  // 401 as a substring instead, as adapters embed it in messages like that.
-  const isAuthError = (m: string) =>
-    /401|unauthorized|invalid.*token|token.*expired|expired.*token|expired_authentication|tokens? (?:are )?no longer accepted/i.test(m);
+  const isAuthError = isAdapterAuthError;
 
   try {
     let result: unknown;

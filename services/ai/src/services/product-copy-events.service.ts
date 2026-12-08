@@ -16,7 +16,7 @@
  */
 import crypto from "crypto";
 import { prisma, encryptCredentials, SHOPIFY_OPERATION } from "@chatcenter/shared";
-import { loadConnection } from "./connectors/integration-framework";
+import { loadConnection, withFreshCredentials } from "./connectors/integration-framework";
 import { upsertIndexedProduct, removeIndexedProduct, productIdsByInventoryItem, copyColumnsReady } from "./product-index.service";
 
 export const WOO_PRODUCT_TOPICS = ["product.created", "product.updated", "product.deleted", "product.restored"] as const;
@@ -132,6 +132,7 @@ export interface EventDeps {
   remove?: typeof removeIndexedProduct;
   readShopify?: (credentials: any, config: any, ids: string[]) => Promise<any[] | null>;
   byInventoryItem?: typeof productIdsByInventoryItem;
+  fresh?: typeof withFreshCredentials;
 }
 
 /** One Woo product event (the webhook service verified the signature and matched the store). */
@@ -200,7 +201,7 @@ async function refreshShopifyProduct(tenantId: string, storeKey: string, id: str
   const conn: any = await (deps.load ?? loadConnection)({ tenantId, slug: "shopify", capability: SHOPIFY_OPERATION.CATALOG } as any).catch(() => null);
   if (!conn) return "not_connected";
   const read = deps.readShopify ?? (await import("./connectors/shopify.adapter")).readShopifyProductsForIndex;
-  const got = await read(conn.credentials, conn.config, [id]);
+  const got = await (deps.fresh ?? withFreshCredentials)(conn, "shopify", (credentials) => read(credentials, conn.config, [id]));
   if (got === null) return "not_connected";
   // Not active any more (draft, archived) or gone: out of the copy.
   if (!got.length) return `removed:${await (deps.remove ?? removeIndexedProduct)({ tenantId, storeKey, productId: id })}`;
