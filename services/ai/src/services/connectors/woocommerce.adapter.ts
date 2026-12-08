@@ -1341,7 +1341,7 @@ async function productsWithin(deadline: number, o: { auth: string; base: string;
   // From the copy (PRODUCT_COPY_ANSWERS, 2026-12-07, Omer): price, stock and promotions as the copy holds them, no
   // store read; only products the copy cannot answer for (no row, or not confirmed within PRODUCT_COPY_FRESH_MS) are
   // read live, and that read refreshes their rows in the background.
-  if (productCopyAnswersOn()) {
+  if (productCopyAnswersOn(o.tenantId)) {
     const { products, stale } = await copiedProducts({ tenantId: o.tenantId, storeKey: o.storeKey, ids, platform: "woo" });
     if (!stale.length) return ids.map(String).map((id) => products.get(id)).filter(Boolean);
     const live = await liveWithin(deadline, o, stale);
@@ -1417,7 +1417,7 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
   }
   // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no store search. Who it is for,
   // or a base size, are facts the index does not hold: those keep the store's search. Nothing found: the store's search.
-  if (productCopyAnswersOn() && q && !args.audience && !args.fits_cm) {
+  if (productCopyAnswersOn(tenantId) && q && !args.audience && !args.fits_cm) {
     const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit: per });
     if (ranked?.length) {
       const have = new Map((await within(ranked.map((r) => r.productId))).map((p: any) => [String(p?.id), p]));
@@ -2438,7 +2438,7 @@ const WooCommerceAdapter: ProviderAdapter & { executeInner(opts: any): Promise<u
           return list[0];
         }
         // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the store, as before.
-        if (productCopyAnswersOn() && ctx?.tenantId && /^\d{1,12}$/.test(String(args.product_id ?? ""))) {
+        if (ctx?.tenantId && productCopyAnswersOn(String(ctx.tenantId)) && /^\d{1,12}$/.test(String(args.product_id ?? ""))) {
           const { products } = await copiedProducts({ tenantId: String(ctx.tenantId), storeKey: wooIndexStoreKey(storeUrl, lang), ids: [String(args.product_id)], platform: "woo" });
           const fromCopy = products.get(String(args.product_id));
           if (fromCopy) return fromCopy;

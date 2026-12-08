@@ -23,8 +23,12 @@ afterEach(() => { _setProductIndexDeps(); delete process.env.PRODUCT_COPY_ANSWER
 
 describe("switches", () => {
   it("PRODUCT_COPY_ANSWERS is off by default; the freshness bound is 6 hours unless set", () => {
-    expect(productCopyAnswersOn({})).toBe(false);
-    expect(productCopyAnswersOn({ PRODUCT_COPY_ANSWERS: "on" })).toBe(true);
+    expect(productCopyAnswersOn("t1", {})).toBe(false);
+    expect(productCopyAnswersOn("t1", { PRODUCT_COPY_ANSWERS: "on" })).toBe(true);
+    // A list of tenant ids: those tenants only (a check on the demo tenant first).
+    expect(productCopyAnswersOn("t1", { PRODUCT_COPY_ANSWERS: "t9, t1" })).toBe(true);
+    expect(productCopyAnswersOn("t2", { PRODUCT_COPY_ANSWERS: "t9, t1" })).toBe(false);
+    expect(productCopyAnswersOn(null, { PRODUCT_COPY_ANSWERS: "t1" })).toBe(false);
     expect(copyFreshMs({})).toBe(6 * 3600_000);
     expect(copyFreshMs({ PRODUCT_COPY_FRESH_MS: "60000" })).toBe(60_000);
   });

@@ -1577,7 +1577,7 @@ const ShopifyAdapter: ProviderAdapter = {
       case "get_product": {
         // Admin GraphQL; the return shape is unchanged - see mapProduct.
         // From the copy (PRODUCT_COPY_ANSWERS) when it can answer for this product; else the shop, as before.
-        if (args.product_id && productCopyAnswersOn() && callCtx?.tenantId && /^\d{1,20}$/.test(String(args.product_id))) {
+        if (args.product_id && callCtx?.tenantId && productCopyAnswersOn(String(callCtx.tenantId)) && /^\d{1,20}$/.test(String(args.product_id))) {
           const { products } = await copiedProducts({ tenantId: String(callCtx.tenantId), storeKey: `shopify:${shop}`, ids: [String(args.product_id)], platform: "shopify" });
           const fromCopy = products.get(String(args.product_id));
           if (fromCopy) return fromCopy;
@@ -3729,7 +3729,7 @@ export async function readShopifyCatalogueForIndex(credentials: Record<string, a
  * Omer), the rest read live (and their rows refreshed off the turn); all live otherwise.
  */
 async function productsForAnswer(ctx: Ctx, tenantId: string, shop: string, ids: string[]): Promise<any[]> {
-  if (!productCopyAnswersOn() || !tenantId) return shopifyProductsByIds(ctx, ids);
+  if (!tenantId || !productCopyAnswersOn(tenantId)) return shopifyProductsByIds(ctx, ids);
   const storeKey = `shopify:${shop}`;
   const { products, stale } = await copiedProducts({ tenantId, storeKey, ids, platform: "shopify" });
   let live: any[] = [];
@@ -3791,7 +3791,7 @@ async function shopifyIndexedSearch(o: {
   }
   // From the copy (PRODUCT_COPY_ANSWERS): the index's own keyword and meaning ranking, no shop search; nothing found,
   // the shop's search as before. A vendor, type or tag filter keeps the shop's search (its own facets).
-  if (productCopyAnswersOn() && q && !args.product_type && !args.tag && !args.vendor) {
+  if (productCopyAnswersOn(tenantId) && q && !args.product_type && !args.tag && !args.vendor) {
     const ranked = await hybridProductSearch({ tenantId, storeKey, query: q, keywordIds: [], limit });
     if (ranked?.length) {
       const have = new Map<string, any>(narrow(await productsForAnswer(ctx, tenantId, o.shop, ranked.map((r) => r.productId)).catch(() => [] as any[])).map((p: any) => [String(p.id), p]));

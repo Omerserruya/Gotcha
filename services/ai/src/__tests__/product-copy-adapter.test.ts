@@ -45,6 +45,13 @@ describe("get_product from the copy", () => {
     expect(p.name).toBe("Linen shirt (live)");
     expect(calls.some((u) => u.includes("/products/11"))).toBe(true);
   });
+  it("a tenant list: only the listed tenant answers from the copy", async () => {
+    process.env.PRODUCT_COPY_ANSWERS = "t-demo";
+    rows = [row()];
+    expect(((await run({ product_id: 11 }, "t-demo")) as any).from_copy).toBe(true);
+    expect(calls).toEqual([]);
+    expect(((await run({ product_id: 11 }, "t-other")) as any).from_copy).toBeUndefined();
+  });
   it("off (the default): the store, as before", async () => {
     rows = [row()];
     const p: any = await run({ product_id: 11 }, "t3");
