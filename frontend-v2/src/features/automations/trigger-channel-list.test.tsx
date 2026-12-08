@@ -274,3 +274,42 @@ describe('★★ today’s checkboxes, wherever the list could do harm', () => {
     expect(screen.queryByTestId('trigger-channels')).toBeNull();
   });
 });
+
+describe('★★ the channel types as tiles (Omer, 08.12)', () => {
+  const tile = (ch: string) => screen.getByTestId(`inspector-channel-${ch}`);
+
+  it('★★ each kind a tile with its plate and Hebrew name, a checkbox to a screen reader; none chosen says "any"', () => {
+    show(automation('conversation_started'), { flag: false, locale: 'he' });
+    const wa = tile('WHATSAPP');
+    expect(wa.tagName).toBe('BUTTON');
+    expect(wa).toHaveAttribute('role', 'checkbox');
+    expect(wa).not.toBeChecked();
+    expect(wa.textContent).toBe('וואטסאפ');
+    expect(wa.querySelector('[data-channel-plate="lg"]')).not.toBeNull();
+    expect(screen.getByRole('group', { name: 'ערוצים' })).toBeInTheDocument();
+    expect(screen.getByText('לא נבחר: כל ערוץ')).toBeInTheDocument();
+  });
+
+  it('★★ pressing two saves `channels` as before, and "any" goes; pressing again un-chooses', async () => {
+    show(automation('conversation_started'), { flag: false, locale: 'he' });
+    fireEvent.click(tile('WHATSAPP'));
+    fireEvent.click(tile('INSTAGRAM'));
+    expect(tile('WHATSAPP')).toBeChecked();
+    expect(tile('INSTAGRAM')).toBeChecked();
+    expect(tile('EMAIL')).not.toBeChecked();
+    expect(screen.queryByText('לא נבחר: כל ערוץ')).toBeNull();
+    expect((await published()).channels).toEqual(['WHATSAPP', 'INSTAGRAM']);
+
+    fireEvent.click(tile('WHATSAPP'));
+    fireEvent.click(tile('INSTAGRAM'));
+    expect(screen.getByText('לא נבחר: כל ערוץ')).toBeInTheDocument();
+    expect((await published()).channels).toEqual([]);
+  });
+
+  it('★ a saved choice reads as chosen', () => {
+    show(automation('conversation_started', { channels: ['EMAIL', 'SLACK'] }), { flag: false });
+    expect(tile('EMAIL')).toBeChecked();
+    expect(tile('SLACK')).toBeChecked();
+    expect(tile('WHATSAPP')).not.toBeChecked();
+  });
+});
