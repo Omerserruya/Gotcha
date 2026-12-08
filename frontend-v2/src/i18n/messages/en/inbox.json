@@ -89,7 +89,9 @@
         "location": "Location",
         "contact": "Contact",
         "undelivered": "A message that didn't reach GOTCHA",
-        "undeliveredPhoneOnly": "A message shown only on the phone"
+        "undeliveredPhoneOnly": "A message shown only on the phone",
+        "reaction": "A reaction",
+        "deleted": "A message was deleted"
       }
     },
     "reply": "Reply",

@@ -1547,6 +1547,9 @@ describe('★★ the preview says what a media message is, never the adapter’s
     // An older service sends no type; the body alone still names the kind.
     ['oldImage', null, '[Image]', 'Photo', 'תמונה'],
     ['oldVoice', null, '[Voice message]', 'Voice message', 'הודעה קולית'],
+    // A reaction or a delete as the newest row (08.12): never the adapter's bracketed English.
+    ['reaction', 'text', '[reaction message]', 'A reaction', 'תגובה להודעה'],
+    ['revoke', 'text', '[revoke message]', 'A message was deleted', 'הודעה נמחקה'],
   ];
 
   const rows = () =>

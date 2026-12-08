@@ -32,7 +32,11 @@ export type QuoteKind =
   /** WhatsApp's "unsupported" (131051 and any other code): it never reached us. */
   | 'undelivered'
   /** The same, 131060: it shows only in the phone's app. Known only where the metadata is. */
-  | 'undeliveredPhoneOnly';
+  | 'undeliveredPhoneOnly'
+  /** A WhatsApp reaction stored as its own row (the adapter's "[reaction message]"). */
+  | 'reaction'
+  /** A WhatsApp delete stored as its own row (the adapter's "[revoke message]"). */
+  | 'deleted';
 
 /**
  * The adapter's body for Meta's `type: "unsupported"` (whatsapp.adapter.ts
@@ -41,6 +45,16 @@ export type QuoteKind =
  * metadata to read it from.
  */
 const UNSUPPORTED_BODY = '[unsupported message]';
+
+/**
+ * The adapter's bodies for a reaction and a delete (08.12). The stream folds
+ * them onto their message (message-events.ts), but a list row, an alert and a
+ * search hit carry only the newest body: never the bracketed English there.
+ */
+const EVENT_BODIES: Readonly<Record<string, QuoteKind>> = {
+  '[reaction message]': 'reaction',
+  '[revoke message]': 'deleted',
+};
 
 /** Meta's first error code on an unsupported message, read without trusting the shape. */
 function unsupportedCode(metadata: unknown): string | null {
@@ -51,7 +65,9 @@ function unsupportedCode(metadata: unknown): string | null {
 }
 
 function field(value: unknown, key: string): unknown {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
 }
 
 /**
@@ -71,11 +87,16 @@ export function quoteOf(message: {
    * ★★ NEVER THE RAW "[unsupported message]" (Supervisior, 2026-11-17): it
    * was a list preview and a notification, in English, in brackets.
    */
-  if (body === UNSUPPORTED_BODY || field(field(message.metadata, 'unsupported'), 'providerType') === 'unsupported') {
+  if (
+    body === UNSUPPORTED_BODY ||
+    field(field(message.metadata, 'unsupported'), 'providerType') === 'unsupported'
+  ) {
     return {
       kind: unsupportedCode(message.metadata) === '131060' ? 'undeliveredPhoneOnly' : 'undelivered',
     };
   }
+  const event = EVENT_BODIES[body];
+  if (event) return { kind: event };
   const filler =
     body === '' || MESSAGE_PLACEHOLDERS.has(body) || /^\[(Shared )?[Ll]ocation\b/.test(body);
   if (!filler) return { text: body };

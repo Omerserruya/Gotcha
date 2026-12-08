@@ -89,7 +89,9 @@
         "location": "מיקום",
         "contact": "איש קשר",
         "undelivered": "הודעה שלא הגיעה למערכת",
-        "undeliveredPhoneOnly": "הודעה שמוצגת רק בטלפון"
+        "undeliveredPhoneOnly": "הודעה שמוצגת רק בטלפון",
+        "reaction": "תגובה להודעה",
+        "deleted": "הודעה נמחקה"
       }
     },
     "reply": "השב",
