@@ -22,7 +22,8 @@ describe("★ presentRelayedMessage", () => {
     expect(cdn.message.mediaUrl).toBe("https://lookaside.fbsbx.com/x");
     const text: any = { message: { id: "m3", conversationId: "c1", body: "hi" } };
     presentRelayedMessage(text);
-    expect(text.message).toEqual({ id: "m3", conversationId: "c1", body: "hi" });
+    // Its body untouched; since 2026-12-08 (support gap 5) every message also carries deletedAt and reactions.
+    expect(text.message).toEqual({ id: "m3", conversationId: "c1", body: "hi", deletedAt: null, reactions: [] });
     const other: any = { conversationId: "c1", status: "OPEN" };
     presentRelayedMessage(other);
     expect(other).toEqual({ conversationId: "c1", status: "OPEN" });

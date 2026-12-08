@@ -1199,6 +1199,16 @@ async function processAutomationEvent(job: Job<AutomationEventJob>): Promise<voi
   }
 }
 
+/** A reaction or a revoke, applied to the message it names; false when that message is not stored (or the apply failed). */
+async function applyEvent(tenantId: string, event: NonNullable<IncomingMessageJob["normalizedMessage"]["messageEvent"]>, direction: "INBOUND" | "OUTBOUND", at: string | undefined): Promise<boolean> {
+  const { applyMessageEvent } = await import("../services/message-event.service");
+  const when = at && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString() : new Date().toISOString();
+  return applyMessageEvent({ tenantId, event, direction, at: when }).catch((err: any) => {
+    console.warn(`[message-event] ${event.kind} tenant=${tenantId} not applied: ${String(err?.message ?? err).slice(0, 160)}`);
+    return false;
+  });
+}
+
 // Dispatcher: same queue, multiple job names. Keeps DM, comment-trigger, and
 // webhook-trigger processing in one worker process - same Redis connection,
 // same DLQ, same concurrency budget - but each job kind has its own handler.
@@ -1217,6 +1227,9 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     return;
   }
   if (job.name === "process-echo") {
+    // A reaction or a delete from the Business App names an earlier message: applied to it, no row (support gap 5).
+    const ev = (job.data as OutboundEchoJob)?.echo?.messageEvent;
+    if (ev && (await applyEvent((job.data as OutboundEchoJob).tenantId, ev, "OUTBOUND", (job.data as OutboundEchoJob).echo.timestamp))) return;
     // A message the BUSINESS sent from the WhatsApp Business app. OUTBOUND,
     // and it takes the conversation away from the AI - never the inbound path.
     const { processOutboundEcho } = await import("../services/outbound-echo.service");
@@ -1261,6 +1274,10 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
   // of the same message is dropped here, before any contact, conversation,
   // notification or AI turn (services/inbound-dedupe.ts).
   const data = job.data as IncomingMessageJob;
+  // A reaction or a delete names an earlier message: applied to it, and nothing else happens (no row, no unread, no
+  // AI, no automation; support gap 5). Not stored here: today's row below, so nothing is lost.
+  const ev = data.normalizedMessage?.messageEvent;
+  if (ev && (await applyEvent(data.tenantId, ev, "INBOUND", data.normalizedMessage.timestamp))) return;
   const claimArgs = { tenantId: data.tenantId, channel: data.channel, externalMessageId: data.normalizedMessage?.externalMessageId };
   const claim = await claimInboundMessage(claimArgs);
   if (claim === "duplicate") {
