@@ -846,7 +846,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // chats (co-pilot mode). The conversation service owns idempotency, so a
   // duplicate fire from the flow-executor's Collect-Input call is a no-op.
   if (hidden) logHiddenSkip("identity_link", conversation.id);
-  else console.log(`[incoming] identity-link hook firing for msg=${message.id} body=${(body || "").slice(0, 60)}`);
+  else console.log(`[incoming] identity-link hook firing for msg=${message.id} chars=${(body || "").length}`);
   if (!hidden) void (async () => {
     try {
       const { tryLinkIdentifierFromInbound } = await import("../services/identity-link.service");

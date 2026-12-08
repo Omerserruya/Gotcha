@@ -48,6 +48,17 @@ export function detectIdentifier(
   return null;
 }
 
+/**
+ * An identifier for a log line (2026-12-08: the line printed the customer's phone or email whole): the last 3 digits of a
+ * phone, an email's first letter and domain. Never the value.
+ */
+export function maskIdentifier(id: { type: "email" | "phone"; value: string }): string {
+  const v = String(id?.value ?? "");
+  if (id?.type === "email") { const at = v.indexOf("@"); return at > 0 ? `${v[0]}***${v.slice(at)}` : "***"; }
+  const d = v.replace(/\D/g, "");
+  return d.length > 3 ? `***${d.slice(-3)}` : "***";
+}
+
 async function callAutoLinkIdentifier(
   body: {
     tenantId: string;
@@ -145,11 +156,11 @@ export async function tryLinkIdentifierFromInbound(args: {
     const phoneDerivedChannel = channelLower === "whatsapp" || channelLower === "sms" || channelLower === "voice";
 
     if (!id && !phoneDerivedChannel) {
-      log(`skip: no-identifier (body=${args.text.slice(0, 60)}, country=${defaultCountry})`);
+      log(`skip: no-identifier (chars=${args.text.length}, country=${defaultCountry})`);
       return { linked: false, reason: "no-identifier" };
     }
     if (id) {
-      log(`detected ${id.type}=${id.value}; calling AI service auto-link`);
+      log(`detected ${id.type}=${maskIdentifier(id)}; calling AI service auto-link`);
     } else {
       log(`phone-derived channel (${channelLower}); calling AI service auto-link with channel-id fall-through`);
     }
@@ -173,7 +184,7 @@ export async function tryLinkIdentifierFromInbound(args: {
       candidates?: Array<{ id: string; kind: string }>;
     };
     if (out?.ok && (out.outcome === "linked" || out.outcome === "merged" || out.outcome === "created")) {
-      log(`OK ${id?.type}=${id?.value} → ${out.outcome} crmContactId=${out.crmContactId} kind=${out.crmObjectKind} vendor=${out.vendor}`);
+      log(`OK ${id?.type ?? "-"}=${id ? maskIdentifier(id) : "-"} → ${out.outcome} crmContactId=${out.crmContactId} kind=${out.crmObjectKind} vendor=${out.vendor}`);
       return {
         linked: true,
         identifier: id ?? undefined,
