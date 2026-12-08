@@ -32,3 +32,28 @@ export function channelName(channel: unknown): string {
   const c = String(channel ?? "").toUpperCase();
   return c === "WEBCHAT" || c === "SHOPIFY_LIVE_CHAT" ? "the website chat" : c === "GMAIL" || c === "OUTLOOK" || c === "EMAIL" ? "email" : c.charAt(0) + c.slice(1).toLowerCase();
 }
+
+/**
+ * The owner's rules that send the customer to the channel they are already writing on (2026-12-08, dev 3x of
+ * 8f259708e: "for shipping abroad, write to us in the website chat", asked in the website chat, was answered with an
+ * invented "yes" and once with "our rule sends these questions to the chat"). Here the rule means: continue here.
+ */
+export function rulesSendingHere(rules: string[], channel: unknown): string[] {
+  return rules.filter((r) => typeof r === "string" && !!sameChannelRedirect(r, channel));
+}
+
+export function sameChannelRuleNote(rules: string[], channel: unknown): string | undefined {
+  if (!rules.length) return undefined;
+  const ch = channelName(channel);
+  return `## A rule that sends the customer where they already are\nThese rules of the business send the customer to ${ch}, and this conversation is already on ${ch}:\n${rules.map((r) => `- "${r.replace(/"/g, "'")}"`).join("\n")}\nFor this customer such a rule means "continue here". When they ask about its subject: answer only from the sources; when no source answers it, set handoff (missing_fact) so a person continues here. Never answer yes or no that no source states, never tell them to write here or elsewhere, and never mention a rule, a policy or how questions are routed.`;
+}
+
+/** The reply talks to the customer about the business's rules ("our rule sends...", "לפי הכלל"). */
+const RULE_TALK = /(?<![\p{L}])(?:ה(?:כלל|כללים|נוהל|נהלים)\s+(?:שלנו|של\s+העסק|מפנה|מפנים|קובע|אומר)|לפי\s+ה(?:כלל|כללים|נוהל|נהלים)|our\s+(?:rule|rules)|the\s+(?:business'?s?\s+)?rules?\s+(?:says?|sends?|is|are)|according\s+to\s+(?:our|the)\s+rules?)(?![\p{L}])/iu;
+export function talksAboutRules(reply: string): string | null {
+  const pieces = (String(reply ?? "").match(/[^.!?\n]+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
+  return pieces.find((s) => RULE_TALK.test(s)) ?? null;
+}
+
+/** A reply that opens with a bare yes or no ("כן, ...", "No, ..."). */
+export const OPENS_YES_NO = /^\s*(?:כן|לא|yes|no)(?![\p{L}])/iu;

@@ -31,7 +31,7 @@ import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
 import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
 import { shortenChangesMeaning } from "./shorten-meaning";
-import { sameChannelRedirect, channelName } from "./same-channel";
+import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -499,7 +499,7 @@ export function withoutCardTalk(text: string): string | null {
  * A short reply that names nothing, with no product in the conversation (2026-12-08, prod: "כמה?" was answered with a
  * random product's price): the employee asks what it is about, and no product is read this turn.
  */
-export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir message does not say what it refers to, and no product is being discussed. Ask in one short line what they mean (which product or which subject). Do not guess a product and do not quote any price.";
+export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir message does not say what it refers to, and no product is being discussed. Ask in one short, natural question which product (or which subject) they mean, in their language, the way a person would (\"Which product do you mean?\"). Do not repeat their words back, do not offer a list of choices, and do not guess a product or quote any price.";
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
@@ -1481,6 +1481,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const deliveryNote = courier && DELIVERY_ASK.test(incoming) ? courierNote(courier, String(conversation.channel).toUpperCase() === "WHATSAPP" ? String(conversation.customerExternalId ?? "") : "") : null;
   // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
   const ownerList = ownerQuestionList(ownerRules.rules);
+  // A rule that sends the customer to the channel they are on means "continue here" (same-channel.ts).
+  const hereRules = rulesSendingHere(numberedRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), conversation.channel);
   // The owner's rule, else the owner's choice on the employee, else the address the business's own people write in
   // (learned into the voice, Omer 2026-11-30), else neutral.
   const styleAddress = (styleAddressChoice(config.style) ?? voiceAddressForm((company as any)?.observedVoice)) === "feminine" ? "feminine" : null;
@@ -1509,7 +1511,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? UNCLEAR_ASK_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? UNCLEAR_ASK_NOTE : undefined, sameChannelRuleNote(hereRules, conversation.channel), discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1913,6 +1915,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // Never to the channel she is writing on (2026-12-08, prod cmxeo3gi: "send the team a WhatsApp" on WhatsApp).
       const sameCh = sameChannelRedirect(o.reply, conversation.channel);
       if (sameCh) st.push(`style: the reply sends the customer to ${channelName(conversation.channel)}, and this conversation is already on ${channelName(conversation.channel)}: never send them to the channel they are writing on; say what happens here instead ("${sameCh.replace(/"/g, "'")}")`);
+      // The business's rules are instructions to you, never news to the customer (dev 3x 8f259708e: "our rule sends
+      // questions about shipping abroad to the chat"). Soft: one re-ask, then the sentence goes.
+      const ruleTalk = talksAboutRules(o.reply);
+      if (ruleTalk) st.push(`style: the reply tells the customer about the business's rules: never mention a rule, a policy or how questions are routed; just answer, or set handoff ("${ruleTalk.replace(/"/g, "'")}")`);
+      // A rule that only sends her where she already is says nothing about the answer (dev 3x: an invented "כן" to
+      // "do you ship abroad?"): a yes or no with no source claimed is an invented fact.
+      if (hereRules.length && !o.handoff && OPENS_YES_NO.test(o.reply) && claims.length === 0) st.push("the reply answers yes or no and no source says so: a rule that sends the customer to the channel they are on is no answer. Answer only from the sources, or set handoff (missing_fact) so a person continues here");
       // Our own lookup failing is never the customer's news (2026-11-30, replay of Teva's turn: "ובדיקת הפרטים נכשלה").
       if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.

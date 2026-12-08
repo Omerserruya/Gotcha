@@ -93,5 +93,8 @@ describe("★ a short reply that names nothing", () => {
   });
   it("the note is generic: no store or tenant words", () => {
     expect(UNCLEAR_ASK_NOTE).not.toMatch(/[֐-׿]/);
+    // Dev 3x of 8f259708e: "כמה עולה איזה מוצר או על איזה נושא מדובר?" echoed her word: a natural question, no echo.
+    expect(UNCLEAR_ASK_NOTE).toContain("Do not repeat their words back");
+    expect(UNCLEAR_ASK_NOTE).toContain("do not offer a list of choices");
   });
 });
