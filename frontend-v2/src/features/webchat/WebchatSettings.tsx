@@ -24,6 +24,9 @@ import {
 import {
   PALETTE,
   LAUNCHER_PLACE,
+  LAUNCHER_SIZE,
+  LAUNCHER_SIZES,
+  launcherSize,
   MAX_PROMOTION_COUPONS,
   POPUP_DELAYS,
   MAX_STARTERS,
@@ -96,6 +99,7 @@ interface Setters {
   readonly cover: (url: string | null) => void;
   readonly position: (side: 'left' | 'right') => void;
   readonly mobilePosition: (side: 'left' | 'right') => void;
+  readonly size: (px: number | null) => void;
   readonly place: (key: LauncherPlaceKey, px: number) => void;
   readonly assistantName: (name: string) => void;
   readonly questions: (questions: readonly string[]) => void;
@@ -235,6 +239,7 @@ export function WebchatSettings({
     cover: (mediaUrl) => ux({ hero: { mediaType: mediaUrl ? 'image' : 'none', mediaUrl } }),
     position: (position) => ux({ launcher: { ...config.ux.launcher, position } }),
     mobilePosition: (mobilePosition) => ux({ launcher: { ...config.ux.launcher, mobilePosition } }),
+    size: (size) => ux({ launcher: { ...config.ux.launcher, size } }),
     place: (key, px) => ux({ launcher: { ...config.ux.launcher, [key]: px } }),
     assistantName: (assistantName) => ux({ welcome: { ...config.ux.welcome, assistantName } }),
     questions: (suggestedQuestions) =>
@@ -689,6 +694,7 @@ function Appearance({ config, set }: { readonly config: WebchatConfig; readonly 
           ))}
         </span>
       </Row>
+      <LauncherSize launcher={config.ux.launcher} onChoose={set.size} />
       <LauncherPlace
         label={t('place.side')}
         keys={['offsetSide', 'mobileOffsetSide']}
@@ -704,6 +710,49 @@ function Appearance({ config, set }: { readonly config: WebchatConfig; readonly 
         testid="webchat-place-bottom"
       />
     </section>
+  );
+}
+
+/**
+ * ★ The launcher's size (Omer, 08.12): small, medium (the design's own,
+ * saved as never chosen) or large. A size from the old editor that is none of
+ * the three stays as it is, chosen by none, and says what it is.
+ */
+function LauncherSize({
+  launcher,
+  onChoose,
+}: {
+  readonly launcher: WebchatConfig['ux']['launcher'];
+  readonly onChoose: (px: number | null) => void;
+}) {
+  const t = useTranslations('channels.webchat.appearance');
+  const drawn = launcherSize(launcher);
+  const own = LAUNCHER_SIZES.every(([, px]) => (px ?? LAUNCHER_SIZE.default) !== drawn);
+  return (
+    <Row label={t('size.label')} testid="webchat-size">
+      <span className={styles.placeField}>
+        <span className={styles.segments} role="radiogroup" aria-label={t('size.label')}>
+          {LAUNCHER_SIZES.map(([name, px]) => (
+            <button
+              key={name}
+              type="button"
+              role="radio"
+              aria-checked={(px ?? LAUNCHER_SIZE.default) === drawn}
+              className={styles.segment}
+              onClick={() => onChoose(px)}
+              data-testid={`webchat-size-${name}`}
+            >
+              {t(`size.${name}`)}
+            </button>
+          ))}
+        </span>
+        {own ? (
+          <span className={styles.rowHint} data-testid="webchat-size-own">
+            {t('size.own', { px: drawn })}
+          </span>
+        ) : null}
+      </span>
+    </Row>
   );
 }
 
@@ -1869,6 +1918,8 @@ function Preview({
           {
             '--place-side': `${place.inline}px`,
             '--place-bottom': `${place.block}px`,
+            // The stage draws the 56px button at 46: the chosen size, to the same scale.
+            '--place-size': `${Math.round((launcherSize(L) * 46) / LAUNCHER_SIZE.default)}px`,
           } as CSSProperties
         }
         data-teaser={teaser ? '' : undefined}

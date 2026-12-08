@@ -354,7 +354,7 @@ describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => 
   it("a computer: the merchant's distances, on the chosen side; the pop-up follows", () => {
     mountSite(widget({ ux: { launcher: { position: "left", offsetSide: 40, offsetBottom: 80, mobileOffsetSide: 5, mobileOffsetBottom: 160 } } }));
     expect(place()).toEqual({ right: "auto", left: "40px", bottom: "80px", side: "40px", up: "80px" });
-    expect(css()).toContain(".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 68px);left:var(--gotcha-side, 22px);");
+    expect(css()).toContain(".pop{position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 12px);left:var(--gotcha-side, 22px);");
   });
 
   it("a phone: the phone's distances", () => {
@@ -393,6 +393,62 @@ describe("★★ the launcher's place (gotcha-site.js, Omer 2026-11-24)", () => 
     expect([h.style.right, h.style.bottom]).toEqual(["18px", "22px"]);
     draw({ position: "right", offsetSide: 30, offsetBottom: 70 });
     expect([h.style.right, h.style.bottom]).toEqual(["30px", "70px"]);
+  });
+});
+
+describe("★★ the launcher's size (gotcha-site.js, Omer 08.12)", () => {
+  const host = () => document.getElementById("gotcha-chat-root")!;
+  const box = () => {
+    const css = Array.from(host().shadowRoot!.querySelectorAll("style")).map((s) => s.textContent).join("");
+    return (css.match(/\.ldr\{position:relative;width:(\d+)px;height:(\d+)px;/) ?? []).slice(1).join("x");
+  };
+
+  it.each([
+    ["never chosen (absent)", undefined, "56"],
+    ["never chosen (null)", null, "56"],
+    // The old default every save wrote (16 rows on prod): no merchant chose it.
+    ["the old default 48", 48, "56"],
+    ["junk", "big", "56"],
+    ["small", 50, "50"],
+    ["medium", 56, "56"],
+    ["large", 64, "64"],
+    // Real choices from the old editor apply as stored.
+    ["a stored 60", 60, "60"],
+    ["a stored 67", 67, "67"],
+    ["too small", 20, "44"],
+    ["too big", 300, "96"],
+  ])("★ %s: %s draws %spx, and the host carries it for the pop-up and the panel", (_, size, px) => {
+    mountSite(widget({ ux: { launcher: { position: "right", ...(size === undefined ? {} : { size }) } } }));
+    expect(box()).toBe(`${px}x${px}`);
+    expect(host().style.getPropertyValue("--gotcha-size")).toBe(`${px}px`);
+  });
+
+  it("★ the WhatsApp look keeps the chosen size (it used to force 56)", () => {
+    mountSite(widget({ ux: { look: "whatsapp", launcher: { position: "right", size: 64 } } }));
+    expect(box()).toBe("64x64");
+  });
+
+  it("★ the WhatsApp kind: its own 58px unset, a chosen size applies", () => {
+    (0, eval)(SITE_SOURCE);
+    const h = document.createElement("div");
+    document.body.appendChild(h);
+    const shadow = h.attachShadow({ mode: "open" });
+    const draw = (launcher: Record<string, unknown>) => {
+      shadow.innerHTML = "";
+      (window as any).__gotchaWhatsappWidget({
+        host: h,
+        shadow,
+        widget: { ux: { kind: "whatsapp", launcher }, appearance: {}, welcome: {} },
+        lang: "he",
+        session: () => null,
+        start: async () => "https://wa.me/1",
+      });
+      const css = Array.from(shadow.querySelectorAll("style")).map((s) => s.textContent).join("");
+      return [(css.match(/\.fab\{width:(\d+)px/) ?? [])[1], h.style.getPropertyValue("--gotcha-size")];
+    };
+    expect(draw({ position: "right" })).toEqual(["58", "58px"]);
+    expect(draw({ position: "right", size: 48 })).toEqual(["58", "58px"]);
+    expect(draw({ position: "right", size: 50 })).toEqual(["50", "50px"]);
   });
 });
 
