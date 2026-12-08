@@ -604,14 +604,19 @@ export function exactTitleHit(title: string, query: string): boolean {
   const t = normalize(title), q = normalize(query);
   if (!t || !q || q.length < 3) return false;
   if (` ${t} `.includes(` ${q} `) || (t.length >= 3 && ` ${q} `.includes(` ${t} `))) return true;
-  const titleWords = t.split(" ").filter(Boolean);
+  // The title's words that the query's own cleaning would keep: a stop word or a one-letter word ("v", "עם") is never
+  // required of the question (2026-12-08, dev demo: "Astra טייץ v עם פס סיליקון" lost to "Astra טייץ סיליקון").
+  const titleWords = meaningfulWords(t);
   if (titleWords.length < 2) return false;
   const asked = new Set(q.split(" ").filter(Boolean).map(stem));
   return titleWords.every((w) => asked.has(stem(w)));
 }
 
-/** How specific a title is (its word count): of two exact hits, the one that names more of the query comes first. */
-const titleWordCount = (title: string): number => normalize(title).split(" ").filter(Boolean).length;
+/** A text's words as the query cleaning keeps them: two letters or more, no stop word. */
+const meaningfulWords = (text: string): string[] => normalize(text).split(" ").filter((w) => w.length >= 2 && !STOP.has(w));
+
+/** How specific a title is (its meaningful words): of two exact hits, the one that names more of the query comes first. */
+const titleWordCount = (title: string): number => meaningfulWords(title).length;
 
 // ── Fusion ──────────────────────────────────────────────────────────────
 
