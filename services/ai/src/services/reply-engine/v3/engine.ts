@@ -19,7 +19,7 @@ import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
-import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
+import { loadRecentHistory, withDeletedRedacted, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
 import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
@@ -1062,7 +1062,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const [state, history, company, stores, approvals, policyRow, memory, contact, picked] = await Promise.all([
     loadState(input.tenantId, input.conversationId, lane),
     input.replay
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => r.reverse())
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => withDeletedRedacted(r).reverse())
       : loadRecentHistory<any>(input.tenantId, input.conversationId, 40),
     getCompanyContext(input.tenantId).catch(() => null),
     prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: [...new Set(["shopify", "woocommerce", ...Object.keys(ROLE_CAPABILITIES)])] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
@@ -1071,7 +1071,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
     prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true } }).catch(() => null),
     input.inboundIds?.length
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } })
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } }).then((r: any[]) => withDeletedRedacted(r))
       : Promise.resolve([] as any[]),
   ]);
   mark("load");
