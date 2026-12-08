@@ -172,6 +172,7 @@ function valueIn(value: string, source: string): boolean {
   return ws.every((w) => stems(w).some((x) => srcWords.has(x) || src.includes(x)));
 }
 
+const STOCK_NEG = /(?<![\u0590-\u05FF])(?:לא|אין|אזל|נגמר)(?![\u0590-\u05FF])|\b(?:not|no|out|unavailable|sold)\b/iu;
 const IN_STOCK = /instock|in[_ ]stock|במלאי|available|זמין|"stock_status":\s*"instock"|inventory_quantity":\s*[1-9]/i;
 const OUT_STOCK = /outofstock|out[_ ]of[_ ]stock|אזל|לא במלאי|sold out|unavailable/i;
 
@@ -198,6 +199,11 @@ function checkAgainst(c: V3Claim, s: V3Source): string | null {
       // products were said to be "in stock now" from the knowledge while the store search timed out).
       // The business's own stock POLICY in its knowledge ("כל המוצרים באתר במלאי") is its word for every product
       // (2026-12-06, prod: handed over); a product's stock in a text still is not.
+      // The owner's own rule ("X לא זמין ואין צפי", 2026-12-08, dev final round of c8a421a80: declared as a stock claim
+      // from business_rules, refused, the right answer handed over): a fact the rule states, checked against the rule's
+      // words like any rule fact (the prompt's precedence: a rule beats the knowledge).
+      // Same words, same side: "במלאי" must not pass on a rule that says "אין צפי לחזרה למלאי".
+      if (s.id === "business_rules") return valueIn(c.value, s.text) && STOCK_NEG.test(c.value) === STOCK_NEG.test(s.text) ? null : `the stock "${c.value}" is not what the business's rules say`;
       if (s.kind === "knowledge") return !/אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value) && stockPolicyIn(s.text) ? null : `${s.id} is not the store's own read: stock comes only from a product the store returned this turn`;
       const out = /אזל|out|לא במלאי|sold|unavailable|אין/i.test(c.value);
       if (out) return OUT_STOCK.test(s.text) ? null : `${s.id} does not say it is out of stock`;

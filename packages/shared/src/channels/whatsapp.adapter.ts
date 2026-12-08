@@ -660,6 +660,19 @@ function extractWhatsAppContent(msg: any): NormalizedInboundMessage["content"] {
       }
       return unmodelled(msg);
     }
+    case "reaction": {
+      // An event on an earlier message (2026-12-08, support gap 5). The placeholder and the raw stay, for the case the
+      // worker cannot find the message it names (it predates GOTCHA): then it lands as before.
+      const target = typeof (msg as any).reaction?.message_id === "string" ? (msg as any).reaction.message_id : "";
+      if (!target) return unmodelled(msg);
+      const emoji = typeof (msg as any).reaction?.emoji === "string" ? (msg as any).reaction.emoji : "";
+      return { type: "text", text: "[reaction message]", messageEvent: { kind: "reaction", targetExternalId: target, emoji }, unsupported: { providerType: "reaction", errors: [], raw: msg } };
+    }
+    case "revoke": {
+      const target = typeof (msg as any).revoke?.original_message_id === "string" ? (msg as any).revoke.original_message_id : "";
+      if (!target) return unmodelled(msg);
+      return { type: "text", text: "[revoke message]", messageEvent: { kind: "revoke", targetExternalId: target }, unsupported: { providerType: "revoke", errors: [], raw: msg } };
+    }
     default:
       return unmodelled(msg);
   }

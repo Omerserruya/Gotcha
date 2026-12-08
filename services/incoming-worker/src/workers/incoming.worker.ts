@@ -714,6 +714,10 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
     replyToMessageId = quoted?.id;
   }
 
+  // A reaction or a delete whose message is not stored here (it predates GOTCHA): dispatch() applied what it could and
+  // sent the rest on. Its row is the thin line in the thread, and nothing answers it (support gap 5, 2026-12-08: it
+  // reached message_received automations and the AI as "[reaction message]").
+  const unappliedEvent = normalizedMessage?.messageEvent ?? null;
   const message = await prisma.message.create({
     data: {
       tenantId,
@@ -731,9 +735,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
       // under the interactive reply so a channel can attach its own
       // context - e.g. the Shopify storefront page a visitor asked from.
       metadata:
-        interactiveReply || producerMetadata || mediaError || media
+        interactiveReply || producerMetadata || mediaError || media || unappliedEvent
           ? {
               ...(producerMetadata ?? {}),
+              // A reaction or a delete naming a message not stored here (the thin line): what it names, as on echoes.
+              ...(unappliedEvent ? { messageEvent: unappliedEvent } : {}),
               ...(interactiveReply ? { interactiveReply } : {}),
               // Why the attachment is not here. The bubble reads this to
               // explain itself rather than showing an empty "[Document]".
@@ -846,7 +852,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // chats (co-pilot mode). The conversation service owns idempotency, so a
   // duplicate fire from the flow-executor's Collect-Input call is a no-op.
   if (hidden) logHiddenSkip("identity_link", conversation.id);
-  else console.log(`[incoming] identity-link hook firing for msg=${message.id} body=${(body || "").slice(0, 60)}`);
+  else console.log(`[incoming] identity-link hook firing for msg=${message.id} chars=${(body || "").length}`);
   if (!hidden) void (async () => {
     try {
       const { tryLinkIdentifierFromInbound } = await import("../services/identity-link.service");
@@ -896,7 +902,7 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // bot handles it - the same test as the bot branch below (no assignee, or
   // handledBy is the bot's) - and fire-and-forget like the analytics above.
   if (hidden) logHiddenSkip("inbound_push", conversation.id);
-  let announced = hidden ? true : emitInboundMessage({
+  let announced = hidden || unappliedEvent ? true : emitInboundMessage({
     tenantId,
     conversation: conversation as any,
     messageId: message.id,
@@ -970,6 +976,11 @@ async function processIncomingMessage(job: Job<IncomingMessageJob>): Promise<voi
   // inbox's "not relevant" view; that is all.
   if (hidden) {
     logHiddenSkip("responders", conversation.id);
+    return;
+  }
+  // The thin line (unappliedEvent above): stored and shown, never answered: no automation, routing, flow or AI.
+  if (unappliedEvent) {
+    console.log(`[incoming] conv=${conversation.id}: a ${unappliedEvent.kind} on a message not stored here, kept as a line, nothing answers it`);
     return;
   }
 
@@ -1199,6 +1210,16 @@ async function processAutomationEvent(job: Job<AutomationEventJob>): Promise<voi
   }
 }
 
+/** A reaction or a revoke, applied to the message it names; false when that message is not stored (or the apply failed). */
+async function applyEvent(tenantId: string, event: NonNullable<IncomingMessageJob["normalizedMessage"]["messageEvent"]>, direction: "INBOUND" | "OUTBOUND", at: string | undefined): Promise<boolean> {
+  const { applyMessageEvent } = await import("../services/message-event.service");
+  const when = at && !Number.isNaN(Date.parse(at)) ? new Date(at).toISOString() : new Date().toISOString();
+  return applyMessageEvent({ tenantId, event, direction, at: when }).catch((err: any) => {
+    console.warn(`[message-event] ${event.kind} tenant=${tenantId} not applied: ${String(err?.message ?? err).slice(0, 160)}`);
+    return false;
+  });
+}
+
 // Dispatcher: same queue, multiple job names. Keeps DM, comment-trigger, and
 // webhook-trigger processing in one worker process - same Redis connection,
 // same DLQ, same concurrency budget - but each job kind has its own handler.
@@ -1217,6 +1238,9 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
     return;
   }
   if (job.name === "process-echo") {
+    // A reaction or a delete from the Business App names an earlier message: applied to it, no row (support gap 5).
+    const ev = (job.data as OutboundEchoJob)?.echo?.messageEvent;
+    if (ev && (await applyEvent((job.data as OutboundEchoJob).tenantId, ev, "OUTBOUND", (job.data as OutboundEchoJob).echo.timestamp))) return;
     // A message the BUSINESS sent from the WhatsApp Business app. OUTBOUND,
     // and it takes the conversation away from the AI - never the inbound path.
     const { processOutboundEcho } = await import("../services/outbound-echo.service");
@@ -1261,6 +1285,10 @@ export async function dispatch(job: Job<IncomingMessageJob | IncomingCommentJob 
   // of the same message is dropped here, before any contact, conversation,
   // notification or AI turn (services/inbound-dedupe.ts).
   const data = job.data as IncomingMessageJob;
+  // A reaction or a delete names an earlier message: applied to it, and nothing else happens (no row, no unread, no
+  // AI, no automation; support gap 5). Not stored here: today's row below, so nothing is lost.
+  const ev = data.normalizedMessage?.messageEvent;
+  if (ev && (await applyEvent(data.tenantId, ev, "INBOUND", data.normalizedMessage.timestamp))) return;
   const claimArgs = { tenantId: data.tenantId, channel: data.channel, externalMessageId: data.normalizedMessage?.externalMessageId };
   const claim = await claimInboundMessage(claimArgs);
   if (claim === "duplicate") {

@@ -442,6 +442,8 @@ router.post("/", async (req: Request, res: Response) => {
             messageType,
             interactiveReply: msg.content.interactiveReply,
             replyToExternalId: msg.replyToExternalId,
+            // A reaction or a revoke: the worker applies it to the message it names (support gap 5, 2026-12-08).
+            ...(msg.content.messageEvent ? { messageEvent: msg.content.messageEvent } : {}),
             // Click-to-WhatsApp origin. Travels with the message because the
             // worker owns conversation creation - it is the only place that
             // knows whether this is the conversation's FIRST message.
@@ -530,6 +532,7 @@ router.post("/", async (req: Request, res: Response) => {
             mediaUrl,
             fileName,
             mimeType,
+            ...(echo.content.messageEvent ? { messageEvent: echo.content.messageEvent } : {}),
           },
         },
         { attempts: 3, backoff: { type: "exponential", delay: 1000 } }

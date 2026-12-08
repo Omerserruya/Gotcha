@@ -53,13 +53,28 @@ export async function loadRecentHistory<T = any>(
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit,
   });
-  const own = (newestFirst as T[]).reverse();
+  const own = withDeletedRedacted(newestFirst as any[]).reverse() as T[];
   // A WhatsApp conversation that continued a website chat (2026-11-27, item E: the agent sees ONE thread): the website
   // chat's messages before the arrival come first, within the same limit. Never throws: without them, the turn is as
   // before.
   if (own.length >= limit) return own;
   const before = await websiteChatBefore<T>(tenantId, conversationId, limit - own.length).catch(() => [] as T[]);
   return before.length ? [...before, ...own] : own;
+}
+
+/** What the model reads for a message its sender deleted (support gap 5, 2026-12-08). */
+export const DELETED_MESSAGE_TEXT = "(message deleted)";
+
+/**
+ * A message deleted on WhatsApp (metadata.deletedAt, set by the worker on a revoke) is read as "(message deleted)"
+ * only: its text, media and caption are not the model's to read or quote. Other rows pass as the same object.
+ */
+export function withDeletedRedacted<T extends { metadata?: unknown }>(rows: T[]): T[] {
+  return rows.map((r) => {
+    const m = r?.metadata as any;
+    if (!m || typeof m !== "object" || !m.deletedAt) return r;
+    return { ...r, body: DELETED_MESSAGE_TEXT, messageType: "text", mediaUrl: null, fileName: null } as T;
+  });
 }
 
 /** The system event a WhatsApp conversation gets when a website visitor arrives on it (conversation/merged-thread.ts). */
@@ -82,7 +97,7 @@ async function websiteChatBefore<T>(tenantId: string, conversationId: string, ta
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take,
   });
-  return (rows as T[]).reverse();
+  return withDeletedRedacted(rows as any[]).reverse() as T[];
 }
 export const __websiteChatBefore = websiteChatBefore;
 

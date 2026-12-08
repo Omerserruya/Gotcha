@@ -430,7 +430,7 @@ export async function list(tenantId: string, filters: ConversationFilters) {
       // messageType lets the row say "Photo" / "Voice message" instead of the
       // adapter's "[Image]" filler (2026-10-09). metadata is NOT selected: a
       // nested take is applied in memory, so it would load every message's JSON.
-      select: { direction: true, body: true, createdAt: true, messageType: true },
+      select: { id: true, direction: true, body: true, createdAt: true, messageType: true },
     },
   };
   // id breaks ties so two conversations sharing a millisecond cannot straddle a
@@ -492,17 +492,21 @@ export async function list(tenantId: string, filters: ConversationFilters) {
     console.warn("[conversations] tags unavailable:", (err as Error)?.message);
     return new Map<string, TagRef[]>();
   });
+  // A last message deleted since (support gap 5): previewed without its text. One read of the page's last rows.
+  const deletedLast = await deletedMessageIds(rows.filter((c) => (c as any).channel === "WHATSAPP").map((c) => c.messages[0]?.id).filter(Boolean) as string[]);
   const data = rows.map((c) => {
     const lastMsg = c.messages[0] || null;
     const { messages, ...rest } = c;
     const state = unread.get(c.id);
+    const lastDeleted = !!lastMsg && deletedLast.has(lastMsg.id);
     return {
       ...withRelevance(rest),
       channelAccount: presentChannelAccount((rest as any).channelAccount, accountCounts),
       contactId: contactIdOf(contactMap, c as any),
       lastMessageDirection: lastMsg?.direction || null,
-      lastMessageBody: lastMsg?.body || null,
+      lastMessageBody: lastDeleted ? null : lastMsg?.body || null,
       lastMessageType: lastMsg?.messageType ?? null,
+      lastMessageDeleted: lastDeleted,
       unread: state?.unread ?? false,
       unreadCount: state?.unreadCount ?? 0,
       lastReadAt: state?.lastReadAt ?? null,
@@ -1106,18 +1110,21 @@ export async function getHistoryByCustomerExternalId(
       include: {
         assignedAgent: { select: { id: true, name: true } },
         _count: { select: { messages: true } },
-        messages: { orderBy: { createdAt: "desc" }, take: 1, select: { direction: true, body: true, createdAt: true } },
+        messages: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, direction: true, body: true, createdAt: true } },
       },
       orderBy: { createdAt: "desc" },
     }),
   );
 
+  const deletedLast = await deletedMessageIds(conversations.filter((c) => (c as any).channel === "WHATSAPP").map((c) => c.messages[0]?.id).filter(Boolean) as string[]);
   return conversations.map((c) => {
     const lastMsg = c.messages[0] || null;
     const { messages, ...rest } = c;
+    const lastDeleted = !!lastMsg && deletedLast.has(lastMsg.id);
     return {
       ...rest,
-      lastMessageBody: lastMsg?.body || null,
+      lastMessageBody: lastDeleted ? null : lastMsg?.body || null,
+      lastMessageDeleted: lastDeleted,
       lastMessageDirection: lastMsg?.direction || null,
       /** RecordOrigin: "LIVE" or "HISTORICAL_IMPORT". The panel marks the imported ones. */
       origin: (c as { origin?: string }).origin ?? "LIVE",
@@ -1351,4 +1358,19 @@ export async function setClassifiedRelevance(
   // The list moves the row live when the label changed (an imported conversation is in no list).
   if (source !== "import" && done.count > 0 && ((before as any).relevanceCategory !== category || unassigned)) emitToTenant(tenantId, "conversation:updated", { id: conversationId, relevance, ...(unassigned ? { assignedAgentId: null } : {}) });
   return { relevance, written: done.count > 0 };
+}
+
+/**
+ * Which of these messages were deleted on WhatsApp (metadata.deletedAt, support gap 5): one read of a page's last
+ * messages (its WhatsApp rows only, the one channel with deletes), so a list never previews a deleted text. Batched,
+ * never per row, and metadata stays out of the list's nested select. Decoration: on failure, none.
+ */
+export async function deletedMessageIds(ids: string[], db: any = prisma): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  try {
+    const rows: Array<{ id: string; metadata: unknown }> = (await db.message.findMany({ where: { id: { in: ids } }, select: { id: true, metadata: true } })) ?? [];
+    return new Set(rows.filter((r) => typeof (r?.metadata as any)?.deletedAt === "string").map((r) => r.id));
+  } catch {
+    return new Set();
+  }
 }

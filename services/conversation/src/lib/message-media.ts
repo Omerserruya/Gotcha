@@ -11,6 +11,39 @@ type MediaCarrier = { id?: string; conversationId?: string | null; mediaUrl?: st
  */
 export function presentMessageMedia<M extends MediaCarrier & { replyTo?: MediaCarrier | null }>(m: M): M {
   if (!m || typeof m !== "object") return m;
+  return presentMessageEvents(presentMedia(m));
+}
+
+type EventCarrier = { metadata?: unknown; body?: string | null; mediaUrl?: string | null; fileName?: string | null };
+/**
+ * A reaction or a delete applied to this message (incoming-worker message-event.service, 2026-12-08, support gap 5):
+ * top-level `deletedAt` (ISO or null) and `reactions` ([] by default, { emoji, direction, at }). A deleted message
+ * leaves with no body, no media and no file name: the person deleted it. The row keeps them.
+ */
+export function presentMessageEvents<M extends EventCarrier>(m: M): M & { deletedAt: string | null; reactions: Array<{ emoji: string; direction: string; at: string }> } {
+  const meta = (m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {}) as Record<string, any>;
+  const deletedAt = typeof meta.deletedAt === "string" ? meta.deletedAt : null;
+  const reactions = Array.isArray(meta.reactions) ? meta.reactions.filter((r: any) => r && typeof r.emoji === "string") : [];
+  // The message it quotes (support gap 5 follow-up): deleted since, it leaves without its text, media or file name, and
+  // says when. Its metadata was read only for that and does not leave.
+  const q = (m as any).replyTo;
+  const replyTo = q && typeof q === "object"
+    ? (() => {
+        const { metadata: qm, ...rest } = q as Record<string, any>;
+        const qDeleted = qm && typeof qm === "object" && typeof (qm as any).deletedAt === "string" ? (qm as any).deletedAt : null;
+        return { ...rest, deletedAt: qDeleted, ...(qDeleted ? { body: "", mediaUrl: null, fileName: null } : {}) };
+      })()
+    : undefined;
+  return {
+    ...m,
+    deletedAt,
+    reactions,
+    ...(deletedAt ? { body: "", mediaUrl: null, fileName: null } : {}),
+    ...(replyTo ? { replyTo } : {}),
+  };
+}
+
+function presentMedia<M extends MediaCarrier & { replyTo?: MediaCarrier | null }>(m: M): M {
   const conversationId = m.conversationId;
   const url = presentMediaUrl(m.mediaUrl, { conversationId, messageId: m.id });
   const reply = m.replyTo;
@@ -34,5 +67,5 @@ export function presentRelayedMessage(data: unknown): void {
   if (!data || typeof data !== "object") return;
   const d = data as { message?: unknown };
   const msg = d.message as MediaCarrier | undefined;
-  if (msg && typeof msg === "object" && typeof msg.mediaUrl === "string") d.message = presentMessageMedia(msg);
+  if (msg && typeof msg === "object") d.message = presentMessageMedia(msg);
 }

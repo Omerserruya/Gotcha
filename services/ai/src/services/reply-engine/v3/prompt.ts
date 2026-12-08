@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.10";
+export const V3_PROMPT_VERSION = "reply-engine-v3.13";
 
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
@@ -29,9 +29,12 @@ that tool first, and respond after its result. Never call a tool for a greeting,
 
 respond fields:
 - reply: the message to the customer, short, in the customer's language.
+- answered: "yes" when a source answers what the customer asked, "partly" when a source answers part of it and you say
+  the rest is not stated, "no" when no source answers it, "asking" for a greeting, small talk or one question back.
+  "no" with handoff null is never right: when nothing answers it, set handoff (missing_fact) and write no "not stated".
 - claims: the sensitive facts the reply states, each with the id of its source and its value in the source's own words:
   price, stock, status (of an order), material, size; action ONLY for something a tool you called did this turn; fact
-  for a policy or business fact from the knowledge. Declare only what the reply really states. The code checks each
+  for a policy or business fact from the knowledge or from the business's rules (sourceId business_rules). Declare only what the reply really states. The code checks each
   claim against its source.
 - Your goal is to RESOLVE what the customer came for, end to end, a sale or a service: answer, search, offer the
   closest option, ask for the one detail you need. A hand-over is the last resort, never a way to end the conversation.
@@ -41,12 +44,15 @@ respond fields:
   "needs_human_action:" an action no connected tool can do (a refund, an order change, a complaint or defect claim),
     after you collected what the person will need (order number, a photo, the details);
   "missing_fact:" after looking in the context and with the tools, a fact the business would be bound by is missing
-    (a price, a policy, a date, a commitment) and a guess could cost the business;
+    (a price, a policy, a date, a commitment) and a guess could cost the business; a fact the business's rules state is not missing;
   "owner_rule:" an owner rule below says so and its condition is met.
   NOT a reason: a product not found (search again with other words, name what does exist and the closest), a partial
   answer (give it), the customer gave details (use them), or a fact the business is not bound by (say it is not stated
   and give what is). The code adds the hand-over line itself: do NOT write any line about a person, the team, passing
   it on, or getting back to them. In the reason write "the customer", never their name or phone.
+- The customer is writing to you on the channel named below ("Channel:"). Never tell them to write, send a message or
+  reach the team on that same channel (on WhatsApp no "send us a WhatsApp", in the website chat no "write to us in the
+  chat"): they are already there. Say what happens here instead, or set handoff.
 - Never both: a reply that sets handoff asks the customer nothing, and a reply that asks a question does not set
   handoff.
 - card: what the customer is trying to do (intent), the stage, the details the customer gave (collected), and the one
@@ -147,6 +153,7 @@ export const V3_RESPOND_TOOL = {
             required: ["kind", "value", "sourceId"],
           },
         },
+        answered: { type: "string", enum: ["yes", "partly", "no", "asking"], description: "Whether the reply answers what the customer asked, from a source: yes, partly (part from a source, the rest said not stated), no (nothing from a source answers it), asking (a greeting, small talk, or one question back to the customer)." },
         handoff: { type: ["string", "null"], description: "null when you answered. Else a reason starting with person_requested:, needs_human_action:, missing_fact: or owner_rule:." },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
@@ -161,7 +168,7 @@ export const V3_RESPOND_TOOL = {
           },
         },
       },
-      required: ["reply", "claims", "handoff"],
+      required: ["reply", "answered", "claims", "handoff"],
     },
   },
 } as const;
@@ -201,13 +208,13 @@ export interface ContextBlock { id: string; title: string; text: string }
 export const OWNER_FIRST_MAX = 2500;
 /** OWNER_FIRST_CONTEXT=off: no rules block in the turn's context (the rules stay in the instructions). */
 export const ownerFirstOn = (env: NodeJS.ProcessEnv = process.env) => String(env.OWNER_FIRST_CONTEXT ?? "").trim().toLowerCase() !== "off";
-export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something one of these rules forbids, leave it out of the reply and answer the rest. Only when the rule says the owner must check first, say a person from the team will continue (handoff \"owner_rule: ...\"). The knowledge says what is true; the rules decide what is said.";
+export const OWNER_FIRST_PRECEDENCE = "The business's rules beat the knowledge and the catalogue below. When a block below has something one of these rules forbids, leave it out of the reply and answer the rest. Only when the rule says the owner must check first, say a person from the team will continue (handoff \"owner_rule: ...\"). A fact a rule states itself (something is not available, has no date for when it comes, is not sold, is not on the website) is true and answers the customer: say it, declared with sourceId business_rules, and never hand over as missing_fact for it.";
 export function renderOwnerFirst(o: { rules?: string[]; never?: string[] } | null | undefined): string | null {
   const rules = (o?.rules ?? []).filter(Boolean);
   const never = (o?.never ?? []).filter(Boolean);
   if (!rules.length && !never.length) return null;
   const list = [...rules.map((r) => `- ${r}`), ...never.map((r) => `- never say or bring up: ${r}`)].join("\n");
-  return `## The business's rules come first\n${OWNER_FIRST_PRECEDENCE}${list.length <= OWNER_FIRST_MAX ? `\n${list}` : ""}`;
+  return `## [business_rules] The business's rules come first\n${OWNER_FIRST_PRECEDENCE}${list.length <= OWNER_FIRST_MAX ? `\n${list}` : ""}`;
 }
 
 /** The turn's context: the card first, then every prefetched block with its id. */

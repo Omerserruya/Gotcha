@@ -19,7 +19,7 @@ import { recordUnansweredQuestion } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
-import { loadRecentHistory, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
+import { loadRecentHistory, withDeletedRedacted, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
 import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
@@ -29,7 +29,9 @@ import { ownerPriceBans, heldPrice, heldPriceReason } from "./owner-price";
 import { COMMITMENT_REASON } from "./commitments";
 import { groundedQuickReplies } from "./quick-replies";
 import { promiseAndHandover } from "./person-promise";
-import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee } from "./newest-ask";
+import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems } from "./newest-ask";
+import { shortenChangesMeaning } from "./shorten-meaning";
+import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO, deadEnd, continuesHere } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
 import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
@@ -493,6 +495,16 @@ export function withoutCardTalk(text: string): string | null {
   }).filter(Boolean).join(" ").trim();
   return kept || null;
 }
+/**
+ * A short reply that names nothing, with no product in the conversation (2026-12-08, prod: "כמה?" was answered with a
+ * random product's price): the employee asks what it is about, and no product is read this turn.
+ */
+/** The unclear-ask note with the question to ask, verbatim, in the conversation's language (dev 3x of 96ed47c98: a
+ * paraphrase drifted back to "מה המחיר של איזה מוצר?"). */
+export function unclearAskNote(locale: string): string {
+  return `${UNCLEAR_ASK_NOTE}\nAsk exactly: "${locale === "he" ? "על איזה מוצר מדובר?" : "Which product do you mean?"}"`;
+}
+export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir message does not say what it refers to, and no product is being discussed. Ask in one short, natural question which product (or which subject) they mean, in their language, the way a person would (\"Which product do you mean?\"). Do not repeat their words back, do not offer a list of choices, and do not guess a product or quote any price.";
 /** The catalogue read for a card, at most this long (inside the cards' own wait). */
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
@@ -544,6 +556,26 @@ function askStems(t: string): string[] {
  * answers that same word: the hand-over stays, beside the answer. "מה המידות של הקייס?" + "המידות לא מצוינות" is a
  * hand-over; "האם המוצרים עמידים?" + "הטינט עמיד. על עמידות הגלוס לא מצוין" is an answer.
  */
+/** "Cannot confirm / cannot say" (אי אפשר לאשר, אין לי אפשרות לאשר, can't confirm): no answer, said another way. */
+const CANT_CONFIRM = /(?<![\u0590-\u05FF])(?:אי\s+אפשר|לא\s+ניתן|אין\s+(?:לי\s+|לנו\s+)?(?:אפשרות|דרך))\s+ל(?:אשר|ענות|דעת|בדוק|ומר|הגיד)|(?<![\u0590-\u05FF])לא\s+(?:יכול(?:ה|ים)?|נוכל|אוכל)\s+ל(?:אשר|ענות|הגיד|ומר)|\bcan(?:no|')t\s+(?:confirm|say|tell)\b/iu;
+const LEAD = /^(?:ו?אז|ולכן|לכן|so|therefore)\s+/iu;
+/**
+ * Every clause of the reply says only that what was asked is not known or cannot be confirmed (2026-12-08, dev 3x of
+ * 2adbccb9d: "אין כאן מידע אם יש משלוחים לחו״ל, אז אי אפשר לאשר זאת כרגע." stood with no hand-over). Omer 23.11:
+ * missing information is a real hand-over, never "I don't know" left standing. A question is never this.
+ */
+/** Claims that state something: a claim whose value only says "not known" answers nothing. */
+export function realClaims(claims: unknown): any[] {
+  return (Array.isArray(claims) ? claims : []).filter((c: any) => { const v = String(c?.value ?? ""); return !(saysNotKnown(v) || V3_NOT_KNOWN.test(v) || CANT_CONFIRM.test(v)); });
+}
+
+export function onlyNotKnown(reply: string): boolean {
+  const t = String(reply ?? "");
+  if (!t.trim() || /[?？]/.test(t)) return false;
+  const clauses = t.split(/[.;,!\n]+/).map((x) => x.trim().replace(LEAD, "")).filter((x) => x && /\p{L}{2,}/u.test(x));
+  return clauses.length > 0 && clauses.every((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x) || CANT_CONFIRM.test(x));
+}
+
 export function missingWhatSheAsked(reply: string, incoming: string): boolean {
   const clauses = String(reply ?? "").split(/[.;,!?\n]+/).map((x) => x.trim()).filter(Boolean);
   const nk = clauses.filter((x) => saysNotKnown(x) || V3_NOT_KNOWN.test(x));
@@ -662,7 +694,7 @@ export function withoutStyleSentences(reply: string, failed: any[]): string {
 /** A hand-over reason that stands even after a checked draft: the allowed codes, a binding missing fact, the fixed cases. */
 export function allowedHandoffReason(h: string, trace: Record<string, any> = {}): boolean {
   // "It goes to the store or the team" is always a real hand-over (Omer 2026-11-23).
-  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld) return true;
+  if (trace.damaged || trace.storeDecidesHandoff || trace.edge || trace.transferHandoff || trace.ownerPriceHeld || trace.ownerRuleHeld || trace.onlyNotKnownHandoff || trace.deadEndHandoff || trace.answeredNoHandoff) return true;
   const r = String(h ?? "").trim();
   if (/^missing_fact\b/i.test(r)) return bindingMissingFact(r);
   return ALLOWED_HANDOFF.test(r) || /^nothing known to answer with/.test(r);
@@ -1055,7 +1087,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const [state, history, company, stores, approvals, policyRow, memory, contact, picked] = await Promise.all([
     loadState(input.tenantId, input.conversationId, lane),
     input.replay
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => r.reverse())
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, createdAt: { lte: input.replay.asOf } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 40 }).then((r: any[]) => withDeletedRedacted(r).reverse())
       : loadRecentHistory<any>(input.tenantId, input.conversationId, 40),
     getCompanyContext(input.tenantId).catch(() => null),
     prisma.tenantIntegration.findMany({ where: { tenantId: input.tenantId, status: "CONNECTED", integration: { slug: { in: [...new Set(["shopify", "woocommerce", ...Object.keys(ROLE_CAPABILITIES)])] } } }, select: { integration: { select: { slug: true } } } }).catch(() => [] as any[]),
@@ -1064,7 +1096,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
     prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true } }).catch(() => null),
     input.inboundIds?.length
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } })
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } }).then((r: any[]) => withDeletedRedacted(r))
       : Promise.resolve([] as any[]),
   ]);
   mark("load");
@@ -1155,7 +1187,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // follow-up, nothing was searched, and the reply was "בשמחה!"): a question mark alone is no cue of its own.
   const bareAgain = String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 2 && !KNOWLEDGE_CUE.test(incoming);
   const shortFollowUp = !answersBot && (!kw0.knowledge || bareAgain) && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && (/[\p{L}\p{N}]/u.test(incoming) || bareAgain && /\?/.test(incoming));
-  const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || !!storePlatform, why: [...kw0.why, "short_follow_up"] } : kw0;
+  // A short reply with nothing to search for (2026-12-08, prod: "שלום\nכמה?" with no product in the conversation searched
+  // the store for those words, the model read a random hit and quoted its price): no content word and no number. It is
+  // read with the product in play when there is one (products:in_play below); with none, the employee asks what is meant.
+  const noTarget = shortFollowUp && !contentStems(incoming).size && !/\p{N}/u.test(String(incoming ?? ""));
+  const kw1 = shortFollowUp ? { ...kw0, knowledge: true, products: kw0.products || (!!storePlatform && !noTarget), why: [...kw0.why, noTarget ? "short_follow_up:no_target" : "short_follow_up"] } : kw0;
   // A word of the store's own (2026-11-25, live-build replay, Tehila: "מה לגבי סוליקה בנדנה גינס?" cued no product, no
   // search ran, and it was handed over; "בנדנה" is her category): when no fixed product word is in the message, the
   // store's category names and held titles are, so its products are read. Bounded; late or failed, no cue.
@@ -1206,6 +1242,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (inPlay && !kw2.products && !kw2.orders && !skipModel && !smallTalk(incoming) && /[\p{L}]{2,}/u.test(String(incoming ?? "").replace(/\[[^\]]*\]/g, " "))) {
     kw2 = { ...kw2, products: true, why: [...kw2.why, "products:in_play"] };
   }
+  // Nothing named and nothing in play: no product is read or offered this turn (unclearAsk: the tools too, and a note).
+  const unclearAsk = noTarget && !inPlay && !skipModel && !kw2.products;
   const kw = discovery.noCards ? { ...kw2, products: false } : kw2;
   const cues0 = await embeddingCues(incoming, kw, d.embed, 300);
   // An invoice of her order (2026-12-02, Teva): her orders are read, and the invoice chain runs (invoice.ts).
@@ -1468,6 +1506,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const deliveryNote = courier && DELIVERY_ASK.test(incoming) ? courierNote(courier, String(conversation.channel).toUpperCase() === "WHATSAPP" ? String(conversation.customerExternalId ?? "") : "") : null;
   // The owner's list for several questions (1b, 2026-11-30, Noa): asked of the model in the context, held in code.
   const ownerList = ownerQuestionList(ownerRules.rules);
+  // A rule that sends the customer to the channel they are on means "continue here" (same-channel.ts).
+  const hereRules = rulesSendingHere(numberedRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), conversation.channel);
   // The owner's rule, else the owner's choice on the employee, else the address the business's own people write in
   // (learned into the voice, Omer 2026-11-30), else neutral.
   const styleAddress = (styleAddressChoice(config.style) ?? voiceAddressForm((company as any)?.observedVoice)) === "feminine" ? "feminine" : null;
@@ -1483,7 +1523,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   });
   const surface = await surfaceP;
   const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
-  const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) ? withoutHeldTools(lookups0) : lookups0;
+  const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) || unclearAsk ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
   // workspace able to (a connected number; the template for the phone send, else the link).
@@ -1496,7 +1536,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1684,7 +1724,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the store's order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -1711,7 +1751,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -1810,7 +1850,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -1826,7 +1866,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -1843,7 +1883,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -1897,6 +1937,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
+      // Never to the channel she is writing on (2026-12-08, prod cmxeo3gi: "send the team a WhatsApp" on WhatsApp).
+      const sameCh = sameChannelRedirect(o.reply, conversation.channel);
+      if (sameCh) st.push(`style: the reply sends the customer to ${channelName(conversation.channel)}, and this conversation is already on ${channelName(conversation.channel)}: never send them to the channel they are writing on; say what happens here instead ("${sameCh.replace(/"/g, "'")}")`);
+      // The business's rules are instructions to you, never news to the customer (dev 3x 8f259708e: "our rule sends
+      // questions about shipping abroad to the chat"). Soft: one re-ask, then the sentence goes.
+      const ruleTalk = talksAboutRules(o.reply);
+      if (ruleTalk) st.push(`style: the reply tells the customer about the business's rules: never mention a rule, a policy or how questions are routed; just answer, or set handoff ("${ruleTalk.replace(/"/g, "'")}")`);
+      // A rule that only sends her where she already is says nothing about the answer (dev 3x: an invented "כן" to
+      // "do you ship abroad?"): a yes or no with no source claimed is an invented fact.
+      if (hereRules.length && !o.handoff && OPENS_YES_NO.test(o.reply) && claims.length === 0) st.push("the reply answers yes or no and no source says so: a rule that sends the customer to the channel they are on is no answer. Answer only from the sources, or set handoff (missing_fact) so a person continues here");
+      // A dead end (dev 3x f51556d75: "not stated here. You can keep asking here." with no hand-over): re-asked once;
+      // the gate in decide() turns what is left into the hand-over.
+      if (!o.handoff && !smallTalk(incoming) && deadEnd(o.reply, { claims: claims.length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) })) st.push("the reply answers nothing and tells the customer they can keep asking here, where nobody will answer: answer from a source, or set handoff (missing_fact) so a person continues; never say both \"not stated\" and \"ask here\"");
       // Our own lookup failing is never the customer's news (2026-11-30, replay of Teva's turn: "ובדיקת הפרטים נכשלה").
       if (TOOL_FAILURE_TALK.test(o.reply)) st.push("the reply tells the customer that a lookup or a check failed: never say that; a failed read is no evidence. Answer from what was read, or set handoff");
       // Never commits the business on a claim (item D, 2026-11-27): "זה פגם", "נחליף לך", "תקבלי החזר" with no tool done.
@@ -2029,13 +2082,18 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered };
         modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
         trace.claims = { declared: second.claims.length, verified: v.verified, failed: v.failed.length, reasons: v.failed.map((f) => f.reason).slice(0, 6) };
         // A second failure: the failing sentences go when a real answer remains, else the hand-over line.
         out = v.ok ? second : salvage(second, v) ?? salvage(firstOut, firstV);
+        // A length re-ask that changed the meaning (2026-12-08, prod cmxeo1s1: the short draft flipped a "no" into "it is
+        // on the site"): the first draft goes, its only fault was its length.
+        const lengthOnly = firstV.failed.length > 0 && firstV.failed.every((f: any) => !f.claim && /^the reply is far longer than this business writes/.test(String(f.reason ?? "")));
+        const changed = out === second && lengthOnly ? shortenChangesMeaning(firstOut.reply, second.reply) : null;
+        if (changed) { out = firstOut; (trace as any).lengthKeptFirst = changed; (trace as any).lengthAccepted = true; }
         // Only the length is still wrong: style, never a fact; the shorter of the drafts is sent, never a hand-over
         // (2026-11-26, replay of 3470dd85, Teva "יש מבצעים או הטבות למועדון?").
         if (!out && onlyLength(v)) { out = second; (trace as any).lengthAccepted = true; }
@@ -2143,7 +2201,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: handoverNotMetNote(citedRule) });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video } : null;
+        const second = a2 && typeof a2.reply === "string" && a2.reply.trim() ? { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered } : null;
         const sameRule = second?.handoff ? citedHandoverRule(second.handoff, numberedRules(ownerRules))?.n === citedRule.n : false;
         if (second && !sameRule && (!checkDraft || checkDraft(second).ok)) {
           out = second;
@@ -2179,13 +2237,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
           // Nothing usable left and no person decides (2026-12-02, prod replay: "too little left" was 11 hand-overs):
           // ONE re-ask with the rule stated; the second draft is judged and claim-checked again. A hand-over only when
           // it still breaks the rule with nothing left, or there is no time to ask (lastResort, in the trace).
-          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown } | null = null;
+          let second: { reply: string; claims: V3Claim[]; handoff: string | null; card?: any; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown } | null = null;
           if (d.now() < deadline + 3000) {
             messages.push({ role: "assistant", content: "", tool_calls: [{ id: respondId ?? "respond_1", type: "function", function: { name: "respond", arguments: JSON.stringify(out) } }] });
             messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: reaskNote(verdict.broken) });
             const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
             const a2 = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video };
+            if (a2 && typeof a2.reply === "string" && a2.reply.trim()) second = { reply: a2.reply, claims: Array.isArray(a2.claims) ? a2.claims : [], handoff: a2.handoff ? String(a2.handoff) : null, card: a2.card ?? out.card, quickReplies: a2.quick_replies, sendVideo: a2.send_video, answered: a2.answered };
           }
           const claimsOk = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => !checkDraft || checkDraft(o).ok;
           let sent = false;
@@ -2290,6 +2348,31 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Every gate that turns a reply into a hand-over, in one place, so a resolve round can run them again.
   const decide = () => {
   handoff = out?.handoff ?? handoffWhy;
+  // A dead end (same-channel.ts deadEnd; dev 3x of f51556d75): neither an answer nor a hand-over, only "you can keep
+  // asking here". A person takes it, with the approved line; "ask here" goes, and under a rule that sends the customer
+  // here the "not stated" goes too.
+  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming)) {
+    const dead = deadEnd(out.reply, { claims: realClaims(out.claims).length, hereRule: hereRules.length > 0, notKnown: (x) => V3_NOT_KNOWN.test(x) || saysNotKnown(x) });
+    if (dead) {
+      out = { ...out, reply: dead.kept, handoff: "missing_fact: the reply answered nothing and only said the customer can keep asking here" };
+      handoff = out.handoff;
+      (trace as any).deadEndHandoff = true;
+    }
+  }
+  // The model's own word (respond.answered, dev 3x of 96ed47c98: the regex gates lose to paraphrase): nothing from a
+  // source answers her, and no hand-over. A person takes it, the line alone. Never on small talk or a question back.
+  if (!handoff && out && !skipModel && out.answered === "no" && !realClaims(out.claims).length && !smallTalk(incoming) && !/[?？]/.test(String(out.reply ?? ""))) {
+    out = { ...out, reply: "", handoff: "missing_fact: the reply said nothing from a source answers what the customer asked" };
+    handoff = out.handoff;
+    (trace as any).answeredNoHandoff = true;
+  }
+  // Nothing but "not known" or "cannot confirm", with no claim (onlyNotKnown; dev 3x of 2adbccb9d), even after a resolve
+  // round (Omer 27.11 kept "not stated" beside what IS stated; here nothing is): a person takes it, the line alone.
+  if (!handoff && out && !skipModel && out.reply && !smallTalk(incoming) && !realClaims(out.claims).length && onlyNotKnown(out.reply)) {
+    out = { ...out, reply: "", handoff: "missing_fact: the reply only said that what the customer asked is not known" };
+    handoff = out.handoff;
+    (trace as any).onlyNotKnownHandoff = true;
+  }
   // The same rule the other way (2026-11-24, replay 8): no hand-over set, but the reply says what she asked is not
   // stated and nothing else answers it ("האם יש משטח שקוף?" -> "...ולא מצוין אם יש דגם שקוף"): a person takes it, the
   // answer stays beside the approved line. Omer: truly missing goes to a human.
@@ -2477,7 +2560,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video } : null;
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered } : null;
     let cv = draft ? checkDraft(draft) : null;
     // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
     // the sentences that hold it go, and what is left is checked again.
@@ -2507,7 +2590,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         // The draft's own words when a gate emptied the reply; a question asking again for what she gave is left out.
         let answer = String(reply ?? "").trim() || String(draft2.reply ?? "").trim();
         if ((trace as any).reaskedGiven) answer = (answer.match(/(?:https?:\/\/\S+|[^.!?？\n]|(?<=\d)\.(?=\d))+[.!?？]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !/[?？]/.test(x)).join(" ").trim();
-        if (!allowedHandoffReason(String(handoff), trace as any) && answer.split(/\s+/).filter(Boolean).length >= 3) {
+        // An "answer" that only says what was asked is not known (onlyNotKnown, or the model's own answered "no") with no
+        // real claim is no answer: the hand-over stands, the line alone (2026-12-08, dev g4b of 05f8d8610: the model's own
+        // missing_fact hand-over was dropped here and "לא מצוין כאן אם יש משלוחים לחו״ל." went out alone).
+        const noAnswer = !realClaims(draft2.claims).length && (onlyNotKnown(answer) || (draft2 as any).answered === "no") && !smallTalk(incoming);
+        if (noAnswer) (trace as any).onlyNotKnownHandoff = true;
+        if (!noAnswer && !allowedHandoffReason(String(handoff), trace as any) && answer.split(/\s+/).filter(Boolean).length >= 3) {
           (trace as any).resolveRound.handoffDropped = String(handoff).slice(0, 200);
           handoff = null;
           reply = answer;
@@ -2523,10 +2611,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Never sent elsewhere beside the line (2026-11-24, replay 11: "אפשר לבדוק מול העסק בטלפון 050-..." before it).
     // Never a "...לא מצוינים" sentence beside the line (2026-11-25, prod Alea: "פרטי תיאום הקמפיין וזמן ההגעה לא מצוינים.
     // מעבירים..."): the hand-over says it.
-    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x) && !passesOn(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
+    const kept = reply ? (withoutTeamClaims(reply).match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter((x) => x && !PUSH_BACK.test(x) && !passesOn(x) && !continuesHere(x)).map(withoutNotKnown).filter((x): x is string => !!x && !isFragment(x)).join(" ").trim() : "";
     // The grounded answer stays beside the line (2026-11-23); the line goes alone when what is left asks, requests a detail
     // or promises a check ("...נוכל לבדוק התאמה. מעבירים אותך...", replay of 419ae0c8, 2026-11-24).
-    reply = out?.handoff && kept && besideLine(kept) ? `${kept} ${line}` : line;
+    // A hand-over the code forced for "nothing answers" (dead end, only not known, answered no): the line alone.
+    const forced = !!((trace as any).deadEndHandoff || (trace as any).onlyNotKnownHandoff || (trace as any).answeredNoHandoff);
+    reply = out?.handoff && kept && besideLine(kept) && !forced ? `${kept} ${line}` : line;
   }
   // No availability sentence here (2026-12-02, prod Amazonas 96013: "נציג יהיה זמין היום בשעה 10:00." and then the
   // owner's "נציג אנושי יחזור אליך בשעות פעילות"): the hand-over path (escalateToHuman) adds the one line, the owner's
