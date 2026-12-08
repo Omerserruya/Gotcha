@@ -324,7 +324,10 @@ export function productCopy(p: any, currency: string | null = null): ProductCopy
       const qty = num(v?.inventory_quantity);
       const inStock = v?.available === true || v?.availableForSale === true || (qty != null && qty > 0) || String(v?.inventory_policy ?? "") === "continue"
         ? true : v?.available === false || qty != null ? false : null;
-      return { id: String(v?.id ?? ""), title: str(v?.title), price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
+      // A product with no options has one variant Shopify titles "Default Title": kept (its inventory item maps
+      // inventory events to the product), untitled, and never shown (shownVariants).
+      const title = p.variants.length === 1 && /^default title$/i.test(String(v?.title ?? "").trim()) ? null : str(v?.title);
+      return { id: String(v?.id ?? ""), title, price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
     }).filter((v: CopyVariant) => v.id);
     const cheapest = [...variants].filter((v) => v.price != null).sort((a, b) => Number(a.price) - Number(b.price))[0];
     return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants, permalink: str(p?.online_store_url) };
@@ -1070,6 +1073,12 @@ export function kickIndexBuild(tenantId: string, storeKey: string, read: () => P
 
 // ── Answers from the copy (2026-12-07, Omer) ────────────────────────────
 
+/** The variants worth showing: none for a product whose only variant is untitled (Shopify's "Default Title"). */
+export function shownVariants(variants: CopyVariant[] | null | undefined): CopyVariant[] {
+  const list = Array.isArray(variants) ? variants : [];
+  return list.length === 1 && !list[0].title ? [] : list;
+}
+
 /**
  * The switch: the employee's product answers (price, stock, promotions) from the copy. PRODUCT_COPY_ANSWERS: "on" for
  * every tenant; a comma-separated list of tenant ids for those tenants only (a check on one tenant first); unset or
@@ -1099,7 +1108,7 @@ export function copyIsFresh(row: Pick<IndexRow, "copyHash" | "refreshedAt">, now
 /** A Woo-shaped product from the copy: the price said now (a sale only inside its window), stock, image, link. */
 export function copyAsWooProduct(r: IndexRow, now = Date.now()): any {
   const n = priceNow({ price: r.priceSnapshot, regularPrice: r.regularPrice ?? null, salePrice: r.salePrice ?? null, saleFrom: iso(r.saleFrom), saleTo: iso(r.saleTo) }, now);
-  const variants = Array.isArray(r.variants) ? r.variants : [];
+  const variants = shownVariants(r.variants);
   return {
     id: /^\d+$/.test(r.productId) ? Number(r.productId) : r.productId,
     name: r.title,
@@ -1132,7 +1141,7 @@ export function copyAsWooProduct(r: IndexRow, now = Date.now()): any {
 
 /** A Shopify-shaped product (as mapGraphQLProduct) from the copy. Shopify's sale is a compare-at price, no window. */
 export function copyAsShopifyProduct(r: IndexRow, now = Date.now()): any {
-  const variants = (Array.isArray(r.variants) ? r.variants : []).map((v) => {
+  const variants = shownVariants(r.variants).map((v) => {
     const vn = priceNow(v, now);
     return { id: v.id, title: v.title, price: vn.price, compare_at_price: vn.onSale ? vn.regularPrice : null, available: v.inStock === true, inventory_quantity: v.qty };
   });

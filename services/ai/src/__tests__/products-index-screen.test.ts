@@ -51,6 +51,7 @@ vi.mock("../services/connectors/woocommerce.adapter", () => ({
 vi.mock("../services/product-index-sync.service", () => ({ syncAllProductIndexes: (...a: any[]) => H.sync(...a) }));
 vi.mock("../services/product-index.service", async (orig) => ({
   priceNow: ((await orig()) as any).priceNow,
+  shownVariants: ((await orig()) as any).shownVariants,
   copyColumnsReady: async () => true,
   normalize: (t: unknown) => String(t ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(),
   stem: (w: string) => (w.length > 3 && /s$/.test(w) ? w.slice(0, -1) : w),

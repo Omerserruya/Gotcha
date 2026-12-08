@@ -14,7 +14,7 @@
  */
 import { prisma, getRedis, SHOPIFY_OPERATION } from "@chatcenter/shared";
 import { loadConnection } from "./connectors/integration-framework";
-import { normalize, stem, priceNow, copyColumnsReady, type CopyVariant } from "./product-index.service";
+import { normalize, stem, priceNow, copyColumnsReady, shownVariants, type CopyVariant } from "./product-index.service";
 import { syncAllProductIndexes, type IndexSyncDeps } from "./product-index-sync.service";
 
 export const PRODUCTS_PAGE_SIZE = 50;
@@ -53,7 +53,7 @@ export function screenCopy(r: ScreenRow, fallbackCurrency: string | null, now = 
     saleTo: n.onSale ? n.saleEnds : null,
     imageUrl: r.imageUrl ?? null,
     currency: r.currency ?? fallbackCurrency,
-    variants: (Array.isArray(r.variants) ? r.variants : []).slice(0, SCREEN_VARIANTS_MAX).map((v) => {
+    variants: shownVariants(r.variants).slice(0, SCREEN_VARIANTS_MAX).map((v) => {
       const vn = priceNow(v, now);
       return { title: v.title ?? null, price: vn.regularPrice, salePrice: vn.onSale ? vn.price : null, inStock: v.inStock ?? null, qty: v.qty ?? null };
     }),
