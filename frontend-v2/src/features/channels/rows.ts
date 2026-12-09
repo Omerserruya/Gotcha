@@ -59,6 +59,11 @@ export interface ConnectedRow {
   readonly handover?: ChannelHandover | null;
   /** Web chat's widget id - what its embed code carries. `null` on the rest. */
   readonly widgetId?: string | null;
+  /** The widget's "Continue on WhatsApp" (web chat only, when the server says). */
+  readonly webchatWhatsapp?: {
+    readonly enabled: boolean;
+    readonly channelAccountId: string | null;
+  };
 }
 
 export interface ConnectableRow {
@@ -216,6 +221,7 @@ export function buildChannelRows(
       typeof channel.relevanceFilterEnabled === 'boolean' ? channel.relevanceFilterEnabled : null,
     handler: channel.handler ?? null,
     handover: channel.handover ?? null,
+    ...(channel.webchatWhatsapp ? { webchatWhatsapp: channel.webchatWhatsapp } : {}),
   }));
 
   /*

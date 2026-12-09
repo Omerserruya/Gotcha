@@ -1201,7 +1201,10 @@
   },
   "widgetRow": {
     "name": "Website widget",
-    "nowhere": "Not installed anywhere yet"
+    "nowhere": "Not installed anywhere yet",
+    "whatsappNumber": "Continue on WhatsApp: <n>{number}</n>",
+    "whatsappOn": "Continue on WhatsApp: on",
+    "whatsappOff": "Continue on WhatsApp: off"
   },
   "wooConnect": {
     "tabTitle": "Connect WooCommerce",

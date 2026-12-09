@@ -58,6 +58,8 @@ import {
 import { UnavailableItem } from '@/design-system/primitives/unavailable/Unavailable';
 import { connectWebChat } from '@/features/channels/actions';
 import { ShopifyConnect } from '@/features/capabilities/ShopifyConnect';
+import { MAX_CHANNEL_HANDOVER_MESSAGE } from '@/api/contracts/channels';
+import { setChannelHandover, type HandoverProblem } from '@/features/channels/handover-actions';
 import type { ShopifyAvailability } from '@/features/capabilities/load-capabilities';
 import { Link, useRouter } from '@/i18n/navigation';
 
@@ -73,6 +75,7 @@ import {
   type ImageSlot,
 } from './widget-image';
 import type { ShopifyData } from './load-website-widget';
+import type { WebchatHandover } from './load-webchat-handover';
 import {
   loadWidgetPromotions,
   saveWebsiteWidget,
@@ -110,6 +113,8 @@ interface Setters {
   /** W1: the WhatsApp widget's greeting bubble (`ux.welcome.title`). */
   readonly greeting: (title: string) => void;
   readonly whatsapp: (patch: Partial<WebchatConfig['ux']['whatsapp']>) => void;
+  /** "Talk to a person": the widget's own copy, sent once Channels' hand-over took the change. */
+  readonly human: (allowHumanHandoff: boolean) => void;
   /** W9: products, cart and the chosen coupons. */
   readonly commerce: (patch: Partial<WebchatConfig['commerce']>) => void;
   /** The header's name: the answering employee's, or the one typed (kept while unused). */
@@ -147,8 +152,14 @@ export function WebchatSettings({
   handoffNumbers = null,
   assignment = null,
   answering = null,
+  handover = null,
 }: {
   readonly initial: WebchatConfig;
+  /**
+   * The web chat account's hand-over as Channels holds it (Behaviour tab):
+   * "Talk to a person" reads and writes it. `null`: not read - no switch.
+   */
+  readonly handover?: WebchatHandover | null;
   /**
    * Who answers, from the playbook, and whom to give it to (§4) - read on the
    * Conversation tab. `null`: not read; `'forbidden'`: not an admin.
@@ -250,6 +261,7 @@ export function WebchatSettings({
       ux({ kind, look: kind === 'whatsapp' ? 'whatsapp' : 'gotcha', whatsapp }),
     greeting: (title) => ux({ welcome: { ...config.ux.welcome, title } }),
     whatsapp: (patch) => ux({ whatsapp: { ...config.ux.whatsapp, ...patch } }),
+    human: (allowHumanHandoff) => change({ ...config, handoff: { allowHumanHandoff } }),
     commerce: (patch) => change({ ...config, commerce: { ...config.commerce, ...patch } }),
     nameSource: (nameSource) => change({ ...config, nameSource }),
   };
@@ -347,6 +359,7 @@ export function WebchatSettings({
               selling={selling}
               woo={woo}
               numbers={handoffNumbers}
+              handover={handover}
             />
           ) : (
             <Install
@@ -1195,15 +1208,76 @@ function TextField({
   );
 }
 
+/**
+ * ★★ "Talk to a person" (Omer, 09.12): back on the widget screen, and still
+ * ONE value - the web chat account's hand-over in Channels, read and written
+ * through the same PATCH Channels uses. On is "inbox" (Channels can choose
+ * "message" with its text); off is "none". The widget's own allowHumanHandoff
+ * is sent after (`onAllowed`): the save that reaches every shop's chat.
+ *
+ * "none" is offered only where the server lists it (Backend 09.12: not live
+ * on dev or prod yet). Until then off is refused here, in Channels' own words,
+ * without a round trip - never the widget's copy alone, which would leave
+ * Channels saying the opposite.
+ */
+function TalkToPerson({
+  value,
+  onAllowed,
+}: {
+  readonly value: WebchatHandover;
+  readonly onAllowed: (allow: boolean) => void;
+}) {
+  const t = useTranslations('channels.webchat.behaviour');
+  const th = useTranslations('channels.handover');
+  const [handover, setHandover] = useState(value.handover);
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<HandoverProblem | null>(null);
+  const flip = async (next: boolean) => {
+    if (pending) return;
+    setProblem(null);
+    if (!next && !handover.availableModes.includes('none')) {
+      setProblem('mode_unavailable');
+      return;
+    }
+    const mode = next ? 'inbox' : 'none';
+    setPending(true);
+    const result = await setChannelHandover(value.accountId, mode);
+    setPending(false);
+    if (!result.ok) {
+      setProblem(result.reason);
+      return;
+    }
+    setHandover(result.handover ?? { ...handover, mode });
+    onAllowed(next);
+  };
+  return (
+    <Toggle
+      label={t('human')}
+      hint={t('humanHint')}
+      on={handover.mode !== 'none'}
+      onChange={(next) => void flip(next)}
+      testid="webchat-human"
+    >
+      {problem ? (
+        <p className={styles.why} role="alert" data-testid="webchat-human-problem">
+          {th(`problem.${problem}`, { max: MAX_CHANNEL_HANDOVER_MESSAGE })}
+        </p>
+      ) : null}
+    </Toggle>
+  );
+}
+
 function Behaviour({
   config,
   set,
   selling,
   woo,
   numbers = null,
+  handover = null,
 }: {
   readonly config: WebchatConfig;
   readonly set: Setters;
+  readonly handover?: WebchatHandover | null;
   /** A shop runs the widget and its catalogue answers: products and cart are on there. */
   readonly selling: boolean;
   /** A WooCommerce store is connected to GOTCHA: products, cart and deals are switches (W9). */
@@ -1246,6 +1320,9 @@ function Behaviour({
           </span>
         </Row>
       ) : null}
+      {config.ux.kind === 'whatsapp' || handover === null ? null : (
+        <TalkToPerson key={handover.accountId} value={handover} onAllowed={set.human} />
+      )}
       {/*
         ★★ "Continue on WhatsApp" is back on this screen (Omer, 09.12): its switch
         and its number. ux.whatsapp is the only store of it - the live widget

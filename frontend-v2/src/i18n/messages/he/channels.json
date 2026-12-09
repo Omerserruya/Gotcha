@@ -1201,7 +1201,10 @@
   },
   "widgetRow": {
     "name": "ווידג׳ט לאתר",
-    "nowhere": "עוד לא מותקן באף מקום"
+    "nowhere": "עוד לא מותקן באף מקום",
+    "whatsappNumber": "המשך בוואטסאפ: <n>{number}</n>",
+    "whatsappOn": "המשך בוואטסאפ: פועל",
+    "whatsappOff": "המשך בוואטסאפ: כבוי"
   },
   "wooConnect": {
     "tabTitle": "חיבור WooCommerce",
