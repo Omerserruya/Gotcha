@@ -1896,7 +1896,14 @@
   }
 
   /* The selection bar, where the "picked - right-click" sentence was: the count and the actions. */
+  /*
+   * ★ STICKY (rig, 2026-12-09): at 390 the list scrolls under the header, and the bar - with the "+"
+   *   chip's Save on it - went up and out of sight with the rows being picked.
+   */
   .selectBar {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
     display: flex;
     align-items: center;
     gap: var(--space-4);
