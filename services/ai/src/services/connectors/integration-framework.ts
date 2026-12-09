@@ -75,6 +75,8 @@ export interface AdapterContext {
   contactId?: string;
   /** The caller's scope ("customer" = the model's or the customer's read; "internal" or unset = our own code). */
   accessScope?: "internal" | "customer" | null;
+  /** "prefetch": the reply engine's read ahead of a turn, bounded by the turn's wait (server code only, never args). */
+  purpose?: "prefetch" | null;
 }
 
 export interface ProviderAdapter {
@@ -1064,6 +1066,11 @@ export async function executeAdapterTool(opts: {
    * its payment id from a WooCommerce order's meta). Set only by server code, never from args.
    */
   keepRaw?: boolean;
+  /**
+   * "prefetch": the reply engine reads ahead of a turn (2026-12-09). An adapter may answer it from what it holds and
+   * skip slow reads; the model's own call never carries it. Set only by server code, never from args.
+   */
+  purpose?: "prefetch";
 }): Promise<
   | { ok: true; result: unknown }
   // `failure` says WHICH KIND of not-ok this is, set at each return site where
@@ -1302,6 +1309,7 @@ export async function executeAdapterTool(opts: {
           // Who reads (2026-12-08): the product copy answers only the model's and the customer's reads; internal ones
           // (cross-sell, cards, cart checks) get the store's whole product.
           accessScope: opts.accessScope ?? null,
+          purpose: opts.purpose ?? null,
         },
         toolName,
         args: opts.args,

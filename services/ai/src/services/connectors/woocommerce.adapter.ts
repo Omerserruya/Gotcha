@@ -29,7 +29,7 @@ export { orderPhoneSearchTerms };
 import { registerAdapter, type ProviderAdapter, type ToolDefinition } from "./integration-framework";
 import { SHIPMENT_TRACKING_NAMESPACE, recordShipmentTracking } from "./woo-shipment-tracking";
 import { semanticProductSearch } from "../catalog-semantic.service";
-import { copyColumnsReady, copyAnswersFor, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
+import { copyColumnsReady, copyAnswersFor, copyCompleteAndFresh, copiedProducts, copiedOnSale, upsertIndexedProduct, productIndexSearchOn, indexedCount, kickIndexBuild, isCategoryAsk, categoryCandidates, hybridProductSearch, prepareIndexSearch, productRewriteOn, rewrittenMatches, indexedFacts, categoryOverview, inStockSiblings } from "../product-index.service";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -492,11 +492,30 @@ export function queryStems(text: unknown): string[] {
 /** The store's non-empty categories, per store and language: fresh 6h, stale-while-revalidate up to 24h. */
 async function storeCategories(auth: string, base: string, lang?: string | null): Promise<{ list: any[] } | null> {
   const key = `cats|${lang ? `${base}|${lang}` : base}`;
-  const list = await swrCached(categoryCache, key, CATEGORY_FRESH_MS, CATEGORY_STALE_MS, async () => {
+  const read = () => swrCached(categoryCache, key, CATEGORY_FRESH_MS, CATEGORY_STALE_MS, async () => {
     const l: any = await wooRequest(auth, "GET", `${base}/products/categories?per_page=100&hide_empty=true${lang ? `&lang=${lang}` : ""}`).catch(() => null);
     return Array.isArray(l) ? l : null;
   }, (v) => Array.isArray(v));
+  // A turn never waits on the live categories read (2026-12-09, Smoovee: 1.3 s plus 2.3 s for a slot, inside a turn
+  // that ran over its 8 s wait): with nothing cached it goes on without a category, and the read fills the cache in the
+  // background lane for the next one. The warm pass and other background reads still read it live.
+  if (!backgroundLane.getStore() && !turnCategoriesLive() && !categoriesCached(key)) {
+    inBackgroundLane(read).catch(() => undefined);
+    return null;
+  }
+  const list = await read();
   return Array.isArray(list) ? { list } : null;
+}
+
+/** WOO_TURN_CATEGORIES=live: a turn waits on the live categories read again (the behaviour before 2026-12-09). */
+export function turnCategoriesLive(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.WOO_TURN_CATEGORIES ?? "").trim().toLowerCase() === "live";
+}
+
+/** Is there a categories entry still servable (fresh, or stale while it refreshes)? */
+function categoriesCached(key: string, now = Date.now()): boolean {
+  const hit = categoryCache.get(key);
+  return !!hit && Array.isArray(hit.value) && now - hit.at < CATEGORY_STALE_MS;
 }
 
 /**
@@ -1500,6 +1519,12 @@ async function wooIndexedSearch(o: { args: any; credentials: any; config: any; c
       const out = hits.map((r) => (r.via === "meaning" ? { ...have.get(r.productId), matched_in: "related" } : have.get(r.productId)));
       console.log(`[woo-search] index copy query=${JSON.stringify(q.slice(0, 60))} ranked=${ranked.length} results=${out.length} exact=${ranked.filter((r) => r.exact).length}`);
       if (out.length) return out;
+    }
+    // A turn's prefetch, on a copy that holds the whole store and is fresh (2026-12-09): not in the copy is not in the
+    // store, so the live search chain is not run inside the turn's wait. The model's own search still reads the store.
+    if (ctx?.purpose === "prefetch" && (await copyCompleteAndFresh(tenantId, storeKey).catch(() => false))) {
+      console.log(`[woo-search] index copy miss, complete copy: no live search in the prefetch query=${JSON.stringify(q.slice(0, 60))}`);
+      return [];
     }
   }
   const plain: any = await WooCommerceAdapter.execute({ toolName: o.toolName, args: { ...args, _semantic: true }, credentials: o.credentials, config: o.config, ctx } as any);

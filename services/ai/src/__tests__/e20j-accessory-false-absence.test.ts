@@ -23,6 +23,10 @@ import Woo from "../services/connectors/woocommerce.adapter";
 import { conversationAudience } from "../services/woo-chat-turn.service";
 import { finalTextIssues, dropBrokenSentences, checkReplyStyle } from "../services/reply-style-check.service";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 // The urban store's tree and accessories, as on dev (read-only SELECT).
 const TREE = [
   { id: 56, name: "Accessories", parent: 0, count: 6 }, { id: 48, name: "Clothing", parent: 0, count: 0 },

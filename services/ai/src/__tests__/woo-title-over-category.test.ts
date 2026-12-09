@@ -11,6 +11,10 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 });
 import Woo from "../services/connectors/woocommerce.adapter";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 const TREE = [{ id: 40, name: "מטפחות קשירה", count: 12 }, { id: 50, name: "אקססוריז", count: 2 }];
 const p = (id: number, name: string, cats: number[]) => ({ id, name, status: "publish", catalog_visibility: "visible", stock_status: "instock", categories: cats.map((c) => ({ id: c, name: TREE.find((t) => t.id === c)?.name })) });
 const PRODUCTS = [
