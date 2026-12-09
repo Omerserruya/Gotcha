@@ -137,5 +137,7 @@ describe('★★ web chat: after Create, the code to paste - in the same panel',
     expect(code).toContain('widgetId: "a\\"b\\u003c/script>\\u003cscript>x"');
     expect(code).toContain('apiUrl: "https://dev.gotcha.co.il"');
     expect(code).toContain('s.src = "https://dev.gotcha.co.il/widget/chatcenter-widget.js"');
+    // A store page in windows-1255 would read our UTF-8 file as that without it (09.12).
+    expect(code).toContain('s.charset = "utf-8";');
   });
 });

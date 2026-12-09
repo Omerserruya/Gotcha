@@ -401,6 +401,8 @@ export function embedCode(widgetId: string, apiUrl: string): string {
     '(function(){',
     `  window.__chatcenter = { widgetId: ${id}, apiUrl: ${api} };`,
     '  var s = document.createElement("script");',
+    // Our files are UTF-8; a store page still in windows-1255 would read them as that.
+    '  s.charset = "utf-8";',
     `  s.src = ${literal(`${apiUrl}/widget/chatcenter-widget.js`)};`,
     '  s.async = true;',
     '  document.head.appendChild(s);',

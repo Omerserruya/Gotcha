@@ -1031,6 +1031,8 @@
     if (appPromise) return appPromise;
     appPromise = new Promise(function (resolve, reject) {
       var s = document.createElement("script");
+      // Our files are UTF-8; a page still in windows-1255 would read them as that without this.
+      s.charset = "utf-8";
       s.src = ASSETS + "/widget/" + CHAT_BUNDLE;
       s.async = true;
       s.crossOrigin = "anonymous";
@@ -1224,6 +1226,8 @@
   function mountWhatsapp(widget) {
     document.body.appendChild(host);
     var s = document.createElement("script");
+    // Our files are UTF-8; a page still in windows-1255 would read them as that without this.
+    s.charset = "utf-8";
     s.src = ASSETS + "/widget/" + SITE_BUNDLE;
     s.async = true;
     s.crossOrigin = "anonymous";
