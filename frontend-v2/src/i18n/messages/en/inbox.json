@@ -657,13 +657,31 @@
       "not_found": "This customer no longer exists. Nothing was sent.",
       "forbidden": "You don't have permission to start a conversation with a customer. Nothing was sent.",
       "failed": "Sending failed, try again.",
-      "address_invalid": "That address isn't valid. Nothing was sent."
+      "address_invalid": "That address isn't valid. Nothing was sent.",
+      "number_blocked": "Meta has blocked this number, so it can't send right now.",
+      "payment_issue": "This number has no credit, so it can't send right now."
     },
     "writeTo": "Write to {address}",
     "newCustomer": "New customer",
     "addressInvalidPhone": "That number isn't valid. Write it with its country code, for example {example}.",
     "addressInvalidEmail": "That email address isn't valid.",
-    "addressNoAccount": "You have no connected account that can write to an address like this."
+    "addressNoAccount": "You have no connected account that can write to an address like this.",
+    "health": {
+      "blocked": "Meta has blocked this number, so it can't send right now.",
+      "noCredit": "This number has no credit, so it can't send right now.",
+      "paymentWarning": "This number has a payment issue. An ordinary message can still go out, but templates won't.",
+      "metaWarning": "Meta sent a warning about this number. You can send, but check it first.",
+      "checkNumber": "Check the number"
+    },
+    "email": {
+      "template": "Goes out with {account}'s email template.",
+      "noTemplate": "Goes out without an email template.",
+      "edit": "Edit the template"
+    },
+    "unread": {
+      "failed": "Couldn't check this account.",
+      "forbidden": "You don't have permission to send from this account."
+    }
   },
   "tags": {
     "open": "Tags",

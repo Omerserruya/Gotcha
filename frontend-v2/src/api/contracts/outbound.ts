@@ -64,6 +64,23 @@ export const reachTemplateSchema = replyTemplateSchema.extend({
 export type ReachTemplate = z.infer<typeof reachTemplateSchema>;
 
 /**
+ * A WhatsApp number's health (Backend 71bd424af, night item 1): Meta's state of the number, cached
+ * ten minutes, and the payment block (a send failed with 131042 in the last 24 hours). Meta exposes
+ * no credit level. Absent on every other channel, and on a server before it: nothing is said.
+ */
+export const NUMBER_HEALTH_STATES = ['available', 'limited', 'blocked', 'unknown'] as const;
+export const numberHealthSchema = z.object({
+  state: z.enum(NUMBER_HEALTH_STATES).catch('unknown'),
+  /** Templates are refused (409 PAYMENT_ISSUE); a free reply inside the window still goes. */
+  noCredit: z.boolean().catch(false),
+  /** Meta limited the number: a send goes, with a warning. */
+  metaWarning: z.boolean().catch(false),
+  /** Meta blocked the number: nothing goes (409 NUMBER_BLOCKED). */
+  metaBlocked: z.boolean().catch(false),
+});
+export type NumberHealth = z.infer<typeof numberHealthSchema>;
+
+/**
  * One (channel row × connected number/page/mailbox). `mode` null with a `refusal`: nothing may be
  * sent there. An unknown mode reads as null - never a guess that text may go.
  */
@@ -89,6 +106,7 @@ export const reachOptionSchema = z.object({
   needsSubject: z.boolean().catch(false).default(false),
   /** The open conversation a send here continues (asked of Backend 06.12); null when none or not sent. */
   openConversationId: text,
+  health: numberHealthSchema.nullable().catch(null).default(null),
 });
 export type ReachOption = z.infer<typeof reachOptionSchema>;
 
@@ -97,7 +115,11 @@ export const reachSchema = listOf(reachOptionSchema);
 
 /** `POST /api/contacts/initiate-conversation` → 201, or 200 with `replayed` beside `data`: read raw. */
 export const outboundStartSchema = z.object({
-  data: z.object({ conversation: z.object({ id: z.string().min(1) }) }),
+  data: z.object({
+    conversation: z.object({ id: z.string().min(1) }),
+    /** It went, and the number has a problem: PAYMENT_ISSUE or NUMBER_LIMITED (Backend 71bd424af). */
+    warning: z.string().optional().catch(undefined),
+  }),
 });
 
 /** The channels an address can be TYPED for: an Instagram or Messenger id comes only from the customer. */
@@ -117,7 +139,27 @@ export function typedAddress(line: string): 'phone' | 'email' | null {
 /** May something be sent on this option now - and what. */
 export function sendableAs(option: ReachOption): 'text' | 'template' | null {
   if (option.refusal !== null || option.channelAccountId === null) return null;
+  // ★ A number Meta blocked sends nothing; one with no credit sends no template (night item 1).
+  if (option.health?.metaBlocked) return null;
   if (option.mode === 'free') return 'text';
-  if (option.mode === 'template_only') return 'template';
+  if (option.mode === 'template_only') return option.health?.noCredit ? null : 'template';
+  return null;
+}
+
+/**
+ * What the screen says about the number before anything is pressed. `null`: nothing to say.
+ * - blocked: Meta blocked it, nothing goes.
+ * - noCredit: a template is needed and the number cannot pay for one.
+ * - paymentWarning: inside the window an ordinary message still goes; templates would not.
+ * - metaWarning: Meta limited it; it still sends.
+ */
+export type HealthNote = 'blocked' | 'noCredit' | 'paymentWarning' | 'metaWarning';
+
+export function healthNoteOf(option: ReachOption): HealthNote | null {
+  const h = option.health;
+  if (!h) return null;
+  if (h.metaBlocked) return 'blocked';
+  if (h.noCredit) return option.mode === 'free' ? 'paymentWarning' : 'noCredit';
+  if (h.metaWarning) return 'metaWarning';
   return null;
 }
