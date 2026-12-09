@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "async_hooks";
+import { modelTerms } from "../model-terms";
 /**
  * Gate 2 + the tool runner. Every model tool call of a round runs in parallel,
  * each with its own timeout, each through the gate first:
@@ -217,6 +219,19 @@ export function mergeEnvelope(turn: TurnTools, env: ProductSearchEnvelope, local
 
 /** A how-to or video ask: the business's linked guides are part of the answer (prod rating 2026-11-18, NE'A). */
 const HOWTO_ASK = /(?<![\u0590-\u05FF])[וה]?(?:סרטון|סרטונים|הדרכה|הדרכות|מדריך|קישור|לינק|איך)(?![\u0590-\u05FF])|\b(?:video|tutorial|guide|how to|how do|link)\b/iu;
+/**
+ * The knowledge searches of one turn, with their scores (2026-12-09, prod Smoovee: the trace held the five titles and no
+ * score, so why the answer's chunk lost could not be read from the audit). A turn opens the scope (v3 engine); outside
+ * one nothing is kept.
+ */
+export interface KnowledgeSearchTrace { query: string; models: string[]; vector: Array<{ t: string; s: number }>; lexical: Array<{ t: string; s: number; m?: true }>; kept: string[] }
+export const knowledgeTraceScope = new AsyncLocalStorage<KnowledgeSearchTrace[]>();
+const traceRow = (c: any) => ({ t: String(c?.documentTitle ?? "").slice(0, 60), s: Math.round(Number(c?.score ?? 0) * 1000) / 1000, ...(c?.modelHit ? { m: true as const } : {}) });
+function recordKnowledgeSearch(query: string, vector: any[], lexical: any[], kept: any[]): void {
+  const store = knowledgeTraceScope.getStore();
+  if (!store || store.length >= 6) return;
+  store.push({ query: String(query ?? "").replace(/\d{7,}/g, "#").slice(0, 160), models: modelTerms(query), vector: vector.slice(0, 8).map(traceRow), lexical: lexical.slice(0, 8).map(traceRow), kept: kept.map((c) => String(c?.documentTitle ?? "").slice(0, 60)) });
+}
 export async function defaultKnowledge(tenantId: string, query: string, aiAgentId: string, deps: { vector?: typeof retrieveRelevantChunks; lexical?: typeof lexicalKnowledge } = {}): Promise<string> {
   const vec = deps.vector ?? retrieveRelevantChunks;
   const lex = deps.lexical ?? lexicalKnowledge;
@@ -230,6 +245,7 @@ export async function defaultKnowledge(tenantId: string, query: string, aiAgentI
   const merged = mergeKnowledge(vector, lexical, knowledgeLimit(query));
   const seen = new Set(merged.map((c) => `${c.documentId ?? c.documentTitle}#${c.chunkIndex}`));
   const chunks = [...merged, ...linked.filter((c) => !seen.has(`${c.documentId ?? c.documentTitle}#${c.chunkIndex}`)).slice(0, 2)];
+  recordKnowledgeSearch(query, vector, lexical, chunks);
   return buildKnowledgeContext(chunks, { dropWhenAllWeak: true, conflicts: "team" }) || "";
 }
 

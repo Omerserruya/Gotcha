@@ -41,6 +41,9 @@ export interface ProductCandidate {
   secondChoice?: true;
   /** Found because its own "מתאים ל" list names what the customer named. */
   fitsListed?: true;
+  /** The model family the customer named, as the product's list writes it, and the models listed under it. */
+  fitsFamily?: string;
+  fitsVariants?: string;
   /** Found by meaning, not by name: the closest the store sells to what was asked. */
   related?: true;
   /**
@@ -486,6 +489,7 @@ export function normalizeWooProducts(
       ...(raw?.too_small ? { tooSmall: true as const } : {}),
       ...(raw?.second_choice ? { secondChoice: true as const } : {}),
       ...(raw?.matched_in === "fits_list" ? { fitsListed: true as const } : {}),
+      ...(raw?.matched_in === "fits_list" && typeof raw?.fits_family === "string" ? { fitsFamily: raw.fits_family, fitsVariants: String(raw.fits_variants ?? "") } : {}),
       ...(raw?.matched_in === "related" ? { related: true as const } : {}),
     };
   });
@@ -571,6 +575,7 @@ export function buildKeyedModelSummary(
       ? ` | TOO SMALL: the store's LARGEST (${c.fit}); nothing it sells fits the customer's ${c.fitFor ?? ""} base`
       : c.fit
         ? ` | ${c.secondChoice ? "SECOND CHOICE" : "CLOSEST FIT"} for the customer's ${c.fitFor ?? "base"} base (its size ${c.fit})`
+        : c.fitsListed && c.fitsFamily ? ` | LISTED: the store's own text says it fits the "${c.fitsFamily}" family (its listed models: ${c.fitsVariants}). The customer named that family: this product fits it. Name the listed models if useful; a word like "regular" or "the usual one" beside the family is that family, never an unknown model`
         : c.fitsListed ? " | LISTED: the store's own text says it fits what the customer named"
         : c.related ? " | RELATED: no product is named exactly that; this is among the closest the store sells - offer it as a close option, never as the exact item" : "";
     const disc = c.discount ? ` | DISCOUNT: was ${c.currency ?? ""} ${c.discount.was}, now ${c.currency ?? ""} ${c.discount.now}` : "";

@@ -242,10 +242,19 @@ const ASKS_FOR_FACTS = /(?<![\u0590-\u05FF])(?:כמה|מחיר|המחיר|עול
  * (Alea proof, 2026-11-24: the voice said "usually 5 words" and the bot's median stayed 16, because anything with a
  * digit, a list or a product was exempt and the limit was 15.)
  */
-export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string; floor?: number; listAsk?: boolean } = {}): boolean {
+/**
+ * She asks how to do something or says she cannot ("איך מתחברים", "לא מצליח להתחבר", "how do I"): the answer is steps
+ * (2026-12-09, prod Teva: a 21-word grounded how-to was cut to 10 words, staff median 4, and the steps were dropped).
+ */
+export const HOW_TO_ASK = /(?<![\u0590-\u05FF])[וש]?(?:איך|כיצד|לא\s+מצליח(?:ה|ים|ות)?|לא\s+הצלחתי|לא\s+מצליחה|מה\s+(?:עושים|לעשות)|מה\s+הדרך)(?![\u0590-\u05FF])|\b(?:how (?:do|can|to|should)|can'?t|cannot|unable to|what should i do)\b/iu;
+/** A grounded how-to answer's limit: at least 25 words, or three times the voice's. */
+export const howToLimit = (limit: number) => Math.max(25, 3 * limit);
+export function tooLongForVoice(reply: string, medianWords: number | null | undefined, ctx: { candidateCount?: number; listAppended?: boolean; handedOff?: boolean; incoming?: string; floor?: number; listAsk?: boolean; groundedHowTo?: boolean } = {}): boolean {
   if (!medianWords || medianWords <= 0 || ctx.handedOff) return false;
   const text = String(reply ?? "");
   const n = text.split(/\s+/).filter(Boolean).length;
+  // A how-to answered from the business's own knowledge keeps its steps: the voice's median is its chat, not its guides.
+  if (ctx.groundedHowTo && n <= howToLimit(tooLongLimit(medianWords, ctx.floor ?? 0))) return false;
   if (n <= tooLongLimit(medianWords, ctx.floor ?? 0)) return false;
   // "Which X are in stock" answered from the store's shelf (2026-12-02, Amazonas: her people write 4 words; the answer
   // is a list of kinds and names): up to 4 times the limit.

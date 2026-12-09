@@ -12,7 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, HOW_TO_ASK, howToLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
@@ -21,6 +21,7 @@ import { generateResponse, generateEmbeddings, platformPaidScope } from "../../a
 import { resolveAgentModel } from "../../../lib/agent-model";
 import { loadRecentHistory, withDeletedRedacted, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
+import { repeatedAsk, withoutRepeatedAsk } from "./asked";
 import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
@@ -40,7 +41,7 @@ import { styleAddressChoice } from "../../reply-style-check.service";
 import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
 import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
-import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
+import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, knowledgeTraceScope, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
@@ -869,8 +870,10 @@ export function encodedLinks(text: string): string {
  * one of their own short replies as the measure of it (for its length, never its words: a copied example is its own
  * re-ask). The reason keeps its start, which the length-only and style-only rules read.
  */
-export function lengthReason(medianWords: number, examples: string[] = []): string {
+export function lengthReason(medianWords: number, examples: string[] = [], howTo = false): string {
   const limit = tooLongLimit(medianWords, VOICE_LENGTH_FLOOR);
+  // A grounded how-to over its own limit: shorter wording, every step kept (the reason keeps its start).
+  if (howTo) return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): keep every step of the answer, in shorter wording, at most ${howToLimit(limit)} words`;
   const n = (x: string) => x.split(/\s+/).filter(Boolean).length;
   const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
   return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
@@ -909,7 +912,7 @@ export function sendableDespite(v: { ok: boolean; failed: any[] }): boolean {
 }
 
 export function styleOnlyFailure(v: { failed: any[] }): boolean {
-  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|names a product with words its data does not have|counts the store's products from one search|the card already holds|says again what you already told the customer|says the team or a person will check/.test(String(f.reason ?? "")));
+  return v.failed.length > 0 && v.failed.every((f: any) => !f.claim && /^style:|far longer than this business writes|opens a conversation with a greeting|repeats your previous message|promises to search, check or come back|asks which option fits but names none|copies one of the business's example replies|asks again for what the customer cannot give|names a product with words its data does not have|counts the store's products from one search|the card already holds|says again what you already told the customer|says the team or a person will check/.test(String(f.reason ?? "")));
 }
 /** A missing fact the business would be bound by: a price, a policy, a date or time, stock, an order, a commitment. */
 const BINDING_FACT = /price|cost|₪|מחיר|עלות|policy|מדיניות|refund|return|exchange|החזר|החלפ|warranty|אחריות|shipping|delivery|משלוח|deliver|date|time|hours|when|תאריך|מתי|שעות|stock|in stock|availability|available|מלאי|זמין|order|הזמנה|discount|coupon|הנחה|קופון|guarantee|commit|התחייב/i;
@@ -1063,7 +1066,8 @@ export async function withBusinessFacts(q: string, search: (q: string) => Promis
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
-  const run = () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane);
+  // The turn's knowledge searches with their scores go into its trace (tools.ts knowledgeTraceScope).
+  const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane));
   return lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
 }
 
@@ -1179,6 +1183,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const lastBotLine = botLines.at(-1) ?? "";
   // The bot's last few lines, for the same point said again (repeatsRecent).
   const recentBotLines = botLines.slice(-3);
+  // The conversation with this turn's message, for a fact asked again that the customer cannot give (asked.ts).
+  const askedRows = () => { const lastIn = (picked as any[]).at(-1) ?? lastInboundRow; return [...(history as any[]), { direction: "INBOUND", body: incoming, messageType: lastIn?.messageType ?? "text" }]; };
+  const photoOffered = () => botLines.some((l) => /(?<![\u0590-\u05FF])[ו]?(?:תמונה|תמונת|צילום)|\bphoto\b|\bpicture\b/iu.test(l));
   // Her own earlier messages, this one left out (the history may hold it last), for a question asked again (asksAgain).
   const earlierAsks = (() => { const a = inboundAll.slice(-5); return a.length && a.at(-1) === incoming ? a.slice(0, -1) : a; })();
   const askedAgain = asksAgain(incoming, earlierAsks);
@@ -1576,7 +1583,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const models = v3Models(resolveAgentModel(config.model));
   const trace: V3Trace = {
     engine: "v3", promptVersion: V3_PROMPT_VERSION, turnId: input.turnId ?? null, lane, taskType: type, router, cues, stageMs,
-    prefetchMs: pf.ms, prefetchLate: pf.late, ...(pf.rewrite?.length ? { productRewrite: pf.rewrite } : {}), knowledge: pf.knowledge, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
+    prefetchMs: pf.ms, prefetchLate: pf.late, ...(pf.rewrite?.length ? { productRewrite: pf.rewrite } : {}), knowledge: pf.knowledge, ...(knowledgeTraceScope.getStore() ? { knowledgeScores: knowledgeTraceScope.getStore() } : {}), calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
@@ -1910,6 +1917,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // Options the reply names: a product of this turn's data (the cards' own matcher), "X או Y", or a list.
     const namesAnOption = (t: string) => namedByWord(t, pf.shown).length > 0 || /[\p{L}\d]\s+או\s+[\p{L}]/u.test(t) || /\n\s*(?:[-*•]|\d+[.)])\s/.test(t);
     const check = (o: { reply: string; claims: V3Claim[]; handoff: string | null }) => {
+      // A fact asked again that the customer cannot give (asked.ts; Omer 2026-12-01: answer with the best match, never
+      // ask it again, no hand-over for it; a photo offered once).
+      const again = !o.handoff ? repeatedAsk(o.reply, askedRows()) : null;
+      // The other repeat checks judge the reply without that question (already reported above, cut if it stays).
+      const rest = again ? withoutRepeatedAsk(o.reply, askedRows()) : o.reply;
       // What is NOT stated is no claim (2026-11-24, replay 11: "הדף מציג את הבובון... בלי לציין מידות" failed as a fact).
       const claims = (o.claims ?? []).filter((c) => !(saysNotKnown(String(c?.value ?? "")) || V3_NOT_KNOWN.test(String(c?.value ?? "")) || /(?<![\u0590-\u05FF])(?:בלי|ללא)\s+(?:לציין|פירוט|ציון)|לא\s+(?:מצוין|מפורט|מופיע|ידוע)/u.test(String(c?.value ?? ""))));
       // A gendered address on a neutral business is fixed in code, never a re-ask (2026-12-03, b8ad replay, Smoovee:
@@ -1927,19 +1939,22 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
       // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text })) {
-        st.push(lengthReason(Number(voiceMedian), voiceExamples));
+      // A how-to answered from the knowledge, its claims all holding (2026-12-09, prod Teva): its steps stay.
+      const groundedHowTo = HOW_TO_ASK.test(String(incoming ?? "")) && claims.some((c: any) => sources.get(String(c?.sourceId ?? ""))?.kind === "knowledge") && !(r.failed as any[]).some((f) => f?.claim);
+      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text, groundedHowTo })) {
+        st.push(lengthReason(Number(voiceMedian), voiceExamples, groundedHowTo));
         (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
       }
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
       // with Smoovee's owner rule): name the closest options from the context, or ask what she needs.
       // A search, a check or a reply promised for later (2026-11-25, replay: "היי! אחפש משטח במידה הזו."): there is no
       // later. Search now with a tool, answer, or set handoff.
-      if (!o.handoff && repeatsPrevious(o.reply, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
+      if (again) st.push(`the reply asks again for what the customer cannot give ("${again.question.slice(0, 80)}"): never ask it again. Answer with the best match from the context: name the closest product and what its listed fits say${photoOffered() ? ", and do not ask for a photo again" : "; you may offer a photo once"}`);
+      if (!o.handoff && rest && repeatsPrevious(rest, lastBotLine)) st.push("the reply repeats your previous message word for word: answer what the customer just wrote, in other words, or set handoff");
       // Not style only (styleOnlyFailure does not list it): said again after the re-ask, the turn hands over, once,
       // instead of sending the same point a third time. A short line ("אפשר לכתוב את השאלה כאן?") is not judged here.
       // Not when she asked the same again: the earlier answer is the answer (asksAgain).
-      if (!o.handoff && !askedAgain && repeatsRecent(o.reply, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
+      if (!o.handoff && !askedAgain && rest && repeatsRecent(rest, recentBotLines)) st.push("the reply says again what you already told the customer: do not repeat it. Answer what the customer just wrote with something new from the context; when what is needed is still missing, or a rule says a person handles it, set handoff (once) instead of saying it again");
       // What the courier shows, said with no courier read this turn: an invented fact (2026-11-30, replay of Teva's
       // turn on 0e47bfcb: "לא קיבלתי אותה במעקב המשלוחים" after get_order only).
       if (courier && COURIER_CLAIM.test(o.reply) && !records.some((r) => r.tool.startsWith(`${courier}.`) && r.outcome === "ok")) st.push(`the reply says what the courier shows, and the courier was not read this turn: say nothing about the delivery's state; answer from what was read, or set handoff`);
@@ -2130,7 +2145,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         const lastDraft = firstWasStyleOnly ? firstOut : lastSecond ?? firstOut;
         // "The team or a person will check" (2026-12-03, replay of 311162152): those sentences go, the rest is the draft.
         const teamSaid = (lastV.failed as any[]).some((f) => /says the team or a person will check/.test(String(f.reason ?? "")));
-        const draftText = teamSaid ? dropSentencesBy(withoutTeamClaims(lastDraft.reply), PUSH_BACK).trim() : lastDraft.reply;
+        const draftText0 = teamSaid ? dropSentencesBy(withoutTeamClaims(lastDraft.reply), PUSH_BACK).trim() : lastDraft.reply;
+        // A question asked again that the customer cannot give goes first (asked.ts; its reason quotes it mid-sentence).
+        const draftText = withoutRepeatedAsk(draftText0, askedRows());
+        if (draftText !== draftText0) { const a = repeatedAsk(draftText0, askedRows()); if (a) (trace as any).repeatedAsk = { why: a.why, times: a.times, question: a.question.slice(0, 120), cut: true }; }
         const pieces = (draftText.match(/(?:https?:\/\/\S+|[^.!?\n]|(?<=\d)\.(?=\d))+[.!?]*/g) ?? []).map((x) => x.trim()).filter(Boolean);
         const quoted = (lastV.failed as any[]).map((f) => /\("(.+)"\)$/.exec(String(f.reason ?? ""))?.[1]?.trim()).filter((x): x is string => !!x && x.length >= 2);
         // Said again (the loop guard of 2026-11-29: never the same point a third time) and a detail the card holds asked
@@ -2489,6 +2507,17 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     reply = null;
     // The business's own rule (the store picks the fit) stands; asking again for what she gave is a defect, resolved.
     if (!asksSizeAgain) (trace as any).storeDecidesHandoff = true;
+  }
+  // A fact asked again that the customer cannot give (2026-12-01, Omer's Smoovee test: the base's width and depth asked
+  // four times, after "לא יודע" and after the photo the bot asked for). Omer: no hand-over for it; the re-ask told the
+  // model to answer with the best match instead, and a question still asked again is cut from the reply (asked.ts).
+  if (!handoff && out && !skipModel && reply) {
+    const again = repeatedAsk(reply, askedRows());
+    if (again) {
+      const left = withoutRepeatedAsk(reply, askedRows());
+      (trace as any).repeatedAsk = { why: again.why, times: again.times, question: again.question.slice(0, 120), cut: true };
+      if (left !== reply) { reply = left || null; out = { ...out, reply: left }; }
+    }
   }
   // A "not stated" sentence is never the answer itself (2026-11-25, replay of ed405a6e, Alea: "...מי מתאם את הפרטים ומתי היא
   // תגיע לא מצוין" went out with no hand-over): it goes when an answer remains; when nothing does, a real hand-over.

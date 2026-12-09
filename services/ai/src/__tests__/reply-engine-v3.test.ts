@@ -1014,7 +1014,8 @@ describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, an
     d.knowledge = vi.fn(async () => KB);
     const r = await runV3Turn(withHistory([["INBOUND", "היי, איזה משטח מתאים לי?"], ["OUTBOUND", "לאיזה מכשיר?"]], "תמי 4"), d);
     expect(r.trace.cues).toMatchObject({ knowledge: true, products: true });
-    expect(r.trace.cues.why).toContain("short_follow_up");
+    // A named model cues both reads itself since 2026-12-09 (model-terms.ts); before, the short follow-up did.
+    expect((r.trace.cues.why ?? []).some((w: string) => /short_follow_up|model/.test(w)), JSON.stringify(r.trace.cues)).toBe(true);
     expect(d.knowledge).toHaveBeenCalled();
     expect(String((d.knowledge.mock.calls[0] as any)[1])).toContain("תמי 4");
   });
@@ -2613,7 +2614,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: "קריסטל קריר יותר." })]);
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, variations: [] } } : { ok: true, result: [] }));
     const ASK = "ואיזה יותר יפה לערב חגיגי בעיניכם";
-    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: false, products: false, orders: false });
+    // A worded question cues the knowledge since 2026-12-09 (Smoovee: a worded statement read nothing); not the store.
+    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: true, products: false, orders: false });
     const r = await runV3Turn(say(ASK), d);
     expect(r.trace.cues.why, JSON.stringify(r.trace.cues)).toContain("products:in_play");
     expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(true);
@@ -4145,5 +4147,29 @@ describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
     const note = JSON.stringify((d.generate.mock.calls[1] as any)?.[0]?.messages ?? []);
     expect(note).toMatch(/say which of them by its name/);
     expect(r.reply).toMatch(/Astra/);
+  });
+});
+
+describe("★ Omer's Smoovee test (2026-12-01): turn 2 asks the measurements again after 'לא יודע הרגיל'", () => {
+  const HIST = () => [
+    { direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() },
+    { direction: "OUTBOUND", body: "יש סמובי אלכסה, שמתאים לכמה דגמי תמי 4. כדי לוודא התאמה, מה רוחב ועומק בסיס המכשיר?", createdAt: new Date() },
+    { direction: "INBOUND", body: "לא יודע הרגיל", createdAt: new Date() },
+  ];
+  it("the model is asked once more to answer with the best match; its answer goes out, no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "תמי 4 רגיל לא מופיעות בהתאמות. מה רוחב ועומק הבסיס? או שתשלח תמונה?" }), respond({ reply: "סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר." })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר.");
+    expect(r.handoff ?? null).toBeNull();
+    expect(JSON.stringify((d.generate.mock.calls[1] as any[])[0].messages)).toContain("asks again for what the customer cannot give");
+  });
+  it("asked again even then: the question is cut, the rest goes out, still no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" }), respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לתמי 4.");
+    expect(r.handoff ?? null).toBeNull();
+    expect((r.trace as any).repeatedAsk).toMatchObject({ why: "cannot_give", cut: true });
   });
 });

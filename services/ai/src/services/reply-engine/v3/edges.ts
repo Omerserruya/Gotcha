@@ -38,7 +38,7 @@ export function beforeModel(i: {
 
 export const STOP_USE_LINE = { he: "בינתיים מומלץ להפסיק להשתמש בזה.", en: "Meanwhile, it is best to stop using it." };
 /** A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over. */
-export const damagedCase = (incoming: string, inbound: string[]) => damagedItem(incoming) || safetyCase([...inbound.slice(-3), incoming]);
+export const damagedCase = (incoming: string, inbound: string[]) => damagedItem(incoming, inbound) || safetyCase([...inbound.slice(-3), incoming]);
 
 /**
  * The card's "do not ask again" (the doc: "שאלה על פרט שכבר נאסף נמחקת מהתשובה" in code): a question in the reply
