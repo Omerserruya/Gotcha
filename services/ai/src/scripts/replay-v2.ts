@@ -202,6 +202,27 @@ export function parseBefore(v: string | undefined): Date | null {
   return new Date(t);
 }
 
+/** One v3 turn's shape for the card-ids drift compare: no customer text, the reply only by length. */
+export interface TurnRow { id: string; outcome: string | null; handoff: boolean; answered: string | null; cards: string[]; replyWords: number; cardIdsOn: boolean | null; cardIds: any; cardsUnderNone: number }
+export const turnRows: TurnRow[] = [];
+export function turnRow(id: string, r: any): TurnRow {
+  const tr = r?.trace ?? {};
+  return { id, outcome: tr.outcome ?? null, handoff: !!tr.handoffWhy, answered: tr.answered ?? null, cards: [...(tr.productCards?.ids ?? [])].map(String).sort(), replyWords: String(r?.reply ?? "").split(/\s+/).filter(Boolean).length, cardIdsOn: typeof tr.cardIdsOn === "boolean" ? tr.cardIdsOn : null, cardIds: tr.cardIds ?? null, cardsUnderNone: Number(tr.cardsUnderNone ?? 0) };
+}
+/** The trace's ids shadow, one line. */
+export function cardIdsLine(tr: any): string | null {
+  const c = tr?.cardIds;
+  if (!c) return tr?.cardsUnderNone ? `- v3 card ids: none given; cards under a "none found" text: ${tr.cardsUnderNone}` : null;
+  if (!Array.isArray(c.valid)) return `- v3 card ids: given ${c.given}, not compared (${c.why ?? "-"})`;
+  return `- v3 card ids: given ${c.given}; valid [${c.valid.join(",")}]; text [${c.text.join(",")}]; ${c.agree ? "AGREE" : "DIFFER"}${c.onlyIds.length ? `; only ids [${c.onlyIds.join(",")}]` : ""}${c.onlyText.length ? `; only text [${c.onlyText.join(",")}]` : ""}${c.unknown.length ? `; unknown [${c.unknown.join(",")}]` : ""}${c.unmentioned.length ? `; not in the text [${c.unmentioned.join(",")}]` : ""}${c.textSaysNone ? "; TEXT SAYS NONE, CARDS SHOWN" : ""}`;
+}
+/** Agreement over the turns the ids shadow compared. */
+export function cardIdsTally(rows: TurnRow[]) {
+  const cmp = rows.filter((r) => r.cardIds && Array.isArray(r.cardIds.valid));
+  const n = (f: (r: TurnRow) => boolean) => cmp.filter(f).length;
+  return { turns: cmp.length, agree: n((r) => r.cardIds.agree), bothEmpty: n((r) => r.cardIds.agree && !r.cardIds.valid.length), onlyIds: n((r) => r.cardIds.onlyIds.length > 0), onlyText: n((r) => r.cardIds.onlyText.length > 0), unknown: n((r) => r.cardIds.unknown.length > 0), unmentioned: n((r) => r.cardIds.unmentioned.length > 0), textSaysNone: rows.filter((r) => r.cardsUnderNone > 0).length, noField: rows.filter((r) => r.cardIdsOn && !r.cardIds).length };
+}
+
 export interface PlannedTurn { conversationId: string; messageId: string; asOf: Date; body: string; sentAfter: string[]; aiAgentId: string; skip?: ReplaySkip; sentAfterHuman?: string[]; judgeOnly?: true }
 
 /**
@@ -915,6 +936,7 @@ async function main() {
           const r: any = await withCrossTenantAccess(() => runV3Turn({ tenantId, conversationId: t.conversationId, aiAgentId: t.aiAgentId, incomingMessage: t.body, replay: { asOf: t.asOf } }));
           const took = Date.now() - v0;
           tallyTurn(tally.v3, "v3", r, took, t.sentAfter);
+          turnRows.push(turnRow(t.messageId, r));
           const tr = r.trace ?? {};
           tallyBuckets(bucketTally, tr);
           const v3Judge = await judgeReply("v3", t, r.reply);
@@ -943,6 +965,7 @@ async function main() {
             `- v3 stages: ${Object.entries(tr.stageMs ?? {}).map(([k, v]) => `${k}=${v}`).join(" ")}`,
             `- v3 in play: ${tr.inPlay ? `${tr.inPlay.ref} "${oneLine(String(tr.inPlay.title ?? ""), 60)}" (${tr.inPlay.from})` : "none"}; prefetch reads: ${Object.entries(tr.prefetchMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(" ") || "none"}${(tr.prefetchLate ?? []).length ? `; late: ${tr.prefetchLate.join(",")}` : ""}`,
             `- v3 product cards: ${tr.productCards?.staged ? `${tr.productCards.staged} [${(tr.productCards.titles ?? []).map((x: string) => oneLine(x, 80)).join(" | ")}]` : `none (${tr.productCards?.why ?? "-"})`}; pool ${tr.productCards?.pool ?? "-"} (catalogue ${tr.productCards?.catalogue ?? "none"}${tr.productCards?.catalogueRead ? ", read now" : ""}); named [${(tr.productCards?.named ?? []).map((x: string) => oneLine(x, 60)).join(" | ")}]; ids [${(tr.productCards?.ids ?? []).join(",")}]`,
+            ...(cardIdsLine(tr) ? [cardIdsLine(tr)!] : []),
             ...(inventedSentV3(r) ? [`- v3 INVENTED SENT: ${oneLine(inventedSentV3(r), 300)}`] : []),
             ...(v3Judge ? [v3Judge] : []),
             "",
@@ -999,6 +1022,10 @@ async function main() {
   }
   // Ends with a newline, so a report cat'ed after another starts on a line of its own.
   fs.writeFileSync(args.out, md.join("\n") + "\n");
+  // The per-turn rows beside the report (no customer text): the card-ids drift compare reads two or three of them.
+  try { fs.writeFileSync(args.out.replace(/\.md$/, "") + ".turns.json", JSON.stringify(turnRows)); console.log(`[replay] turn rows: ${turnRows.length} -> ${args.out.replace(/\.md$/, "")}.turns.json`); } catch { /* the report stands */ }
+  const ids = cardIdsTally(turnRows);
+  if (ids.turns) console.log(`[replay] card ids: ${JSON.stringify(ids)}`);
 
   if (!args.keep && replayed.size) {
     const del: any = await withCrossTenantAccess(() => (prisma as any).conversationState.deleteMany({ where: { lane: { in: ["replay", "replay_v3"] }, conversationId: { in: [...replayed] } } }));
