@@ -13,4 +13,16 @@
     line-height: normal;
     color: var(--frame-text);
   }
+
+  .reload {
+    margin-inline-start: var(--space-4);
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
 }

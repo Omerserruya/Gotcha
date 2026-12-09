@@ -11,6 +11,8 @@ import { HttpClient } from '@/api/client/http-client';
 vi.mock('server-only', () => ({}));
 vi.mock('@/api/client/csrf', () => ({ assertSameOrigin: () => null }));
 vi.mock('@/api/client/credential-surface', () => ({ refuseOnCredentialSurface: () => null }));
+const session = vi.hoisted(() => ({ current: { at: 'at' } as object | null }));
+vi.mock('@/auth/session-store', () => ({ activeSession: async () => session.current }));
 vi.mock('@/api/client/server-api', () => ({
   serverApi: () => new HttpClient({ baseUrl: 'https://api.test', defaultTimeoutMs: 5_000 }),
 }));
@@ -19,6 +21,7 @@ const { POST } = await import('./route');
 
 const fetchMock = vi.fn();
 beforeEach(() => {
+  session.current = { at: 'at' };
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -67,10 +70,35 @@ describe('★★ support mode ended, found by the socket’s next ticket', () =>
     },
   );
 
-  it('any other 401 is still "unavailable" here, and clears nothing', async () => {
+  it('any other 401 is signed out (not "unavailable"), and clears nothing', async () => {
     answer(401, { error: 'x', code: 'token_expired' });
     const response = await ask();
-    expect(response.status).toBe(502);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'signed_out' });
     expect(response.headers.getSetCookie()).toEqual([]);
+  });
+});
+
+/**
+ * ★★ SIGNED OUT IS NOT "UNAVAILABLE" (prod, 09.12): the renewal failed, the
+ * platform was asked with no token, and a 502 kept the socket retrying every
+ * 30 seconds for good. Now: renewed first, and no session is a 401 the socket
+ * stops on - with the platform never asked.
+ */
+describe('★★ no session: a 401, and the platform is not asked', () => {
+  it('the renewal finds no session: 401 signed_out, no-store, no platform call', async () => {
+    session.current = null;
+    const response = await ask();
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'signed_out' });
+    expect(response.headers.get('cache-control')).toBe('no-store, private');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('a platform 500 is still "unavailable" (502), not signed out', async () => {
+    answer(500, { error: 'boom' });
+    const response = await ask();
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'ticket_unavailable' });
   });
 });
