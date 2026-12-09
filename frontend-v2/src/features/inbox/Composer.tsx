@@ -269,7 +269,11 @@ export function Composer({
     void listCannedReplies()
       .catch(() => ({ ok: false }) as const)
       .then((outcome) =>
-        setCanned(outcome.ok ? { state: 'ready', items: outcome.list.items } : { state: 'failed' }),
+        setCanned(
+          outcome.ok
+            ? { state: 'ready', items: outcome.list.items, canManage: outcome.list.canManage }
+            : { state: 'failed' },
+        ),
       );
   };
   const trackSlash = (box: HTMLTextAreaElement) => {

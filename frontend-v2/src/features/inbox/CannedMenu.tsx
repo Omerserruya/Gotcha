@@ -11,7 +11,12 @@ import styles from './Inbox.module.css';
 export type CannedLoad =
   | { readonly state: 'loading' }
   | { readonly state: 'failed' }
-  | { readonly state: 'ready'; readonly items: readonly CannedReply[] };
+  | {
+      readonly state: 'ready';
+      readonly items: readonly CannedReply[];
+      /** The route's own word (write permission or admin); only then is "manage" offered. */
+      readonly canManage: boolean;
+    };
 
 export const cannedOptionId = (listId: string, id: string) => `${listId}-${id}`;
 
@@ -91,15 +96,18 @@ export function CannedMenu({
           ))}
         </ul>
       )}
-      <Link
-        prefetch={false}
-        href="/studio/knowledge?section=canned"
-        className={styles.composerCannedManage}
-        data-testid="canned-manage"
-        onMouseDown={(event) => event.preventDefault()}
-      >
-        {t('manage')}
-      </Link>
+      {/* An agent without the write permission would land on "not permitted" (Mobile, dev 10.12). */}
+      {load.state === 'ready' && load.canManage ? (
+        <Link
+          prefetch={false}
+          href="/studio/knowledge?section=canned"
+          className={styles.composerCannedManage}
+          data-testid="canned-manage"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {t('manage')}
+        </Link>
+      ) : null}
     </div>
   );
 }

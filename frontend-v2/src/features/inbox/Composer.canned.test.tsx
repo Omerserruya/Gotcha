@@ -209,6 +209,28 @@ describe('★★ "/" opens the prepared replies', () => {
     );
   });
 
+  it('★★ no manage link without the write permission: an agent would land on "not permitted"', async () => {
+    list.mockResolvedValue({ ok: true, list: { items: ITEMS, canManage: false } });
+    const user = userEvent.setup();
+    show();
+    await user.type(box(), '/');
+    await screen.findByTestId('canned-option-r1');
+    expect(screen.queryByTestId('canned-manage')).toBeNull();
+  });
+
+  it('★ not offered before the route has said, nor after a failed read', async () => {
+    let answer: (value: { ok: false }) => void = () => {};
+    list.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    show();
+    await user.type(box(), '/');
+    await screen.findByTestId('canned-loading');
+    expect(screen.queryByTestId('canned-manage')).toBeNull();
+    answer({ ok: false });
+    await screen.findByTestId('canned-failed');
+    expect(screen.queryByTestId('canned-manage')).toBeNull();
+  });
+
   it('★ a fill that replaces the text closes the list', async () => {
     const user = userEvent.setup();
     show();
