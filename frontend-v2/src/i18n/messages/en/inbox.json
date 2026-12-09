@@ -696,6 +696,8 @@
     }
   },
   "live": {
-    "reconnecting": "Reconnecting…"
+    "reconnecting": "Reconnecting…",
+    "stopped": "Live updates stopped.",
+    "reload": "Reload page"
   }
 }

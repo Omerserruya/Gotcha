@@ -91,3 +91,30 @@ describe('★★ "Reconnecting…" while the live connection is down', () => {
     },
   );
 });
+
+/**
+ * ★★ STOPPED (prod, 09.12): the tickets were refused even after the page renewed the session; nothing
+ * more is tried. Said at once, with a reload.
+ */
+describe('★★ stopped: said at once, with a reload', () => {
+  it('no wait, the words in both languages, and the button reloads the page', () => {
+    const view = show();
+    as(view, 'stopped');
+    expect(screen.getByTestId('inbox-live-stopped')).toHaveTextContent(
+      `${en.live.stopped} ${en.live.reload}`,
+    );
+    expect(screen.queryByTestId('inbox-reconnecting')).toBeNull();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    try {
+      act(() => screen.getByRole('button', { name: en.live.reload }).click());
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    as(view, 'stopped', 'he');
+    expect(screen.getByTestId('inbox-live-stopped')).toHaveTextContent(
+      `${he.live.stopped} ${he.live.reload}`,
+    );
+  });
+});
