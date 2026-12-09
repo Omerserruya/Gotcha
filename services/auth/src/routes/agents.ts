@@ -20,6 +20,7 @@ import {
   userMayApprove, readDurableSetting, writeDurableSetting, requirePermission,
   encryptCredentials,
   releasePrimaryIfRemoved,
+  getInternalServiceKey,
 } from "@chatcenter/shared";
 import * as invitations from "../services/invitation.service";
 import {
@@ -429,6 +430,21 @@ router.delete("/settings/channels/:id", requireRole("ADMIN"), async (req: Reques
     });
     if (!account) { res.status(404).json({ error: "Channel account not found" }); return; }
 
+    // The channel's conversations go with it (Omer, 2026-12-09), in a background job queued BEFORE the row is deleted:
+    // the delete SetNulls their link, and a purge that could not be queued would leave them unreachable. Not queued,
+    // nothing is deleted.
+    let purge: { jobId: string; conversations: number } | null = null;
+    try {
+      const r = await fetch(`${process.env.CONVERSATION_SERVICE_URL || "http://conversation:4002"}/internal/channel-purge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-internal-key": getInternalServiceKey() },
+        body: JSON.stringify({ tenantId: req.tenantId!, channelAccountId: account.id }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (r.status === 202) purge = await r.json() as any;
+    } catch (e: any) { console.error("[channels] purge enqueue failed:", e?.message); }
+    if (!purge) { res.status(503).json({ error: "The channel's conversations could not be scheduled for deletion; nothing was deleted. Try again.", code: "CHANNEL_PURGE_UNAVAILABLE" }); return; }
+
     // The provider side first, while the token is still here (2026-12-09, Meta deletion review item 2: a deleted page
     // stayed subscribed at Meta). Left alone when another live channel shares the subscription.
     const shared = await sharesProviderSubscription(req.tenantId!, account as any).catch(() => true);
@@ -438,7 +454,7 @@ router.delete("/settings/channels/:id", requireRole("ADMIN"), async (req: Reques
     await getRedis().del(`channel_account:${account.channel}:${account.externalId}`).catch(() => {});
     if (account.channel === "WHATSAPP") await releasePrimaryIfRemoved(req.tenantId!, account.id, prisma).catch(() => {});
     await deleteEmailTemplateFor(req.tenantId!, account.id).catch((e: any) => console.warn("[channels] email template cleanup failed:", e?.message));
-    res.json({ success: true, providerUnsubscribed: !shared });
+    res.json({ success: true, providerUnsubscribed: !shared, purge });
   } catch (err) {
     console.error("Delete channel account error:", err);
     res.status(500).json({ error: "Failed to delete channel account" });
