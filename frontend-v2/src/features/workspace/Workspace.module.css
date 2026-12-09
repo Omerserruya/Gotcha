@@ -930,6 +930,43 @@
     border-block-start: var(--border-width-thin) solid var(--border-subtle);
   }
 
+  /*
+   * The close-messages choice is a fieldset: none of the browser's box, and its
+   * legend in flow as the part's title (a floated legend is laid out like any
+   * child). The first rig shot drew a grey frame with the title cut into it.
+   */
+  fieldset.drawerPart {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .drawerPart + fieldset.drawerPart {
+    padding-block-start: var(--space-16);
+    border-block-start: var(--border-width-thin) solid var(--border-subtle);
+  }
+
+  fieldset.drawerPart > legend {
+    float: inline-start;
+    inline-size: 100%;
+    padding: 0;
+  }
+
+  /* One choice: the radio and its words, as Webchat's choices. */
+  .choice {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: var(--font-size-body-sm);
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .choice input {
+    margin: 0;
+    accent-color: var(--text-primary);
+  }
+
   /* The AI employee's groups: design-system disclosure rows, one under another. */
   .botGroups {
     display: flex;

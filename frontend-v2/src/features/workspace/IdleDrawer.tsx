@@ -427,18 +427,16 @@ export function IdleDrawer({
     <fieldset className={styles.drawerPart} data-testid="idle-close-messages">
       <legend className={drawer.sectionTitle}>{t('idleDrawer.closeMessages.label')}</legend>
       {CLOSE_MESSAGES.map((mode) => (
-        <label key={mode} className={drawer.field}>
-          <span>
-            <input
-              type="radio"
-              name={`${id}-messages`}
-              value={mode}
-              checked={messages === mode}
-              data-testid={`idle-close-messages-${mode}`}
-              onChange={() => setMessages(mode)}
-            />{' '}
-            {t(`idleDrawer.closeMessages.${mode}`)}
-          </span>
+        <label key={mode} className={styles.choice}>
+          <input
+            type="radio"
+            name={`${id}-messages`}
+            value={mode}
+            checked={messages === mode}
+            data-testid={`idle-close-messages-${mode}`}
+            onChange={() => setMessages(mode)}
+          />
+          {t(`idleDrawer.closeMessages.${mode}`)}
         </label>
       ))}
       {messages === 'closing_only' ? (
