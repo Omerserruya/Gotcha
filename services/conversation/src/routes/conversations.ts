@@ -9,6 +9,8 @@ import { getIO } from "../lib/socket";
 import { unreadStates } from "../lib/unread-state";
 import { parseChannelList } from "../lib/channel-filter";
 import { deleteConversation } from "../lib/delete-conversation";
+import { reachFromImported, replyFromImported } from "../services/imported-reply.service";
+import { sendOutboundError } from "../lib/outbound-http";
 
 async function generateAndSaveSummary(tenantId: string, conversationId: string, authHeader?: string) {
   if (!authHeader) return;
@@ -468,6 +470,26 @@ router.post("/:id/reassign", async (req: Request, res: Response) => {
     }
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message || "Failed to reassign conversation" });
+  }
+});
+
+// Replying from an imported conversation (2026-12-09): the reply goes to the customer's live conversation on the same
+// number, as "New message" sends (imported-reply.service). The imported row itself stays read only.
+router.get("/:id/imported-reach", canReply, async (req: Request, res: Response) => {
+  try {
+    res.json({ data: await reachFromImported(req.tenantId!, String(req.params.id)) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to read who can be reached");
+  }
+});
+
+router.post("/:id/imported-reply", canReply, async (req: Request, res: Response) => {
+  try {
+    const user = req.user as any;
+    const out = await replyFromImported(req.tenantId!, { userId: user.userId, email: user.email, isInternal: user.isInternal, support: user.support }, String(req.params.id), req.body ?? {});
+    res.status(out.replayed ? 200 : 201).json({ data: { conversation: out.conversation, message: out.message }, ...(out.replayed ? { replayed: true } : {}) });
+  } catch (err) {
+    sendOutboundError(res, err, "Failed to send the reply");
   }
 });
 

@@ -3,6 +3,7 @@ import { contactLabel } from "../lib/contact-label";
 import { OutboundError, reachFor, reachForAddress, searchPeople, startOutbound, type StartInput } from "../services/outbound-start.service";
 import { contactTagRefs, setContactTag } from "../services/tag.service";
 import { sendTagError } from "../lib/tag-http";
+import { sendOutboundError } from "../lib/outbound-http";
 import {
   prisma,
   authenticate,
@@ -114,15 +115,6 @@ router.get("/", async (req: Request, res: Response) => {
 
 // ─── Outbound to one customer (Omer's roadmap 1, 2026-12-06) ───
 // All three before /:id. The send rules live in outbound-start.service.
-
-function sendOutboundError(res: Response, err: unknown, fallback: string): void {
-  if (err instanceof OutboundError) {
-    res.status(err.status).json({ error: (err.extra.error as string) ?? err.code, code: err.code, ...Object.fromEntries(Object.entries(err.extra).filter(([k]) => k !== "error")) });
-    return;
-  }
-  console.error(`${fallback}:`, (err as any)?.message ?? err);
-  res.status(500).json({ error: fallback, code: "OUTBOUND_FAILED" });
-}
 
 // GET /search?q=&limit=&cursor= - the tenant's own contacts, folded by person, for the compose's "to" field.
 router.get("/search", async (req: Request, res: Response) => {
