@@ -107,6 +107,12 @@ const toDana = async () => {
 };
 
 describe('★★ finding the customer', () => {
+  it('★ the website opens the centred dialog, never the phone sheet', async () => {
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    expect(await screen.findByTestId('new-message-sheet')).not.toHaveAttribute('data-variant');
+  });
+
   it('★ nothing is asked under two characters; then only the words that rested', async () => {
     actions.searchCustomers.mockResolvedValue({ ok: true, people: [dana], more: true });
     show();

@@ -105,6 +105,14 @@ describe('★★ New message from the /m bar', () => {
     expect(router.push).toHaveBeenCalledWith('/m/inbox/conv%209');
   });
 
+  it("★ the phone app's own sheet, with the description under its title (Supervisor 09.12)", async () => {
+    show();
+    await userEvent.click(screen.getByTestId('mobile-new-message'));
+    const sheet = await screen.findByTestId('new-message-sheet');
+    expect(sheet).toHaveAttribute('data-variant', 'phone');
+    expect(sheet).toHaveTextContent(inboxEn.newMessage.description);
+  });
+
   it("★ hidden while choosing chats: the bar is the selection's", () => {
     show();
     act(() => setSelecting(true));

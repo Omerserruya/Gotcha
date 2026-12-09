@@ -31,6 +31,14 @@
     flex: none;
   }
 
+  /* The description, under the phone sheet's title (SheetContent draws only the title). */
+  .phoneLede {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+    line-height: normal;
+  }
+
   .sheet {
     display: flex;
     flex-direction: column;

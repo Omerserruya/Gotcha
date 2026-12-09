@@ -20,7 +20,12 @@ import {
 import { ChannelMark } from '@/design-system/brand/channel-marks';
 import { Button } from '@/design-system/primitives/button/Button';
 import { Input } from '@/design-system/primitives/input/Input';
-import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
+import {
+  Dialog,
+  DialogContent,
+  Sheet,
+  SheetContent,
+} from '@/design-system/primitives/overlay/Dialog';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { Link, useRouter } from '@/i18n/navigation';
 import { ltr } from '@/lib/bidi';
@@ -115,6 +120,42 @@ export function NewMessageSheet({
   const [to, setTo] = useState<To | null>(null);
   const [sent, setSent] = useState(false);
 
+  const body = (
+    <div className={styles.sheet}>
+      {to === null ? (
+        <FindCustomer onPick={setTo} />
+      ) : (
+        <>
+          <Chosen to={to} onChange={() => setTo(null)} disabled={sent} />
+          <Write
+            key={keyOfTo(to)}
+            to={to}
+            onCancel={onClose}
+            onSending={setSent}
+            onSent={(conversationId) => {
+              onClose();
+              if (openPhone) {
+                router.push(`/m/inbox/${encodeURIComponent(conversationId)}` as '/m/inbox');
+              } else {
+                router.push({ pathname: '/inbox', query: { c: conversationId } });
+              }
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+  // The phone app's own sheet, from the bottom edge, as its other sheets (New outreach; Supervisor 09.12).
+  if (openPhone) {
+    return (
+      <Sheet open onOpenChange={(next) => (next ? null : onClose())}>
+        <SheetContent title={t('title')} data-testid="new-message-sheet" data-variant="phone">
+          <p className={styles.phoneLede}>{t('description')}</p>
+          {body}
+        </SheetContent>
+      </Sheet>
+    );
+  }
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent
@@ -122,29 +163,7 @@ export function NewMessageSheet({
         description={t('description')}
         data-testid="new-message-sheet"
       >
-        <div className={styles.sheet}>
-          {to === null ? (
-            <FindCustomer onPick={setTo} />
-          ) : (
-            <>
-              <Chosen to={to} onChange={() => setTo(null)} disabled={sent} />
-              <Write
-                key={keyOfTo(to)}
-                to={to}
-                onCancel={onClose}
-                onSending={setSent}
-                onSent={(conversationId) => {
-                  onClose();
-                  if (openPhone) {
-                    router.push(`/m/inbox/${encodeURIComponent(conversationId)}` as '/m/inbox');
-                  } else {
-                    router.push({ pathname: '/inbox', query: { c: conversationId } });
-                  }
-                }}
-              />
-            </>
-          )}
-        </div>
+        {body}
       </DialogContent>
     </Dialog>
   );
