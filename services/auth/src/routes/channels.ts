@@ -663,7 +663,7 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
             isActive: true,
             lastError: honestError,
             displayName: phoneDetails.verified_name || displayPhone,
-            platformMeta: whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails),
+            platformMeta: withMetaUser(whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)),
           },
         });
         connectedAccounts.push(updated);
@@ -681,7 +681,7 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
             connectedBy: req.user?.userId,
             tokenExpiresAt,
             isActive: true,
-            platformMeta: whatsappMeta(null, wabaId, phoneDetails),
+            platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)),
           },
         });
         connectedAccounts.push(account);
@@ -789,12 +789,12 @@ router.post("/connect/whatsapp-session", authenticate, resolveTenant, requirePer
       if (existing) {
         const updated = await prisma.channelAccount.update({
           where: { id: existing.id },
-          data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails) },
+          data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: withMetaUser(whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
         });
         connectedAccounts.push(updated);
       } else {
         const account = await prisma.channelAccount.create({
-          data: { tenantId: req.tenantId!, channel: "WHATSAPP", externalId: pnId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, platformMeta: whatsappMeta(null, wabaId, phoneDetails) },
+          data: { tenantId: req.tenantId!, channel: "WHATSAPP", externalId: pnId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
         });
         connectedAccounts.push(account);
       }
@@ -1088,6 +1088,31 @@ function signedFlowOf(state: unknown): { flow?: string; platform?: string } {
 // ─── Messenger Pages: one connect path for the callback and the picker ───
 
 /**
+ * The app-scoped id of the Facebook login that granted this token (GET /me), for Meta's data-deletion and deauthorize
+ * callbacks, which name the person by it (2026-12-09, item 1 follow-up; stored as platformMeta.metaUserId). Null when
+ * Meta does not answer: the connect never fails for it. One call per token (a short in-process memo: the WhatsApp
+ * callback stores several numbers from one grant).
+ */
+const metaUserMemo = new Map<string, { at: number; id: Promise<string | null> }>();
+export function metaUserIdOf(accessToken: string | undefined | null, get: (url: string, cfg: any) => Promise<any> = axios.get): Promise<string | null> {
+  if (!accessToken) return Promise.resolve(null);
+  const key = crypto.createHash("sha256").update(accessToken).digest("hex");
+  const hit = metaUserMemo.get(key);
+  if (hit && Date.now() - hit.at < 120_000) return hit.id;
+  const id = get(`${FB_API_URL}/me`, { params: { fields: "id", access_token: accessToken }, timeout: 5000 })
+    .then((r: any) => { const v = String(r?.data?.id ?? ""); return /^\d{1,32}$/.test(v) ? v : null; })
+    .catch((e: any) => { console.warn("[channels] /me for the login id failed:", e?.response?.data?.error?.message ?? e?.message); return null; });
+  metaUserMemo.set(key, { at: Date.now(), id });
+  for (const [k, v] of metaUserMemo) if (Date.now() - v.at > 120_000) metaUserMemo.delete(k);
+  return id;
+}
+/** platformMeta with the login's id merged in (unchanged without one). */
+export function withMetaUser(meta: unknown, metaUserId: string | null): any {
+  const base = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Record<string, unknown>) : {};
+  return metaUserId ? { ...base, metaUserId } : (meta ?? undefined);
+}
+
+/**
  * Where a Page stands for this tenant. "taken" is any row another tenant owns,
  * whatever its status; "here" is a live row of ours. Only "new" needs a seat:
  * a DISCONNECTED row of ours is not counted by countChannels (2026-10-09).
@@ -1135,7 +1160,7 @@ export interface MessengerPageResult {
  * reason would vanish while nothing arrives.
  */
 async function connectMessengerPage(
-  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date },
+  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date; metaUserId?: string | null },
   page: PageCandidate,
   existing: any,
 ): Promise<MessengerPageResult> {
@@ -1182,6 +1207,7 @@ async function connectMessengerPage(
         isActive: true,
         lastError: subscribeError,
         displayName: pageName,
+        ...(ctx.metaUserId ? { platformMeta: withMetaUser(existing.platformMeta, ctx.metaUserId) } : {}),
       },
     });
   } else {
@@ -1198,6 +1224,7 @@ async function connectMessengerPage(
         connectedBy: userId,
         tokenExpiresAt,
         isActive: true,
+        ...(ctx.metaUserId ? { platformMeta: { metaUserId: ctx.metaUserId } } : {}),
       },
     });
   }
@@ -1213,7 +1240,7 @@ async function connectMessengerPage(
  * before anything is written.
  */
 async function connectMessengerPages(
-  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date },
+  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date; metaUserId?: string | null },
   pages: PageCandidate[],
 ): Promise<MessengerPageResult[]> {
   const standings = await messengerStandings(ctx.tenantId, pages.map((p) => p.id));
@@ -1613,11 +1640,11 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
         if (existing) {
           await prisma.channelAccount.update({
             where: { id: existing.id },
-            data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: whatsappMeta(existing.platformMeta, wabaId, phoneDetails) },
+            data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: withMetaUser(whatsappMeta(existing.platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
           });
         } else {
           await prisma.channelAccount.create({
-            data: { tenantId, channel: "WHATSAPP", externalId: phoneNumberId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, platformMeta: whatsappMeta(null, wabaId, phoneDetails) },
+            data: { tenantId, channel: "WHATSAPP", externalId: phoneNumberId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
           });
         }
 
@@ -1701,7 +1728,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       if (isRedesignFlow(flow) && usable.length > 1) {
         let sessionId: string;
         try {
-          sessionId = await startPageSession(tenantId, userId, { tokenExpiresAt: tokenExpiresAt.toISOString(), pages: usable });
+          sessionId = await startPageSession(tenantId, userId, { tokenExpiresAt: tokenExpiresAt.toISOString(), pages: usable, metaUserId: await metaUserIdOf(accessToken) });
         } catch (sessErr: any) {
           console.error("[MESSENGER-CALLBACK] could not keep the Page choices:", sessErr?.message);
           res.redirect(back(`error=picker_failed`));
@@ -1713,7 +1740,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
 
       let results: MessengerPageResult[];
       try {
-        results = await connectMessengerPages({ tenantId, userId, tokenExpiresAt }, usable);
+        results = await connectMessengerPages({ tenantId, userId, tokenExpiresAt, metaUserId: await metaUserIdOf(accessToken) }, usable);
       } catch (capErr) {
         if (capErr instanceof EntitlementDeniedError) {
           res.redirect(back(`error=limit_reached`));
@@ -2293,7 +2320,7 @@ router.post("/messenger/select", authenticate, resolveTenant, requireChannelConn
     let results: MessengerPageResult[];
     try {
       results = await connectMessengerPages(
-        { tenantId, userId, tokenExpiresAt: new Date(session.tokenExpiresAt) },
+        { tenantId, userId, tokenExpiresAt: new Date(session.tokenExpiresAt), metaUserId: session.metaUserId ?? null },
         pageIds.map((id) => offered.get(id)!),
       );
     } catch (capErr) {

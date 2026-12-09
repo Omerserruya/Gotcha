@@ -104,6 +104,8 @@ describe("tenant /connect/whatsapp, call by call", () => {
       ["POST", `${G}/waba_1/subscribed_apps`, {}],
       ["GET", `${G}/pn_1`, { fields: "id,display_phone_number,verified_name,quality_rating" }],
       ["POST", `${G}/pn_1/register`, { messaging_product: "whatsapp", pin: "000000" }],
+      // The login's app-scoped id for Meta's deletion callbacks (2026-12-09).
+      ["GET", `${G}/me`, { fields: "id", access_token: AUTH }],
     ]);
     expect(H.writes).toHaveLength(1);
     const w = H.writes[0];
