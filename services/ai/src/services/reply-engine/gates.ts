@@ -150,7 +150,7 @@ const DAMAGE = /(?<![\u0590-\u05FF])(?:[וש]?(?:פגום|פגומה|פגומי�
 // forced hand-over as "a damaged or broken item"): an item that does not work is damage, a website, a login, a code or
 // an app that does not work is not. Functional words count unless the message or the customer's last messages speak of
 // a digital thing.
-const DAMAGE_FUNCTIONAL = /(?<![\u0590-\u05FF])[וש]?(?:לא\s+מחובר(?:ת|ים|ות)?|התנתק(?:ה|ו)?|לא\s+תקינ?ה?|לא\s+עובד(?:ת|ים|ות)?|לא\s+נדלק(?:ת|ים)?)(?![\u0590-\u05FF])|\b(?:doesn'?t work|not working|stopped working)\b/iu;
+const DAMAGE_FUNCTIONAL = /(?<![\u0590-\u05FF])[וש]?(?:לא\s+מחובר(?:ת|ים|ות)?|התנתק(?:ה|ו)?|לא\s+(?:תקין|תקינה|תקינים|תקינות)|לא\s+עובד(?:ת|ים|ות)?|לא\s+נדלק(?:ת|ים)?)(?![\u0590-\u05FF])|\b(?:doesn'?t work|not working|stopped working)\b/iu;
 const DIGITAL_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:אתר|האתר|להתחבר|התחברות|מתחבר(?:ת|ים)?|התחברתי|כניסה|להיכנס|נכנס(?:ת)?|סיסמה|סיסמא|קוד|קופון|קישור|לינק|אפליקציה|אפליקציית|מועדון|הרשמה|להירשם|נרשמ(?:תי|ת)|משתמש|יוזר|עגלה|קופה|תשלום\s+באתר|מייל\s+אימות|אימות|SMS)(?![\u0590-\u05FF])|\b(?:website|site|log\s?in|sign\s?in|password|app|link|code|coupon|checkout|account|otp|verification)\b/iu;
 // A document, not an item (2026-12-02, Teva: "מסמך לא תקין" about an invoice got the stop-use line and a forced
 // hand-over as "a damaged or broken item"). A clause about a document, an invoice, a receipt or a bill is never the

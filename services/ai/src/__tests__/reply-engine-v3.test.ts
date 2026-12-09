@@ -1014,7 +1014,8 @@ describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, an
     d.knowledge = vi.fn(async () => KB);
     const r = await runV3Turn(withHistory([["INBOUND", "היי, איזה משטח מתאים לי?"], ["OUTBOUND", "לאיזה מכשיר?"]], "תמי 4"), d);
     expect(r.trace.cues).toMatchObject({ knowledge: true, products: true });
-    expect(r.trace.cues.why).toContain("short_follow_up");
+    // A named model cues both reads itself since 2026-12-09 (model-terms.ts); before, the short follow-up did.
+    expect((r.trace.cues.why ?? []).some((w: string) => /short_follow_up|model/.test(w)), JSON.stringify(r.trace.cues)).toBe(true);
     expect(d.knowledge).toHaveBeenCalled();
     expect(String((d.knowledge.mock.calls[0] as any)[1])).toContain("תמי 4");
   });
@@ -2613,7 +2614,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: "קריסטל קריר יותר." })]);
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, variations: [] } } : { ok: true, result: [] }));
     const ASK = "ואיזה יותר יפה לערב חגיגי בעיניכם";
-    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: false, products: false, orders: false });
+    // A worded question cues the knowledge since 2026-12-09 (Smoovee: a worded statement read nothing); not the store.
+    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: true, products: false, orders: false });
     const r = await runV3Turn(say(ASK), d);
     expect(r.trace.cues.why, JSON.stringify(r.trace.cues)).toContain("products:in_play");
     expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(true);
