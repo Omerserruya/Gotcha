@@ -2010,6 +2010,18 @@ export const inboxEndpoints = {
     endpoint('/api/conversations/{conversationId}', { conversationId }),
   messages: (conversationId: string) =>
     endpoint('/api/conversations/{conversationId}/messages', { conversationId }),
+  /**
+   * Night item 2 (Backend, fix/imported-resolved-1209): replying from IMPORTED WhatsApp history,
+   * keyed by the imported conversation (most have no contact). `importedReach` → `{ data:
+   * ReachOption }`; 409 CHANNEL_ACCOUNT_GONE when its number was removed.
+   *
+   * ⚠⚠ `importedReply` SENDS A REAL MESSAGE TO A REAL PERSON, through the customer's live
+   *    conversation on the same number. Only a person's press; tests mock it.
+   */
+  importedReach: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reach', { conversationId }),
+  importedReply: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reply', { conversationId }),
 
   /**
    * The AI's suggested replies for one conversation.
