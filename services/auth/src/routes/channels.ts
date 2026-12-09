@@ -2564,55 +2564,8 @@ router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("c
   }
 });
 
-// ─── Delete Channel Account (with cascade) ───────────────────
-
-router.delete("/:id", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
-  try {
-    const account = await prisma.channelAccount.findFirst({
-      where: { id: req.params.id as string, tenantId: req.tenantId! },
-    });
-    if (!account) {
-      res.status(404).json({ error: "Channel account not found" });
-      return;
-    }
-
-    const channelAccountId = account.id;
-
-    const { deletedMessages, deletedConversations } = await prisma.$transaction(async (tx) => {
-      const deletedMessages = await tx.message.deleteMany({
-        where: { conversation: { channelAccountId } },
-      });
-      const deletedConversations = await tx.conversation.deleteMany({
-        where: { channelAccountId },
-      });
-      await tx.channelAccount.delete({ where: { id: channelAccountId } });
-      return { deletedMessages, deletedConversations };
-    });
-    if (account.channel === "WHATSAPP") {
-      await releasePrimaryIfRemoved(req.tenantId!, channelAccountId, prisma).catch(() => {});
-    }
-
-    // Invalidate Redis cache
-    const redis = getRedis();
-    await redis.del(`channel_account:${account.channel}:${account.externalId}`);
-
-    // Its email template goes with it (a no-op for non-email channels).
-    await deleteEmailTemplateFor(req.tenantId!, channelAccountId).catch((e: any) =>
-      console.warn("[channels] email template cleanup failed:", e?.message));
-
-    res.json({
-      data: {
-        deleted: true,
-        channelAccountId,
-        deletedConversations: deletedConversations.count,
-        deletedMessages: deletedMessages.count,
-      },
-    });
-  } catch (err) {
-    console.error("Delete channel account error:", err);
-    res.status(500).json({ error: "Failed to delete channel account" });
-  }
-});
+// DELETE /api/channels/:id was removed (2026-12-09): nothing called it, its deleteMany had no tenantId (the TenantGuard
+// refused it), and it removed no files. A channel is deleted through DELETE /api/agents/settings/channels/:id.
 
 // ─── Channel Health Check ────────────────────────────────────
 
