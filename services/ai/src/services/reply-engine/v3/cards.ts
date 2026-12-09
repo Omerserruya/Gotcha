@@ -406,6 +406,8 @@ type PickInput = {
   focus?: ShownProduct | null; incoming?: string;
   /** Her earlier messages, newest last: the product type she asked for ("מחפשת טייץ מתרחב") still names the kind. */
   earlier?: string[];
+  /** The product a "what goes with it" turn is about: a bare kind resolves inside its collection first. */
+  anchor?: ShownProduct | null;
 };
 export function cardRefs(i: PickInput): CardRef[] {
   return pickCards(i).refs;
@@ -487,6 +489,9 @@ export function pickCards(i: PickInput): CardPick {
     if (at.some((y) => y.key === `id:${x.p.ref}` || subAt(y.pos) === subAt(x.pos))) continue;
     at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   }
+  // A bare kind, no collection named (2026-12-09, dev v5c: "חזיית המשולשים ... או גופיית הכתפיות" after the Second
+  // Skin shirt carded "Oasis חזיית משולשים" and nothing for the tank): resolved by resolveBareKinds.
+  resolveBareKinds(reply, pool, i.anchor ?? null, at);
   // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
   // cites it: its card again, so the price and the way to it stay beside the answer (2026-11-28, prod, Teva).
   let focusKept = false;
@@ -634,6 +639,62 @@ export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, poo
     return true;
   });
   return { refs: kept, dropped };
+}
+
+/**
+ * Bare kinds against the anchor's collection, in place on the pick list:
+ *   - a sub-clause naming no collection, with a kind said, gets the anchor's collection's ONE product of that kind, in
+ *     place of any other collection's product picked in that sub-clause;
+ *   - a product whose collection the reply never names, whose title after its collection is also another collection's
+ *     product's ("חזיית משולשים" in Oasis and in Second Skin), is ambiguous: it goes, unless it is the anchor's
+ *     collection's own.
+ */
+export function resolveBareKinds(reply: string, pool: ShownProduct[], anchor: ShownProduct | null, at: Array<{ pos: number; ref: CardRef; key: string }>): void {
+  const heads = pool.map((p) => headOf(p.title));
+  const colOf = (title: string) => { const h = headOf(title); const n = collectionLength(h, heads); return { col: h.slice(0, n).join(" "), rest: h.slice(n).join(" "), first: n ? h[0] : "" }; };
+  const replyWords = tok(reply).map((t) => t.w);
+  const said = (first: string) => !!first && replyWords.some((w) => same(w, first));
+  const byRef = new Map(pool.map((p) => [p.ref, p] as const));
+  const anchorCol = anchor ? colOf(anchor.title) : null;
+  const subs = subClauses(reply);
+  const subAt = (pos: number) => subs.findIndex((c) => pos >= c.at && pos < c.at + c.text.length);
+  // 1. The anchor's collection for a bare kind.
+  if (anchorCol?.col) {
+    const kinds = new Map<string, ShownProduct[]>();
+    for (const p of pool) {
+      const c = colOf(p.title);
+      if (c.col !== anchorCol.col || p.ref === anchor!.ref) continue;
+      const k = kindOfTitle(p.title, pool);
+      if (k) kinds.set(k, [...(kinds.get(k) ?? []), p]);
+    }
+    subs.forEach((sc, idx) => {
+      const words = tok(sc.text);
+      if (pool.some((p) => { const c = colOf(p.title); return c.first && words.some((t) => same(t.w, c.first)); })) return;
+      const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
+      for (const t of words) {
+        const cands = [t.w, PREFIX.includes(t.w[0]) && t.w.length > 3 ? t.w.slice(1) : null].filter((x): x is string => !!x).map(stem);
+        const hit = cands.map((c) => kinds.get(c)).find((v) => v && v.length === 1);
+        if (!hit) continue;
+        const prod = hit[0];
+        // Another collection's product picked in this sub-clause gives way to it.
+        for (let j = at.length - 1; j >= 0; j--) {
+          const q = at[j].ref.productId ? byRef.get(at[j].ref.productId!) : undefined;
+          if (q && subAt(at[j].pos) === idx && colOf(q.title).col !== anchorCol.col && !said(colOf(q.title).first)) at.splice(j, 1);
+        }
+        if (!at.some((y) => y.key === `id:${prod.ref}`)) at.push({ pos: sc.at + t.at, ref: { productId: prod.ref }, key: `id:${prod.ref}` });
+        break;
+      }
+    });
+  }
+  // 2. Ambiguous across collections: the same name after the collection, its collection never named.
+  for (let j = at.length - 1; j >= 0; j--) {
+    const q = at[j].ref.productId ? byRef.get(at[j].ref.productId!) : undefined;
+    if (!q) continue;
+    const c = colOf(q.title);
+    if (!c.col || said(c.first) || (anchorCol && c.col === anchorCol.col)) continue;
+    const twin = pool.some((o) => o.ref !== q.ref && (() => { const d = colOf(o.title); return d.col && d.col !== c.col && d.rest === c.rest; })());
+    if (twin) at.splice(j, 1);
+  }
 }
 
 /** The reply's clauses, each split again at "או" / "וגם" (one mention each); text and start offset. */
