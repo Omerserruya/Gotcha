@@ -25,6 +25,7 @@ import {
   BOT_IDLE_KEY, BOT_IDLE_GROUPS, BOT_IDLE_DELAY_MAX_MINUTES, BOT_IDLE_TEXT_MAX,
   botIdleDefaultOn, botIdleView, botIdleWithGroups, parseBotIdleRow,
 } from "@chatcenter/shared/src/lib/bot-idle";
+import { CLOSE_MESSAGES, closeMessagesOf, closeMessagesIn } from "@chatcenter/shared/src/lib/close-messages";
 import { resolveInviteRoleStrict, ensureRoleAssignment } from "../services/invite-role.service";
 import { actorOf, inviteRoleRefusal } from "../lib/grant-ceiling";
 import { publicChannelAccount } from "../lib/channel-account-dto";
@@ -761,7 +762,15 @@ const idleAutomationSchema = z.object({
   autoCloseEnabled: z.boolean(),
   autoCloseDelayMinutes: z.number().min(1).max(10080).optional(),
   autoCloseMessage: z.string().max(1000).optional(),
+  // Which idle messages are sent (shared close-messages.ts, 2026-12-09); absent: "both".
+  closeMessages: z.enum(CLOSE_MESSAGES).optional(),
+  // A satisfaction survey a person may send with the manual Close (2026-12-09).
+  surveyEnabled: z.boolean().optional(),
+  surveyMessage: z.string().max(1000).optional(),
 });
+
+/** The stored idle settings with the 2026-12-09 fields filled in. */
+const withIdleDefaults = (v: Record<string, unknown>) => ({ closeMessages: "both", surveyEnabled: false, surveyMessage: "", ...v, ...(v.closeMessages !== undefined ? { closeMessages: closeMessagesOf(v.closeMessages) } : {}) });
 
 router.get("/settings/idle-automation", requireRole("ADMIN"), async (req: Request, res: Response) => {
   try {
@@ -786,20 +795,36 @@ router.get("/settings/idle-automation", requireRole("ADMIN"), async (req: Reques
           ? "השיחה נסגרה כי לא שמענו ממך. אפשר לכתוב לנו שוב בכל זמן."
           : "Due to the lack of response, this conversation has been closed. Feel free to reach out again anytime!",
         defaultsLanguage: he ? "he" : "en",
+        closeMessages: "both",
+        surveyEnabled: false,
+        surveyMessage: "",
       });
       return;
     }
-    res.json(JSON.parse(raw));
+    res.json(withIdleDefaults(JSON.parse(raw)));
   } catch (err) {
     console.error("Get idle automation error:", err);
     res.status(500).json({ error: "Failed to get idle automation settings" });
   }
 });
 
+// GET /settings/close-survey - may the manual Close send the survey (any member who can close): { enabled }.
+router.get("/settings/close-survey", async (req: Request, res: Response) => {
+  try {
+    const raw = await readDurableSetting(req.tenantId!, "idleAutomation");
+    let v: any = null;
+    try { v = raw ? JSON.parse(raw) : null; } catch { v = null; }
+    res.json({ enabled: v?.surveyEnabled === true && typeof v?.surveyMessage === "string" && !!v.surveyMessage.trim() });
+  } catch (err) {
+    console.error("Get close survey error:", err);
+    res.status(500).json({ error: "Failed to get the close survey setting" });
+  }
+});
+
 router.put("/settings/idle-automation", requireRole("ADMIN"), validate(idleAutomationSchema), async (req: Request, res: Response) => {
   try {
     await writeDurableSetting(req.tenantId!, "idleAutomation", JSON.stringify(req.body), req.user?.userId);
-    res.json(req.body);
+    res.json(withIdleDefaults(req.body));
   } catch (err) {
     console.error("Update idle automation error:", err);
     res.status(500).json({ error: "Failed to update idle automation settings" });
@@ -827,12 +852,12 @@ const botIdleGroupSchema = z.object({
   // Empty: the conversation closes with no message.
   closeText: z.string().max(BOT_IDLE_TEXT_MAX).transform((v) => v.trim()),
 }).strict();
-const botIdleSchema = z.object({ liveChat: botIdleGroupSchema.optional(), messaging: botIdleGroupSchema.optional() }).strict();
+const botIdleSchema = z.object({ liveChat: botIdleGroupSchema.optional(), messaging: botIdleGroupSchema.optional(), closeMessages: z.enum(CLOSE_MESSAGES).optional() }).strict();
 
 async function botIdleSettingsView(tenantId: string, raw: string | null) {
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { defaultLocale: true } }).catch(() => null);
   const he = String(tenant?.defaultLocale ?? "").toLowerCase().startsWith("he");
-  return botIdleView(parseBotIdleRow(raw), botIdleDefaultOn(), he ? "he" : "en");
+  return { ...botIdleView(parseBotIdleRow(raw), botIdleDefaultOn(), he ? "he" : "en"), closeMessages: closeMessagesIn(raw) };
 }
 
 router.get("/settings/bot-idle-automation", requireRole("ADMIN"), async (req: Request, res: Response) => {
@@ -848,15 +873,15 @@ router.put("/settings/bot-idle-automation", requireRole("ADMIN"), validate(botId
   try {
     const value = botIdleSchema.parse(req.body);
     const groups = BOT_IDLE_GROUPS.filter((g) => value[g]);
-    if (!groups.length) {
-      res.status(400).json({ error: "Send at least one group: liveChat or messaging" });
+    if (!groups.length && !value.closeMessages) {
+      res.status(400).json({ error: "Send at least one group (liveChat or messaging) or closeMessages" });
       return;
     }
     if (groups.some((g) => value[g]!.enabled && !value[g]!.reminderText)) {
       res.status(422).json({ error: "A group that is on needs its reminder text" });
       return;
     }
-    const next = botIdleWithGroups(await readDurableSetting(req.tenantId!, BOT_IDLE_KEY), value);
+    const next = botIdleWithGroups(await readDurableSetting(req.tenantId!, BOT_IDLE_KEY), value, value.closeMessages);
     await writeDurableSetting(req.tenantId!, BOT_IDLE_KEY, next, req.user?.userId);
     res.json(await botIdleSettingsView(req.tenantId!, next));
   } catch (err) {
