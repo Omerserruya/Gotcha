@@ -31,6 +31,9 @@
       "continued_on_whatsapp": "השיחה ממשיכה ב‑WhatsApp",
       "continued_from_website": "המשך של שיחה מהצ׳אט באתר",
       "approval_execution_failed": "פעולה שאושרה נכשלה",
+      "handover_unavailable": "בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
+      "handover_unavailable_asked_for_person": "התבקש נציג. בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
+      "handover_unavailable_damaged_item": "דווח על מוצר פגום. בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
       "other": "עדכון מערכת",
       "reason": {
         "daily_budget": "תקציב ה‑AI היומי נגמר",

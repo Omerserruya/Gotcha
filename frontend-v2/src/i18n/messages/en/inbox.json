@@ -31,6 +31,9 @@
       "continued_on_whatsapp": "The conversation continues on WhatsApp",
       "continued_from_website": "Continued from the website chat",
       "approval_execution_failed": "An approved action failed",
+      "handover_unavailable": "This chat has no hand-over to a person, so GOTCHA keeps answering.",
+      "handover_unavailable_asked_for_person": "A person was asked for. This chat has no hand-over to a person, so GOTCHA keeps answering.",
+      "handover_unavailable_damaged_item": "A damaged item was reported. This chat has no hand-over to a person, so GOTCHA keeps answering.",
       "other": "System update",
       "reason": {
         "daily_budget": "the daily AI budget ran out",
