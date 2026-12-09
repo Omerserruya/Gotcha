@@ -1999,6 +1999,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (ioPromise) return ioPromise;
     ioPromise = new Promise(function (resolve, reject) {
       var s = document.createElement("script");
+      // Our files are UTF-8; a page still in windows-1255 would read them as that without this.
+      s.charset = "utf-8";
       s.src = ASSETS + "/widget/vendor/socket.io.min.js";
       s.async = true;
       s.crossOrigin = "anonymous";

@@ -157,3 +157,20 @@ describe('★ product cards are on unless the widget turned them off (Omer, 2026
     expect(parsed.commerce.productMessagingEnabled).toBe(false);
   });
 });
+
+describe('★★ night item 5 - a word when something is added to the cart (Backend 9f8cea75e)', () => {
+  it('★ absent, malformed or not a boolean: off', () => {
+    expect(read().ux.cartNudge).toEqual({ enabled: false });
+    expect(read({ cartNudge: 'yes' }).ux.cartNudge).toEqual({ enabled: false });
+    expect(read({ cartNudge: { enabled: 'true' } }).ux.cartNudge).toEqual({ enabled: false });
+  });
+  it('read as stored', () => {
+    expect(read({ cartNudge: { enabled: true } }).ux.cartNudge).toEqual({ enabled: true });
+  });
+  it('★ always sent, on or off, to either service: an older one drops it', () => {
+    expect(bodyOfWidget(read({ cartNudge: { enabled: true } })).ux.cartNudge).toEqual({
+      enabled: true,
+    });
+    expect(bodyOfWidget(read(), { stageB: true }).ux.cartNudge).toEqual({ enabled: false });
+  });
+});

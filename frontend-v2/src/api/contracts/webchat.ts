@@ -215,6 +215,15 @@ export const webchatConfigSchema = z.object({
       })
       .catch(NO_WHATSAPP)
       .default(NO_WHATSAPP),
+    /**
+     * Night item 5 (Backend 9f8cea75e): a short message from the widget when a visitor adds a
+     * product to the cart, once per product. Shopify and WooCommerce stores only. Off by default;
+     * absent (an older server) is off.
+     */
+    cartNudge: z
+      .object({ enabled: z.boolean().catch(false) })
+      .catch({ enabled: false })
+      .default({ enabled: false }),
   }),
   /**
    * ★ W9 (Backend 7eb3810a, 2db313bb): products from the connected WooCommerce
@@ -306,6 +315,7 @@ export function bodyOfConfig(config: WebchatConfig) {
         maxPerSession: 1,
         message: config.ux.proactive.message,
       },
+      cartNudge: { enabled: config.ux.cartNudge.enabled },
     },
   };
 }
