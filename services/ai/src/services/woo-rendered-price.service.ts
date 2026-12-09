@@ -27,6 +27,10 @@ const TTL_MS = 10 * 60_000;
 /** Does the API mark it on sale while showing no lower price (the plugin's case)? */
 export function hiddenSale(raw: any): boolean {
   if (raw?.on_sale !== true) return false;
+  // A variable product's parent is on_sale when ANY variation is, with an empty parent sale_price (2026-12-09, card
+  // task a: every variable card lost its price to a page read). Its variations carry their own sale prices. A store
+  // that prices by rules is still read, by storeHasRuleDiscounts.
+  if (raw?.type === "variable") return false;
   const reg = String(raw?.regular_price ?? "").trim(), sale = String(raw?.sale_price ?? "").trim();
   return !sale || sale === reg;
 }

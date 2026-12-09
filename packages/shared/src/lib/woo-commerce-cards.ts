@@ -11,6 +11,7 @@
  * the workspace must not keep showing the old store's products).
  */
 import { sameStoreHost } from "./store-host";
+import { COLOUR_OPTION, swatchHex } from "./colour-swatch";
 
 export const WOO_MESSAGE_TYPES = {
   PRODUCT: "woo_product",
@@ -35,6 +36,8 @@ export interface WooCardVariant {
    * selling-plan items cannot be carted from the chat either (2026-11-23).
    */
   requiresSellingPlan: boolean;
+  /** The colour dot beside its chip (card task c, 2026-12-09): from its colour option's value; absent when unknown. */
+  swatch?: { hex: string };
 }
 
 export interface WooProductCard {
@@ -53,6 +56,11 @@ export interface WooProductCard {
    * price is on the site" linking to the product (2026-11-15).
    */
   priceOnSite?: true;
+  /**
+   * A variable product whose variations sell at different prices: price is the lowest, and the widget says "from"
+   * (2026-12-09, card task a). Absent when every variation costs the same, or a variation is selected.
+   */
+  priceFrom?: true;
   available: boolean;
   published: true;
   selectedVariantId: string | null;
@@ -98,7 +106,11 @@ const notCartable = (p: any) => p?.purchasable === false;
 export function buildWooProductCard(
   raw: any,
   variations: any[] | null,
-  opts: { storeUrl: string; currency: string | null; reason?: string | null },
+  opts: {
+    storeUrl: string; currency: string | null; reason?: string | null; selectedVariantId?: string | null;
+    /** Colour value -> hex: the workspace's override map, then the store's own (colour-swatch.ts). */
+    swatchOverride?: Record<string, unknown> | null; swatchStore?: Record<string, unknown> | null;
+  },
 ): WooProductCard | null {
   if (!raw || raw.status !== "publish" || raw.catalog_visibility === "hidden") return null;
   const type = String(raw.type ?? "simple");
@@ -123,6 +135,10 @@ export function buildWooProductCard(
       .map((v) => {
         const options = (Array.isArray(v.attributes) ? v.attributes : []).map((a: any) => String(a?.option ?? "")).filter(Boolean);
         const vSale = !!str(v.sale_price) && str(v.regular_price) !== str(v.sale_price);
+        // The colour attribute by its own name on the variation (its order need not be the parent's).
+        const colour = (Array.isArray(v.attributes) ? v.attributes : []).find((a: any) => COLOUR_OPTION.test(String(a?.name ?? "")) && a?.option);
+        let hex: string | null = null;
+        try { hex = colour ? swatchHex(String(colour.option), opts.swatchOverride, opts.swatchStore) : null; } catch { hex = null; }
         return {
           variantId: String(v.id),
           title: options.join(" / ") || String(raw.name ?? ""),
@@ -131,6 +147,7 @@ export function buildWooProductCard(
           available: inStock(v),
           options,
           requiresSellingPlan: notCartable(v),
+          ...(hex ? { swatch: { hex } } : {}),
         };
       });
   } else {
@@ -145,6 +162,28 @@ export function buildWooProductCard(
     }];
   }
   const available = type === "variable" ? variants.some((v) => v.available) : inStock(raw);
+  // A variable product's card price comes from its variations (2026-12-09): Woo marks the parent on sale when ANY
+  // variation is, with an empty parent sale price, so the parent's own fields say nothing reliable. The lowest price
+  // of the variations in stock (else of all), with that variation's struck-through price; "from" when they differ.
+  // A variation the reply chose (variant_id) is selected, and its own price is the card's.
+  let price = str(raw.price);
+  let compareAtPrice = onSale ? str(raw.regular_price) : null;
+  let priceFrom = false;
+  let selectedVariantId: string | null = type === "simple" ? productId : null;
+  if (type === "variable") {
+    const priced = variants.filter((v) => v.price != null && Number.isFinite(Number(v.price)) && Number(v.price) > 0);
+    const pool = priced.some((v) => v.available) ? priced.filter((v) => v.available) : priced;
+    const chosen = opts.selectedVariantId ? variants.find((v) => v.variantId === String(opts.selectedVariantId)) ?? null : null;
+    if (chosen) {
+      selectedVariantId = chosen.variantId;
+      if (chosen.price != null) { price = chosen.price; compareAtPrice = chosen.compareAtPrice; }
+    } else if (pool.length) {
+      const low = pool.reduce((a, b) => (Number(b.price) < Number(a.price) ? b : a));
+      price = low.price;
+      compareAtPrice = low.compareAtPrice;
+      priceFrom = new Set(pool.map((v) => Number(v.price))).size > 1;
+    }
+  }
   return {
     productId,
     handle: String(raw.slug ?? ""),
@@ -152,11 +191,12 @@ export function buildWooProductCard(
     imageUrl: Array.isArray(raw.images) ? httpsUrl(raw.images[0]?.src) : null,
     productUrl,
     currency: opts.currency,
-    price: str(raw.price),
-    compareAtPrice: onSale ? str(raw.regular_price) : null,
+    price,
+    compareAtPrice,
+    ...(priceFrom ? { priceFrom: true as const } : {}),
     available,
     published: true,
-    selectedVariantId: type === "simple" ? productId : null,
+    selectedVariantId,
     optionNames,
     reason: opts.reason ? String(opts.reason).slice(0, 200) : null,
     variants,
@@ -176,11 +216,12 @@ export function projectWooCommerce(
     addToCartEnabled: p.addToCartEnabled === true,
     products: p.products.map((c) => ({
       productId: c.productId, handle: c.handle, title: c.title, imageUrl: c.imageUrl, productUrl: c.productUrl,
-      currency: c.currency, price: c.price, compareAtPrice: c.compareAtPrice, available: c.available, published: true,
+      currency: c.currency, price: c.price, compareAtPrice: c.compareAtPrice, ...(c.priceFrom ? { priceFrom: true } : {}), ...(c.priceOnSite ? { priceOnSite: true } : {}), available: c.available, published: true,
       selectedVariantId: c.selectedVariantId, optionNames: c.optionNames, reason: c.reason,
       variants: (c.variants ?? []).map((v) => ({
         variantId: v.variantId, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice,
         available: v.available, options: v.options, requiresSellingPlan: v.requiresSellingPlan === true,
+        ...(v.swatch?.hex ? { swatch: { hex: v.swatch.hex } } : {}),
       })),
     })),
   };

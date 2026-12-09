@@ -1142,6 +1142,36 @@ export async function wooCategoryNames(credentials: Record<string, any>, config:
     .filter((n: string) => n && !/^uncategori[sz]ed$/i.test(n));
 }
 
+const colourTermsCache = new Map<string, { at: number; value: Record<string, string> }>();
+const COLOUR_TERMS_TTL_MS = 6 * 60 * 60_000;
+/**
+ * A global colour attribute's terms whose description is a hex ("#1B2541"), term name -> hex (card task c,
+ * 2026-12-09). Swatch plugins keep their colour in term meta the REST API does not show; a description is the one
+ * place a store can put it that we can read. {} when none, or unreadable. Cached 6h per store and attribute.
+ */
+export async function wooColourTermHexes(credentials: Record<string, any>, config: Record<string, any>, attributeId: number): Promise<Record<string, string>> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl || !Number.isInteger(attributeId) || attributeId <= 0) return {};
+  const key = `${storeUrl}#${attributeId}`;
+  const hit = colourTermsCache.get(key);
+  if (hit && Date.now() - hit.at < COLOUR_TERMS_TTL_MS) return hit.value;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  const value: Record<string, string> = {};
+  try {
+    const list: any = await wooRequest(auth, "GET", `${storeUrl}/wp-json/wc/v3/products/attributes/${attributeId}/terms?per_page=100&_fields=name,description`);
+    for (const t of Array.isArray(list) ? list : []) {
+      const text = String(t?.description ?? "").replace(/<[^>]*>/g, " ").trim();
+      const m = text.match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+      const name = String(t?.name ?? "").replace(/&amp;/g, "&").trim();
+      if (m && name) value[name] = `#${m[1]}`;
+    }
+  } catch { /* {} below, cached like a store with none */ }
+  colourTermsCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 /** One shipping method of a zone, as the store's settings hold it (the numbers exactly as set, in the store's currency). */
 export interface WooShippingMethod { title: string; type: string; cost: string | null; minAmount: string | null; requires: string | null }
 export interface WooShippingZone { name: string; regions: string[]; methods: WooShippingMethod[] }

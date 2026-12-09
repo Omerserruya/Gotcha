@@ -39,6 +39,7 @@ import {
 } from "./product-recommendations";
 
 import crypto from "crypto";
+import { colourOptionIndex, swatchHex } from "./colour-swatch";
 
 // ─── Channel constants ───────────────────────────────────────
 
@@ -820,6 +821,8 @@ export interface ProductVariantSnapshot {
   /** Selected option values, e.g. ["Blue", "M"]. */
   options: string[];
   requiresSellingPlan: boolean;
+  /** The colour dot beside its chip (card task c, 2026-12-09); absent when unknown. */
+  swatch?: { hex: string };
 }
 
 export interface ProductSnapshot {
@@ -893,6 +896,8 @@ export interface BuildProductSnapshotInput {
   selectedVariantId?: string | null;
   reason?: string | null;
   now?: Date;
+  /** The workspace's colour override map, value -> "#RRGGBB" (colour-swatch.ts). */
+  swatchOverride?: Record<string, unknown> | null;
 }
 
 /**
@@ -908,6 +913,13 @@ export function buildProductSnapshot(input: BuildProductSnapshotInput): ProductS
   if (!productId || !HANDLE_RE.test(handleRaw)) return null;
 
   const rawVariants: any[] = Array.isArray(p.variants) ? p.variants : [];
+  // The colour option (its position is the variant's option1..3) and the store's own swatches for its values.
+  const rawOptions: any[] = Array.isArray(p?.options) ? p.options : [];
+  const colourAt = colourOptionIndex(rawOptions.map((o: any) => String(o?.name ?? "")));
+  const storeSwatches: Record<string, unknown> = {};
+  for (const ov of colourAt >= 0 && Array.isArray(rawOptions[colourAt]?.values) ? rawOptions[colourAt].values : []) {
+    if (typeof ov?.name === "string" && typeof ov?.swatch?.color === "string") storeSwatches[ov.name] = ov.swatch.color;
+  }
   const variants: ProductVariantSnapshot[] = rawVariants.slice(0, 100).map((v) => {
     // Prefer Shopify's own verdict when the source provided one (GraphQL
     // `availableForSale`). Only fall back to deriving it from the REST
@@ -930,6 +942,12 @@ export function buildProductSnapshot(input: BuildProductSnapshotInput): ProductS
         .filter((o) => typeof o === "string" && o.trim())
         .map((o) => sanitizeToken(o, 40)),
       requiresSellingPlan: v?.requires_selling_plan === true,
+      ...(() => {
+        const value = colourAt >= 0 ? [v?.option1, v?.option2, v?.option3][colourAt] : null;
+        let hex: string | null = null;
+        try { hex = typeof value === "string" && value.trim() ? swatchHex(value, input.swatchOverride, storeSwatches) : null; } catch { hex = null; }
+        return hex ? { swatch: { hex } } : {};
+      })(),
     };
   }).filter((v) => v.variantId);
 
@@ -1216,6 +1234,7 @@ function projectCommerceForVisitor(
         available: v.available,
         options: v.options,
         requiresSellingPlan: v.requiresSellingPlan,
+        ...(v.swatch?.hex ? { swatch: { hex: v.swatch.hex } } : {}),
       })),
     })),
   };

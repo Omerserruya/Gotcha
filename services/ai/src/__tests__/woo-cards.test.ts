@@ -132,7 +132,8 @@ describe("★ staging cards from the store", () => {
     const r = await turn.sendShopifyProducts({ products: [{ productId: "41", reason: "in budget" }, { productId: "42" }, { productId: "43" }, { productId: "999" }, { productId: "50" }] });
     expect(r).toEqual({ ok: true, products: [
       { title: "Product 41", price: "100", currency: "ILS", available: true },
-      { title: "Product 50", price: "100", currency: "ILS", available: true },
+      // A variable product's card price is its variations' (card task a, 2026-12-09): the one variation's 90.
+      { title: "Product 50", price: "90", currency: "ILS", available: true },
     ] });
     expect(turn.staged).toHaveLength(1);
     const st = turn.staged[0]!;
