@@ -187,6 +187,68 @@ export interface InboxData {
   readonly greeting: boolean | null;
 }
 
+/**
+ * One page of a view's queue. `null` when the view has no query (an unknown
+ * viewer's "mine") or the read failed - the list then says it could not read.
+ * Shared by the full render and the live re-read, so both ask the route the
+ * same question.
+ */
+function readQueue(
+  api: ReturnType<typeof serverApi>,
+  query: Record<string, string> | null,
+  {
+    channelParam,
+    search,
+    period,
+    cursor,
+  }: {
+    readonly channelParam: string;
+    readonly search: string | null;
+    readonly period: InboxPeriod | null;
+    readonly cursor: string | undefined;
+  },
+) {
+  return query === null
+    ? Promise.resolve(null)
+    : api
+        .get({
+          endpoint: inboxEndpoints.list(),
+          payload: queuePageSchema,
+          // `data` sits beside `page` - checked, not assumed.
+          raw: true,
+          /*
+           * ★ KEYSET, NOT OFFSET. `cursor` switches the route over; the first
+           * page passes an empty one, which the route treats as keyset-from-the-
+           * start rather than falling back to `skip`.
+           *
+           * Offset on a recency ordering shows a duplicate and silently skips a
+           * row when a new message arrives between pages - somebody waiting who
+           * never appears. That is why this waited for the keyset rather than
+           * scrolling on offset.
+           */
+          query: {
+            ...query,
+            ...(channelParam === '' ? {} : { channel: channelParam }),
+            ...(search === null || search === '' ? {} : { search }),
+            ...(period?.from ? { from: period.from } : {}),
+            ...(period?.to ? { to: period.to } : {}),
+            limit: QUEUE_CAP,
+            cursor: cursor ?? '',
+            /*
+             * The view's whole count for the header (Backend c469c91a): a
+             * keyset request carries it only when asked, so the FIRST page -
+             * the one whose header shows it - asks; a later page does not
+             * pay a full count nobody reads.
+             */
+            ...(cursor ? {} : { total: '1' }),
+          },
+        })
+        .catch((cause: unknown) => {
+          logger.warn('inbox.queue_failed', { cause });
+          return null;
+        });
+}
+
 export async function loadInbox(
   conversationId?: string,
   cursor?: string,
@@ -272,45 +334,7 @@ export async function loadInbox(
    *   the queue, so there is still no extra round for them.
    */
   const fetchQueue = (query: Record<string, string> | null) =>
-    query === null
-      ? Promise.resolve(null)
-      : api
-          .get({
-            endpoint: inboxEndpoints.list(),
-            payload: queuePageSchema,
-            // `data` sits beside `page` - checked, not assumed.
-            raw: true,
-            /*
-             * ★ KEYSET, NOT OFFSET. `cursor` switches the route over; the first
-             * page passes an empty one, which the route treats as keyset-from-the-
-             * start rather than falling back to `skip`.
-             *
-             * Offset on a recency ordering shows a duplicate and silently skips a
-             * row when a new message arrives between pages - somebody waiting who
-             * never appears. That is why this waited for the keyset rather than
-             * scrolling on offset.
-             */
-            query: {
-              ...query,
-              ...(channelParam === '' ? {} : { channel: channelParam }),
-              ...(search === null || search === '' ? {} : { search }),
-              ...(period?.from ? { from: period.from } : {}),
-              ...(period?.to ? { to: period.to } : {}),
-              limit: QUEUE_CAP,
-              cursor: cursor ?? '',
-              /*
-               * The view's whole count for the header (Backend c469c91a): a
-               * keyset request carries it only when asked, so the FIRST page -
-               * the one whose header shows it - asks; a later page does not
-               * pay a full count nobody reads.
-               */
-              ...(cursor ? {} : { total: '1' }),
-            },
-          })
-          .catch((cause: unknown) => {
-            logger.warn('inbox.queue_failed', { cause });
-            return null;
-          });
+    readQueue(api, query, { channelParam, search, period, cursor });
 
   const queueRead =
     view === 'mine'
@@ -425,6 +449,84 @@ export async function loadInbox(
     missing,
     detail: open ? loadConversation(open.id) : null,
   };
+}
+
+/**
+ * What a live re-read keeps from the full render: who is looking, who they
+ * can hand a conversation to, and whether the workspace greets. A message
+ * changes none of them; the full render (a navigation, a reconnect, a tab
+ * shown again) reads them fresh.
+ */
+export type CarriedViewer = Pick<
+  InboxData,
+  'meId' | 'role' | 'soleHuman' | 'colleagues' | 'greeting'
+>;
+
+/**
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ THE LIVE RE-READ: WHAT A MESSAGE CAN CHANGE, AND NOTHING ELSE
+ * ════════════════════════════════════════════════════════════════════════════
+ * Prod 09.12: every realtime event re-ran the whole render - about 20 reads at
+ * once, keyed on one IP - and the gateway's burst refused `/auth/me`. This is
+ * `loadInbox` for an event: the queue (its rows carry assignment, status, the
+ * reply window, unread and the preview), the open conversation (from that
+ * page of rows, or by id when it is not on it) and its messages. One to three
+ * reads.
+ *
+ * ★ The viewer is CARRIED (`CarriedViewer`), not re-read: "mine" asks the
+ *   route with the carried id, as the full render would have.
+ *
+ * ⚠ `detail` holds the messages only - `orders` and `timeline` are null. The
+ *   panels that read them (the orders chip, the wall) are carried from the
+ *   full render and not drawn from this read; see `inbox-body`.
+ */
+export async function loadInboxLive(
+  conversationId: string | undefined,
+  cursor: string | undefined,
+  view: InboxView,
+  channel: QueueChannelFilter | null,
+  period: InboxPeriod | null,
+  explicit: boolean,
+  queryOf: (view: InboxView, meId: string | null) => Record<string, string> | null,
+  viewer: CarriedViewer,
+): Promise<InboxData> {
+  const api = serverApi();
+  const query =
+    view === 'mine'
+      ? queryOf(shownView(view, explicit, viewer.meId !== null, viewer.soleHuman), viewer.meId)
+      : queryOf(view, null);
+  const queue = await readQueue(api, query, {
+    channelParam: channel ?? '',
+    search: null,
+    period,
+    cursor,
+  });
+  const rows = queue?.data ?? null;
+  const listed = (conversationId ? rows?.find((r) => r.id === conversationId) : null) ?? null;
+  const direct = conversationId && !listed ? await openById(conversationId) : null;
+  const open = listed ?? (direct && 'row' in direct ? direct.row : null);
+  return {
+    rows,
+    hasMore: queue?.page.hasMore ?? false,
+    nextCursor: queue?.page.nextCursor ?? null,
+    undatedCount: queue?.undatedCount,
+    viewTotal: queue?.viewTotal,
+    ...viewer,
+    open,
+    missing: direct && 'missing' in direct ? direct.missing : null,
+    detail: open ? loadMessagesOnly(open.id) : null,
+  };
+}
+
+/** The live re-read's second round: the messages, and nothing the carried panels read. */
+async function loadMessagesOnly(conversationId: string): Promise<ConversationDetail> {
+  const messages = await readNewestMessages(serverApi(), conversationId, messageSchema).catch(
+    (cause: unknown) => {
+      logger.warn('inbox.stream_failed', { cause });
+      return null;
+    },
+  );
+  return { messages, timeline: null, orders: null };
 }
 
 /** One conversation by id, for a link from outside the current view. Never rejects. */
