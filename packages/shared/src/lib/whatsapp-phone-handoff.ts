@@ -131,12 +131,12 @@ export async function isPaymentBlocked(tenantId: string, channelAccountId: strin
   }
 }
 
-/** A send of the handoff template failed for payment: back to "code" for a day. Logged without the visitor's number. */
+/** A WhatsApp send on this number failed for payment: blocked for a day (handoff falls back to "code", outbound refuses templates). Logged without the customer's number. */
 export async function recordPaymentBlock(tenantId: string, channelAccountId: string, code: number, phase: "send" | "delivery", now = new Date(), s?: SettingIo): Promise<void> {
   try {
     const { write } = s ?? (await io());
     await write(tenantId, paymentBlockKey(channelAccountId), JSON.stringify({ at: now.toISOString(), code, phase }), "system:wa-phone-handoff");
-    console.warn(`[wa-phone-handoff] payment issue (Meta ${code}, ${phase}) tenant=${tenantId} number=${channelAccountId}: the widget offers the WhatsApp link instead for 24 hours`);
+    console.warn(`[wa-phone-handoff] payment issue (Meta ${code}, ${phase}) tenant=${tenantId} number=${channelAccountId}: treated as unable to pay for 24 hours`);
   } catch (err) {
     console.warn("[wa-phone-handoff] payment block not recorded:", (err as Error)?.message);
   }
@@ -152,8 +152,8 @@ export async function clearPaymentBlock(tenantId: string, channelAccountId: stri
 }
 
 /**
- * A delivery status for one of our messages (the webhook): a FAILED handoff template with 131042 is the
- * WABA's payment failing after Meta accepted the send. Records the block; true when it did.
+ * A delivery status for one of our messages (the webhook): a FAILED WhatsApp send with 131042 is the
+ * WABA's payment failing after Meta accepted the send. Records the block on the sending number; true when it did.
  */
 export async function paymentBlockFromStatus(
   tenantId: string,
@@ -161,11 +161,16 @@ export async function paymentBlockFromStatus(
   status: { status?: string | null; mapped?: string | null; error?: { code?: unknown } | null },
   now = new Date(),
   s?: SettingIo,
+  /** The sending number of a message that is not the handoff template (looked up only on a 131042 failure). */
+  accountOf?: () => Promise<string | null | undefined>,
 ): Promise<boolean> {
   const meta = message?.metadata && typeof message.metadata === "object" ? (message.metadata as Record<string, any>) : {};
   const failed = status.mapped === "FAILED" || status.status === "failed";
-  const account = meta.handoff?.channelAccountId;
-  if (!failed || meta.source !== PHONE_HANDOFF_SOURCE || !account || !isPaymentBlockError(status.error ?? null)) return false;
+  if (!failed || !isPaymentBlockError(status.error ?? null)) return false;
+  // The handoff template names its number; any other WhatsApp send on the number counts too (2026-12-09):
+  // a WABA that cannot pay cannot pay for an outbound send either, and outbound reads the same block.
+  const account = meta.source === PHONE_HANDOFF_SOURCE ? meta.handoff?.channelAccountId : await accountOf?.();
+  if (!account) return false;
   await recordPaymentBlock(tenantId, String(account), Number((status.error as any).code), "delivery", now, s);
   return true;
 }

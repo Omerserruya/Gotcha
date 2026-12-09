@@ -954,6 +954,7 @@ export { signMediaUrl, verifyMediaSignature, mediaSignatureShapeOk, presentMedia
 // on-demand refresh read it the same way).
 export { whatsappAccessRemoval, WHATSAPP_ACCESS_REMOVAL_EVENTS, type WhatsAppAccessRemoval, type WhatsAppAccessRemovalEvent } from "./whatsapp/access-removal";
 export { whatsappNumberDetails, readWhatsAppNumber, withWhatsAppNumberDetails, type WhatsAppNumberDetails, type WhatsAppNumberRead } from "./lib/whatsapp-number-details";
+export { readNumberHealth, numberHealthFor, numberHealth, healthFromGraph, outboundVerdict, numberHealthCacheKey, NUMBER_HEALTH_CACHE_SECONDS, type NumberHealth, type NumberHealthState } from "./lib/whatsapp-number-health";
 
 export {
   metaGraphVersion,

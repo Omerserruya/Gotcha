@@ -741,7 +741,10 @@ async function handleStatusUpdate(tenantId: string, status: NormalizedStatusUpda
     });
     // "Leave your number" (W2): Meta accepted the template, then could not bill the business's WABA
     // (131042 on delivery). The widget goes back to the WhatsApp link for a day.
-    await paymentBlockFromStatus(tenantId, message, { mapped: mappedStatus, error: status.error as any }, new Date(), PAYMENT_SETTINGS).catch(() => false);
+    // Any other WhatsApp send that fails the same way marks its number too (outbound reads it, 2026-12-09).
+    await paymentBlockFromStatus(tenantId, message, { mapped: mappedStatus, error: status.error as any }, new Date(), PAYMENT_SETTINGS, async () =>
+      (await prisma.conversation.findFirst({ where: { id: message.conversationId, tenantId, channel: "WHATSAPP" as any }, select: { channelAccountId: true } }))?.channelAccountId ?? null,
+    ).catch(() => false);
     // Mirror onto ScheduledMessage so its UI reflects the real outcome
     // instead of the optimistic SENT the scheduled worker set earlier.
     if (mappedStatus === "FAILED" && (message as any).scheduledMessageId) {
