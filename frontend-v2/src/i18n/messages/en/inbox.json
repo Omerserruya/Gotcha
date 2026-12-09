@@ -155,7 +155,8 @@
     "tag": {
       "you": "You",
       "flow": "Flow",
-      "approval": "Waiting for approval"
+      "approval": "Waiting for approval",
+      "imported": "Imported"
     },
     "heading": "Waiting in queue",
     "filter": {
@@ -380,6 +381,10 @@
         "whatsappOnly": "Templates are sent on WhatsApp only. Nothing was sent.",
         "failed": "That didn’t go through. Try again in a moment."
       }
+    },
+    "imported": {
+      "failed": "Couldn't check this account.",
+      "forbidden": "You don't have permission to send from this account."
     }
   },
   "clear": {

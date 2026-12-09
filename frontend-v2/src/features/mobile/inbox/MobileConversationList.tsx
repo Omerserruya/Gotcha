@@ -4,6 +4,7 @@ import { getFormatter, getTranslations } from 'next-intl/server';
 import {
   channelAccountName,
   channelName,
+  isImported,
   type ConversationRow,
   unreadMark,
 } from '@/api/contracts/inbox';
@@ -114,7 +115,7 @@ export async function MobileConversationList({
                 <RowDelete
                   id={row.id}
                   open={row.status !== 'CLOSED'}
-                  enabled={isAdmin(role) && row.continuedFrom === null}
+                  enabled={isAdmin(role) && row.continuedFrom === null && !isImported(row)}
                   read={{ unread: mark !== null }}
                 >
                   <Link
@@ -186,8 +187,15 @@ export async function MobileConversationList({
                       {owner === null &&
                       account === null &&
                       kind === null &&
+                      !isImported(row) &&
                       tags.length === 0 ? null : (
                         <span className={ui.tags}>
+                          {/* WhatsApp history brought in by an import (night item 2). */}
+                          {isImported(row) ? (
+                            <span className={ui.tag} data-testid={`mobile-imported-${row.id}`}>
+                              {inbox('queue.tag.imported')}
+                            </span>
+                          ) : null}
                           {owner === null ? null : (
                             <span className={ui.tag} data-tone={owner.tone}>
                               {owner.kind === 'colleague' ? (

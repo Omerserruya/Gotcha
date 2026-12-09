@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import {
   channelAccountName,
   channelName,
+  isImported,
   queueOrder,
   UNREAD_BADGE_MAX,
   unreadMark,
@@ -280,7 +281,9 @@ export async function ConversationList({
         <RowDelete
           id={conversation.id}
           open={conversation.status !== 'CLOSED'}
-          enabled={isAdmin(role) && conversation.continuedFrom === null}
+          enabled={
+            isAdmin(role) && conversation.continuedFrom === null && !isImported(conversation)
+          }
         >
           <QueueRowLink
             href={{
@@ -568,6 +571,16 @@ export async function ConversationList({
                     right on three rows is the kind of invention that reads as
                     working.
                 */}
+                {/* WhatsApp history brought in by an import (night item 2, Omer 09.12). */}
+                {isImported(conversation) ? (
+                  <span
+                    className={styles.tagNeutral}
+                    data-testid={`tag-imported-${conversation.id}`}
+                  >
+                    {t('queue.tag.imported')}
+                  </span>
+                ) : null}
+
                 {meId !== null && conversation.assignedAgentId === meId ? (
                   <span className={styles.tagMine} data-testid={`tag-you-${conversation.id}`}>
                     {t('queue.tag.you')}
