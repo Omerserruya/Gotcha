@@ -14,7 +14,7 @@ function fakeDb(row: any, sharedMedia = 0) {
       message: {
         findFirst: vi.fn(async ({ where }: any) => (row && where.externalMessageId === row.externalMessageId && where.tenantId === row.tenantId ? row : null)),
         update: vi.fn(async (a: any) => { updates.push(a); Object.assign(row, a.data); return row; }),
-        count: vi.fn(async () => sharedMedia),
+        count: vi.fn(async (a: any) => { if (!a?.where?.tenantId) throw new Error("[TenantGuard] Message.count blocked: where clause is missing tenantId"); return sharedMedia; }),
       },
     },
   };
