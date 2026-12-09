@@ -13,6 +13,7 @@ import { UserText } from '@/design-system/primitives/text/UserText';
 import styles from './Channels.module.css';
 import { ChannelTile } from './ChannelTile';
 import { ConnectableRow } from './ConnectableRow';
+import { DeleteChannel } from './DeleteChannel';
 import { DisconnectChannel } from './DisconnectChannel';
 import { ChannelHandlerPicker } from './ChannelHandlerPicker';
 import { ChannelHandoverPicker } from './ChannelHandoverPicker';
@@ -20,6 +21,7 @@ import { RelevanceFilterSwitch } from './RelevanceFilterSwitch';
 import { ReconnectChannel } from './ReconnectChannel';
 import {
   buildChannelRows,
+  canDelete,
   canDisconnect,
   hasEmailTemplate,
   isTroubled,
@@ -270,7 +272,10 @@ export async function ChannelList({
                 >
                   {t('rowSettings')}
                 </Link>
-              ) : hasEmailTemplate(row) || canDisconnect(row) || rowSwitch(row) ? (
+              ) : hasEmailTemplate(row) ||
+                canDisconnect(row) ||
+                canDelete(row) ||
+                rowSwitch(row) ? (
                 /*
                   Disconnect, after a confirmation in the channel's name
                   (POST /api/channels/:id/disconnect; conversations are kept).
@@ -307,6 +312,15 @@ export async function ChannelList({
                   {canDisconnect(row) ? (
                     <SupportRefused kind="delete">
                       <DisconnectChannel
+                        id={row.id}
+                        name={channelName(row.channel, t) ?? t('name.other')}
+                        identity={row.identity}
+                      />
+                    </SupportRefused>
+                  ) : null}
+                  {canDelete(row) ? (
+                    <SupportRefused kind="delete">
+                      <DeleteChannel
                         id={row.id}
                         name={channelName(row.channel, t) ?? t('name.other')}
                         identity={row.identity}

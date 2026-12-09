@@ -705,6 +705,16 @@ export const channelEndpoints = {
   connectEmail: () => endpoint('/api/channels/connect/email'),
   disconnect: (id: string) => endpoint('/api/channels/{id}/disconnect', { id }),
   /**
+   * DELETE: the channel account goes, and its conversations follow in a background job (Backend
+   * fix/meta-deletion-1209, Omer 2026-12-09). ADMIN. 503 `CHANNEL_PURGE_UNAVAILABLE` when the job
+   * could not be queued: then nothing was deleted. Answers `{ success, purge: { jobId, conversations } }`.
+   */
+  remove: (id: string) => endpoint('/api/agents/settings/channels/{id}', { id }),
+  /** GET the delete dialog's counts: `{ data: { conversations, contactsErased, contactsTrimmed, ... } }`. ADMIN. */
+  purgePreview: (id: string) => endpoint('/api/conversations/channel-purge/preview/{id}', { id }),
+  /** GET a purge job's progress: `{ data: { state, progress: { phase, done, total } | null } }`. ADMIN, own workspace. */
+  purgeJob: (jobId: string) => endpoint('/api/conversations/channel-purge/jobs/{jobId}', { jobId }),
+  /**
    * PATCH `{ relevanceFilterEnabled }` - this account's "personal and not
    * relevant" filter (Backend, 2026-11-18). `channels:manage:update`; 400
    * `RELEVANCE_FILTER_NOT_APPLICABLE` on a channel it never runs on.
@@ -968,6 +978,15 @@ export const publicLinkEndpoints = {
 export const accountDeletionEndpoints = {
   request: () => endpoint('/api/auth/account-deletion/request'),
   confirm: () => endpoint('/api/auth/account-deletion/confirm'),
+} as const;
+
+/**
+ * Meta's data deletion callback leaves a person a link, `/data-deletion?code=`; its status is public
+ * (services/webhook meta-deletion.ts): `{ data: { status, channelsMatched, receivedAt, completedAt } }`,
+ * 404 for an unknown or malformed code.
+ */
+export const metaDeletionEndpoints = {
+  status: (code: string) => endpoint('/api/webhook/meta/data-deletion/status/{code}', { code }),
 } as const;
 
 export const goLiveEndpoints = {

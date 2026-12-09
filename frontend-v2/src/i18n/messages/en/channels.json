@@ -1272,6 +1272,25 @@
       "failed": "It wasn't disconnected. Try again in a moment."
     }
   },
+  "delete": {
+    "action": "Delete",
+    "title": "Delete {channel}?",
+    "what": "This deletes {conversations} conversations from this channel and their messages. {customers} customers who wrote only through this channel will be removed. Customers who also wrote through another channel stay, without this channel's conversations. This can't be undone.",
+    "yes": "Delete channel",
+    "cancel": "Cancel",
+    "working": "Deleting…",
+    "progress": "Deleting conversations: {done} of {total}",
+    "done": "The channel and its conversations were deleted.",
+    "close": "Close",
+    "previewFailed": "We couldn't count this channel's conversations. Try again in a moment.",
+    "stopped": "The channel was deleted, but not all of its conversations were. Contact us and we'll finish deleting them.",
+    "failed": {
+      "not_found": "This channel no longer exists here.",
+      "forbidden": "You don't have permission to delete this channel.",
+      "unavailable": "The channel wasn't deleted. Try again in a moment.",
+      "failed": "The channel wasn't deleted. Try again in a moment."
+    }
+  },
   "reconnect": {
     "action": "Reconnect",
     "label": "Reconnect {channel}"
