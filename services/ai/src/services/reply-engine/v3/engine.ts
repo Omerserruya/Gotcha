@@ -66,7 +66,7 @@ import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.ser
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
 import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
-import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
+import { pickCards, stageV3Cards, COMPLEMENT_ASK, complementRefs, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoPool, pickVideoOffers, renderVideoOffers, chosenVideo, type VideoPool, type VideoOffer } from "../../product-video.service";
 import { heldCatalogue, loadWooCatalogue, wooCategoryNames, namesStoreWord, wooShippingRates, shippingRatesText, wooCategoryOverview, wooInStockSiblings } from "../../connectors/woocommerce.adapter";
 import { promoAsk, promoBlocks, wooRule, shopifyRule, type StoreRule } from "./promos";
@@ -2745,6 +2745,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       ]);
     }
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()) });
+    // "What goes with it" (the ask, or the turn read complementary products): the anchor in focus and its kind get no
+    // card (card task b, 2026-12-09). The anchor is the focus product by id, never a name the reply wrote.
+    const complementTurn = COMPLEMENT_ASK.test(incoming) || records.some((r) => r.tool === "woocommerce.complementary_products");
+    if (complementTurn && pf.focus) {
+      const c = complementRefs(pick.refs, pf.focus, [...pf.shown, ...(catalogue ?? [])]);
+      if (c.dropped.length) { pick.refs = c.refs; (trace as any).complementDropped = c.dropped; }
+    }
     // What it chose from: the search hits and the held catalogue, and the products it named.
     cardPick = { pool: pick.pool, catalogue: catalogue?.length ?? null, catalogueRead, named: pick.named, ids: pick.refs.map((r) => r.productId ?? `slug:${r.handle}`), ...(pick.focusKept ? { focusKept: true } : {}) };
     const pool = new Map<string, ShownProduct>();

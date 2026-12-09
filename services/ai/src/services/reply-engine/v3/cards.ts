@@ -556,6 +556,43 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
   return hits;
 }
 
+/**
+ * The customer asks what goes WITH a product (card task b, 2026-12-09: "מה מתאים לזה?", "עם מה לשלב?", "יש טופ מאותו
+ * סט?"; dev Strongful c8bbf…: the carousel for "what goes with it" led with the product itself). Generic words only.
+ */
+export const COMPLEMENT_ASK = /(?<![\u0590-\u05FF])(?:מה\s+(?:מתאים|מתאימה|הולך|הולכת|משתלב|משתלבת)\s+(?:ל|עם|איתו|איתה|לזה)|עם\s+מה\s+(?:ל?שלב|ל?התאים|ללבוש|זה\s+הולך)|ל?השלים\s+(?:את\s+)?(?:ה?לוק|ה?סט)|מאותו\s+(?:ה?סט|ה?בד|ה?קולקציה)|ש?מתאים\s+ל(?:ו|ה|זה))|\b(?:what\s+goes\s+with|goes\s+well\s+with|pair(?:s)?\s+with|match(?:es)?\s+(?:it|this|with)|complete\s+the\s+(?:look|set)|same\s+(?:set|collection))\b/iu;
+
+/** A product's kind from its title: the word after its collection when titles share one, else its first word. */
+export function kindOfTitle(title: string, pool: ShownProduct[]): string | null {
+  const heads = pool.map((p) => headOf(p.title));
+  const firstDf = new Map<string, number>();
+  for (const h of heads) if (h[0] && h.length >= 2) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
+  const h = headOf(title);
+  if (!h.length) return null;
+  const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
+  const w = h.length >= 2 && (firstDf.get(h[0]) ?? 0) >= 2 && !GENERIC.has(h[0]) ? h[1] : h[0];
+  return w && !GENERIC.has(w) ? stem(w) : null;
+}
+
+/**
+ * Cards for a "what goes with it" turn: never the anchor itself, never another product of its kind (the rule
+ * complementary_products already keeps). The anchor is a product by id (the one in focus), never found by its name.
+ */
+export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, pool: ShownProduct[]): { refs: CardRef[]; dropped: string[] } {
+  if (!anchor?.ref) return { refs, dropped: [] };
+  const byRef = new Map(pool.map((p) => [p.ref, p] as const));
+  const kind = kindOfTitle(anchor.title, pool);
+  const dropped: string[] = [];
+  const kept = refs.filter((r) => {
+    if (!r.productId) return true;
+    if (r.productId === anchor.ref) { dropped.push(r.productId); return false; }
+    const p = byRef.get(r.productId);
+    if (kind && p && kindOfTitle(p.title, pool) === kind) { dropped.push(r.productId); return false; }
+    return true;
+  });
+  return { refs: kept, dropped };
+}
+
 /** The cards for these products through the conversation's own stager; [] on any failure or past the timeout. */
 export async function stageV3Cards(turn: CardTurn | null, refs: CardRef[], timeoutMs = V3_CARD_TIMEOUT_MS): Promise<{ cards: StructuredMessage[]; why: string | null }> {
   if (!turn?.sendShopifyProducts) return { cards: [], why: "no_card_channel" };
