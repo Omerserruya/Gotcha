@@ -11,6 +11,7 @@
  * the workspace must not keep showing the old store's products).
  */
 import { sameStoreHost } from "./store-host";
+import { COLOUR_OPTION, swatchHex } from "./colour-swatch";
 
 export const WOO_MESSAGE_TYPES = {
   PRODUCT: "woo_product",
@@ -35,6 +36,8 @@ export interface WooCardVariant {
    * selling-plan items cannot be carted from the chat either (2026-11-23).
    */
   requiresSellingPlan: boolean;
+  /** The colour dot beside its chip (card task c, 2026-12-09): from its colour option's value; absent when unknown. */
+  swatch?: { hex: string };
 }
 
 export interface WooProductCard {
@@ -103,7 +106,11 @@ const notCartable = (p: any) => p?.purchasable === false;
 export function buildWooProductCard(
   raw: any,
   variations: any[] | null,
-  opts: { storeUrl: string; currency: string | null; reason?: string | null; selectedVariantId?: string | null },
+  opts: {
+    storeUrl: string; currency: string | null; reason?: string | null; selectedVariantId?: string | null;
+    /** Colour value -> hex: the workspace's override map, then the store's own (colour-swatch.ts). */
+    swatchOverride?: Record<string, unknown> | null; swatchStore?: Record<string, unknown> | null;
+  },
 ): WooProductCard | null {
   if (!raw || raw.status !== "publish" || raw.catalog_visibility === "hidden") return null;
   const type = String(raw.type ?? "simple");
@@ -128,6 +135,10 @@ export function buildWooProductCard(
       .map((v) => {
         const options = (Array.isArray(v.attributes) ? v.attributes : []).map((a: any) => String(a?.option ?? "")).filter(Boolean);
         const vSale = !!str(v.sale_price) && str(v.regular_price) !== str(v.sale_price);
+        // The colour attribute by its own name on the variation (its order need not be the parent's).
+        const colour = (Array.isArray(v.attributes) ? v.attributes : []).find((a: any) => COLOUR_OPTION.test(String(a?.name ?? "")) && a?.option);
+        let hex: string | null = null;
+        try { hex = colour ? swatchHex(String(colour.option), opts.swatchOverride, opts.swatchStore) : null; } catch { hex = null; }
         return {
           variantId: String(v.id),
           title: options.join(" / ") || String(raw.name ?? ""),
@@ -136,6 +147,7 @@ export function buildWooProductCard(
           available: inStock(v),
           options,
           requiresSellingPlan: notCartable(v),
+          ...(hex ? { swatch: { hex } } : {}),
         };
       });
   } else {
@@ -209,6 +221,7 @@ export function projectWooCommerce(
       variants: (c.variants ?? []).map((v) => ({
         variantId: v.variantId, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice,
         available: v.available, options: v.options, requiresSellingPlan: v.requiresSellingPlan === true,
+        ...(v.swatch?.hex ? { swatch: { hex: v.swatch.hex } } : {}),
       })),
     })),
   };
