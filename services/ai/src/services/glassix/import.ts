@@ -21,7 +21,7 @@
  * "handled by" on each message. Never logged: message text, names, numbers, addresses, credentials.
  */
 import { GlassixClient, GlassixError, type GlassixCredentials, type GlassixToken } from "./client";
-import { customerOf, itemsOf, ticketTags, ownerEmail, nearestPaletteColor, extFor, messageTypeFor, monthWindows, type GlassixCustomer } from "./mapping";
+import { customerOf, itemsOf, ticketTags, ownerEmail, nearestPaletteColor, extFor, messageTypeFor, monthWindows, splitWindow, unsupportedProtocol, type GlassixCustomer } from "./mapping";
 
 export const GLASSIX_DEFAULT_MONTHS = 6;
 export const GLASSIX_MAX_MONTHS = 24;
@@ -36,6 +36,8 @@ const MAX_BACKOFF_MS = 15 * 60_000;
 export interface GlassixCounts {
   tickets: number;
   ticketsSkipped: number;
+  /** Tickets on a channel GOTCHA does not carry (Viber, Telegram), not imported. Absent in states saved before 12-09. */
+  ticketsNotSupported?: number;
   conversations: number;
   messages: number;
   duplicates: number;
@@ -74,6 +76,8 @@ export interface GlassixState {
 export interface GlassixSummary {
   tickets: number;
   ticketsSkipped: number;
+  /** Tickets on a channel GOTCHA does not carry (Viber, Telegram): not imported, counted. */
+  ticketsNotSupported: number;
   conversations: number;
   messages: number;
   attachments: number;
@@ -135,7 +139,7 @@ export type GlassixStepResult =
 const TOKENS = new Map<string, GlassixToken>();
 
 export function emptyCounts(): GlassixCounts {
-  return { tickets: 0, ticketsSkipped: 0, conversations: 0, messages: 0, duplicates: 0, attachments: 0, attachmentsFailed: 0, notes: 0, contactsCreated: 0, contactsMatched: 0, tags: 0 };
+  return { tickets: 0, ticketsSkipped: 0, ticketsNotSupported: 0, conversations: 0, messages: 0, duplicates: 0, attachments: 0, attachmentsFailed: 0, notes: 0, contactsCreated: 0, contactsMatched: 0, tags: 0 };
 }
 
 /** The starting state for a new import. */
@@ -216,8 +220,26 @@ export async function runGlassixFetch(args: { tenantId: string; importId: string
       }
       if (!c.listed) {
         const w = state.windows[c.window]!;
-        const page = await client.listTickets(new Date(w.since), new Date(w.until));
-        enqueueTickets(c, page.tickets);
+        let page;
+        try {
+          page = await client.listTickets(new Date(w.since), new Date(w.until));
+        } catch (err) {
+          // "Too many results" (400): the window is halved in place and listed again, down to an hour.
+          if (!(err instanceof GlassixError) || err.code !== "too_many_results") throw err;
+          const halves = splitWindow(w);
+          if (!halves) throw err;
+          state.windows.splice(c.window, 1, ...halves);
+          await save();
+          continue;
+        }
+        // A full page with no paging at all (a bare array) hides what is past it: halve the window instead.
+        const halves = page.full ? splitWindow(w) : null;
+        if (halves) {
+          state.windows.splice(c.window, 1, ...halves);
+          await save();
+          continue;
+        }
+        enqueueTickets(c, page.tickets, state);
         c.listed = true;
         c.next = page.next;
         state.consecutive429 = 0;
@@ -227,7 +249,7 @@ export async function runGlassixFetch(args: { tenantId: string; importId: string
       if (c.next) {
         try {
           const page = await client.nextTickets(c.next);
-          enqueueTickets(c, page.tickets);
+          enqueueTickets(c, page.tickets, state);
           c.next = page.next;
         } catch (err) {
           if (!(err instanceof GlassixError) || err.code !== "link_expired") throw err;
@@ -266,11 +288,15 @@ export async function runGlassixFetch(args: { tenantId: string; importId: string
   }
 }
 
-function enqueueTickets(c: GlassixState["cursor"], tickets: Array<Record<string, any>>): void {
+function enqueueTickets(c: GlassixState["cursor"], tickets: Array<Record<string, any>>, state: GlassixState): void {
   const seen = new Set([...c.done, ...c.pending]);
   for (const t of tickets) {
     const id = t?.id != null ? String(t.id) : "";
-    if (id && !seen.has(id)) { c.pending.push(id); seen.add(id); }
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    // A Viber or Telegram ticket by its header (primaryProtocolType): never fetched (tickets/get is 1 a minute on Tier 1).
+    if (unsupportedProtocol(t)) { state.counts.ticketsNotSupported = (state.counts.ticketsNotSupported ?? 0) + 1; c.done.push(id); continue; }
+    c.pending.push(id);
   }
 }
 
@@ -280,7 +306,7 @@ async function setup(state: GlassixState, client: GlassixClient, deps: GlassixDe
     const [glassix, ours] = await Promise.all([client.users(), deps.store.tenantUsers(tenantId)]);
     const byEmail = new Map(ours.map((u) => [u.email.toLowerCase(), u.id]));
     state.users = glassix
-      .map((u) => ({ email: String(u.userName ?? u.email ?? "").trim().toLowerCase(), name: (u.fullName ?? u.name ?? null) as string | null }))
+      .map((u) => ({ email: String(u.UserName ?? u.userName ?? u.email ?? "").trim().toLowerCase(), name: (u.fullName ?? u.name ?? null) as string | null }))
       .filter((u) => u.email.includes("@"))
       .slice(0, 500)
       .map((u) => ({ ...u, gotchaUserId: byEmail.get(u.email) ?? null }));
@@ -290,7 +316,7 @@ async function setup(state: GlassixState, client: GlassixClient, deps: GlassixDe
   if (!state.setup.tags) {
     const tags = await client.tags();
     for (const t of tags.slice(0, 300)) {
-      if (t?.isDeleted === true || t?.deleted === true) continue;
+      if ([t?.isDeleted, t?.deleted].some((v) => v === true || String(v ?? "").trim().toLowerCase() === "true")) continue;
       const name = String(t?.name ?? "").trim().slice(0, 50);
       if (!name) continue;
       const key = name.toLowerCase();
@@ -330,6 +356,7 @@ async function importTicket(
     if (err instanceof GlassixError && err.code === "not_found") { state.counts.ticketsSkipped += 1; return 0; }
     throw err;
   }
+  if (unsupportedProtocol(ticket)) { state.counts.ticketsNotSupported = (state.counts.ticketsNotSupported ?? 0) + 1; return 0; }
   const customer = customerOf(ticket);
   if (!customer) { state.counts.ticketsSkipped += 1; return 0; }
 
@@ -393,7 +420,7 @@ async function importTicket(
         ...common,
         externalMessageId,
         body: a.fileName ?? "",
-        messageType: messageTypeFor(contentType, a.fileName),
+        messageType: messageTypeFor(contentType, a.fileName, a.type),
         mediaUrl,
         fileName: a.fileName,
         metadata: { ...metadata, ...(contentType ? { mimeType: contentType } : {}), ...(mediaUrl ? {} : { attachmentUnavailable: "skipped" in got ? got.skipped : "store_failed" }) },
@@ -424,6 +451,7 @@ export function summarize(state: GlassixState): GlassixSummary {
   return {
     tickets: c.tickets,
     ticketsSkipped: c.ticketsSkipped,
+    ticketsNotSupported: c.ticketsNotSupported ?? 0,
     conversations: c.conversations,
     messages: c.messages,
     attachments: c.attachments,

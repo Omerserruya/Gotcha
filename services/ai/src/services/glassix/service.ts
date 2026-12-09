@@ -17,11 +17,12 @@ export interface ConnectInput { workspace: string; apiKey: string; apiSecret: st
 
 /** The fields, checked. Field names only in the answer, never values. */
 export function readConnectInput(body: any): { ok: true; creds: GlassixCredentials } | { ok: false; fields: string[] } {
+  // The secret: Glassix documents at least 128 characters and no upper bound (access-token.md); 4096 only caps a paste.
   const s = (v: unknown, max: number) => (typeof v === "string" && v.trim() && v.trim().length <= max ? v.trim() : null);
   let workspace = s(body?.workspace, 200);
   // A pasted address ("https://acme.glassix.com/...") gives its subdomain.
   if (workspace) workspace = workspace.replace(/^https?:\/\//i, "").split(/[./]/)[0]!.toLowerCase();
-  const creds = { workspace: workspace ?? "", apiKey: s(body?.apiKey, 200) ?? "", apiSecret: s(body?.apiSecret, 200) ?? "", userName: s(body?.userName, 200)?.toLowerCase() ?? "" };
+  const creds = { workspace: workspace ?? "", apiKey: s(body?.apiKey, 200) ?? "", apiSecret: s(body?.apiSecret, 4096) ?? "", userName: s(body?.userName, 200)?.toLowerCase() ?? "" };
   const fields: string[] = [];
   if (!creds.workspace || !GLASSIX_WORKSPACE_RE.test(creds.workspace)) fields.push("workspace");
   if (!creds.apiKey) fields.push("apiKey");

@@ -1,7 +1,9 @@
 /**
  * Glassix ticket -> GOTCHA shapes, pure (2026-12-06).
  *
- * Field names follow Glassix's v1.2 docs; where a name varies between doc pages both are read. ASSUMPTIONS:
+ * Field names follow Glassix's v1.2 docs (2026-12-09, checked against get-ticket.md and get-all-users.md: a transaction
+ * is keyed by guidTransactionId and has no id; users and the owner carry UserName; an attachment has a type enum,
+ * Image/Video/Audio/Document/File, and no content type). Where a name varies both are read. ASSUMPTIONS:
  *   - a ticket's customer is its first participant of type "Client"; its protocolType names the channel and its
  *     identifier is the phone number or email address;
  *   - a transaction's sender is fromParticipantId (or an embedded fromParticipant); "Client" is the customer and
@@ -22,7 +24,14 @@ export interface GlassixCustomer {
   email: string | null;
 }
 
-export interface GlassixAttachment { uri: string; contentType: string; fileName: string | null }
+export interface GlassixAttachment {
+  uri: string;
+  /** Glassix gives none; set only when a payload carries one. The download's own header is used first anyway. */
+  contentType: string;
+  fileName: string | null;
+  /** Glassix's attachment type (Image, Video, Audio, Document, File, ...), lowercased. */
+  type: string | null;
+}
 
 export interface GlassixItem {
   id: string;
@@ -36,21 +45,50 @@ export interface GlassixItem {
   attachments: GlassixAttachment[];
 }
 
+/**
+ * Glassix protocolType -> GOTCHA channel. The docs' enum: SMS, WhatsApp, Mail, Web, FBmessenger, WebViaSMS, TelegramBot,
+ * FacebookFeed, InstagramFeed, PhoneCall, Viber, AppleBusinessChat, GoogleBusinessMessages, GoogleBusinessReviews.
+ * GOTCHA has no SMS, Viber or Telegram channel (a ChannelType value is a migration). Omer 2026-12-09: Viber and
+ * Telegram tickets are not imported (unsupportedProtocol, counted "not supported"); SMS comes in as history keyed on
+ * the phone, so it joins the same customer (PHONE_PROTOCOLS).
+ */
 const CHANNEL: Record<string, ImportChannel> = {
   whatsapp: "WHATSAPP",
   mail: "EMAIL",
   email: "EMAIL",
   web: "WEBCHAT",
   webwidget: "WEBCHAT",
+  fbmessenger: "MESSENGER",
   facebookmessenger: "MESSENGER",
   messenger: "MESSENGER",
+  facebookfeed: "MESSENGER",
+  instagramfeed: "INSTAGRAM",
   instagramdm: "INSTAGRAM",
   instagram: "INSTAGRAM",
 };
 
+/** Channels GOTCHA does not carry: the ticket is not imported. */
+const UNSUPPORTED = new Set(["viber", "telegrambot", "telegram"]);
+
+/** The ticket is on Viber or Telegram, by its customer's protocol or the ticket's primary one (the list header). */
+export function unsupportedProtocol(ticket: Record<string, any>): boolean {
+  const client = (Array.isArray(ticket?.participants) ? ticket.participants : []).find((p: any) => String(p?.type ?? "").toLowerCase() === "client");
+  return UNSUPPORTED.has(protocolKey(client?.protocolType ?? ticket?.primaryProtocolType ?? ticket?.protocolType));
+}
+
+/** Protocols whose participant identifier is a phone number. */
+const PHONE_PROTOCOLS = new Set(["sms", "webviasms", "phonecall"]);
+const protocolKey = (v: unknown) => String(v ?? "").replace(/[^a-z]/gi, "").toLowerCase();
+
+/** E.164 for a phone-like identifier, or "". */
+function e164Of(identifier: string | null): string {
+  if (!identifier) return "";
+  const e = normalizePhone(identifier.startsWith("+") || identifier.startsWith("0") ? identifier : `+${identifier.replace(/\D/g, "")}`);
+  return /^\+\d{7,15}$/.test(e) ? e : "";
+}
+
 export function channelFor(protocolType: unknown): ImportChannel | null {
-  const k = String(protocolType ?? "").replace(/[^a-z]/gi, "").toLowerCase();
-  return CHANNEL[k] ?? null;
+  return CHANNEL[protocolKey(protocolType)] ?? null;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : null);
@@ -64,13 +102,20 @@ const isClient = (p: Record<string, any> | null | undefined) => String(p?.type ?
 export function customerOf(ticket: Record<string, any>): GlassixCustomer | null {
   const client = participants(ticket).find(isClient);
   if (!client) return null;
-  const channel = channelFor(client.protocolType ?? ticket.protocolType) ?? "WEBCHAT";
+  const protocol = client.protocolType ?? ticket.primaryProtocolType ?? ticket.protocolType;
+  const channel = channelFor(protocol) ?? "WEBCHAT";
   const identifier = str(client.identifier) ?? str(client.address);
   const name = str(client.displayName) ?? str(client.name) ?? str(client.fullName);
   if (channel === "WHATSAPP") {
     // E.164 for the contact's phone, its digits for the WhatsApp id (the live channel's customerExternalId shape).
-    const e164 = identifier ? normalizePhone(identifier.startsWith("+") || identifier.startsWith("0") ? identifier : `+${identifier.replace(/\D/g, "")}`) : "";
-    if (/^\+\d{7,15}$/.test(e164)) return { key: e164.slice(1), channel, name, phone: e164, email: null };
+    const e164 = e164Of(identifier);
+    if (e164) return { key: e164.slice(1), channel, name, phone: e164, email: null };
+  }
+  if (PHONE_PROTOCOLS.has(protocolKey(protocol))) {
+    // SMS and calls: the phone is the customer. Keyed "sms:<digits>" so it never mixes with a web visitor id, and the
+    // phone is on the contact, so the same person's WhatsApp contact is found by it.
+    const e164 = e164Of(identifier);
+    if (e164) return { key: `sms:${e164.slice(1)}`, channel, name, phone: e164, email: null };
   }
   if (channel === "EMAIL" && identifier && identifier.includes("@")) {
     const email = identifier.toLowerCase();
@@ -105,13 +150,14 @@ export function itemsOf(ticket: Record<string, any>): GlassixItem[] {
   const txs: Array<Record<string, any>> = Array.isArray(ticket.transactions) ? ticket.transactions : [];
   const out: GlassixItem[] = [];
   for (const t of txs) {
-    const id = str(t.id);
+    // Glassix keys a transaction by guidTransactionId (get-ticket.md); id is read only as a fallback.
+    const id = str(t.guidTransactionId) ?? str(t.id);
     const at = new Date(t.dateTime ?? t.date ?? t.createdAt ?? "");
     if (!id || !Number.isFinite(at.getTime())) continue;
     const type = String(t.type ?? "").toLowerCase();
     const text = str(t.text) ?? (typeof t.html === "string" ? htmlToText(t.html) : "") ?? "";
     const attachments: GlassixAttachment[] = (Array.isArray(t.attachments) ? t.attachments : [])
-      .map((a: any) => ({ uri: str(a?.uri) ?? str(a?.url) ?? "", contentType: str(a?.contentType) ?? "", fileName: str(a?.originalFileName) ?? str(a?.fileName) ?? str(a?.name) }))
+      .map((a: any) => ({ uri: str(a?.uri) ?? str(a?.url) ?? "", contentType: str(a?.contentType) ?? "", fileName: str(a?.originalFileName) ?? str(a?.fileName) ?? str(a?.name), type: str(a?.type)?.toLowerCase() ?? null }))
       .filter((a: GlassixAttachment) => a.uri);
     let kind: GlassixItem["kind"] | null = null;
     if (type === "note") kind = "note";
@@ -126,7 +172,7 @@ export function itemsOf(ticket: Record<string, any>): GlassixItem[] {
       direction: kind === "message" && fromClient ? "INBOUND" : "OUTBOUND",
       text,
       authorName: fromClient ? null : str(from?.displayName) ?? str(from?.name) ?? str(from?.fullName),
-      authorEmail: fromClient ? null : (str(from?.userName) ?? (str(from?.identifier)?.includes("@") ? str(from?.identifier) : null))?.toLowerCase() ?? null,
+      authorEmail: fromClient ? null : (str(from?.UserName) ?? str(from?.userName) ?? (str(from?.identifier)?.includes("@") ? str(from?.identifier) : null))?.toLowerCase() ?? null,
       attachments,
     });
   }
@@ -142,7 +188,7 @@ export function ticketTags(ticket: Record<string, any>): string[] {
 /** The ticket owner's email, for "handled by". */
 export function ownerEmail(ticket: Record<string, any>): string | null {
   const o = ticket.owner;
-  const e = str(o?.userName) ?? str(o?.email) ?? (typeof o === "string" ? o : null);
+  const e = str(o?.UserName) ?? str(o?.userName) ?? str(o?.email) ?? (typeof o === "string" ? o : null);
   return e && e.includes("@") ? e.toLowerCase() : null;
 }
 
@@ -181,24 +227,51 @@ export function extFor(fileName: string | null, contentType: string): string {
   return own ?? MIME_EXT[contentType.split(";")[0]!.trim().toLowerCase()] ?? "";
 }
 
-export function messageTypeFor(contentType: string, fileName: string | null): "image" | "audio" | "video" | "document" {
+export function messageTypeFor(contentType: string, fileName: string | null, glassixType?: string | null): "image" | "audio" | "video" | "document" {
   const t = contentType.toLowerCase();
   const e = extFor(fileName, contentType);
+  // Glassix's own type decides when the bytes did not say (Image, Video, Audio; Document and File are documents).
+  if (!t || t === "application/octet-stream") {
+    const g = String(glassixType ?? "").toLowerCase();
+    if (g === "image" || g === "video" || g === "audio") return g;
+  }
   if (t.startsWith("image/") || [".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(e)) return "image";
   if (t.startsWith("audio/") || [".ogg", ".mp3", ".m4a", ".aac", ".amr", ".opus"].includes(e)) return "audio";
   if (t.startsWith("video/") || [".mp4", ".3gp", ".mov"].includes(e)) return "video";
   return "document";
 }
 
-/** Month windows, newest first, each at most 30 days (Glassix caps tickets/list at one month). */
+/**
+ * Windows, newest first, each at most one calendar month: Glassix allows "one calendar month" per tickets/list call
+ * (get-tickets-list.md), so a fixed 30 days fails across February. Each window starts at its end minus one calendar
+ * month, the day clamped to the shorter month's last day (31 March -> 28/29 February), never earlier than since.
+ */
 export function monthWindows(since: Date, until: Date): Array<{ since: string; until: string }> {
   const out: Array<{ since: string; until: string }> = [];
-  const STEP = 30 * 86_400_000;
-  let end = until.getTime();
-  while (end > since.getTime()) {
-    const start = Math.max(since.getTime(), end - STEP);
-    out.push({ since: new Date(start).toISOString(), until: new Date(end).toISOString() });
+  let end = until;
+  while (end.getTime() > since.getTime()) {
+    const start = new Date(Math.max(since.getTime(), oneMonthBefore(end).getTime()));
+    out.push({ since: start.toISOString(), until: end.toISOString() });
     end = start;
   }
   return out;
+}
+
+export function oneMonthBefore(d: Date): Date {
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth() - 1;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
+}
+
+/**
+ * A window halved, for "Too many results": the newer half first (windows run newest first). Halving goes on down to
+ * one day (Omer 2026-12-09): a window under two days is not split again, and its 400 fails the import as before.
+ */
+export function splitWindow(w: { since: string; until: string }): Array<{ since: string; until: string }> | null {
+  const a = Date.parse(w.since);
+  const b = Date.parse(w.until);
+  if (!(b - a >= 2 * 86_400_000)) return null;
+  const mid = new Date(a + Math.floor((b - a) / 2)).toISOString();
+  return [{ since: mid, until: w.until }, { since: w.since, until: mid }];
 }

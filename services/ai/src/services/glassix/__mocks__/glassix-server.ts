@@ -33,6 +33,10 @@ export interface MockGlassixState {
   revokeTokens: boolean;
   revokeKey: boolean;
   files: Record<string, { body: Buffer; contentType: string }>;
+  /** tickets/list answers Glassix's 400 "Too many results" when a window holds more than this many tickets. */
+  tooManyAbove: number | null;
+  /** tickets/list answers a bare array with no paging object (an undocumented shape, read defensively). */
+  bareList: boolean;
   /** Every request, "METHOD path", for assertions. */
   log: string[];
   /** Authorization headers seen on file downloads (must stay empty). */
@@ -52,6 +56,16 @@ function parseGlassixDate(s: string | null): number {
   if (!m) return NaN;
   return Date.UTC(+m[3]!, +m[2]! - 1, +m[1]!, +m[4]!, +m[5]!, +m[6]!, +m[7]! * 10);
 }
+
+/** since plus one calendar month, the day clamped to the month's end (31 Jan -> 28/29 Feb). */
+function oneMonthAfter(ms: number): number {
+  const d = new Date(ms);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 2, 0)).getUTCDate();
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+}
+
+/** The guidTransactionId the mock gives transaction n (Glassix transactions have no numeric id). */
+export const mockGuid = (n: number) => `0f6daf80-6dd8-4c9d-8c2b-${String(n).padStart(12, "0")}`;
 
 export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Promise<MockGlassix> {
   const state: MockGlassixState = {
@@ -73,6 +87,8 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
     revokeTokens: false,
     revokeKey: false,
     files: {},
+    tooManyAbove: null,
+    bareList: false,
     log: [],
     fileAuth: [],
     ...init,
@@ -115,7 +131,7 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
       for await (const c of req) chunks.push(c as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       if (state.revokeKey || body.apiKey !== state.apiKey || body.apiSecret !== state.apiSecret || body.userName !== state.userName) {
-        json(401, { error: "invalid credentials" });
+        json(400, { message: "Invalid 'apiKey' or 'apiSecret'." });
         return;
       }
       const t = `tok-${++seq}`;
@@ -136,6 +152,7 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
       const inWindow = state.tickets
         .filter((t) => { const at = Date.parse(t.open); return at >= since && at < until; })
         .sort((a, b) => Date.parse(b.open) - Date.parse(a.open));
+      if (state.tooManyAbove != null && inWindow.length > state.tooManyAbove) { json(400, { message: "Too many results. Please reduce the date range and try again." }); return; }
       const slice = inWindow.slice(offset, offset + state.pageSize);
       let next: string | null = null;
       if (offset + state.pageSize < inWindow.length) {
@@ -143,15 +160,19 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
         pages.set(id, { since, until, offset: offset + state.pageSize });
         next = `${apiBaseFor(state.workspace)}/tickets/list/page/${id}`;
       }
-      // Only the ticket header, as the docs say: no transactions in the list.
-      json(200, { tickets: slice.map((t) => ({ id: t.id, open: t.open, state: t.state })), paging: { next } });
+      // Only the ticket header, as the docs say: no transactions in the list. The docs' example puts the tickets under
+      // an unnamed key; the last page has an empty paging object.
+      const header = slice.map((t) => ({ id: t.id, open: t.open, state: t.state, primaryProtocolType: t.primaryProtocolType }));
+      if (state.bareList) { json(200, header); return; }
+      json(200, { "": header, paging: next ? { next } : {} });
     };
 
     if (path === "tickets/list") {
       const since = parseGlassixDate(u.searchParams.get("since"));
       const until = parseGlassixDate(u.searchParams.get("until"));
-      if (!Number.isFinite(since) || !Number.isFinite(until)) { json(400, { error: "bad dates" }); return; }
-      if (until - since > 31 * 86_400_000) { json(400, { error: "window over one month" }); return; }
+      if (!Number.isFinite(since) || !Number.isFinite(until)) { json(400, { message: "since and until dates are required and should be in a dd/mm/yyyy hh:mm:ss:ff UTC format" }); return; }
+      // "The max time frame allowed is one calendar month": until may be at most since plus one calendar month.
+      if (until > oneMonthAfter(since)) { json(400, { message: "since and until dates cannot be more than 1 month apart" }); return; }
       listPage(since, until, 0);
       return;
     }
@@ -159,7 +180,7 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
       // One-shot: every link issued so far dies; links issued after (a fresh listing) work.
       if (state.expirePages) { pages.clear(); state.expirePages = false; }
       const p = pages.get(parts[parts.length - 1]!);
-      if (!p) { json(410, { error: "page expired" }); return; }
+      if (!p) { json(400, { message: "Invalid or expired page" }); return; }
       listPage(p.since, p.until, p.offset);
       return;
     }
@@ -183,7 +204,7 @@ export async function startGlassixMock(init: Partial<MockGlassixState> = {}): Pr
   };
 }
 
-/** A ticket in Glassix's shape. */
+/** A ticket in Glassix's documented shape (get-ticket.md example, 2026-12-09). */
 export function mockTicket(input: {
   id: number;
   open: string;
@@ -192,30 +213,41 @@ export function mockTicket(input: {
   agent?: { name: string; userName: string };
   owner?: string;
   tags?: string[];
-  transactions: Array<{ id: number; at: string; from: "client" | "agent"; type?: string; text?: string; html?: string; attachments?: Array<{ uri: string; contentType: string; originalFileName?: string }> }>;
+  transactions: Array<{ id: number; at: string; from: "client" | "agent"; type?: string; text?: string; html?: string; attachments?: Array<{ uri: string; type: "Image" | "Video" | "Audio" | "Document" | "File"; originalFileName?: string }> }>;
 }): Record<string, any> {
   const agent = input.agent ?? { name: "Dana Agent", userName: "dana@acme.test" };
   return {
     id: input.id,
     open: input.open,
     state: "Closed",
-    owner: input.owner ? { userName: input.owner, fullName: "Owner" } : null,
+    primaryProtocolType: input.protocol ?? "WhatsApp",
+    owner: input.owner ? { id: "497f6eca-6276-4993-bfeb-53cbbbba6f08", UserName: input.owner, fullName: "Owner", type: "AGENT" } : null,
     tags: input.tags ?? [],
     participants: [
-      { id: 1, type: "Client", protocolType: input.protocol ?? "WhatsApp", identifier: input.customer.identifier, displayName: input.customer.name ?? null, contactId: input.customer.contactId ?? `c-${input.id}` },
-      { id: 2, type: "User", protocolType: input.protocol ?? "WhatsApp", identifier: agent.userName, userName: agent.userName, displayName: agent.name },
+      client(input),
+      agentOf(input, agent),
     ],
     transactions: [
-      { id: 900000 + input.id, dateTime: input.open, type: "TicketOpened" },
+      { guidTransactionId: mockGuid(900000 + input.id), dateTime: input.open, type: "TicketOpened", fromProtocolType: input.protocol ?? "WhatsApp", attachments: [] },
       ...input.transactions.map((t) => ({
-        id: t.id,
+        guidTransactionId: mockGuid(t.id),
         dateTime: t.at,
+        fromProtocolType: input.protocol ?? "WhatsApp",
         type: t.type ?? "Message",
-        fromParticipantId: t.from === "client" ? 1 : 2,
-        text: t.text,
-        html: t.html,
-        attachments: t.attachments ?? [],
+        text: t.text ?? "",
+        html: t.html ?? "",
+        status: "Read",
+        fromParticipant: t.from === "client" ? client(input) : agentOf(input, agent),
+        attachments: (t.attachments ?? []).map((a, i) => ({ id: t.id * 10 + i, type: a.type, fileIdentifier: `f${t.id}-${i}`, originalFileName: a.originalFileName ?? "", thumbnails: [], uri: a.uri })),
       })),
     ],
   };
+}
+
+function client(input: { id: number; protocol?: string; customer: { identifier: string; name?: string; contactId?: string } }) {
+  return { id: 1, name: input.customer.name ?? "", displayName: "", protocolType: input.protocol ?? "WhatsApp", subProtocolType: "Undefined", isActive: true, isDeleted: false, identifier: input.customer.identifier, type: "Client", contactId: input.customer.contactId ?? `c-${input.id}`, userName: "" };
+}
+
+function agentOf(input: { protocol?: string }, agent: { name: string; userName: string }) {
+  return { id: 2, name: agent.name, displayName: agent.name, protocolType: input.protocol ?? "WhatsApp", subProtocolType: "Undefined", isActive: true, isDeleted: false, identifier: "", type: "User", userName: agent.userName };
 }
