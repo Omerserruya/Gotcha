@@ -403,7 +403,7 @@ async function validateApiKeyCredentials(
         ? { ok: true }
         : { ok: false, error: resp.status === 401 || resp.status === 403 ? "invalid_token" : `airtable_http_${resp.status}` };
     }
-    if (slug === "konimbo" || slug === "baldar") {
+    if (slug === "konimbo" || slug === "baldar" || slug === "monday") {
       // The adapter's own validate(), the same check /api/integrations/:slug/connect runs (2026-11-27).
       const { getAdapter } = await import("../services/connectors/integration-framework");
       const v = await getAdapter(slug)!.validate!({ ctx: { tenantId: "", tenantIntegrationId: "" }, credentials, config: {} });
@@ -438,7 +438,7 @@ router.post(
     if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const check = await validateApiKeyCredentials(String(req.params.slug), credentials);
     if (!check.ok) {
-      res.status(400).json({ error: "invalid_credentials", detail: check.error });
+      res.status(400).json({ error: "invalid_credentials", code: "INVALID_CREDENTIALS", detail: check.error });
       return;
     }
     await upsertConnection({
