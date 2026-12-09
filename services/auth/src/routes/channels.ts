@@ -282,13 +282,22 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
     // Credentials are read only for that one flag and never returned.
     const handovers = await readChannelHandovers(req.tenantId!);
     const waAvailable = await whatsappContinuationAvailable(req.tenantId!);
-    const webchatIds = accounts.filter((a) => String(a.channel) === "WEBCHAT" && !handovers[a.id]).map((a) => a.id);
-    const widgetAllows = new Map<string, boolean>(
-      webchatIds.length
-        ? (await prisma.channelAccount.findMany({ where: { tenantId: req.tenantId!, id: { in: webchatIds } }, select: { id: true, credentials: true } }))
-          .map((w) => [w.id, normalizeWebchatConfig(w.credentials).behaviour.allowHumanHandoff] as [string, boolean])
+    // Every webchat account's widget config is read once: the hand-over fallback (only where nothing is saved) and
+    // the widget's "Continue on WhatsApp" switch (2026-12-09, Channels' Website row; read-only, set on the widget screen).
+    const webchatAll = accounts.filter((a) => String(a.channel) === "WEBCHAT").map((a) => a.id);
+    const widgetConfigs = new Map<string, ReturnType<typeof normalizeWebchatConfig>>(
+      webchatAll.length
+        ? (await prisma.channelAccount.findMany({ where: { tenantId: req.tenantId!, id: { in: webchatAll } }, select: { id: true, credentials: true } }))
+          .map((w) => [w.id, normalizeWebchatConfig(w.credentials)] as [string, ReturnType<typeof normalizeWebchatConfig>])
         : [],
     );
+    const widgetAllows = new Map<string, boolean>(
+      [...widgetConfigs].filter(([id]) => !handovers[id]).map(([id, c]) => [id, c.behaviour.allowHumanHandoff] as [string, boolean]),
+    );
+    const webchatWhatsappOf = (id: string) => {
+      const wa = (widgetConfigs.get(id)?.ux as any)?.whatsapp;
+      return { enabled: wa?.enabled === true, channelAccountId: typeof wa?.channelAccountId === "string" && wa.channelAccountId ? wa.channelAccountId : null };
+    };
     const handoverOf = (a: { id: string; channel: unknown }) => handoverView(handovers[a.id], { widgetAllowsHandoff: widgetAllows.get(a.id) ?? null }, String(a.channel) !== "WHATSAPP" && waAvailable);
 
     // The code a writer stored beside the sentence (lib/error-code), served apart.
@@ -299,6 +308,8 @@ router.get("/", authenticate, resolveTenant, requirePermission("channels:manage:
       relevanceFilterEnabled: relevanceChannel(a.channel) ? a.relevanceFilterEnabled !== false : null,
       handler: handlerView(handlerUserId, handlerNames),
       handover: handoverOf(a as any),
+      // WEBCHAT only: the widget's "Continue on WhatsApp" switch and its number (read-only here).
+      ...(String(a.channel) === "WEBCHAT" ? { webchatWhatsapp: webchatWhatsappOf((a as any).id) } : {}),
       // The number's reopen template (Omer I4); null: GOTCHA's own (gotcha_reopen). WhatsApp only.
       ...(String(a.channel) === "WHATSAPP" ? { reopenTemplateId: typeof (a.platformMeta as any)?.reopenTemplateId === "string" ? (a.platformMeta as any).reopenTemplateId : null } : {}),
     });
