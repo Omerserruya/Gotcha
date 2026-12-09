@@ -14,11 +14,15 @@
  * Every removed row is recorded per workspace in TenantSetting "messages:backfill:event-placeholders" (ids, kind,
  * conversation, direction, time; no customer text: the body is the placeholder itself), so the report can be audited.
  *
- * Run inside the incoming-worker container (the uploads volume is there, so an erased revoke's stored file goes too):
- *   npx tsx scripts/backfill-message-event-placeholders.ts            # dry run: counts per workspace
- *   npx tsx scripts/backfill-message-event-placeholders.ts --apply    # write
+ * Only the scan across workspaces runs in withCrossTenantAccess (the tenant guard refuses a where without tenantId);
+ * every read and write after it names its tenant.
+ *
+ * Run inside the incoming-worker container (the uploads volume is there, so an erased revoke's stored file goes too).
+ * The image has no scripts/ folder: copy the file to /app/services/incoming-worker/scripts first.
+ *   /app/node_modules/.bin/tsx scripts/backfill-message-event-placeholders.ts            # dry run: counts per workspace
+ *   /app/node_modules/.bin/tsx scripts/backfill-message-event-placeholders.ts --apply    # write
  */
-import { prisma } from "@chatcenter/shared";
+import { prisma, withCrossTenantAccess } from "@chatcenter/shared";
 import { applyMessageEvent } from "../src/services/message-event.service";
 
 const RECORD_KEY = "messages:backfill:event-placeholders";
@@ -37,11 +41,11 @@ export function eventOf(row: Row): { kind: "reaction"; targetExternalId: string;
 }
 
 async function main(write: boolean) {
-  const rows: Row[] = await db.message.findMany({
+  const rows: Row[] = await withCrossTenantAccess(() => db.message.findMany({
     where: { body: { in: Object.keys(PLACEHOLDERS) } },
     select: { id: true, tenantId: true, conversationId: true, direction: true, body: true, createdAt: true, metadata: true },
     orderBy: { createdAt: "asc" },
-  });
+  }));
   const perTenant = new Map<string, Record<string, number>>();
   const bump = (t: string, k: string) => { const m = perTenant.get(t) ?? {}; m[k] = (m[k] ?? 0) + 1; perTenant.set(t, m); };
   const removed = new Map<string, Array<Record<string, unknown>>>();

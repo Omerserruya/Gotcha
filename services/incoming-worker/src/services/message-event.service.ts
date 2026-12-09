@@ -74,7 +74,8 @@ export async function applyMessageEvent(
     // The stored copy goes too, unless another message points at the same file (a broadcast shares one upload).
     const name = storedUploadName(storedMedia);
     if (name) {
-      const others = await db.message.count({ where: { mediaUrl: storedMedia, id: { not: target.id } } }).catch(() => 1);
+      // Tenant-scoped (the tenant guard refuses a count without tenantId, and the catch would keep every file).
+      const others = await db.message.count({ where: { tenantId, mediaUrl: storedMedia, id: { not: target.id } } }).catch(() => 1);
       if (!others) await (deps.removeUpload ?? defaultRemoveUpload)(name).catch(() => undefined);
     }
   } else {
