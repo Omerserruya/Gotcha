@@ -26,7 +26,7 @@ function graphError(err: any): string {
 async function main() {
   const db = prisma as any;
   const convs: any[] = await withCrossTenantAccess(() => db.conversation.findMany({
-    where: { channel: "MESSENGER", channelAccountId: { not: null }, customerExternalId: { not: null } },
+    where: { channel: "MESSENGER", channelAccountId: { not: null }, customerExternalId: { not: "" } },
     orderBy: { updatedAt: "desc" },
     take: 200,
     select: { tenantId: true, customerExternalId: true, channelAccountId: true },
