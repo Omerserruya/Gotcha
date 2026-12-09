@@ -288,7 +288,23 @@
     "partPerson": "Conversations a person handles",
     "partBot": "Your AI employee’s conversations",
     "nothingChanged": "Nothing changed.",
-    "partFailed": "{part}: {reason}"
+    "partFailed": "{part}: {reason}",
+    "closeMessages": {
+      "label": "Messages with auto-close",
+      "both": "A reminder and a closing message",
+      "closing_only": "Only the closing message",
+      "none": "No messages",
+      "hintClosingOnly": "No reminder. The conversation closes on time with the closing message.",
+      "hintNone": "The conversation still closes on time, without sending the customer anything.",
+      "kept": "The texts you wrote are kept even when they aren't sent."
+    },
+    "survey": {
+      "title": "Satisfaction survey",
+      "toggle": "Offer a survey when closing a conversation",
+      "textLabel": "The survey text",
+      "hint": "Sent only when whoever closes chooses it, and only while the customer can still be written to.",
+      "required": "Write the survey. An empty one isn't sent."
+    }
   },
   "botIdle": {
     "who": "When your AI employee answered and the customer didn’t come back. This runs by itself; here you can change the timing and the wording, or switch it off.",

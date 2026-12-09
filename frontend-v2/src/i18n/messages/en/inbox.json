@@ -728,5 +728,13 @@
     "reconnecting": "Reconnecting…",
     "stopped": "Live updates stopped.",
     "reload": "Reload page"
+  },
+  "closeSurvey": {
+    "menu": "Close options",
+    "withSurvey": "Close and send a survey",
+    "queued": "Closed, and the survey is queued.",
+    "window_closed": "Closed. The survey wasn't sent because the reply window has closed.",
+    "not_configured": "Closed. The survey wasn't sent because there is no survey text.",
+    "no_channel": "Closed. The survey wasn't sent because there is no channel to send it on."
   }
 }

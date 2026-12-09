@@ -20,6 +20,15 @@ import { z } from 'zod';
 const delay = z.number().min(1).max(10080).nullable().default(null).catch(null);
 const message = z.string().max(1000).nullable().default(null).catch(null);
 
+/**
+ * Which idle messages go out (night item 3, Backend 2026-12-09), on both the
+ * person-held route and the AI employee's: the reminder and the closing
+ * message, the closing message only, or none. The close itself happens on
+ * time in every mode, and the saved texts are kept. Absent: as before, both.
+ */
+export const CLOSE_MESSAGES = ['both', 'closing_only', 'none'] as const;
+export type CloseMessages = (typeof CLOSE_MESSAGES)[number];
+
 export const idleAutomationSchema = z.object({
   reminderEnabled: z.boolean().catch(false),
   reminderDelayMinutes: delay,
@@ -27,6 +36,13 @@ export const idleAutomationSchema = z.object({
   autoCloseEnabled: z.boolean().catch(false),
   autoCloseDelayMinutes: delay,
   autoCloseMessage: message,
+  closeMessages: z.enum(CLOSE_MESSAGES).catch('both'),
+  /**
+   * A satisfaction survey a person may send when closing by hand (night item
+   * 3b). Off and empty until the owner writes one; nothing sends it on its own.
+   */
+  surveyEnabled: z.boolean().catch(false),
+  surveyMessage: message,
 });
 export type IdleAutomation = z.infer<typeof idleAutomationSchema>;
 
