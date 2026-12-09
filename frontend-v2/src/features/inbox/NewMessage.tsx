@@ -858,6 +858,7 @@ function ChosenNotes({ option }: { readonly option: ReachOption }) {
             prefetch={false}
             href={{ pathname: '/settings/channels', query: { panel: 'whatsapp' } }}
             data-testid="new-message-check-number"
+            className={styles.noteLink}
           >
             {t('health.checkNumber')}
           </Link>
@@ -872,6 +873,7 @@ function ChosenNotes({ option }: { readonly option: ReachOption }) {
             prefetch={false}
             href={{ pathname: '/settings/channels', query: { panel: 'email', id: id ?? '' } }}
             data-testid="new-message-edit-template"
+            className={styles.noteLink}
           >
             {t('email.edit')}
           </Link>

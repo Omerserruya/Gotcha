@@ -241,4 +241,11 @@
     flex-direction: column;
     gap: var(--space-4);
   }
+
+  /* The note's own colour, underlined: never the browser's blue (rig 1440, 09.12). */
+  .noteLink {
+    color: var(--text-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
 }
