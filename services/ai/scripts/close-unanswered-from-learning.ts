@@ -6,23 +6,25 @@
  * Per workspace with open questions: every learned document (metadata.origin "daily_learning") is a candidate; each
  * open question is asked of the knowledge once (one embedding each, at most MAX_OPEN_QUESTIONS_PER_RUN per workspace).
  *
- * Run inside the ai container (embeddings and the vector store are there):
- *   npx tsx scripts/close-unanswered-from-learning.ts            # dry run: per workspace, open / would close
- *   npx tsx scripts/close-unanswered-from-learning.ts --apply    # write
+ * Run inside the ai container (embeddings and the vector store are there). If the image has no scripts/ folder, copy
+ * the file to /app/services/ai/scripts first:
+ *   /app/node_modules/.bin/tsx scripts/close-unanswered-from-learning.ts            # dry run: per workspace, open / would close
+ *   /app/node_modules/.bin/tsx scripts/close-unanswered-from-learning.ts --apply    # write
  * Prints tenant ids and counts only, never a question's text.
  */
-import { prisma } from "@chatcenter/shared";
+import { prisma, withCrossTenantAccess } from "@chatcenter/shared";
 import { questionsAnsweredBy, closeQuestionsAnsweredBy } from "../src/services/learning/close-unanswered";
 
 const ORIGIN = "daily_learning";
 const db = prisma as any;
 
 async function main(write: boolean) {
-  const tenants: Array<{ tenantId: string; _count: { _all: number } }> = await db.unansweredQuestion.groupBy({
+  // Only this scan crosses workspaces (the tenant guard refuses a where without tenantId); everything after names its tenant.
+  const tenants: Array<{ tenantId: string; _count: { _all: number } }> = await withCrossTenantAccess(() => db.unansweredQuestion.groupBy({
     by: ["tenantId"],
     where: { resolvedAt: null },
     _count: { _all: true },
-  });
+  }));
   let totalOpen = 0;
   let totalClose = 0;
   for (const t of tenants) {
