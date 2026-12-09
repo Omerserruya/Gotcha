@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { personHitSchema, reachSchema } from '@/api/contracts/outbound';
 import { setSelecting } from '@/features/inbox/queue-selection';
 import channelsEn from '@/i18n/messages/en/channels.json';
+import commonEn from '@/i18n/messages/en/common.json';
 import inboxEn from '@/i18n/messages/en/inbox.json';
 
 /**
@@ -32,7 +33,7 @@ const show = () =>
     <NextIntlClientProvider
       locale="en"
       timeZone="Asia/Jerusalem"
-      messages={{ inbox: inboxEn, channels: channelsEn }}
+      messages={{ inbox: inboxEn, channels: channelsEn, common: commonEn }}
     >
       <MobileNewMessage />
     </NextIntlClientProvider>,
@@ -111,6 +112,16 @@ describe('★★ New message from the /m bar', () => {
     const sheet = await screen.findByTestId('new-message-sheet');
     expect(sheet).toHaveAttribute('data-variant', 'phone');
     expect(sheet).toHaveTextContent(inboxEn.newMessage.description);
+  });
+
+  it('★★ a visible way out at the first step, before anyone is chosen (Mobile, dev 10.12)', async () => {
+    show();
+    await userEvent.click(screen.getByTestId('mobile-new-message'));
+    await screen.findByTestId('new-message-search');
+    const close = screen.getByTestId('new-message-close');
+    expect(close).toHaveAccessibleName('Close');
+    await userEvent.click(close);
+    expect(screen.queryByTestId('new-message-sheet')).toBeNull();
   });
 
   it("★ hidden while choosing chats: the bar is the selection's", () => {

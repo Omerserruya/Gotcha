@@ -1,6 +1,6 @@
 'use client';
 
-import { SquarePen } from 'lucide-react';
+import { SquarePen, X } from 'lucide-react';
 import { useFormatter, useTranslations } from 'next-intl';
 import { useEffect, useState } from 'react';
 
@@ -24,6 +24,7 @@ import {
   Dialog,
   DialogContent,
   Sheet,
+  SheetClose,
   SheetContent,
 } from '@/design-system/primitives/overlay/Dialog';
 import { UserText } from '@/design-system/primitives/text/UserText';
@@ -116,6 +117,7 @@ export function NewMessageSheet({
   readonly openPhone?: boolean;
 }) {
   const t = useTranslations('inbox.newMessage');
+  const tc = useTranslations('common');
   const router = useRouter();
   const [to, setTo] = useState<To | null>(null);
   const [sent, setSent] = useState(false);
@@ -150,6 +152,14 @@ export function NewMessageSheet({
     return (
       <Sheet open onOpenChange={(next) => (next ? null : onClose())}>
         <SheetContent title={t('title')} data-testid="new-message-sheet" data-variant="phone">
+          {/* A way out from the first step on, before anyone is chosen (Mobile, dev 10.12). */}
+          <SheetClose
+            className={styles.phoneClose}
+            aria-label={tc('actions.close')}
+            data-testid="new-message-close"
+          >
+            <X size={20} aria-hidden="true" />
+          </SheetClose>
           <p className={styles.phoneLede}>{t('description')}</p>
           {body}
         </SheetContent>

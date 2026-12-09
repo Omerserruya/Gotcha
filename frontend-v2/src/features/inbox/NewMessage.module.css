@@ -31,6 +31,23 @@
     flex: none;
   }
 
+  /* The phone sheet's way out, at its top corner across from the title. */
+  .phoneClose {
+    position: absolute;
+    inset-block-start: var(--space-14);
+    inset-inline-end: var(--space-10);
+    display: grid;
+    place-items: center;
+    inline-size: 40px;
+    block-size: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--mobile-ink);
+    cursor: pointer;
+  }
+
   /* The description, under the phone sheet's title (SheetContent draws only the title). */
   .phoneLede {
     margin: 0;
