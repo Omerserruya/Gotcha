@@ -31,3 +31,14 @@ describe("★ \"none\": the worker never escalates; what the customer is told (2
     expect(noPersonLineFor("ai_service_failure", "x")).toBeNull();
   });
 });
+
+describe("★ \"none\" on the legacy path: escalateToHuman never escalates there (2026-12-09)", () => {
+  it("the line unless the AI itself could not answer; an ask for a person is alerted", async () => {
+    const { noPersonLineForCase, noPersonAlertForCase } = await import("../services/ai-bot.service");
+    expect(noPersonLineForCase("customer_requested_human", "אני רוצה נציג")).toBe("בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.");
+    expect(noPersonLineForCase("ai_decided", "I want a human")).toMatch(/^There's no live agent/);
+    for (const c of ["ai_service_failure", "agent_paused", "billing_blocked:ai_units"]) expect(noPersonLineForCase(c, "x")).toBeNull();
+    expect(noPersonAlertForCase("customer_requested_human")).toBe("asked_for_person");
+    expect(noPersonAlertForCase("ai_decided")).toBeNull();
+  });
+});

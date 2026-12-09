@@ -25,7 +25,7 @@ import {
   checkAiAllowed,
 } from "@chatcenter/shared";
 import type { AgentToolDispatchResult } from "@chatcenter/shared";
-import { capabilitiesFor, MAX_CAROUSEL_ITEMS, loadIntegrationAccess, customAccessKey, classifyToolEffect } from "@chatcenter/shared";
+import { capabilitiesFor, MAX_CAROUSEL_ITEMS, loadIntegrationAccess, customAccessKey, classifyToolEffect, handoverOffFor, type NoPersonAlert } from "@chatcenter/shared";
 import {
   readGrammaticalAddress,
   updateGrammaticalAddress,
@@ -134,7 +134,8 @@ import { isAgentArchitectureEnabled } from "@chatcenter/shared";
 import { runShadowEvaluationInBackground, toShadowContext } from "./reasoner/shadow-runner";
 import { agentLoopMode } from "./agent-loop/flags";
 import { replyEngineMode, runReplyEngineTurn } from "./reply-engine";
-import { runV3Turn } from "./reply-engine/v3/engine";
+import { runV3Turn, noPersonReply, noPersonAlertOf } from "./reply-engine/v3/engine";
+import { dropPersonPromises } from "./reply-engine/gates";
 import { v3Enabled } from "./reply-engine/v3/flags";
 import { machineInbound } from "./reply-engine/engine";
 import { automatedInbound, neutralSecondPerson, genderedOnly, afterFinalRewrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "./reply-engine/gates";
@@ -398,6 +399,8 @@ export interface AIBotReplyResult {
    * these first, then `reply`. Empty/absent for the normal single-message case.
    */
   interimMessages?: string[];
+  /** On a "none" account, the suppressed hand-over the owner hears about (withoutEscalationWhenOff; 2026-12-09). */
+  ownerAlert?: NoPersonAlert;
   /** customerLine / announce: reply engine v2's exact hand-over text, and "tell the team" (the worker does both). */
   escalation: { reason: string; priority?: "low" | "medium" | "high"; summary?: string; customerLine?: string; announce?: boolean } | null;
   awaitingApproval: { approvalRequestId: string; tool: string; reason: string } | null;
@@ -1206,7 +1209,36 @@ export async function onboardingTestFor(opts: {
   return { actorUserId: opts.onboardingTest.actorUserId };
 }
 
-export async function generateAIBotReply(opts: {
+/**
+ * Every v2 and legacy turn (v3 has its own, runV3Turn): on an account saved as "none" (2026-12-09, Omer) the hand-over
+ * the turn decided becomes its answer plus the no-person line, nobody is promised, and the owner hears of an ask for a
+ * person or a damaged item (ownerAlert; the worker marks and alerts). A billing block is left to the worker: the AI did
+ * not answer, so it must not say "I'm here to help".
+ */
+export async function generateAIBotReply(opts: Parameters<typeof generateAIBotReplyUnchecked>[0]): Promise<AIBotReplyResult> {
+  const r = await generateAIBotReplyUnchecked(opts);
+  return r.escalation ? withoutEscalationWhenOff(r, opts.tenantId, opts.conversationId) : r;
+}
+
+export async function withoutEscalationWhenOff(r: AIBotReplyResult, tenantId: string, conversationId: string, off: (t: string, c: string) => Promise<boolean> = handoverOffFor, db: any = prisma): Promise<AIBotReplyResult> {
+  try {
+    if (!r.escalation || /^billing_blocked/.test(String(r.escalation.reason ?? ""))) return r;
+    if (!(await off(tenantId, conversationId))) return r;
+    const inbound = (await db.message.findMany({ where: { tenantId, conversationId, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, take: 4, select: { body: true } })).map((m: any) => String(m.body ?? "")).reverse();
+    const last = inbound.at(-1) ?? "";
+    const text = r.escalation.customerLine ?? r.reply;
+    const locale: "he" | "en" = text ? (/[\u0590-\u05FF]/.test(text) ? "he" : "en") : (/[\u0590-\u05FF]/.test(last) || !inbound.length ? "he" : "en");
+    const ownerAlert = noPersonAlertOf(String(r.escalation.reason ?? ""), {}, last, inbound.slice(0, -1));
+    console.log(`[ai-bot] hand-over off conv=${conversationId}: suppressed ${String(r.escalation.reason ?? "").slice(0, 60)}${ownerAlert ? ` alert=${ownerAlert}` : ""}`);
+    return { ...r, escalation: null, reply: noPersonReply(dropPersonPromises(String(text ?? "")), locale), ...(ownerAlert ? { ownerAlert } : {}) };
+  } catch (err: any) {
+    // Unreadable setting: the hand-over stands (the worker's own check still stops it on a "none" account).
+    console.warn(`[ai-bot] hand-over mode unreadable conv=${conversationId}: ${err?.message ?? err}`);
+    return r;
+  }
+}
+
+async function generateAIBotReplyUnchecked(opts: {
   tenantId: string;
   conversationId: string;
   aiAgentId: string;
@@ -5581,7 +5613,8 @@ async function generateAIBotReplyInner(
   // escalate_now or when a tool side-effect set pendingEscalation. Wrapped
   // in tryEmit + try/catch - never throws into the hot path.
   try {
-    if (behaviorState.escalationPressure === "escalate_now" || pendingEscalation) {
+    // Not on a "none" account (2026-12-09): nothing is handed over there; the owner's alert is the worker's.
+    if ((behaviorState.escalationPressure === "escalate_now" || pendingEscalation) && !(await Promise.resolve().then(() => handoverOffFor(opts.tenantId, opts.conversationId)).catch(() => false))) {
       tryEmit({
         type: "conversation.escalated",
         tenantId: opts.tenantId,
