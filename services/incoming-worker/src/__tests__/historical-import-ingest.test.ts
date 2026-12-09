@@ -36,7 +36,7 @@ const { prisma, historicalIntelligenceQueue, isInboundExcluded } = vi.hoisted(()
     },
     historicalImportEvent: { create: vi.fn() },
     historicalCustomer: { upsert: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
-    conversation: { findFirst: vi.fn(), create: vi.fn() },
+    conversation: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
     message: { create: vi.fn(), count: vi.fn(), aggregate: vi.fn() },
     channelAccount: { findUnique: vi.fn() },
   },
@@ -127,6 +127,7 @@ beforeEach(() => {
   prisma.historicalCustomer.update.mockResolvedValue({});
   prisma.conversation.findFirst.mockResolvedValue(null);
   prisma.conversation.create.mockResolvedValue({ id: "conv1" });
+  prisma.conversation.updateMany.mockResolvedValue({ count: 1 });
   prisma.message.create.mockResolvedValue({ id: "m1" });
   prisma.message.count.mockResolvedValue(2);
   prisma.message.aggregate.mockResolvedValue({ _min: { createdAt: null }, _max: { createdAt: null } });
@@ -185,6 +186,16 @@ describe("the historical conversation is inert", () => {
     await processHistoricalChunk(job());
     const where = prisma.conversation.findFirst.mock.calls[0][0].where;
     expect(where.historicalImportId).toBe("imp1");
+  });
+
+  it("is dated by its last message, forward only and imported rows only (2026-12-09: Resolved)", async () => {
+    await processHistoricalChunk(job());
+    const last = new Date(Math.max(...job().data.chunk.messages.map((m: any) => new Date(m.timestamp).getTime())));
+    expect(prisma.conversation.updateMany).toHaveBeenCalledTimes(1);
+    const { where, data } = prisma.conversation.updateMany.mock.calls[0][0];
+    expect(where).toMatchObject({ id: "conv1", tenantId: job().data.tenantId, origin: "HISTORICAL_IMPORT" });
+    expect(where.OR).toEqual([{ lastMessageAt: null }, { lastMessageAt: { lt: last } }]);
+    expect(data).toEqual({ lastMessageAt: last, closedAt: last });
   });
 
   it("puts one customer's whole history in ONE conversation", async () => {

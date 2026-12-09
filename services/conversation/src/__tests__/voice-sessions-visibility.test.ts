@@ -116,11 +116,11 @@ beforeEach(() => {
   H.fetches = [];
   H.seenListWhere = null;
   H.convs = [
-    { id: "c_sales", tenantId: "T", departmentId: "sales", assignedAgentId: null },
-    { id: "c_support", tenantId: "T", departmentId: "support", assignedAgentId: null },
-    { id: "c_sales_missed", tenantId: "T", departmentId: "sales", assignedAgentId: null },
-    { id: "c_support_missed", tenantId: "T", departmentId: "support", assignedAgentId: null },
-    { id: "c_support_ring", tenantId: "T", departmentId: "support", assignedAgentId: null },
+    { id: "c_sales", tenantId: "T", origin: "LIVE", departmentId: "sales", assignedAgentId: null },
+    { id: "c_support", tenantId: "T", origin: "LIVE", departmentId: "support", assignedAgentId: null },
+    { id: "c_sales_missed", tenantId: "T", origin: "LIVE", departmentId: "sales", assignedAgentId: null },
+    { id: "c_support_missed", tenantId: "T", origin: "LIVE", departmentId: "support", assignedAgentId: null },
+    { id: "c_support_ring", tenantId: "T", origin: "LIVE", departmentId: "support", assignedAgentId: null },
   ];
   H.sessions = [
     session("vs_sales", "c_sales"),

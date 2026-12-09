@@ -64,8 +64,8 @@ app.use("/api/conversations", messageRoutes);
 beforeEach(() => {
   H.viewer = { userId: "admin1", role: "ADMIN", departmentId: undefined };
   H.convs = [
-    { id: "c_sales", tenantId: "T", departmentId: "sales", assignedAgentId: null, channel: "WHATSAPP", customerExternalId: "9725", messages: [] },
-    { id: "c_support", tenantId: "T", departmentId: "support", assignedAgentId: null, channel: "WHATSAPP", customerExternalId: "9725", messages: [] },
+    { id: "c_sales", tenantId: "T", origin: "LIVE", departmentId: "sales", assignedAgentId: null, channel: "WHATSAPP", customerExternalId: "9725", messages: [] },
+    { id: "c_support", tenantId: "T", origin: "LIVE", departmentId: "support", assignedAgentId: null, channel: "WHATSAPP", customerExternalId: "9725", messages: [] },
   ];
   H.messagesCalled = 0;
   vi.spyOn(conversationService, "claim").mockImplementation(async () => { H.claimCalled++; return { id: "c" } as any; });
