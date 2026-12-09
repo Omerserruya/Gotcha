@@ -54,3 +54,19 @@ describe("★ dev Strongful 2026-12-09: the cards are the products the reply nam
     expect(complementRefs(pick.refs, p[0], p).refs).toEqual([{ productId: "2" }, { productId: "3" }]);
   });
 });
+
+describe("★ dev 390px 2026-12-09: the noun before the collection still gets its card", () => {
+  const titles = ["Second Skin חולצה שקופה", "Second Skin חזיית משולשים", "Second Skin שורט", "Second Skin גופייה כתפיות מתכווננות", "Brush גופייה עם מחשוף מרובע", "Lisse טייץ V", "Lisse טופ כיווצים"];
+  const p = titles.map((t, i) => ({ ref: String(i + 1), title: t }));
+  it("both products the reply names are carded, the anchor's kind none", () => {
+    const reply = "לחולצה השקופה והאוורירית יתאימו פריטים מאותו בד: חזיית Second Skin עדינה מתחתיה, או שורט Second Skin ללוק תואם ונינוח.";
+    const pick = pickCards({ reply, shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: p[0], incoming: "מה מתאים לזה?" });
+    // The anchor ("לחולצה השקופה") is named too; the complement filter takes it out.
+    expect(pick.named).toEqual(expect.arrayContaining(["Second Skin חזיית משולשים", "Second Skin שורט"]));
+    expect(complementRefs(pick.refs, p[0], p).refs).toEqual([{ productId: "2" }, { productId: "3" }]);
+  });
+  it("a clause with the collection and no kind names nothing", () => {
+    const pick = pickCards({ reply: "כל קולקציית Second Skin עשויה מאותו בד רך.", shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "ממה זה עשוי?" });
+    expect(pick.named).toEqual([]);
+  });
+});
