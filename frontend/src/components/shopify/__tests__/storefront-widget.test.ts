@@ -2389,3 +2389,153 @@ describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-1
     expect(shadow.querySelector(".card-off")!.textContent).toBe("35% off");
   });
 });
+
+// ─── One row per option, the chosen colour's picture, "N more" (Omer, 09.12) ───
+
+describe("product card: compact options", () => {
+  const COLOURS: Array<[string, string]> = [["Black", "#111111"], ["White", "#f5f5f5"], ["Navy", "#1f2a44"], ["Beige", "#d8c3a5"]];
+  const SIZES = ["36", "37", "38", "39", "40", "41", "42"];
+  const IMG: Record<string, string> = { White: "https://cdn.shopify.com/white.jpg", Navy: "http://cdn.shopify.com/navy.jpg" };
+
+  function shoe(over: Record<string, any> = {}) {
+    const variants: any[] = [];
+    let n = 0;
+    for (const [c, hex] of COLOURS) {
+      for (const s of SIZES) {
+        n += 1;
+        variants.push({
+          variantId: `v${n}`, title: `${c} / ${s}`, price: c === "Beige" ? "99.00" : "120.00", compareAtPrice: null,
+          available: !(c === "White" && (s === "36" || s === "42")), options: [c, s], requiresSellingPlan: false,
+          swatch: { hex }, ...(IMG[c] ? { imageUrl: IMG[c] } : {}),
+        });
+      }
+    }
+    return makeProduct({ optionNames: ["Color", "Size"], variants, price: "99.00", compareAtPrice: null, priceFrom: true, ...over });
+  }
+
+  async function harness(product: any) {
+    return await boot({
+      messages: [{
+        id: "p1", direction: "OUTBOUND", body: "This one", messageType: "shopify_product", author: "Store Assistant", authorKind: "ai",
+        createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [product] },
+      }],
+    });
+  }
+  const dot = (sh: ShadowRoot, name: string) => sh.querySelector(`.sw[title="${name}"]`) as HTMLButtonElement;
+  const chip = (sh: ShadowRoot, text: string) => Array.from(sh.querySelectorAll(".chip")).find((c) => c.textContent === text) as HTMLButtonElement;
+  const add = (sh: ShadowRoot) => Array.from(sh.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement;
+  const picture = (sh: ShadowRoot) => (sh.querySelector(".card-im") as HTMLImageElement).getAttribute("src");
+
+  it("4 colours x 7 sizes: two rows, 4 dots and 7 size chips - never 28 combination chips", async () => {
+    const { shadow } = await harness(shoe());
+    expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+    expect(shadow.querySelectorAll(".sw")).toHaveLength(4);
+    expect(Array.from(shadow.querySelectorAll(".chip")).map((c) => c.textContent)).toEqual(SIZES);
+    expect(Array.from(shadow.querySelectorAll(".opt-n")).map((l) => l.textContent)).toEqual(["Color:", "Size:"]);
+    expect((dot(shadow, "Navy").querySelector(".sw-c") as HTMLElement).style.backgroundColor).toBe("rgb(31, 42, 68)");
+  });
+
+  it("a colour alone chooses nothing; colour and size choose the exact variant, its price, and Add to cart", async () => {
+    const { shadow } = await harness(shoe());
+    dot(shadow, "Beige").click();
+    expect(add(shadow).disabled).toBe(true);
+    expect(dot(shadow, "Beige").getAttribute("aria-pressed")).toBe("true");
+    expect(shadow.querySelector(".opt-v")!.textContent).toBe("Beige");
+    chip(shadow, "40").click();
+    expect(add(shadow).disabled).toBe(false);
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr")!.textContent).toContain("$99");
+    // Another colour keeps the size and resolves its own variant.
+    dot(shadow, "Black").click();
+    expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
+    expect(shadow.querySelector(".card-pr")!.textContent).toContain("$120");
+  });
+
+  it("a value nothing in stock has with the other picks is struck and off; before a colour, every size is open", async () => {
+    const { shadow } = await harness(shoe());
+    expect(SIZES.every((s) => !chip(shadow, s).disabled)).toBe(true);
+    dot(shadow, "White").click();
+    expect(SIZES.filter((s) => chip(shadow, s).disabled)).toEqual(["36", "42"]);
+    expect(chip(shadow, "36").getAttribute("aria-label")).toBe("36 - Sold out");
+    dot(shadow, "Black").click();
+    chip(shadow, "42").click();
+    expect(dot(shadow, "White").disabled).toBe(true);
+    expect(dot(shadow, "Navy").disabled).toBe(false);
+  });
+
+  it("the chosen colour's own picture leads; no picture of its own, or not https, keeps the main one", async () => {
+    const { shadow } = await harness(shoe());
+    const main = "https://cdn.shopify.com/s/files/1/x.jpg";
+    expect(picture(shadow)).toBe(main);
+    dot(shadow, "White").click();
+    expect(picture(shadow)).toBe(IMG.White);
+    chip(shadow, "38").click();
+    expect(picture(shadow)).toBe(IMG.White);
+    dot(shadow, "Black").click();
+    expect(picture(shadow)).toBe(main);
+    dot(shadow, "Navy").click();
+    expect(picture(shadow)).toBe(main);
+  });
+
+  it("a variant with a picture of its own shows it, over its colour's", async () => {
+    const p = shoe();
+    const whiteFortyOne = p.variants.find((v: any) => v.title === "White / 41");
+    whiteFortyOne.imageUrl = "https://cdn.shopify.com/white-41.jpg";
+    const { shadow } = await harness(p);
+    dot(shadow, "White").click();
+    chip(shadow, "41").click();
+    expect(picture(shadow)).toBe("https://cdn.shopify.com/white-41.jpg");
+  });
+
+  it("the server's chosen variant opens pressed in both rows", async () => {
+    const { shadow } = await harness(shoe({ selectedVariantId: "v10" }));
+    expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
+    expect(chip(shadow, "38").getAttribute("aria-pressed")).toBe("true");
+    expect(add(shadow).disabled).toBe(false);
+  });
+
+  it("a value in two rows (a Woo variation in its own order) keeps the chips", async () => {
+    const p = shoe();
+    p.variants[3].options = ["39", "Black"];
+    const { shadow } = await harness(p);
+    expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(28);
+  });
+
+  it("a variant missing a value (Woo 'any') keeps the chips", async () => {
+    const p = shoe();
+    p.variants[0].options = ["Black"];
+    const { shadow } = await harness(p);
+    expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+  });
+
+  const sizes12 = (over: Record<string, any> = {}) =>
+    makeProduct({
+      optionNames: ["Size"],
+      variants: Array.from({ length: 12 }, (_, k) => ({
+        variantId: `s${k}`, title: `EU ${35 + k}`, price: "120.00", compareAtPrice: null, available: true, options: [`EU ${35 + k}`], requiresSellingPlan: false,
+      })),
+      ...over,
+    });
+
+  it("one option with 12 values: the first 8 and \"4 more\", which opens the rest with focus on the first of them", async () => {
+    const { shadow } = await harness(sizes12());
+    const values = () => Array.from(shadow.querySelectorAll(".chip:not(.chip-more)")).map((c) => c.textContent);
+    expect(values()).toHaveLength(8);
+    const more = shadow.querySelector(".chip-more") as HTMLButtonElement;
+    expect(more.textContent).toBe("4 more");
+    more.click();
+    expect(values()).toHaveLength(12);
+    expect(shadow.querySelector(".chip-more")).toBeNull();
+    expect((shadow.activeElement as HTMLElement).textContent).toBe("EU 43");
+  });
+
+  it("a chosen value past the first 8 shows them all; one past the limit is not worth a chip", async () => {
+    const chosen = await harness(sizes12({ selectedVariantId: "s10" }));
+    expect(chosen.shadow.querySelector(".chip-more")).toBeNull();
+    const nine = makeProduct({ optionNames: ["Size"], variants: sizes12().variants.slice(0, 9) });
+    const { shadow } = await harness(nine);
+    expect(shadow.querySelector(".chip-more")).toBeNull();
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(9);
+  });
+});
