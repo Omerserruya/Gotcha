@@ -468,6 +468,14 @@ export function Composer({
         ★ Imported history (night item 2): said only when it cannot reply - a removed or
           disconnected number, no permission, or a read that failed (with a retry).
       */}
+      {/* It can reply: where the reply goes, so the jump to another conversation is no surprise (Omer, 09.12). */}
+      {imported && importedRead !== null && !importedBlocked ? (
+        <div className={styles.composerWindow}>
+          <p className={styles.composerNote} data-testid="composer-imported-note">
+            {t('imported.note')}
+          </p>
+        </div>
+      ) : null}
       {imported && importedRead !== null && importedBlocked ? (
         <div className={styles.composerWindow} data-testid="composer-imported-blocked">
           <p className={styles.composerNote} data-testid="composer-imported-why">

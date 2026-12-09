@@ -877,6 +877,22 @@ describe('⚠⚠ two tags on real data, not six where four are fiction', () => {
     expect(screen.queryByTestId('tag-imported-c3')).toBeNull();
   });
 
+  it('★ imported history has no waiting chip; the same row, live, has one (Omer, 09.12)', async () => {
+    render(
+      await ConversationList({
+        rows: [
+          row({ id: 'c1', origin: 'HISTORICAL_IMPORT' } as never),
+          row({ id: 'c2', origin: 'LIVE' } as never),
+        ],
+        cap: 10,
+        now: NOW,
+        hasMore: false,
+      }),
+    );
+    expect(screen.queryByTestId('waiting-c1')).toBeNull();
+    expect(screen.getByTestId('waiting-c2')).toBeInTheDocument();
+  });
+
   it('★★ prod 2026-11-16: the AI paused on an approval says so; a sandbox chat renders without a tag', async () => {
     render(
       await ConversationList({

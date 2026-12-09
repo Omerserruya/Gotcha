@@ -237,7 +237,8 @@ export async function ConversationList({
   const showUndated = undated.length > 0 || (undatedCount !== undefined && undatedCount > 0);
 
   const row = (conversation: ConversationRow, testid: string) => {
-    const waiting = waitingMinutes(conversation, now);
+    // Imported history is closed and old: how long it has "waited" means nothing (Omer, 09.12).
+    const waiting = isImported(conversation) ? null : waitingMinutes(conversation, now);
     // W1: started on the website, continues on WhatsApp - said, and both plates drawn.
     const moved = conversation.continuedFrom !== null;
     const badgeLabel = moved

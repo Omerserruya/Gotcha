@@ -384,7 +384,8 @@
     },
     "imported": {
       "failed": "Couldn't check this account.",
-      "forbidden": "You don't have permission to send from this account."
+      "forbidden": "You don't have permission to send from this account.",
+      "note": "Your reply goes out in the customer's live conversation, and opens there."
     }
   },
   "clear": {

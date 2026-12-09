@@ -108,6 +108,20 @@ describe('★★ replying from imported history', () => {
     expect(router.push).toHaveBeenCalledWith('/en/inbox?c=live%201');
   });
 
+  it('★ says where the reply goes once it can reply; not while reading, not when it cannot', async () => {
+    imported.readImportedReach.mockResolvedValueOnce({ ok: true, option: option() });
+    const { unmount } = show();
+    expect(screen.queryByTestId('composer-imported-note')).toBeNull();
+    expect(await screen.findByTestId('composer-imported-note')).toHaveTextContent(
+      inbox.composer.imported.note,
+    );
+    unmount();
+    imported.readImportedReach.mockResolvedValueOnce({ ok: false, reason: 'number_gone' });
+    show();
+    await screen.findByTestId('composer-imported-why');
+    expect(screen.queryByTestId('composer-imported-note')).toBeNull();
+  });
+
   it('★ on the phone it opens the live conversation in /m', async () => {
     imported.readImportedReach.mockResolvedValue({ ok: true, option: option() });
     imported.replyFromImported.mockResolvedValue({ ok: true, conversationId: 'live1' });
