@@ -467,6 +467,14 @@ export function pickCards(i: PickInput): CardPick {
   // A collection and a kind of product (2026-12-03, dev Strongful: titles start with a collection, "Lisse טייץ V",
   // "Lisse טופ כיווצים", and "Astra, Brush או Lisse" or "יש טופ מאותו בד" named none): namedByCollection.
   if (!at.length) for (const x of namedByCollection(reply, String(i.incoming ?? ""), pool, i.focus ?? null, (i.earlier ?? []).slice(-4))) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // A clause that names a collection and a kind of product, the noun before or after it ("חזיית Second Skin עדינה",
+  // "שורט Second Skin"), and none of whose products is named yet: that collection's product of that kind (2026-12-09,
+  // dev 390px: the shorts were carded, the bra beside them in the same reply was not; the collection reading ran only
+  // when nothing at all was named).
+  for (const x of namedByCollectionPerClause(reply, pool, String(i.incoming ?? ""), (i.earlier ?? []).slice(-4))) {
+    if (at.some((y) => y.key === `id:${x.p.ref}` || clauseAt(y.pos) === clauseAt(x.pos))) continue;
+    at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  }
   // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
   // cites it: its card again, so the price and the way to it stay beside the answer (2026-11-28, prod, Teva).
   let focusKept = false;
@@ -500,14 +508,19 @@ export function pickCards(i: PickInput): CardPick {
  */
 /** A title or an ask for the short variant of a garment. */
 const SHORT_VARIANT = /(?<![\u0590-\u05FF])(?:ו|ה|ב|ל)?(?:קצר|קצרה|קצרים|קצרות|שורט|שורטס|ביקר|בייקר|טייץ\s+ברך)(?![\u0590-\u05FF])|\b(?:shorts?|biker|bike\s+shorts)\b/iu;
-export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
+export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = [], herText: string | null = null): Array<{ p: ShownProduct; pos: number }> {
   const heads = pool.map((p) => headOf(p.title));
   const firstDf = new Map<string, number>();
   for (const h of heads) if (h[0] && h.length >= 2) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
   const collections = new Set([...firstDf.keys()].filter((w) => (firstDf.get(w) ?? 0) >= 2 && !GENERIC.has(w)));
   if (!collections.size) return [];
   const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
-  const kindOf = (k: number) => (heads[k].length >= 2 && collections.has(heads[k][0]) ? stem(heads[k][1]) : null);
+  // The word after the whole collection ("Second Skin חזיית": "חזיית", not "Skin"; 2026-12-09).
+  const kindOf = (k: number) => {
+    if (heads[k].length < 2 || !collections.has(heads[k][0])) return null;
+    const n = Math.max(1, collectionLength(heads[k], heads));
+    return heads[k][n] ? stem(heads[k][n]) : null;
+  };
   const kindsIn = (text: string): Array<{ kind: string; at: number }> => {
     const out: Array<{ kind: string; at: number }> = [];
     const kinds = new Set(pool.map((_, k) => kindOf(k)).filter((x): x is string => !!x && x.length >= 2 && !GENERIC.has(x)));
@@ -536,14 +549,14 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
       if (!kind) continue;
       // The first of that kind in the turn's order; two listings under the very same name are a true tie, and a tie names none.
       // Her own words rank them ("טייץ מתרחב": the flared one of the collection before its other leggings); a draw keeps the turn's order.
-      const herWords = tok([incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
+      const herWords = tok(herText ?? [incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
       const score = (j: number) => tok(pool[j].title).filter((t) => herWords.some((w) => same(w, t.w))).length;
       // A draw goes to the plainest title, the fewest words (2026-12-04, dev rerun of c5b7daf76, Strongful cb20e368 turn 1:
       // "Oasis" for "טייץ לפילאטיס בשחור" carded "Oasis טייץ קצר קלאסי" before "Oasis טייץ קלאסי"); then the turn's order.
       const words = (j: number) => tok(pool[j].title).length;
       // A short variant ("קצר", "שורט", "ביקר", "shorts") only when she asked for one (2026-12-05, live rerun of 4a1bcae81,
       // Strongful ccd27658 and c11e6efa turn 1: "Astra" carded "Astra טייץ קצר" for "טייץ לפילאטיס" two builds running).
-      const shortAsked = SHORT_VARIANT.test([incoming, ...earlier].join(" "));
+      const shortAsked = SHORT_VARIANT.test(herText ?? [incoming, ...earlier].join(" "));
       const isShort = (j: number) => !shortAsked && SHORT_VARIANT.test(pool[j].title) ? 1 : 0;
       const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => isShort(a) - isShort(b) || score(b) - score(a) || words(a) - words(b));
       const norm = (t: string) => String(t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -567,6 +580,15 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
  */
 export const COMPLEMENT_ASK = /(?<![\u0590-\u05FF])(?:מה\s+(?:מתאים|מתאימה|הולך|הולכת|משתלב|משתלבת)\s+(?:ל|עם|איתו|איתה|לזה)|עם\s+מה\s+(?:ל?שלב|ל?התאים|ללבוש|זה\s+הולך)|ל?השלים\s+(?:את\s+)?(?:ה?לוק|ה?סט)|מאותו\s+(?:ה?סט|ה?בד|ה?קולקציה)|ש?מתאים\s+ל(?:ו|ה|זה))|\b(?:what\s+goes\s+with|goes\s+well\s+with|pair(?:s)?\s+with|match(?:es)?\s+(?:it|this|with)|complete\s+the\s+(?:look|set)|same\s+(?:set|collection))\b/iu;
 
+/** How many leading words of this title head are its collection (0: none), read against all the pool's heads. */
+function collectionLength(h: string[], heads: string[][]): number {
+  const sharing = (n: number) => heads.filter((x) => x.length > n && h.slice(0, n).every((w, i) => x[i] === w)).length;
+  if (h.length < 2 || GENERIC.has(h[0]) || sharing(1) < 2) return 0;
+  let n = 1;
+  while (n + 1 < h.length && sharing(n + 1) >= 2 && sharing(n + 1) === sharing(n)) n++;
+  return n;
+}
+
 /**
  * A product's kind from its title: the word after its collection, else its first word. A collection is the leading
  * words two titles or more share, as long as the number of titles sharing them does not drop: "Second Skin" in
@@ -577,12 +599,7 @@ export function kindOfTitle(title: string, pool: ShownProduct[]): string | null 
   const heads = pool.map((p) => headOf(p.title));
   const h = headOf(title);
   if (!h.length) return null;
-  const sharing = (n: number) => heads.filter((x) => x.length > n && h.slice(0, n).every((w, i) => x[i] === w)).length;
-  let n = 0;
-  if (h.length >= 2 && !GENERIC.has(h[0]) && sharing(1) >= 2) {
-    n = 1;
-    while (n + 1 < h.length && sharing(n + 1) >= 2 && sharing(n + 1) === sharing(n)) n++;
-  }
+  const n = collectionLength(h, heads);
   const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
   const w = h[n];
   return w && !GENERIC.has(w) ? stem(w) : null;
@@ -605,6 +622,28 @@ export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, poo
     return true;
   });
   return { refs: kept, dropped };
+}
+
+/**
+ * Per clause: a collection the clause names (a first word that starts two titles or more, as namedByCollection reads
+ * it) with a kind said in that same clause gives that collection's product of that kind, ranked as namedByCollection
+ * ranks, and only when it is the ONE product of that collection and kind; no kind in the clause, nothing.
+ */
+export function namedByCollectionPerClause(reply: string, pool: ShownProduct[], incoming = "", earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
+  const out: Array<{ p: ShownProduct; pos: number }> = [];
+  for (const m of String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)) {
+    const clause = m[0];
+    if (SETS_ASIDE.test(clause)) continue;
+    // namedByCollection on the clause alone, with only that clause's own kinds (no reply, ask or earlier fallback).
+    for (const h of namedByCollection(clause, "", pool, null, [], [incoming, ...earlier].join(" "))) {
+      // Only with confidence: the one product of that collection and kind ("כמה דגמי טייץ Astra" names none of them).
+      const col = headOf(h.p.title)[0];
+      const kind = kindOfTitle(h.p.title, pool);
+      if (pool.filter((q) => headOf(q.title)[0] === col && kindOfTitle(q.title, pool) === kind).length !== 1) continue;
+      out.push({ p: h.p, pos: (m.index ?? 0) + Math.max(0, h.pos) });
+    }
+  }
+  return out;
 }
 
 /** The cards for these products through the conversation's own stager; [] on any failure or past the timeout. */
