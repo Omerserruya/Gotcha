@@ -18,6 +18,7 @@ import {
   BOT_IDLE_KEY, BOT_IDLE_CLOSE_REASON, BOT_END_CLOSE_REASON, BOT_IDLE_SOURCE, ENDED_FACT, MARKED_END_CLOSE_MINUTES,
   botIdleDefaultOn, botIdleLang, botIdleRules, botIdleText, markedEndStep, parseBotIdleRow, type BotIdleRule,
 } from "@chatcenter/shared/src/lib/bot-idle";
+import { closeMessagesOf, closeMessagesIn, sendsReminder, sendsClosing, botRuleUnder } from "@chatcenter/shared/src/lib/close-messages";
 
 interface IdleConversationJob {
   type: "idle_check";
@@ -300,6 +301,11 @@ export async function idleAutomationForTenant(tenantId: string): Promise<{ remin
   if (!raw) return { reminders, closes, skippedOutsideWindow };
 
   const config: IdleAutomationConfig = JSON.parse(raw);
+  // Which idle messages go (close-messages.ts, 2026-12-09): "closing_only" drops the reminder (and the
+  // follow-up template in its place), "none" drops the closing message too. The close keeps its time.
+  const mode = closeMessagesOf((config as any).closeMessages);
+  if (!sendsReminder(mode)) config.reminderEnabled = false;
+  if (!sendsClosing(mode)) config.autoCloseMessage = "";
   if (!config.reminderEnabled && !config.autoCloseEnabled) return { reminders, closes, skippedOutsideWindow };
 
   // Find open conversations where last message is OUTBOUND (agent waiting for customer)
@@ -658,7 +664,10 @@ export async function closeByBot(tenantId: string, conversationId: string, chann
 export async function botIdleForTenant(tenantId: string): Promise<{ reminders: number; closes: number }> {
   let reminders = 0, closes = 0;
   const defaultOn = botIdleDefaultOn();
-  const rules = botIdleRules(parseBotIdleRow(await readDurableSetting(tenantId, BOT_IDLE_KEY)), defaultOn);
+  const botRaw = await readDurableSetting(tenantId, BOT_IDLE_KEY);
+  // Which idle messages go (close-messages.ts, 2026-12-09): without the reminder the close comes after both delays.
+  const mode = closeMessagesIn(botRaw);
+  const rules = Object.fromEntries(Object.entries(botIdleRules(parseBotIdleRow(botRaw), defaultOn)).map(([ch, r]) => [ch, botRuleUnder(r, mode)]));
   const channels = Object.keys(rules);
   if (!channels.length) return { reminders, closes };
   const longest = Math.max(MARKED_END_CLOSE_MINUTES, ...channels.flatMap((c) => [rules[c].reminderDelayMinutes, rules[c].autoCloseDelayMinutes]));

@@ -1524,3 +1524,4 @@ export {
   type V3TurnStage,
   type V3SideEffect,
 } from "./lib/v3-turn";
+export { CLOSE_MESSAGES, closeMessagesOf, closeMessagesIn, sendsReminder, sendsClosing, botRuleUnder, type CloseMessages } from "./lib/close-messages";

@@ -255,11 +255,12 @@ export function botIdleView(row: StoredRow, defaultOn: boolean, lang: BotIdleLan
 }
 
 /** The row after a save of one group or both. Everything else in the row stays as it was. */
-export function botIdleWithGroups(raw: string | null | undefined, groups: Partial<Record<BotIdleGroup, BotIdleGroupValues>>): string {
+export function botIdleWithGroups(raw: string | null | undefined, groups: Partial<Record<BotIdleGroup, BotIdleGroupValues>>, closeMessages?: "both" | "closing_only" | "none"): string {
   const row = parseBotIdleRow(raw);
   const next: Partial<Record<BotIdleGroup, BotIdleGroupValues>> = { ...row.groups };
   for (const g of BOT_IDLE_GROUPS) if (groups[g]) next[g] = groups[g];
-  return JSON.stringify({ ...row.raw, groups: next });
+  // Which idle messages are sent (close-messages.ts), kept on the same row; absent: unchanged.
+  return JSON.stringify({ ...row.raw, groups: next, ...(closeMessages ? { closeMessages } : {}) });
 }
 
 /**

@@ -5,6 +5,7 @@ import { requireVisibleConversation } from "../lib/require-visible-conversation"
 import { contactTagRefs, conversationTagRefs, parseTagIds, setConversationTag } from "../services/tag.service";
 import { sendTagError } from "../lib/tag-http";
 import * as conversationService from "../services/conversation.service";
+import { sendCloseSurvey, type SurveyOutcome } from "../services/close-survey.service";
 import { getIO } from "../lib/socket";
 import { unreadStates } from "../lib/unread-state";
 import { parseChannelList } from "../lib/channel-filter";
@@ -495,8 +496,17 @@ router.post("/:id/imported-reply", canReply, async (req: Request, res: Response)
 
 router.post("/:id/close", async (req: Request, res: Response) => {
   try {
+    // { sendSurvey: true } (2026-12-09): the business's satisfaction survey goes first, when it is on and the
+    // customer can be written to; the close happens either way and says what became of the survey.
+    const wantsSurvey = req.body?.sendSurvey === true;
+    const exists = wantsSurvey ? await prisma.conversation.findFirst({ where: { id: req.params.id as string, tenantId: req.tenantId! }, select: { id: true } }) : null;
+    let survey: SurveyOutcome | null = null;
+    if (wantsSurvey && exists) {
+      survey = await sendCloseSurvey(req.tenantId!, exists.id, { email: (req.user as any)?.email ?? null }, (() => { try { return getIO(); } catch { return undefined; } })())
+        .catch((err: any) => { console.warn(`[close] survey not sent conv=${exists.id}: ${err?.message}`); return { surveySent: false } as SurveyOutcome; });
+    }
     const conversation = await conversationService.close(req.tenantId!, req.params.id as string);
-    res.json({ data: conversation });
+    res.json({ data: survey ? { ...conversation, ...survey } : conversation });
 
     // Non-blocking: generate AI summary after response is sent
     generateAndSaveSummary(req.tenantId!, conversation.id, req.headers.authorization).catch(err => {

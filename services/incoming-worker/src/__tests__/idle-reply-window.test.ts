@@ -134,6 +134,37 @@ describe("settings", () => {
   });
 });
 
+describe("★ which idle messages go (closeMessages, 2026-12-09)", () => {
+  it("closing_only: no reminder (nor the template), the closing message at the close", async () => {
+    H.config = { ...H.config, closeMessages: "closing_only" };
+    H.convs = [conv("WHATSAPP", 2 * HOUR)];
+    H.lastInbound = ago(1 * HOUR);
+    expect(await idleAutomationForTenant("T")).toEqual({ reminders: 0, closes: 0, skippedOutsideWindow: 0 });
+    expect([H.queued, H.created, H.updates]).toEqual([[], [], []]);
+    H.convs = [conv("WHATSAPP", 50 * HOUR)];
+    await idleAutomationForTenant("T");
+    expect(H.queued).toEqual([expect.objectContaining({ body: "Closing this chat." })]);
+    expect(H.updates.find((u) => u.status === "CLOSED")).toBeTruthy();
+  });
+  it("none: no reminder, no closing message; the conversation still closes on time", async () => {
+    H.config = { ...H.config, closeMessages: "none" };
+    H.convs = [conv("WHATSAPP", 2 * HOUR)];
+    H.lastInbound = ago(1 * HOUR);
+    await idleAutomationForTenant("T");
+    expect(H.queued).toEqual([]);
+    H.convs = [conv("WHATSAPP", 50 * HOUR)];
+    expect((await idleAutomationForTenant("T")).closes).toBe(1);
+    expect(H.queued).toEqual([]);
+    expect(H.created.filter((m) => m.messageType !== "system")).toEqual([]);
+  });
+  it("both, or anything unknown: as before", async () => {
+    H.config = { ...H.config, closeMessages: "weird" };
+    H.convs = [conv("WHATSAPP", 2 * HOUR)];
+    H.lastInbound = ago(1 * HOUR);
+    expect((await idleAutomationForTenant("T")).reminders).toBe(1);
+  });
+});
+
 describe("★ past WhatsApp's window, the approved follow-up template (B9, 2026-10-13)", () => {
   const tpl = (over: any) => ({ id: "t", tenantId: "T", name: "gotcha_followup", status: "APPROVED", isActive: true, channel: "WHATSAPP", channelAccountId: "ca1", language: "he",
     body: "היי {{1}}, לא שמענו ממך.", variables: [{ key: "1", sample: "דנה" }], ...over });
