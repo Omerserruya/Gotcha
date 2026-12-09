@@ -56,6 +56,7 @@ import { generateResponse, getDefaultModel } from "../ai.service";
 import { isPersonOutbound } from "../conversation-history.service";
 import { learnAnswer, GapAnswerError } from "../knowledge-gap-answer.service";
 import { findExistingKnowledge } from "../historical-intelligence/candidate-index";
+import { closeQuestionsAnsweredBy, reopenQuestionsOf } from "./close-unanswered";
 import { deleteByDocumentId } from "../qdrant.service";
 import { maskPersonal } from "../reply-engine/v3/engine";
 import { setLearningRunner, type LearningRunArgs, type LearningOutcome } from "./learning-port";
@@ -383,7 +384,7 @@ interface Cluster {
   agentId: string | null;
 }
 
-interface PassResult { conversations: number; items: number; duplicates: number; conflicts: LearnedConflict[] }
+interface PassResult { conversations: number; items: number; duplicates: number; conflicts: LearnedConflict[]; closedQuestions?: number }
 
 async function auditLearned(tenantId: string, runId: string, targetType: string, targetId: string, metadata: Record<string, unknown>) {
   await writeAudit({ tenantId, actorType: "ai", actorId: `daily_learning:${runId}`, action: AuditAction.LEARNING_ITEM_LEARNED, targetType, targetId, metadata: { runId, ...metadata } });
@@ -433,6 +434,7 @@ export async function runLearningPass(args: LearningRunArgs & { runId: string; l
 
   // 2. Write what is new, within the caps.
   const rulesToday = new Map(already.rulesByAgent);
+  const learnedDocs: string[] = [];
   for (const c of clusters.values()) {
     if (result.items >= room) break;
     if (c.kind === "knowledge") {
@@ -470,6 +472,7 @@ export async function runLearningPass(args: LearningRunArgs & { runId: string; l
         throw err;
       }
       result.items++;
+      learnedDocs.push(documentId);
       await auditLearned(tenantId, runId, "knowledge_document", documentId, { kind: "knowledge", knowledgeBaseId, conversationIds: c.conversationIds });
     } else {
       if (!c.agentId) continue;
@@ -488,6 +491,14 @@ export async function runLearningPass(args: LearningRunArgs & { runId: string; l
       rulesToday.set(agent.id, (rulesToday.get(agent.id) ?? 0) + 1);
       result.items++;
       await auditLearned(tenantId, runId, "ai_agent_rule", `${agent.id}:${ruleHash(c.text)}`, { kind: "rule", aiAgentId: agent.id, text: c.text, conversationIds: c.conversationIds });
+    }
+  }
+  // 3. The unanswered questions what was learnt answers are closed (close-unanswered.ts). Never fails the pass.
+  if (learnedDocs.length) {
+    try {
+      result.closedQuestions = await closeQuestionsAnsweredBy(tenantId, learnedDocs, { runId });
+    } catch (err: any) {
+      console.warn(`[daily-learning] closing unanswered questions failed tenant=${tenantId}: ${err?.message ?? err}`);
     }
   }
   return result;
@@ -578,6 +589,8 @@ async function removeLearnedDocument(tenantId: string, documentId: string, userI
     select: { id: true, metadata: true },
   });
   if (!doc) return 0;
+  // The questions it closed open again (close-unanswered.ts), before the document and its record go.
+  await reopenQuestionsOf(tenantId, doc.metadata).catch(() => 0);
   await deleteByDocumentId(doc.id);
   await prisma.knowledgeDocument.deleteMany({ where: { id: doc.id, tenantId } });
   const meta = (doc.metadata ?? {}) as Record<string, unknown>;
