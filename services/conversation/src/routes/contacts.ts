@@ -163,7 +163,7 @@ router.post("/initiate-conversation", requirePermissionOrRole("conversation:mess
   try {
     const user = req.user as any;
     const out = await startOutbound(req.tenantId!, { userId: user.userId, email: user.email, isInternal: user.isInternal, support: user.support }, (req.body ?? {}) as StartInput);
-    res.status(out.replayed ? 200 : 201).json({ data: { conversation: out.conversation, message: out.message }, ...(out.replayed ? { replayed: true } : {}) });
+    res.status(out.replayed ? 200 : 201).json({ data: { conversation: out.conversation, message: out.message, ...(out.warning ? { warning: out.warning } : {}) }, ...(out.replayed ? { replayed: true } : {}) });
   } catch (err) {
     sendOutboundError(res, err, "Failed to initiate conversation");
   }

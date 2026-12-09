@@ -76,10 +76,29 @@ export async function emailHtmlFor(input: EmailHtmlInput): Promise<string | null
 
   return renderEmailTemplate(template, {
     contentHtml: textToEmailHtml(input.text),
-    agentName: input.thread?.senderName ?? account.tenant?.name ?? null,
+    agentName: await agentNameFor(account.tenantId, input.thread?.senderName, account.tenant?.name ?? null),
     businessName: account.tenant?.name ?? null,
     customerName,
   });
+}
+
+const LOOKS_LIKE_EMAIL = /@/;
+
+/**
+ * {{agent_name}} (2026-12-09): never a staff member's email address. A person's sends carry their sign-in
+ * email as the sender (inbox reply, outbound start), so an email is resolved to that member's display name
+ * in this workspace; unknown, nameless or unreadable falls back to the business name. A name that is not
+ * an email (the AI's, an automation's) is used as it is.
+ */
+export async function agentNameFor(tenantId: string, sender: string | null | undefined, businessName: string | null): Promise<string | null> {
+  const raw = String(sender ?? "").trim();
+  if (!raw) return businessName;
+  if (!LOOKS_LIKE_EMAIL.test(raw)) return raw;
+  const user = await prisma.user
+    .findFirst({ where: { tenantId, email: { equals: raw, mode: "insensitive" } }, select: { name: true } })
+    .catch(() => null);
+  const name = String(user?.name ?? "").trim();
+  return name && !LOOKS_LIKE_EMAIL.test(name) ? name : businessName;
 }
 
 /** Wrap an email adapter so its text sends carry the channel's template. */

@@ -15,7 +15,7 @@ import request from "supertest";
 const HOUR = 60 * 60 * 1000;
 const H = vi.hoisted(() => ({
   contacts: [] as any[], accounts: [] as any[], templates: [] as any[], conversations: [] as any[], messages: [] as any[],
-  jobs: [] as any[], audits: [] as any[], takeovers: [] as any[], lastInbound: new Map<string, Date | null>(), redis: new Map<string, string>(),
+  jobs: [] as any[], audits: [] as any[], takeovers: [] as any[], lastInbound: new Map<string, Date | null>(), redis: new Map<string, string>(), health: {} as Record<string, any>,
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -46,6 +46,7 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       del: async (k: string) => { H.redis.delete(k); return 1; },
     }),
     outgoingMessageQueue: { add: async (_n: string, data: any) => { H.jobs.push(data); } },
+    numberHealthFor: async (_t: string, acc: any) => { const h = H.health?.[acc.id]; return actual.numberHealth(h?.state ?? "unknown", h?.paymentIssue ?? false, h?.codes ?? []); },
     prisma: {
       contact: {
         findFirst: async (a: any) => H.contacts.find((c) => match(c, a.where)) ?? null,
@@ -87,7 +88,7 @@ const post = (body: any) => request(app).post("/api/contacts/initiate-conversati
 
 beforeEach(() => {
   for (const k of ["contacts", "accounts", "templates", "conversations", "messages", "jobs", "audits", "takeovers"] as const) (H as any)[k] = [];
-  H.lastInbound.clear(); H.redis.clear();
+  H.lastInbound.clear(); H.redis.clear(); H.health = {};
   H.contacts.push(
     contact("k_wa", "WHATSAPP", "972521234567", { personId: "p1", phone: "+972521234567" }),
     contact("k_ig", "INSTAGRAM", "ig_77", { personId: "p1" }),
@@ -216,6 +217,50 @@ describe("★ starting a conversation", () => {
     expect(refused.status).toBe(409);
     const ok = await post({ contactId: "k_wa", channelAccountId: "wa1", messageType: "template", templateId: "tp1", requestId: "req_abcdefgh" });
     expect(ok.status).toBe(201);
+  });
+});
+
+describe("★ the number's health (2026-12-09)", () => {
+  it("Meta BLOCKED: every send refused with NUMBER_BLOCKED and the health, nothing written", async () => {
+    H.health.wa1 = { state: "blocked", paymentIssue: false, codes: [131031] };
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - 2 * HOUR));
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "hi" });
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "NUMBER_BLOCKED", health: { state: "blocked", codes: [131031], metaBlocked: true } });
+    expect([H.conversations, H.messages, H.jobs]).toEqual([[], [], []]);
+  });
+
+  it("a payment failure in the last day: a template is refused with PAYMENT_ISSUE; a free reply in the window goes with a warning", async () => {
+    H.health.wa1 = { state: "available", paymentIssue: true, codes: [] };
+    const t = await post({ contactId: "k_wa", channelAccountId: "wa1", messageType: "template", templateId: "tp1", variables: { 1: "דנה" } });
+    expect(t.status).toBe(409);
+    expect(t.body.code).toBe("PAYMENT_ISSUE");
+    expect(H.jobs).toEqual([]);
+    H.lastInbound.set("wa1:972521234567", new Date(Date.now() - 2 * HOUR));
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", body: "hi" });
+    expect(r.status).toBe(201);
+    expect(r.body.data.warning).toBe("PAYMENT_ISSUE");
+    expect(H.jobs).toHaveLength(1);
+  });
+
+  it("Meta LIMITED: the send goes with NUMBER_LIMITED; another number is not affected", async () => {
+    H.health.wa1 = { state: "limited", paymentIssue: false, codes: [] };
+    const r = await post({ contactId: "k_wa", channelAccountId: "wa1", messageType: "template", templateId: "tp1", variables: { 1: "x" } });
+    expect(r.status).toBe(201);
+    expect(r.body.data.warning).toBe("NUMBER_LIMITED");
+    H.lastInbound.set("wa2:972521234567", new Date(Date.now() - 2 * HOUR));
+    const ok = await post({ contactId: "k_wa", channelAccountId: "wa2", body: "hi" });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.warning).toBeUndefined();
+  });
+
+  it("reach shows each WhatsApp number's health; other channels carry none", async () => {
+    H.health.wa2 = { state: "blocked", paymentIssue: false, codes: [368] };
+    const res = await request(app).get("/api/contacts/k_wa/reach");
+    const rows = res.body.data as any[];
+    expect(rows.find((o) => o.channelAccountId === "wa1").health).toEqual({ state: "unknown", paymentIssue: false, codes: [], noCredit: false, metaWarning: false, metaBlocked: false });
+    expect(rows.find((o) => o.channelAccountId === "wa2").health).toEqual({ state: "blocked", paymentIssue: false, codes: [368], noCredit: false, metaWarning: false, metaBlocked: true });
+    expect(rows.find((o) => o.channel === "INSTAGRAM").health).toBeUndefined();
   });
 });
 
