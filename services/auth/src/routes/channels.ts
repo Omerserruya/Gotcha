@@ -1825,7 +1825,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
             connectedBy: userId,
             tokenExpiresAt,
             isActive: true,
-            platformMeta: { igLogin: true },
+            platformMeta: { igLogin: true, ...(igLoginUserId ? { metaUserId: igLoginUserId } : {}) },
           },
         });
       }

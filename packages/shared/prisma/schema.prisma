@@ -8619,3 +8619,27 @@ model ProductIndex {
   @@index([tenantId, storeKey])
   @@map("product_index")
 }
+
+/// A Meta data-deletion or deauthorize callback (2026-12-09, Meta deletion review item 1). Meta sends the app-scoped id
+/// of the person who removed the app: a business owner, never a customer. Not tenant-scoped (one person can have
+/// connected channels in several workspaces). The confirmation code is what Meta shows the person, and the public status
+/// page reads the request by it: status and counts only.
+model DataDeletionRequest {
+  id               String    @id @default(cuid())
+  confirmationCode String    @unique @map("confirmation_code")
+  /// deletion | deauthorize
+  kind             String
+  /// facebook | instagram: which app's secret signed the request
+  app              String
+  metaUserId       String    @map("meta_user_id")
+  /// received | completed | no_data | failed
+  status           String    @default("received")
+  channelsMatched  Int       @default(0) @map("channels_matched")
+  /// Counts and per-workspace outcome; no customer data.
+  detail           Json?
+  createdAt        DateTime  @default(now()) @map("created_at")
+  completedAt      DateTime? @map("completed_at")
+
+  @@index([metaUserId])
+  @@map("data_deletion_requests")
+}

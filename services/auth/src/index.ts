@@ -28,6 +28,7 @@ import realtimeRoutes from "./routes/realtime";
 import agentPresenceRoutes from "./routes/agent-presence";
 import { startNudgeWorker } from "./services/nudge-engine.service";
 import { startTenantUploadRetry } from "./services/gdpr.service";
+import { startMetaUserRemovalWorker } from "./services/meta-user-removal.service";
 import { startAirtableLeadSync } from "./services/airtable-lead-sync.service";
 import { startOnboardingDiscoverWorker } from "./services/onboarding-discover/queue";
 import { learnStages } from "./services/onboarding-discover/learn";
@@ -121,6 +122,7 @@ startMfaRequiredFlagSync();
 // Best-effort: a failure here must never stop the auth service from serving.
 startNudgeWorker().catch((err) => console.error("[auth] nudge worker start failed:", err?.message));
 startTenantUploadRetry();
+startMetaUserRemovalWorker();
 startAirtableLeadSync();
 startOnboardingDiscoverWorker(() => ({ learn: learnStages() }));
 
