@@ -23,6 +23,44 @@ import { appUrl } from '@/lib/base-path';
 
 let configPromise: Promise<oidc.Configuration> | undefined;
 
+/**
+ * The server's own calls to the provider (discovery, the code exchange, every
+ * refresh), sent to it on the internal network instead of the public name.
+ *
+ * ★★ A GATEWAY RESTART SIGNED PEOPLE OUT (prod, 09.12, 11:26Z). The refresh
+ *   went out through our own gateway to the public issuer. Authentik rotated
+ *   the refresh token, the gateway was recreated, and the answer carrying the
+ *   new one never came back: every later refresh presented the spent token,
+ *   which Authentik reads as a replay and answers by revoking the whole chain
+ *   (39 "Refresh token is revoked" in that window). A retry cannot help, the
+ *   retry IS the replay. So the call must not cross the gateway at all.
+ *
+ * ★ THE ISSUER STAYS PUBLIC. Authentik builds `issuer`, every endpoint and the
+ *   tokens' `iss` from the request's host and scheme. Called bare on the
+ *   internal name it answers with `http://authentik-server:9000/...`, and the
+ *   discovery check refuses it. With the public host and scheme as forwarded
+ *   headers (it trusts them from the docker ranges, compose
+ *   AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS) it answers with the public issuer;
+ *   measured on dev 2026-12-09, both ways.
+ * ★ Only the issuer's own origin is rerouted: the client never asks anything
+ *   else, and anything else goes where it was going.
+ * ★ The browser's URLs (authorize, end session) are built from the metadata,
+ *   which names the public host, so they are untouched.
+ */
+export function providerFetch(issuer: URL, internal: URL): oidc.CustomFetch {
+  return (url, options) => {
+    const target = new URL(url);
+    if (target.origin !== issuer.origin) return fetch(url, options as RequestInit);
+    const headers = new Headers(options.headers);
+    headers.set('x-forwarded-host', issuer.host);
+    headers.set('x-forwarded-proto', issuer.protocol.replace(/:$/, ''));
+    // The client's own options, which `fetch` takes as they are (its body
+    // type is narrower on paper than what `fetch` accepts).
+    const init = { ...options, headers } as RequestInit;
+    return fetch(`${internal.origin}${target.pathname}${target.search}`, init);
+  };
+}
+
 export function oidcConfiguration(): Promise<oidc.Configuration> {
   configPromise ??= (async () => {
     const env = serverEnv();
@@ -33,6 +71,14 @@ export function oidcConfiguration(): Promise<oidc.Configuration> {
       // A public client authenticates purely by PKCE; a confidential one posts
       // its secret. Which we are is a deployment decision, not a code one.
       env.OIDC_CLIENT_SECRET ? oidc.ClientSecretPost(env.OIDC_CLIENT_SECRET) : oidc.None(),
+      env.OIDC_INTERNAL_URL
+        ? {
+            [oidc.customFetch]: providerFetch(
+              new URL(env.OIDC_ISSUER),
+              new URL(env.OIDC_INTERNAL_URL),
+            ),
+          }
+        : undefined,
     );
   })();
   /*

@@ -113,6 +113,12 @@ const serverEnvSchema = z.object({
   /** Omitted for a public client; present for a confidential one. */
   OIDC_CLIENT_SECRET: z.string().min(1).optional(),
   OIDC_SCOPES: z.string().min(1).default('openid profile email offline_access'),
+  /**
+   * The provider on the internal network (`http://authentik-server:9000`).
+   * Set, the server's own calls to it go there and never cross the gateway
+   * (`providerFetch` in `src/auth/oidc.ts`); OIDC_ISSUER stays the public name.
+   */
+  OIDC_INTERNAL_URL: z.url().optional(),
   /** Absolute origin this app is reached at, used to build the redirect URI. */
   APP_ORIGIN: z.url(),
 
