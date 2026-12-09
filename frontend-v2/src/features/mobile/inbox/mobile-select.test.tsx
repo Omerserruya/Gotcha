@@ -52,7 +52,9 @@ import type { MobileTag } from '@/features/tags/tag';
 import { Link } from '@/i18n/navigation';
 
 import { MobileAddTag } from '../tags/MobileAddTag';
-import { MobileQueueMore } from './MobileQueueMore';
+import { Menu, MenuContent, MenuTrigger } from '@/design-system/primitives/overlay/Menu';
+
+import { MobileSelectDone, MobileSelectStart } from './MobileQueueMore';
 import { MobileRowPick } from './MobileRowPick';
 import { MobileSelectBar, type PickRow } from './MobileSelectBar';
 
@@ -72,7 +74,18 @@ const ROWS: PickRow[] = [
 const show = (role: string | null = 'ADMIN', tags: readonly MobileTag[] | null = [VIP, OLD]) =>
   render(
     <NextIntlClientProvider locale="he" messages={{ inbox, mobile, console: consoleWords }}>
-      <MobileQueueMore />
+      {/* The bar's one set of dots (the account menu) with the inbox's first item, and the done check. */}
+      <Menu>
+        <MenuTrigger asChild>
+          <button type="button" data-testid="mobile-account">
+            dots
+          </button>
+        </MenuTrigger>
+        <MenuContent>
+          <MobileSelectStart />
+        </MenuContent>
+      </Menu>
+      <MobileSelectDone />
       {tags ? <MobileAddTag tags={tags} /> : null}
       <MobileSelectBar rows={ROWS} meId="me" role={role} tags={tags} />
       <ul>
@@ -110,17 +123,18 @@ describe('★★ the dots: "בחירת שיחות", and a done check while selec
   it('opens select mode from the menu; the check ends it and lets the selection go', async () => {
     show();
     expect(screen.queryByTestId('mobile-selection')).toBeNull();
-    fireEvent.keyDown(screen.getByTestId('mobile-queue-more'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByTestId('mobile-account'), { key: 'Enter' });
     await act(async () => {
       fireEvent.click(await screen.findByTestId('mobile-select-start'));
     });
     expect(isSelecting()).toBe(true);
     expect(screen.getByTestId('mobile-selection-count')).toHaveTextContent('0 נבחרו');
+    expect(screen.getByTestId('mobile-select-done')).toBeInTheDocument();
     pick('c1');
     fireEvent.click(screen.getByTestId('mobile-select-done'));
     expect(isSelecting()).toBe(false);
     expect(currentSelection()).toEqual([]);
-    expect(screen.getByTestId('mobile-queue-more')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-select-done')).toBeNull();
   });
 });
 

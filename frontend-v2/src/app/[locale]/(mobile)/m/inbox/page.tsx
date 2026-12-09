@@ -21,7 +21,7 @@ import { MobileChannelFilter } from '@/features/mobile/inbox/MobileChannelFilter
 import { MobileConversationList } from '@/features/mobile/inbox/MobileConversationList';
 import { searchQuery } from '@/features/mobile/inbox/inbox-search';
 import { MobileInboxSearch } from '@/features/mobile/inbox/MobileInboxSearch';
-import { MobileQueueMore } from '@/features/mobile/inbox/MobileQueueMore';
+import { MobileSelectDone, MobileSelectStart } from '@/features/mobile/inbox/MobileQueueMore';
 import { MobileSelectBar } from '@/features/mobile/inbox/MobileSelectBar';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { loadConversationTags } from '@/features/tags/load-tags';
@@ -144,10 +144,11 @@ export default async function Page({
         actions={
           <>
             <MobileChannelFilter chips={chips} current={channels} names={names} keep={keepFilter} />
-            {/* Select mode (Omer, 2026-12-09, as the web's three dots). */}
-            <MobileQueueMore />
+            {/* Select mode (Omer, 2026-12-09): its done check, while selecting. */}
+            <MobileSelectDone />
           </>
         }
+        menuFirst={<MobileSelectStart />}
       />
       <div className={ui.scroll}>
         <MobileInboxSearch value={q} keep={keepSearch} placeholder={t('inbox.search')} />
