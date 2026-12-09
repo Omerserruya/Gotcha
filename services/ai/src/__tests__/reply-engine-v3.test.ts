@@ -2665,6 +2665,19 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
     expect(r.trace.cues.why).toContain("products:in_play");
   });
+  it("★ the add-to-cart cross-sell after the reply is not the last reply (2026-12-09, dev: its card became the product in play)", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [
+      { direction: "OUTBOUND", body: `כן - להיילייטר הנוזלי הקרמי Kiss me highlight: ${encodeURI(HL_URL)}`, createdAt: new Date(Date.now() - 60_000), metadata: { source: "ai_bot" } },
+      { direction: "OUTBOUND", body: "עוד מוצרים שיכולים להתאים לך:", createdAt: new Date(Date.now() - 30_000), metadata: { source: "ai_bot", crossSell: true } },
+      { direction: "OUTBOUND", body: `${SHIMMER.title} - 89.00 ILS ${encodeURI(SHIMMER.url)}`, messageType: "woo_product", createdAt: new Date(Date.now() - 30_000), metadata: { source: "ai_bot", complementaryFor: "1013" } },
+      { direction: "INBOUND", body: "מה מתאים לזה?", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "ממליצה על הסומק." })], { productTurn: vi.fn(async () => ({ staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) })), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 1013, name: HL_NAME, variations: [] } } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה מתאים לזה?" }, d);
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+  });
   it("two products in the bot's last reply: the one it linked last is in play", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.history = [

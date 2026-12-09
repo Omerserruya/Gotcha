@@ -450,7 +450,16 @@ export function pickCards(i: PickInput): CardPick {
   // "גופייה עם", where "גופייה כתפיות מתכווננות" named the Second Skin top).
   const insideWord = (x: { p: ShownProduct; pos: number }) => byWord.some((w) => w.p.ref !== x.p.ref && x.pos >= w.pos && x.pos < w.pos + String(w.word ?? "").length
     && tok(w.word).length > 2);
-  for (const x of byPair) if (!insideWord(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // A pair whose content word another product named in the same clause also carries is that product's mention
+  // (2026-12-09, dev: "או הגופייה עם הכתפיות המתכווננות" named the Second Skin tank, and "גופייה עם" carded Brush).
+  const pairWords = (x: { pos: number }) => tok(reply.slice(x.pos)).slice(0, 2).map((t) => t.w);
+  const namedElse = (x: { p: ShownProduct; pos: number }) => [...byWord, ...byPair, ...namedByHead(reply, pool)]
+    .filter((y) => y.p.ref !== x.p.ref && clauseAt(y.pos) === clauseAt(x.pos));
+  const sharedContent = (x: { p: ShownProduct; pos: number }) => {
+    const content = pairWords(x).map((w) => (PREFIX.includes(w[0]) && w.length > 3 ? w.slice(1) : w)).filter((w) => !GENERIC.has(w) && w.length >= 3);
+    return content.length > 0 && namedElse(x).some((y) => content.every((w) => tok(y.p.title).some((t) => same(t.w, w) || t.w === w)));
+  };
+  for (const x of byPair) if (!insideWord(x) && !sharedContent(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
