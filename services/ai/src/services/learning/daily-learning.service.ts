@@ -1,7 +1,12 @@
 /**
- * Daily learning (item 2): once a day per workspace, knowledge and rules are
- * learnt from what PEOPLE on the business's team answered customers, never
- * from what the AI said, each with its source trail and a one-click undo.
+ * Daily learning (item 2): once a day per workspace, knowledge is learnt from
+ * what PEOPLE on the business's team answered customers, never from what the
+ * AI said, each with its source trail and a one-click undo.
+ *
+ * Knowledge only (Omer 2026-12-09): learning never writes an employee's rules.
+ * The model is not asked for rules and a "rule" item it returns anyway is
+ * dropped, for the daily job and a Command Center run alike. Rules learnt
+ * before that stay readable and undoable.
  *
  * - On for every active workspace unless switched off: the durable setting
  *   "learning:enabled" (absent = on, only "false" is off; Omer 2026-12-07). DAILY_LEARNING_DISABLED=1 stops every run (the env kill
@@ -23,14 +28,12 @@
  *   same meaning is a duplicate; the same question with a DIFFERENT answer is a
  *   conflict, recorded on the run and never written, so nothing a person wrote
  *   is overwritten.
- * - Caps: 15 items per workspace per day; 2 rules per employee per day, and
- *   only while the employee has room under its rules cap (MAX_RULES of
- *   MAX_RULE_LEN, packages/shared guardrails.ts).
+ * - Caps: 15 items per workspace per day.
  * - Every run is recorded (durable "learning:runs", the last 60), every write
  *   and every undo is audited.
  *
- * No migration: documents carry their trail in metadata, a rule's trail is the
- * durable setting `agent:<id>:learnedRules`.
+ * No migration: documents carry their trail in metadata; a rule learnt before
+ * 2026-12-09 keeps its trail in the durable setting `agent:<id>:learnedRules`.
  */
 import { createHash, randomUUID } from "crypto";
 import { Queue } from "bullmq";
@@ -45,10 +48,7 @@ import {
   dayOf,
   REAL_CONVERSATION,
   notHiddenWhere,
-  normalizeGuardrails,
   readGuardrails,
-  MAX_RULES,
-  MAX_RULE_LEN,
   writeAudit,
   AuditAction,
 } from "@chatcenter/shared";
@@ -56,6 +56,7 @@ import { generateResponse, getDefaultModel } from "../ai.service";
 import { isPersonOutbound } from "../conversation-history.service";
 import { learnAnswer, GapAnswerError } from "../knowledge-gap-answer.service";
 import { findExistingKnowledge } from "../historical-intelligence/candidate-index";
+import { closeQuestionsAnsweredBy, reopenQuestionsOf } from "./close-unanswered";
 import { deleteByDocumentId } from "../qdrant.service";
 import { maskPersonal } from "../reply-engine/v3/engine";
 import { setLearningRunner, type LearningRunArgs, type LearningOutcome } from "./learning-port";
@@ -68,7 +69,6 @@ export const RUNS_KEY = "learning:runs";
 export const learnedRulesKey = (agentId: string) => `agent:${agentId}:learnedRules`;
 
 export const MAX_ITEMS_PER_DAY = 15;
-export const MAX_RULES_PER_EMPLOYEE_PER_DAY = 2;
 export const MAX_RUNS_KEPT = 60;
 export const MAX_CONFLICTS_PER_RUN = 20;
 /** Model calls per run: one per conversation, bounded. */
@@ -118,9 +118,9 @@ export interface LearnedRuleRow {
 }
 
 export interface ExtractedItem {
-  kind: "knowledge" | "rule";
+  kind: "knowledge";
   question: string;
-  /** knowledge: the answer; rule: the rule's text. */
+  /** The answer. */
   text: string;
   /** Real message ids, every one a person's. */
   evidenceMessageIds: string[];
@@ -224,8 +224,8 @@ export function refusalOf(text: string): "price" | "stock" | "order" | null {
 
 const SYSTEM = [
   "You read one customer conversation of a business. Lines are numbered and labelled Customer, Team (a PERSON on the business's team) or AI (the business's AI employee).",
-  "Find what the TEAM taught in its own words that would answer a future customer the same way: lasting facts about the business (knowledge) or a standing instruction for how to handle a kind of request (rule).",
-  'Return JSON only: {"items": [{"kind": "knowledge" | "rule", "question": the general customer question it answers (for a rule: the situation), "answer": the answer (knowledge only), "rule": the instruction, an imperative under 280 characters (rule only), "evidenceMessageIds": the numbers of the Team lines it comes from}]}.',
+  "Find what the TEAM taught in its own words that would answer a future customer the same way: lasting facts about the business.",
+  'Return JSON only: {"items": [{"question": the general customer question it answers, "answer": the answer, "evidenceMessageIds": the numbers of the Team lines it comes from}]}.',
   "Use ONLY Team lines. Never learn from AI lines or from what the customer said.",
   "Never include a price or an amount of money, stock or availability, a fact about one order (its status, a delivery date, a tracking number), or anyone's personal data (a name, a phone, an email, an address).",
   "Write each item general and reusable, in the conversation's language. Return {\"items\": []} when nothing qualifies, and at most 3 items.",
@@ -254,7 +254,8 @@ export function numberedTranscript(messages: TranscriptMessage[]): { text: strin
 /**
  * The model's JSON to items: unusable output is no items (never a guess); an
  * item is kept only when every line it cites is a person's message, and it is
- * refused when it carries a price, stock or an order fact.
+ * refused when it carries a price, stock or an order fact. Knowledge only: an
+ * item marked as a rule (or as anything else) is dropped, always.
  */
 export function parseExtraction(raw: string, byRef: Map<string, TranscriptMessage>): ExtractedItem[] {
   let o: any;
@@ -263,15 +264,13 @@ export function parseExtraction(raw: string, byRef: Map<string, TranscriptMessag
   const out: ExtractedItem[] = [];
   for (const it of list.slice(0, 5)) {
     if (!it || typeof it !== "object") continue;
-    const kind = it.kind === "knowledge" || it.kind === "rule" ? it.kind : null;
-    if (!kind) continue;
+    // The prompt no longer names a kind; an absent kind is knowledge, any other kind is dropped.
+    if (it.kind !== undefined && it.kind !== "knowledge") continue;
     const question = typeof it.question === "string" ? it.question.trim() : "";
-    const text = String((kind === "knowledge" ? it.answer : it.rule) ?? "").trim();
-    if (!text || (kind === "knowledge" && !question)) continue;
+    const text = String(it.answer ?? "").trim();
+    if (!text || !question) continue;
     if (question.length > MAX_QUESTION) continue;
-    if (kind === "knowledge" && text.length > MAX_ANSWER) continue;
-    // A rule over the employee's rule length is refused, never cut.
-    if (kind === "rule" && text.length > MAX_RULE_LEN) continue;
+    if (text.length > MAX_ANSWER) continue;
     const refs: string[] = Array.isArray(it.evidenceMessageIds) ? it.evidenceMessageIds.map((r: unknown) => String(r).replace(/^#/, "").trim()) : [];
     if (!refs.length) continue;
     const cited = refs.map((r) => byRef.get(r));
@@ -279,7 +278,7 @@ export function parseExtraction(raw: string, byRef: Map<string, TranscriptMessag
     if (cited.some((m) => !m || m.direction !== "OUTBOUND" || !isPersonOutbound(m as any))) continue;
     // Judged after masking: a phone is masked, never mistaken for an order number.
     if (refusalOf(maskStored(`${question}\n${text}`))) continue;
-    out.push({ kind, question, text, evidenceMessageIds: [...new Set(cited.map((m) => m!.id))] });
+    out.push({ kind: "knowledge", question, text, evidenceMessageIds: [...new Set(cited.map((m) => m!.id))] });
   }
   return out;
 }
@@ -357,44 +356,32 @@ export async function againstExistingKnowledge(tenantId: string, question: strin
   return "new";
 }
 
-/** Items already learnt on a workspace day: knowledge documents and rule rows. */
-async function learnedOnDay(tenantId: string, day: string, tz: string): Promise<{ total: number; rulesByAgent: Map<string, number> }> {
-  const docs = await prisma.knowledgeDocument.count({
+/** Knowledge documents already learnt on a workspace day. */
+async function learnedOnDay(tenantId: string, day: string): Promise<number> {
+  return prisma.knowledgeDocument.count({
     where: { tenantId, AND: [{ metadata: { path: ["origin"], equals: ORIGIN } }, { metadata: { path: ["learnedOn"], equals: day } }] },
   });
-  const rulesByAgent = new Map<string, number>();
-  let rules = 0;
-  const agents = await prisma.aIAgent.findMany({ where: { tenantId }, select: { id: true } });
-  for (const a of agents) {
-    const n = (await readLearnedRules(tenantId, a.id)).filter((r) => r?.at && dayOf(new Date(r.at), tz) === day).length;
-    if (n) rulesByAgent.set(a.id, n);
-    rules += n;
-  }
-  return { total: docs + rules, rulesByAgent };
 }
 
 // ─── The pass ───────────────────────────────────────────────
 
 interface Cluster {
-  kind: "knowledge" | "rule";
   question: string;
   text: string;
   conversationIds: string[];
-  agentId: string | null;
 }
 
-interface PassResult { conversations: number; items: number; duplicates: number; conflicts: LearnedConflict[] }
+interface PassResult { conversations: number; items: number; duplicates: number; conflicts: LearnedConflict[]; closedQuestions?: number }
 
 async function auditLearned(tenantId: string, runId: string, targetType: string, targetId: string, metadata: Record<string, unknown>) {
   await writeAudit({ tenantId, actorType: "ai", actorId: `daily_learning:${runId}`, action: AuditAction.LEARNING_ITEM_LEARNED, targetType, targetId, metadata: { runId, ...metadata } });
 }
 
 export async function runLearningPass(args: LearningRunArgs & { runId: string; learnedOn: string; tz: string }): Promise<PassResult> {
-  const { tenantId, runId, learnedOn, tz } = args;
+  const { tenantId, runId, learnedOn } = args;
   const result: PassResult = { conversations: 0, items: 0, duplicates: 0, conflicts: [] };
 
-  const already = await learnedOnDay(tenantId, learnedOn, tz);
-  const room = MAX_ITEMS_PER_DAY - already.total;
+  const room = MAX_ITEMS_PER_DAY - (await learnedOnDay(tenantId, learnedOn));
   if (room <= 0) return result;
 
   // 1. One call per conversation a person answered in.
@@ -419,75 +406,65 @@ export async function runLearningPass(args: LearningRunArgs & { runId: string; l
     for (const it of items) {
       const question = maskStored(it.question, [conv.customerName]);
       const text = maskStored(it.text, [conv.customerName]);
-      // 3. The batch layer: one item per question (a rule: per its text).
-      const key = `${it.kind}:${normaliseText(it.kind === "knowledge" ? question : text)}`;
+      // 3. The batch layer: one item per question.
+      const key = normaliseText(question);
       const prior = clusters.get(key);
       if (prior) {
         result.duplicates++;
         if (!prior.conversationIds.includes(conv.id)) prior.conversationIds.push(conv.id);
         continue;
       }
-      clusters.set(key, { kind: it.kind, question, text, conversationIds: [conv.id], agentId: conv.assignedAiAgentId ?? null });
+      clusters.set(key, { question, text, conversationIds: [conv.id] });
     }
   }
 
   // 2. Write what is new, within the caps.
-  const rulesToday = new Map(already.rulesByAgent);
+  const learnedDocs: string[] = [];
   for (const c of clusters.values()) {
     if (result.items >= room) break;
-    if (c.kind === "knowledge") {
-      const dedupeKey = dedupeKeyOf(c.question, c.text);
-      // (i) exact
-      const exact = await prisma.knowledgeDocument.findFirst({ where: { tenantId, metadata: { path: ["dedupeKey"], equals: dedupeKey } }, select: { id: true } });
-      if (exact) { result.duplicates++; continue; }
-      // (ii) meaning
-      const existing = await againstExistingKnowledge(tenantId, c.question, c.text);
-      if (existing !== "new" && "duplicate" in existing) { result.duplicates++; continue; }
-      if (existing !== "new" && "conflict" in existing) {
-        result.conflicts.push({ question: c.question, newAnswer: c.text, ...existing.conflict, conversationIds: c.conversationIds });
+    const dedupeKey = dedupeKeyOf(c.question, c.text);
+    // (i) exact
+    const exact = await prisma.knowledgeDocument.findFirst({ where: { tenantId, metadata: { path: ["dedupeKey"], equals: dedupeKey } }, select: { id: true } });
+    if (exact) { result.duplicates++; continue; }
+    // (ii) meaning
+    const existing = await againstExistingKnowledge(tenantId, c.question, c.text);
+    if (existing !== "new" && "duplicate" in existing) { result.duplicates++; continue; }
+    if (existing !== "new" && "conflict" in existing) {
+      result.conflicts.push({ question: c.question, newAnswer: c.text, ...existing.conflict, conversationIds: c.conversationIds });
+      continue;
+    }
+    let documentId: string;
+    let knowledgeBaseId: string;
+    try {
+      ({ documentId, knowledgeBaseId } = await learnAnswer({
+        tenantId,
+        question: c.question,
+        answer: c.text,
+        dedupeKey,
+        metadata: { origin: ORIGIN, learnedOn, runId, conversationIds: c.conversationIds },
+      }));
+    } catch (err: any) {
+      // Knowledge the AI cannot retrieve is not learnt: the unembedded document goes.
+      if (err instanceof GapAnswerError) {
+        const left = await prisma.knowledgeDocument.findFirst({ where: { tenantId, metadata: { path: ["dedupeKey"], equals: dedupeKey } }, select: { id: true } });
+        if (left) {
+          await deleteByDocumentId(left.id).catch(() => undefined);
+          await prisma.knowledgeDocument.deleteMany({ where: { id: left.id, tenantId } });
+        }
         continue;
       }
-      let documentId: string;
-      let knowledgeBaseId: string;
-      try {
-        ({ documentId, knowledgeBaseId } = await learnAnswer({
-          tenantId,
-          question: c.question,
-          answer: c.text,
-          dedupeKey,
-          metadata: { origin: ORIGIN, learnedOn, runId, conversationIds: c.conversationIds },
-        }));
-      } catch (err: any) {
-        // Knowledge the AI cannot retrieve is not learnt: the unembedded document goes.
-        if (err instanceof GapAnswerError) {
-          const left = await prisma.knowledgeDocument.findFirst({ where: { tenantId, metadata: { path: ["dedupeKey"], equals: dedupeKey } }, select: { id: true } });
-          if (left) {
-            await deleteByDocumentId(left.id).catch(() => undefined);
-            await prisma.knowledgeDocument.deleteMany({ where: { id: left.id, tenantId } });
-          }
-          continue;
-        }
-        throw err;
-      }
-      result.items++;
-      await auditLearned(tenantId, runId, "knowledge_document", documentId, { kind: "knowledge", knowledgeBaseId, conversationIds: c.conversationIds });
-    } else {
-      if (!c.agentId) continue;
-      if ((rulesToday.get(c.agentId) ?? 0) >= MAX_RULES_PER_EMPLOYEE_PER_DAY) continue;
-      const agent = await prisma.aIAgent.findFirst({ where: { id: c.agentId, tenantId }, select: { id: true, customGuardrails: true } });
-      if (!agent) continue;
-      const current = readGuardrails(agent.customGuardrails);
-      if (current.some((r) => normaliseText(r) === normaliseText(c.text))) { result.duplicates++; continue; }
-      if (current.length >= MAX_RULES) continue;
-      let rules: string[];
-      try { rules = normalizeGuardrails([...current, c.text]); } catch { continue; }
-      await prisma.aIAgent.updateMany({ where: { id: agent.id, tenantId }, data: { customGuardrails: rules } });
-      const row: LearnedRuleRow = { text: c.text, conversationIds: c.conversationIds, at: new Date().toISOString(), runId };
-      const rows = await readLearnedRules(tenantId, agent.id);
-      await writeDurableSetting(tenantId, learnedRulesKey(agent.id), JSON.stringify([...rows, row]));
-      rulesToday.set(agent.id, (rulesToday.get(agent.id) ?? 0) + 1);
-      result.items++;
-      await auditLearned(tenantId, runId, "ai_agent_rule", `${agent.id}:${ruleHash(c.text)}`, { kind: "rule", aiAgentId: agent.id, text: c.text, conversationIds: c.conversationIds });
+      throw err;
+    }
+    result.items++;
+    learnedDocs.push(documentId);
+    await auditLearned(tenantId, runId, "knowledge_document", documentId, { kind: "knowledge", knowledgeBaseId, conversationIds: c.conversationIds });
+  }
+  // 3. The unanswered questions what was learnt answers are closed (close-unanswered.ts). Never fails the pass.
+  if (learnedDocs.length) {
+    try {
+      result.closedQuestions = await closeQuestionsAnsweredBy(tenantId, learnedDocs, { runId });
+    } catch (err: any) {
+      console.warn(`[daily-learning] closing unanswered questions failed tenant=${tenantId}: ${err?.message ?? err}`);
     }
   }
   return result;
@@ -578,6 +555,8 @@ async function removeLearnedDocument(tenantId: string, documentId: string, userI
     select: { id: true, metadata: true },
   });
   if (!doc) return 0;
+  // The questions it closed open again (close-unanswered.ts), before the document and its record go.
+  await reopenQuestionsOf(tenantId, doc.metadata).catch(() => 0);
   await deleteByDocumentId(doc.id);
   await prisma.knowledgeDocument.deleteMany({ where: { id: doc.id, tenantId } });
   const meta = (doc.metadata ?? {}) as Record<string, unknown>;

@@ -15,11 +15,13 @@
 import {
   prisma,
   withCrossTenantAccess,
+  withHistoricalRecords,
   getInternalServiceKey,
   writeAudit,
   AuditAction,
 } from "@chatcenter/shared";
 import { eraseUserIdentity } from "./invitation.service";
+import { enqueueUploadRetry, startUploadPurgeRetryWorker } from "./upload-purge-retry.service";
 import { ERASED_EXPLICITLY } from "./tenant-erasure-tables";
 import { hasOpenCheckout } from "./billing-checkout";
 
@@ -281,7 +283,7 @@ export const PURGE_BATCH = 500;
  * batches. Never throws. `left` holds the names of every batch that did not
  * fully go, so the caller can report exactly those.
  */
-async function purgeUploads(files: string[]): Promise<{ ok: boolean; removed: number; missing: number; left: string[] }> {
+export async function purgeUploads(files: string[]): Promise<{ ok: boolean; removed: number; missing: number; left: string[] }> {
   let removed = 0;
   let missing = 0;
   const left: string[] = [];
@@ -367,17 +369,19 @@ export async function eraseTenant(
     }).then((t) => t?._count ?? {}),
     providerLeftovers(tenantId),
   ]);
-  const media = await Promise.all([
+  // Imported history too (2026-12-09): the live-by-default filter hid the files named only by imported messages and
+  // conversations, and they stayed on disk after their rows were deleted.
+  const media = await withHistoricalRecords(() => Promise.all([
     prisma.message.findMany({ where: { tenantId, mediaUrl: { not: null } }, select: { mediaUrl: true } }),
     prisma.scheduledMessage.findMany({ where: { tenantId, mediaUrl: { not: null } }, select: { mediaUrl: true } }),
-  ]);
+  ]));
   // Every other stored file the workspace names (data-retention-policy, the
   // gap closed 2026-11-15): a broadcast's header media, the avatars, and the
   // web chat's logo and cover, which live in the channel's settings JSON.
   const [broadcasts, contacts, conversations, channels] = await Promise.all([
     prisma.broadcast.findMany({ where: { tenantId, headerMediaUrl: { not: null } }, select: { headerMediaUrl: true } }),
     prisma.contact.findMany({ where: { tenantId, avatarUrl: { not: null } }, select: { avatarUrl: true } }),
-    prisma.conversation.findMany({ where: { tenantId, customerAvatarUrl: { not: null } }, select: { customerAvatarUrl: true } }),
+    withHistoricalRecords(() => prisma.conversation.findMany({ where: { tenantId, customerAvatarUrl: { not: null } }, select: { customerAvatarUrl: true } })),
     prisma.channelAccount.findMany({ where: { tenantId }, select: { credentials: true } }),
   ]);
   const named = [
@@ -492,8 +496,11 @@ export async function eraseTenant(
   //    deleted organization. On failure the names are logged so they can be
   //    removed by hand, and the response says so.
   const uploads = await purgeUploads(uploadFiles);
+  let uploadsRetryQueued = false;
   if (!uploads.ok) {
     console.error(`[gdpr] uploads NOT removed for deleted tenant ${tenantId}: ${JSON.stringify(uploads.left)}`);
+    // Retried in the background (upload-purge-retry.service), only the names left.
+    uploadsRetryQueued = await enqueueUploadRetry(tenantId, uploads.left);
   }
 
   return {
@@ -508,6 +515,10 @@ export async function eraseTenant(
     uploadsRemoved: uploads.ok,
     uploadFiles: uploadFiles.length,
     uploadsLeftBehind: uploads.left,
+    uploadsRetryQueued,
     providerLeftovers: leftovers,
   };
 }
+
+/** The failed-purge retries run here, with the same purge call (auth index.ts starts it). */
+export function startTenantUploadRetry(): void { startUploadPurgeRetryWorker(purgeUploads); }

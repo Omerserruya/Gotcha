@@ -5,6 +5,7 @@ import { assertSameOrigin } from '@/api/client/csrf';
 import { realtimeTicketSchema } from '@/api/contracts/presence';
 import { realtimeEndpoints } from '@/api/endpoints/registry';
 import { serverApi } from '@/api/client/server-api';
+import { activeSession } from '@/auth/session-store';
 import { logger } from '@/observability/logger';
 import { refuseOnCredentialSurface } from '@/api/client/credential-surface';
 import { isSupportEnded } from '@/support/support-codes';
@@ -42,6 +43,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const originError = assertSameOrigin(request);
   if (originError) return originError;
 
+  /*
+   * ★★ SIGNED OUT IS NOT "UNAVAILABLE" (prod, 09.12). A tab whose session had
+   *   ended asked for a ticket every 30 seconds for good: the renewal here
+   *   failed, the platform was called with no token, refused it, and this
+   *   answered 502 - which the socket reads as a blip and retries. Renewed
+   *   first (`activeSession` refreshes where the cookie can be kept, as a
+   *   page request does); no session, a 401 the socket stops on, and the
+   *   platform is not called.
+   */
+  const session = await activeSession();
+  if (!session) {
+    logger.info('realtime.ticket_signed_out', { platform: false });
+    return signedOut();
+  }
+
   try {
     /*
      * ★★ ENVELOPED: the platform answers `{ data: { ticket, expiresInSeconds } }`
@@ -72,7 +88,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       response.cookies.delete({ name: SUPPORT_COOKIE, path: '/' });
       return response;
     }
+    // The platform refusing the token we just renewed: over, as above.
+    if (isApiError(cause) && cause.status === 401) {
+      logger.info('realtime.ticket_signed_out', { platform: true });
+      return signedOut();
+    }
     logger.warn('realtime.ticket_failed', { cause });
     return NextResponse.json({ error: 'ticket_unavailable' }, { status: 502 });
   }
+}
+
+/** The socket's cue to stop asking: the page, renewed or sent to sign in, decides what next. */
+function signedOut(): NextResponse {
+  return NextResponse.json(
+    { error: 'signed_out' },
+    { status: 401, headers: { 'cache-control': 'no-store, private' } },
+  );
 }

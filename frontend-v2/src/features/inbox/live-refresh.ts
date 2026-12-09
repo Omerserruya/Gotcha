@@ -22,7 +22,24 @@
  *   held    something on screen was built from the rows as they were (an
  *           open menu: its items were planned from the row it was opened
  *           on). Re-checked each window; read when it closes.
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * ★★ PARTIAL OR FULL (prod 09.12)
+ * ════════════════════════════════════════════════════════════════════════════
+ * A full read re-renders the whole route - about 20 reads, the layout's
+ * included - and a burst of them drew a 429 on `/auth/me`. So an event asks
+ * for a PARTIAL read (the list and the open conversation; `InboxLive`), and
+ * only what a partial cannot vouch for asks for a full one:
+ *
+ *   a reconnect    frames sent while the socket was down are gone, and so
+ *                  may be anything the partial carries.
+ *   shown again    a tab that was hidden while events arrived.
+ *   `poke('full')` an event about what the partial carries (a workspace tag).
+ *
+ * A window owes the widest read anything in it asked for: one full read
+ * covers every partial poke that joined it.
  */
+export type RefreshKind = 'partial' | 'full';
 
 /** A first event waits this long for the rest of its burst (a message is three frames). */
 export const GATHER_MS = 250;
@@ -30,7 +47,7 @@ export const GATHER_MS = 250;
 export const WINDOW_MS = 1_000;
 
 export interface RefreshDeps {
-  refresh(): void;
+  refresh(kind: RefreshKind): void;
   /** The tab is hidden. */
   hidden(): boolean;
   /** A re-read now would contradict something open on screen. */
@@ -38,9 +55,9 @@ export interface RefreshDeps {
 }
 
 export interface RefreshScheduler {
-  /** Something changed: the screen is stale. */
-  poke(): void;
-  /** The tab was shown again. */
+  /** Something changed: the screen is stale. `full` when a partial read cannot cover it. */
+  poke(kind?: RefreshKind): void;
+  /** The tab was shown again: a screen that went stale while hidden is read in full. */
   shown(): void;
   /** The screen is gone: nothing more runs. */
   stop(): void;
@@ -48,6 +65,7 @@ export interface RefreshScheduler {
 
 export function refreshScheduler(deps: RefreshDeps): RefreshScheduler {
   let dirty = false;
+  let full = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
@@ -65,19 +83,24 @@ export function refreshScheduler(deps: RefreshDeps): RefreshScheduler {
       arm(WINDOW_MS);
       return;
     }
+    const kind: RefreshKind = full ? 'full' : 'partial';
     dirty = false;
-    deps.refresh();
+    full = false;
+    deps.refresh(kind);
     arm(WINDOW_MS);
   }
 
   return {
-    poke() {
+    poke(kind = 'partial') {
       if (stopped) return;
       dirty = true;
+      if (kind === 'full') full = true;
       if (timer === null && !deps.hidden()) arm(GATHER_MS);
     },
     shown() {
-      if (stopped || !dirty || timer !== null) return;
+      if (stopped || !dirty) return;
+      full = true;
+      if (timer !== null) return;
       arm(GATHER_MS);
     },
     stop() {

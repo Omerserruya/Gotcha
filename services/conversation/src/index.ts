@@ -27,6 +27,8 @@ import { handleVoiceSessionEnded } from "./subscribers/voice-auto-close";
 import { uploadsStatic } from "./lib/uploads-static";
 import { widgetImagesRouter } from "./routes/widget-images";
 import { internalUploadsRouter } from "./routes/internal-uploads";
+import { channelPurgeRouter, internalChannelPurgeRouter } from "./routes/channel-purge";
+import { startChannelPurgeWorker } from "./lib/channel-purge.queue";
 import { internalVisitorImagesRouter } from "./routes/internal-visitor-images";
 import { internalImportAttachmentsRouter } from "./routes/internal-import-attachments";
 import { internalRelevanceRouter } from "./routes/internal-relevance";
@@ -115,6 +117,8 @@ app.use(internalUploadsRouter(uploadsDir));
 app.use(internalVisitorImagesRouter(uploadsDir));
 app.use(internalImportAttachmentsRouter(uploadsDir));
 app.use(internalRelevanceRouter());
+// A deleted channel's conversations: auth's delete queues the purge (internal key, not under /api).
+app.use(internalChannelPurgeRouter);
 app.use("/api/uploads", widgetImagesRouter(uploadsDir));
 app.use("/api/uploads", uploadsStatic(uploadsDir));
 // Short-lived signed media links for providers that fetch with no login (Meta,
@@ -123,6 +127,8 @@ app.use("/api/uploads", uploadsStatic(uploadsDir));
 app.get("/api/media/s/:messageId", signedMediaHandler(uploadsDir));
 
 // Routes
+// Before the conversation routes: "/channel-purge" is not a conversation id.
+app.use("/api/conversations/channel-purge", channelPurgeRouter);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/conversations", messageRoutes);
 app.use("/api/templates", templateRoutes);
@@ -154,3 +160,5 @@ httpServer.listen(config.port, () => {
 });
 
 export { app, httpServer };
+
+startChannelPurgeWorker();

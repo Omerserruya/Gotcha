@@ -406,6 +406,8 @@ type PickInput = {
   focus?: ShownProduct | null; incoming?: string;
   /** Her earlier messages, newest last: the product type she asked for ("מחפשת טייץ מתרחב") still names the kind. */
   earlier?: string[];
+  /** The product a "what goes with it" turn is about: a bare kind resolves inside its collection first. */
+  anchor?: ShownProduct | null;
 };
 export function cardRefs(i: PickInput): CardRef[] {
   return pickCards(i).refs;
@@ -445,7 +447,21 @@ export function pickCards(i: PickInput): CardPick {
   const insidePair = (x: { p: ShownProduct; pos: number }) => byPair.some((q) => q.p.ref !== x.p.ref && clauseAt(q.pos) === clauseAt(x.pos)
     && [...wordsOf(x.p.title)].every((w) => wordsOf(q.p.title).has(w)));
   for (const x of byWord) if (!insidePair(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
-  for (const x of byPair) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // And the reverse: a pair inside another product's longer word match is that product's words (2026-12-09, dev
+  // Strongful: "Second Skin חזיית משולשים או גופייה עם כתפיות מתכווננות" also carded "Brush גופייה עם מחשוף מרובע" by
+  // "גופייה עם", where "גופייה כתפיות מתכווננות" named the Second Skin top).
+  const insideWord = (x: { p: ShownProduct; pos: number }) => byWord.some((w) => w.p.ref !== x.p.ref && x.pos >= w.pos && x.pos < w.pos + String(w.word ?? "").length
+    && tok(w.word).length > 2);
+  // A pair whose content word another product named in the same clause also carries is that product's mention
+  // (2026-12-09, dev: "או הגופייה עם הכתפיות המתכווננות" named the Second Skin tank, and "גופייה עם" carded Brush).
+  const pairWords = (x: { pos: number }) => tok(reply.slice(x.pos)).slice(0, 2).map((t) => t.w);
+  const namedElse = (x: { p: ShownProduct; pos: number }) => [...byWord, ...byPair, ...namedByHead(reply, pool)]
+    .filter((y) => y.p.ref !== x.p.ref && clauseAt(y.pos) === clauseAt(x.pos));
+  const sharedContent = (x: { p: ShownProduct; pos: number }) => {
+    const content = pairWords(x).map((w) => (PREFIX.includes(w[0]) && w.length > 3 ? w.slice(1) : w)).filter((w) => !GENERIC.has(w) && w.length >= 3);
+    return content.length > 0 && namedElse(x).some((y) => content.every((w) => tok(y.p.title).some((t) => same(t.w, w) || t.w === w)));
+  };
+  for (const x of byPair) if (!insideWord(x) && !sharedContent(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
@@ -462,6 +478,20 @@ export function pickCards(i: PickInput): CardPick {
   // A collection and a kind of product (2026-12-03, dev Strongful: titles start with a collection, "Lisse טייץ V",
   // "Lisse טופ כיווצים", and "Astra, Brush או Lisse" or "יש טופ מאותו בד" named none): namedByCollection.
   if (!at.length) for (const x of namedByCollection(reply, String(i.incoming ?? ""), pool, i.focus ?? null, (i.earlier ?? []).slice(-4))) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // A clause that names a collection and a kind of product, the noun before or after it ("חזיית Second Skin עדינה",
+  // "שורט Second Skin"), and none of whose products is named yet: that collection's product of that kind (2026-12-09,
+  // dev 390px: the shorts were carded, the bra beside them in the same reply was not; the collection reading ran only
+  // when nothing at all was named).
+  // Sub-clauses: "גופיית Second Skin או חזיית Second Skin" is two mentions (2026-12-09, dev v4a: the tank's hit
+  // blocked the bra in the same clause).
+  const subAt = (pos: number) => subClauses(reply).findIndex((c) => pos >= c.at && pos < c.at + c.text.length);
+  for (const x of namedByCollectionPerClause(reply, pool, String(i.incoming ?? ""), (i.earlier ?? []).slice(-4))) {
+    if (at.some((y) => y.key === `id:${x.p.ref}` || subAt(y.pos) === subAt(x.pos))) continue;
+    at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  }
+  // A bare kind, no collection named (2026-12-09, dev v5c: "חזיית המשולשים ... או גופיית הכתפיות" after the Second
+  // Skin shirt carded "Oasis חזיית משולשים" and nothing for the tank): resolved by resolveBareKinds.
+  resolveBareKinds(reply, pool, i.anchor ?? null, at);
   // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
   // cites it: its card again, so the price and the way to it stay beside the answer (2026-11-28, prod, Teva).
   let focusKept = false;
@@ -495,14 +525,19 @@ export function pickCards(i: PickInput): CardPick {
  */
 /** A title or an ask for the short variant of a garment. */
 const SHORT_VARIANT = /(?<![\u0590-\u05FF])(?:ו|ה|ב|ל)?(?:קצר|קצרה|קצרים|קצרות|שורט|שורטס|ביקר|בייקר|טייץ\s+ברך)(?![\u0590-\u05FF])|\b(?:shorts?|biker|bike\s+shorts)\b/iu;
-export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
+export function namedByCollection(reply: string, incoming: string, pool: ShownProduct[], focus: ShownProduct | null, earlier: string[] = [], herText: string | null = null): Array<{ p: ShownProduct; pos: number }> {
   const heads = pool.map((p) => headOf(p.title));
   const firstDf = new Map<string, number>();
   for (const h of heads) if (h[0] && h.length >= 2) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
   const collections = new Set([...firstDf.keys()].filter((w) => (firstDf.get(w) ?? 0) >= 2 && !GENERIC.has(w)));
   if (!collections.size) return [];
   const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
-  const kindOf = (k: number) => (heads[k].length >= 2 && collections.has(heads[k][0]) ? stem(heads[k][1]) : null);
+  // The word after the whole collection ("Second Skin חזיית": "חזיית", not "Skin"; 2026-12-09).
+  const kindOf = (k: number) => {
+    if (heads[k].length < 2 || !collections.has(heads[k][0])) return null;
+    const n = Math.max(1, collectionLength(heads[k], heads));
+    return heads[k][n] ? stem(heads[k][n]) : null;
+  };
   const kindsIn = (text: string): Array<{ kind: string; at: number }> => {
     const out: Array<{ kind: string; at: number }> = [];
     const kinds = new Set(pool.map((_, k) => kindOf(k)).filter((x): x is string => !!x && x.length >= 2 && !GENERIC.has(x)));
@@ -531,14 +566,14 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
       if (!kind) continue;
       // The first of that kind in the turn's order; two listings under the very same name are a true tie, and a tie names none.
       // Her own words rank them ("טייץ מתרחב": the flared one of the collection before its other leggings); a draw keeps the turn's order.
-      const herWords = tok([incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
+      const herWords = tok(herText ?? [incoming, ...earlier].join(" ")).map((t) => t.w).filter((w) => w.length >= 3);
       const score = (j: number) => tok(pool[j].title).filter((t) => herWords.some((w) => same(w, t.w))).length;
       // A draw goes to the plainest title, the fewest words (2026-12-04, dev rerun of c5b7daf76, Strongful cb20e368 turn 1:
       // "Oasis" for "טייץ לפילאטיס בשחור" carded "Oasis טייץ קצר קלאסי" before "Oasis טייץ קלאסי"); then the turn's order.
       const words = (j: number) => tok(pool[j].title).length;
       // A short variant ("קצר", "שורט", "ביקר", "shorts") only when she asked for one (2026-12-05, live rerun of 4a1bcae81,
       // Strongful ccd27658 and c11e6efa turn 1: "Astra" carded "Astra טייץ קצר" for "טייץ לפילאטיס" two builds running).
-      const shortAsked = SHORT_VARIANT.test([incoming, ...earlier].join(" "));
+      const shortAsked = SHORT_VARIANT.test(herText ?? [incoming, ...earlier].join(" "));
       const isShort = (j: number) => !shortAsked && SHORT_VARIANT.test(pool[j].title) ? 1 : 0;
       const ks = pool.map((_, j) => j).filter((j) => heads[j][0] === c && kindOf(j) === kind).sort((a, b) => isShort(a) - isShort(b) || score(b) - score(a) || words(a) - words(b));
       const norm = (t: string) => String(t ?? "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -554,6 +589,150 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
     if (ks.length === 1) hits.push({ p: ks[0].p, pos: at });
   }
   return hits;
+}
+
+/**
+ * The customer asks what goes WITH a product (card task b, 2026-12-09: "מה מתאים לזה?", "עם מה לשלב?", "יש טופ מאותו
+ * סט?"; dev Strongful c8bbf…: the carousel for "what goes with it" led with the product itself). Generic words only.
+ */
+export const COMPLEMENT_ASK = /(?<![\u0590-\u05FF])(?:מה\s+(?:מתאים|מתאימה|הולך|הולכת|משתלב|משתלבת)\s+(?:ל|עם|איתו|איתה|לזה)|עם\s+מה\s+(?:ל?שלב|ל?התאים|ללבוש|זה\s+הולך)|ל?השלים\s+(?:את\s+)?(?:ה?לוק|ה?סט)|מאותו\s+(?:ה?סט|ה?בד|ה?קולקציה)|ש?מתאים\s+ל(?:ו|ה|זה))|\b(?:what\s+goes\s+with|goes\s+well\s+with|pair(?:s)?\s+with|match(?:es)?\s+(?:it|this|with)|complete\s+the\s+(?:look|set)|same\s+(?:set|collection))\b/iu;
+
+/** How many leading words of this title head are its collection (0: none), read against all the pool's heads. */
+function collectionLength(h: string[], heads: string[][]): number {
+  const sharing = (n: number) => heads.filter((x) => x.length > n && h.slice(0, n).every((w, i) => x[i] === w)).length;
+  if (h.length < 2 || GENERIC.has(h[0]) || sharing(1) < 2) return 0;
+  let n = 1;
+  while (n + 1 < h.length && sharing(n + 1) >= 2 && sharing(n + 1) === sharing(n)) n++;
+  return n;
+}
+
+/**
+ * A product's kind from its title: the word after its collection, else its first word. A collection is the leading
+ * words two titles or more share, as long as the number of titles sharing them does not drop: "Second Skin" in
+ * "Second Skin חולצה ארוכה" (2026-12-09, dev: "Skin" was read as the kind and dropped every Second Skin product), but
+ * "Lisse" alone in "Lisse טייץ V" beside "Lisse טופ".
+ */
+export function kindOfTitle(title: string, pool: ShownProduct[]): string | null {
+  const heads = pool.map((p) => headOf(p.title));
+  const h = headOf(title);
+  if (!h.length) return null;
+  const n = collectionLength(h, heads);
+  const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
+  const w = h[n];
+  return w && !GENERIC.has(w) ? stem(w) : null;
+}
+
+/**
+ * Cards for a "what goes with it" turn: never the anchor itself, never another product of its kind (the rule
+ * complementary_products already keeps). The anchor is a product by id (the one in focus), never found by its name.
+ */
+export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, pool: ShownProduct[]): { refs: CardRef[]; dropped: string[] } {
+  if (!anchor?.ref) return { refs, dropped: [] };
+  const byRef = new Map(pool.map((p) => [p.ref, p] as const));
+  const kind = kindOfTitle(anchor.title, pool);
+  const dropped: string[] = [];
+  const kept = refs.filter((r) => {
+    if (!r.productId) return true;
+    if (r.productId === anchor.ref) { dropped.push(r.productId); return false; }
+    const p = byRef.get(r.productId);
+    if (kind && p && kindOfTitle(p.title, pool) === kind) { dropped.push(r.productId); return false; }
+    return true;
+  });
+  return { refs: kept, dropped };
+}
+
+/**
+ * Bare kinds against the anchor's collection, in place on the pick list:
+ *   - a sub-clause naming no collection, with a kind said, gets the anchor's collection's ONE product of that kind, in
+ *     place of any other collection's product picked in that sub-clause;
+ *   - a product whose collection the reply never names, whose title after its collection is also another collection's
+ *     product's ("חזיית משולשים" in Oasis and in Second Skin), is ambiguous: it goes, unless it is the anchor's
+ *     collection's own.
+ */
+export function resolveBareKinds(reply: string, pool: ShownProduct[], anchor: ShownProduct | null, at: Array<{ pos: number; ref: CardRef; key: string }>): void {
+  const heads = pool.map((p) => headOf(p.title));
+  const colOf = (title: string) => { const h = headOf(title); const n = collectionLength(h, heads); return { col: h.slice(0, n).join(" "), rest: h.slice(n).join(" "), first: n ? h[0] : "" }; };
+  const replyWords = tok(reply).map((t) => t.w);
+  const said = (first: string) => !!first && replyWords.some((w) => same(w, first));
+  const byRef = new Map(pool.map((p) => [p.ref, p] as const));
+  const anchorCol = anchor ? colOf(anchor.title) : null;
+  const subs = subClauses(reply);
+  const subAt = (pos: number) => subs.findIndex((c) => pos >= c.at && pos < c.at + c.text.length);
+  // 1. The anchor's collection for a bare kind.
+  if (anchorCol?.col) {
+    const kinds = new Map<string, ShownProduct[]>();
+    for (const p of pool) {
+      const c = colOf(p.title);
+      if (c.col !== anchorCol.col || p.ref === anchor!.ref) continue;
+      const k = kindOfTitle(p.title, pool);
+      if (k) kinds.set(k, [...(kinds.get(k) ?? []), p]);
+    }
+    subs.forEach((sc, idx) => {
+      const words = tok(sc.text);
+      if (pool.some((p) => { const c = colOf(p.title); return c.first && words.some((t) => same(t.w, c.first)); })) return;
+      const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
+      for (const t of words) {
+        const cands = [t.w, PREFIX.includes(t.w[0]) && t.w.length > 3 ? t.w.slice(1) : null].filter((x): x is string => !!x).map(stem);
+        const hit = cands.map((c) => kinds.get(c)).find((v) => v && v.length === 1);
+        if (!hit) continue;
+        const prod = hit[0];
+        // Another collection's product picked in this sub-clause gives way to it.
+        for (let j = at.length - 1; j >= 0; j--) {
+          const q = at[j].ref.productId ? byRef.get(at[j].ref.productId!) : undefined;
+          if (q && subAt(at[j].pos) === idx && colOf(q.title).col !== anchorCol.col && !said(colOf(q.title).first)) at.splice(j, 1);
+        }
+        if (!at.some((y) => y.key === `id:${prod.ref}`)) at.push({ pos: sc.at + t.at, ref: { productId: prod.ref }, key: `id:${prod.ref}` });
+        break;
+      }
+    });
+  }
+  // 2. Ambiguous across collections: the same name after the collection, its collection never named.
+  for (let j = at.length - 1; j >= 0; j--) {
+    const q = at[j].ref.productId ? byRef.get(at[j].ref.productId!) : undefined;
+    if (!q) continue;
+    const c = colOf(q.title);
+    if (!c.col || said(c.first) || (anchorCol && c.col === anchorCol.col)) continue;
+    const twin = pool.some((o) => o.ref !== q.ref && (() => { const d = colOf(o.title); return d.col && d.col !== c.col && d.rest === c.rest; })());
+    if (twin) at.splice(j, 1);
+  }
+}
+
+/** The reply's clauses, each split again at "או" / "וגם" (one mention each); text and start offset. */
+export function subClauses(reply: string): Array<{ text: string; at: number }> {
+  const out: Array<{ text: string; at: number }> = [];
+  for (const m of String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)) {
+    const base = m.index ?? 0;
+    let last = 0;
+    for (const j of m[0].matchAll(/\s(?:או|וגם)\s/g)) {
+      out.push({ text: m[0].slice(last, j.index), at: base + last });
+      last = (j.index ?? 0) + j[0].length;
+    }
+    out.push({ text: m[0].slice(last), at: base + last });
+  }
+  return out.filter((c) => c.text.trim());
+}
+
+/**
+ * Per clause: a collection the clause names (a first word that starts two titles or more, as namedByCollection reads
+ * it) with a kind said in that same clause gives that collection's product of that kind, ranked as namedByCollection
+ * ranks, and only when it is the ONE product of that collection and kind; no kind in the clause, nothing.
+ */
+export function namedByCollectionPerClause(reply: string, pool: ShownProduct[], incoming = "", earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
+  const out: Array<{ p: ShownProduct; pos: number }> = [];
+  for (const sc of subClauses(reply)) {
+    const m = { 0: sc.text, index: sc.at };
+    const clause = sc.text;
+    if (SETS_ASIDE.test(clause)) continue;
+    // namedByCollection on the clause alone, with only that clause's own kinds (no reply, ask or earlier fallback).
+    for (const h of namedByCollection(clause, "", pool, null, [], [incoming, ...earlier].join(" "))) {
+      // Only with confidence: the one product of that collection and kind ("כמה דגמי טייץ Astra" names none of them).
+      const col = headOf(h.p.title)[0];
+      const kind = kindOfTitle(h.p.title, pool);
+      if (pool.filter((q) => headOf(q.title)[0] === col && kindOfTitle(q.title, pool) === kind).length !== 1) continue;
+      out.push({ p: h.p, pos: (m.index ?? 0) + Math.max(0, h.pos) });
+    }
+  }
+  return out;
 }
 
 /** The cards for these products through the conversation's own stager; [] on any failure or past the timeout. */
@@ -572,4 +751,37 @@ export async function stageV3Cards(turn: CardTurn | null, refs: CardRef[], timeo
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * Structured product ids, SHADOW (Omer, 2026-12-09: build it, shadow first; the switch to live needs his word). The
+ * model's respond.products against the text pick, for the trace only; the cards still come from the text.
+ *   valid      ids the turn's pool holds (its search hits, the catalogue, the products shown in the last turns)
+ *   unknown    ids the pool does not hold: never carded, even when live
+ *   agree      the valid ids and the text pick are the same set
+ *   onlyIds    ids the text pick did not card;  onlyText: text-picked ids the model did not list
+ *   unmentioned  valid ids whose product the reply's text never mentions (title, model word or content word)
+ */
+export interface IdShadow { given: number; valid: string[]; unknown: string[]; text: string[]; agree: boolean; onlyIds: string[]; onlyText: string[]; unmentioned: string[] }
+export function idShadow(raw: unknown, pool: ShownProduct[], textIds: string[], reply: string): IdShadow | null {
+  if (!Array.isArray(raw)) return null;
+  const byRef = new Map<string, ShownProduct>();
+  for (const p of pool) if (p?.ref && !byRef.has(String(p.ref))) byRef.set(String(p.ref), p);
+  const ids: string[] = [];
+  for (const x of raw) {
+    const id = String((x && typeof x === "object" ? (x as any).id : x) ?? "").trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  const valid = ids.filter((id) => byRef.has(id));
+  const unknown = ids.filter((id) => !byRef.has(id)).map((id) => id.slice(0, 40));
+  const text = [...new Set(textIds.filter(Boolean))];
+  const replyToks = tok(reply).map((t) => t.w);
+  const mentions = (p: ShownProduct) => {
+    if (text.includes(p.ref) || namedInReply(reply, [p]).length) return true;
+    const content = tok(p.title).map((t) => t.w).filter((w) => w.length >= 3 && !GENERIC.has(w));
+    return content.some((w) => replyToks.some((t) => same(t, w)));
+  };
+  const onlyIds = valid.filter((id) => !text.includes(id));
+  const onlyText = text.filter((id) => !valid.includes(id));
+  return { given: ids.length, valid, unknown, text, agree: onlyIds.length === 0 && onlyText.length === 0, onlyIds, onlyText, unmentioned: valid.filter((id) => !mentions(byRef.get(id)!)) };
 }

@@ -17,8 +17,13 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.13";
+export const V3_PROMPT_VERSION = "reply-engine-v3.14";
 
+/** The respond tool's products field (shadow, 2026-12-09): V3_CARD_IDS=off drops it and its rule (the drift replay's A side). */
+export const cardIdsOn = () => String(process.env.V3_CARD_IDS ?? "").toLowerCase() !== "off";
+export const V3_PRODUCTS_RULE = `- products: the ids ("id" in the product data) of the products the reply recommends or shows, in the order the reply
+  names them; [] when it names none. Only ids from this turn's product data or products already shown in this chat.
+`;
 export const V3_RULES = `# How you work (reply engine v3)
 You are the business's customer-facing employee in a chat. Everything you may state about the business, its products,
 orders and policies is in the CONTEXT of this turn (blocks with ids like K1, P1, O1) or in a tool result. Nothing else
@@ -126,7 +131,8 @@ Rules:
 export function buildV3Prefix(p: PrefixInput): string {
   const v2 = buildStablePrefix(p).split(OWNER_HANDOVER_HOW).join(V3_OWNER_HANDOVER_HOW);
   const body = v2.startsWith(PLATFORM_RULES) ? v2.slice(PLATFORM_RULES.length) : v2;
-  return `${V3_RULES}${body}\n\n(prompt ${V3_PROMPT_VERSION})`;
+  const rules = cardIdsOn() ? V3_RULES.replace("- Your goal is to RESOLVE", `${V3_PRODUCTS_RULE}- Your goal is to RESOLVE`) : V3_RULES;
+  return `${rules}${body}\n\n(prompt ${V3_PROMPT_VERSION}${cardIdsOn() ? "" : " noids"})`;
 }
 export const prefixHash = (prefix: string) => createHash("sha256").update(prefix).digest("hex").slice(0, 16);
 
@@ -155,6 +161,16 @@ export const V3_RESPOND_TOOL = {
         },
         answered: { type: "string", enum: ["yes", "partly", "no", "asking"], description: "Whether the reply answers what the customer asked, from a source: yes, partly (part from a source, the rest said not stated), no (nothing from a source answers it), asking (a greeting, small talk, or one question back to the customer)." },
         handoff: { type: ["string", "null"], description: "null when you answered. Else a reason starting with person_requested:, needs_human_action:, missing_fact: or owner_rule:." },
+        products: {
+          type: "array",
+          description: "The store ids of the products the reply recommends or shows, in the order it names them; [] when none.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { id: { type: "string" }, why: { type: "string" } },
+            required: ["id"],
+          },
+        },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
         card: {
@@ -172,6 +188,13 @@ export const V3_RESPOND_TOOL = {
     },
   },
 } as const;
+
+/** The respond tool for this process: without products when V3_CARD_IDS=off. */
+export function v3RespondTool(): any {
+  if (cardIdsOn()) return V3_RESPOND_TOOL;
+  const { products: _p, ...rest } = V3_RESPOND_TOOL.function.parameters.properties as any;
+  return { ...V3_RESPOND_TOOL, function: { ...V3_RESPOND_TOOL.function, parameters: { ...V3_RESPOND_TOOL.function.parameters, properties: rest } } };
+}
 
 /**
  * The micro route's prefix (2026-11-23, dev: 8,484 input tokens for "היי"): the business's name, who answers, the

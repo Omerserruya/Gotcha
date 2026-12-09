@@ -138,7 +138,8 @@ describe("★ the rules", () => {
     expect(handoverView(null, { widgetAllowsHandoff: null }, false, ["inbox", "message"])).toEqual({ mode: "inbox", message: null, whatsappAvailable: false, availableModes: ["inbox", "message"] });
   });
   it("live modes: inbox and message by default; the env adds the rest; inbox always", () => {
-    expect(liveHandoverModes({} as any)).toEqual(["inbox", "message"]);
+    // "none" is live by default since 2026-12-09 (Omer).
+    expect(liveHandoverModes({} as any)).toEqual(["inbox", "message", "none"]);
     expect(liveHandoverModes({ HANDOVER_LIVE_MODES: "message,none,whatsapp" } as any)).toEqual(["inbox", "message", "none", "whatsapp"]);
     expect(liveHandoverModes({ HANDOVER_LIVE_MODES: "bogus" } as any)).toEqual(["inbox"]);
     expect(parseHandoverInput({ mode: "none" }, { saved: null, isWhatsAppAccount: false, whatsappAvailable: true, liveModes: ["inbox", "message"] })).toEqual({ ok: false, reason: "mode_unavailable" });
@@ -152,21 +153,41 @@ describe("★ GET /api/channels: each account's handover", () => {
     DB.primary = wa.id;
     const r = await request(app).get("/api/channels");
     expect(r.status).toBe(200);
-    expect(r.body.data.map((a: any) => a.handover)).toEqual([{ mode: "inbox", message: null, whatsappAvailable: false, availableModes: ["inbox", "message"] }, { mode: "inbox", message: null, whatsappAvailable: true, availableModes: ["inbox", "message"] }]);
+    expect(r.body.data.map((a: any) => a.handover)).toEqual([{ mode: "inbox", message: null, whatsappAvailable: false, availableModes: ["inbox", "message", "none"] }, { mode: "inbox", message: null, whatsappAvailable: true, availableModes: ["inbox", "message", "none"] }]);
     expect(JSON.stringify(r.body)).not.toContain("PLANTED");
   });
   it("a webchat account with no saved mode reads the widget: allowHumanHandoff off is none", async () => {
     row({ channel: "WEBCHAT", credentials: { v: 2, behaviour: { allowHumanHandoff: false } } });
     expect((await request(app).get("/api/channels")).body.data[0].handover.mode).toBe("none");
   });
+  it("★ the webchat row carries the widget's WhatsApp switch, read-only; other rows do not; with a saved hand-over too", async () => {
+    const web = row({ channel: "WEBCHAT", credentials: { v: 2, ux: { whatsapp: { enabled: true, channelAccountId: "wa_1" } } } });
+    row({});
+    DB.handovers[web.id] = { mode: "inbox", message: null };
+    const data = (await request(app).get("/api/channels")).body.data;
+    expect(data[0].webchatWhatsapp).toEqual({ enabled: true, channelAccountId: "wa_1" });
+    expect(data[1]).not.toHaveProperty("webchatWhatsapp");
+    expect(JSON.stringify(data)).not.toContain("PLANTED");
+  });
+  it("a widget with no WhatsApp setting: off, no number", async () => {
+    row({ channel: "WEBCHAT", credentials: { v: 2 } });
+    expect((await request(app).get("/api/channels")).body.data[0].webchatWhatsapp).toEqual({ enabled: false, channelAccountId: null });
+  });
 });
 
 describe("★ PATCH /api/channels/accounts/:id/handover", () => {
+  it("★ \"none\" is accepted with no env (live by default, 2026-12-09)", async () => {
+    delete process.env.HANDOVER_LIVE_MODES;
+    const ig = row({});
+    const r = await patch(ig.id, { mode: "none" });
+    expect(r.status).toBe(200);
+    expect(r.body.data.mode).toBe("none");
+  });
   it("200 saves and returns the view; 422 with the contract's reasons; 404 elsewhere; 403 without the permission; audited", async () => {
     const ig = row({});
     const r = await patch(ig.id, { mode: "message", message: "נציג יחזור אלייך" });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ data: { mode: "message", message: "נציג יחזור אלייך", whatsappAvailable: false, availableModes: ["inbox", "message"] } });
+    expect(r.body).toEqual({ data: { mode: "message", message: "נציג יחזור אלייך", whatsappAvailable: false, availableModes: ["inbox", "message", "none"] } });
     expect(DB.handovers[ig.id]).toEqual({ mode: "message", message: "נציג יחזור אלייך" });
     expect(DB.audits.at(-1)).toMatchObject({ action: "channel.handover_updated", targetId: ig.id, metadata: { from: null, to: "message" } });
     expect((await patch(ig.id, { mode: "whatsapp" })).body).toEqual({ error: "handover_invalid", reason: "mode_unavailable" });

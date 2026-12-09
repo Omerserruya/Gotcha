@@ -2,6 +2,7 @@
 
 import { EllipsisVertical } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
+import type { ReactNode } from 'react';
 
 import { signOut } from '@/auth/sign-out';
 import {
@@ -18,14 +19,15 @@ import { browserPlugin, storePushToken, storedPushToken } from './native';
 import { forgetPushDevice } from './push-actions';
 
 /**
- * The phone's account menu: the language, the full website, signing out.
+ * The phone's account menu: the language, the full website, signing out - and first, a screen's own item
+ * (the inbox's "בחירת שיחות", 2026-12-09: one set of dots, as WhatsApp's, never two side by side).
  *
  * ★★ SIGNING OUT FORGETS THIS PHONE FIRST. Otherwise the platform would go on
  *   sending this person's customers' messages to a phone that is now signed
  *   out, or handed to somebody else, and they would show on its lock screen.
  *   Best effort: a failed forget does not keep anybody signed in.
  */
-export function MobileAccountMenu() {
+export function MobileAccountMenu({ first }: { readonly first?: ReactNode }) {
   const t = useTranslations('mobile');
   const locale = useLocale();
 
@@ -59,6 +61,12 @@ export function MobileAccountMenu() {
         </button>
       </MenuTrigger>
       <MenuContent align="end" side="bottom">
+        {first ? (
+          <>
+            {first}
+            <MenuSeparator />
+          </>
+        ) : null}
         <LocaleMenuItems />
         <MenuSeparator />
         <MenuItem onSelect={openWebsite}>{t('account.website')}</MenuItem>

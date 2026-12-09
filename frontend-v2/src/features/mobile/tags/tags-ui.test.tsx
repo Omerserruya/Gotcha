@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import { describe, expect, it, vi } from 'vitest';
 
+import inbox from '@/i18n/messages/he/inbox.json';
 import mobile from '@/i18n/messages/he/mobile.json';
 
 vi.mock('@/i18n/navigation', () => ({
@@ -30,19 +31,26 @@ const TAGS = [
 ];
 const he = (ui: React.ReactNode) =>
   render(
-    <NextIntlClientProvider locale="he" messages={{ mobile }}>
+    <NextIntlClientProvider locale="he" messages={{ mobile, inbox }}>
       {ui}
     </NextIntlClientProvider>,
   );
 
 describe('★★ tag chips, as WhatsApp Business labels', () => {
-  it('no tags, no row', () => {
-    const { container } = render(<MobileTagChips tags={[]} current={null} keep={{}} label="x" />);
+  it('tags not read: no row, and no "+" promising what cannot be kept', () => {
+    const { container } = he(<MobileTagChips tags={null} current={null} keep={{}} label="x" />);
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('none made yet: the row is the "+" alone - it is how the first one is made', () => {
+    he(<MobileTagChips tags={[TAGS[2]!]} current={null} keep={{}} label="x" />);
+    const row = screen.getByTestId('mobile-tag-chips');
+    expect(row.querySelectorAll('a')).toHaveLength(0);
+    expect(screen.getByTestId('mobile-tag-add')).toHaveAccessibleName('הוספת תגית לשיחות');
+  });
+
   it('a tag narrows what is in force; the tag in force clears itself', () => {
-    render(
+    he(
       <MobileTagChips
         tags={TAGS}
         current="t1"

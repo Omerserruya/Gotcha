@@ -11,6 +11,7 @@ import {
   type InboxMessage,
   deliveryOf,
   escalationReasonOf,
+  noPersonAlertOf,
   type SystemEvent,
 } from '@/api/contracts/inbox';
 
@@ -595,6 +596,12 @@ function systemDivider(
           reason: t(`stream.system.reason.${reason}`),
         })
       : t('stream.system.ai_bot_escalation');
+  }
+  if (event === 'handover_unavailable') {
+    const kind = noPersonAlertOf(message);
+    return kind
+      ? t(`stream.system.handover_unavailable_${kind}`)
+      : t('stream.system.handover_unavailable');
   }
   return t(`stream.system.${event}` as 'stream.system.agent_claimed', {
     /*

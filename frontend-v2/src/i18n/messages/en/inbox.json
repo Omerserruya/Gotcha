@@ -31,6 +31,9 @@
       "continued_on_whatsapp": "The conversation continues on WhatsApp",
       "continued_from_website": "Continued from the website chat",
       "approval_execution_failed": "An approved action failed",
+      "handover_unavailable": "This chat has no hand-over to a person, so GOTCHA keeps answering.",
+      "handover_unavailable_asked_for_person": "A person was asked for. This chat has no hand-over to a person, so GOTCHA keeps answering.",
+      "handover_unavailable_damaged_item": "A damaged item was reported. This chat has no hand-over to a person, so GOTCHA keeps answering.",
       "other": "System update",
       "reason": {
         "daily_budget": "the daily AI budget ran out",
@@ -191,8 +194,6 @@
       "confirmActive": "{count, plural, one {It is still open - deleting it ends it now.} other {# of them are still open - deleting them ends them now.}}",
       "confirm": "Delete",
       "cancel": "Cancel",
-      "selected": "{count} selected - right-click for actions",
-      "clearSelection": "Clear the selection",
       "stopAi": "Stop AI",
       "backToAi": "Back to the AI",
       "moved": "{count, plural, one {One conversation moved} other {# conversations moved}} to <link>{view}</link>.",
@@ -227,6 +228,13 @@
     "swipeRead": {
       "unread": "Mark as unread",
       "read": "Mark as read"
+    },
+    "select": {
+      "more": "More options",
+      "start": "Select chats",
+      "done": "Done selecting",
+      "count": "{count} selected",
+      "save": "Save"
     }
   },
   "identity": {
@@ -669,12 +677,8 @@
     "clearFilter": "Clear the {name} filter",
     "more": "{count} more",
     "bulk": {
-      "select": "Select",
-      "done": "Done",
       "tag": "Tag",
       "title": "Tag {count, plural, one {one conversation} other {# conversations}}",
-      "hint": "Click conversations to select them",
-      "added": "{name} was added to {count, plural, one {one conversation} other {# conversations}}",
       "partial": "{failed} of {count} conversations were not tagged, please try again"
     },
     "manage": {
@@ -693,9 +697,12 @@
       "exists": "A tag with this name already exists",
       "saveFailed": "The change wasn't saved, please try again",
       "forbidden": "Only admins can change tags"
-    }
+    },
+    "addChip": "Tag chats"
   },
   "live": {
-    "reconnecting": "Reconnecting…"
+    "reconnecting": "Reconnecting…",
+    "stopped": "Live updates stopped.",
+    "reload": "Reload page"
   }
 }

@@ -59,6 +59,11 @@ export interface ConnectedRow {
   readonly handover?: ChannelHandover | null;
   /** Web chat's widget id - what its embed code carries. `null` on the rest. */
   readonly widgetId?: string | null;
+  /** The widget's "Continue on WhatsApp" (web chat only, when the server says). */
+  readonly webchatWhatsapp?: {
+    readonly enabled: boolean;
+    readonly channelAccountId: string | null;
+  };
 }
 
 export interface ConnectableRow {
@@ -175,6 +180,15 @@ export function canDisconnect(row: ConnectedRow): boolean {
   );
 }
 
+/**
+ * Delete (Omer, 2026-12-09): the channels a row can disconnect, in any state - a disconnected
+ * mailbox still holds its conversations. WhatsApp (its own panel), the web chat, the shop chats and
+ * voice (not a channel account) are not offered it yet.
+ */
+export function canDelete(row: ConnectedRow): boolean {
+  return (DISCONNECTABLE_CHANNELS as readonly ChannelType[]).includes(row.channel);
+}
+
 export function buildChannelRows(
   channels: readonly Channel[],
   voice: readonly VoiceChannel[],
@@ -216,6 +230,7 @@ export function buildChannelRows(
       typeof channel.relevanceFilterEnabled === 'boolean' ? channel.relevanceFilterEnabled : null,
     handler: channel.handler ?? null,
     handover: channel.handover ?? null,
+    ...(channel.webchatWhatsapp ? { webchatWhatsapp: channel.webchatWhatsapp } : {}),
   }));
 
   /*

@@ -28,6 +28,7 @@ import {
 import { resolveInviteRoleStrict, ensureRoleAssignment } from "../services/invite-role.service";
 import { actorOf, inviteRoleRefusal } from "../lib/grant-ceiling";
 import { publicChannelAccount } from "../lib/channel-account-dto";
+import { deleteChannelAccount } from "../services/channel-removal.service";
 
 const router = Router();
 // API-level MFA enforcement: a required-but-unenrolled caller is 403'd here, not
@@ -426,8 +427,10 @@ router.delete("/settings/channels/:id", requireRole("ADMIN"), async (req: Reques
     });
     if (!account) { res.status(404).json({ error: "Channel account not found" }); return; }
 
-    await prisma.channelAccount.delete({ where: { id: req.params.id as string } });
-    res.json({ success: true });
+    // The channel and, in a background job, its conversations (services/channel-removal.service.ts).
+    const r = await deleteChannelAccount(account as any);
+    if (!r.ok) { res.status(503).json({ error: "The channel's conversations could not be scheduled for deletion; nothing was deleted. Try again.", code: r.code }); return; }
+    res.json({ success: true, providerUnsubscribed: r.providerUnsubscribed, purge: r.purge });
   } catch (err) {
     console.error("Delete channel account error:", err);
     res.status(500).json({ error: "Failed to delete channel account" });

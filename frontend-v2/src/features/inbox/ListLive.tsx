@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { RealtimeEvent } from '@/realtime/events';
 import { useRealtimeConnectionState, useRealtimeEvent } from '@/realtime/realtime-provider';
 
+import { useInboxReread } from './InboxLive';
 import { refreshScheduler, type RefreshScheduler } from './live-refresh';
 import { ReconnectingNote } from './ReconnectingNote';
 
@@ -63,18 +64,28 @@ const OPEN_MENU = '[role="menu"]';
 export function ListLive({ openId }: { readonly openId: string | null }) {
   const router = useRouter();
   /*
-   * The scheduler is made once per mount and reads the router through a ref:
+   * ★★ PARTIAL WHERE IT CAN BE (prod 09.12): inside the website's inbox an
+   *   event re-reads the inbox alone (`InboxLive`); what only a full read can
+   *   cover (`live-refresh`: a reconnect, a tab shown again, a workspace tag)
+   *   and the phone, which has no partial yet, re-read the whole route.
+   *
+   * The scheduler is made once per mount and reads both through a ref:
    * remade on a new router object, it would drop a read it owes.
    */
-  const routerRef = useRef(router);
+  const reread = useInboxReread();
+  const routerRef = useRef({ router, reread });
   useEffect(() => {
-    routerRef.current = router;
-  }, [router]);
+    routerRef.current = { router, reread };
+  }, [router, reread]);
   const scheduler = useRef<RefreshScheduler | null>(null);
 
   useEffect(() => {
     const current = refreshScheduler({
-      refresh: () => routerRef.current.refresh(),
+      refresh: (kind) => {
+        const { router: now, reread: partial } = routerRef.current;
+        if (kind === 'partial' && partial) partial();
+        else now.refresh();
+      },
       hidden: () => document.visibilityState === 'hidden',
       held: () => document.querySelector(OPEN_MENU) !== null,
     });
@@ -113,7 +124,11 @@ export function ListLive({ openId }: { readonly openId: string | null }) {
   useRealtimeEvent('conversation.closed', poke);
   // Rows show their tags and the phone's chip row the workspace's (Backend feat/tags).
   useRealtimeEvent('conversation.tags', poke);
-  useRealtimeEvent('tag.updated', poke);
+  // A workspace tag renamed or recoloured: the partial carries the workspace's tags, so read in full.
+  useRealtimeEvent(
+    'tag.updated',
+    useCallback(() => scheduler.current?.poke('full'), []),
+  );
   // Deleted or reacted to (08.12): the open thread shows it, and a deleted last message is the list's preview.
   useRealtimeEvent('message.updated', poke);
 
@@ -145,11 +160,12 @@ export function ListLive({ openId }: { readonly openId: string | null }) {
   const beenConnected = useRef(state === 'connected');
   useEffect(() => {
     if (state === 'connected' && previous.current !== 'connected') {
-      if (beenConnected.current) poke();
+      // In full: frames sent while it was down are gone, and so may be anything the partial carries.
+      if (beenConnected.current) scheduler.current?.poke('full');
       beenConnected.current = true;
     }
     previous.current = state;
-  }, [state, poke]);
+  }, [state]);
 
   // The inbox looked live while it was not (prod, 08.12): say so while the connection is back on its way.
   return <ReconnectingNote state={state} />;

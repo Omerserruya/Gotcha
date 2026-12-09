@@ -4,6 +4,7 @@
  */
 import { ORDER_ASK } from "../gates";
 import type { TaskType } from "./flags";
+import { modelTerms } from "../../model-terms";
 
 export interface Cues { knowledge: boolean; products: boolean; orders: boolean; why: string[] }
 
@@ -38,11 +39,18 @@ export function keywordCues(incoming: string, card?: { stage?: string | null; pe
   const orders = ORDER_CUE.test(t) || ORDER_ASK.test(t) || !!card?.pendingOrder || /order|החלפה|החזרה|משלוח/i.test(String(card?.stage ?? ""));
   // Any question reads the knowledge, an order question too (2026-11-23, prod replay: "נשמח להגיע לנשר, האם שם ניתן לשלם
   // במקום?" cued orders on "להגיע" and so no knowledge, and the policy that answers it was never fetched).
-  const knowledge = KNOWLEDGE_CUE.test(t) || /\?|מה|איך|למה|האם|מתי|כמה|אפשר|ניתן|what|how|why|when|can i/i.test(t);
-  const products = PRODUCT_CUE.test(t);
+  const asked = KNOWLEDGE_CUE.test(t) || /\?|מה|איך|למה|האם|מתי|כמה|אפשר|ניתן|what|how|why|when|can i/i.test(t);
+  // A model the customer names ("תמי 4", "iPhone 15"): the store and the knowledge are read for it (2026-12-09, prod
+  // Smoovee: the voice note "בוא ננסה לבדוק על משטח לטמי 4" read nothing at all).
+  const model = modelTerms(t).length > 0;
+  // A worded statement with no question mark (a voice note's transcript, "זה לא עובד לכן אני פונה") is still an ask:
+  // three words or more read the knowledge.
+  const worded = (t.replace(/\[[^\]]*\]/g, " ").match(/[\p{L}]{2,}/gu) ?? []).length >= 3;
+  const knowledge = asked || model || worded;
+  const products = PRODUCT_CUE.test(t) || model;
   if (orders) why.push("orders:kw");
-  if (knowledge) why.push("knowledge:kw");
-  if (products) why.push("products:kw");
+  if (knowledge) why.push(asked ? "knowledge:kw" : model ? "knowledge:model" : "knowledge:worded");
+  if (products) why.push(PRODUCT_CUE.test(t) ? "products:kw" : "products:model");
   return { knowledge, products, orders, why };
 }
 

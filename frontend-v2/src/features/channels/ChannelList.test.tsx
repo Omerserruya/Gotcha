@@ -60,6 +60,10 @@ vi.mock('./DisconnectChannel', () => ({
     <button data-testid={`channel-disconnect-${id}`} />
   ),
 }));
+/* And its Delete (ChannelList.delete). */
+vi.mock('./DeleteChannel', () => ({
+  DeleteChannel: ({ id }: { id: string }) => <button data-testid={`channel-delete-${id}`} />,
+}));
 
 import { ChannelList } from './ChannelList';
 

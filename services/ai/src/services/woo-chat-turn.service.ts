@@ -25,7 +25,7 @@ import {
   type WooCommercePayload,
   type WooProductCard,
 } from "@chatcenter/shared";
-import { executeAdapterTool } from "./connectors/integration-framework";
+import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
 import { recentlyListedWooProduct } from "./connectors/woo-listed-products";
 import { pagePriceFor, priceString, wholePercentOff } from "./woo-rendered-price.service";
 import { connectedWooStore } from "./website-widget.service";
@@ -83,7 +83,38 @@ export async function prepareWebchatCommerceTurn(opts: { tenantId: string; conve
   return turn;
 }
 
-export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null): Promise<WooProductCard | null> {
+/** The workspace's colour override map (support tool, set by script; see colour-swatch.ts). */
+export const COLOUR_SWATCH_SETTING = "cards:colour-swatches";
+const SWATCH_WAIT_MS = 800;
+
+/**
+ * The colour maps for a variable product's card: the workspace override (TenantSetting COLOUR_SWATCH_SETTING, an object
+ * of colour value -> "#RRGGBB") and the store's own (its global colour attribute's term descriptions). Anything
+ * missing, malformed or slow is null: the card falls back to the next source, then the dictionary.
+ */
+async function cardSwatchMaps(tenantId: string, raw: any): Promise<{ override: Record<string, unknown> | null; store: Record<string, unknown> | null }> {
+  const attr = (Array.isArray(raw?.attributes) ? raw.attributes : []).find((a: any) => a?.variation && /colou?r|צבע|couleur|farbe/i.test(String(a?.name ?? "")));
+  if (!attr) return { override: null, store: null };
+  const asMap = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const overrideP = Promise.resolve()
+    .then(() => (prisma as any).tenantSetting?.findFirst?.({ where: { tenantId, key: COLOUR_SWATCH_SETTING }, select: { value: true } }))
+    .then((row: any) => asMap(row?.value))
+    .catch(() => null);
+  const attrId = Number(attr?.id);
+  const storeP = Number.isInteger(attrId) && attrId > 0
+    ? Promise.resolve()
+      .then(() => loadConnection({ tenantId, slug: "woocommerce" } as any))
+      // Loaded lazily: importing the adapter registers it, which this module must not do on load.
+      .then(async (conn: any) => (conn?.credentials ? (await import("./connectors/woocommerce.adapter")).wooColourTermHexes(conn.credentials, conn.config ?? {}, attrId) : null))
+      .then(asMap)
+      .catch(() => null)
+    : Promise.resolve(null);
+  const late = new Promise<null>((r) => setTimeout(() => r(null), SWATCH_WAIT_MS));
+  const [override, store] = await Promise.all([Promise.race([overrideP, late]), Promise.race([storeP, late])]);
+  return { override: override ?? null, store: store ?? null };
+}
+
+export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null, selectedVariantId: string | null = null): Promise<WooProductCard | null> {
   // Listed by the store in the last two minutes: that listing, not one more read.
   let raw: any = recentlyListedWooProduct(storeUrl, productId);
   if (!raw) {
@@ -99,11 +130,14 @@ export async function readCard(tenantId: string, storeUrl: string, currency: str
     ? pagePriceFor(raw, head.productUrl).catch(() => ({ state: "none" as const }))
     : null;
   let variations: any[] | null = null;
+  // The colour dots' maps beside the variations, bounded: a slow read gives no dots, never a late card.
+  const swatchesP = raw?.type === "variable" ? cardSwatchMaps(tenantId, raw) : Promise.resolve({ override: null, store: null });
   if (raw?.type === "variable") {
     const v = await executeAdapterTool({ tenantId, toolFunctionName: "woocommerce.list_product_variations", args: { product_id: productId, per_page: 30 }, accessScope: "internal" });
     variations = v.ok && Array.isArray(v.result) ? (v.result as any[]) : [];
   }
-  const card = buildWooProductCard(raw, variations, { storeUrl, currency, reason });
+  const sw = await swatchesP;
+  const card = buildWooProductCard(raw, variations, { storeUrl, currency, reason, selectedVariantId, swatchOverride: sw.override, swatchStore: sw.store });
   // A store discount the API does not carry (Smoovee: ₪262 → ₪170.30 from a
   // discount-rules plugin): the page's price, with the old one struck through.
   // Variants get it only when they all sell at the price that was discounted.
@@ -210,7 +244,7 @@ async function buildWooCards(
   const refs = resolved.filter((r): r is NonNullable<typeof r> => !!r);
   if (!refs.length) return { reason: "no_products: pass the product_id from a search result" };
   const { currency } = await resolveWooCurrency(tenantId).catch(() => ({ currency: undefined }));
-  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null))))
+  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null, r.variantId ?? null))))
     .filter((c): c is WooProductCard => !!c);
   if (!cards.length) return { reason: "no_matching_products: none of those ids is a published product in this store" };
 

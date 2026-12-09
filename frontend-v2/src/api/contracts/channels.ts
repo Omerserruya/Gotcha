@@ -194,6 +194,19 @@ export const channelSchema = z.object({
    * "GOTCHA's default" claimed for a value nobody sent.
    */
   reopenTemplateId: z.string().min(1).nullable().optional().catch(undefined),
+  /**
+   * ★ The website widget's "Continue on WhatsApp", read-only (Omer, 09.12;
+   * Backend cffcb22d3): WEBCHAT rows only, from the widget's own ux.whatsapp -
+   * set on the widget screen, shown here. Absent (other rows, an older
+   * backend) or unreadable: nothing drawn.
+   */
+  webchatWhatsapp: z
+    .object({
+      enabled: z.boolean(),
+      channelAccountId: z.string().min(1).nullable().catch(null),
+    })
+    .nullish()
+    .catch(undefined),
 });
 
 export const channelsSchema = z.array(channelSchema);

@@ -944,6 +944,104 @@ describe("product card", () => {
     expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\d/);
   });
 
+  // Card task 2026-12-09 (Backend 6f670ba54, 8c0d4bbb8): a variable product's
+  // lowest price comes with priceFrom, and a colour variant with swatch.hex.
+  const ranged = (extra: Record<string, any> = {}) =>
+    makeProduct({
+      price: "80.00", compareAtPrice: null, priceFrom: true, optionNames: ["Colour"],
+      variants: [
+        { variantId: "9001", title: "Red", price: "80.00", compareAtPrice: null, available: true, options: ["Red"], requiresSellingPlan: false, swatch: { hex: "#C0392B" } },
+        { variantId: "9002", title: "Navy", price: "95.00", compareAtPrice: null, available: true, options: ["Navy"], requiresSellingPlan: false, swatch: { hex: "url(x)" } },
+        { variantId: "9003", title: "Print", price: "95.00", compareAtPrice: null, available: true, options: ["Print"], requiresSellingPlan: false },
+      ],
+      ...extra,
+    });
+
+  it("★ priceFrom: the word before the lowest price, one group; gone once a variant is chosen", async () => {
+    const { shadow } = await cardHarness(ranged());
+    const group = shadow.querySelector(".card-pr .pr-from-g") as HTMLElement;
+    expect(group).toBeTruthy();
+    expect(group.querySelector(".pr-from")!.textContent).toBe("From");
+    expect(group.querySelector(".pr")!.textContent).toMatch(/80/);
+    expect(group.getAttribute("dir")).toBe("ltr");
+    const chip = Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement;
+    chip.click();
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/95/);
+  });
+
+  it("★ a chosen variant on sale: its exact price, its own strike and badge; before it, From and no strike (Backend 720e84cd7)", async () => {
+    const { shadow } = await cardHarness(ranged({
+      variants: [
+        { variantId: "9001", title: "Red", price: "80.00", compareAtPrice: null, available: true, options: ["Red"], requiresSellingPlan: false },
+        { variantId: "9002", title: "Navy", price: "76.00", compareAtPrice: "95.00", available: true, options: ["Navy"], requiresSellingPlan: false },
+      ],
+    }));
+    expect(shadow.querySelector(".pr-from")).toBeTruthy();
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/76/);
+    expect(shadow.querySelector(".pr-was")!.textContent).toMatch(/95/);
+    expect(shadow.querySelector(".card-off")!.textContent).toMatch(/20/);
+    // And back to one that is not on sale: no strike, no badge.
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Red") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+  });
+
+  it("★ a chosen variant not on sale never wears the product's \"was\" (a false sale)", async () => {
+    const { shadow } = await cardHarness(makeProduct({
+      price: "180.00", compareAtPrice: "227.00", optionNames: ["Size"],
+      variants: [
+        { variantId: "9101", title: "S", price: "180.00", compareAtPrice: "227.00", available: true, options: ["S"], requiresSellingPlan: false },
+        { variantId: "9102", title: "M", price: "200.00", compareAtPrice: null, available: true, options: ["M"], requiresSellingPlan: false },
+      ],
+    }));
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "M") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/200/);
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+  });
+
+  it("★ in Hebrew: the Hebrew word, and the group reads right to left", async () => {
+    const { shadow } = await boot({
+      appearance: { language: "he", direction: "rtl" },
+      messages: [
+        { id: "p1", direction: "OUTBOUND", body: "זה", messageType: "shopify_product", author: "x", authorKind: "ai",
+          createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [ranged()] } },
+      ],
+    });
+    const group = shadow.querySelector(".card-pr .pr-from-g") as HTMLElement;
+    expect(group.getAttribute("dir")).toBe("rtl");
+    expect(group.querySelector(".pr-from")!.textContent).toBe("החל מ־");
+    // The word first in the group, so in rtl it sits to the right of the price.
+    expect(group.firstElementChild!.className).toBe("pr-from");
+  });
+
+  it("no priceFrom (or false): no word", async () => {
+    for (const priceFrom of [undefined, false]) {
+      const { shadow } = await cardHarness(ranged({ priceFrom }));
+      expect(shadow.querySelector(".pr-from")).toBeNull();
+      expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/80/);
+    }
+  });
+
+  it("★ swatch.hex: a dot in that chip only; a value that is not a plain hex draws none", async () => {
+    const { shadow } = await cardHarness(ranged());
+    const chips = Array.from(shadow.querySelectorAll(".chip")) as HTMLButtonElement[];
+    const by = (t: string) => chips.find((c) => c.textContent === t)!;
+    const dot = by("Red").querySelector(".chip-dot") as HTMLElement;
+    expect(dot).toBeTruthy();
+    expect(dot.getAttribute("aria-hidden")).toBe("true");
+    expect(dot.style.backgroundColor).toBe("rgb(192, 57, 43)");
+    expect(by("Navy").querySelector(".chip-dot")).toBeNull();
+    expect(by("Print").querySelector(".chip-dot")).toBeNull();
+    // The chip's name is still its text alone.
+    expect(by("Red").textContent).toBe("Red");
+  });
+
   it("a card without priceOnSite keeps its price, even when the flag is absent", async () => {
     const { shadow } = await cardHarness(makeProduct({ priceOnSite: undefined }));
     expect(shadow.querySelector(".pr-site")).toBeNull();
@@ -2289,5 +2387,223 @@ describe("a rule discount on a product with variants (Smoovee Alexa, prod 2026-1
     expect(priceText(shadow)).toContain("154.05");
     expect(shadow.querySelector(".pr-was")!.textContent).toContain("237");
     expect(shadow.querySelector(".card-off")!.textContent).toBe("35% off");
+  });
+});
+
+// ─── One row per option, the chosen colour's picture, "N more" (Omer, 09.12) ───
+
+describe("product card: compact options", () => {
+  const COLOURS: Array<[string, string]> = [["Black", "#111111"], ["White", "#f5f5f5"], ["Navy", "#1f2a44"], ["Beige", "#d8c3a5"]];
+  const SIZES = ["36", "37", "38", "39", "40", "41", "42"];
+  const IMG: Record<string, string> = { White: "https://cdn.shopify.com/white.jpg", Navy: "http://cdn.shopify.com/navy.jpg" };
+
+  function shoe(over: Record<string, any> = {}) {
+    const variants: any[] = [];
+    let n = 0;
+    for (const [c, hex] of COLOURS) {
+      for (const s of SIZES) {
+        n += 1;
+        variants.push({
+          variantId: `v${n}`, title: `${c} / ${s}`, price: c === "Beige" ? "99.00" : "120.00", compareAtPrice: null,
+          available: !(c === "White" && (s === "36" || s === "42")), options: [c, s], requiresSellingPlan: false,
+          swatch: { hex }, ...(IMG[c] ? { imageUrl: IMG[c] } : {}),
+        });
+      }
+    }
+    return makeProduct({ optionNames: ["Color", "Size"], variants, price: "99.00", compareAtPrice: null, priceFrom: true, ...over });
+  }
+
+  async function harness(product: any) {
+    return await boot({
+      messages: [{
+        id: "p1", direction: "OUTBOUND", body: "This one", messageType: "shopify_product", author: "Store Assistant", authorKind: "ai",
+        createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [product] },
+      }],
+    });
+  }
+  const dot = (sh: ShadowRoot, name: string) => sh.querySelector(`.sw[title="${name}"]`) as HTMLButtonElement;
+  const chip = (sh: ShadowRoot, text: string) => Array.from(sh.querySelectorAll(".chip")).find((c) => c.textContent === text) as HTMLButtonElement;
+  const add = (sh: ShadowRoot) => Array.from(sh.querySelectorAll("button")).find((b) => b.textContent === "Add to cart") as HTMLButtonElement;
+  const picture = (sh: ShadowRoot) => (sh.querySelector(".card-im") as HTMLImageElement).getAttribute("src");
+
+  it("4 colours x 7 sizes: two rows, 4 dots and 7 size chips - never 28 combination chips", async () => {
+    const { shadow } = await harness(shoe());
+    expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+    expect(shadow.querySelectorAll(".sw")).toHaveLength(4);
+    expect(Array.from(shadow.querySelectorAll(".chip")).map((c) => c.textContent)).toEqual(SIZES);
+    expect(Array.from(shadow.querySelectorAll(".opt-n")).map((l) => l.textContent)).toEqual(["Color:", "Size:"]);
+    expect((dot(shadow, "Navy").querySelector(".sw-c") as HTMLElement).style.backgroundColor).toBe("rgb(31, 42, 68)");
+  });
+
+  it("a colour alone chooses nothing; colour and size choose the exact variant, its price, and Add to cart", async () => {
+    const { shadow } = await harness(shoe());
+    dot(shadow, "Beige").click();
+    expect(add(shadow).disabled).toBe(true);
+    expect(dot(shadow, "Beige").getAttribute("aria-pressed")).toBe("true");
+    expect(shadow.querySelector(".opt-v")!.textContent).toBe("Beige");
+    chip(shadow, "40").click();
+    expect(add(shadow).disabled).toBe(false);
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr")!.textContent).toContain("$99");
+    // Another colour keeps the size and resolves its own variant.
+    dot(shadow, "Black").click();
+    expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
+    expect(shadow.querySelector(".card-pr")!.textContent).toContain("$120");
+  });
+
+  it("a value nothing in stock has with the other picks is struck and off; before a colour, every size is open", async () => {
+    const { shadow } = await harness(shoe());
+    expect(SIZES.every((s) => !chip(shadow, s).disabled)).toBe(true);
+    dot(shadow, "White").click();
+    expect(SIZES.filter((s) => chip(shadow, s).disabled)).toEqual(["36", "42"]);
+    expect(chip(shadow, "36").getAttribute("aria-label")).toBe("36 - Sold out");
+    dot(shadow, "Black").click();
+    chip(shadow, "42").click();
+    expect(dot(shadow, "White").disabled).toBe(true);
+    expect(dot(shadow, "Navy").disabled).toBe(false);
+  });
+
+  it("the chosen colour's own picture leads; no picture of its own, or not https, keeps the main one", async () => {
+    const { shadow } = await harness(shoe());
+    const main = "https://cdn.shopify.com/s/files/1/x.jpg";
+    expect(picture(shadow)).toBe(main);
+    dot(shadow, "White").click();
+    expect(picture(shadow)).toBe(IMG.White);
+    chip(shadow, "38").click();
+    expect(picture(shadow)).toBe(IMG.White);
+    dot(shadow, "Black").click();
+    expect(picture(shadow)).toBe(main);
+    dot(shadow, "Navy").click();
+    expect(picture(shadow)).toBe(main);
+  });
+
+  it("a variant with a picture of its own shows it, over its colour's", async () => {
+    const p = shoe();
+    const whiteFortyOne = p.variants.find((v: any) => v.title === "White / 41");
+    whiteFortyOne.imageUrl = "https://cdn.shopify.com/white-41.jpg";
+    const { shadow } = await harness(p);
+    dot(shadow, "White").click();
+    chip(shadow, "41").click();
+    expect(picture(shadow)).toBe("https://cdn.shopify.com/white-41.jpg");
+  });
+
+  it("the server's chosen variant opens pressed in both rows", async () => {
+    const { shadow } = await harness(shoe({ selectedVariantId: "v10" }));
+    expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
+    expect(chip(shadow, "38").getAttribute("aria-pressed")).toBe("true");
+    expect(add(shadow).disabled).toBe(false);
+  });
+
+  it("a value in two rows (a Woo variation in its own order) keeps the chips", async () => {
+    const p = shoe();
+    p.variants[3].options = ["39", "Black"];
+    const { shadow } = await harness(p);
+    expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(28);
+  });
+
+  it("a variant missing a value (Woo 'any') keeps the chips", async () => {
+    const p = shoe();
+    p.variants[0].options = ["Black"];
+    const { shadow } = await harness(p);
+    expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+  });
+
+  const sizes12 = (over: Record<string, any> = {}) =>
+    makeProduct({
+      optionNames: ["Size"],
+      variants: Array.from({ length: 12 }, (_, k) => ({
+        variantId: `s${k}`, title: `EU ${35 + k}`, price: "120.00", compareAtPrice: null, available: true, options: [`EU ${35 + k}`], requiresSellingPlan: false,
+      })),
+      ...over,
+    });
+
+  it("one option with 12 values: the first 8 and \"4 more\", which opens the rest with focus on the first of them", async () => {
+    const { shadow } = await harness(sizes12());
+    const values = () => Array.from(shadow.querySelectorAll(".chip:not(.chip-more)")).map((c) => c.textContent);
+    expect(values()).toHaveLength(8);
+    const more = shadow.querySelector(".chip-more") as HTMLButtonElement;
+    expect(more.textContent).toBe("4 more");
+    more.click();
+    expect(values()).toHaveLength(12);
+    expect(shadow.querySelector(".chip-more")).toBeNull();
+    expect((shadow.activeElement as HTMLElement).textContent).toBe("EU 43");
+  });
+
+  // A live message (the server's cross-sell after an add) rebuilds the list: the card must come back as it was.
+  async function withSocket(run: (push: (id: string) => Promise<void>) => Promise<void>) {
+    const handlers: Record<string, any> = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+    try {
+      await run(async (id) => {
+        expect(typeof handlers["visitor:message"]).toBe("function");
+        handlers["visitor:message"]({
+          conversationId: "conv1",
+          message: { id, direction: "OUTBOUND", body: "More you may like", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: new Date().toISOString(), commerce: null },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    } finally {
+      delete (window as any).io;
+    }
+  }
+
+  it("a new message after Add to cart keeps \"Added to cart\", the picks and the quantity", async () => {
+    await withSocket(async (push) => {
+      const { shadow } = await harness(shoe());
+      dot(shadow, "White").click();
+      chip(shadow, "40").click();
+      (Array.from(shadow.querySelectorAll(".qty-b")).find((b) => b.getAttribute("aria-label")!.endsWith("+")) as HTMLButtonElement).click();
+      add(shadow).click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(shadow.textContent).toContain("Added to cart");
+      await push("x2");
+      expect(shadow.textContent).toContain("More you may like");
+      expect(shadow.textContent).toContain("Added to cart");
+      expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
+      expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
+      expect(shadow.querySelector(".qty-v")!.textContent).toBe("2");
+      expect(picture(shadow)).toBe(IMG.White);
+    });
+  });
+
+  it("an add that finishes after the list was rebuilt confirms on the card on screen", async () => {
+    await withSocket(async (push) => {
+      const { shadow } = await harness(shoe());
+      let release!: () => void;
+      (globalThis as any).fetch = vi.fn(() => new Promise((resolve) => { release = () => resolve({ ok: true, json: async () => ({ items: [] }) }); }));
+      dot(shadow, "Black").click();
+      chip(shadow, "38").click();
+      add(shadow).click();
+      await new Promise((r) => setTimeout(r, 20));
+      await push("x2");
+      expect(shadow.textContent).not.toContain("Added to cart");
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(shadow.textContent).toContain("Added to cart");
+    });
+  });
+
+  it("a carousel card that opened its options stays open through a new message", async () => {
+    await withSocket(async (push) => {
+      const two = { ...shoe(), productId: "222", title: "Second" };
+      const { shadow } = await boot({
+        messages: [{ id: "c1", direction: "OUTBOUND", body: "Two", messageType: "shopify_product", author: "Store Assistant", authorKind: "ai", createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [shoe(), two] } }],
+      });
+      expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+      (Array.from(shadow.querySelectorAll(".card button")).find((b) => b.textContent === "Choose a size") as HTMLButtonElement).click();
+      expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+      await push("x2");
+      expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+    });
+  });
+
+  it("a chosen value past the first 8 shows them all; one past the limit is not worth a chip", async () => {
+    const chosen = await harness(sizes12({ selectedVariantId: "s10" }));
+    expect(chosen.shadow.querySelector(".chip-more")).toBeNull();
+    const nine = makeProduct({ optionNames: ["Size"], variants: sizes12().variants.slice(0, 9) });
+    const { shadow } = await harness(nine);
+    expect(shadow.querySelector(".chip-more")).toBeNull();
+    expect(shadow.querySelectorAll(".chip")).toHaveLength(9);
   });
 });

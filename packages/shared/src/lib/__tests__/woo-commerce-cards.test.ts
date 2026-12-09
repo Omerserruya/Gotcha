@@ -157,3 +157,44 @@ describe("★ wooCartLine (phase c): the store's own add-to-cart link, after the
     expect(wooCartLine({ storeUrl: STORE, product: simple({ stock_status: "outofstock" }), variation: null, variantId: "41", quantity: 1 })).toEqual({ ok: false, reason: "out_of_stock" });
   });
 });
+
+describe("★ card task a (2026-12-09): a variable product's price comes from its variations", () => {
+  // Woo marks the parent on sale when any variation is, with an empty parent sale price.
+  const parent = () => variable({ on_sale: true, price: "120", regular_price: "", sale_price: "" });
+  it("different prices: the lowest in stock, its struck-through price, and priceFrom", () => {
+    const c = buildWooProductCard(parent(), [
+      variation(51, "S", { price: "127.50", regular_price: "150", sale_price: "127.50" }),
+      variation(52, "M", { price: "150", regular_price: "150" }),
+      variation(53, "L", { price: "99", regular_price: "99", stock_status: "outofstock" }),
+    ], { storeUrl: STORE, currency: "ILS" })!;
+    // "From": no struck price on the card; the variation keeps its own.
+    expect(c).toMatchObject({ price: "127.50", compareAtPrice: null, priceFrom: true, selectedVariantId: null });
+    expect(c.variants.find((v) => v.variantId === "51")!.compareAtPrice).toBe("150");
+  });
+  it("one price for all, on sale: that price struck through as before", () => {
+    const c = buildWooProductCard(parent(), [variation(51, "S", { price: "80", regular_price: "99", sale_price: "80" }), variation(52, "M", { price: "80", regular_price: "99", sale_price: "80" })], { storeUrl: STORE, currency: "ILS" })!;
+    expect(c).toMatchObject({ price: "80", compareAtPrice: "99" });
+    expect(c.priceFrom).toBeUndefined();
+  });
+  it("one price for all: that price, no priceFrom", () => {
+    const c = buildWooProductCard(parent(), [variation(51, "S"), variation(52, "M")], { storeUrl: STORE, currency: "ILS" })!;
+    expect(c.price).toBe("99");
+    expect(c.priceFrom).toBeUndefined();
+  });
+  it("the reply's variant (variant_id) is selected and its price is the card's", () => {
+    const c = buildWooProductCard(parent(), [
+      variation(51, "S", { price: "127.50", regular_price: "150", sale_price: "127.50" }),
+      variation(52, "M", { price: "150", regular_price: "150" }),
+    ], { storeUrl: STORE, currency: "ILS", selectedVariantId: "52" })!;
+    expect(c).toMatchObject({ price: "150", compareAtPrice: null, selectedVariantId: "52" });
+    expect(c.priceFrom).toBeUndefined();
+    // An id that is not one of its variations selects nothing.
+    expect(buildWooProductCard(parent(), [variation(51, "S")], { storeUrl: STORE, currency: "ILS", selectedVariantId: "999" })!.selectedVariantId).toBeNull();
+  });
+  it("the visitor's card carries priceFrom", () => {
+    const card = buildWooProductCard(parent(), [variation(51, "S", { price: "80" }), variation(52, "M")], { storeUrl: STORE, currency: "ILS" })!;
+    const meta = { commerce: { kind: "woo_commerce", storeUrl: STORE, channelAccountId: "ca1", products: [card], addToCartEnabled: true, source: "ai" } };
+    expect(projectWooCommerce(meta, { storeUrl: STORE, channelAccountId: "ca1" })!.products[0]).toMatchObject({ price: "80", priceFrom: true });
+  });
+});
+

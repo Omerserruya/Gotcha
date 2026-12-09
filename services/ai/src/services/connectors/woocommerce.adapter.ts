@@ -18,6 +18,7 @@
  * API: WC REST v3 - /wp-json/wc/v3/
  */
 
+import { withFold, soundFold } from "../sound-alike";
 import { AsyncLocalStorage } from "async_hooks";
 import { assertPublicUrl, getRedis } from "@chatcenter/shared";
 import { orderPhoneSearchTerms } from "../../lib/order-phone-search";
@@ -593,7 +594,8 @@ function fitForms(text: unknown): Set<string> {
     out.add(f);
     if (/[א-ת]י$/.test(f) && f.length >= 3) out.add(f.slice(0, -1));
   }
-  return out;
+  // Each form's sound-alike fold too (2026-12-01, Smoovee by voice: "טמי 4" for the list's "תמי 4").
+  return new Set(withFold(out));
 }
 
 /** The customer's word against a list word: the same, or the start of it ("מיקרו" is "מיקרוגל"). */
@@ -616,7 +618,8 @@ export function fitListMatches(list: any[], query: string, per: number): any[] {
   // here it also stands without it ("בר", the list's "ברי מים").
   const words = descriptionTokens(query)
     .filter((forms) => !forms.some((f) => STAND_WORDS.has(f) || STOCK_ASK.has(f)))
-    .map((forms) => (forms.length === 1 && /^[לבמשכוה][א-ת]{2}$/.test(forms[0]) ? [forms[0], forms[0].slice(1)] : forms));
+    .map((forms) => (forms.length === 1 && /^[לבמשכוה][א-ת]{2}$/.test(forms[0]) ? [forms[0], forms[0].slice(1)] : forms))
+    .map((forms) => withFold(forms));
   if (!words.length) return [];
   const docs = list.map((p) => ({ p, d: fitForms(fitListOf(p)) })).filter((x) => x.d.size);
   if (!docs.length) return [];
@@ -629,7 +632,40 @@ export function fitListMatches(list: any[], query: string, per: number): any[] {
   }).filter((x) => x.specific);
   if (!scored.length) return [];
   const top = Math.max(...scored.map((x) => x.n));
-  return inStockFirst(scored.filter((x) => x.n === top).map((x) => ({ ...x.p, matched_in: "fits_list" }))).slice(0, per);
+  return inStockFirst(scored.filter((x) => x.n === top).map((x) => {
+    const fam = fitsFamily(fitListOf(x.p), query);
+    return { ...x.p, matched_in: "fits_list", ...(fam ? { fits_family: fam.family, fits_variants: fam.variants, fits_note: fitsFamilyNote(fam) } : {}) };
+  })).slice(0, per);
+}
+
+/**
+ * The model family the customer named, when the product's list names that family with its models after it (2026-12-01,
+ * Omer's Smoovee test: the list says "תמי 4 Bubbles, Edge, Edge+, Primo, Family, Shabbat"; "תמי 4" and "תמי 4 רגיל" were
+ * answered as an unknown model, and the measurements asked four times). The family as the list writes it and the
+ * models listed under it. Matched by the family's word (any sound-alike spelling) and its number; null when the list
+ * names it with no models after it, or not at all.
+ */
+/** The family fact as the model reads it beside the product (v3 keeps it: prefetch KEEP). */
+export function fitsFamilyNote(f: { family: string; variants: string }): string {
+  return `The store's list says this product fits the "${f.family}" family (its listed models: ${f.variants}). The customer named that family, so this product fits it; a word like "regular" or "the usual one" beside the family is that family, never an unknown model.`;
+}
+
+export function fitsFamily(fitText: string, query: string): { family: string; variants: string } | null {
+  const text = String(fitText ?? "");
+  const pairRe = /([\p{L}][\p{L}'׳"״]+)\s+(\d{1,4}[a-z]?)(?![\p{L}\p{N}])/giu;
+  const bare = (w: string) => { const x = w.toLowerCase().replace(/['׳"״]/g, ""); return soundFold(/^[א-ת]{4,}$/.test(x) && /^[לבמשהוכ]/.test(x) ? x.slice(1) : x); };
+  const wanted = [...String(query ?? "").matchAll(pairRe)].map((m) => ({ head: bare(m[1]), num: m[2].toLowerCase() }));
+  if (!wanted.length) return null;
+  for (const m of text.matchAll(pairRe)) {
+    const head = bare(m[1]), num = m[2].toLowerCase();
+    if (!wanted.some((w) => w.head === head && w.num === num)) continue;
+    const after = text.slice((m.index ?? 0) + m[0].length).replace(/^[\s:,\-–]+/, "");
+    // The models under the family: up to the next family name (another word + number) or the list's end.
+    const stop = after.search(/[\p{L}][\p{L}'׳"״]+\s+\d{1,4}[a-z]?(?![\p{L}\p{N}])|[.;\n]/u);
+    const variants = (stop >= 0 ? after.slice(0, stop) : after).replace(/[,\s]+$/, "").trim().slice(0, 160);
+    if (variants && /[\p{L}]/u.test(variants)) return { family: `${m[1].replace(/^[ל](?=[א-ת]{3,})/u, "")} ${m[2]}`, variants };
+  }
+  return null;
 }
 
 /** In stock first, keeping each group's order. */
@@ -1142,6 +1178,36 @@ export async function wooCategoryNames(credentials: Record<string, any>, config:
     .filter((n: string) => n && !/^uncategori[sz]ed$/i.test(n));
 }
 
+const colourTermsCache = new Map<string, { at: number; value: Record<string, string> }>();
+const COLOUR_TERMS_TTL_MS = 6 * 60 * 60_000;
+/**
+ * A global colour attribute's terms whose description is a hex ("#1B2541"), term name -> hex (card task c,
+ * 2026-12-09). Swatch plugins keep their colour in term meta the REST API does not show; a description is the one
+ * place a store can put it that we can read. {} when none, or unreadable. Cached 6h per store and attribute.
+ */
+export async function wooColourTermHexes(credentials: Record<string, any>, config: Record<string, any>, attributeId: number): Promise<Record<string, string>> {
+  const consumerKey = credentials?.consumerKey || credentials?.consumer_key;
+  const consumerSecret = credentials?.consumerSecret || credentials?.consumer_secret;
+  const storeUrl = String(config?.storeUrl || credentials?.storeUrl || credentials?.store_url || "").replace(/\/$/, "");
+  if (!consumerKey || !consumerSecret || !storeUrl || !Number.isInteger(attributeId) || attributeId <= 0) return {};
+  const key = `${storeUrl}#${attributeId}`;
+  const hit = colourTermsCache.get(key);
+  if (hit && Date.now() - hit.at < COLOUR_TERMS_TTL_MS) return hit.value;
+  const auth = `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64")}`;
+  const value: Record<string, string> = {};
+  try {
+    const list: any = await wooRequest(auth, "GET", `${storeUrl}/wp-json/wc/v3/products/attributes/${attributeId}/terms?per_page=100&_fields=name,description`);
+    for (const t of Array.isArray(list) ? list : []) {
+      const text = String(t?.description ?? "").replace(/<[^>]*>/g, " ").trim();
+      const m = text.match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+      const name = String(t?.name ?? "").replace(/&amp;/g, "&").trim();
+      if (m && name) value[name] = `#${m[1]}`;
+    }
+  } catch { /* {} below, cached like a store with none */ }
+  colourTermsCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 /** One shipping method of a zone, as the store's settings hold it (the numbers exactly as set, in the store's currency). */
 export interface WooShippingMethod { title: string; type: string; cost: string | null; minAmount: string | null; requires: string | null }
 export interface WooShippingZone { name: string; regions: string[]; methods: WooShippingMethod[] }
@@ -1221,7 +1287,7 @@ export function shippingRatesText(zones: WooShippingZone[]): string {
 export function namesStoreWord(text: unknown, names: string[]): boolean {
   const own = (t: string) => {
     const x = t.toLowerCase().replace(/&quot;/g, '"').replace(/&#\d+;/g, " ");
-    return [...(x.match(/[a-z]{3,}/g) ?? []).map(categoryStem), ...hebrewStems(x)].filter((w) => w.length >= 3);
+    return withFold([...(x.match(/[a-z]{3,}/g) ?? []).map(categoryStem), ...hebrewStems(x)].filter((w) => w.length >= 3));
   };
   const wanted = new Set(own(String(text ?? "")));
   if (!wanted.size) return false;

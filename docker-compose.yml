@@ -1250,6 +1250,11 @@ services:
       # This app is served from the auth host, so its own origin is that one.
       APP_ORIGIN: ${AUTH_APP_ORIGIN:-https://auth-dev.gotcha.co.il}
       OIDC_ISSUER: ${NEXT_PUBLIC_OIDC_ISSUER:-}
+      # The server's own calls to Authentik (discovery, code exchange, refresh)
+      # go here, never through the gateway: a gateway restart cut a refresh
+      # answer and Authentik revoked the chain on the retry (prod, 09.12).
+      # OIDC_ISSUER above stays the public name; see frontend-v2 src/auth/oidc.ts.
+      OIDC_INTERNAL_URL: ${V2_OIDC_INTERNAL_URL:-http://authentik-server:9000}
       OIDC_CLIENT_ID: ${V2_OIDC_CLIENT_ID:-${NEXT_PUBLIC_OIDC_CLIENT_ID:-gotcha-app}}
       SESSION_SECRET: ${V2_SESSION_SECRET:-}
 
@@ -1336,6 +1341,11 @@ services:
       # not internal service DNS. Defaulted from the platform's own value so
       # there is one place to change it.
       OIDC_ISSUER: ${NEXT_PUBLIC_OIDC_ISSUER:-}
+      # The server's own calls to Authentik (discovery, code exchange, refresh)
+      # go here, never through the gateway: a gateway restart cut a refresh
+      # answer and Authentik revoked the chain on the retry (prod, 09.12).
+      # OIDC_ISSUER above stays the public name; see frontend-v2 src/auth/oidc.ts.
+      OIDC_INTERNAL_URL: ${V2_OIDC_INTERNAL_URL:-http://authentik-server:9000}
       OIDC_CLIENT_ID: ${V2_OIDC_CLIENT_ID:-${NEXT_PUBLIC_OIDC_CLIENT_ID:-gotcha-app}}
       # ★ OIDC_CLIENT_SECRET IS ABSENT, NOT EMPTY, AND THE DIFFERENCE IS A 500.
       #

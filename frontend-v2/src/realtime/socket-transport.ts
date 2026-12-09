@@ -9,12 +9,19 @@ import { translate, type RealtimeEvent, type RealtimeEventType } from './events'
 
 /** What the platform sends a support-mode socket when the session ends. */
 const SUPPORT_ENDED_WIRE_EVENT = 'support:ended';
-import type {
-  ConnectionState,
-  RealtimeCredentialProvider,
-  RealtimeListener,
-  RealtimeTransport,
+import {
+  isRefusal,
+  type ConnectionState,
+  type CredentialRefusal,
+  type RealtimeCredentialProvider,
+  type RealtimeListener,
+  type RealtimeTransport,
 } from './transport';
+
+/** "Unavailable" answers in a row that count as one failed episode; a signed-out answer is one at once. */
+export const TICKET_TROUBLE_LIMIT = 2;
+/** After asking the page to renew the session, the next attempt waits this long for it. */
+export const RENEW_WAIT_MS = 5_000;
 
 /**
  * The only module in the codebase that knows the gateway speaks Socket.IO.
@@ -35,6 +42,11 @@ export class SocketTransport implements RealtimeTransport {
   /** Refused handshakes in a row, for the backoff; and the pending retry. */
   private refusals = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Refused tickets in a row; the page asked to renew in this episode; and given up for good. */
+  private trouble = 0;
+  private renewed = false;
+  private renewWait = false;
+  private stopped = false;
 
   constructor(
     private readonly options: {
@@ -43,6 +55,11 @@ export class SocketTransport implements RealtimeTransport {
       readonly credentials: RealtimeCredentialProvider;
       /** Support mode ended: the handshake was refused, or the platform said so. */
       readonly onSupportEnded?: () => void;
+      /**
+       * The tickets keep being refused: renew the session once (the page's refresh renews it, or
+       * sends the person to sign in). Called at most once per episode.
+       */
+      readonly onRenew?: () => void;
     },
   ) {}
 
@@ -54,7 +71,9 @@ export class SocketTransport implements RealtimeTransport {
     if (this.socket) return;
     this.setState('connecting');
 
-    void this.options.credentials().then((auth) => {
+    void this.options.credentials().then((answer) => {
+      // The first ticket refused: dormant, as before (the page was rendered with a session a moment ago).
+      const auth = isRefusal(answer) ? null : answer;
       if (!auth) {
         // No handshake credential contract exists yet. Fail visibly in the
         // connection state rather than retrying forever against a closed door.
@@ -84,7 +103,7 @@ export class SocketTransport implements RealtimeTransport {
           }
           void this.options
             .credentials()
-            .then((next) => send(next ?? {}))
+            .then((next) => send(this.take(next) ?? {}))
             .catch(() => send({}));
         },
         // Skip the HTTP long-poll handshake: the gateway advertises a
@@ -97,6 +116,8 @@ export class SocketTransport implements RealtimeTransport {
 
       socket.on('connect', () => {
         this.refusals = 0;
+        this.trouble = 0;
+        this.renewed = false;
         this.setState('connected');
         /*
          * ★ EVERY CONNECT, NOT THE FIRST. A room is the server's memory of this
@@ -106,7 +127,7 @@ export class SocketTransport implements RealtimeTransport {
         for (const conversationId of this.rooms.keys()) this.subscribe(conversationId);
       });
       socket.on('disconnect', () => {
-        if (!this.supportEnded) this.setState('reconnecting');
+        if (!this.supportEnded && !this.stopped) this.setState('reconnecting');
       });
       socket.on('connect_error', (error) => {
         logger.warn('realtime.connect_error', { message: error.message });
@@ -116,6 +137,10 @@ export class SocketTransport implements RealtimeTransport {
          */
         if (isSupportEnded(error.message)) {
           this.endSupport();
+          return;
+        }
+        if (this.stopped) {
+          this.stop();
           return;
         }
         this.setState('reconnecting');
@@ -151,12 +176,53 @@ export class SocketTransport implements RealtimeTransport {
 
   private retryRefused(socket: Socket): void {
     if (this.retryTimer !== null) return;
-    const delay = Math.min(30_000, 1000 * 2 ** this.refusals);
+    const delay = this.renewWait ? RENEW_WAIT_MS : Math.min(30_000, 1000 * 2 ** this.refusals);
+    if (this.renewWait) this.refusals = 0;
+    this.renewWait = false;
     this.refusals += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (this.socket === socket && !this.supportEnded && !socket.active) socket.connect();
+      if (this.socket === socket && !this.supportEnded && !this.stopped && !socket.active)
+        socket.connect();
     }, delay);
+  }
+
+  /**
+   * ★★ A REFUSED TICKET IS NOT A BLIP FOR EVER (prod, 09.12). Signed-out tabs asked for a ticket
+   *   every 30 seconds for good, deaf and saying nothing. Now a refusal counts: signed out at once,
+   *   "unavailable" twice in a row. The first time, the page is asked to renew the session (its
+   *   refresh renews it or sends the person to sign in) and the next attempt waits for that; the
+   *   second time, nothing more is tried and the state is `stopped`. No answer at all (offline) is
+   *   not counted: socket.io's own retries bring it back when the network does.
+   */
+  private take(
+    answer: Record<string, string> | CredentialRefusal | null,
+  ): Record<string, string> | null {
+    if (answer === null) return null;
+    if (!isRefusal(answer)) {
+      this.trouble = 0;
+      return answer;
+    }
+    this.trouble = answer.refused === 'signed_out' ? TICKET_TROUBLE_LIMIT : this.trouble + 1;
+    if (this.trouble < TICKET_TROUBLE_LIMIT) return null;
+    this.trouble = 0;
+    if (!this.renewed) {
+      this.renewed = true;
+      this.renewWait = true;
+      logger.info('realtime.renewing', { refused: answer.refused });
+      this.options.onRenew?.();
+      return null;
+    }
+    this.stopped = true;
+    return null;
+  }
+
+  private stop(): void {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.socket?.disconnect();
+    logger.warn('realtime.stopped');
+    this.setState('stopped');
   }
 
   /** Once: the event, the refused join and the refused handshake can all say it. */

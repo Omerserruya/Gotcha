@@ -18,6 +18,7 @@ import { SHOPIFY_OPERATION } from "@chatcenter/shared";
 
 import {
   buildProductSnapshot,
+  prisma,
   normalizeShopDomain,
   type ProductSnapshot,
 } from "@chatcenter/shared";
@@ -192,6 +193,19 @@ export interface GetProductOptions {
   store?: ShopifyStoreBinding;
 }
 
+/**
+ * The workspace's colour override map (TenantSetting "cards:colour-swatches", value -> "#RRGGBB"; a support tool set by
+ * script, card task c 2026-12-09). Missing, malformed or slow: null, and the card uses the store's swatch, then the
+ * dictionary.
+ */
+async function colourSwatchOverride(tenantId: string): Promise<Record<string, unknown> | null> {
+  const read = Promise.resolve()
+    .then(() => (prisma as any).tenantSetting?.findFirst?.({ where: { tenantId, key: "cards:colour-swatches" }, select: { value: true } }))
+    .then((row: any) => (row?.value && typeof row.value === "object" && !Array.isArray(row.value) ? (row.value as Record<string, unknown>) : null))
+    .catch(() => null);
+  return Promise.race([read, new Promise<null>((r) => setTimeout(() => r(null), 800))]);
+}
+
 export async function getProductSnapshot(
   opts: GetProductOptions,
 ): Promise<CatalogResult<ProductSnapshot | null>> {
@@ -203,14 +217,18 @@ export async function getProductSnapshot(
   else if (opts.handle) args.handle = String(opts.handle);
   else return { ok: false, reason: "product_id_or_handle_required" };
 
-  const r = await executeAdapterTool({
-    tenantId: opts.tenantId,
-    toolFunctionName: "shopify.get_product",
-    args,
-  });
+  const [r, swatchOverride] = await Promise.all([
+    executeAdapterTool({
+      tenantId: opts.tenantId,
+      toolFunctionName: "shopify.get_product",
+      args,
+    }),
+    colourSwatchOverride(opts.tenantId),
+  ]);
   if (!r.ok) return { ok: false, reason: r.reason };
 
   const snapshot = buildProductSnapshot({
+    swatchOverride,
     shopDomain: store.shopDomain,
     currency: store.currency,
     product: r.result as Record<string, any>,

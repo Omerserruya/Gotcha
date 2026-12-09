@@ -1014,7 +1014,8 @@ describe("★ the replay of 23c1e3e7 (2026-11-24): a short follow-up is read, an
     d.knowledge = vi.fn(async () => KB);
     const r = await runV3Turn(withHistory([["INBOUND", "היי, איזה משטח מתאים לי?"], ["OUTBOUND", "לאיזה מכשיר?"]], "תמי 4"), d);
     expect(r.trace.cues).toMatchObject({ knowledge: true, products: true });
-    expect(r.trace.cues.why).toContain("short_follow_up");
+    // A named model cues both reads itself since 2026-12-09 (model-terms.ts); before, the short follow-up did.
+    expect((r.trace.cues.why ?? []).some((w: string) => /short_follow_up|model/.test(w)), JSON.stringify(r.trace.cues)).toBe(true);
     expect(d.knowledge).toHaveBeenCalled();
     expect(String((d.knowledge.mock.calls[0] as any)[1])).toContain("תמי 4");
   });
@@ -2613,7 +2614,8 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const d = deps([respond({ reply: "קריסטל קריר יותר." })]);
     d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { ...HIGHLIGHT, variations: [] } } : { ok: true, result: [] }));
     const ASK = "ואיזה יותר יפה לערב חגיגי בעיניכם";
-    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: false, products: false, orders: false });
+    // A worded question cues the knowledge since 2026-12-09 (Smoovee: a worded statement read nothing); not the store.
+    expect(keywordCues(ASK, { stage: null } as any)).toMatchObject({ knowledge: true, products: false, orders: false });
     const r = await runV3Turn(say(ASK), d);
     expect(r.trace.cues.why, JSON.stringify(r.trace.cues)).toContain("products:in_play");
     expect(d.adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(true);
@@ -2664,6 +2666,31 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     expect(r.handoff).toBeNull();
     expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
     expect(r.trace.cues.why).toContain("products:in_play");
+  });
+  it("★ the add-to-cart cross-sell after the reply is not the last reply (2026-12-09, dev: its card became the product in play)", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [
+      { direction: "OUTBOUND", body: `כן - להיילייטר הנוזלי הקרמי Kiss me highlight: ${encodeURI(HL_URL)}`, createdAt: new Date(Date.now() - 60_000), metadata: { source: "ai_bot" } },
+      { direction: "OUTBOUND", body: "עוד מוצרים שיכולים להתאים לך:", createdAt: new Date(Date.now() - 30_000), metadata: { source: "ai_bot", crossSell: true } },
+      { direction: "OUTBOUND", body: `${SHIMMER.title} - 89.00 ILS ${encodeURI(SHIMMER.url)}`, messageType: "woo_product", createdAt: new Date(Date.now() - 30_000), metadata: { source: "ai_bot", complementaryFor: "1013" } },
+      { direction: "INBOUND", body: "מה מתאים לזה?", createdAt: new Date() },
+    ];
+    const d = deps([respond({ reply: "ממליצה על הסומק." })], { productTurn: vi.fn(async () => ({ staged: [], sendShopifyProducts: vi.fn(async () => ({ ok: false })) })), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async (o: any) => (o.toolFunctionName === "woocommerce.get_product" ? { ok: true, result: { id: 1013, name: HL_NAME, variations: [] } } : { ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה מתאים לזה?" }, d);
+    expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
+  });
+  it("★ shadow ids: respond.products goes to the trace beside the text pick; the cards still come from the text", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [];
+    const send = vi.fn(async () => ({ ok: true }));
+    const turn = { staged: [], sendShopifyProducts: send };
+    const d = deps([respond({ reply: `ממליצה על ${HL_NAME}.`, products: [{ id: "1072", why: "x" }, { id: "nope" }] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה יש לכם להארה?" }, d);
+    const ids = (r.trace as any).cardIds;
+    expect(ids).toMatchObject({ given: 2, valid: ["1072"], unknown: ["nope"], text: ["1013"], agree: false, onlyIds: ["1072"], onlyText: ["1013"] });
+    expect((r.trace as any).productCards.ids).toEqual(["1013"]);
   });
   it("two products in the bot's last reply: the one it linked last is in play", async () => {
     H.conv = { channel: "WEBCHAT" };
@@ -3235,6 +3262,48 @@ describe("★ a voice note in the turn (item 3, 2026-11-30)", () => {
     H.history = [{ id: "v1", direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() }];
     await runV3Turn({ ...IN, incomingMessage: "[Voice message]" }, d);
     expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/Never guess what it said/);
+  });
+});
+
+describe("★ the replay of Smoovee's voice turn (2026-12-09): \"בוא ננסה לבדוק על משטח לטמי 4\"", () => {
+  it("every search reads her words, never the note's label; the model is told the business spells it \"תמי\"", async () => {
+    const transcribe = vi.fn(async () => ({ texts: new Map([["v1", "בוא ננסה לבדוק על משטח לטמי 4"]]), failed: [] }));
+    const d = deps([respond({ reply: "לתמי 4 מתאימה סמובי אלכסה.", claims: [{ kind: "fact", value: "תמי 4: סמובי אלכסה", sourceId: "K1" }] })], { images: vi.fn(async () => []), transcribe } as any);
+    d.knowledge = vi.fn(async () => "### Source 1: התאמות\nתמי 4 באבלס: סמובי אלכסה");
+    H.history = [{ id: "v1", direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Voice message]" }, d);
+    const queries = [...d.knowledge.mock.calls.map((c: any) => String(c[1])), ...d.adapter.mock.calls.map((c: any) => String(c[0]?.args?.query ?? ""))];
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(q).not.toMatch(/Voice message|transcribed|misheard/);
+    expect(String(d.knowledge.mock.calls[0][1])).toContain("טמי 4");
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0]);
+    expect(sent).toContain("Spelling in the voice message");
+    expect(sent).toContain('\\"טמי\\" is \\"תמי\\"');
+    expect((r.trace as any).voiceSpelling).toEqual([{ heard: "טמי", written: "תמי" }]);
+  });
+  it("★ a \"not in the known fits\" hand-over rule never stands over a verified fit from the knowledge", async () => {
+    const RULE = "הלקוח שואל על מכשיר שלא מופיע בהתאמות הידועות: מעבירים לנציג.";
+    H.agent = { ...(H.agent ?? {}), escalationRules: [{ enabled: true, label: RULE }] };
+    const ruleCheck = vi.fn(async (i: any) => ({ broken: [{ rule: i.rules.find((r: any) => r.source === "handover"), needsPerson: true, sentences: [] }] }));
+    const d = deps([respond({ reply: "לתמי 4 מתאימה סמובי אלכסה.", claims: [{ kind: "fact", value: "תמי 4 באבלס: סמובי אלכסה", sourceId: "K1" }] })], { ruleCheck } as any);
+    d.knowledge = vi.fn(async () => "### Source 1: התאמות\nתמי 4 באבלס: סמובי אלכסה");
+    const r = await runV3Turn(say("איזה משטח לתמי 4?"), d);
+    expect(ruleCheck).toHaveBeenCalled();
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).ownerRuleCheck.foundOverrides).toEqual(["H1"]);
+    expect(r.reply).toContain("סמובי אלכסה");
+  });
+  it("spokenOnly and heardAsWritten", async () => {
+    const { spokenOnly, transcriptLine } = await import("../services/voice-transcribe.service");
+    const { heardAsWritten } = await import("../services/sound-alike");
+    expect(spokenOnly(transcriptLine("תמי 4"))).toBe("תמי 4");
+    expect(spokenOnly(`${transcriptLine("א")}\nשלום`)).toBe("א\nשלום");
+    expect(heardAsWritten("משטח לטמי 4", "תמי 4: מתאימה אלכסה")).toEqual([{ heard: "טמי", written: "תמי" }]);
+    expect(heardAsWritten("משטח לטמי 4", "לתמי 4 מתאימה אלכסה")).toEqual([{ heard: "לטמי", written: "לתמי" }]);
+    // A word the business writes the same way, or no sound-alike in its text: nothing.
+    expect(heardAsWritten("משטח לתמי 4", "תמי 4")).toEqual([]);
+    expect(heardAsWritten("שלום לכם", "סלום")).toEqual([{ heard: "שלום", written: "סלום" }]);
+    expect(heardAsWritten("שלום לכם", "שלום וברכה")).toEqual([]);
   });
 });
 
@@ -4120,5 +4189,73 @@ describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
     const note = JSON.stringify((d.generate.mock.calls[1] as any)?.[0]?.messages ?? []);
     expect(note).toMatch(/say which of them by its name/);
     expect(r.reply).toMatch(/Astra/);
+  });
+});
+
+describe("★ Omer's Smoovee test (2026-12-01): turn 2 asks the measurements again after 'לא יודע הרגיל'", () => {
+  const HIST = () => [
+    { direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() },
+    { direction: "OUTBOUND", body: "יש סמובי אלכסה, שמתאים לכמה דגמי תמי 4. כדי לוודא התאמה, מה רוחב ועומק בסיס המכשיר?", createdAt: new Date() },
+    { direction: "INBOUND", body: "לא יודע הרגיל", createdAt: new Date() },
+  ];
+  it("the model is asked once more to answer with the best match; its answer goes out, no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "תמי 4 רגיל לא מופיעות בהתאמות. מה רוחב ועומק הבסיס? או שתשלח תמונה?" }), respond({ reply: "סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר." })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לדגמי תמי 4 שברשימה, היא ההתאמה הקרובה ביותר.");
+    expect(r.handoff ?? null).toBeNull();
+    expect(JSON.stringify((d.generate.mock.calls[1] as any[])[0].messages)).toContain("asks again for what the customer cannot give");
+  });
+  it("asked again even then: the question is cut, the rest goes out, still no hand-over", async () => {
+    H.history = HIST();
+    const d = deps([respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" }), respond({ reply: "סמובי אלכסה מתאימה לתמי 4. מה רוחב ועומק הבסיס?" })]);
+    const r = await runV3Turn({ ...IN, incomingMessage: "לא יודע הרגיל" }, d);
+    expect(r.reply).toBe("סמובי אלכסה מתאימה לתמי 4.");
+    expect(r.handoff ?? null).toBeNull();
+    expect((r.trace as any).repeatedAsk).toMatchObject({ why: "cannot_give", cut: true });
+  });
+});
+
+describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"Talk to a person\")", () => {
+  const NONE = "בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.";
+  const off = (responses: any[]) => deps(responses, { handoverMode: async () => "none" });
+  it("★ an explicit ask for a person: an honest line, no hand-over, no transfer claim", async () => {
+    const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), off([]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(NONE);
+    expect(r.reply).not.toMatch(/מעבירים|העברתי|לצוות/);
+    expect((r.trace as any).handoverOff).toEqual({ suppressed: expect.any(String), ownerAlert: "asked_for_person" });
+    // The owner hears of it (Omer, 2026-12-09): the worker marks the conversation and alerts.
+    expect(r.ownerAlert).toBe("asked_for_person");
+  });
+  it("★ a gate's hand-over (damaged item): the answer and the stop-use line stay, the person goes", async () => {
+    const r = await runV3Turn(say("המשטח הגיע שבור"), off([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
+  });
+  it("noPersonAlertOf: a person or a call, a damaged item; any other suppressed hand-over is not alerted", async () => {
+    const { noPersonAlertOf } = await import("../services/reply-engine/v3/engine");
+    expect(noPersonAlertOf("model", {}, "תתקשרו אליי בבקשה")).toBe("asked_for_person");
+    expect(noPersonAlertOf("model", {}, "can I talk to a human?")).toBe("asked_for_person");
+    expect(noPersonAlertOf("a damaged or broken item", {}, "x")).toBe("damaged_item");
+    expect(noPersonAlertOf("model", { damaged: true }, "x")).toBe("damaged_item");
+    expect(noPersonAlertOf("legal word or threat", {}, "אני אתבע אתכם")).toBeNull();
+    expect(noPersonAlertOf("the store picks", {}, "38*38")).toBeNull();
+  });
+  it("the model is told there is no person; with inbox or no saved mode nothing changes", async () => {
+    const d = off([respond({ reply: "יש החלפה תוך 14 יום." })]);
+    await runV3Turn(say("מה מדיניות ההחלפות?"), d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0])).toContain("No person on this chat");
+    for (const mode of ["inbox", null]) {
+      const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), deps([], { handoverMode: async () => mode }));
+      expect(r.reply).toBe(HAND);
+      expect(r.handoff).not.toBeNull();
+    }
+  });
+  it("noPersonReply: team and hand-over sentences go, never empty", async () => {
+    const { noPersonReply } = await import("../services/reply-engine/v3/engine");
+    expect(noPersonReply(HAND, "he")).toBe(NONE);
+    expect(noPersonReply(null, "en")).toBe("There's no live agent on this chat, but I'm here and happy to help as much as I can.");
+    expect(noPersonReply("יש אחריות לשנה. העברתי את הבירור לצוות.", "he")).toBe(`יש אחריות לשנה.\n${NONE}`);
   });
 });

@@ -71,6 +71,8 @@ const templateActions = vi.hoisted(() => ({
 vi.mock('@/features/channels/required-templates-actions', () => templateActions);
 const channelActions = vi.hoisted(() => ({ connectWebChat: vi.fn() }));
 vi.mock('@/features/channels/actions', () => channelActions);
+const handoverActions = vi.hoisted(() => ({ setChannelHandover: vi.fn() }));
+vi.mock('@/features/channels/handover-actions', () => handoverActions);
 // The existing install (10 / 00g), tested where it lives: here, only that it is the one used.
 vi.mock('@/features/capabilities/ShopifyConnect', () => ({
   ShopifyConnect: ({ mode }: { mode: string | null }) => (
@@ -85,6 +87,7 @@ import type { WebchatTab } from '@/api/contracts/webchat';
 import { brandInitial, brandMark, initials, inkOn, logoFit } from '@/lib/brand-mark';
 
 import type { ShopifyData } from './load-website-widget';
+import type { WebchatHandover } from './load-webchat-handover';
 import { SAVE_AFTER_MS, WebchatSettings } from './WebchatSettings';
 import { previewWidget } from './WidgetFrame';
 import type * as Frame from './WidgetFrame';
@@ -148,7 +151,10 @@ const show = (
     numbers = null,
     initial = config,
     answering = null,
+    handover = null,
   }: {
+    /** The web chat account's hand-over, as Channels holds it. */
+    handover?: WebchatHandover | null;
     read?: WidgetInstall | null;
     data?: ShopifyData | null;
     assigned?: WebsiteWidget['assignedEmployee'];
@@ -170,6 +176,7 @@ const show = (
         tab={tab}
         handoffNumbers={numbers}
         answering={answering}
+        handover={handover}
       />
     </NextIntlClientProvider>,
   );
@@ -183,6 +190,7 @@ beforeEach(() => {
     Promise.resolve({ ok: true, settings }),
   );
   channelActions.connectWebChat.mockReset();
+  handoverActions.setChannelHandover.mockReset();
   browser.post.mockReset();
   router.refresh.mockReset();
 });
@@ -451,7 +459,7 @@ describe('★★ no Save button: a change is saved after a pause, the last one w
   });
 });
 
-describe('★★ hand-over and continue on WhatsApp are set per channel now (Omer, 30.11; Backend)', () => {
+describe('★★ continue on WhatsApp is back on the widget screen (Omer, 09.12)', () => {
   const stored = (over: Record<string, unknown> = {}): WebchatConfig =>
     webchatSettingsSchema.parse({
       data: {
@@ -475,22 +483,81 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
     { channelId: 'wa1', name: 'Lumière', phone: '+972 54 000 0000', available: true },
   ];
 
-  it.each([
-    ['stage A', null],
-    ['stage B', NUMBERS],
-  ] as const)('★★ %s: no switch for either, and where they are set now', (_name, numbers) => {
-    show('behaviour', { initial: stored(), numbers });
-    for (const id of ['webchat-human', 'webchat-whatsapp', 'webchat-wa-numbers']) {
-      expect(screen.queryByTestId(id)).toBeNull();
-    }
-    const moved = screen.getByTestId('webchat-handover-moved');
-    expect(moved).toHaveTextContent(
-      'Handing over to a person and continuing on WhatsApp are now set for each channel, in Channels.',
+  const TWO: readonly HandoffNumber[] = [
+    { channelId: 'wa1', name: 'Lumière', phone: '+972 54 000 0000', available: true },
+    { channelId: 'wa2', name: 'Store line', phone: '+972 54 111 1111', available: true },
+    { channelId: 'wa3', name: 'Old line', phone: null, available: false, reason: 'number_unknown' },
+  ];
+  const off = (numbersOn = false) => {
+    const o = stored();
+    return {
+      ...o,
+      ux: { ...o.ux, whatsapp: { ...o.ux.whatsapp, enabled: numbersOn, channelAccountId: null } },
+    };
+  };
+
+  it('★★ stage A: the switch is there and says why it cannot be used yet', () => {
+    show('behaviour', { initial: stored(), numbers: null });
+    expect(screen.getByTestId('webchat-whatsapp-unavailable')).toHaveTextContent(
+      'Not available yet: it comes with the next widget update',
     );
-    expect(within(moved).getByRole('link', { name: 'Channels' })).toHaveAttribute(
-      'href',
-      '/settings/channels',
+    expect(screen.queryByTestId('webchat-handover-moved')).toBeNull();
+  });
+
+  it('★★ off: one switch, no numbers; on with one number that can take it, that number is chosen and saved', async () => {
+    show('behaviour', { initial: off(), numbers: NUMBERS });
+    expect(screen.queryByTestId('webchat-wa-numbers')).toBeNull();
+    expect(screen.queryByTestId('webchat-continuation')).toBeNull();
+    fireEvent.click(screen.getByTestId('webchat-whatsapp-switch'));
+    await pause();
+    expect(sentAt().ux.whatsapp).toMatchObject({ enabled: true, channelAccountId: 'wa1' });
+    expect(screen.getByTestId('webchat-wa-numbers')).toBeTruthy();
+  });
+
+  it('★★ several numbers: none is chosen for the owner; the one picked is saved; one that cannot take it is off and says why', async () => {
+    show('behaviour', { initial: off(true), numbers: TWO });
+    expect(screen.getByTestId('webchat-wa-hidden')).toHaveTextContent(
+      "The button won't show on your site until a number that can take it is chosen.",
     );
+    const unknown = within(screen.getByTestId('webchat-wa-wa3')).getByRole('radio');
+    expect(unknown).toBeDisabled();
+    expect(screen.getByTestId('webchat-wa-wa3-why')).toHaveTextContent(
+      "We don't know this number's phone yet",
+    );
+    fireEvent.click(within(screen.getByTestId('webchat-wa-wa2')).getByRole('radio'));
+    await pause();
+    expect(sentAt().ux.whatsapp).toMatchObject({ enabled: true, channelAccountId: 'wa2' });
+    expect(screen.queryByTestId('webchat-wa-hidden')).toBeNull();
+  });
+
+  it('★★ switched on with several numbers that can take it: none is picked for the owner', async () => {
+    show('behaviour', { initial: off(), numbers: TWO });
+    fireEvent.click(screen.getByTestId('webchat-whatsapp-switch'));
+    await pause();
+    expect(sentAt().ux.whatsapp).toMatchObject({ enabled: true, channelAccountId: null });
+  });
+
+  it('★★ on with no WhatsApp number at all: says so, with the way to connect one', () => {
+    show('behaviour', { initial: off(true), numbers: [] });
+    const none = screen.getByTestId('webchat-wa-none');
+    expect(none).toHaveTextContent('No WhatsApp number is connected yet.');
+    expect(within(none).getByRole('link')).toHaveAttribute('href', '/settings/channels');
+  });
+
+  it('★★ switched off: sent off, and the chosen number is kept for switching it back on', async () => {
+    show('behaviour', { initial: stored(), numbers: NUMBERS });
+    fireEvent.click(screen.getByTestId('webchat-whatsapp-switch'));
+    await pause();
+    expect(sentAt().ux.whatsapp).toMatchObject({ enabled: false, channelAccountId: 'wa9' });
+  });
+
+  it('★ a WhatsApp widget: no switch (it IS the hand-off)', () => {
+    const w = stored();
+    show('behaviour', {
+      initial: { ...w, ux: { ...w.ux, kind: 'whatsapp', look: 'whatsapp' } },
+      numbers: NUMBERS,
+    });
+    expect(screen.queryByTestId('webchat-whatsapp')).toBeNull();
   });
 
   it('★★ a save of something else sends both back exactly as read (the account’s setting writes them)', async () => {
@@ -523,10 +590,10 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
     },
   ];
 
-  it('★★ under the note, once the continuation is on: how it continues and the nudge (Omer, 02.12)', () => {
+  it('★★ under the switch, once it is on: how it continues and the nudge (Omer, 02.12)', () => {
     show('behaviour', { initial: stored(), numbers: READY });
     const block = screen.getByTestId('webchat-continuation');
-    expect(screen.getByTestId('webchat-handover-moved').nextElementSibling).toBe(block);
+    expect(screen.getByTestId('webchat-whatsapp').nextElementSibling).toBe(block);
     expect(within(block).getByTestId('webchat-cont-mode-phone')).toBeTruthy();
     expect(within(block).getByTestId('webchat-cont-nudge')).toBeTruthy();
   });
@@ -534,7 +601,7 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
   it.each([
     ['stage A', () => show('behaviour', { initial: stored(), numbers: null })],
     [
-      'the continuation off (Channels turns it on)',
+      'the continuation off',
       () => {
         const off = stored();
         show('behaviour', {
@@ -601,10 +668,11 @@ describe('★★ hand-over and continue on WhatsApp are set per channel now (Ome
     expect(previewWidget(whatsapp, opts).features.humanHandoff).toBe(true);
   });
 
-  it('★ in Hebrew', () => {
-    expect(heChannelsMessages.webchat.behaviour.handoverMoved).toBe(
-      'ההעברה לנציג אנושי וההמשך בוואטסאפ נקבעים עכשיו לכל ערוץ, <channels>בערוצים</channels>.',
-    );
+  it('★ in Hebrew: the pre-30.11 words, and no line sending the owner to Channels', () => {
+    const b = heChannelsMessages.webchat.behaviour as Record<string, unknown>;
+    expect(b.whatsapp).toBe('המשך בוואטסאפ');
+    expect(b.whatsappNumber).toBe('מספר הוואטסאפ שבו ממשיכים');
+    expect(b.handoverMoved).toBeUndefined();
   });
 });
 
@@ -2268,5 +2336,90 @@ describe('★★ the launcher size (Omer, 08.12)', () => {
     expect(stage.style.getPropertyValue('--place-size')).toBe('46px');
     fireEvent.click(screen.getByTestId('webchat-size-large'));
     expect(stage.style.getPropertyValue('--place-size')).toBe('53px');
+  });
+});
+
+describe('★★ "Talk to a person" is back, and it is Channels\' own hand-over (Omer, 09.12)', () => {
+  const handover = (mode: 'inbox' | 'message' | 'none', withNone = false): WebchatHandover => ({
+    accountId: 'web1',
+    handover: {
+      mode,
+      message: null,
+      whatsappAvailable: false,
+      availableModes: withNone ? ['inbox', 'message', 'none'] : ['inbox', 'message'],
+    },
+  });
+  const switchOf = () => screen.getByTestId('webchat-human-switch') as HTMLInputElement;
+  const flip = async () => {
+    fireEvent.click(switchOf());
+    await pause();
+  };
+
+  it('no hand-over read: no switch, never a value nobody sent', () => {
+    show('behaviour', { handover: null });
+    expect(screen.queryByTestId('webchat-human')).toBeNull();
+  });
+
+  it.each([
+    ['inbox', true],
+    ['message', true],
+    ['none', false],
+  ] as const)('Channels says %s: the switch reads %s', (mode, on) => {
+    show('behaviour', { handover: handover(mode) });
+    expect(switchOf().checked).toBe(on);
+  });
+
+  it('on: Channels\' hand-over is saved first ("inbox"), then the widget sends it to every shop', async () => {
+    handoverActions.setChannelHandover.mockResolvedValue({
+      ok: true,
+      handover: handover('inbox').handover,
+    });
+    show('behaviour', { handover: handover('none') });
+    await flip();
+    expect(handoverActions.setChannelHandover).toHaveBeenCalledWith('web1', 'inbox');
+    expect(sentAt().handoff).toEqual({ allowHumanHandoff: true });
+    expect(switchOf().checked).toBe(true);
+  });
+
+  it('off where the server offers "none": saved as "none", and the widget follows', async () => {
+    handoverActions.setChannelHandover.mockResolvedValue({
+      ok: true,
+      handover: handover('none', true).handover,
+    });
+    show('behaviour', { handover: handover('inbox', true) });
+    await flip();
+    expect(handoverActions.setChannelHandover).toHaveBeenCalledWith('web1', 'none');
+    expect(sentAt().handoff).toEqual({ allowHumanHandoff: false });
+    expect(switchOf().checked).toBe(false);
+  });
+
+  it('off while "none" is not live: refused in Channels\' words, nothing sent anywhere, the switch stays on', async () => {
+    show('behaviour', { handover: handover('inbox') });
+    await flip();
+    expect(handoverActions.setChannelHandover).not.toHaveBeenCalled();
+    expect(actions.saveWebsiteWidget).not.toHaveBeenCalled();
+    expect(screen.getByTestId('webchat-human-problem')).toHaveTextContent(
+      'This option isn’t available for this channel yet.',
+    );
+    expect(switchOf().checked).toBe(true);
+  });
+
+  it('Channels refuses (not an admin): said, the widget is not saved, the switch is unchanged', async () => {
+    handoverActions.setChannelHandover.mockResolvedValue({ ok: false, reason: 'forbidden' });
+    show('behaviour', { handover: handover('none') });
+    await flip();
+    expect(screen.getByTestId('webchat-human-problem')).toHaveTextContent(
+      'Only admins can change this.',
+    );
+    expect(actions.saveWebsiteWidget).not.toHaveBeenCalled();
+    expect(switchOf().checked).toBe(false);
+  });
+
+  it('a WhatsApp widget: no switch', () => {
+    show('behaviour', {
+      handover: handover('inbox'),
+      initial: { ...config, ux: { ...config.ux, kind: 'whatsapp', look: 'whatsapp' } },
+    });
+    expect(screen.queryByTestId('webchat-human')).toBeNull();
   });
 });

@@ -449,6 +449,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "This one is sold out.",
       chooseVariantFirst: "Choose an option first.",
       variantGone: "That option isn't available anymore.",
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
+      priceFrom: "From",
       chooseOnPage: "Opening the product page to choose the options.",
       viewProduct: "View product",
       viewCart: "View cart",
@@ -463,6 +465,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       chooseOption: "Choose an option",
       // A carousel card's way into the options; the line under a single card's chips.
       openSize: "Choose a size", openColour: "Choose a colour", openOption: "Choose an option",
+      moreValues: "{n} more",
       pickSizeColour: "Pick a size and colour", pickSize: "Pick a size", pickColour: "Pick a colour", pickOption: "Pick an option",
       quantity: "Quantity",
       poweredBy: "Powered by GOTCHA",
@@ -541,6 +544,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "המוצר הזה אזל מהמלאי.",
       chooseVariantFirst: "צריך לבחור אפשרות קודם.",
       variantGone: "האפשרות הזו כבר לא זמינה.",
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
+      priceFrom: "החל מ־",
       chooseOnPage: "פותחים את דף המוצר כדי לבחור אפשרויות.",
       viewProduct: "למוצר",
       viewCart: "לסל הקניות",
@@ -554,6 +559,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       notPublished: "לא מפורסם",
       chooseOption: "בחרו אפשרות",
       openSize: "בחירת מידה", openColour: "בחירת צבע", openOption: "בחירת אפשרות",
+      moreValues: "עוד {n}",
       pickSizeColour: "בחרו מידה וצבע", pickSize: "בחרו מידה", pickColour: "בחרו צבע", pickOption: "בחרו אפשרות",
       quantity: "כמות",
       poweredBy: "מופעל על ידי GOTCHA",
@@ -1216,10 +1222,24 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".opts[data-need='1'] .chip{border-color:#94a3b8;}",
     ".opts[data-need='1'] .opt-l{color:#0f172a;}",
     ".chips{display:flex;flex-wrap:wrap;gap:6px;}",
+    ".chip-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
+    ".pr-from-g{display:inline-flex;align-items:baseline;gap:4px;}",
+    ".pr-from{font-size:12.5px;color:#475569;}",
     ".chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
     ".chip[aria-pressed='true']{border-color:" + brand + ";background:" + brand + ";color:" + onBrand + ";}",
     ".chip:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
     ".chip:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    // One row per option (Omer, 09.12): colour as dots, the rest as chips; a value nothing in stock has is struck.
+    ".opts[data-grid='1']{gap:12px;}",
+    ".og{display:flex;flex-direction:column;gap:7px;}",
+    ".opt-v{font-weight:400;color:#475569;margin-inline-start:6px;}",
+    ".sw{position:relative;width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:2px;background:#fff;cursor:pointer;}",
+    ".sw-c{display:block;width:100%;height:100%;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
+    ".sw[aria-pressed='true']{border-color:" + brand + ";}",
+    ".sw:disabled{opacity:.4;cursor:not-allowed;}",
+    ".sw:disabled::after{content:'';position:absolute;left:3px;right:3px;top:50%;height:2px;margin-top:-1px;background:#475569;transform:rotate(-45deg);}",
+    ".sw:focus-visible{outline:2px solid " + brand + ";outline-offset:2px;}",
+    ".chip-more{border-style:dashed;color:#475569;}",
     ".qty{display:flex;align-items:center;gap:8px;padding:0 12px 10px;}",
     ".qty-b{width:28px;height:28px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;font:inherit;color:#0f172a;}",
     ".qty-b:disabled{opacity:.4;cursor:not-allowed;}",
@@ -2675,8 +2695,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (m.commerce && m.commerce.products && m.commerce.products.length) {
       row.appendChild(
         m.commerce.products.length > 1
-          ? carousel(m.commerce)
-          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled),
+          ? carousel(m.commerce, m.id)
+          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled, false, m.id),
       );
       // Re-renders are frequent (every new message repaints the list);
       // the impression is the message, not the paint.
@@ -2839,7 +2859,7 @@ window.__gotchaShopifyChatApp = function (boot) {
    *   when a variant is already resolved. Anything else belongs on the
    *   single card the shopper lands on after choosing.
    */
-  function productCard(product, addToCartAllowed, compact) {
+  function productCard(product, addToCartAllowed, compact, messageId) {
     var card = el("div", "card");
     // The card is CHROME. Its layout follows the widget, not the message
     // it happens to sit under, so an English-titled product inside a
@@ -2849,25 +2869,61 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(card, { dir: dir });
     // ★ A carousel card that needs a choice opens its own options in place
     // (Omer, 2026-10-25: a variable product showed no way to buy at all).
-    var expanded = false;
-    var vState = {
+    var grid = optionGrid(product);
+    /*
+     * ★ KEPT BY MESSAGE AND PRODUCT (dev rig 09.12): every new message rebuilds
+     *   the list, and a successful add is followed by the server's cross-sell
+     *   message - the rebuilt card started from scratch: no "added", the picks
+     *   and quantity gone. The state outlives the card; `repaint` always
+     *   points at the card on screen, so an add that finishes after a rebuild
+     *   paints the live card, not the one it started on.
+     */
+    var stateKey = messageId != null ? String(messageId) + ":" + String(product.productId) : null;
+    var kept = stateKey ? cardStates[stateKey] : null;
+    var vState = kept || {
+      // A carousel card that opened its options stays open.
+      expanded: false,
       variantId: initialVariant(product),
+      // One value per option row while the card is a grid; null until the shopper (or the server's choice) picks.
+      picks: null,
+      // The long single option's "N more": opened once, stays open.
+      showAll: false,
       quantity: 1,
       busy: false,
       done: false,
       error: null,
     };
+    if (stateKey && !kept) cardStates[stateKey] = vState;
+    vState.repaint = function () { paint(); };
+    if (grid && !vState.picks) {
+      var seeded = findVariant(product, vState.variantId);
+      vState.picks = grid.columns.map(function (col, i) { return seeded ? seeded.options[i] : null; });
+    }
+    // The chosen colour's picture leads (Omer, 09.12), when the store sends one per variant.
+    function pictureUrl(variant) {
+      var own = variant ? httpsImage(variant.imageUrl) : null;
+      if (own) return own;
+      if (grid && grid.colour !== -1 && vState.picks[grid.colour] != null) {
+        var ci = grid.colour;
+        for (var i = 0; i < product.variants.length; i++) {
+          var v = product.variants[i];
+          var url = v.options[ci] === vState.picks[ci] ? httpsImage(v.imageUrl) : null;
+          if (url) return url;
+        }
+      }
+      return safeUrl(product.imageUrl);
+    }
 
     function paint() {
       clear(card);
-      var compactNow = compact && !expanded;
+      var compactNow = compact && !vState.expanded;
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
       // The picture and its corner: the discount pill sits on it (Omer, 03.12).
       var media = el("div", "card-mw");
       top.appendChild(media);
-      var imgUrl = safeUrl(product.imageUrl);
+      var imgUrl = pictureUrl(variant);
       if (imgUrl) {
         var img = document.createElement("img");
         img.className = "card-im";
@@ -2897,9 +2953,15 @@ window.__gotchaShopifyChatApp = function (boot) {
       // "-25%" whose minus sign has migrated is a price rise.
       var priceRow = el("div", "card-pr");
       attr(priceRow, { dir: "ltr" });
-      var price = variant && variant.price != null ? variant.price : product.price;
-      var wasPrice =
-        variant && variant.compareAtPrice != null ? variant.compareAtPrice : product.compareAtPrice;
+      // A chosen variant with its own price is the whole truth (Backend 720e84cd7): its own strike or none,
+      // never the product's - a product's "was" over a variant that is not on sale is a false sale.
+      var ownPrice = !!(variant && variant.price != null);
+      var price = ownPrice ? variant.price : product.price;
+      var wasPrice = ownPrice
+        ? variant.compareAtPrice
+        : variant && variant.compareAtPrice != null
+          ? variant.compareAtPrice
+          : product.compareAtPrice;
       // A store that prices at render time whose page could not be read: no
       // number (it may be the full price during a sale), a link to the site's.
       if (product.priceOnSite === true && price == null) {
@@ -2908,6 +2970,20 @@ window.__gotchaShopifyChatApp = function (boot) {
         if (siteHref) attr(onSite, { href: siteHref, target: "_blank", rel: "noopener" });
         attr(priceRow, { dir: "auto" });
         priceRow.appendChild(onSite);
+      } else if (product.priceFrom === true && !(variant && variant.price != null)) {
+        /*
+         * ★ "FROM" (card task, 2026-12-09): a variable product whose variations
+         *   differ in price comes with the lowest and priceFrom. The word and
+         *   the price are one group in the shopper's direction ("החל מ־ ₪80"
+         *   reads right to left, "From $80" left to right), inside the LTR row
+         *   that keeps the price beside its struck-through original. Once a
+         *   variant is chosen its own price is exact, and the word goes.
+         */
+        var fromGroup = el("span", "pr-from-g");
+        attr(fromGroup, { dir: lang === "he" ? "rtl" : "ltr" });
+        fromGroup.appendChild(el("span", "pr-from", T.priceFrom));
+        fromGroup.appendChild(ltrAtom("pr", money(price, product.currency)));
+        priceRow.appendChild(fromGroup);
       } else {
         priceRow.appendChild(ltrAtom("pr", money(price, product.currency)));
       }
@@ -2945,7 +3021,59 @@ window.__gotchaShopifyChatApp = function (boot) {
       var needsChoice = product.variants.length > 1;
       // Nothing chosen yet on a card that sells: the chips are the way in, and say so.
       var mustPick = needsChoice && !variant && addToCartAllowed && features.addToCart;
-      if (needsChoice && !compactNow) {
+      if (needsChoice && !compactNow && grid) {
+        /*
+         * ★ ONE ROW PER OPTION (Omer, 2026-12-09): 4 colours x 7 sizes drew 28
+         *   chips. Each row picks one value; the values together are the
+         *   variant. A value no in-stock variant has, with the other rows'
+         *   picks, is struck and off. Colour values with a hex are dots, the
+         *   chosen one named after the row's label.
+         */
+        var gOpts = el("div", "opts");
+        attr(gOpts, { "data-grid": "1" });
+        if (mustPick) attr(gOpts, { "data-need": "1" });
+        grid.columns.forEach(function (col, i) {
+          var row = el("div", "og");
+          var label = el("div", "opt-l");
+          label.appendChild(directedEl("span", "opt-n", col.name + ":"));
+          if (col.colour && vState.picks[i] != null) label.appendChild(directedEl("span", "opt-v", vState.picks[i]));
+          row.appendChild(label);
+          var vals = el("div", "chips");
+          attr(vals, { role: "group", "aria-label": col.name });
+          col.values.forEach(function (value) {
+            var hex = col.colour ? col.hex[value] : null;
+            var b;
+            if (hex) {
+              b = el("button", "sw");
+              var c = el("span", "sw-c");
+              attr(c, { "aria-hidden": "true" });
+              c.style.backgroundColor = hex;
+              b.appendChild(c);
+              attr(b, { "aria-label": value, title: value });
+            } else {
+              b = el("button", "chip", value);
+            }
+            attr(b, { type: "button", "aria-pressed": vState.picks[i] === value ? "true" : "false" });
+            if (!valueOpen(product, vState.picks, i, value)) {
+              b.disabled = true;
+              attr(b, { "aria-label": value + " - " + T.soldOut });
+            }
+            on(b, "click", function () {
+              vState.picks[i] = value;
+              var match = matchPicks(product, vState.picks);
+              vState.variantId = match ? match.variantId : null;
+              vState.error = null;
+              vState.done = false;
+              if (match) track("variant_selected", { productId: product.productId });
+              paint();
+            });
+            vals.appendChild(b);
+          });
+          row.appendChild(vals);
+          gOpts.appendChild(row);
+        });
+        card.appendChild(gOpts);
+      } else if (needsChoice && !compactNow) {
         var opts = el("div", "opts");
         if (mustPick) attr(opts, { "data-need": "1" });
         // One line over the chips that says what to pick ("בחרו מידה וצבע"),
@@ -2954,8 +3082,32 @@ window.__gotchaShopifyChatApp = function (boot) {
         opts.appendChild(el("div", "opt-l", pickWords));
         var chips = el("div", "chips");
         attr(chips, { role: "group", "aria-label": pickWords });
-        product.variants.forEach(function (v) {
+        /*
+         * ★ "N MORE" (Omer, 2026-12-09): one option with many values shows the
+         *   first SHORT_VALUES and a chip that opens the rest. A chosen value
+         *   past them opens the list from the start, so the choice is never hidden.
+         */
+        var oneOption = (product.optionNames || []).length <= 1;
+        var chosenAt = -1;
+        product.variants.forEach(function (v, k) { if (v.variantId === vState.variantId) chosenAt = k; });
+        var shown = product.variants;
+        if (oneOption && !vState.showAll && product.variants.length - SHORT_VALUES >= 2 && chosenAt < SHORT_VALUES) {
+          shown = product.variants.slice(0, SHORT_VALUES);
+        }
+        shown.forEach(function (v) {
           var chip = el("button", "chip", v.title);
+          /*
+           * ★ A COLOUR DOT (card task, 2026-12-09): variants[].swatch.hex, sent
+           *   when the server knows the colour. Only a plain hex is drawn, set
+           *   as a style value (never markup); anything else draws no dot.
+           */
+          var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
+          if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) {
+            var dot = el("span", "chip-dot");
+            attr(dot, { "aria-hidden": "true" });
+            dot.style.backgroundColor = hex;
+            chip.insertBefore(dot, chip.firstChild);
+          }
           attr(chip, {
             type: "button",
             "aria-pressed": v.variantId === vState.variantId ? "true" : "false",
@@ -2973,6 +3125,18 @@ window.__gotchaShopifyChatApp = function (boot) {
           });
           chips.appendChild(chip);
         });
+        if (shown.length < product.variants.length) {
+          var moreChip = el("button", "chip chip-more", T.moreValues.replace("{n}", String(product.variants.length - shown.length)));
+          attr(moreChip, { type: "button", "aria-expanded": "false" });
+          on(moreChip, "click", function () {
+            vState.showAll = true;
+            paint();
+            // Keyboard focus lands on the first value it opened, not back at the top of the page.
+            var opened = card.querySelectorAll(".chips .chip")[SHORT_VALUES];
+            if (opened) opened.focus();
+          });
+          chips.appendChild(moreChip);
+        }
         opts.appendChild(chips);
         card.appendChild(opts);
       }
@@ -3017,7 +3181,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         var choose = el("button", "btn btn-p", optionWords(product).open);
         attr(choose, { type: "button", "data-act": "choose-options" });
         on(choose, "click", function () {
-          expanded = true;
+          vState.expanded = true;
           paint();
         });
         acts.appendChild(choose);
@@ -3026,7 +3190,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         var add = el("button", "btn btn-p", vState.busy ? T.adding : T.addToCart);
         attr(add, { type: "button" });
         add.disabled = !canAdd || vState.busy;
-        on(add, "click", function () { addToCart(product, vState, paint); });
+        on(add, "click", function () { addToCart(product, vState, function () { vState.repaint(); }); });
         acts.appendChild(add);
       }
       var view = el("a", "btn btn-s", T.viewProduct);
@@ -3136,6 +3300,7 @@ window.__gotchaShopifyChatApp = function (boot) {
    * (`features.similarItems`), so an older server never shows it.
    */
   var similar = {}; // productId -> { busy, error, none }
+  var cardStates = {}; // messageId:productId -> the card's picks, quantity and add state
   var similarOff = false;
   function similarState(product) {
     var key = String(product.productId);
@@ -3205,6 +3370,82 @@ window.__gotchaShopifyChatApp = function (boot) {
     return off >= MIN_DISCOUNT ? off : 0;
   }
 
+  /** The long single option's values before "N more" (Omer, 09.12). */
+  var SHORT_VALUES = 8;
+  var COLOUR_NAME = /colou?r|צבע|couleur|farbe/i;
+
+  /**
+   * A product the card can draw as one row per option, or null for today's
+   * chips. Only when it is unambiguous: two or more option names, every
+   * variant naming exactly one value per option, no combination twice, and
+   * no value in two rows (a Woo variation lists its attributes in its own
+   * order and drops an "any" one; either breaks one of these, and the chips
+   * stay).
+   */
+  function optionGrid(product) {
+    var names = product.optionNames || [];
+    var variants = product.variants || [];
+    if (names.length < 2 || variants.length < 2) return null;
+    var columns = names.map(function (name) {
+      return { name: String(name), values: [], hex: {}, colour: COLOUR_NAME.test(String(name)) };
+    });
+    var combos = {};
+    var rowOf = {};
+    for (var k = 0; k < variants.length; k++) {
+      var o = variants[k].options;
+      if (!Array.isArray(o) || o.length !== names.length) return null;
+      for (var i = 0; i < o.length; i++) {
+        if (typeof o[i] !== "string" || !o[i]) return null;
+        if (rowOf[o[i]] !== undefined && rowOf[o[i]] !== i) return null;
+        rowOf[o[i]] = i;
+        var col = columns[i];
+        if (col.values.indexOf(o[i]) === -1) col.values.push(o[i]);
+        var hex = variants[k].swatch && typeof variants[k].swatch.hex === "string" ? variants[k].swatch.hex.trim() : "";
+        if (col.colour && !col.hex[o[i]] && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) col.hex[o[i]] = hex;
+      }
+      var key = JSON.stringify(o);
+      if (combos[key]) return null;
+      combos[key] = true;
+    }
+    var colour = -1;
+    for (var c = 0; c < columns.length; c++) if (columns[c].colour) { colour = c; break; }
+    return { columns: columns, colour: colour };
+  }
+
+  /** Whether an in-stock variant has `value` in row `row` and every other row's pick. */
+  function valueOpen(product, picks, row, value) {
+    return product.variants.some(function (v) {
+      if (!v.available || v.options[row] !== value) return false;
+      for (var j = 0; j < picks.length; j++) {
+        if (j !== row && picks[j] != null && v.options[j] !== picks[j]) return false;
+      }
+      return true;
+    });
+  }
+
+  /** The variant every row's pick names, once each row has one. */
+  function matchPicks(product, picks) {
+    for (var j = 0; j < picks.length; j++) if (picks[j] == null) return null;
+    for (var k = 0; k < product.variants.length; k++) {
+      var v = product.variants[k];
+      var all = true;
+      for (var i = 0; i < picks.length; i++) if (v.options[i] !== picks[i]) { all = false; break; }
+      if (all) return v;
+    }
+    return null;
+  }
+
+  /** A variant's own picture: https only, anything else is no picture. */
+  function httpsImage(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    try {
+      var u = new URL(raw);
+      return u.protocol === "https:" ? u.toString() : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function findVariant(product, variantId) {
     if (!variantId) return null;
     for (var i = 0; i < (product.variants || []).length; i++) {
@@ -3230,14 +3471,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     strip.scrollLeft += dir === "rtl" ? -delta : delta;
   }
 
-  function carousel(commerce) {
+  function carousel(commerce, messageId) {
     var wrap = el("div", "car");
     var strip = el("div", "car-tr");
     // The strip is chrome: it lays out in the widget's direction so the
     // first recommendation is at the edge a shopper starts reading from.
     attr(strip, { role: "group", "aria-label": T.next, tabindex: "0", dir: dir });
     commerce.products.forEach(function (p) {
-      strip.appendChild(productCard(p, commerce.addToCartEnabled, true));
+      strip.appendChild(productCard(p, commerce.addToCartEnabled, true, messageId));
     });
 
     // Keyboard: the strip itself is focusable and arrow keys scroll it,

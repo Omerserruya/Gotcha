@@ -42,7 +42,8 @@ const VARIANT_FIELDS = `
   availableForSale
   inventoryQuantity
   inventoryPolicy
-  selectedOptions { name value }`;
+  selectedOptions { name value }
+  image { url }`;
 
 /** Adds the one field that costs a `read_inventory` grant. */
 const VARIANT_FIELDS_WITH_INVENTORY = `
@@ -59,7 +60,7 @@ const productFields = (variantFields: string) => `
   tags
   featuredImage { url }
   images(first: 5) { nodes { url } }
-  options { name }
+  options { name optionValues { name swatch { color } } }
   variants(first: 50) { nodes { ${variantFields} } }`;
 
 export const PRODUCT_BY_ID = `
@@ -130,6 +131,8 @@ export interface RestVariant {
    * than exposed, and an untracked variant keeps reading as null.
    */
   inventory_management: string | null;
+  /** The variant's own picture (a chosen colour switches the card's picture, 2026-12-09); absent when it has none. */
+  image_url?: string;
   option1: string | null;
   option2: string | null;
   option3: string | null;
@@ -154,6 +157,7 @@ export function mapVariant(v: any, productId?: number | null): RestVariant {
     option1: opts[0] ?? null,
     option2: opts[1] ?? null,
     option3: opts[2] ?? null,
+    ...(typeof v?.image?.url === "string" && v.image.url ? { image_url: v.image.url } : {}),
   };
 }
 
@@ -168,7 +172,8 @@ export interface RestProduct {
   tags: string[];
   image: { src: string } | null;
   images: Array<{ src: string }>;
-  options: Array<{ name: string }>;
+  /** values: the option's values with the store's own swatch colour (card task c, 2026-12-09). */
+  options: Array<{ name: string; values?: Array<{ name: string; swatch: { color: string } | null }> }>;
   variants: RestVariant[];
 }
 
@@ -186,7 +191,14 @@ export function mapProduct(p: any): RestProduct {
     tags: Array.isArray(p?.tags) ? p.tags : splitTags(p?.tags),
     image: p?.featuredImage?.url ? { src: p.featuredImage.url } : images[0] ?? null,
     images,
-    options: (p?.options || []).map((o: any) => ({ name: o?.name })).filter((o: any) => o.name),
+    options: (p?.options || []).map((o: any) => ({
+      name: o?.name,
+      ...(Array.isArray(o?.optionValues) ? {
+        values: o.optionValues
+          .filter((v: any) => typeof v?.name === "string")
+          .map((v: any) => ({ name: v.name, swatch: typeof v?.swatch?.color === "string" ? { color: v.swatch.color } : null })),
+      } : {}),
+    })).filter((o: any) => o.name),
     variants: (p?.variants?.nodes || []).map((v: any) => mapVariant(v, id)),
   };
 }

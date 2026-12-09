@@ -8,14 +8,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
  * there would get the platform's answer, or this app calling itself.
  */
 const { made } = vi.hoisted(() => ({
-  made: [] as { credentials: () => Promise<unknown> }[],
+  made: [] as { credentials: () => Promise<unknown>; onRenew?: () => void }[],
 }));
+const router = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 vi.mock('@/config/env.client', () => ({
   clientEnv: { REALTIME_URL: 'https://realtime.test' },
 }));
 vi.mock('./socket-transport', () => ({
   SocketTransport: class {
-    constructor(options: { credentials: () => Promise<unknown> }) {
+    constructor(options: { credentials: () => Promise<unknown>; onRenew?: () => void }) {
       made.push(options);
     }
     connect() {}
@@ -70,7 +72,40 @@ describe('★★ the socket finds support mode ended', () => {
     },
   );
 
-  it('any other refused ticket: no ticket, nothing announced', async () => {
+  it('★★ signed out (401): counted as signed out, nothing announced; the renewal is the page’s refresh', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 'signed_out' }), { status: 401 })),
+    );
+    const heard = vi.fn();
+    window.addEventListener('gotcha:support-ended', heard);
+    render(
+      <RealtimeProvider tenantId="t1">
+        <span />
+      </RealtimeProvider>,
+    );
+    await expect(made[0]!.credentials()).resolves.toEqual({ refused: 'signed_out' });
+    expect(heard).not.toHaveBeenCalled();
+    window.removeEventListener('gotcha:support-ended', heard);
+    router.refresh.mockClear();
+    made[0]!.onRenew?.();
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('a network failure: no answer (null), so it is retried, not counted', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Promise.reject(new TypeError('offline'))),
+    );
+    render(
+      <RealtimeProvider tenantId="t1">
+        <span />
+      </RealtimeProvider>,
+    );
+    await expect(made[0]!.credentials()).resolves.toBeNull();
+  });
+
+  it('any other refused ticket: "unavailable", nothing announced', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -84,7 +119,7 @@ describe('★★ the socket finds support mode ended', () => {
         <span />
       </RealtimeProvider>,
     );
-    await expect(made[0]!.credentials()).resolves.toBeNull();
+    await expect(made[0]!.credentials()).resolves.toEqual({ refused: 'unavailable' });
     expect(heard).not.toHaveBeenCalled();
     window.removeEventListener('gotcha:support-ended', heard);
   });

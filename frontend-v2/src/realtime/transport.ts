@@ -1,6 +1,11 @@
 import type { RealtimeEvent, RealtimeEventType } from './events';
 
-export type ConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
+/**
+ * `stopped`: the tickets were refused for a reason no retry fixes (signed out, or the route failing
+ * again after the page was renewed). Nothing more is tried; the screen says so and offers a reload.
+ */
+export type ConnectionState =
+  'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed' | 'stopped';
 
 export type RealtimeListener = (event: RealtimeEvent) => void;
 
@@ -37,5 +42,16 @@ export interface RealtimeTransport {
  * confinement for.
  */
 export interface RealtimeCredentialProvider {
-  (): Promise<Record<string, string> | null>;
+  (): Promise<Record<string, string> | CredentialRefusal | null>;
 }
+
+/**
+ * Why no ticket, when the route answered. `null` (no answer at all: offline, a blip) is retried as
+ * before; these count toward a renewal and then a stop (`SocketTransport`).
+ *   signed_out   the route's 401: the session is over, or the platform refused the renewed token
+ *   unavailable  any other refusal (502 ticket_unavailable)
+ */
+export type CredentialRefusal = { readonly refused: 'signed_out' | 'unavailable' };
+
+export const isRefusal = (value: object | null): value is CredentialRefusal =>
+  value !== null && 'refused' in value;

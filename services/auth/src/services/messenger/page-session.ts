@@ -37,6 +37,8 @@ export interface PageSession {
   /** When this session stops being readable. ISO. */
   expiresAt: string;
   pages: PageCandidate[];
+  /** The Facebook login's app-scoped id (GET /me), stored on each Page connected from it. */
+  metaUserId?: string | null;
 }
 
 export function pageSessionKey(tenantId: string, sessionId: string): string {
@@ -54,7 +56,7 @@ export function pageCurrentKey(tenantId: string, userId: string): string {
 export async function startPageSession(
   tenantId: string,
   userId: string,
-  payload: { tokenExpiresAt: string; pages: PageCandidate[] },
+  payload: { tokenExpiresAt: string; pages: PageCandidate[]; metaUserId?: string | null },
 ): Promise<string> {
   const redis = getRedis();
 
@@ -69,6 +71,7 @@ export async function startPageSession(
     tokenExpiresAt: payload.tokenExpiresAt,
     expiresAt: new Date(Date.now() + PAGE_SESSION_TTL_SECONDS * 1000).toISOString(),
     pages: payload.pages,
+    ...(payload.metaUserId ? { metaUserId: payload.metaUserId } : {}),
   };
   await redis.set(
     pageSessionKey(tenantId, sessionId),

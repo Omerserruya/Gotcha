@@ -1,4 +1,5 @@
 import { prisma, recordUnansweredQuestion } from "@chatcenter/shared";
+import { soundVariants, soundFold } from "./sound-alike";
 import { isSemanticallyRetrievable } from "./behavior-engine.service";
 
 /**
@@ -53,6 +54,8 @@ import { translatedQuery } from "./query-translation.service";
  * @chatcenter/shared; this service is its only reader.)
  */
 export const KNOWLEDGE_GAP_SCORE = 0.30;
+/** A keyword chunk that names the customer's model (modelTerms): a strong match, above the keyword cap. */
+export const MODEL_HIT_SCORE = 0.6;
 
 /** Two result lists as one: each chunk once, at its best score, best first. */
 export function mergeByBestScore(lists: SearchResult[][], limit: number): SearchResult[] {
@@ -298,6 +301,9 @@ export function extractAddress(text: string): string | null {
 }
 export const hasAddress = (text: string) => extractAddress(text) !== null;
 
+export { modelTerms, namesModel } from "./model-terms";
+import { modelTerms, namesModel } from "./model-terms";
+
 /** The ask's own words (with and without a one-letter prefix: "מנשר" is "from Nesher") and the words an answer to it is written in. */
 export function lexicalTerms(query: string): { own: string[]; expanded: string[] } {
   const own = new Set<string>();
@@ -334,31 +340,51 @@ export async function lexicalKnowledge(
   if (!own.length && !expanded.length) return [];
   const kb = deps.kbIds ?? await readableKnowledgeBaseIds(tenantId, aiAgentId);
   if (!kb.length) return [];
+  // A misheard word's sound-alike spellings count as the word (2026-12-01, Smoovee by voice: "טמי 4" for the
+  // knowledge's "תמי 4"): searched too, and a chunk holding one is a hit of the ask's own word.
+  const sounds = new Map(own.map((t) => [t, soundVariants(t, 4)]));
+  const soundTerms = [...new Set([...sounds.values()].flat())].filter((t) => !own.includes(t)).slice(0, 24);
   const rows: any[] = await db.knowledgeChunk.findMany({
-    where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: [...own, ...expanded].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
+    where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: [...own, ...expanded, ...soundTerms].map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
     select: { content: true, chunkIndex: true, documentId: true, document: { select: { title: true } } },
     take: 200,
   });
   const location = LOCATION_ASK.test(query);
   const deliveryTime = DELIVERY_TIME_ASK.test(query);
+  const models = modelTerms(query);
+  // The chunks naming her model, read on their own: 200 rows of a common word ("משטח") must not cut them off.
+  if (models.length) {
+    const words = [...new Set(models.flatMap((m) => { const w = m.slice(0, m.lastIndexOf(" ")); return [w, ...soundVariants(w, 6)]; }))].slice(0, 16);
+    const more: any[] = await db.knowledgeChunk.findMany({
+      where: { tenantId, document: { knowledgeBaseId: { in: kb }, sourceType: { not: "video" } }, OR: words.map((t) => ({ content: { contains: t, mode: "insensitive" } })) },
+      select: { content: true, chunkIndex: true, documentId: true, document: { select: { title: true } } },
+      take: 60,
+    }).catch(() => []);
+    const have = new Set(rows.map((r) => `${r.documentId}#${r.chunkIndex}`));
+    for (const r of more ?? []) if (namesModel(String(r.content ?? ""), models) && !have.has(`${r.documentId}#${r.chunkIndex}`)) rows.push(r);
+  }
   const scored = rows.map((r) => {
     const text = String(r.content ?? "").toLowerCase();
-    const ownHits = own.filter((t) => text.includes(t)).length;
+    const ownHits = own.filter((t) => text.includes(t) || (sounds.get(t) ?? []).some((v) => text.includes(v))).length;
     const expHits = expanded.filter((t) => text.includes(t)).length;
     // A chunk that says how many days wins a delivery-time ask: "ההזמנות" pulled in every ordering procedure
     // (Smoovee 2026-11-24), and the one chunk with "3-7 ימי עסקים" was left out of ten.
     const days = deliveryTime && STATES_DAYS.test(String(r.content ?? "")) && DELIVERY_WORDS.test(String(r.content ?? ""));
     // Distinct terms: the ask's own words count double; an address in the chunk wins a location ask.
     const points = 2 * ownHits + expHits + (location && hasAddress(String(r.content ?? "")) ? 6 : 0) + (days ? 8 : 0);
-    return { r, ownHits, expHits, points, days };
-  }).filter((x) => x.ownHits > 0 || x.expHits >= 2 || x.days)
+    // The customer's own model named in the chunk (modelTerms).
+    const model = namesModel(String(r.content ?? ""), models);
+    return { r, ownHits, expHits, points, days, model };
+  }).filter((x) => x.ownHits > 0 || x.expHits >= 2 || x.days || x.model)
     // For a delivery-time ask the chunk that states the days IS the answer: it comes first, whatever else matched.
-    .sort((a, b) => Number(b.days) - Number(a.days) || b.points - a.points);
-  return scored.slice(0, location || deliveryTime ? Math.max(limit, 8) : limit).map(({ r, points, days }) => ({
+    .sort((a, b) => Number(b.days) - Number(a.days) || Number(b.model) - Number(a.model) || b.points - a.points);
+  return scored.slice(0, location || deliveryTime ? Math.max(limit, 8) : limit).map(({ r, points, days, model }) => ({
     content: r.content,
     // From the gap line up by points: an address chunk for a location ask ranks with a strong vector match. The days
-    // chunk of a delivery-time ask ranks above one.
-    score: days ? 0.7 : Math.min(KNOWLEDGE_GAP_SCORE + 0.02 * points, 0.55),
+    // chunk of a delivery-time ask ranks above one. A chunk naming the customer's model is a strong hit (mergeKnowledge
+    // puts it first).
+    score: days ? 0.7 : model ? Math.min(MODEL_HIT_SCORE + 0.01 * points, 0.72) : Math.min(KNOWLEDGE_GAP_SCORE + 0.02 * points, 0.55),
+    ...(model ? { modelHit: true } : {}),
     documentTitle: r.document?.title ?? "",
     chunkIndex: r.chunkIndex,
     documentId: r.documentId,
@@ -369,8 +395,12 @@ export async function lexicalKnowledge(
 export function mergeKnowledge(vector: SearchResult[], lexical: SearchResult[], limit = 5): SearchResult[] {
   const key = (c: SearchResult) => `${c.documentId ?? c.documentTitle}#${c.chunkIndex}`;
   const weak = vector.filter((c) => (c.score ?? 0) < KNOWLEDGE_GAP_SCORE);
-  // Strong vector hits and keyword hits together, by score; then the weak vector hits.
-  const ranked = [...vector.filter((c) => (c.score ?? 0) >= KNOWLEDGE_GAP_SCORE), ...lexical].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  // The chunks naming the customer's model first (at most three: a model ask is answered by what is written for that
+  // model, never crowded out by general matches); then strong vector hits and keyword hits together, by score; then
+  // the weak vector hits.
+  const byScore = (a: SearchResult, b: SearchResult) => (b.score ?? 0) - (a.score ?? 0);
+  const modelFirst = lexical.filter((c: any) => c.modelHit).sort(byScore).slice(0, 3);
+  const ranked = [...modelFirst, ...[...vector.filter((c) => (c.score ?? 0) >= KNOWLEDGE_GAP_SCORE), ...lexical.filter((c) => !modelFirst.includes(c))].sort(byScore)];
   const seen = new Set<string>();
   const out: SearchResult[] = [];
   for (const c of [...ranked, ...weak]) if (!seen.has(key(c))) { seen.add(key(c)); out.push(c); }

@@ -1,4 +1,5 @@
 import { createServiceApp, startService } from "@chatcenter/shared";
+import { metaDeletionRouter } from "./routes/meta-deletion";
 import express from "express";
 import webhookRoutes from "./routes/webhook";
 import konimboWebhookRoutes from "./routes/konimbo-webhook";
@@ -36,6 +37,8 @@ app.use("/api/webhook", express.json({
 
 // Routes
 // Konimbo stores (2026-11-27, item C): matched by the callback's own secret, before the channel handlers.
+// Meta data-deletion and deauthorize callbacks (form-encoded signed_request; before the channel handlers).
+app.use("/api/webhook", metaDeletionRouter());
 app.use("/api/webhook", konimboWebhookRoutes);
 app.use("/api/webhook", wooProductWebhookRoutes);
 app.use("/api/webhook", webhookRoutes);

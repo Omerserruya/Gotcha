@@ -31,6 +31,21 @@ export function ReconnectingNote({ state }: { readonly state: ConnectionState })
     };
   }, [reconnecting]);
 
+  /*
+   * ★★ STOPPED (prod, 09.12): the tickets were refused even after the page renewed the session, and
+   *   nothing more will be tried. Said at once, with the one thing that helps: a full reload, which
+   *   renews the session or goes to sign in.
+   */
+  if (state === 'stopped') {
+    return (
+      <p className={styles.note} role="status" data-testid="inbox-live-stopped">
+        {t('stopped')}{' '}
+        <button type="button" className={styles.reload} onClick={() => window.location.reload()}>
+          {t('reload')}
+        </button>
+      </p>
+    );
+  }
   if (!reconnecting || !shown) return null;
   return (
     <p className={styles.note} role="status" data-testid="inbox-reconnecting">

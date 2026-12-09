@@ -1,11 +1,13 @@
 'use client';
 
+import { Check } from 'lucide-react';
 import type { ComponentProps, MouseEvent, ReactNode } from 'react';
 
 import { Link } from '@/i18n/navigation';
 
 import { markPendingOpen, usePendingOpen, type PendingOpen } from './pending-open';
-import { isSelecting, toggleSelected, useSelection } from './queue-selection';
+import { isSelecting, toggleSelected, useSelecting, useSelection } from './queue-selection';
+import styles from './Inbox.module.css';
 
 /**
  * A queue row's link, which marks itself the moment it is clicked.
@@ -34,6 +36,7 @@ export function QueueRowLink({
 }) {
   const pending = usePendingOpen();
   const selected = useSelection().includes(target.id);
+  const selecting = useSelecting();
   const marked = pending === null ? open : pending.id === target.id;
 
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -74,6 +77,20 @@ export function QueueRowLink({
       aria-selected={selected || undefined}
       {...rest}
     >
+      {/*
+        Select mode (the header's "בחירת שיחות"): a round box at the row's start, as WhatsApp draws it. The
+        link's own `aria-selected` says it; the box is only seen.
+      */}
+      {selecting ? (
+        <span
+          className={styles.pickBox}
+          data-checked={selected ? '' : undefined}
+          data-testid={`pick-${target.id}`}
+          aria-hidden="true"
+        >
+          {selected ? <Check size={13} strokeWidth={3} /> : null}
+        </span>
+      ) : null}
       {children}
     </Link>
   );

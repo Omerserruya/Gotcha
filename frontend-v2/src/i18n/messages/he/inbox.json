@@ -31,6 +31,9 @@
       "continued_on_whatsapp": "השיחה ממשיכה ב‑WhatsApp",
       "continued_from_website": "המשך של שיחה מהצ׳אט באתר",
       "approval_execution_failed": "פעולה שאושרה נכשלה",
+      "handover_unavailable": "בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
+      "handover_unavailable_asked_for_person": "התבקש נציג. בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
+      "handover_unavailable_damaged_item": "דווח על מוצר פגום. בצ׳אט הזה אין העברה לנציג, ו‑GOTCHA ממשיכה לענות.",
       "other": "עדכון מערכת",
       "reason": {
         "daily_budget": "תקציב ה‑AI היומי נגמר",
@@ -191,8 +194,6 @@
       "confirmActive": "{count, plural, one {השיחה עדיין פתוחה - המחיקה תסיים אותה עכשיו.} other {# מהן עדיין פתוחות - המחיקה תסיים אותן עכשיו.}}",
       "confirm": "מחיקה",
       "cancel": "ביטול",
-      "selected": "{count} נבחרו - קליק ימני לפעולות",
-      "clearSelection": "ניקוי הבחירה",
       "stopAi": "עצירת ה‑AI",
       "backToAi": "החזרה ל‑AI",
       "moved": "{count, plural, one {שיחה אחת עברה} other {# שיחות עברו}} לתצוגה <link>{view}</link>.",
@@ -227,6 +228,13 @@
     "swipeRead": {
       "unread": "סמן כלא נקרא",
       "read": "סמן כנקרא"
+    },
+    "select": {
+      "more": "עוד אפשרויות",
+      "start": "בחירת שיחות",
+      "done": "סיום הבחירה",
+      "count": "{count} נבחרו",
+      "save": "שמירה"
     }
   },
   "identity": {
@@ -669,12 +677,8 @@
     "clearFilter": "הסרת הסינון לפי {name}",
     "more": "עוד {count}",
     "bulk": {
-      "select": "בחירה",
-      "done": "סיום",
       "tag": "תיוג",
       "title": "תיוג {count, plural, one {שיחה אחת} other {# שיחות}}",
-      "hint": "לחצו על שיחות כדי לבחור אותן",
-      "added": "התגית {name} נוספה ל{count, plural, one {שיחה אחת} other {# שיחות}}",
       "partial": "{failed} מתוך {count} שיחות לא תויגו, נסו שוב"
     },
     "manage": {
@@ -693,9 +697,12 @@
       "exists": "כבר יש תגית בשם הזה",
       "saveFailed": "השינוי לא נשמר, נסו שוב",
       "forbidden": "רק מנהלים יכולים לשנות תגיות"
-    }
+    },
+    "addChip": "הוספת תגית לשיחות"
   },
   "live": {
-    "reconnecting": "מתחברים מחדש…"
+    "reconnecting": "מתחברים מחדש…",
+    "stopped": "העדכונים החיים נעצרו.",
+    "reload": "רענון הדף"
   }
 }
