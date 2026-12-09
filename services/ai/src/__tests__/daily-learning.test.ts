@@ -4,7 +4,8 @@
  *     person's), prices, stock and one-off order facts refused, personal data masked
  *   - dedupe: exact key, meaning (duplicate vs conflict, a conflict is never
  *     written and never overwrites), one item per question in the batch
- *   - caps: 15 a day, 2 rules per employee a day, the employee's rules cap
+ *   - caps: 15 a day
+ *   - knowledge only (2026-12-09): a rule is never asked for and never written
  *   - the switches: off by default, the env kill switch
  *   - the run record, the runner set at load
  *   - the routes: shapes, auth and role, 404, undo of one item and of a run
@@ -31,6 +32,7 @@ const H = vi.hoisted(() => ({
   locks: new Set<string>(),
   convWhere: null as any,
   modelCalls: [] as string[],
+  systemPrompts: [] as string[],
   model: null as null | ((convId: string, transcript: string) => string),
   existing: null as null | ((q: string, a: string) => { documentId: string | null; title: string; score: number } | null),
   gate: null as null | Promise<void>,
@@ -114,6 +116,7 @@ vi.mock("../services/ai.service", () => ({
   generateResponse: async (p: any) => {
     const convId = p.metadata.conversationId;
     H.modelCalls.push(convId);
+    H.systemPrompts.push(p.messages[0].content);
     if (H.gate) await H.gate;
     return { content: H.model ? H.model(convId, p.messages[1].content) : '{"items": []}' };
   },
@@ -179,7 +182,7 @@ beforeEach(() => {
   H.convs = []; H.messages = []; H.docs = []; H.audits = []; H.embedded = []; H.vectorsDropped = []; H.locks = new Set();
   H.kbs = [{ id: "kb_off", tenantId: "T1", isActive: false, scope: "all", createdAt: 1 }, { id: "kb_on", tenantId: "T1", isActive: true, scope: "all", createdAt: 2 }];
   H.agents = [{ id: "agent1", tenantId: "T1", name: "Noa", customGuardrails: ["Be kind"] }, { id: "agent_other", tenantId: "T2", name: "Other", customGuardrails: [] }];
-  H.convWhere = null; H.modelCalls = []; H.model = null; H.existing = null; H.gate = null; H.n = 0; mid = 0; H.questions = [];
+  H.convWhere = null; H.modelCalls = []; H.systemPrompts = []; H.model = null; H.existing = null; H.gate = null; H.n = 0; mid = 0; H.questions = [];
   delete process.env.DAILY_LEARNING_DISABLED;
 });
 afterEach(() => { delete process.env.DAILY_LEARNING_DISABLED; });
@@ -231,12 +234,17 @@ describe("extraction: the model's output to items", () => {
     expect(out).toHaveLength(1);
   });
 
-  it("unusable output is no items; a rule over the rule length is refused, never cut", () => {
+  it("unusable output is no items; a rule is dropped, always", () => {
     expect(svc.parseExtraction("not json", byRef)).toEqual([]);
     expect(svc.parseExtraction('{"items": "x"}', byRef)).toEqual([]);
     expect(svc.parseExtraction(items({ kind: "fact", question: "q", answer: "a", evidenceMessageIds: ["3"] }), byRef)).toEqual([]);
     expect(svc.parseExtraction(items(rule("x".repeat(281), ["3"])), byRef)).toEqual([]);
-    expect(svc.parseExtraction(items(rule("Always offer gift wrapping", ["3"])), byRef)).toHaveLength(1);
+    expect(svc.parseExtraction(items(rule("Always offer gift wrapping", ["3"])), byRef)).toEqual([]);
+    expect(svc.parseExtraction(items({ kind: "rule", question: "q", answer: "a", rule: "r", evidenceMessageIds: ["3"] }), byRef)).toEqual([]);
+    // The prompt names no kind: an item without one is knowledge.
+    expect(svc.parseExtraction(items({ question: "Do you ship to Eilat?", answer: "Yes", evidenceMessageIds: ["3"] }), byRef)).toEqual([
+      { kind: "knowledge", question: "Do you ship to Eilat?", text: "Yes", evidenceMessageIds: ["p1"] },
+    ]);
   });
 
   it("masks phones, emails and the customer's name in what is stored", () => {
@@ -334,38 +342,26 @@ describe("caps", () => {
     expect((await run()).outcome.items).toBe(0);
   });
 
-  it("2 rules per employee a day, written to the employee's rules with their source", async () => {
-    conv("cv1");
-    H.model = (_c, t) => items(rule("Always offer gift wrapping", teamRefs(t)), rule("Ask for the event date first", teamRefs(t)), rule("Never promise same-day delivery", teamRefs(t)));
-    const { runId, outcome } = await run();
-    expect(outcome.items).toBe(2);
-    expect(H.agents[0].customGuardrails).toEqual(["Be kind", "Always offer gift wrapping", "Ask for the event date first"]);
-    const rows = JSON.parse(H.settings.get("T1|agent:agent1:learnedRules")!);
-    expect(rows).toEqual([
-      { text: "Always offer gift wrapping", conversationIds: ["cv1"], at: expect.any(String), runId },
-      { text: "Ask for the event date first", conversationIds: ["cv1"], at: expect.any(String), runId },
-    ]);
-    expect(H.audits.filter((a) => a.targetType === "ai_agent_rule")).toHaveLength(2);
-    // Later the same day: the employee has had its 2.
-    H.model = (_c, t) => items(rule("Greet in Hebrew", teamRefs(t)));
-    expect((await run()).outcome.items).toBe(0);
+  it("knowledge only: rules are never written, from the daily job or a Command Center run", async () => {
+    for (const trigger of ["daily", "command_center"] as const) {
+      H.docs = []; H.audits = []; H.agents[0].customGuardrails = ["Be kind"]; H.settings.delete("T1|learning:runs");
+      conv(`cv_${trigger}`);
+      H.model = (_c, t) => items(rule("Always offer gift wrapping", teamRefs(t)), knowledge("Do you ship to Eilat?", "Yes, within 3 business days", teamRefs(t)), rule("Ask for the event date first", teamRefs(t)));
+      const { outcome } = await run(trigger);
+      expect(outcome).toMatchObject({ status: "done", items: 1 });
+      expect(learnedDocs()).toHaveLength(1);
+      expect(H.agents[0].customGuardrails).toEqual(["Be kind"]);
+      expect([...H.settings.keys()].some((k) => k.includes("learnedRules"))).toBe(false);
+      expect(H.audits.filter((a) => a.targetType === "ai_agent_rule")).toEqual([]);
+    }
   });
 
-  it("no rule while the employee is at its rules cap; a rule it already has is a duplicate", async () => {
+  it("the prompt asks for knowledge only", async () => {
     conv("cv1");
-    H.agents[0].customGuardrails = Array.from({ length: 20 }, (_, i) => `Rule ${i}`);
-    H.model = (_c, t) => items(rule("Always offer gift wrapping", teamRefs(t)));
-    expect((await run()).outcome.items).toBe(0);
-    expect(H.agents[0].customGuardrails).toHaveLength(20);
-    H.agents[0].customGuardrails = ["Always offer gift wrapping"];
-    const { outcome } = await run();
-    expect(outcome).toMatchObject({ items: 0, duplicates: 1 });
-  });
-
-  it("a rule from a conversation with no employee is not written", async () => {
-    conv("cv1", { agent: null });
-    H.model = (_c, t) => items(rule("Always offer gift wrapping", teamRefs(t)));
-    expect((await run()).outcome.items).toBe(0);
+    await run();
+    expect(H.systemPrompts).toHaveLength(1);
+    expect(H.systemPrompts[0]).not.toMatch(/\brule\b|instruction/i);
+    expect(H.systemPrompts[0]).toContain('"answer"');
   });
 });
 
@@ -457,10 +453,14 @@ describe("switches and the run record", () => {
 // ─── Routes ─────────────────────────────────────────────────
 
 describe("routes", () => {
+  /** A document learnt by this run, and a rule learnt by it before 2026-12-09 (seeded: learning no longer writes rules). */
   async function learnOneOfEach() {
     conv("cv1");
-    H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes, within 3 business days", teamRefs(t)), rule("Always offer gift wrapping", teamRefs(t)));
-    return run();
+    H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes, within 3 business days", teamRefs(t)));
+    const out = await run();
+    H.agents[0].customGuardrails = ["Be kind", "Always offer gift wrapping"];
+    H.settings.set("T1|agent:agent1:learnedRules", JSON.stringify([{ text: "Always offer gift wrapping", conversationIds: ["cv1"], at: new Date().toISOString(), runId: out.runId }]));
+    return out;
   }
 
   it("GET /daily: the day's runs, items, conflicts and duplicates", async () => {
