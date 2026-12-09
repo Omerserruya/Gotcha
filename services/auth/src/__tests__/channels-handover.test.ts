@@ -159,6 +159,19 @@ describe("★ GET /api/channels: each account's handover", () => {
     row({ channel: "WEBCHAT", credentials: { v: 2, behaviour: { allowHumanHandoff: false } } });
     expect((await request(app).get("/api/channels")).body.data[0].handover.mode).toBe("none");
   });
+  it("★ the webchat row carries the widget's WhatsApp switch, read-only; other rows do not; with a saved hand-over too", async () => {
+    const web = row({ channel: "WEBCHAT", credentials: { v: 2, ux: { whatsapp: { enabled: true, channelAccountId: "wa_1" } } } });
+    row({});
+    DB.handovers[web.id] = { mode: "inbox", message: null };
+    const data = (await request(app).get("/api/channels")).body.data;
+    expect(data[0].webchatWhatsapp).toEqual({ enabled: true, channelAccountId: "wa_1" });
+    expect(data[1]).not.toHaveProperty("webchatWhatsapp");
+    expect(JSON.stringify(data)).not.toContain("PLANTED");
+  });
+  it("a widget with no WhatsApp setting: off, no number", async () => {
+    row({ channel: "WEBCHAT", credentials: { v: 2 } });
+    expect((await request(app).get("/api/channels")).body.data[0].webchatWhatsapp).toEqual({ enabled: false, channelAccountId: null });
+  });
 });
 
 describe("★ PATCH /api/channels/accounts/:id/handover", () => {
