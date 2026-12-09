@@ -445,7 +445,12 @@ export function pickCards(i: PickInput): CardPick {
   const insidePair = (x: { p: ShownProduct; pos: number }) => byPair.some((q) => q.p.ref !== x.p.ref && clauseAt(q.pos) === clauseAt(x.pos)
     && [...wordsOf(x.p.title)].every((w) => wordsOf(q.p.title).has(w)));
   for (const x of byWord) if (!insidePair(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
-  for (const x of byPair) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
+  // And the reverse: a pair inside another product's longer word match is that product's words (2026-12-09, dev
+  // Strongful: "Second Skin חזיית משולשים או גופייה עם כתפיות מתכווננות" also carded "Brush גופייה עם מחשוף מרובע" by
+  // "גופייה עם", where "גופייה כתפיות מתכווננות" named the Second Skin top).
+  const insideWord = (x: { p: ShownProduct; pos: number }) => byWord.some((w) => w.p.ref !== x.p.ref && x.pos >= w.pos && x.pos < w.pos + String(w.word ?? "").length
+    && tok(w.word).length > 2);
+  for (const x of byPair) if (!insideWord(x)) at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   for (const c of i.claims ?? []) {
     if (c?.kind === "action") continue;
     const id = sourceProductId(i.sources.get(String(c?.sourceId ?? "")));
@@ -562,15 +567,24 @@ export function namedByCollection(reply: string, incoming: string, pool: ShownPr
  */
 export const COMPLEMENT_ASK = /(?<![\u0590-\u05FF])(?:מה\s+(?:מתאים|מתאימה|הולך|הולכת|משתלב|משתלבת)\s+(?:ל|עם|איתו|איתה|לזה)|עם\s+מה\s+(?:ל?שלב|ל?התאים|ללבוש|זה\s+הולך)|ל?השלים\s+(?:את\s+)?(?:ה?לוק|ה?סט)|מאותו\s+(?:ה?סט|ה?בד|ה?קולקציה)|ש?מתאים\s+ל(?:ו|ה|זה))|\b(?:what\s+goes\s+with|goes\s+well\s+with|pair(?:s)?\s+with|match(?:es)?\s+(?:it|this|with)|complete\s+the\s+(?:look|set)|same\s+(?:set|collection))\b/iu;
 
-/** A product's kind from its title: the word after its collection when titles share one, else its first word. */
+/**
+ * A product's kind from its title: the word after its collection, else its first word. A collection is the leading
+ * words two titles or more share, as long as the number of titles sharing them does not drop: "Second Skin" in
+ * "Second Skin חולצה ארוכה" (2026-12-09, dev: "Skin" was read as the kind and dropped every Second Skin product), but
+ * "Lisse" alone in "Lisse טייץ V" beside "Lisse טופ".
+ */
 export function kindOfTitle(title: string, pool: ShownProduct[]): string | null {
   const heads = pool.map((p) => headOf(p.title));
-  const firstDf = new Map<string, number>();
-  for (const h of heads) if (h[0] && h.length >= 2) firstDf.set(h[0], (firstDf.get(h[0]) ?? 0) + 1);
   const h = headOf(title);
   if (!h.length) return null;
+  const sharing = (n: number) => heads.filter((x) => x.length > n && h.slice(0, n).every((w, i) => x[i] === w)).length;
+  let n = 0;
+  if (h.length >= 2 && !GENERIC.has(h[0]) && sharing(1) >= 2) {
+    n = 1;
+    while (n + 1 < h.length && sharing(n + 1) >= 2 && sharing(n + 1) === sharing(n)) n++;
+  }
   const stem = (w: string) => { let x = w.toLowerCase(); if (x.length >= 4 && /[הת]$/.test(x)) x = x.slice(0, -1); return x; };
-  const w = h.length >= 2 && (firstDf.get(h[0]) ?? 0) >= 2 && !GENERIC.has(h[0]) ? h[1] : h[0];
+  const w = h[n];
   return w && !GENERIC.has(w) ? stem(w) : null;
 }
 
