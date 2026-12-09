@@ -449,7 +449,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "This one is sold out.",
       chooseVariantFirst: "Choose an option first.",
       variantGone: "That option isn't available anymore.",
-      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
       priceFrom: "From",
       chooseOnPage: "Opening the product page to choose the options.",
       viewProduct: "View product",
@@ -543,7 +543,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "המוצר הזה אזל מהמלאי.",
       chooseVariantFirst: "צריך לבחור אפשרות קודם.",
       variantGone: "האפשרות הזו כבר לא זמינה.",
-      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
       priceFrom: "החל מ־",
       chooseOnPage: "פותחים את דף המוצר כדי לבחור אפשרויות.",
       viewProduct: "למוצר",
