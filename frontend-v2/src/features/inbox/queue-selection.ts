@@ -53,7 +53,10 @@ const modeListeners = new Set<() => void>();
 export function setSelecting(on: boolean): void {
   if (selecting === on) return;
   selecting = on;
-  if (!on) clearSelected();
+  if (!on) {
+    clearSelected();
+    publishTag(null);
+  }
   for (const listener of modeListeners) listener();
 }
 
@@ -69,5 +72,40 @@ export function useSelecting(): boolean {
     },
     () => selecting,
     () => false,
+  );
+}
+
+/*
+ * ★ THE "+" CHIP'S TAG (Omer, 2026-12-09, like WhatsApp's "add list"): a tag picked or named first, then the
+ *   chats picked in select mode, then Save. A new name is only a name until Save - Cancel leaves no tag behind.
+ *   Ending select mode lets it go with the selection.
+ */
+export type PendingTag =
+  | { readonly id: string; readonly name: string; readonly color: string | null }
+  | { readonly id: null; readonly name: string; readonly color: null };
+
+let pendingTag: PendingTag | null = null;
+const tagListeners = new Set<() => void>();
+
+function publishTag(next: PendingTag | null) {
+  if (pendingTag === next) return;
+  pendingTag = next;
+  for (const listener of tagListeners) listener();
+}
+
+/** Picks or names the tag, then turns select mode on for its chats. */
+export function startTagging(tag: PendingTag): void {
+  publishTag(tag);
+  setSelecting(true);
+}
+
+export function usePendingTag(): PendingTag | null {
+  return useSyncExternalStore(
+    (listener) => {
+      tagListeners.add(listener);
+      return () => tagListeners.delete(listener);
+    },
+    () => pendingTag,
+    () => null,
   );
 }

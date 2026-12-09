@@ -237,6 +237,57 @@
     font-weight: var(--font-weight-semibold);
   }
 
+  /* The "+" at the end of the tag filters: a chip the size of its neighbours, with only the sign. */
+  .addChip {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 26px;
+    block-size: 22px;
+    padding: 0;
+    border: var(--border-width-thin) dashed var(--border-default);
+    border-radius: var(--radius-chip);
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .addChip:hover {
+    border-color: var(--text-primary);
+    color: var(--text-primary);
+  }
+
+  /* The selection bar's tag action: the bar's own icon button. */
+  .iconTrigger {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 32px;
+    block-size: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-chip);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .iconTrigger:hover:not(:disabled) {
+    background-color: var(--panel-well);
+    color: var(--text-primary);
+  }
+
+  .iconTrigger:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .addChip:focus-visible,
+  .iconTrigger:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
   /* ── Select mode ── */
   .bulk {
     display: flex;

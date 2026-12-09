@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 import { Link } from '@/i18n/navigation';
 
+import { AddTagChip } from './AddTagChip';
 import styles from './Tags.module.css';
 import { TagDot } from './TagPicker';
 import type { Tag } from './tag';
@@ -26,7 +27,7 @@ export function TagFilters({
   readonly label: string;
 }) {
   const live = tags.filter((tag) => !tag.archived);
-  if (live.length === 0) return null;
+  // With no tags yet the row is only the "+", which is how the first one is made.
   return (
     <nav
       className={styles.filters}
@@ -50,6 +51,7 @@ export function TagFilters({
           </Link>
         );
       })}
+      <AddTagChip tags={live} />
     </nav>
   );
 }

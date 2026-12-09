@@ -1876,6 +1876,94 @@
     border-inline-start-color: var(--text-faint);
   }
 
+  /* Select mode: the round box at the row's start, beside the avatar's top. */
+  .pickBox {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 20px;
+    block-size: 20px;
+    margin-block-start: 11px;
+    border: 1.5px solid var(--border-strong);
+    border-radius: 50%;
+    background-color: var(--panel-base);
+    color: var(--action-text);
+  }
+
+  .pickBox[data-checked] {
+    border-color: var(--action-base);
+    background-color: var(--action-base);
+  }
+
+  /* The selection bar, where the "picked - right-click" sentence was: the count and the actions. */
+  .selectBar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-block-size: 44px;
+    padding: var(--space-4) var(--space-12) var(--space-4) var(--space-16);
+    border-block-start: 1px solid var(--border-subtle);
+    background-color: var(--panel-inset);
+    font-size: var(--font-size-meta);
+    color: var(--text-primary);
+  }
+
+  .selectCount {
+    flex: 1;
+    min-inline-size: 0;
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .selectAction {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 32px;
+    block-size: 32px;
+    border: 0;
+    border-radius: var(--radius-chip);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .selectAction:hover:not(:disabled) {
+    background-color: var(--panel-well);
+    color: var(--text-primary);
+  }
+
+  .selectAction:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .selectAction:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .selectAction[data-tone='danger']:hover:not(:disabled) {
+    color: var(--alert-text);
+  }
+
+  .selectSave {
+    flex: none;
+    padding: var(--space-6) var(--space-12);
+    border: 0;
+    border-radius: var(--radius-control);
+    background-color: var(--action-base);
+    color: var(--action-text);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+  }
+
+  .selectSave:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
   /* What the selection is, and what the menu did when it could not do all. */
   /* Swipe right to delete (2026-11-22): the row slides over a red strip. */
   .rowDelete {
