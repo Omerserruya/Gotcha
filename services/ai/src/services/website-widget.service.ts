@@ -493,7 +493,7 @@ function publicOrigin(): string {
 
 export function snippetFor(widgetId: string, origin = publicOrigin()): string {
   const api = JSON.stringify(origin);
-  return `<script>window.__chatcenter = { widgetId: ${JSON.stringify(widgetId)}, apiUrl: ${api} };</script>\n<script src=${JSON.stringify(`${origin}/widget/chatcenter-widget.js`)} async></script>`;
+  return `<script>window.__chatcenter = { widgetId: ${JSON.stringify(widgetId)}, apiUrl: ${api} };</script>\n<script src=${JSON.stringify(`${origin}/widget/chatcenter-widget.js`)} charset="utf-8" async></script>`;
 }
 
 /** The shop this workspace's Core Shopify connection holds, when the storefront is funded. */
