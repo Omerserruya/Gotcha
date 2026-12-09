@@ -79,3 +79,17 @@ describe("★ dev v6a 2026-12-09: a reply that says nothing was found (cards und
     expect(saysNoneFound("ממליצה על חזיית Second Skin, רכה ועדינה.")).toBe(false);
   });
 });
+
+describe("★ the model's keys resolve to store ids (card-ids replay 2026-12-09: 20/20 unknown turns were PRODUCT_n)", () => {
+  it("PRODUCT_n maps to the turn envelope's nth candidate; then the shadow agrees", async () => {
+    const { resolveProductRef } = await import("../services/product-search.service");
+    const { idShadow } = await import("../services/reply-engine/v3/cards");
+    const env: any = { candidates: [{ productId: "101" }, { productId: "202" }] };
+    const ids = ["PRODUCT_2", "PRODUCT_1", "PRODUCT_9"].map((k) => resolveProductRef(env, k));
+    expect(ids).toEqual(["202", "101", "PRODUCT_9"]);
+    const pool = [{ ref: "101", title: "Alpha Mat" }, { ref: "202", title: "Beta Mat" }] as any;
+    const sh = idShadow(ids.slice(0, 2), pool, ["202", "101"], "Alpha and Beta")!;
+    expect(sh.unknown).toEqual([]);
+    expect(sh.agree).toBe(true);
+  });
+});

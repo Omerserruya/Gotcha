@@ -11,6 +11,7 @@
  * honoured until the first side effect (an approval request, an action tool, a hand-over); after that the turn
  * finishes so what was done is reported truthfully.
  */
+import { resolveProductRef } from "../../product-search.service";
 import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, HOW_TO_ASK, howToLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
@@ -2798,7 +2799,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // The model's own product ids, shadow only: compared with the text pick in the trace; the cards above stand. The
     // pool adds the products shown in the last turns (an id the model carries from an earlier answer).
     const earlierShown = ((state.offeredItems ?? []) as any[]).slice(-12).map((o) => ({ ref: String(o?.ref ?? ""), title: String(o?.title ?? "") })).filter((o) => o.ref && o.title);
-    const sh = idShadow(out?.products, [...pool.values(), ...earlierShown, ...(anchor ? [anchor] : [])], pick.refs.map((r) => r.productId ?? "").filter(Boolean), reply);
+    // The search results show the model keys (PRODUCT_1..N, one turn-wide envelope), not store ids: a key resolves to
+    // its candidate's id (card-ids replay 2026-12-09: all 20 "unknown" turns were keys).
+    const modelIds = Array.isArray(out?.products) ? (out!.products as unknown[]).map((x) => resolveProductRef(turnTools.envelope, x && typeof x === "object" ? (x as any).id : x)) : out?.products;
+    const sh = idShadow(modelIds, [...pool.values(), ...earlierShown, ...(anchor ? [anchor] : [])], pick.refs.map((r) => r.productId ?? "").filter(Boolean), reply);
     if (sh) (trace as any).cardIds = sh;
     return { pt, refs: pick.refs, inPlay };
   })().catch(() => ({ why: "error" }));
