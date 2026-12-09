@@ -449,7 +449,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "This one is sold out.",
       chooseVariantFirst: "Choose an option first.",
       variantGone: "That option isn't available anymore.",
-      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
       priceFrom: "From",
       chooseOnPage: "Opening the product page to choose the options.",
       viewProduct: "View product",
@@ -543,7 +543,7 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "המוצר הזה אזל מהמלאי.",
       chooseVariantFirst: "צריך לבחור אפשרות קודם.",
       variantGone: "האפשרות הזו כבר לא זמינה.",
-      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      // Before a price that is the lowest of several (priceFrom); wording approved by Omer 12-09.
       priceFrom: "החל מ־",
       chooseOnPage: "פותחים את דף המוצר כדי לבחור אפשרויות.",
       viewProduct: "למוצר",
@@ -2904,9 +2904,15 @@ window.__gotchaShopifyChatApp = function (boot) {
       // "-25%" whose minus sign has migrated is a price rise.
       var priceRow = el("div", "card-pr");
       attr(priceRow, { dir: "ltr" });
-      var price = variant && variant.price != null ? variant.price : product.price;
-      var wasPrice =
-        variant && variant.compareAtPrice != null ? variant.compareAtPrice : product.compareAtPrice;
+      // A chosen variant with its own price is the whole truth (Backend 720e84cd7): its own strike or none,
+      // never the product's - a product's "was" over a variant that is not on sale is a false sale.
+      var ownPrice = !!(variant && variant.price != null);
+      var price = ownPrice ? variant.price : product.price;
+      var wasPrice = ownPrice
+        ? variant.compareAtPrice
+        : variant && variant.compareAtPrice != null
+          ? variant.compareAtPrice
+          : product.compareAtPrice;
       // A store that prices at render time whose page could not be read: no
       // number (it may be the full price during a sale), a link to the site's.
       if (product.priceOnSite === true && price == null) {

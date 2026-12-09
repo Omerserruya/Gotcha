@@ -970,6 +970,41 @@ describe("product card", () => {
     expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/95/);
   });
 
+  it("★ a chosen variant on sale: its exact price, its own strike and badge; before it, From and no strike (Backend 720e84cd7)", async () => {
+    const { shadow } = await cardHarness(ranged({
+      variants: [
+        { variantId: "9001", title: "Red", price: "80.00", compareAtPrice: null, available: true, options: ["Red"], requiresSellingPlan: false },
+        { variantId: "9002", title: "Navy", price: "76.00", compareAtPrice: "95.00", available: true, options: ["Navy"], requiresSellingPlan: false },
+      ],
+    }));
+    expect(shadow.querySelector(".pr-from")).toBeTruthy();
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/76/);
+    expect(shadow.querySelector(".pr-was")!.textContent).toMatch(/95/);
+    expect(shadow.querySelector(".card-off")!.textContent).toMatch(/20/);
+    // And back to one that is not on sale: no strike, no badge.
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Red") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+  });
+
+  it("★ a chosen variant not on sale never wears the product's \"was\" (a false sale)", async () => {
+    const { shadow } = await cardHarness(makeProduct({
+      price: "180.00", compareAtPrice: "227.00", optionNames: ["Size"],
+      variants: [
+        { variantId: "9101", title: "S", price: "180.00", compareAtPrice: "227.00", available: true, options: ["S"], requiresSellingPlan: false },
+        { variantId: "9102", title: "M", price: "200.00", compareAtPrice: null, available: true, options: ["M"], requiresSellingPlan: false },
+      ],
+    }));
+    (Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "M") as HTMLButtonElement).click();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/200/);
+    expect(shadow.querySelector(".pr-was")).toBeNull();
+    expect(shadow.querySelector(".card-off")).toBeNull();
+  });
+
   it("★ in Hebrew: the Hebrew word, and the group reads right to left", async () => {
     const { shadow } = await boot({
       appearance: { language: "he", direction: "rtl" },

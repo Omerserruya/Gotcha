@@ -768,3 +768,130 @@
     color: var(--text-secondary);
   }
 }
+
+@layer features {
+  /* ── Select mode (Omer, 2026-12-09, matching the web) ─────────────── */
+  .pickRow {
+    display: flex;
+    align-items: center;
+    padding-inline-start: var(--space-14);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .pickRow[data-picked] {
+    background-color: var(--mobile-accent-tint);
+  }
+
+  .pickBody {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  /* Round, as the web's pick box and WhatsApp's. */
+  .pickBox {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    inline-size: 22px;
+    block-size: 22px;
+    box-sizing: border-box;
+    border: 2px solid var(--border-heavy);
+    border-radius: 50%;
+    color: var(--mobile-surface);
+  }
+
+  .pickRow[data-picked] .pickBox {
+    border: 0;
+    background-color: var(--mobile-accent);
+  }
+
+  .pickBox:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  /* The chosen count and its actions: at the top of the list while it scrolls. */
+  .selectBar {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-block-size: 52px;
+    padding: var(--space-4) var(--space-10) var(--space-4) var(--space-16);
+    background-color: var(--mobile-ground);
+    border-block-end: var(--border-width-thin) solid var(--border-subtle);
+    color: var(--mobile-ink);
+    font-size: var(--font-size-control);
+  }
+
+  .selectCount {
+    flex: 1;
+    min-inline-size: 0;
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .selectTag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    padding: var(--space-4) var(--space-10);
+    border-radius: 14px;
+    background-color: var(--mobile-chip);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .selectAction {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: var(--size-control);
+    block-size: var(--size-control);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-round);
+    background: transparent;
+    color: var(--mobile-ink);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .selectAction:active:not(:disabled) {
+    background-color: var(--mobile-press);
+  }
+
+  .selectAction:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .selectAction:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .selectAction[data-tone='danger'] {
+    color: var(--intent-urgent-text);
+  }
+
+  .selectSave {
+    flex: none;
+    block-size: 36px;
+    padding-inline: var(--space-16);
+    border: 0;
+    border-radius: 18px;
+    background-color: var(--mobile-accent);
+    color: var(--mobile-surface);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+  }
+
+  .selectSave:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}

@@ -22,6 +22,7 @@ export function MobileBar({
   back,
   lead,
   actions,
+  menuFirst,
   edge = false,
   children,
 }: {
@@ -33,6 +34,8 @@ export function MobileBar({
   /** Before the title: an avatar, on a conversation. */
   readonly lead?: ReactNode;
   readonly actions?: ReactNode;
+  /** The account menu's first item: a screen's own (the inbox's "בחירת שיחות"). */
+  readonly menuFirst?: ReactNode;
   /** A hairline under the bar: a conversation's, where the stream scrolls under it. */
   readonly edge?: boolean;
   /** Under the bar's row, still part of it. */
@@ -66,7 +69,7 @@ export function MobileBar({
         )}
         {brand ? <span className={styles.fill} /> : null}
         {actions}
-        {back === undefined ? <MobileAccountMenu /> : null}
+        {back === undefined ? <MobileAccountMenu first={menuFirst} /> : null}
       </div>
       {children}
     </header>

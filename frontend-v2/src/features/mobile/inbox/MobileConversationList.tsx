@@ -22,6 +22,7 @@ import { listTime } from '@/lib/list-time';
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-inbox.module.css';
 import { rowOwner } from './row-owner';
+import { MobileRowPick } from './MobileRowPick';
 import { RowUnreadMark } from './RowUnreadMark';
 import { CustomerFace } from '@/features/inbox/CustomerFace';
 import { tagsOf } from '@/features/tags/tag';
@@ -108,121 +109,129 @@ export async function MobileConversationList({
                 Swipe right to delete (2026-11-22): admins only, never a thread from the website.
                 Swipe left to mark unread, or read again (2026-11-24): everyone, a mark of their own.
               */}
-              <RowDelete
-                id={row.id}
-                open={row.status !== 'CLOSED'}
-                enabled={isAdmin(role) && row.continuedFrom === null}
-                read={{ unread: mark !== null }}
-              >
-                <Link
-                  href={`/m/inbox/${row.id}` as '/m/inbox'}
-                  className={`${ui.row} ${styles.row}`}
-                  data-unread={mark === null ? undefined : ''}
-                  data-testid={`mobile-row-${row.id}`}
+              {/* Select mode (2026-12-09): a tap picks the row instead of opening it. */}
+              <MobileRowPick id={row.id} label={row.customerName ?? inbox('queue.unnamed')}>
+                <RowDelete
+                  id={row.id}
+                  open={row.status !== 'CLOSED'}
+                  enabled={isAdmin(role) && row.continuedFrom === null}
+                  read={{ unread: mark !== null }}
                 >
-                  <span className={styles.avatarStack} title={channel}>
-                    <span
-                      className={styles.avatar}
-                      data-settled={row.status === 'CLOSED' ? '' : undefined}
-                      aria-hidden="true"
-                    >
-                      <CustomerFace
-                        url={row.customerAvatarUrl}
-                        initials={initials(row.customerName)}
-                      />
-                    </span>
-                    <span className={styles.channelBadge}>
-                      <ChannelPlate channel={row.channel} label={channel} size="xs" />
-                    </span>
-                  </span>
-
-                  <span className={styles.body}>
-                    <span className={styles.top}>
-                      <span className={styles.who}>
-                        <CustomerWho row={row} unnamed={inbox('queue.unnamed')} />
+                  <Link
+                    href={`/m/inbox/${row.id}` as '/m/inbox'}
+                    className={`${ui.row} ${styles.row}`}
+                    data-unread={mark === null ? undefined : ''}
+                    data-testid={`mobile-row-${row.id}`}
+                  >
+                    <span className={styles.avatarStack} title={channel}>
+                      <span
+                        className={styles.avatar}
+                        data-settled={row.status === 'CLOSED' ? '' : undefined}
+                        aria-hidden="true"
+                      >
+                        <CustomerFace
+                          url={row.customerAvatarUrl}
+                          initials={initials(row.customerName)}
+                        />
                       </span>
-                      {row.lastMessageAt === null ? null : (
-                        <span className={styles.time}>
-                          {listTime(row.lastMessageAt, now, format, (days) =>
-                            inbox('queue.daysAgo', { days }),
+                      <span className={styles.channelBadge}>
+                        <ChannelPlate channel={row.channel} label={channel} size="xs" />
+                      </span>
+                    </span>
+
+                    <span className={styles.body}>
+                      <span className={styles.top}>
+                        <span className={styles.who}>
+                          <CustomerWho row={row} unnamed={inbox('queue.unnamed')} />
+                        </span>
+                        {row.lastMessageAt === null ? null : (
+                          <span className={styles.time}>
+                            {listTime(row.lastMessageAt, now, format, (days) =>
+                              inbox('queue.daysAgo', { days }),
+                            )}
+                          </span>
+                        )}
+                      </span>
+                      <span className={styles.bottom}>
+                        {/* The last word was ours: the double tick, as a chat list marks a reply. */}
+                        {row.lastMessageDirection === 'OUTBOUND' ? (
+                          <CheckCheck
+                            aria-hidden
+                            size={16}
+                            strokeWidth={2}
+                            className={styles.tick}
+                          />
+                        ) : null}
+                        <span
+                          className={styles.preview}
+                          data-kind={said !== null && 'kind' in said ? said.kind : undefined}
+                        >
+                          {said === null ? null : 'text' in said ? (
+                            <UserText>{said.text}</UserText>
+                          ) : (
+                            inbox(`stream.quote.kind.${said.kind}`)
+                          )}
+                        </span>
+                        {/* The server's mark, or the one a swipe has just set (RowUnreadMark). */}
+                        <RowUnreadMark
+                          mark={mark}
+                          unreadLabel={inbox('queue.unread')}
+                          countLabel={
+                            mark?.kind === 'count'
+                              ? inbox('queue.unreadMessages', { count: mark.count })
+                              : null
+                          }
+                        />
+                      </span>
+                      {owner === null &&
+                      account === null &&
+                      kind === null &&
+                      tags.length === 0 ? null : (
+                        <span className={ui.tags}>
+                          {owner === null ? null : (
+                            <span className={ui.tag} data-tone={owner.tone}>
+                              {owner.kind === 'colleague' ? (
+                                <PersonName name={owner.name} />
+                              ) : (
+                                t(`inbox.owner.${owner.kind}`)
+                              )}
+                            </span>
+                          )}
+                          {account === null ? null : (
+                            <span className={ui.tag} data-testid={`mobile-account-${row.id}`}>
+                              {channel} · <bdi dir="auto">{account}</bdi>
+                            </span>
+                          )}
+                          {kind === null ? null : (
+                            <span className={ui.tag} data-testid={`mobile-relevance-${row.id}`}>
+                              {inbox(`relevance.tag.${kind}`)}
+                            </span>
+                          )}
+                          {/* Its first live tag in its colour, and how many more (2026-12-06). */}
+                          {tags.length === 0 ? null : (
+                            <span
+                              className={`${ui.tag} ${tagStyles.withDot}`}
+                              data-testid={`mobile-row-tag-${row.id}`}
+                            >
+                              <span
+                                className={tagStyles.dot}
+                                aria-hidden="true"
+                                style={
+                                  tags[0]!.color
+                                    ? ({ '--tag-color': tags[0]!.color } as React.CSSProperties)
+                                    : undefined
+                                }
+                              />
+                              <bdi>{tags[0]!.name}</bdi>
+                              {tags.length > 1 ? <span>+{tags.length - 1}</span> : null}
+                            </span>
                           )}
                         </span>
                       )}
                     </span>
-                    <span className={styles.bottom}>
-                      {/* The last word was ours: the double tick, as a chat list marks a reply. */}
-                      {row.lastMessageDirection === 'OUTBOUND' ? (
-                        <CheckCheck aria-hidden size={16} strokeWidth={2} className={styles.tick} />
-                      ) : null}
-                      <span
-                        className={styles.preview}
-                        data-kind={said !== null && 'kind' in said ? said.kind : undefined}
-                      >
-                        {said === null ? null : 'text' in said ? (
-                          <UserText>{said.text}</UserText>
-                        ) : (
-                          inbox(`stream.quote.kind.${said.kind}`)
-                        )}
-                      </span>
-                      {/* The server's mark, or the one a swipe has just set (RowUnreadMark). */}
-                      <RowUnreadMark
-                        mark={mark}
-                        unreadLabel={inbox('queue.unread')}
-                        countLabel={
-                          mark?.kind === 'count'
-                            ? inbox('queue.unreadMessages', { count: mark.count })
-                            : null
-                        }
-                      />
-                    </span>
-                    {owner === null &&
-                    account === null &&
-                    kind === null &&
-                    tags.length === 0 ? null : (
-                      <span className={ui.tags}>
-                        {owner === null ? null : (
-                          <span className={ui.tag} data-tone={owner.tone}>
-                            {owner.kind === 'colleague' ? (
-                              <PersonName name={owner.name} />
-                            ) : (
-                              t(`inbox.owner.${owner.kind}`)
-                            )}
-                          </span>
-                        )}
-                        {account === null ? null : (
-                          <span className={ui.tag} data-testid={`mobile-account-${row.id}`}>
-                            {channel} · <bdi dir="auto">{account}</bdi>
-                          </span>
-                        )}
-                        {kind === null ? null : (
-                          <span className={ui.tag} data-testid={`mobile-relevance-${row.id}`}>
-                            {inbox(`relevance.tag.${kind}`)}
-                          </span>
-                        )}
-                        {/* Its first live tag in its colour, and how many more (2026-12-06). */}
-                        {tags.length === 0 ? null : (
-                          <span
-                            className={`${ui.tag} ${tagStyles.withDot}`}
-                            data-testid={`mobile-row-tag-${row.id}`}
-                          >
-                            <span
-                              className={tagStyles.dot}
-                              aria-hidden="true"
-                              style={
-                                tags[0]!.color
-                                  ? ({ '--tag-color': tags[0]!.color } as React.CSSProperties)
-                                  : undefined
-                              }
-                            />
-                            <bdi>{tags[0]!.name}</bdi>
-                            {tags.length > 1 ? <span>+{tags.length - 1}</span> : null}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                  </span>
-                </Link>
-              </RowDelete>
+                  </Link>
+                </RowDelete>
+              </MobileRowPick>
             </li>
           );
         })}
