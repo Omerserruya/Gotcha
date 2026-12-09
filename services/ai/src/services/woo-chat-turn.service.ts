@@ -26,7 +26,6 @@ import {
   type WooProductCard,
 } from "@chatcenter/shared";
 import { executeAdapterTool, loadConnection } from "./connectors/integration-framework";
-import { wooColourTermHexes } from "./connectors/woocommerce.adapter";
 import { recentlyListedWooProduct } from "./connectors/woo-listed-products";
 import { pagePriceFor, priceString, wholePercentOff } from "./woo-rendered-price.service";
 import { connectedWooStore } from "./website-widget.service";
@@ -105,7 +104,8 @@ async function cardSwatchMaps(tenantId: string, raw: any): Promise<{ override: R
   const storeP = Number.isInteger(attrId) && attrId > 0
     ? Promise.resolve()
       .then(() => loadConnection({ tenantId, slug: "woocommerce" } as any))
-      .then((conn: any) => (conn?.credentials ? wooColourTermHexes(conn.credentials, conn.config ?? {}, attrId) : null))
+      // Loaded lazily: importing the adapter registers it, which this module must not do on load.
+      .then(async (conn: any) => (conn?.credentials ? (await import("./connectors/woocommerce.adapter")).wooColourTermHexes(conn.credentials, conn.config ?? {}, attrId) : null))
       .then(asMap)
       .catch(() => null)
     : Promise.resolve(null);
