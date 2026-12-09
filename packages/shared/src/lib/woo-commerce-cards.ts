@@ -38,6 +38,8 @@ export interface WooCardVariant {
   requiresSellingPlan: boolean;
   /** The colour dot beside its chip (card task c, 2026-12-09): from its colour option's value; absent when unknown. */
   swatch?: { hex: string };
+  /** Its own picture (https), absent when it has none or it is the product's main picture (2026-12-09). */
+  imageUrl?: string;
 }
 
 export interface WooProductCard {
@@ -125,6 +127,7 @@ export function buildWooProductCard(
 
   let variants: WooCardVariant[];
   let optionNames: string[] = [];
+  const mainImage = Array.isArray(raw.images) ? httpsUrl(raw.images[0]?.src) : null;
   if (type === "variable") {
     optionNames = (Array.isArray(raw.attributes) ? raw.attributes : [])
       .filter((a: any) => a?.variation && typeof a?.name === "string")
@@ -148,6 +151,7 @@ export function buildWooProductCard(
           options,
           requiresSellingPlan: notCartable(v),
           ...(hex ? { swatch: { hex } } : {}),
+          ...(() => { const img = httpsUrl(v?.image?.src); return img && img !== mainImage ? { imageUrl: img } : {}; })(),
         };
       });
   } else {
@@ -191,7 +195,7 @@ export function buildWooProductCard(
     productId,
     handle: String(raw.slug ?? ""),
     title: String(raw.name ?? ""),
-    imageUrl: Array.isArray(raw.images) ? httpsUrl(raw.images[0]?.src) : null,
+    imageUrl: mainImage,
     productUrl,
     currency: opts.currency,
     price,
@@ -225,6 +229,7 @@ export function projectWooCommerce(
         variantId: v.variantId, title: v.title, price: v.price, compareAtPrice: v.compareAtPrice,
         available: v.available, options: v.options, requiresSellingPlan: v.requiresSellingPlan === true,
         ...(v.swatch?.hex ? { swatch: { hex: v.swatch.hex } } : {}),
+        ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
       })),
     })),
   };

@@ -60,3 +60,28 @@ describe("★ swatches on the cards", () => {
     expect(n.variants[0].swatch).toBeUndefined();
   });
 });
+
+describe("★ a variant's own picture (2026-12-09: a chosen colour switches the card's picture)", () => {
+  const STORE = "https://demo-store.example.com";
+  it("woo: https only, omitted when it is the main picture or absent; carried to the visitor", () => {
+    const parent = { id: 50, slug: "tee", name: "Tee", status: "publish", catalog_visibility: "visible", type: "variable", price: "99", permalink: `${STORE}/product/tee/`,
+      images: [{ src: `${STORE}/main.jpg` }], attributes: [{ name: "צבע", variation: true }] };
+    const v = (id: number, src?: string) => ({ id, status: "publish", price: "99", stock_status: "instock", attributes: [{ name: "צבע", option: "שחור" }], ...(src ? { image: { src } } : {}) });
+    const c = buildWooProductCard(parent, [v(1, `${STORE}/black.jpg`), v(2, `${STORE}/main.jpg`), v(3, "http://x.example.com/a.jpg"), v(4)], { storeUrl: STORE, currency: "ILS" })!;
+    expect(c.variants.map((x) => x.imageUrl ?? null)).toEqual([`${STORE}/black.jpg`, null, null, null]);
+    const meta = { commerce: { kind: "woo_commerce", storeUrl: STORE, channelAccountId: "ca", products: [c], addToCartEnabled: true, source: "ai" } };
+    expect((projectWooCommerce(meta, { storeUrl: STORE, channelAccountId: "ca" })!.products[0] as any).variants[0]).toMatchObject({ imageUrl: `${STORE}/black.jpg` });
+  });
+  it("shopify: the variant's image on Shopify's CDN only, not the main one", () => {
+    const s = buildProductSnapshot({ shopDomain: "x.myshopify.com", currency: "ILS", product: {
+      id: 9, handle: "tee", title: "Tee", image: { src: "https://cdn.shopify.com/main.jpg" }, options: [{ name: "Color" }],
+      variants: [
+        { id: 1, title: "Black", price: "10", option1: "Black", image_url: "https://cdn.shopify.com/black.jpg" },
+        { id: 2, title: "White", price: "10", option1: "White", image_url: "https://cdn.shopify.com/main.jpg" },
+        { id: 3, title: "Red", price: "10", option1: "Red", image_url: "https://evil.example.com/pixel.gif" },
+      ],
+    } })!;
+    expect(s.variants.map((x) => x.imageUrl ?? null)).toEqual(["https://cdn.shopify.com/black.jpg", null, null]);
+  });
+});
+
