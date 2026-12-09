@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   messageSchema,
   systemEventOf,
+  NO_PERSON_ALERTS,
   SYSTEM_EVENTS,
   type EscalationReason,
 } from '@/api/contracts/inbox';
@@ -361,6 +362,54 @@ describe('★★ a colleague’s action is not a message from the customer', () 
     expect(screen.getByTestId('system-m-ai_bot_escalation')).toHaveTextContent(
       `GOTCHA handed the conversation to the team: ${words}`,
     );
+  });
+
+  it.each([
+    [
+      'asked_for_person',
+      'A person was asked for. This chat has no hand-over to a person, so GOTCHA keeps answering.',
+    ],
+    [
+      'damaged_item',
+      'A damaged item was reported. This chat has no hand-over to a person, so GOTCHA keeps answering.',
+    ],
+  ])(
+    '★★ a "none" chat where nobody takes a hand-over (%s): a divider, in words',
+    async (noPersonAlert, words) => {
+      // The row as Backend f84c202d3 writes it (no-person-alert.ts).
+      await stream([systemMessage('handover_unavailable', { noPersonAlert, engine: 'v3' })]);
+      const divider = screen.getByTestId('system-m-handover_unavailable');
+      expect(divider.textContent?.trim()).toBe(words);
+      expect(screen.queryByText('System update')).toBeNull();
+    },
+  );
+
+  it.each([[undefined], ['toString'], ['wrong_size']])(
+    'a "none" divider with a kind we have no words for (%s): only what every kind shares',
+    async (noPersonAlert) => {
+      await stream([systemMessage('handover_unavailable', noPersonAlert ? { noPersonAlert } : {})]);
+      expect(screen.getByTestId('system-m-handover_unavailable').textContent?.trim()).toBe(
+        'This chat has no hand-over to a person, so GOTCHA keeps answering.',
+      );
+    },
+  );
+
+  it('the Hebrew reads as approved (Omer, 2026-12-09)', () => {
+    const sys = he.stream.system as unknown as Record<string, string>;
+    expect(sys.handover_unavailable_asked_for_person).toBe(
+      'התבקש נציג. בצ\u05f3אט הזה אין העברה לנציג, ו\u2011GOTCHA ממשיכה לענות.',
+    );
+    expect(sys.handover_unavailable_damaged_item).toBe(
+      'דווח על מוצר פגום. בצ\u05f3אט הזה אין העברה לנציג, ו\u2011GOTCHA ממשיכה לענות.',
+    );
+    for (const kind of NO_PERSON_ALERTS) {
+      expect(
+        typeof (en.stream.system as unknown as Record<string, string>)[
+          `handover_unavailable_${kind}`
+        ],
+      ).toBe('string');
+      expect(typeof sys[`handover_unavailable_${kind}`]).toBe('string');
+    }
   });
 
   it.each(['ai_decided', 'toString', 'the customer is angry'])(

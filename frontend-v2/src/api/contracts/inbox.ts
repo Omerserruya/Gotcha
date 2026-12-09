@@ -907,6 +907,11 @@ export const messageSchema = z.object({
        */
       escalationCase: z.string().optional().catch(undefined),
       /**
+       * `handover_unavailable`: what the customer did - `asked_for_person` or `damaged_item`
+       * (NoPersonAlert, packages/shared channel-handover.ts). Read through `noPersonAlertOf`.
+       */
+      noPersonAlert: z.string().optional().catch(undefined),
+      /**
        * Why a send failed (Backend 47e376a4): `{ channel, phase, type,
        * message, retryable, at }`, written by the outgoing worker and the flow
        * executor. `type` (`TEMPLATE_REQUIRED`, `REPLY_WINDOW_CLOSED`) and, on
@@ -1246,6 +1251,11 @@ export const SYSTEM_EVENTS = [
   'continued_on_whatsapp',
   'continued_from_website',
   'approval_execution_failed',
+  /*
+   * A "none" hand-over account (Backend f84c202d3, no-person-alert.ts): a customer asked for a person or
+   * reported a damaged item, nobody takes it, the AI keeps answering. Its kind is `noPersonAlert`.
+   */
+  'handover_unavailable',
 ] as const;
 export type SystemEvent = (typeof SYSTEM_EVENTS)[number];
 
@@ -1308,6 +1318,21 @@ export function escalationReasonOf(message: InboxMessage): EscalationReason | nu
     autonomous_message_cap: 'message_limit',
   };
   return Object.hasOwn(exact, code) ? exact[code]! : null;
+}
+
+/** The two kinds of `handover_unavailable` (NoPersonAlert in packages/shared). */
+export const NO_PERSON_ALERTS = ['asked_for_person', 'damaged_item'] as const;
+export type NoPersonAlert = (typeof NO_PERSON_ALERTS)[number];
+
+/**
+ * `handover_unavailable`'s kind, or null. A kind this screen has not met is null: the divider then says only
+ * what every kind shares (no hand-over here, GOTCHA keeps answering), never a guessed reason.
+ */
+export function noPersonAlertOf(message: InboxMessage): NoPersonAlert | null {
+  const kind = message.metadata?.noPersonAlert?.trim();
+  return kind && (NO_PERSON_ALERTS as readonly string[]).includes(kind)
+    ? (kind as NoPersonAlert)
+    : null;
 }
 
 /* ── Reactions, inbound only, because outbound does not exist ────────────── */
