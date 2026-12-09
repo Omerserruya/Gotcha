@@ -1524,6 +1524,11 @@ http {
             # legacy frontend container, which no longer serves anything.
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
             # This dev config has no http-level mime.types (everything else here
             # is proxied), and nosniff makes a browser refuse a script served
             # as text/plain: the widget would never run.
@@ -1553,6 +1558,11 @@ http {
             # legacy frontend container, which no longer serves anything.
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
             # This dev config has no http-level mime.types (everything else here
             # is proxied), and nosniff makes a browser refuse a script served
             # as text/plain: the widget would never run.
@@ -1589,6 +1599,11 @@ http {
             # legacy frontend container, which no longer serves anything.
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
             # This dev config has no http-level mime.types (everything else here
             # is proxied), and nosniff makes a browser refuse a script served
             # as text/plain: the widget would never run.
