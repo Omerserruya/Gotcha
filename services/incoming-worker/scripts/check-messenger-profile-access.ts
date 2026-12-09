@@ -15,7 +15,7 @@ import { prisma, withCrossTenantAccess, decryptCredentials, metaGraphBaseUrl } f
 
 async function main() {
   const db = prisma as any;
-  const conv = await withCrossTenantAccess(() => db.conversation.findFirst({
+  const conv: any = await withCrossTenantAccess(() => db.conversation.findFirst({
     where: { channel: "MESSENGER", channelAccountId: { not: null } },
     orderBy: { updatedAt: "desc" },
     select: { tenantId: true, customerExternalId: true, channelAccountId: true },
