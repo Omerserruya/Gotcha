@@ -16,6 +16,7 @@ import {
 import { initials } from './initials';
 import { quoteOf } from './media';
 import { QueueMenu } from './QueueMenu';
+import { QueueScroll } from './QueueScroll';
 import { NewMessage } from './NewMessage';
 import { QueueMore } from './QueueMore';
 import newMessage from './NewMessage.module.css';
@@ -796,7 +797,7 @@ export async function ConversationList({
         ★ Without the wrapper the list is a direct child of the panel and
           pushes it taller - which is the bottom edge running off the screen.
       */}
-      <div className={styles.queueScroll}>
+      <QueueScroll className={styles.queueScroll}>
         {/*
           ★★ 02's RIGHT-CLICK MENU, AND SHIFT-CLICK TO PICK SEVERAL - over the
           rows, inside the scroll region. A client component around the rows:
@@ -982,7 +983,7 @@ export async function ConversationList({
             ) : null}
           </RowDeleteNotices>
         </QueueMenu>
-      </div>
+      </QueueScroll>
 
       {/*
         ════════════════════════════════════════════════════════════════════
