@@ -339,6 +339,11 @@ services:
       # Only `on` turns it on; it needs the conversation routes' relevance contract.
       INBOX_RELEVANCE: ${V2_INBOX_RELEVANCE:-off}
       OIDC_ISSUER: ${OIDC_ISSUER}
+      # The server's own calls to Authentik (discovery, code exchange, refresh)
+      # go here, never through the gateway: a gateway restart cut a refresh
+      # answer and Authentik revoked the chain on the retry (prod, 09.12).
+      # OIDC_ISSUER above stays the public name; see frontend-v2 src/auth/oidc.ts.
+      OIDC_INTERNAL_URL: ${V2_OIDC_INTERNAL_URL:-http://authentik-server:9000}
       OIDC_CLIENT_ID: ${V2_OIDC_CLIENT_ID:-${OIDC_CLIENT_ID:-gotcha-app}}
       # Encrypts the app's own session cookie. Minted by Omer; at least 32
       # characters. Required: compose refuses to start without it rather than
