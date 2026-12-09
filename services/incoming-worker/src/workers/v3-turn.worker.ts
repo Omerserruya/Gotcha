@@ -1,4 +1,5 @@
 import axios from "axios";
+import { alertNoPerson } from "../services/no-person-alert";
 import { isTransportFailure, UNREACHABLE_BACKOFF_MS } from "../lib/transport-failure";
 import { DelayedError, type Job } from "bullmq";
 import {
@@ -41,6 +42,8 @@ import {
   v3TurnQueue,
   type V3TurnJob,
   readChannelHandovers,
+  NO_PERSON_LINE,
+  type NoPersonAlert,
   withOwnerHandoverMessage,
 } from "@chatcenter/shared";
 import { buildSendContext, escalateToHuman, getBusinessHoursState } from "../services/ai-bot.service";
@@ -91,6 +94,8 @@ export interface V3BrainResult {
   reply: string | null;
   claims?: unknown[];
   handoff: { reason: string; summary?: string } | null;
+  /** A "none" account's suppressed hand-over the owner hears about (2026-12-09). */
+  ownerAlert?: NoPersonAlert;
   actions?: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   card?: unknown;
   sideEffect?: boolean;
@@ -146,6 +151,8 @@ export interface V3TurnEffects {
   writeOutbox: (args: { tenantId: string; conversationId: string; turnId: string; body: string; metadata: Record<string, unknown>; part: number }) => Promise<string | null>;
   handoff: (args: { tenantId: string; conversationId: string; aiAgentId: string; turnId: string; case: string; summary?: string; customerLine?: string }) => Promise<void>;
   awaitingApproval: (tenantId: string, conversationId: string, turnId: string, actions: NonNullable<V3BrainResult["actions"]>) => Promise<void>;
+  /** "None" account: mark the conversation and alert the owner (no-person-alert.ts). Optional for older test effects. */
+  noPersonAlert?: (args: { tenantId: string; conversationId: string; kind: NoPersonAlert; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
   now: () => number;
   timeoutMs: () => number;
   /** Aborted when the process is shutting down past its grace period. */
@@ -329,6 +336,13 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
     const pendingApproval = (result.actions ?? []).filter((a) => a.status === "pending_approval");
     if (pendingApproval.length > 0) await fx.awaitingApproval(tenantId, conversationId, turnId, pendingApproval);
 
+    // A "none" account (2026-12-09): the engine answered in place of a hand-over; the owner still hears of a customer
+    // who asked for a person or reported a damaged item. Best-effort: the reply goes out either way.
+    if (result.ownerAlert && fx.noPersonAlert) {
+      await fx.noPersonAlert({ tenantId, conversationId, kind: result.ownerAlert, aiAgentId, engine: "v3" })
+        .catch((err: any) => console.warn(`[v3] turn=${turnId}: owner alert failed: ${err?.message ?? err}`));
+    }
+
     if (result.handoff) {
       try {
         await markV3SideEffect(turnId, "send");
@@ -486,6 +500,15 @@ export async function writeOutbox(args: { tenantId: string; conversationId: stri
   return row.id;
 }
 
+/**
+ * On a "none" account, what the customer is told in place of a hand-over: the no-person line, in the line's language.
+ * Nothing when the brain failed (no reply was decided; a fixed line would answer nothing she asked).
+ */
+export function noPersonLineFor(caseName: string, customerLine: string | undefined): string | null {
+  if (caseName === "ai_service_failure") return null;
+  return NO_PERSON_LINE[/[\u0590-\u05FF]/.test(String(customerLine ?? "")) || !customerLine ? "he" : "en"];
+}
+
 /** The customer line of a hand-over on this account: the owner's message in "message" mode, else the engine's line. */
 export function handoverCustomerLine(setting: { mode: string; message: string | null } | undefined, customerLine: string | undefined): string | undefined {
   return setting?.mode === "message" && setting.message ? withOwnerHandoverMessage(customerLine, setting.message) : customerLine;
@@ -499,6 +522,17 @@ async function handoff(args: { tenantId: string; conversationId: string; aiAgent
   // The account's hand-over (2026-11-30, per channel): "message" says the owner's text in place of the fixed line.
   // A step's own hand-over message still wins (escalateToHuman reads it first).
   const setting = c.channelAccountId ? (await readChannelHandovers(args.tenantId))[c.channelAccountId] : undefined;
+  // "none" (2026-12-09, Omer): nobody takes a hand-over on this account. The engine already answers in place of one;
+  // this is the backstop for any path that still reaches here (an older brain, the brain failing). No escalation: the
+  // AI keeps the conversation, the customer is never told a person is coming, and the case is audited.
+  if (setting?.mode === "none") {
+    const line = noPersonLineFor(args.case, args.customerLine);
+    if (line) await writeOutbox({ tenantId: args.tenantId, conversationId: args.conversationId, turnId: args.turnId, body: line, part: 1, metadata: { engine: "v3", turnId: args.turnId, handoverOff: true } });
+    await prisma.auditLog.create({
+      data: { tenantId: args.tenantId, actorType: "ai", action: "ai.handover_unavailable", targetType: "conversation", targetId: args.conversationId, metadata: { engine: "v3", turnId: args.turnId, case: args.case, told: !!line } },
+    }).catch((err: any) => console.error(`[v3] turn=${args.turnId}: audit of a suppressed hand-over failed:`, err?.message));
+    return;
+  }
   const customerLine = handoverCustomerLine(setting, args.customerLine);
   let part = 1;
   await escalateToHuman(args.tenantId, args.conversationId, ctx, agent?.escalationMessage ?? "", args.aiAgentId, {
@@ -541,6 +575,7 @@ export const liveEffects: V3TurnEffects = {
   writeOutbox,
   handoff,
   awaitingApproval,
+  noPersonAlert: (args) => alertNoPerson(args),
   now: () => Date.now(),
   timeoutMs: () => v3TurnTimeoutMs(),
   shutdown: shutdownController.signal,

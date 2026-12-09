@@ -25,7 +25,7 @@
  * RouterRule-list evaluator in routing.service.ts. That is the only escape hatch.
  */
 
-import { prisma, getOutboundAdapter, decryptCredentials, publishEvent, flowResumeQueue, describeSendError, safeFetch as sharedSafeFetch, resolveEmailThread } from "@chatcenter/shared";
+import { prisma, getOutboundAdapter, decryptCredentials, publishEvent, flowResumeQueue, describeSendError, safeFetch as sharedSafeFetch, resolveEmailThread, handoverOffFor } from "@chatcenter/shared";
 import type { ChannelCredentials } from "@chatcenter/shared";
 import { processAIBot, getBusinessHoursState } from "./ai-bot.service";
 import { tryLinkIdentifierFromInbound } from "./identity-link.service";
@@ -1468,6 +1468,12 @@ async function walk(
       }
 
       case "assign": {
+        // "None" account (2026-12-09, Omer): nobody takes it; the step is passed and the walk goes on.
+        if (ctx.conversationId && (await noPersonOn(ctx))) {
+          ctx.trace.push({ nodeId: node.id, type: node.type, action: "skip_no_person", detail: { to: node.data?.to ?? "team" } });
+          currentId = outgoing[0]?.target || null;
+          break;
+        }
         if (ctx.conversationId) {
           const to = node.data?.to === "person" ? "person" : "team";
           const data: any = { handledBy: "human" };
@@ -2124,6 +2130,35 @@ async function persistOutbound(
   }).catch(() => {});
 }
 
+// ─── "None" hand-over (2026-12-09, Omer) ────────────────────
+// On an account saved as "none" nobody takes a hand-over, from an automation either: an Assign step is passed, and a
+// route to a person, an End "hand to a person" and a flow that ends undecided leave the conversation with the AI.
+
+async function noPersonOn(ctx: FlowExecCtx): Promise<boolean> {
+  if (!ctx.conversationId) return false;
+  return Promise.resolve().then(() => handoverOffFor(ctx.tenantId, ctx.conversationId!)).catch(() => false);
+}
+
+/**
+ * The conversation stays with the AI: the flow's cursor goes, its AI employee (when it has one) owns it, nobody is
+ * assigned and it is not put in the waiting queue. With no employee it is released (handledBy null) as an End
+ * "wait for reply" does. Returns the AI employee that has it, or null.
+ */
+async function keepWithAi(ctx: FlowExecCtx, why: string): Promise<string | null> {
+  if (!ctx.conversationId) return null;
+  const conv = await prisma.conversation.findFirst({ where: { id: ctx.conversationId, tenantId: ctx.tenantId }, select: { assignedAiAgentId: true } });
+  const ai = !!conv?.assignedAiAgentId;
+  const data = { chatbotNodeId: null, chatbotFlowId: null, handledBy: ai ? "ai_agent" : null };
+  await prisma.conversation.update({ where: { id: ctx.conversationId }, data });
+  if (ctx.run) ctx.run.prevOwner = ai ? "ai_agent" : ctx.run.prevOwner;
+  ctx.trace.push({ nodeId: "", type: "handover_off", action: "kept_with_ai", detail: { why, ai } });
+  await prisma.auditLog.create({
+    data: { tenantId: ctx.tenantId, actorType: "system", action: "flow.handover_unavailable", targetType: "conversation", targetId: ctx.conversationId, metadata: { why, flowId: ctx.flowId ?? null, aiKeeps: ai } },
+  }).catch(() => {});
+  publishEvent({ event: "conversation:updated", tenantId: ctx.tenantId, data: { id: ctx.conversationId, handledBy: data.handledBy } }).catch(() => {});
+  return conv?.assignedAiAgentId ?? null;
+}
+
 // ─── Dispatchers ────────────────────────────────────────────
 
 async function dispatchRoute(
@@ -2227,6 +2262,11 @@ async function dispatchRoute(
     }
     return "FLOW";
   }
+  // A route to a person on a "none" account: the AI employee answers this message instead (nobody else would).
+  if (routeType === "human" && (await noPersonOn(ctx))) {
+    const aiAgentId = await keepWithAi(ctx, "route_human");
+    return aiAgentId ? dispatchRoute("agent", aiAgentId, ctx) : "HUMAN";
+  }
   if (routeType === "human" && targetId) {
     await prisma.conversation.update({
       where: { id: ctx.conversationId },
@@ -2284,6 +2324,7 @@ async function applyOrphanedHandoff(
     // somebody made.
     if (!conv || conv.status === "CLOSED" || conv.isHandedOver || conv.assignedAgentId) return;
     if (conv.handledBy !== "flow") return;
+    if (await noPersonOn(ctx)) { await keepWithAi(ctx, `orphan:${reason}`); return; }
 
     await prisma.conversation.update({
       where: { id: ctx.conversationId },
@@ -2360,6 +2401,8 @@ async function applyEnd(
       where: { id: ctx.conversationId },
       data: { ...clearFlow, status: "CLOSED" as any, handledBy: null },
     });
+  } else if (kind === "handoff_human" && (await noPersonOn(ctx))) {
+    await keepWithAi(ctx, "end_handoff");
   } else if (kind === "handoff_human") {
     await prisma.conversation.update({
       where: { id: ctx.conversationId },

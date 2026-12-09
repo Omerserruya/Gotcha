@@ -5,7 +5,8 @@ import { emitEscalated, emitAssigned } from "./notifications-emit";
 import { assignOnAiHandover, handoverMessageFor, assignChannelHandler } from "@chatcenter/shared/src/lib/handover-assignment";
 import { sendHandoverGreeting } from "./handover-greeting.service";
 import { isConversationHidden, logHiddenSkip } from "@chatcenter/shared/src/lib/relevance-hidden";
-import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff } from "@chatcenter/shared";
+import { getInternalServiceKey, readDurableSetting, recordHandover, assignSoleMemberOnHandoff, handoverOffFor, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
+import { alertNoPerson } from "./no-person-alert";
 // Deep import: the pure switch, because this file's tests mock the barrel.
 import { v3QueueEnabled } from "@chatcenter/shared/src/lib/v3-turn";
 /**
@@ -59,6 +60,8 @@ interface SendContext {
 
 interface AIBotReplyResult {
   reply: string | null;
+  /** A "none" account's suppressed hand-over the owner hears about (2026-12-09). */
+  ownerAlert?: NoPersonAlert;
   /** Short acks (e.g. "one moment, checking") to send as their own bubble(s) before `reply`. */
   interimMessages?: string[];
   /**
@@ -450,6 +453,12 @@ export async function processAIBot(
       console.error("[AI-Bot] bridge ack failed:", err.message);
     }
     return true;
+  }
+
+  // A "none" account (2026-12-09): the AI answered in place of a hand-over; the owner hears of it. Best-effort.
+  if (result.ownerAlert) {
+    await alertNoPerson({ tenantId, conversationId, kind: result.ownerAlert, aiAgentId: agentLite.id, engine: "legacy" })
+      .catch((err: any) => console.warn(`[AI-Bot] owner alert failed conv=${conversationId}: ${err?.message ?? err}`));
   }
 
   // Side-effect: model decided to escalate (via the escalate_to_human tool).
@@ -1150,6 +1159,52 @@ async function sendClosedHoursAutoReply(
   await publishEvent({ event: "conversation:updated", tenantId, data: { id: conversationId } });
 }
 
+/**
+ * What a hand-over becomes on a "none" account: no escalation, nobody assigned, the AI keeps the conversation. The
+ * customer gets the no-person line, except when the AI itself could not answer (it failed, it is paused, the units are
+ * used up): "I'm here to help" would not be true, so nothing is sent. An ask for a person is marked and alerted.
+ */
+export const AI_UNAVAILABLE_CASE = /^(?:ai_service_failure|agent_paused|billing_blocked)/;
+export function noPersonLineForCase(caseName: string | undefined, sample: string): string | null {
+  if (AI_UNAVAILABLE_CASE.test(String(caseName ?? ""))) return null;
+  return NO_PERSON_LINE[/[\u0590-\u05FF]/.test(sample) || !sample.trim() ? "he" : "en"];
+}
+export function noPersonAlertForCase(caseName: string | undefined): NoPersonAlert | null {
+  return /^customer_requested_human/.test(String(caseName ?? "")) ? "asked_for_person" : null;
+}
+async function noPersonInPlaceOfHandover(
+  tenantId: string,
+  conversationId: string,
+  sendContext: SendContext,
+  aiAgentId: string | undefined,
+  reason: { case: string; customerLine?: string; viaOutbox?: (text: string, metadata: Record<string, unknown>) => Promise<void> } | undefined,
+): Promise<void> {
+  const last = await prisma.message.findFirst({ where: { tenantId, conversationId, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, select: { body: true } }).catch(() => null);
+  const line = noPersonLineForCase(reason?.case, String(last?.body ?? reason?.customerLine ?? ""));
+  const meta = { source: "ai_bot", handoverOff: true, ...(reason ? { escalationCase: reason.case } : {}) };
+  if (line && reason?.viaOutbox) {
+    await reason.viaOutbox(line, meta).catch((err: any) => console.warn(`[AI-Bot] no-person line outbox write failed:`, err?.message));
+  } else if (line) {
+    const adapter = getOutboundAdapter(sendContext.channel);
+    let extId: string | null = null;
+    let errorMessage: string | null = null;
+    try {
+      if (adapter) extId = await adapter.sendTextMessage(sendContext.credentials, sendContext.channelAccountExternalId, sendContext.recipientId, line, undefined, await emailThreadFor(tenantId, conversationId, sendContext.channel));
+    } catch (err: any) {
+      errorMessage = describeSendError(err, sendContext.channel).errorMessage;
+    }
+    const row = await prisma.message.create({
+      data: { tenantId, conversationId, channel: sendContext.channel, direction: "OUTBOUND", body: line, senderName: "AI Bot", externalMessageId: extId, status: extId ? "SENT" : "FAILED", errorMessage: errorMessage || undefined, metadata: meta },
+    }).catch(() => null);
+    if (row) await publishEvent({ event: "message:new", tenantId, data: { message: row, conversationId, channel: sendContext.channel } }).catch(() => {});
+  }
+  await prisma.auditLog.create({
+    data: { tenantId, actorType: "ai", action: "ai.handover_unavailable", targetType: "conversation", targetId: conversationId, metadata: { engine: "legacy", case: reason?.case ?? null, told: !!line } },
+  }).catch((err: any) => console.error(`[AI-Bot] audit of a suppressed hand-over failed:`, err?.message));
+  const kind = noPersonAlertForCase(reason?.case);
+  if (kind) await alertNoPerson({ tenantId, conversationId, kind, aiAgentId: aiAgentId ?? null, engine: "legacy" }).catch(() => false);
+}
+
 export async function escalateToHuman(
   tenantId: string,
   conversationId: string,
@@ -1168,6 +1223,11 @@ export async function escalateToHuman(
   // A person already has it: no handoff line over their conversation.
   if (await personTookIt(tenantId, conversationId)) {
     console.log(`[AI-Bot] conv=${conversationId}: escalation skipped, a person took the conversation during the turn`);
+    return;
+  }
+  // "None" (2026-12-09, Omer): nobody takes a hand-over on this account, from any path that still reaches here.
+  if (await Promise.resolve().then(() => handoverOffFor(tenantId, conversationId)).catch(() => false)) {
+    await noPersonInPlaceOfHandover(tenantId, conversationId, sendContext, aiAgentId, reason);
     return;
   }
   const adapter = getOutboundAdapter(sendContext.channel);

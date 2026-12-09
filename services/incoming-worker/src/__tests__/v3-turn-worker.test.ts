@@ -422,3 +422,26 @@ describe("★ quick replies (2026-12-03, web chat async parity)", () => {
     expect(none.calls.outbox[0].metadata).not.toHaveProperty("quickReplies");
   });
 });
+
+describe("★ a \"none\" account's owner alert (2026-12-09)", () => {
+  it("the engine answered in place of a hand-over: the owner is alerted, the reply still goes out, nothing is escalated", async () => {
+    await pushPendingInbound("C", "m1");
+    const alerts: any[] = [];
+    const fx = effects({
+      brain: async () => ({ reply: "בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.", handoff: null, ownerAlert: "asked_for_person", actions: [] }) as any,
+      noPersonAlert: async (a) => { alerts.push(a); return true; },
+    });
+    const out = await runV3TurnJob(job(), fx);
+    expect(out.kind).toBe("replied");
+    expect(alerts).toEqual([{ tenantId: "T", conversationId: "C", kind: "asked_for_person", aiAgentId: "A", engine: "v3" }]);
+    expect(fx.calls.handoff).toHaveLength(0);
+  });
+  it("a failing alert never stops the reply", async () => {
+    await pushPendingInbound("C", "m1");
+    const fx = effects({
+      brain: async () => ({ reply: "x", handoff: null, ownerAlert: "damaged_item", actions: [] }) as any,
+      noPersonAlert: async () => { throw new Error("db down"); },
+    });
+    expect((await runV3TurnJob(job(), fx)).kind).toBe("replied");
+  });
+});

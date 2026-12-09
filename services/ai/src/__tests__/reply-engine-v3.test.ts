@@ -4173,3 +4173,47 @@ describe("★ Omer's Smoovee test (2026-12-01): turn 2 asks the measurements aga
     expect((r.trace as any).repeatedAsk).toMatchObject({ why: "cannot_give", cut: true });
   });
 });
+
+describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"Talk to a person\")", () => {
+  const NONE = "בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.";
+  const off = (responses: any[]) => deps(responses, { handoverMode: async () => "none" });
+  it("★ an explicit ask for a person: an honest line, no hand-over, no transfer claim", async () => {
+    const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), off([]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(NONE);
+    expect(r.reply).not.toMatch(/מעבירים|העברתי|לצוות/);
+    expect((r.trace as any).handoverOff).toEqual({ suppressed: expect.any(String), ownerAlert: "asked_for_person" });
+    // The owner hears of it (Omer, 2026-12-09): the worker marks the conversation and alerts.
+    expect(r.ownerAlert).toBe("asked_for_person");
+  });
+  it("★ a gate's hand-over (damaged item): the answer and the stop-use line stay, the person goes", async () => {
+    const r = await runV3Turn(say("המשטח הגיע שבור"), off([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה.\n${NONE}`);    expect(r.ownerAlert).toBe("damaged_item");
+  });
+  it("noPersonAlertOf: a person or a call, a damaged item; any other suppressed hand-over is not alerted", async () => {
+    const { noPersonAlertOf } = await import("../services/reply-engine/v3/engine");
+    expect(noPersonAlertOf("model", {}, "תתקשרו אליי בבקשה")).toBe("asked_for_person");
+    expect(noPersonAlertOf("model", {}, "can I talk to a human?")).toBe("asked_for_person");
+    expect(noPersonAlertOf("a damaged or broken item", {}, "x")).toBe("damaged_item");
+    expect(noPersonAlertOf("model", { damaged: true }, "x")).toBe("damaged_item");
+    expect(noPersonAlertOf("legal word or threat", {}, "אני אתבע אתכם")).toBeNull();
+    expect(noPersonAlertOf("the store picks", {}, "38*38")).toBeNull();
+  });
+  it("the model is told there is no person; with inbox or no saved mode nothing changes", async () => {
+    const d = off([respond({ reply: "יש החלפה תוך 14 יום." })]);
+    await runV3Turn(say("מה מדיניות ההחלפות?"), d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0])).toContain("No person on this chat");
+    for (const mode of ["inbox", null]) {
+      const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), deps([], { handoverMode: async () => mode }));
+      expect(r.reply).toBe(HAND);
+      expect(r.handoff).not.toBeNull();
+    }
+  });
+  it("noPersonReply: team and hand-over sentences go, never empty", async () => {
+    const { noPersonReply } = await import("../services/reply-engine/v3/engine");
+    expect(noPersonReply(HAND, "he")).toBe(NONE);
+    expect(noPersonReply(null, "en")).toBe("There's no live agent on this chat, but I'm here and happy to help as much as I can.");
+    expect(noPersonReply("יש אחריות לשנה. העברתי את הבירור לצוות.", "he")).toBe(`יש אחריות לשנה.\n${NONE}`);
+  });
+});
