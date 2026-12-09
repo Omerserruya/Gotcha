@@ -4122,3 +4122,36 @@ describe("★ the live rerun of 4a1bcae81: what is shown is named", () => {
     expect(r.reply).toMatch(/Astra/);
   });
 });
+
+describe("★ hand-over mode \"none\" (2026-12-09, Omer: the owner turned off \"Talk to a person\")", () => {
+  const NONE = "בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.";
+  const off = (responses: any[]) => deps(responses, { handoverMode: async () => "none" });
+  it("★ an explicit ask for a person: an honest line, no hand-over, no transfer claim", async () => {
+    const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), off([]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(NONE);
+    expect(r.reply).not.toMatch(/מעבירים|העברתי|לצוות/);
+    expect((r.trace as any).handoverOff).toEqual({ suppressed: expect.any(String) });
+  });
+  it("★ a gate's hand-over (damaged item): the answer and the stop-use line stay, the person goes", async () => {
+    const r = await runV3Turn(say("המשטח הגיע שבור"), off([respond({ reply: "מצטערים לשמוע. יש אחריות לשנה על המוצר." })]));
+    expect(r.handoff).toBeNull();
+    expect(r.reply).toBe(`מצטערים לשמוע. יש אחריות לשנה על המוצר. בינתיים מומלץ להפסיק להשתמש בזה.\n${NONE}`);
+  });
+  it("the model is told there is no person; with inbox or no saved mode nothing changes", async () => {
+    const d = off([respond({ reply: "יש החלפה תוך 14 יום." })]);
+    await runV3Turn(say("מה מדיניות ההחלפות?"), d);
+    expect(JSON.stringify((d.generate.mock.calls[0] as any)[0])).toContain("No person on this chat");
+    for (const mode of ["inbox", null]) {
+      const r = await runV3Turn(say("אני רוצה לדבר עם נציג"), deps([], { handoverMode: async () => mode }));
+      expect(r.reply).toBe(HAND);
+      expect(r.handoff).not.toBeNull();
+    }
+  });
+  it("noPersonReply: team and hand-over sentences go, never empty", async () => {
+    const { noPersonReply } = await import("../services/reply-engine/v3/engine");
+    expect(noPersonReply(HAND, "he")).toBe(NONE);
+    expect(noPersonReply(null, "en")).toBe("There's no live agent on this chat, but I'm here and happy to help as much as I can.");
+    expect(noPersonReply("יש אחריות לשנה. העברתי את הבירור לצוות.", "he")).toBe(`יש אחריות לשנה.\n${NONE}`);
+  });
+});

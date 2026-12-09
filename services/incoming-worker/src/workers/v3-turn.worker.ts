@@ -41,6 +41,7 @@ import {
   v3TurnQueue,
   type V3TurnJob,
   readChannelHandovers,
+  NO_PERSON_LINE,
   withOwnerHandoverMessage,
 } from "@chatcenter/shared";
 import { buildSendContext, escalateToHuman, getBusinessHoursState } from "../services/ai-bot.service";
@@ -486,6 +487,15 @@ export async function writeOutbox(args: { tenantId: string; conversationId: stri
   return row.id;
 }
 
+/**
+ * On a "none" account, what the customer is told in place of a hand-over: the no-person line, in the line's language.
+ * Nothing when the brain failed (no reply was decided; a fixed line would answer nothing she asked).
+ */
+export function noPersonLineFor(caseName: string, customerLine: string | undefined): string | null {
+  if (caseName === "ai_service_failure") return null;
+  return NO_PERSON_LINE[/[\u0590-\u05FF]/.test(String(customerLine ?? "")) || !customerLine ? "he" : "en"];
+}
+
 /** The customer line of a hand-over on this account: the owner's message in "message" mode, else the engine's line. */
 export function handoverCustomerLine(setting: { mode: string; message: string | null } | undefined, customerLine: string | undefined): string | undefined {
   return setting?.mode === "message" && setting.message ? withOwnerHandoverMessage(customerLine, setting.message) : customerLine;
@@ -499,6 +509,17 @@ async function handoff(args: { tenantId: string; conversationId: string; aiAgent
   // The account's hand-over (2026-11-30, per channel): "message" says the owner's text in place of the fixed line.
   // A step's own hand-over message still wins (escalateToHuman reads it first).
   const setting = c.channelAccountId ? (await readChannelHandovers(args.tenantId))[c.channelAccountId] : undefined;
+  // "none" (2026-12-09, Omer): nobody takes a hand-over on this account. The engine already answers in place of one;
+  // this is the backstop for any path that still reaches here (an older brain, the brain failing). No escalation: the
+  // AI keeps the conversation, the customer is never told a person is coming, and the case is audited.
+  if (setting?.mode === "none") {
+    const line = noPersonLineFor(args.case, args.customerLine);
+    if (line) await writeOutbox({ tenantId: args.tenantId, conversationId: args.conversationId, turnId: args.turnId, body: line, part: 1, metadata: { engine: "v3", turnId: args.turnId, handoverOff: true } });
+    await prisma.auditLog.create({
+      data: { tenantId: args.tenantId, actorType: "ai", action: "ai.handover_unavailable", targetType: "conversation", targetId: args.conversationId, metadata: { engine: "v3", turnId: args.turnId, case: args.case, told: !!line } },
+    }).catch((err: any) => console.error(`[v3] turn=${args.turnId}: audit of a suppressed hand-over failed:`, err?.message));
+    return;
+  }
   const customerLine = handoverCustomerLine(setting, args.customerLine);
   let part = 1;
   await escalateToHuman(args.tenantId, args.conversationId, ctx, agent?.escalationMessage ?? "", args.aiAgentId, {

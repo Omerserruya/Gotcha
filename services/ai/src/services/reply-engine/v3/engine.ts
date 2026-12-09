@@ -15,7 +15,7 @@ import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
-import { recordUnansweredQuestion } from "@chatcenter/shared";
+import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
@@ -135,6 +135,8 @@ export interface V3Deps {
   handoverCheck?: HandoverCheck;
   /** Item E seams for tests. */
   whatsappAvailable?: (tenantId: string) => Promise<{ ok: boolean }>;
+  /** The channel account's saved hand-over mode (channel-handover.ts savedHandoverMode); a seam for tests. */
+  handoverMode?: (tenantId: string, channelAccountId: string | null) => Promise<string | null>;
   /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
   orderGate?: OrderGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
@@ -1058,11 +1060,47 @@ export async function withBusinessFacts(q: string, search: (q: string) => Promis
   return out.length ? out.join("") : mine;
 }
 
+/** The turn's note on an account with no person (mode "none"). */
+export const NO_PERSON_NOTE = "## No person on this chat (the business's setting)\nNobody from the team answers this chat. Never offer, promise or mention a person, a representative, a call or the team, and never set handoff. Answer from what you have; when you cannot, say so plainly in one sentence.";
+
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
   const run = () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane);
-  return lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
+  const r = await (lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run());
+  return r.handoff ? withoutHandoverWhenOff(r, input, depsIn) : r;
+}
+
+/**
+ * The account is set to "none" (the owner turned off "Talk to a person", 2026-12-09, Omer): nobody takes a hand-over
+ * there, so every hand-over the turn decided (a gate, an edge, the model) becomes an honest answer. The hand-over and
+ * team sentences go, what the reply really answered stays, and the no-person line closes it. The AI keeps the
+ * conversation. One place for every path, early edges included.
+ */
+async function withoutHandoverWhenOff(r: V3TurnResult, input: V3TurnInput, depsIn: Partial<V3Deps>): Promise<V3TurnResult> {
+  try {
+    const conv = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId }, select: { channelAccountId: true } });
+    const mode = await (depsIn.handoverMode ?? savedHandoverMode)(input.tenantId, conv?.channelAccountId ?? null);
+    if (mode !== "none") return r;
+    let locale: "he" | "en" = /[\u0590-\u05FF]/.test(String(r.reply ?? "")) ? "he" : "en";
+    if (!r.reply) {
+      const last = await prisma.message.findFirst({ where: { tenantId: input.tenantId, conversationId: input.conversationId, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, select: { body: true } });
+      locale = /[\u0590-\u05FF]/.test(String(last?.body ?? "")) || !last ? "he" : "en";
+    }
+    return { ...r, handoff: null, reply: noPersonReply(r.reply, locale), trace: { ...(r.trace as any), handoverOff: { suppressed: r.handoff!.reason } } as any };
+  } catch (err: any) {
+    // Unreadable setting: the hand-over stands (the worker's own check still stops an escalation on a "none" account).
+    console.warn(`[v3] hand-over mode unreadable for conv ${input.conversationId}: ${err?.message ?? err}`);
+    return r;
+  }
+}
+
+/** The reply without hand-over or team sentences, closed by the no-person line (never empty). */
+export function noPersonReply(reply: string | null | undefined, locale: "he" | "en"): string {
+  let t = String(reply ?? "");
+  for (const l of [HANDOFF_LINE.he, HANDOFF_LINE.en]) t = t.split(l).join(" ");
+  t = withoutTeamClaims(t).replace(/\s+/g, " ").trim();
+  return t ? `${t}\n${NO_PERSON_LINE[locale]}` : NO_PERSON_LINE[locale];
 }
 
 async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3TurnResult> {
@@ -1079,6 +1117,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const conversation: any = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId } });
   if (!conversation) throw Object.assign(new Error("Conversation not found"), { status: 404 });
   const aiAgentId = input.aiAgentId ?? conversation.aiAgentId;
+  const handoverModeP = Promise.resolve().then(() => (d.handoverMode ?? savedHandoverMode)(input.tenantId, conversation.channelAccountId ?? null)).catch(() => null);
   const config: any = aiAgentId ? await prisma.aIAgent.findUnique({ where: { id: aiAgentId } }) : null;
   if (!config || config.tenantId !== input.tenantId) throw Object.assign(new Error("AI Agent not found for tenant"), { status: 404 });
   // The conversation's product cards, if its channel shows them: read beside the turn, used at its end.
@@ -1532,11 +1571,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     ? await (d.whatsappAvailable ?? continueAvailability)(input.tenantId).then((a) => a.ok).catch(() => false)
     : false;
   const tools = [V3_RESPOND_TOOL, ...lookups.sort((a: any, b: any) => String(a.function?.name).localeCompare(String(b.function?.name))), ...(waOffer ? [CONTINUE_ON_WHATSAPP_TOOL] : [])];
+  // No person on this account (mode "none"): the model is told, so it answers and never offers one.
+  const handoverOff = (await handoverModeP) === "none";
   const context = renderTurnContext({
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model

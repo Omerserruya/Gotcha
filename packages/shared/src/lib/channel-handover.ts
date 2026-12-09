@@ -19,11 +19,13 @@ export interface HandoverView extends SavedHandover { whatsappAvailable: boolean
 export type HandoverInvalid = "mode_invalid" | "mode_unavailable" | "message_empty" | "message_too_long" | "whatsapp_unavailable";
 
 /**
- * The modes whose routing is live (HANDOVER_LIVE_MODES, default "inbox,message"): the screen offers only these, so it
- * never offers a mode that does nothing yet; "none" and "whatsapp" are added when their routing ships.
+ * The modes whose routing is live (HANDOVER_LIVE_MODES, default "inbox,message,none"): the screen offers only these, so
+ * it never offers a mode that does nothing yet. "none" is live since 2026-12-09 (Omer): the reply engine answers in place
+ * of handing over (v3 engine, noPersonReply) and the worker never escalates on such an account. "whatsapp" is added when
+ * its routing ships.
  */
 export function liveHandoverModes(env: NodeJS.ProcessEnv = process.env): HandoverMode[] {
-  const listed = String(env.HANDOVER_LIVE_MODES ?? "inbox,message").split(",").map((x) => x.trim()).filter(isMode);
+  const listed = String(env.HANDOVER_LIVE_MODES ?? "inbox,message,none").split(",").map((x) => x.trim()).filter(isMode);
   return [...new Set<HandoverMode>(["inbox", ...listed])];
 }
 
@@ -97,3 +99,21 @@ export function withOwnerHandoverMessage(customerLine: string | null | undefined
   for (const line of ENGINE_HANDOFF_LINES) if (t.includes(line)) return t.replace(line, message).trim();
   return `${t} ${message}`.trim();
 }
+
+/**
+ * The account's SAVED mode, or null (2026-12-09). Only an owner's explicit choice turns hand-over off in the engine: the
+ * widget's allowHumanHandoff fallback (false by default) shows as "none" on the screen but never stops a hand-over.
+ */
+export async function savedHandoverMode(tenantId: string, channelAccountId: string | null | undefined): Promise<HandoverMode | null> {
+  if (!channelAccountId) return null;
+  return (await readChannelHandovers(tenantId))[channelAccountId]?.mode ?? null;
+}
+
+/**
+ * What the customer is told in place of a hand-over on an account set to "none" (2026-12-09; the customer copy needs
+ * Omer). No person is promised and the AI keeps the conversation.
+ */
+export const NO_PERSON_LINE = {
+  he: "בצ'אט הזה אין מענה של נציג אנושי, אבל אני כאן ואשמח לעזור ככל שאפשר.",
+  en: "There's no live agent on this chat, but I'm here and happy to help as much as I can.",
+} as const;
