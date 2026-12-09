@@ -37,7 +37,7 @@ describe("★ complementRefs", () => {
   });
 });
 
-import { pickCards } from "../services/reply-engine/v3/cards";
+import { pickCards, subClauses } from "../services/reply-engine/v3/cards";
 
 describe("★ dev Strongful 2026-12-09: the cards are the products the reply names", () => {
   const titles = ["Second Skin חולצה ארוכה", "Second Skin חזיית משולשים", "Second Skin גופייה כתפיות מתכווננות", "Brush גופייה עם מחשוף מרובע", "Brush טייץ", "Lisse טייץ V", "Lisse טופ כיווצים", "Astra טייץ סיליקון"];
@@ -90,5 +90,19 @@ describe("★ dev ddbb058e8 2026-12-09: three complement turns after the shirt w
   it("two different products of one kind named in one clause both stay", () => {
     const n = pickCards({ reply: "יש את Astra טייץ סיליקון או Oasis טייץ קלאסי.", shown: [{ ref: "a", title: "Astra טייץ סיליקון" }, { ref: "b", title: "Oasis טייץ קלאסי" }, { ref: "c", title: "Astra גופייה" }, { ref: "d", title: "Oasis גופייה" }], claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "" }).named;
     expect(n).toEqual(["Astra טייץ סיליקון", "Oasis טייץ קלאסי"]);
+  });
+});
+
+describe("★ dev v4a 2026-12-09: two mentions joined by \"או\" in one clause", () => {
+  const titles = ["Second Skin בגד גוף חוטיני", "Second Skin חזיית משולשים", "Second Skin חולצה ארוכה", "Second Skin שורט", "Second Skin גופייה כתפיות מתכווננות", "Brush גופייה עם מחשוף מרובע", "Lisse טייץ V"];
+  const p = titles.map((t, i) => ({ ref: String(i + 1), title: t }));
+  it("the tank and the bra both carded, the shirt dropped", () => {
+    const reply = "הכי מתאים לסט הוא פריט אחר מאותו בד: גופיית Second Skin או חזיית Second Skin, שתיהן רכות ועדינות ומשתלבות עם החולצה הארוכה.";
+    const pick = pickCards({ reply, shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "מה מתאים לזה?" });
+    expect(complementRefs(pick.refs, p[2], p).refs.map((r) => p.find((x) => x.ref === r.productId)!.title).sort())
+      .toEqual(["Second Skin גופייה כתפיות מתכווננות", "Second Skin חזיית משולשים"].sort());
+  });
+  it("subClauses splits at או / וגם only", () => {
+    expect(subClauses("גופיית X או חזיית X, ורוד וגם שחור").map((c) => c.text.trim())).toEqual(["גופיית X", "חזיית X", "ורוד", "שחור"]);
   });
 });

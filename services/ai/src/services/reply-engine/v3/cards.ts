@@ -480,8 +480,11 @@ export function pickCards(i: PickInput): CardPick {
   // "שורט Second Skin"), and none of whose products is named yet: that collection's product of that kind (2026-12-09,
   // dev 390px: the shorts were carded, the bra beside them in the same reply was not; the collection reading ran only
   // when nothing at all was named).
+  // Sub-clauses: "גופיית Second Skin או חזיית Second Skin" is two mentions (2026-12-09, dev v4a: the tank's hit
+  // blocked the bra in the same clause).
+  const subAt = (pos: number) => subClauses(reply).findIndex((c) => pos >= c.at && pos < c.at + c.text.length);
   for (const x of namedByCollectionPerClause(reply, pool, String(i.incoming ?? ""), (i.earlier ?? []).slice(-4))) {
-    if (at.some((y) => y.key === `id:${x.p.ref}` || clauseAt(y.pos) === clauseAt(x.pos))) continue;
+    if (at.some((y) => y.key === `id:${x.p.ref}` || subAt(y.pos) === subAt(x.pos))) continue;
     at.push({ pos: x.pos, ref: { productId: x.p.ref }, key: `id:${x.p.ref}` });
   }
   // Nothing else named, and the customer asked about the product in play ("מה המחיר ?", "איפה המוצר ?") or the reply
@@ -633,6 +636,21 @@ export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, poo
   return { refs: kept, dropped };
 }
 
+/** The reply's clauses, each split again at "או" / "וגם" (one mention each); text and start offset. */
+export function subClauses(reply: string): Array<{ text: string; at: number }> {
+  const out: Array<{ text: string; at: number }> = [];
+  for (const m of String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)) {
+    const base = m.index ?? 0;
+    let last = 0;
+    for (const j of m[0].matchAll(/\s(?:או|וגם)\s/g)) {
+      out.push({ text: m[0].slice(last, j.index), at: base + last });
+      last = (j.index ?? 0) + j[0].length;
+    }
+    out.push({ text: m[0].slice(last), at: base + last });
+  }
+  return out.filter((c) => c.text.trim());
+}
+
 /**
  * Per clause: a collection the clause names (a first word that starts two titles or more, as namedByCollection reads
  * it) with a kind said in that same clause gives that collection's product of that kind, ranked as namedByCollection
@@ -640,8 +658,9 @@ export function complementRefs(refs: CardRef[], anchor: ShownProduct | null, poo
  */
 export function namedByCollectionPerClause(reply: string, pool: ShownProduct[], incoming = "", earlier: string[] = []): Array<{ p: ShownProduct; pos: number }> {
   const out: Array<{ p: ShownProduct; pos: number }> = [];
-  for (const m of String(reply ?? "").matchAll(/[^,.;:!?\n]+/g)) {
-    const clause = m[0];
+  for (const sc of subClauses(reply)) {
+    const m = { 0: sc.text, index: sc.at };
+    const clause = sc.text;
     if (SETS_ASIDE.test(clause)) continue;
     // namedByCollection on the clause alone, with only that clause's own kinds (no reply, ask or earlier fallback).
     for (const h of namedByCollection(clause, "", pool, null, [], [incoming, ...earlier].join(" "))) {
