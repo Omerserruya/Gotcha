@@ -208,8 +208,7 @@ function readQueue(
     readonly cursor: string | undefined;
   },
 ) {
-  return (
-  query === null
+  return query === null
     ? Promise.resolve(null)
     : api
         .get({
@@ -248,7 +247,6 @@ function readQueue(
           logger.warn('inbox.queue_failed', { cause });
           return null;
         });
-  );
 }
 
 export async function loadInbox(

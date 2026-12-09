@@ -291,3 +291,45 @@ describe('★ Home\'s "Needs you" for one person reads the inbox\'s own `open` v
     expect(await loadOpenConversations(4)).toEqual({ rows: null, total: undefined });
   });
 });
+
+/**
+ * ★★ THE LIVE RE-READ READS THE LIST AND THE OPEN CONVERSATION, NOTHING ELSE (prod 09.12). The full
+ * render's viewer, colleagues and greeting are carried; the orders and the timeline are the carried
+ * panels'. One call, then the messages of the one that is open.
+ */
+describe('★★ loadInboxLive: the list, then the open conversation’s messages', () => {
+  const viewer = { meId: 'me', role: 'ADMIN', soleHuman: false, colleagues: [], greeting: null };
+
+  it('one call first (the list); none of the viewer’s reads', async () => {
+    const { loadInboxLive } = await import('./load-inbox');
+    const { viewQuery } = await import('./inbox-views');
+    void loadInboxLive('c1', undefined, 'queue', null, null, true, viewQuery, viewer);
+    await settleMicrotasks();
+    expect(requested()).toHaveLength(1);
+    expect(requested()[0]).toContain('/conversations');
+  });
+
+  it('the open one listed: then its messages alone, and the viewer is the carried one', async () => {
+    const { loadInboxLive } = await import('./load-inbox');
+    const { viewQuery } = await import('./inbox-views');
+    const out = loadInboxLive('c1', undefined, 'queue', null, null, true, viewQuery, viewer);
+    await settleMicrotasks();
+    pending.get(requested()[0]!)!({
+      data: [{ id: 'c1', status: 'OPEN' }],
+      page: { limit: 50, hasMore: false, nextCursor: null },
+    });
+    const data = await out;
+    expect(data.open?.id).toBe('c1');
+    expect(data.meId).toBe('me');
+    const detail = data.detail!;
+    await settleMicrotasks();
+    const after = requested();
+    expect(after).toHaveLength(2);
+    expect(after[1]).toContain('/conversations/c1/messages');
+    pending.get(after[1]!)!({ data: [] });
+    await expect(detail).resolves.toMatchObject({ timeline: null, orders: null });
+    expect(after.some((p) => /auth\/me|agents|auto-greeting|commerce|timeline/.test(p))).toBe(
+      false,
+    );
+  });
+});
