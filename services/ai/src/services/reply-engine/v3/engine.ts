@@ -2748,13 +2748,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         new Promise<null>((r) => setTimeout(() => r(null), V3_CATALOGUE_READ_MS)),
       ]);
     }
-    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()) });
     // "What goes with it" (the ask, or the turn read complementary products): the anchor in focus and its kind get no
     // card (card task b, 2026-12-09). The anchor is the focus product by id, never a name the reply wrote.
     const complementTurn = COMPLEMENT_ASK.test(incoming) || records.some((r) => r.tool === "woocommerce.complementary_products");
     // The anchor: the product read in focus, else the product in play by id (the prefetch need not read it; 2026-12-09,
     // dev: three turns carded the shirt they complemented, no focus read).
     const anchor: ShownProduct | null = pf.focus ?? (focusRef && focusTitle ? { ref: focusRef, title: focusTitle } : null);
+    const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()), anchor: complementTurn ? anchor : null });
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);
       if (c.dropped.length) { pick.refs = c.refs; (trace as any).complementDropped = c.dropped; }

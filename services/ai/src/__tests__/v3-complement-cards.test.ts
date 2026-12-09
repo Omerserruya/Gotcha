@@ -106,3 +106,20 @@ describe("★ dev v4a 2026-12-09: two mentions joined by \"או\" in one clause"
     expect(subClauses("גופיית X או חזיית X, ורוד וגם שחור").map((c) => c.text.trim())).toEqual(["גופיית X", "חזיית X", "ורוד", "שחור"]);
   });
 });
+
+describe("★ dev v5c 2026-12-09 (cmxg81ej1): bare kinds resolve inside the anchor's collection", () => {
+  const titles = ["Second Skin חולצה ארוכה", "Second Skin חזיית משולשים", "Second Skin שורט", "Second Skin גופייה כתפיות מתכווננות", "Second Skin בגד גוף חוטיני",
+    "Oasis חזיית משולשים", "Oasis גופיית מעטפת", "Oasis חזיית ספורט תומכת", "Oasis טייץ קלאסי", "Shell חזיית ספורט", "Brush גופייה עם מחשוף מרובע", "Brush חזיית X בגב",
+    "Lisse גופיית כיווצים", "Lisse חזיית קולר עם כתפיות דקות", "Astra גופייה קלאסית", "Astra חזיית ספורט תומכת עם כתפיות דקות", "Soft Rib גופייה מחשוף סגור"];
+  const p = titles.map((t, i) => ({ ref: String(i + 1), title: t }));
+  const reply = "לחולצה הארוכה יתאימו פריטים אחרים מאותו בד: חזיית המשולשים עדינה ורכה, או גופיית הכתפיות למראה שכבות קליל.";
+  const run = (anchor: any) => pickCards({ reply, shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "מה מתאים לזה?", anchor });
+  it("the Second Skin bra and tank, never Oasis", () => {
+    const refs = complementRefs(run(p[0]).refs, p[0], p).refs.map((r) => p.find((x) => x.ref === r.productId)!.title);
+    expect(refs.sort()).toEqual(["Second Skin גופייה כתפיות מתכווננות", "Second Skin חזיית משולשים"].sort());
+  });
+  it("no anchor: \"חזיית המשולשים\" is in two lines, so no card for it, never one line's guess", () => {
+    expect(run(null).named).not.toContain("Oasis חזיית משולשים");
+    expect(run(null).named).not.toContain("Second Skin חזיית משולשים");
+  });
+});
