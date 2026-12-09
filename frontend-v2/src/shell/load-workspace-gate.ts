@@ -1,9 +1,8 @@
 import 'server-only';
 
 import { isApiError } from '@/api/client/api-error';
-import { serverApi } from '@/api/client/server-api';
-import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
-import { authEndpoints } from '@/api/endpoints/registry';
+import { loadMe } from '@/api/client/load-me';
+import { isSoleHuman } from '@/api/contracts/identity';
 import { logger } from '@/observability/logger';
 
 import {
@@ -43,7 +42,7 @@ export async function readWorkspaceGate(): Promise<{
   readonly soleHuman: boolean;
 }> {
   try {
-    const me = await serverApi().get({ endpoint: authEndpoints.me(), payload: currentUserSchema });
+    const me = await loadMe();
     const who = { tenantStatus: me.tenantStatus ?? null, role: me.user.role ?? null };
     return {
       route: workspaceRoute(who),

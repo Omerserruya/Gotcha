@@ -44,9 +44,22 @@
       "moved_to_whatsapp": "The conversation moved to WhatsApp"
     },
     "reaction": {
-      "toMessage": "They reacted {emoji} to “{preview}”",
-      "toEarlier": "They reacted {emoji} to an earlier message",
-      "removed": "They took their reaction back"
+      "removedBy": {
+        "theirs": "They took their reaction back",
+        "ours": "You took your reaction back"
+      },
+      "someEarlier": {
+        "theirs": "They reacted to an earlier message",
+        "ours": "You reacted to an earlier message"
+      },
+      "toEarlierBy": {
+        "theirs": "They reacted {emoji} to an earlier message",
+        "ours": "You reacted {emoji} to an earlier message"
+      },
+      "on": {
+        "theirs": "They reacted {emoji}",
+        "ours": "You reacted {emoji}"
+      }
     },
     "undelivered": {
       "phoneOnly": "This message shows only in the WhatsApp app on the phone.",
@@ -76,7 +89,9 @@
         "location": "Location",
         "contact": "Contact",
         "undelivered": "A message that didn't reach GOTCHA",
-        "undeliveredPhoneOnly": "A message shown only on the phone"
+        "undeliveredPhoneOnly": "A message shown only on the phone",
+        "reaction": "A reaction",
+        "deleted": "A message was deleted"
       }
     },
     "reply": "Reply",
@@ -108,7 +123,12 @@
       "today": "Today",
       "yesterday": "Yesterday"
     },
-    "videoGone": "This video is no longer available"
+    "videoGone": "This video is no longer available",
+    "deleted": "This message was deleted",
+    "deletedEarlier": {
+      "theirs": "They deleted an earlier message",
+      "ours": "You deleted an earlier message"
+    }
   },
   "queue": {
     "daysAgo": "{days, plural, =1 {Yesterday} other {# days ago}}",

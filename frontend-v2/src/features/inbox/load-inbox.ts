@@ -10,6 +10,7 @@ import {
   type InboxPeriod,
 } from './inbox-views';
 import { isApiError } from '@/api/client/api-error';
+import { loadMe } from '@/api/client/load-me';
 import { serverApi } from '@/api/client/server-api';
 import {
   autoGreetingSchema,
@@ -27,8 +28,8 @@ import {
   commerceContextSchema,
   type CommerceContextResponse,
 } from '@/api/contracts/customer-orders';
-import { currentUserSchema, isSoleHuman } from '@/api/contracts/identity';
-import { authEndpoints, customerEndpoints, inboxEndpoints } from '@/api/endpoints/registry';
+import { isSoleHuman } from '@/api/contracts/identity';
+import { customerEndpoints, inboxEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
 import { readNewestMessages } from './newest-messages';
@@ -249,8 +250,7 @@ export async function loadInbox(
   /*
    * The viewer, started first because ONE view needs it to build its query.
    */
-  const viewerRead = api
-    .get({ endpoint: authEndpoints.me(), payload: currentUserSchema })
+  const viewerRead = loadMe()
     .then((it) => ({ id: it.user.id, role: it.user.role ?? null, soleHuman: isSoleHuman(it) }))
     .catch((cause: unknown) => {
       logger.warn('inbox.me_failed', { cause });

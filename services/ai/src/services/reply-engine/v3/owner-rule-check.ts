@@ -137,6 +137,7 @@ export const RULE_CHECK_SYSTEM = [
   "Only CONTENT or an ACTION can break a rule: a price, a discount, a promise, a stock or delivery claim, a topic the owner keeps for himself. How the draft is written (its greeting, tone, length, format, address) never breaks a rule here, and a draft that greets, asks a question or answers briefly breaks nothing.",
   "A rule's instruction of what TO do (search the store, show a product card, offer the closest item, ask for a photo, send a guide) is never broken by a draft that does not do it: only a part that forbids or conditions content can be broken. A rule that says not to hand over is broken only by a hand-over.",
   "You do not see the knowledge or the sources: whether a fact is true, or comes from the knowledge, was checked before you. A rule's part about answering from the knowledge, being exact, or not inventing is never broken here.",
+  "A fact the owner's rule states itself (something is not available, is not on the website, has no date, is not sold, is not done) beats any source: a draft that says the opposite, or sends the customer where the rule says not to, BREAKS that rule.",
   "When unsure, it is not broken.",
   "Answer JSON only: {\"broken\":[{\"rule\":\"R1\",\"sentences\":[\"<each sentence of the draft that breaks it, copied exactly>\"]}]}.",
   "Nothing broken: {\"broken\":[]}.",

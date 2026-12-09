@@ -194,6 +194,8 @@ async function loadSoloOpen(api: ReturnType<typeof serverApi>): Promise<HomeData
         customer: { id: row.customerExternalId ?? '', name: row.customerName },
         channel: row.channel ?? '',
         preview: row.lastMessageBody ?? '',
+        previewType: row.lastMessageType,
+        previewDeleted: row.lastMessageDeleted === true,
         // Nobody ranked these: no intent chip, and the age is the last message's.
         intent: null,
         waitingSince: row.lastMessageAt,

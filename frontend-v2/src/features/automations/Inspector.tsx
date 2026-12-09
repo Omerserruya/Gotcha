@@ -35,6 +35,7 @@ import {
 import styles from './Builder.module.css';
 import { assigneePreview } from './assignee-words';
 import { PostPicker } from './PostPicker';
+import { ChannelTypeTiles } from './ChannelTypeTiles';
 import { TriggerChannelList, type ChannelAccountRow } from './TriggerChannelList';
 import {
   ASSIGN_CHOICES,
@@ -1312,25 +1313,18 @@ function TriggerFields({
   const channelPicker =
     accountList ??
     (channelList ? (
-      <div className={styles.checks} role="group" aria-label={t('inspector.channels')}>
-        <span className={styles.fieldLabel}>{t('inspector.channels')}</span>
-        {channelList.map((ch) => (
-          <label key={ch} className={styles.check}>
-            <input
-              type="checkbox"
-              checked={channels.includes(ch)}
-              onChange={(e) =>
-                set({
-                  channels: e.target.checked ? [...channels, ch] : channels.filter((x) => x !== ch),
-                })
-              }
-              data-testid={`inspector-channel-${ch}`}
-            />
-            {t(`channels.${ch}` as 'channels.WHATSAPP')}
-          </label>
-        ))}
-        <span className={styles.quiet}>{t('inspector.anyChannel')}</span>
-      </div>
+      <ChannelTypeTiles
+        channels={channelList}
+        selected={channels}
+        onToggle={(ch, on) =>
+          set({ channels: on ? [...channels, ch] : channels.filter((x) => x !== ch) })
+        }
+        words={{
+          label: t('inspector.channels'),
+          name: kindOf,
+          any: t('inspector.anyChannel'),
+        }}
+      />
     ) : null);
   /** A list typed with commas, kept as written while typing and saved as its items. */
   const listField = (key: string, label: string, hint: string, testid: string) => (

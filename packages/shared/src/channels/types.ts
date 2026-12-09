@@ -153,6 +153,12 @@ export interface MessageContent {
    * "[edit message]", and the bot asked for the size she had just given).
    */
   edited?: { originalExternalId: string | null };
+  /**
+   * An event about an earlier message, not a message (2026-12-08, support gap 5): a reaction (Meta's empty emoji
+   * removes it) or a revoke (the message was deleted, by the customer or from the Business App). The worker applies it
+   * to the message it names; only when that message is not stored does it land as today's "[... message]" row.
+   */
+  messageEvent?: ChannelMessageEvent;
   unsupported?: {
     /** The provider's own type string, e.g. "unsupported", "revoke", "edit". */
     providerType: string;
@@ -552,3 +558,8 @@ export interface OutboundAdapter {
     text: string
   ): Promise<string | null>;
 }
+
+/** A reaction to, or the deletion of, an earlier message (its provider id). */
+export type ChannelMessageEvent =
+  | { kind: "reaction"; targetExternalId: string; emoji: string }
+  | { kind: "revoke"; targetExternalId: string };

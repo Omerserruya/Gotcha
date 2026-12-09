@@ -123,3 +123,36 @@ describe('★★ one person: the card lists open conversations (2026-11-15)', ()
     expect(screen.queryByText(/\d+[mhd]$/)).toBeNull();
   });
 });
+
+describe('★★ the card says the last message in words (Supervisior, 08.12)', () => {
+  const now = new Date('2026-11-15T10:00:00Z');
+  const item = (over: Record<string, unknown>) => ({
+    conversationId: 'c1',
+    customer: { id: '+972541234567', name: 'Dana' },
+    channel: 'WHATSAPP',
+    preview: 'Hi',
+    intent: null,
+    waitingSince: '2026-11-15T09:00:00Z',
+    ...over,
+  });
+  it.each([
+    ['their words', { preview: 'Where is my order?' }, 'Where is my order?'],
+    [
+      'a photo, by its type',
+      { preview: '[Image]', previewType: 'image' },
+      inbox.stream.quote.kind.photo,
+    ],
+    ['a photo, the ranked queue (no type)', { preview: '[Image]' }, inbox.stream.quote.kind.photo],
+    [
+      'a photo with no body: only the type says',
+      { preview: '', previewType: 'image' },
+      inbox.stream.quote.kind.photo,
+    ],
+    ['a reaction row', { preview: '[reaction message]' }, inbox.stream.quote.kind.reaction],
+    ['deleted since', { preview: '', previewDeleted: true }, inbox.stream.quote.kind.deleted],
+  ])('★ %s', async (_, over, said) => {
+    render(await QueueList({ items: [item(over)], totalWaiting: 1, now, of: 'open' }));
+    expect(screen.getByRole('link', { name: /Dana/ })).toHaveTextContent(said);
+    expect(screen.getByRole('link', { name: /Dana/ })).not.toHaveTextContent('[');
+  });
+});

@@ -853,6 +853,13 @@
           "logo": "Remove the logo",
           "cover": "Remove the cover image"
         }
+      },
+      "size": {
+        "label": "Button size",
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "own": "Set earlier: {px}px"
       }
     },
     "conversation": {
@@ -1098,7 +1105,12 @@
         "he": "עברית",
         "en": "English"
       },
-      "languageHint": "On your site, the chat follows the language of the page the customer is on. For Hebrew on every page, choose \"Always Hebrew\" under Language."
+      "languageHint": "On your site, the chat follows the language of the page the customer is on. For Hebrew on every page, choose \"Always Hebrew\" under Language.",
+      "device": {
+        "label": "Preview on",
+        "desktop": "Computer",
+        "mobile": "Phone"
+      }
     },
     "notYet": "Not available yet",
     "comingSoon": "Coming soon",

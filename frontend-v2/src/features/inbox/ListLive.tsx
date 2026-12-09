@@ -35,6 +35,8 @@ import { ReconnectingNote } from './ReconnectingNote';
  *                           the bus), and the second can land after a window.
  *   conversation.updated    any conversation: owner, status, department, the
  *   conversation.closed     last message's time - all things the list shows.
+ *   message.updated         any conversation - deleted in WhatsApp or reacted
+ *                           to; rare, and a deleted last message is a preview.
  *   message.delivery_changed  only the open conversation's: ticks show in the
  *                           stream, and on a busy tenant every status of
  *                           every message would re-render the screen.
@@ -112,6 +114,8 @@ export function ListLive({ openId }: { readonly openId: string | null }) {
   // Rows show their tags and the phone's chip row the workspace's (Backend feat/tags).
   useRealtimeEvent('conversation.tags', poke);
   useRealtimeEvent('tag.updated', poke);
+  // Deleted or reacted to (08.12): the open thread shows it, and a deleted last message is the list's preview.
+  useRealtimeEvent('message.updated', poke);
 
   useRealtimeEvent(
     'message.delivery_changed',

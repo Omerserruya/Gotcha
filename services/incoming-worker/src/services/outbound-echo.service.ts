@@ -191,6 +191,8 @@ export async function processOutboundEcho(job: Job<OutboundEchoJob>): Promise<vo
         ...(echo.businessExternalId ? { businessExternalId: echo.businessExternalId } : {}),
         ...(mediaError ? { mediaError } : {}),
         ...(media ? { media } : {}),
+        // A reaction or a delete whose message is not stored (message-event.service): what it named, for the inbox.
+        ...((echo as any).messageEvent ? { messageEvent: (echo as any).messageEvent } : {}),
       },
     },
   });

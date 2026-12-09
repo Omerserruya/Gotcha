@@ -93,6 +93,7 @@ export async function MobileConversationList({
           const said = quoteOf({
             body: row.lastMessageBody ?? '',
             messageType: row.lastMessageType,
+            deleted: row.lastMessageDeleted === true,
           });
           const channel = channelName(row.channel, channelNames) ?? inbox('queue.unknownChannel');
           const owner = rowOwner(row, meId, colleagues, soleHuman);

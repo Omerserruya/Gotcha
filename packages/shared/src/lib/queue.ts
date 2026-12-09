@@ -121,6 +121,8 @@ export interface IncomingMessageJob {
      * more than nothing.
      */
     replyToExternalId?: string;
+    /** A reaction or a revoke naming an earlier message (channels/types MessageEvent): applied to it, not stored as a row. */
+    messageEvent?: { kind: "reaction"; targetExternalId: string; emoji: string } | { kind: "revoke"; targetExternalId: string };
     /**
      * Click-to-WhatsApp origin, when this is the first message of a
      * conversation opened from an ad. The worker owns conversation creation,
@@ -202,6 +204,8 @@ export interface OutboundEchoJob {
     fileName?: string;
     /** MIME type the channel reported, used to pick the saved extension. */
     mimeType?: string;
+    /** A reaction or a revoke the business sent from the Business App, naming an earlier message. */
+    messageEvent?: { kind: "reaction"; targetExternalId: string; emoji: string } | { kind: "revoke"; targetExternalId: string };
   };
 }
 

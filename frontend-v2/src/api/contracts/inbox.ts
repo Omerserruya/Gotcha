@@ -175,6 +175,12 @@ export const conversationRowSchema = z.object({
    */
   lastMessageType: z.string().nullable().catch(null).default(null),
   /**
+   * The last message was deleted in WhatsApp since (Backend f51556d75): the
+   * body is null then, and the row says so. Optional, never defaulted: an older
+   * service sends nothing and no other parse changes.
+   */
+  lastMessageDeleted: z.boolean().optional().catch(undefined),
+  /**
    * ★★ WHO SPOKE LAST, WHICH IS NOT THE SAME AS "UNREAD" AND IS STILL USEFUL.
    *
    * Not unread: that is `unread` below, per person, and `Message.readAt` is
@@ -767,6 +773,13 @@ const META_ERRORS = z
   .optional()
   .catch(undefined);
 
+const messageReactionSchema = z.object({
+  emoji: z.string().min(1),
+  direction: z.enum(['INBOUND', 'OUTBOUND']),
+  at: z.string(),
+});
+export type MessageReaction = z.infer<typeof messageReactionSchema>;
+
 export const messageSchema = z.object({
   id: z.string(),
   direction: z.enum(['INBOUND', 'OUTBOUND']),
@@ -805,6 +818,28 @@ export const messageSchema = z.object({
    * `available: false` distinction, living in a message row.
    */
   replyToExternalId: z.string().nullable().default(null),
+  /**
+   * ★ DELETED IN WHATSAPP (Backend 26c241e74, 08.12): by the customer, or in
+   *   the Business App. The row leaves the API with no body or media; the
+   *   stream draws "deleted" in its place. Optional, not defaulted: a service
+   *   without it adds no key, so nothing else's exact expectations move.
+   */
+  deletedAt: z.string().nullish().catch(null),
+  /**
+   * The reactions on this message now, one per side (Backend 26c241e74): a
+   * later one replaces it, a removed one is gone. An entry that does not read
+   * is left out; a list that does not read is none.
+   */
+  reactions: z
+    .array(z.unknown())
+    .transform((rows) =>
+      rows.flatMap((row) => {
+        const one = messageReactionSchema.safeParse(row);
+        return one.success ? [one.data] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined),
   replyToMessageId: z.string().nullable().default(null),
   /**
    * The provider's own id for this message. What a reaction points at - Meta
@@ -835,6 +870,8 @@ export const messageSchema = z.object({
       direction: z.enum(['INBOUND', 'OUTBOUND']),
       messageType: z.string().nullish().default('text'),
       senderName: z.string().nullish().default(null),
+      /** The quoted message was deleted since (Backend f51556d75): its body is "" then. */
+      deletedAt: z.string().nullish().catch(null),
     })
     .nullish()
     .default(null),
@@ -1003,10 +1040,27 @@ export const messageSchema = z.object({
                   emoji: z.string().optional(),
                 })
                 .optional(),
+              /** A delete in WhatsApp (Backend 26c241e74): the deleted message's wamid. */
+              revoke: z
+                .object({ original_message_id: z.string().optional().catch(undefined) })
+                .optional()
+                .catch(undefined),
             })
             .optional(),
         })
         .optional(),
+      /**
+       * A reaction or delete whose message is not stored (Backend 26c241e74),
+       * on a Business App echo that has no `raw`. Tolerant: unreadable is none.
+       */
+      messageEvent: z
+        .object({
+          kind: z.enum(['reaction', 'revoke']),
+          targetExternalId: z.string().nullish().catch(null),
+          emoji: z.string().nullish().catch(null),
+        })
+        .optional()
+        .catch(undefined),
     })
     .nullish()
     .default(null),

@@ -78,6 +78,8 @@ describe("★★ one person: Home is the inbox's Open", () => {
         customer: { id: '+972541234567', name: 'Dana' },
         channel: 'WHATSAPP',
         preview: 'Where is my order?',
+        previewType: 'text',
+        previewDeleted: false,
         intent: null,
         waitingSince: '2026-11-15T09:00:00Z',
       },

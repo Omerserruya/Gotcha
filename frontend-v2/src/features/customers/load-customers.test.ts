@@ -37,6 +37,13 @@ describe('★★ 04 reads the day; the dialer’s search does not', () => {
                 lastMessageBody: '[Image]',
                 lastMessageType: 'image',
               },
+              {
+                customerExternalId: 'wa-3',
+                status: 'OPEN',
+                lastMessageBody: null,
+                lastMessageType: 'text',
+                lastMessageDeleted: true,
+              },
             ],
           });
         }
@@ -47,9 +54,11 @@ describe('★★ 04 reads the day; the dialer’s search does not', () => {
       },
     );
     const data = await loadCustomers('', { today: true });
-    expect(data.conversations?.map((c) => c.customerExternalId)).toEqual(['wa-1']);
+    expect(data.conversations?.map((c) => c.customerExternalId)).toEqual(['wa-1', 'wa-3']);
     // The last message's type is kept (conversation 33e6216a): the row says "Photo" by it.
     expect(data.conversations?.[0]?.lastMessageType).toBe('image');
+    // Deleted since (Backend f51556d75): kept, so the row says so.
+    expect(data.conversations?.[1]?.lastMessageDeleted).toBe(true);
     expect(data.quiet).toEqual({ ids: new Set(['wa-2']), count: 2, capped: false });
   });
 

@@ -12,9 +12,7 @@ import { ConsoleNavigation, PrimaryNavigation, SettingsNavigation } from './Prim
 import { PermittedPage } from './PermittedPage';
 import { RecentThreads } from './RecentThreads';
 import { TourHost } from './tours/TourHost';
-import { serverApi } from '@/api/client/server-api';
-import { currentUserSchema } from '@/api/contracts/identity';
-import { authEndpoints } from '@/api/endpoints/registry';
+import { loadMe } from '@/api/client/load-me';
 import { logger } from '@/observability/logger';
 
 /**
@@ -103,7 +101,7 @@ export async function AppShell({
  */
 async function whoIsHere(): Promise<{ name: string | null; workspace: string | null } | null> {
   try {
-    const me = await serverApi().get({ endpoint: authEndpoints.me(), payload: currentUserSchema });
+    const me = await loadMe();
     return {
       name: me.user.name?.trim() || me.user.email || null,
       workspace: me.tenantName ?? null,

@@ -102,6 +102,8 @@ export async function listByConversation(tenantId: string, conversationId: strin
             senderName: true,
             mediaUrl: true,
             fileName: true,
+            // Only to tell whether it was deleted (presentMessageEvents); never sent out.
+            metadata: true,
           },
         },
       },

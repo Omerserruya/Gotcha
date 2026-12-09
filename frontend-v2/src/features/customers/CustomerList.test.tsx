@@ -104,6 +104,16 @@ describe('★★ the last word is words, or the kind of message - never "[Image]
     );
     expect(dana).toMatchObject({ situation: null, situationKind: 'sticker' });
   });
+
+  it('★ a last message deleted since: "deleted", from the flag (Backend f51556d75)', () => {
+    const [dana] = peopleToday(
+      [row()],
+      [conv({ lastMessageBody: null, lastMessageType: 'text', lastMessageDeleted: true })],
+      null,
+      NOW,
+    );
+    expect(dana).toMatchObject({ situation: null, situationKind: 'deleted' });
+  });
 });
 
 describe('★★ 04’s rows - what is true about them today', () => {

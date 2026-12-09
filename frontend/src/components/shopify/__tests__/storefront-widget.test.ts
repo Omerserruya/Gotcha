@@ -1822,8 +1822,8 @@ describe("★★ design 7's panel (live widget L2)", () => {
     const h = await boot({ appearance: { cornerRadius: 8 } });
     const sheet = sheetOf(h.shadow);
     // 96px up and 22px in at the launcher's default place (--gotcha-*, 22px).
-    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);width:400px;");
-    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)));border-radius:22px;");
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 18px);right:var(--gotcha-side, 22px);width:400px;");
+    expect(sheet).toContain("height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)));border-radius:22px;");
     expect(sheet).toContain(".panel[data-look='gotcha']{--pbg:253,252,250;background:rgb(var(--pbg));");
   });
 
@@ -2009,10 +2009,10 @@ describe("★ the panel sits above the launcher, wherever the host put it (Omer,
     const { shadow } = await boot({ messages: [] });
     const sheet = Array.from(shadow.querySelectorAll("style")).map((n) => n.textContent).join("");
     // The WhatsApp look (the base panel): 80px up and 16px in at the default 22.
-    expect(sheet).toContain("position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + 58px);right:max(0px, calc(var(--gotcha-side, 22px) - 6px));");
+    expect(sheet).toContain("position:fixed;bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 2px);right:max(0px, calc(var(--gotcha-side, 22px) - 6px));");
     // Design 7: 96px up and 22px in at the default; a raised launcher shortens the panel.
-    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + 74px);right:var(--gotcha-side, 22px);");
-    expect(sheet).toContain("height:min(680px, calc(100vh - 98px - var(--gotcha-bottom, 22px)))");
+    expect(sheet).toContain(".panel[data-look='gotcha']{bottom:calc(var(--gotcha-bottom, 22px) + var(--gotcha-size, 56px) + 18px);right:var(--gotcha-side, 22px);");
+    expect(sheet).toContain("height:min(680px, calc(100vh - var(--gotcha-size, 56px) - 42px - var(--gotcha-bottom, 22px)))");
   });
 });
 

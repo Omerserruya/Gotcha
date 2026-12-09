@@ -240,6 +240,10 @@ http {
     map $gotcha_self_egress $api_limit_key { 0 $binary_remote_addr; 1 ""; }
 
     # Rate limiting zone
+    # Burst is 100, not 20 (prod 2026-12-09). frontend-v2's SSR forwards the
+    # user's IP, and one inbox re-render (live refresh, up to once a second)
+    # fires ~20 API calls in the same instant. burst=20 threw 429 on
+    # /api/auth/me and the user saw "could not load the workspace".
     limit_req_zone $api_limit_key zone=api:10m rate=100r/s;
     # ★ 429, NOT NGINX'S DEFAULT 503. Without this every rate-limited route in
     # the product answers "Service Unavailable" for "you sent too many requests",
@@ -348,7 +352,7 @@ http {
 
         # ─── Auth Service ─────────────────────────────────
         location /api/auth {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -362,7 +366,7 @@ http {
         #     or platform admin - never the opaque reference alone. X-Internal-Key
         #     is stripped so a caller cannot forge internal-service auth.
         location /api/checkout {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -372,7 +376,7 @@ http {
         }
 
         location /api/billing {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -386,7 +390,7 @@ http {
         #     Deliberately specific prefixes rather than a blanket /api/admin,
         #     so this does not claim a namespace another service may want.
         location /api/admin/pricing {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -400,7 +404,7 @@ http {
         #     card is debited, and it should be visible as its own surface in
         #     the routing table rather than folded into pricing.
         location /api/admin/billing {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -410,7 +414,7 @@ http {
         }
 
         location /api/admin/analytics {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -432,7 +436,7 @@ http {
         }
 
         location /api/admin/evaluation {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -442,7 +446,7 @@ http {
         }
 
         location /api/agents {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -452,7 +456,7 @@ http {
         }
 
         location /api/permissions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -468,7 +472,7 @@ http {
         # Verifying such a route inside its container proves only that the
         # container works.
         location /api/audit-logs {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -481,7 +485,7 @@ http {
         #     matched before /api/gdpr below. ────────────────
         # ─── Account (self-service profile / sessions / security) ──
         location /api/account {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -492,7 +496,7 @@ http {
 
         # ─── Workspace security policy (MFA enforcement) - auth svc ──
         location /api/tenant/security {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -509,7 +513,7 @@ http {
         # /api/business-policies above; separate path because it is a record of
         # decisions rather than the policies themselves.
         location /api/policy-decisions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -519,7 +523,7 @@ http {
         }
 
         location /api/business-policies {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -529,7 +533,7 @@ http {
         }
 
         location /api/gdpr/contacts {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -542,7 +546,7 @@ http {
         # NOTE: /api/gdpr-internal is deliberately NOT routed here - it is an
         # in-mesh-only endpoint gated by the internal key.
         location /api/gdpr {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -552,7 +556,7 @@ http {
         }
 
         location /api/departments {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -566,7 +570,7 @@ http {
         # Separate from /api/onboarding, which describes a wizard's progress.
         # This is the workspace's readiness state machine.
         location /api/setup {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -577,7 +581,7 @@ http {
 
         # ─── Onboarding Service ──────────────────────────
         location /api/onboarding {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -606,7 +610,7 @@ http {
 
         # ─── Public pricing catalog (billing, no auth, cacheable) ──
         location /api/public/pricing {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -638,7 +642,7 @@ http {
 
         # ─── System Admin Service ─────────────────────────
         location /api/system {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -649,7 +653,7 @@ http {
 
         # ─── Channel Connection Service ─────────────────────
         location /api/channels {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -674,7 +678,7 @@ http {
         # HMAC signature in the query is the credential, valid 15 minutes, and
         # the app answers private, no-store so the edge never keeps a copy.
         location ^~ /api/media/s/ {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -685,7 +689,7 @@ http {
 
         # ─── Templates, Broadcasts, Scheduled Messages, Contacts (Conversation Service) ──
         location /api/templates {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -696,7 +700,7 @@ http {
 
         # Tags (2026-12-06): the workspace's coloured labels on conversations and customers.
         location /api/tags {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -706,7 +710,7 @@ http {
         }
 
         location /api/broadcasts {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -716,7 +720,7 @@ http {
         }
 
         location /api/audiences {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -726,7 +730,7 @@ http {
         }
 
         location /api/tenant-settings {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -736,7 +740,7 @@ http {
         }
 
         location /api/scheduled-messages {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -746,7 +750,7 @@ http {
         }
 
         location /api/contacts {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -804,7 +808,7 @@ http {
 
         # ─── Analytics Service ────────────────────────────
         location /api/analytics {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://analytics_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -815,7 +819,7 @@ http {
 
         # ─── Chatbot Service ─────────────────────────────
         location /api/chatbot-flows {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://chatbot_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -826,7 +830,7 @@ http {
 
         # Studio > Automations (chatbot service)
         location /api/automations {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://chatbot_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -837,7 +841,7 @@ http {
 
         # F1 identity (conversation service)
         location /api/identity {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -848,7 +852,7 @@ http {
 
         # F4/F8 per-tenant tool permissions (ai service)
         location /api/tool-permissions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -859,7 +863,7 @@ http {
 
         # Integrations & Tools workspace: composed sidebar + per-integration policy (ai service)
         location /api/integration-workspace {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -869,7 +873,7 @@ http {
         }
 
         location /api/tool-policy-migration {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -880,7 +884,7 @@ http {
 
         # F4 bot-approval surface (conversation service)
         location /api/approvals {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -891,7 +895,7 @@ http {
 
         # F2/F3/F4 action planner (ai service)
         location /api/action-planner {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -908,7 +912,7 @@ http {
         # service internally, so a new model call stays where model calls
         # belong without splitting this prefix across two upstreams.
         location /api/workspace {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -918,7 +922,7 @@ http {
         }
 
         location /api/ai-assist {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -928,7 +932,7 @@ http {
         }
 
         location /api/historical-imports {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -938,7 +942,7 @@ http {
         }
 
         location /api/knowledge-bases {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             client_max_body_size 12m;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
@@ -950,7 +954,7 @@ http {
 
         # The studio's products screen (services/ai routes/products-index.ts).
         location /api/products {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -960,7 +964,7 @@ http {
         }
 
         location /api/knowledge {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -971,7 +975,7 @@ http {
 
         # Daily learning from the team's own replies (services/ai routes/learning.ts).
         location /api/learning {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -982,7 +986,7 @@ http {
 
         # ─── Tools Service (AI) ─────────────────────────
         location /api/tools {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -992,7 +996,7 @@ http {
         }
 
         location /api/system-chat {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             client_max_body_size 12m;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
@@ -1003,7 +1007,7 @@ http {
         }
 
         location /api/integrations {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1013,7 +1017,7 @@ http {
         }
 
         location /api/scheduler {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1023,7 +1027,7 @@ http {
         }
 
         location /api/funnels {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1036,7 +1040,7 @@ http {
         # Owned by the AI service. Cannot live under /api/conversations
         # because that prefix already proxies to the conversation service.
         location /api/stage-transitions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1046,7 +1050,7 @@ http {
         }
 
         location /api/action-contracts {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1056,7 +1060,7 @@ http {
         }
 
         location /api/custom-db-tools {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1066,7 +1070,7 @@ http {
         }
 
         location /api/custom-api-tools {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1077,7 +1081,7 @@ http {
 
         # MCP servers a tenant connects (ai)
         location /api/mcp-servers {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1088,7 +1092,7 @@ http {
 
         # MCP approval queue, SYSTEM_ADMIN (ai; longer than /api/system, which is auth)
         location /api/system/mcp-servers {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1099,7 +1103,7 @@ http {
 
         # Per-merchant Shopify custom apps (2026-11-22): the console's list, link, revoke and switch live in ai.
         location /api/system/shopify-custom-apps {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1110,7 +1114,7 @@ http {
 
         # Per-merchant Shopify custom apps (2026-11-22): the console's list, link, revoke and switch live in ai.
         location /api/system/shopify-private-apps {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1120,7 +1124,7 @@ http {
         }
 
         location /api/connectors {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1133,7 +1137,7 @@ http {
         # single long LLM call. Longest-prefix override of /api/ai-agents:
         # buffering off + 600s timeout so neither is cut off by nginx.
         location /api/ai-agents/builder {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             client_max_body_size 12m;
             proxy_pass http://ai_service;
             proxy_http_version 1.1;
@@ -1149,7 +1153,7 @@ http {
         }
 
         location /api/ai-agents {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1160,7 +1164,7 @@ http {
 
         # AI Studio business skills (design 6) - ai service.
         location /api/business-skills {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1170,7 +1174,7 @@ http {
         }
 
         location /api/router-rules {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1180,7 +1184,7 @@ http {
         }
 
         location /api/flow-canvas {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1193,7 +1197,7 @@ http {
         # service's. A longer prefix wins in nginx, so this takes precedence
         # over /api/usage below without disturbing it.
         location /api/usage/allowance {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://billing_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1203,7 +1207,7 @@ http {
         }
 
         location /api/usage {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1213,7 +1217,7 @@ http {
         }
 
         location /api/agent-scores {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1223,7 +1227,7 @@ http {
         }
 
         location /api/ai-debug {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1237,7 +1241,7 @@ http {
         # facts live there; keyed on a single approval because each call is two
         # live vendor round trips with no cache - never for a list.
         location /api/customer-card {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1247,7 +1251,7 @@ http {
         }
 
         location /api/decision-timeline {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1259,7 +1263,7 @@ http {
         # Home chat threads. Sending a message answers an SSE stream, and so
         # does resuming one: no buffering, a long read timeout (as /api/agent).
         location /api/assistant {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_http_version 1.1;
             proxy_set_header Connection "";
@@ -1277,7 +1281,7 @@ http {
         # disable buffering, keep the connection alive, and raise the read
         # timeout so long-running tool loops aren't cut off by nginx.
         location /api/agent {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_http_version 1.1;
             proxy_set_header Connection "";
@@ -1292,7 +1296,7 @@ http {
         }
 
         location /api/crm {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1338,7 +1342,7 @@ http {
 
         # Per-tenant post-conversation schema admin (Settings → Post-Conversation).
         location /api/post-conversation-config {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1349,7 +1353,7 @@ http {
 
         # Industry Intelligence Pack catalog + apply (Customer Intelligence V2).
         location /api/industry-packs {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1363,7 +1367,7 @@ http {
         # open the inbox socket and the notifications stream without handing
         # long-lived credentials to client-side JavaScript.
         location /api/realtime {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1378,7 +1382,7 @@ http {
         # them, so every call 404'd at the gateway and the finished review UI
         # had nothing to talk to. Tenant ADMIN only, enforced in the service.
         location /api/intelligence-reviews {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1389,7 +1393,7 @@ http {
 
         # Scope-aware intelligence field registry CRUD (Fields Builder).
         location /api/field-definitions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1400,7 +1404,7 @@ http {
 
         # ─── Notifications Service ───────────────────────
         location /api/notifications {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://notifications_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1410,7 +1414,7 @@ http {
         }
 
         location /api/notification-preferences {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://notifications_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1466,7 +1470,7 @@ http {
                 return 204;
             }
 
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -1619,7 +1623,7 @@ http {
 
         # ─── Website widget (authenticated admin: settings + install) ───
         location /api/website-widget {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             # Never forward a client-supplied internal key.
             proxy_set_header X-Internal-Key "";
@@ -1633,7 +1637,7 @@ http {
         #     bind / download / remove are authenticated; exchange and signal
         #     are called by the store's server (a one-time code / a site key) ───
         location /api/woocommerce-plugin {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             # Never forward a client-supplied internal key.
             proxy_set_header X-Internal-Key "";
@@ -1645,7 +1649,7 @@ http {
 
         # ─── Shopify Live Chat (authenticated merchant admin) ───
         location /api/shopify-live-chat {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             # Never forward a client-supplied internal key.
             proxy_set_header X-Internal-Key "";
@@ -1660,7 +1664,7 @@ http {
         # cannot be confused: this one carries a GOTCHA session, that one
         # never does.
         location /api/shopify-chat-install {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://ai_service;
             # Never forward a client-supplied internal key.
             proxy_set_header X-Internal-Key "";
@@ -2075,7 +2079,7 @@ http {
 
         # ─── Voice Channels - BYO / Twilio Connect onboarding (conversation) ─
         location /api/voice-channels {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2086,7 +2090,7 @@ http {
 
         # ─── Voice Sessions - agent claim / transcript / context (conversation) ─
         location /api/voice-sessions {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://conversation_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2111,7 +2115,7 @@ http {
 
         # ─── Voice Copilot REST (live, twilio-test when mounted here) ───
         location /api/voice-copilot {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://voice_copilot_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2650,7 +2654,7 @@ http {
         # invited user's setup on auth-dev posted here and got a 404 page (2026-11-18). Only this one
         # path of the auth service is opened here: nothing else of /api/auth.
         location ~ ^/api/auth/setup/[^/]+/accept$ {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2665,7 +2669,7 @@ http {
         # this exact path and the read below: nothing else of /api/auth is
         # opened here.
         location = /api/auth/signup {
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2682,7 +2686,7 @@ http {
         # method is refused here and reaches nothing.
         location = /api/auth/signup/config {
             if ($request_method !~ ^(GET|HEAD)$) { return 404; }
-            limit_req zone=api burst=20 nodelay;
+            limit_req zone=api burst=100 nodelay;
             proxy_pass http://auth_service;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
