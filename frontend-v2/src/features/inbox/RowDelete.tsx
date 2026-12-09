@@ -19,6 +19,7 @@ import {
   markConversationRead,
   markConversationUnread,
 } from './conversation-actions';
+import { useSelecting } from './queue-selection';
 import styles from './Inbox.module.css';
 
 /**
@@ -120,9 +121,11 @@ export function RowDelete({
   readonly children: ReactNode;
 }) {
   const refused = useSupport().refuses('delete');
+  // Select mode: a tap picks the row, and a swipe is not a second meaning for the same finger (2026-12-09).
+  const selecting = useSelecting();
   const canDelete = enabled && !refused;
   // Nothing to swipe for: the row exactly as it was, nothing mounted.
-  if (!canDelete && read === undefined) return <>{children}</>;
+  if (selecting || (!canDelete && read === undefined)) return <>{children}</>;
   return (
     <SwipeRow id={id} open={open} canDelete={canDelete} read={read}>
       {children}

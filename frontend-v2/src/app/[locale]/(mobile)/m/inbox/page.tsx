@@ -21,6 +21,8 @@ import { MobileChannelFilter } from '@/features/mobile/inbox/MobileChannelFilter
 import { MobileConversationList } from '@/features/mobile/inbox/MobileConversationList';
 import { searchQuery } from '@/features/mobile/inbox/inbox-search';
 import { MobileInboxSearch } from '@/features/mobile/inbox/MobileInboxSearch';
+import { MobileQueueMore } from '@/features/mobile/inbox/MobileQueueMore';
+import { MobileSelectBar } from '@/features/mobile/inbox/MobileSelectBar';
 import ui from '@/features/mobile/mobile-ui.module.css';
 import { loadConversationTags } from '@/features/tags/load-tags';
 import { MobileTagChips } from '@/features/mobile/tags/MobileTagChips';
@@ -140,7 +142,11 @@ export default async function Page({
       <MobileBar
         brand
         actions={
-          <MobileChannelFilter chips={chips} current={channels} names={names} keep={keepFilter} />
+          <>
+            <MobileChannelFilter chips={chips} current={channels} names={names} keep={keepFilter} />
+            {/* Select mode (Omer, 2026-12-09, as the web's three dots). */}
+            <MobileQueueMore />
+          </>
         }
       />
       <div className={ui.scroll}>
@@ -163,7 +169,23 @@ export default async function Page({
             </Link>
           ))}
         </nav>
-        <MobileTagChips tags={tags ?? []} current={tagId} keep={keepTag} label={t('tags.chips')} />
+        <MobileTagChips tags={tags} current={tagId} keep={keepTag} label={t('tags.chips')} />
+        <MobileSelectBar
+          rows={(data.rows ?? []).map((row) => ({
+            id: row.id,
+            status: row.status,
+            assignedAgentId: row.assignedAgentId,
+            assignedAiAgentId: row.assignedAiAgentId,
+            isHandedOver: row.isHandedOver,
+            handledBy: row.handledBy,
+            unread: row.unread,
+            unreadCount: row.unreadCount,
+            continued: row.continuedFrom !== null,
+          }))}
+          meId={data.meId}
+          role={data.role}
+          tags={tags}
+        />
         <MobileConversationList
           rows={data.rows}
           now={now}

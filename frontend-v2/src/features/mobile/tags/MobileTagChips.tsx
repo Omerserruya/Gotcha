@@ -3,11 +3,13 @@ import { Link } from '@/i18n/navigation';
 import ui from '../mobile-ui.module.css';
 import styles from './tags.module.css';
 import type { MobileTag } from '@/features/tags/tag';
+import { MobileAddTag } from './MobileAddTag';
 
 /**
  * The inbox's tag filter, as WhatsApp Business draws its labels: one sideways row under the view chips, each tag
  * in its colour. One at a time; tapping the tag in force clears it. It narrows the view and channel already in
- * force (they stay in the address). No tags - the API not there yet, or none made - no row at all.
+ * force (they stay in the address). At its end the "+" (2026-12-09): a tag, then the chats, then Save - drawn
+ * even before the first tag exists, since it is how one is made. Tags not read (`null`): no row at all.
  */
 export function MobileTagChips({
   tags,
@@ -15,7 +17,8 @@ export function MobileTagChips({
   keep,
   label,
 }: {
-  readonly tags: readonly MobileTag[];
+  /** `null`: not read - no row (a "+" there would promise what cannot be kept). */
+  readonly tags: readonly MobileTag[] | null;
   /** The tag id in force, or null. */
   readonly current: string | null;
   /** The view, channel and search in force, carried into the new address. */
@@ -23,8 +26,8 @@ export function MobileTagChips({
   readonly label: string;
 }) {
   // An archived tag is not filtered by (the contract): it leaves the row.
+  if (tags === null) return null;
   const live = tags.filter((tag) => !tag.archived);
-  if (live.length === 0) return null;
   return (
     <nav className={ui.chips} aria-label={label} data-testid="mobile-tag-chips">
       {live.map((tag) => {
@@ -52,6 +55,7 @@ export function MobileTagChips({
           </Link>
         );
       })}
+      <MobileAddTag tags={live} />
     </nav>
   );
 }
