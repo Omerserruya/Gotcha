@@ -108,6 +108,7 @@ interface Setters {
   readonly questions: (questions: readonly string[]) => void;
   readonly language: (language: WebchatConfig['appearance']['language']) => void;
   readonly popup: (patch: Partial<WebchatConfig['ux']['proactive']>) => void;
+  readonly cartNudge: (enabled: boolean) => void;
   /** W1: the widget's kind - its look follows; a WhatsApp widget with the number it uses. */
   readonly kind: (kind: WidgetKind, whatsapp: WebchatConfig['ux']['whatsapp']) => void;
   /** W1: the WhatsApp widget's greeting bubble (`ux.welcome.title`). */
@@ -257,6 +258,7 @@ export function WebchatSettings({
       ux({ welcome: { ...config.ux.welcome, suggestedQuestions: [...suggestedQuestions] } }),
     language: (language) => appearance({ language }),
     popup: (patch) => ux({ proactive: { ...config.ux.proactive, ...patch } }),
+    cartNudge: (enabled) => ux({ cartNudge: { enabled } }),
     kind: (kind, whatsapp) =>
       ux({ kind, look: kind === 'whatsapp' ? 'whatsapp' : 'gotcha', whatsapp }),
     greeting: (title) => ux({ welcome: { ...config.ux.welcome, title } }),
@@ -1320,6 +1322,17 @@ function Behaviour({
           </span>
         </Row>
       ) : null}
+      {/*
+        Night item 5 (Omer, 09.12): the widget says a word when something is added to the cart,
+        once per product. Off by default; the hint says which stores it works on.
+      */}
+      <Toggle
+        label={t('cartNudge')}
+        hint={t('cartNudgeHint')}
+        on={config.ux.cartNudge.enabled}
+        onChange={(enabled) => set.cartNudge(enabled)}
+        testid="webchat-cart-nudge"
+      />
       {config.ux.kind === 'whatsapp' || handover === null ? null : (
         <TalkToPerson key={handover.accountId} value={handover} onAllowed={set.human} />
       )}
