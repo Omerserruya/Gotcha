@@ -674,7 +674,7 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
             isActive: true,
             lastError: honestError,
             displayName: phoneDetails.verified_name || displayPhone,
-            platformMeta: whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails),
+            platformMeta: withMetaUser(whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)),
           },
         });
         connectedAccounts.push(updated);
@@ -692,7 +692,7 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
             connectedBy: req.user?.userId,
             tokenExpiresAt,
             isActive: true,
-            platformMeta: whatsappMeta(null, wabaId, phoneDetails),
+            platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)),
           },
         });
         connectedAccounts.push(account);
@@ -800,12 +800,12 @@ router.post("/connect/whatsapp-session", authenticate, resolveTenant, requirePer
       if (existing) {
         const updated = await prisma.channelAccount.update({
           where: { id: existing.id },
-          data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails) },
+          data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: withMetaUser(whatsappMeta((existing as any).platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
         });
         connectedAccounts.push(updated);
       } else {
         const account = await prisma.channelAccount.create({
-          data: { tenantId: req.tenantId!, channel: "WHATSAPP", externalId: pnId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, platformMeta: whatsappMeta(null, wabaId, phoneDetails) },
+          data: { tenantId: req.tenantId!, channel: "WHATSAPP", externalId: pnId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: req.user?.userId, tokenExpiresAt, isActive: true, platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
         });
         connectedAccounts.push(account);
       }
@@ -1099,6 +1099,31 @@ function signedFlowOf(state: unknown): { flow?: string; platform?: string } {
 // ─── Messenger Pages: one connect path for the callback and the picker ───
 
 /**
+ * The app-scoped id of the Facebook login that granted this token (GET /me), for Meta's data-deletion and deauthorize
+ * callbacks, which name the person by it (2026-12-09, item 1 follow-up; stored as platformMeta.metaUserId). Null when
+ * Meta does not answer: the connect never fails for it. One call per token (a short in-process memo: the WhatsApp
+ * callback stores several numbers from one grant).
+ */
+const metaUserMemo = new Map<string, { at: number; id: Promise<string | null> }>();
+export function metaUserIdOf(accessToken: string | undefined | null, get: (url: string, cfg: any) => Promise<any> = axios.get): Promise<string | null> {
+  if (!accessToken) return Promise.resolve(null);
+  const key = crypto.createHash("sha256").update(accessToken).digest("hex");
+  const hit = metaUserMemo.get(key);
+  if (hit && Date.now() - hit.at < 120_000) return hit.id;
+  const id = get(`${FB_API_URL}/me`, { params: { fields: "id", access_token: accessToken }, timeout: 5000 })
+    .then((r: any) => { const v = String(r?.data?.id ?? ""); return /^\d{1,32}$/.test(v) ? v : null; })
+    .catch((e: any) => { console.warn("[channels] /me for the login id failed:", e?.response?.data?.error?.message ?? e?.message); return null; });
+  metaUserMemo.set(key, { at: Date.now(), id });
+  for (const [k, v] of metaUserMemo) if (Date.now() - v.at > 120_000) metaUserMemo.delete(k);
+  return id;
+}
+/** platformMeta with the login's id merged in (unchanged without one). */
+export function withMetaUser(meta: unknown, metaUserId: string | null): any {
+  const base = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Record<string, unknown>) : {};
+  return metaUserId ? { ...base, metaUserId } : (meta ?? undefined);
+}
+
+/**
  * Where a Page stands for this tenant. "taken" is any row another tenant owns,
  * whatever its status; "here" is a live row of ours. Only "new" needs a seat:
  * a DISCONNECTED row of ours is not counted by countChannels (2026-10-09).
@@ -1146,7 +1171,7 @@ export interface MessengerPageResult {
  * reason would vanish while nothing arrives.
  */
 async function connectMessengerPage(
-  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date },
+  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date; metaUserId?: string | null },
   page: PageCandidate,
   existing: any,
 ): Promise<MessengerPageResult> {
@@ -1193,6 +1218,7 @@ async function connectMessengerPage(
         isActive: true,
         lastError: subscribeError,
         displayName: pageName,
+        ...(ctx.metaUserId ? { platformMeta: withMetaUser(existing.platformMeta, ctx.metaUserId) } : {}),
       },
     });
   } else {
@@ -1209,6 +1235,7 @@ async function connectMessengerPage(
         connectedBy: userId,
         tokenExpiresAt,
         isActive: true,
+        ...(ctx.metaUserId ? { platformMeta: { metaUserId: ctx.metaUserId } } : {}),
       },
     });
   }
@@ -1224,7 +1251,7 @@ async function connectMessengerPage(
  * before anything is written.
  */
 async function connectMessengerPages(
-  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date },
+  ctx: { tenantId: string; userId: string; tokenExpiresAt: Date; metaUserId?: string | null },
   pages: PageCandidate[],
 ): Promise<MessengerPageResult[]> {
   const standings = await messengerStandings(ctx.tenantId, pages.map((p) => p.id));
@@ -1624,11 +1651,11 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
         if (existing) {
           await prisma.channelAccount.update({
             where: { id: existing.id },
-            data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: whatsappMeta(existing.platformMeta, wabaId, phoneDetails) },
+            data: { credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, lastError: null, displayName: phoneDetails.verified_name || displayPhone, platformMeta: withMetaUser(whatsappMeta(existing.platformMeta, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
           });
         } else {
           await prisma.channelAccount.create({
-            data: { tenantId, channel: "WHATSAPP", externalId: phoneNumberId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, platformMeta: whatsappMeta(null, wabaId, phoneDetails) },
+            data: { tenantId, channel: "WHATSAPP", externalId: phoneNumberId, displayName: phoneDetails.verified_name || displayPhone, credentials, connectionStatus: "CONNECTED", connectedAt: new Date(), connectedBy: userId, tokenExpiresAt, isActive: true, platformMeta: withMetaUser(whatsappMeta(null, wabaId, phoneDetails), await metaUserIdOf(accessToken)) },
           });
         }
 
@@ -1712,7 +1739,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       if (isRedesignFlow(flow) && usable.length > 1) {
         let sessionId: string;
         try {
-          sessionId = await startPageSession(tenantId, userId, { tokenExpiresAt: tokenExpiresAt.toISOString(), pages: usable });
+          sessionId = await startPageSession(tenantId, userId, { tokenExpiresAt: tokenExpiresAt.toISOString(), pages: usable, metaUserId: await metaUserIdOf(accessToken) });
         } catch (sessErr: any) {
           console.error("[MESSENGER-CALLBACK] could not keep the Page choices:", sessErr?.message);
           res.redirect(back(`error=picker_failed`));
@@ -1724,7 +1751,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
 
       let results: MessengerPageResult[];
       try {
-        results = await connectMessengerPages({ tenantId, userId, tokenExpiresAt }, usable);
+        results = await connectMessengerPages({ tenantId, userId, tokenExpiresAt, metaUserId: await metaUserIdOf(accessToken) }, usable);
       } catch (capErr) {
         if (capErr instanceof EntitlementDeniedError) {
           res.redirect(back(`error=limit_reached`));
@@ -1836,7 +1863,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
             connectedBy: userId,
             tokenExpiresAt,
             isActive: true,
-            platformMeta: { igLogin: true },
+            platformMeta: { igLogin: true, ...(igLoginUserId ? { metaUserId: igLoginUserId } : {}) },
           },
         });
       }
@@ -2304,7 +2331,7 @@ router.post("/messenger/select", authenticate, resolveTenant, requireChannelConn
     let results: MessengerPageResult[];
     try {
       results = await connectMessengerPages(
-        { tenantId, userId, tokenExpiresAt: new Date(session.tokenExpiresAt) },
+        { tenantId, userId, tokenExpiresAt: new Date(session.tokenExpiresAt), metaUserId: session.metaUserId ?? null },
         pageIds.map((id) => offered.get(id)!),
       );
     } catch (capErr) {
@@ -2480,6 +2507,90 @@ router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermi
   }
 });
 
+/**
+ * Another live channel of the workspace on the same provider subscription: a WhatsApp number on the same WABA, or an
+ * Instagram account through the same Facebook page. Unsubscribing would cut it too, so a delete leaves the
+ * subscription alone. Unreadable credentials count as shared (never cut another channel by mistake).
+ */
+export async function sharesProviderSubscription(tenantId: string, account: { id: string; channel: string; externalId: string; credentials: unknown; platformMeta?: unknown }, db: any = prisma): Promise<boolean> {
+  const creds = (c: unknown): any => { try { return typeof c === "string" ? decryptCredentials(c) : (c as any); } catch { return null; } };
+  const mine = creds(account.credentials);
+  const pageOf = (a: any) => String(creds(a.credentials)?.pageId ?? (a.platformMeta as any)?.pageId ?? "");
+  if (account.channel === "WHATSAPP") {
+    if (!mine?.wabaId) return false;
+    const others = await db.channelAccount.findMany({ where: { tenantId, channel: "WHATSAPP", isActive: true, id: { not: account.id } }, select: { credentials: true } });
+    return others.some((o: any) => { const c = creds(o.credentials); return !c || String(c.wabaId ?? "") === String(mine.wabaId); });
+  }
+  if (account.channel === "MESSENGER" || account.channel === "INSTAGRAM") {
+    const page = account.channel === "MESSENGER" ? account.externalId : pageOf(account);
+    if (!page) return false;
+    const others = await db.channelAccount.findMany({ where: { tenantId, channel: { in: ["MESSENGER", "INSTAGRAM"] }, isActive: true, id: { not: account.id } }, select: { channel: true, externalId: true, credentials: true, platformMeta: true } });
+    return others.some((o: any) => (o.channel === "MESSENGER" ? o.externalId : pageOf(o)) === page);
+  }
+  return false;
+}
+
+/**
+ * The provider side of a channel going away (disconnect and delete): its webhook subscription removed (a WhatsApp
+ * WABA, a Messenger or Instagram page), Gmail push stopped, the Graph subscription deleted, the Slack token revoked.
+ * Logged, never thrown: the local disconnect or delete goes on even when the provider call fails.
+ */
+export async function unsubscribeChannelAtProvider(account: { channel: string; externalId: string; credentials: unknown; platformMeta?: unknown }): Promise<void> {
+  try {
+    const credentials = typeof account.credentials === "string"
+      ? decryptCredentials(account.credentials as string)
+      : (account.credentials as any);
+
+    const accessToken = credentials?.accessToken;
+
+    if (accessToken) {
+      if (account.channel === "WHATSAPP") {
+        const wabaId = credentials.wabaId;
+        if (wabaId) {
+          await axios.delete(`${FB_API_URL}/${wabaId}/subscribed_apps`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        }
+      } else if (account.channel === "MESSENGER") {
+        const pageId = account.externalId;
+        await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
+          params: { access_token: accessToken },
+        });
+      } else if (account.channel === "INSTAGRAM") {
+        const pageId = credentials.pageId || (account.platformMeta as any)?.pageId;
+        if (pageId) {
+          await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
+            params: { access_token: accessToken },
+          });
+        }
+      } else if (account.channel === "GMAIL") {
+        // Stop Gmail push notifications
+        await axios.post(
+          "https://gmail.googleapis.com/gmail/v1/users/me/stop",
+          {},
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+      } else if (account.channel === "OUTLOOK") {
+        // Delete Microsoft Graph webhook subscription
+        const subscriptionId = (account.platformMeta as any)?.subscriptionId;
+        if (subscriptionId) {
+          await axios.delete(`https://graph.microsoft.com/v1.0/subscriptions/${subscriptionId}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        }
+      } else if (account.channel === "SLACK") {
+        // Revoke Slack bot token
+        await axios.post("https://slack.com/api/auth.revoke", null, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+      }
+    }
+  } catch (cleanupErr: any) {
+    // Log but don't fail - we still want to disconnect locally even if Meta API fails
+    console.warn("Channel disconnect cleanup warning:", cleanupErr.response?.data || cleanupErr.message);
+  }
+}
+
 router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
   try {
     const account = await prisma.channelAccount.findFirst({
@@ -2491,60 +2602,8 @@ router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("c
       return;
     }
 
-    // Attempt platform-specific cleanup
-    try {
-      const credentials = typeof account.credentials === "string"
-        ? decryptCredentials(account.credentials as string)
-        : (account.credentials as any);
-
-      const accessToken = credentials?.accessToken;
-
-      if (accessToken) {
-        if (account.channel === "WHATSAPP") {
-          const wabaId = credentials.wabaId;
-          if (wabaId) {
-            await axios.delete(`${FB_API_URL}/${wabaId}/subscribed_apps`, {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            });
-          }
-        } else if (account.channel === "MESSENGER") {
-          const pageId = account.externalId;
-          await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
-            params: { access_token: accessToken },
-          });
-        } else if (account.channel === "INSTAGRAM") {
-          const pageId = credentials.pageId || (account.platformMeta as any)?.pageId;
-          if (pageId) {
-            await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
-              params: { access_token: accessToken },
-            });
-          }
-        } else if (account.channel === "GMAIL") {
-          // Stop Gmail push notifications
-          await axios.post(
-            "https://gmail.googleapis.com/gmail/v1/users/me/stop",
-            {},
-            { headers: { Authorization: `Bearer ${accessToken}` } }
-          );
-        } else if (account.channel === "OUTLOOK") {
-          // Delete Microsoft Graph webhook subscription
-          const subscriptionId = (account.platformMeta as any)?.subscriptionId;
-          if (subscriptionId) {
-            await axios.delete(`https://graph.microsoft.com/v1.0/subscriptions/${subscriptionId}`, {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            });
-          }
-        } else if (account.channel === "SLACK") {
-          // Revoke Slack bot token
-          await axios.post("https://slack.com/api/auth.revoke", null, {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          });
-        }
-      }
-    } catch (cleanupErr: any) {
-      // Log but don't fail - we still want to disconnect locally even if Meta API fails
-      console.warn("Channel disconnect cleanup warning:", cleanupErr.response?.data || cleanupErr.message);
-    }
+    // Attempt platform-specific cleanup (never fails the disconnect).
+    await unsubscribeChannelAtProvider(account);
 
     // Soft disconnect: keep record, clear credentials. A widget's "credentials"
     // are its settings, not a secret: wiping them left nothing to come back to,
@@ -2575,55 +2634,8 @@ router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("c
   }
 });
 
-// ─── Delete Channel Account (with cascade) ───────────────────
-
-router.delete("/:id", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
-  try {
-    const account = await prisma.channelAccount.findFirst({
-      where: { id: req.params.id as string, tenantId: req.tenantId! },
-    });
-    if (!account) {
-      res.status(404).json({ error: "Channel account not found" });
-      return;
-    }
-
-    const channelAccountId = account.id;
-
-    const { deletedMessages, deletedConversations } = await prisma.$transaction(async (tx) => {
-      const deletedMessages = await tx.message.deleteMany({
-        where: { conversation: { channelAccountId } },
-      });
-      const deletedConversations = await tx.conversation.deleteMany({
-        where: { channelAccountId },
-      });
-      await tx.channelAccount.delete({ where: { id: channelAccountId } });
-      return { deletedMessages, deletedConversations };
-    });
-    if (account.channel === "WHATSAPP") {
-      await releasePrimaryIfRemoved(req.tenantId!, channelAccountId, prisma).catch(() => {});
-    }
-
-    // Invalidate Redis cache
-    const redis = getRedis();
-    await redis.del(`channel_account:${account.channel}:${account.externalId}`);
-
-    // Its email template goes with it (a no-op for non-email channels).
-    await deleteEmailTemplateFor(req.tenantId!, channelAccountId).catch((e: any) =>
-      console.warn("[channels] email template cleanup failed:", e?.message));
-
-    res.json({
-      data: {
-        deleted: true,
-        channelAccountId,
-        deletedConversations: deletedConversations.count,
-        deletedMessages: deletedMessages.count,
-      },
-    });
-  } catch (err) {
-    console.error("Delete channel account error:", err);
-    res.status(500).json({ error: "Failed to delete channel account" });
-  }
-});
+// DELETE /api/channels/:id was removed (2026-12-09): nothing called it, its deleteMany had no tenantId (the TenantGuard
+// refused it), and it removed no files. A channel is deleted through DELETE /api/agents/settings/channels/:id.
 
 // ─── Channel Health Check ────────────────────────────────────
 
