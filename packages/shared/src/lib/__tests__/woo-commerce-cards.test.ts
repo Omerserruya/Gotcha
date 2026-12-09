@@ -167,7 +167,14 @@ describe("★ card task a (2026-12-09): a variable product's price comes from it
       variation(52, "M", { price: "150", regular_price: "150" }),
       variation(53, "L", { price: "99", regular_price: "99", stock_status: "outofstock" }),
     ], { storeUrl: STORE, currency: "ILS" })!;
-    expect(c).toMatchObject({ price: "127.50", compareAtPrice: "150", priceFrom: true, selectedVariantId: null });
+    // "From": no struck price on the card; the variation keeps its own.
+    expect(c).toMatchObject({ price: "127.50", compareAtPrice: null, priceFrom: true, selectedVariantId: null });
+    expect(c.variants.find((v) => v.variantId === "51")!.compareAtPrice).toBe("150");
+  });
+  it("one price for all, on sale: that price struck through as before", () => {
+    const c = buildWooProductCard(parent(), [variation(51, "S", { price: "80", regular_price: "99", sale_price: "80" }), variation(52, "M", { price: "80", regular_price: "99", sale_price: "80" })], { storeUrl: STORE, currency: "ILS" })!;
+    expect(c).toMatchObject({ price: "80", compareAtPrice: "99" });
+    expect(c.priceFrom).toBeUndefined();
   });
   it("one price for all: that price, no priceFrom", () => {
     const c = buildWooProductCard(parent(), [variation(51, "S"), variation(52, "M")], { storeUrl: STORE, currency: "ILS" })!;

@@ -180,8 +180,11 @@ export function buildWooProductCard(
     } else if (pool.length) {
       const low = pool.reduce((a, b) => (Number(b.price) < Number(a.price) ? b : a));
       price = low.price;
-      compareAtPrice = low.compareAtPrice;
       priceFrom = new Set(pool.map((v) => Number(v.price))).size > 1;
+      // "From" is the lowest price only: no struck price and no discount badge on the card (2026-12-09, dev shot:
+      // "החל מ־ 104.30" beside a struck 149 and "30% הנחה", when only the cheapest variations were on sale). A chosen
+      // variation brings its own struck price (the widget reads the variant's compareAtPrice first).
+      compareAtPrice = priceFrom ? null : low.compareAtPrice;
     }
   }
   return {

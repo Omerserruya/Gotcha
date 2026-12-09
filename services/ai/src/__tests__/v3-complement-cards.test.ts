@@ -36,3 +36,21 @@ describe("★ complementRefs", () => {
     expect(complementRefs([{ handle: "x" }, { productId: "1" }], pool[0], pool).refs).toEqual([{ handle: "x" }]);
   });
 });
+
+import { pickCards } from "../services/reply-engine/v3/cards";
+
+describe("★ dev Strongful 2026-12-09: the cards are the products the reply names", () => {
+  const titles = ["Second Skin חולצה ארוכה", "Second Skin חזיית משולשים", "Second Skin גופייה כתפיות מתכווננות", "Brush גופייה עם מחשוף מרובע", "Brush טייץ", "Lisse טייץ V", "Lisse טופ כיווצים", "Astra טייץ סיליקון"];
+  const p = titles.map((t, i) => ({ ref: String(i + 1), title: t }));
+  const reply = "להשלמת החולצה, Second Skin חזיית משולשים או גופייה עם כתפיות מתכווננות יתאימו: שתיהן מאותו בד רך וקליל.";
+  it("a two-word collection: the kind is the word after it", () => {
+    expect(kindOfTitle("Second Skin חולצה ארוכה", p)).toBe("חולצ");
+    expect(kindOfTitle("Second Skin חזיית משולשים", p)).toBe("חזיי");
+    expect(kindOfTitle("Lisse טייץ V", p)).toBe("טייץ");
+  });
+  it("a pair inside another product's longer match names nothing; the anchor's kind drops nothing named", () => {
+    const pick = pickCards({ reply, shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: p[0], incoming: "מה מתאים לזה?" });
+    expect(pick.named).toEqual(["Second Skin חזיית משולשים", "Second Skin גופייה כתפיות מתכווננות"]);
+    expect(complementRefs(pick.refs, p[0], p).refs).toEqual([{ productId: "2" }, { productId: "3" }]);
+  });
+});
