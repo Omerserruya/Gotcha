@@ -267,14 +267,14 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     if (reason === "no_person:asked_for_person") {
       return {
         en: { title: "A customer asked for a person", body: "On a chat set to no live agent, a customer asked to talk to a person. The AI keeps answering; you can reply in the conversation yourself." },
-        he: { title: "לקוח ביקש לדבר עם נציג", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח ביקש לדבר עם נציג. ה-AI ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
+        he: { title: "לקוח ביקש לדבר עם נציג", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח ביקש לדבר עם נציג. הבוט ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
         link: convLink(e),
       };
     }
     if (reason === "no_person:damaged_item") {
       return {
         en: { title: "A customer reported a damaged item", body: "On a chat set to no live agent, a customer reported a damaged or broken item. The AI keeps answering; you can reply in the conversation yourself." },
-        he: { title: "לקוח דיווח על מוצר פגום", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח דיווח על מוצר פגום או שבור. ה-AI ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
+        he: { title: "לקוח דיווח על מוצר פגום", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח דיווח על מוצר פגום או שבור. הבוט ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
         link: convLink(e),
       };
     }
