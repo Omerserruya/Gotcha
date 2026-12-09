@@ -34,6 +34,7 @@ const H = vi.hoisted(() => ({
   model: null as null | ((convId: string, transcript: string) => string),
   existing: null as null | ((q: string, a: string) => { documentId: string | null; title: string; score: number } | null),
   gate: null as null | Promise<void>,
+  questions: [] as Array<{ id: string; tenantId: string; question: string; resolvedAt: Date | null; lastAskedAt: Date }>,
   n: 0,
 }));
 
@@ -89,6 +90,15 @@ vi.mock("@chatcenter/shared", async () => {
         findFirst: async (a: any) => H.agents.find((x) => matches(x, a.where)) ?? null,
         findMany: async (a: any) => H.agents.filter((x) => matches(x, a.where)),
         updateMany: async (a: any) => { const x = H.agents.find((y) => matches(y, a.where)); if (x) Object.assign(x, a.data); return { count: x ? 1 : 0 }; },
+      },
+      unansweredQuestion: {
+        findMany: async (a: any) => H.questions.filter((q) => q.tenantId === a.where.tenantId && (a.where.resolvedAt === null ? q.resolvedAt === null : true)).slice(0, a.take ?? 999),
+        updateMany: async (a: any) => {
+          const w = a.where;
+          const hit = H.questions.filter((q) => q.id === w.id && q.tenantId === w.tenantId && (w.resolvedAt === null ? q.resolvedAt === null : w.resolvedAt instanceof Date ? q.resolvedAt?.getTime() === w.resolvedAt.getTime() : true));
+          for (const q of hit) q.resolvedAt = a.data.resolvedAt;
+          return { count: hit.length };
+        },
       },
       tenant: {
         findMany: async () => (H.tenants ?? ["T1"]).map((id: string) => ({ id })),
@@ -169,7 +179,7 @@ beforeEach(() => {
   H.convs = []; H.messages = []; H.docs = []; H.audits = []; H.embedded = []; H.vectorsDropped = []; H.locks = new Set();
   H.kbs = [{ id: "kb_off", tenantId: "T1", isActive: false, scope: "all", createdAt: 1 }, { id: "kb_on", tenantId: "T1", isActive: true, scope: "all", createdAt: 2 }];
   H.agents = [{ id: "agent1", tenantId: "T1", name: "Noa", customGuardrails: ["Be kind"] }, { id: "agent_other", tenantId: "T2", name: "Other", customGuardrails: [] }];
-  H.convWhere = null; H.modelCalls = []; H.model = null; H.existing = null; H.gate = null; H.n = 0; mid = 0;
+  H.convWhere = null; H.modelCalls = []; H.model = null; H.existing = null; H.gate = null; H.n = 0; mid = 0; H.questions = [];
   delete process.env.DAILY_LEARNING_DISABLED;
 });
 afterEach(() => { delete process.env.DAILY_LEARNING_DISABLED; });
@@ -558,3 +568,58 @@ describe("routes", () => {
     expect(await svc.learningEnabled("T1")).toBe(false);
   });
 });
+
+describe("★ learning closes the unanswered questions it answers (Omer 2026-12-09)", () => {
+  const q = (id: string, question: string, tenantId = "T1") => ({ id, tenantId, question, resolvedAt: null as Date | null, lastAskedAt: new Date(NOW) });
+  /** The meaning match: an open question asked alone finds the learned Eilat document; anything else finds nothing. */
+  const eilatMeaning = () => {
+    H.existing = (question, answer) => {
+      if (answer) return null;
+      const d = learnedDocs()[0];
+      return d && /eilat|אילת/i.test(question) ? { documentId: d.id, title: d.title, score: 0.9 } : null;
+    };
+  };
+
+  it("★ a learned item closes the open question it answers, by meaning, and records it on the item", async () => {
+    H.questions = [q("uq1", "Is delivery to Eilat possible?"), q("uq2", "Do you sell gift cards?"), q("uqT2", "Eilat shipping?", "T2")];
+    eilatMeaning();
+    conv("cv1");
+    H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes, within 3 business days.", teamRefs(t)));
+    const { outcome } = await run();
+    expect(outcome).toMatchObject({ status: "done", items: 1 });
+    const [d] = learnedDocs();
+    expect(H.questions.find((x) => x.id === "uq1")!.resolvedAt).toBeInstanceOf(Date);
+    expect(H.questions.find((x) => x.id === "uq2")!.resolvedAt).toBeNull();
+    expect(H.questions.find((x) => x.id === "uqT2")!.resolvedAt).toBeNull();
+    expect(d.metadata.closedQuestions).toEqual([{ id: "uq1", at: H.questions[0]!.resolvedAt!.toISOString() }]);
+    expect(H.audits.some((a) => a.targetId === d.id && a.metadata?.closedQuestionIds?.[0] === "uq1")).toBe(true);
+  });
+
+  it("★ undoing the learned item reopens the question; one the owner answered since stays answered", async () => {
+    H.questions = [q("uq1", "Is delivery to Eilat possible?"), q("uq3", "Eilat, how long?")];
+    eilatMeaning();
+    conv("cv1");
+    H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes, within 3 business days.", teamRefs(t)));
+    await run();
+    const [d] = learnedDocs();
+    // The owner answered uq3 afterwards: its resolvedAt is no longer learning's.
+    H.questions.find((x) => x.id === "uq3")!.resolvedAt = new Date(NOW + 5000);
+    const r = await request(app).delete(`/api/learning/items/doc:${d.id}`);
+    expect(r.body).toEqual({ removed: 1 });
+    expect(H.questions.find((x) => x.id === "uq1")!.resolvedAt).toBeNull();
+    expect(H.questions.find((x) => x.id === "uq3")!.resolvedAt).toEqual(new Date(NOW + 5000));
+  });
+
+  it("a duplicate (nothing written) closes nothing; a failing match never fails the run", async () => {
+    H.questions = [q("uq1", "Is delivery to Eilat possible?")];
+    conv("cv1");
+    H.model = (_c, t) => items(knowledge("Do you ship to Eilat?", "Yes, within 3 business days.", teamRefs(t)));
+    H.existing = (_q, a) => (a ? { documentId: "kbdoc", title: "Shipping to Eilat", score: 0.95 } : null);
+    expect((await run()).outcome).toMatchObject({ status: "done", items: 0 });
+    expect(H.questions[0]!.resolvedAt).toBeNull();
+    H.docs = []; H.existing = (question, a) => { if (a || question === "Do you ship to Eilat?") return null; throw new Error("vector store down"); };
+    expect((await run()).outcome).toMatchObject({ status: "done" });
+    expect(H.questions[0]!.resolvedAt).toBeNull();
+  });
+});
+
