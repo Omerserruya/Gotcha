@@ -752,3 +752,36 @@ export async function stageV3Cards(turn: CardTurn | null, refs: CardRef[], timeo
     if (timer) clearTimeout(timer);
   }
 }
+
+/**
+ * Structured product ids, SHADOW (Omer, 2026-12-09: build it, shadow first; the switch to live needs his word). The
+ * model's respond.products against the text pick, for the trace only; the cards still come from the text.
+ *   valid      ids the turn's pool holds (its search hits, the catalogue, the products shown in the last turns)
+ *   unknown    ids the pool does not hold: never carded, even when live
+ *   agree      the valid ids and the text pick are the same set
+ *   onlyIds    ids the text pick did not card;  onlyText: text-picked ids the model did not list
+ *   unmentioned  valid ids whose product the reply's text never mentions (title, model word or content word)
+ */
+export interface IdShadow { given: number; valid: string[]; unknown: string[]; text: string[]; agree: boolean; onlyIds: string[]; onlyText: string[]; unmentioned: string[] }
+export function idShadow(raw: unknown, pool: ShownProduct[], textIds: string[], reply: string): IdShadow | null {
+  if (!Array.isArray(raw)) return null;
+  const byRef = new Map<string, ShownProduct>();
+  for (const p of pool) if (p?.ref && !byRef.has(String(p.ref))) byRef.set(String(p.ref), p);
+  const ids: string[] = [];
+  for (const x of raw) {
+    const id = String((x && typeof x === "object" ? (x as any).id : x) ?? "").trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  const valid = ids.filter((id) => byRef.has(id));
+  const unknown = ids.filter((id) => !byRef.has(id)).map((id) => id.slice(0, 40));
+  const text = [...new Set(textIds.filter(Boolean))];
+  const replyToks = tok(reply).map((t) => t.w);
+  const mentions = (p: ShownProduct) => {
+    if (text.includes(p.ref) || namedInReply(reply, [p]).length) return true;
+    const content = tok(p.title).map((t) => t.w).filter((w) => w.length >= 3 && !GENERIC.has(w));
+    return content.some((w) => replyToks.some((t) => same(t, w)));
+  };
+  const onlyIds = valid.filter((id) => !text.includes(id));
+  const onlyText = text.filter((id) => !valid.includes(id));
+  return { given: ids.length, valid, unknown, text, agree: onlyIds.length === 0 && onlyText.length === 0, onlyIds, onlyText, unmentioned: valid.filter((id) => !mentions(byRef.get(id)!)) };
+}

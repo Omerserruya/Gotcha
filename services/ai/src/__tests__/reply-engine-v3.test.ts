@@ -2678,6 +2678,18 @@ describe("★ NE'A web chat 29.11 (c1390ca9...): a link only from the data, read
     const r = await runV3Turn({ ...IN, incomingMessage: "מה מתאים לזה?" }, d);
     expect((r.trace as any).inPlay).toMatchObject({ ref: "1013", from: "last_reply" });
   });
+  it("★ shadow ids: respond.products goes to the trace beside the text pick; the cards still come from the text", async () => {
+    H.conv = { channel: "WEBCHAT" };
+    H.history = [];
+    const send = vi.fn(async () => ({ ok: true }));
+    const turn = { staged: [], sendShopifyProducts: send };
+    const d = deps([respond({ reply: `ממליצה על ${HL_NAME}.`, products: [{ id: "1072", why: "x" }, { id: "nope" }] })], { productTurn: vi.fn(async () => turn), storeHosts: vi.fn(async () => HOSTS), catalogue: vi.fn(() => NEA_CAT) });
+    d.adapter = vi.fn(async () => ({ ok: true, result: [] }));
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה יש לכם להארה?" }, d);
+    const ids = (r.trace as any).cardIds;
+    expect(ids).toMatchObject({ given: 2, valid: ["1072"], unknown: ["nope"], text: ["1013"], agree: false, onlyIds: ["1072"], onlyText: ["1013"] });
+    expect((r.trace as any).productCards.ids).toEqual(["1013"]);
+  });
   it("two products in the bot's last reply: the one it linked last is in play", async () => {
     H.conv = { channel: "WEBCHAT" };
     H.history = [
