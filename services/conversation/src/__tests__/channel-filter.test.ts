@@ -55,7 +55,7 @@ import { parseChannelList, channelWhere } from "../lib/channel-filter";
 import { list, listWhere, unreadCounts } from "../services/conversation.service";
 
 const c = (id: string, o: any = {}) => ({
-  id, tenantId: "T", customerExternalId: "9725", status: "OPEN", assignedAgentId: null,
+  id, tenantId: "T", origin: "LIVE", customerExternalId: "9725", status: "OPEN", assignedAgentId: null,
   handledBy: null, isHandedOver: false, departmentId: null, channel: "WHATSAPP", lastMessageAt: new Date(1), ...o,
 });
 const admin = { userRole: "ADMIN", userId: "a1" };

@@ -125,8 +125,8 @@ const msg = (id: string, mediaUrl: string | null, extra: Record<string, unknown>
 beforeEach(() => {
   H.viewer = { userId: "admin1", role: "ADMIN", tenantId: "T" };
   H.convs = [
-    { id: "c_sales", tenantId: "T", departmentId: "sales", assignedAgentId: null, channel: "WHATSAPP", channelAccountId: "ca1", customerExternalId: "9725", channelAccount: { id: "ca1", credentials: "enc" } },
-    { id: "c_support", tenantId: "T", departmentId: "support", assignedAgentId: null, channel: "WHATSAPP", channelAccountId: "ca1", customerExternalId: "9726", channelAccount: { id: "ca1", credentials: "enc" } },
+    { id: "c_sales", tenantId: "T", origin: "LIVE", departmentId: "sales", assignedAgentId: null, channel: "WHATSAPP", channelAccountId: "ca1", customerExternalId: "9725", channelAccount: { id: "ca1", credentials: "enc" } },
+    { id: "c_support", tenantId: "T", origin: "LIVE", departmentId: "support", assignedAgentId: null, channel: "WHATSAPP", channelAccountId: "ca1", customerExternalId: "9726", channelAccount: { id: "ca1", credentials: "enc" } },
   ];
   H.messages = [
     msg("m_jpg", `/api/uploads/${JPG}`),
