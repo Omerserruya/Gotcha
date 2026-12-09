@@ -39,6 +39,8 @@ describe("the store's discount, from its own page", () => {
     expect(hiddenSale({ on_sale: true, regular_price: "262", sale_price: "" })).toBe(true);
     expect(hiddenSale({ on_sale: true, regular_price: "262", sale_price: "200" })).toBe(false); // the API already says it
     expect(hiddenSale({ on_sale: false, regular_price: "262", sale_price: "262" })).toBe(false);
+    // A variable parent is on sale when any variation is, with an empty sale price: not a hidden discount (12-09).
+    expect(hiddenSale({ type: "variable", on_sale: true, regular_price: "", sale_price: "" })).toBe(false);
   });
   it("read once per page for ten minutes, with one [woo-discount] line per read", async () => {
     const { safeFetch } = await import("@chatcenter/shared") as any;

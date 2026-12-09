@@ -83,7 +83,7 @@ export async function prepareWebchatCommerceTurn(opts: { tenantId: string; conve
   return turn;
 }
 
-export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null): Promise<WooProductCard | null> {
+export async function readCard(tenantId: string, storeUrl: string, currency: string | null, productId: string, reason: string | null, selectedVariantId: string | null = null): Promise<WooProductCard | null> {
   // Listed by the store in the last two minutes: that listing, not one more read.
   let raw: any = recentlyListedWooProduct(storeUrl, productId);
   if (!raw) {
@@ -103,7 +103,7 @@ export async function readCard(tenantId: string, storeUrl: string, currency: str
     const v = await executeAdapterTool({ tenantId, toolFunctionName: "woocommerce.list_product_variations", args: { product_id: productId, per_page: 30 }, accessScope: "internal" });
     variations = v.ok && Array.isArray(v.result) ? (v.result as any[]) : [];
   }
-  const card = buildWooProductCard(raw, variations, { storeUrl, currency, reason });
+  const card = buildWooProductCard(raw, variations, { storeUrl, currency, reason, selectedVariantId });
   // A store discount the API does not carry (Smoovee: ₪262 → ₪170.30 from a
   // discount-rules plugin): the page's price, with the old one struck through.
   // Variants get it only when they all sell at the price that was discounted.
@@ -210,7 +210,7 @@ async function buildWooCards(
   const refs = resolved.filter((r): r is NonNullable<typeof r> => !!r);
   if (!refs.length) return { reason: "no_products: pass the product_id from a search result" };
   const { currency } = await resolveWooCurrency(tenantId).catch(() => ({ currency: undefined }));
-  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null))))
+  const cards = (await Promise.all(refs.map((r) => readCard(tenantId, where.storeUrl, currency ?? null, r.productId, r.reason ?? null, r.variantId ?? null))))
     .filter((c): c is WooProductCard => !!c);
   if (!cards.length) return { reason: "no_matching_products: none of those ids is a published product in this store" };
 
