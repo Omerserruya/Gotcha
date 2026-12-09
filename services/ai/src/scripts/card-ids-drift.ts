@@ -36,4 +36,6 @@ if (require.main === module) {
   console.log(`[drift] off vs on: ${JSON.stringify(drift(off, on))}`);
   if (off2P) console.log(`[drift] off vs off2 (noise floor): ${JSON.stringify(drift(off, read(off2P)))}`);
   console.log(`[drift] ids agreement (on): ${JSON.stringify(cardIdsTally(on))}`);
+  // Importing replay-v2 opens its database and Redis clients; this script reads files only, so it ends here.
+  process.exit(0);
 }
