@@ -13,9 +13,9 @@
  */
 import { readableLinks } from "./links";
 import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
-import { rangeDeniedButKnown } from "../gates";
+import { rangeDeniedButKnown, asksForPerson } from "../gates";
 import * as shared from "@chatcenter/shared";
-import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE } from "@chatcenter/shared";
+import { recordUnansweredQuestion, savedHandoverMode, NO_PERSON_LINE, type NoPersonAlert } from "@chatcenter/shared";
 const { prisma } = shared;
 import { generateResponse, generateEmbeddings, platformPaidScope } from "../../ai.service";
 import { resolveAgentModel } from "../../../lib/agent-model";
@@ -64,7 +64,7 @@ import { STORE_CODE_FACT, voiceForPrompt } from "../prompt";
 import { verifyTurn, styleReasons, checkClaim, DONE_ACTION, statesUndeclared, type V3Claim, type V3Source } from "./verify";
 import { BANNED_HE, fixInCode, withoutHedges } from "../../reply-style-check.service";
 import { renderCard, nextCard, HANDOFF, type CardUpdate } from "./card";
-import { beforeModel, damagedCase, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
+import { beforeModel, damagedCase, CALL_ME, asksCollectedAgain, alreadyPending, STOP_USE_LINE, type EdgeDecision } from "./edges";
 import { hasStopUse, claimsTeam, withoutTeamClaims, attributeGiven, saysNotKnown, defersCheck, neutralSecondPerson, dropSentencesBy } from "../gates";
 import { pickCards, stageV3Cards, namedByWord, namedInReply, shownLastIn, FOLLOW_UP_ASK, type CardTurn, type CardRef, type ShownProduct } from "./cards";
 import { videoPool, pickVideoOffers, renderVideoOffers, chosenVideo, type VideoPool, type VideoOffer } from "../../product-video.service";
@@ -114,6 +114,8 @@ export interface V3TurnResult {
   reply: string | null;
   claims: V3Claim[];
   handoff: { reason: string } | null;
+  /** On a "none" account, the suppressed hand-over the owner hears about (the worker marks and alerts; 2026-12-09). */
+  ownerAlert?: NoPersonAlert;
   actions: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   structuredMessages: Array<{ messageType: string; body: string; metadata: Record<string, unknown> }>;
   /** Options to tap after a narrowing question (web chat only, the store's own words): quick-replies.ts. */
@@ -1082,17 +1084,26 @@ async function withoutHandoverWhenOff(r: V3TurnResult, input: V3TurnInput, depsI
     const conv = await prisma.conversation.findFirst({ where: { id: input.conversationId, tenantId: input.tenantId }, select: { channelAccountId: true } });
     const mode = await (depsIn.handoverMode ?? savedHandoverMode)(input.tenantId, conv?.channelAccountId ?? null);
     if (mode !== "none") return r;
-    let locale: "he" | "en" = /[\u0590-\u05FF]/.test(String(r.reply ?? "")) ? "he" : "en";
-    if (!r.reply) {
-      const last = await prisma.message.findFirst({ where: { tenantId: input.tenantId, conversationId: input.conversationId, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, select: { body: true } });
-      locale = /[\u0590-\u05FF]/.test(String(last?.body ?? "")) || !last ? "he" : "en";
-    }
-    return { ...r, handoff: null, reply: noPersonReply(r.reply, locale), trace: { ...(r.trace as any), handoverOff: { suppressed: r.handoff!.reason } } as any };
+    const inbound = (await prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, direction: "INBOUND" }, orderBy: { createdAt: "desc" }, take: 4, select: { body: true } })).map((m: any) => String(m.body ?? "")).reverse();
+    const last = inbound.at(-1) ?? "";
+    const locale: "he" | "en" = r.reply ? (/[\u0590-\u05FF]/.test(String(r.reply)) ? "he" : "en") : (/[\u0590-\u05FF]/.test(last) || !inbound.length ? "he" : "en");
+    const ownerAlert = noPersonAlertOf(r.handoff!.reason, r.trace, last, inbound.slice(0, -1));
+    return { ...r, handoff: null, reply: noPersonReply(r.reply, locale), ...(ownerAlert ? { ownerAlert } : {}), trace: { ...(r.trace as any), handoverOff: { suppressed: r.handoff!.reason, ...(ownerAlert ? { ownerAlert } : {}) } } as any };
   } catch (err: any) {
     // Unreadable setting: the hand-over stands (the worker's own check still stops an escalation on a "none" account).
     console.warn(`[v3] hand-over mode unreadable for conv ${input.conversationId}: ${err?.message ?? err}`);
     return r;
   }
+}
+
+/**
+ * Which suppressed hand-over the owner hears about (Omer, 2026-12-09): the customer asked for a person (or a call), or a
+ * damaged item / harm. Read from the turn's own decision and from the customer's message itself.
+ */
+export function noPersonAlertOf(reason: string, trace: unknown, incoming: string, earlier: string[] = []): NoPersonAlert | null {
+  if ((trace as any)?.damaged || /damaged or broken/i.test(reason) || damagedCase(incoming, earlier)) return "damaged_item";
+  if (/asked for a person or a call/i.test(reason) || asksForPerson(incoming) || CALL_ME.test(incoming)) return "asked_for_person";
+  return null;
 }
 
 /** The reply without hand-over or team sentences, closed by the no-person line (never empty). */

@@ -103,7 +103,12 @@ export function templateParams(eventType: string, data: Record<string, unknown>,
   switch (eventType) {
     case "tool.approval_required": return [clip(data.toolLabel ?? data.tool, 60) || (locale === "he" ? "פעולה" : "an action")];
     case "conversation.escalated": {
-      const reason = clip(data.reason, 60);
+      // A chat with no live agent (2026-12-09): a readable reason, never the code.
+      const NO_PERSON: Record<string, { he: string; en: string }> = {
+        "no_person:asked_for_person": { he: "לקוח ביקש נציג בצ'אט ללא נציג", en: "a customer asked for a person on a chat with no live agent" },
+        "no_person:damaged_item": { he: "מוצר פגום בצ'אט ללא נציג", en: "a damaged item on a chat with no live agent" },
+      };
+      const reason = NO_PERSON[String(data.reason ?? "")]?.[locale === "he" ? "he" : "en"] ?? clip(data.reason, 60);
       return [`${channelName(data.channel, locale)}${reason ? `, ${reason}` : ""}`];
     }
     case "tool.action_failed": return [clip(data.toolLabel ?? data.tool ?? data.action, 60) || (locale === "he" ? "פעולה" : "an action")];

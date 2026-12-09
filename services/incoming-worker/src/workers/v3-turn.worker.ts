@@ -1,4 +1,5 @@
 import axios from "axios";
+import { alertNoPerson } from "../services/no-person-alert";
 import { isTransportFailure, UNREACHABLE_BACKOFF_MS } from "../lib/transport-failure";
 import { DelayedError, type Job } from "bullmq";
 import {
@@ -42,6 +43,7 @@ import {
   type V3TurnJob,
   readChannelHandovers,
   NO_PERSON_LINE,
+  type NoPersonAlert,
   withOwnerHandoverMessage,
 } from "@chatcenter/shared";
 import { buildSendContext, escalateToHuman, getBusinessHoursState } from "../services/ai-bot.service";
@@ -92,6 +94,8 @@ export interface V3BrainResult {
   reply: string | null;
   claims?: unknown[];
   handoff: { reason: string; summary?: string } | null;
+  /** A "none" account's suppressed hand-over the owner hears about (2026-12-09). */
+  ownerAlert?: NoPersonAlert;
   actions?: Array<{ tool: string; status: "executed" | "pending_approval" | "refused" | "failed"; approvalRequestId?: string }>;
   card?: unknown;
   sideEffect?: boolean;
@@ -147,6 +151,8 @@ export interface V3TurnEffects {
   writeOutbox: (args: { tenantId: string; conversationId: string; turnId: string; body: string; metadata: Record<string, unknown>; part: number }) => Promise<string | null>;
   handoff: (args: { tenantId: string; conversationId: string; aiAgentId: string; turnId: string; case: string; summary?: string; customerLine?: string }) => Promise<void>;
   awaitingApproval: (tenantId: string, conversationId: string, turnId: string, actions: NonNullable<V3BrainResult["actions"]>) => Promise<void>;
+  /** "None" account: mark the conversation and alert the owner (no-person-alert.ts). Optional for older test effects. */
+  noPersonAlert?: (args: { tenantId: string; conversationId: string; kind: NoPersonAlert; aiAgentId?: string | null; engine: string }) => Promise<boolean>;
   now: () => number;
   timeoutMs: () => number;
   /** Aborted when the process is shutting down past its grace period. */
@@ -329,6 +335,13 @@ export async function runV3TurnJob(data: V3TurnJob, fx: V3TurnEffects): Promise<
 
     const pendingApproval = (result.actions ?? []).filter((a) => a.status === "pending_approval");
     if (pendingApproval.length > 0) await fx.awaitingApproval(tenantId, conversationId, turnId, pendingApproval);
+
+    // A "none" account (2026-12-09): the engine answered in place of a hand-over; the owner still hears of a customer
+    // who asked for a person or reported a damaged item. Best-effort: the reply goes out either way.
+    if (result.ownerAlert && fx.noPersonAlert) {
+      await fx.noPersonAlert({ tenantId, conversationId, kind: result.ownerAlert, aiAgentId, engine: "v3" })
+        .catch((err: any) => console.warn(`[v3] turn=${turnId}: owner alert failed: ${err?.message ?? err}`));
+    }
 
     if (result.handoff) {
       try {
@@ -562,6 +575,7 @@ export const liveEffects: V3TurnEffects = {
   writeOutbox,
   handoff,
   awaitingApproval,
+  noPersonAlert: (args) => alertNoPerson(args),
   now: () => Date.now(),
   timeoutMs: () => v3TurnTimeoutMs(),
   shutdown: shutdownController.signal,

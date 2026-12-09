@@ -262,6 +262,22 @@ const TEMPLATES: Record<SystemEventType, TemplateFn> = {
     const reason = safe(e.data.reason, "");
     // Order verification could not deliver a code (2026-12-04): the customer was NOT told of any hand-over,
     // so the alert says what to do.
+    // A chat with no live agent ("none", 2026-12-09): nothing was handed over, nobody was assigned, and the customer was
+    // not promised a call back; the AI keeps answering. The alert says so.
+    if (reason === "no_person:asked_for_person") {
+      return {
+        en: { title: "A customer asked for a person", body: "On a chat set to no live agent, a customer asked to talk to a person. The AI keeps answering; you can reply in the conversation yourself." },
+        he: { title: "לקוח ביקש לדבר עם נציג", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח ביקש לדבר עם נציג. ה-AI ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
+        link: convLink(e),
+      };
+    }
+    if (reason === "no_person:damaged_item") {
+      return {
+        en: { title: "A customer reported a damaged item", body: "On a chat set to no live agent, a customer reported a damaged or broken item. The AI keeps answering; you can reply in the conversation yourself." },
+        he: { title: "לקוח דיווח על מוצר פגום", body: "בצ'אט שמוגדר ללא נציג אנושי, לקוח דיווח על מוצר פגום או שבור. ה-AI ממשיך לענות, ואפשר להיכנס לשיחה ולענות בעצמך." },
+        link: convLink(e),
+      };
+    }
     if (reason === "order_verification_undeliverable") {
       return {
         en: { title: "An order verification code could not be sent", body: "A customer asked for order details, and the verification code could not be delivered. Reply to them in the conversation." },

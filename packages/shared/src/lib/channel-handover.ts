@@ -8,6 +8,7 @@
  * is (one source of truth: this setting).
  */
 import { readDurableSetting, writeDurableSetting } from "./durable-settings";
+import { prisma } from "./prisma";
 
 export const HANDOVER_SETTING_KEY = "channelHandover";
 export const HANDOVER_MODES = ["inbox", "message", "none", "whatsapp"] as const;
@@ -108,6 +109,19 @@ export async function savedHandoverMode(tenantId: string, channelAccountId: stri
   if (!channelAccountId) return null;
   return (await readChannelHandovers(tenantId))[channelAccountId]?.mode ?? null;
 }
+
+/** The conversation's account is saved as "none" (2026-12-09): no hand-over to a person on it, from any path. */
+export async function handoverOffFor(tenantId: string, conversationId: string, db: any = prisma): Promise<boolean> {
+  const conv = await db.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channelAccountId: true } });
+  return (await savedHandoverMode(tenantId, conv?.channelAccountId ?? null)) === "none";
+}
+
+/**
+ * On a "none" account, the cases the owner hears about (Omer, 2026-12-09): the customer asked for a person, or reported
+ * a damaged item. The conversation is marked; nobody is assigned and the customer is never promised a call back.
+ */
+export type NoPersonAlert = "asked_for_person" | "damaged_item";
+export const NO_PERSON_ALERT_EVENT = "handover_unavailable";
 
 /**
  * What the customer is told in place of a hand-over on an account set to "none" (2026-12-09; the customer copy needs
