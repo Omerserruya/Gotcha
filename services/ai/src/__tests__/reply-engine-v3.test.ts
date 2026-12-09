@@ -3240,6 +3240,48 @@ describe("★ a voice note in the turn (item 3, 2026-11-30)", () => {
   });
 });
 
+describe("★ the replay of Smoovee's voice turn (2026-12-09): \"בוא ננסה לבדוק על משטח לטמי 4\"", () => {
+  it("every search reads her words, never the note's label; the model is told the business spells it \"תמי\"", async () => {
+    const transcribe = vi.fn(async () => ({ texts: new Map([["v1", "בוא ננסה לבדוק על משטח לטמי 4"]]), failed: [] }));
+    const d = deps([respond({ reply: "לתמי 4 מתאימה סמובי אלכסה.", claims: [{ kind: "fact", value: "תמי 4: סמובי אלכסה", sourceId: "K1" }] })], { images: vi.fn(async () => []), transcribe } as any);
+    d.knowledge = vi.fn(async () => "### Source 1: התאמות\nתמי 4 באבלס: סמובי אלכסה");
+    H.history = [{ id: "v1", direction: "INBOUND", body: "[Voice message]", messageType: "audio", createdAt: new Date() }];
+    const r = await runV3Turn({ ...IN, incomingMessage: "[Voice message]" }, d);
+    const queries = [...d.knowledge.mock.calls.map((c: any) => String(c[1])), ...d.adapter.mock.calls.map((c: any) => String(c[0]?.args?.query ?? ""))];
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(q).not.toMatch(/Voice message|transcribed|misheard/);
+    expect(String(d.knowledge.mock.calls[0][1])).toContain("טמי 4");
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0]);
+    expect(sent).toContain("Spelling in the voice message");
+    expect(sent).toContain('\\"טמי\\" is \\"תמי\\"');
+    expect((r.trace as any).voiceSpelling).toEqual([{ heard: "טמי", written: "תמי" }]);
+  });
+  it("★ a \"not in the known fits\" hand-over rule never stands over a verified fit from the knowledge", async () => {
+    const RULE = "הלקוח שואל על מכשיר שלא מופיע בהתאמות הידועות: מעבירים לנציג.";
+    H.agent = { ...(H.agent ?? {}), escalationRules: [{ enabled: true, label: RULE }] };
+    const ruleCheck = vi.fn(async (i: any) => ({ broken: [{ rule: i.rules.find((r: any) => r.source === "handover"), needsPerson: true, sentences: [] }] }));
+    const d = deps([respond({ reply: "לתמי 4 מתאימה סמובי אלכסה.", claims: [{ kind: "fact", value: "תמי 4 באבלס: סמובי אלכסה", sourceId: "K1" }] })], { ruleCheck } as any);
+    d.knowledge = vi.fn(async () => "### Source 1: התאמות\nתמי 4 באבלס: סמובי אלכסה");
+    const r = await runV3Turn(say("איזה משטח לתמי 4?"), d);
+    expect(ruleCheck).toHaveBeenCalled();
+    expect(r.handoff).toBeNull();
+    expect((r.trace as any).ownerRuleCheck.foundOverrides).toEqual(["H1"]);
+    expect(r.reply).toContain("סמובי אלכסה");
+  });
+  it("spokenOnly and heardAsWritten", async () => {
+    const { spokenOnly, transcriptLine } = await import("../services/voice-transcribe.service");
+    const { heardAsWritten } = await import("../services/sound-alike");
+    expect(spokenOnly(transcriptLine("תמי 4"))).toBe("תמי 4");
+    expect(spokenOnly(`${transcriptLine("א")}\nשלום`)).toBe("א\nשלום");
+    expect(heardAsWritten("משטח לטמי 4", "תמי 4: מתאימה אלכסה")).toEqual([{ heard: "טמי", written: "תמי" }]);
+    expect(heardAsWritten("משטח לטמי 4", "לתמי 4 מתאימה אלכסה")).toEqual([{ heard: "לטמי", written: "לתמי" }]);
+    // A word the business writes the same way, or no sound-alike in its text: nothing.
+    expect(heardAsWritten("משטח לתמי 4", "תמי 4")).toEqual([]);
+    expect(heardAsWritten("שלום לכם", "סלום")).toEqual([{ heard: "שלום", written: "סלום" }]);
+    expect(heardAsWritten("שלום לכם", "שלום וברכה")).toEqual([]);
+  });
+});
+
 describe("★ respond beside a real tool call is not the answer (2026-11-30, replay of Teva's turn: [respond, get_order] in one message)", () => {
   it("the tool runs, that respond is dropped, and the next respond is the answer", async () => {
     const both = { content: "", toolCalls: [
