@@ -6,10 +6,11 @@
  * assumptions, so the first real import settles them in one place.
  *
  *   POST /token/get {apiKey, apiSecret, userName} -> {access_token, expires_in}   3 hours, no refresh: ask again
- *   GET  /users/allusers                       the workspace's users (userName is their email)
+ *   GET  /users/allusers                       the workspace's users (UserName, capital U and N, is their email)
  *   GET  /tenants/gettags                      [{name, color, isDeleted}]
  *   GET  /cannedreplies/getall                 counted for the summary only (no quick-replies home in GOTCHA yet)
- *   GET  /tickets/list?since&until             at most one month per call, 100 per page, paging.next dies after 24h
+ *   GET  /tickets/list?since&until             at most one calendar month per call, 100 per page, paging.next dies
+ *                                              after 24h; 400 "Too many results. Please reduce the date range"
  *   GET  /tickets/get/{id}                     one ticket with its transactions (the messages and notes)
  *
  * Rate limits are per user and path (Tier 1: tickets/get 1 a minute, tickets/list 1 a minute and 3 an hour). Every
@@ -27,6 +28,7 @@ export type GlassixErrorCode =
   | "not_found"
   | "link_expired"
   | "unavailable"
+  | "too_many_results"
   | "bad_response";
 
 export class GlassixError extends Error {
@@ -79,7 +81,14 @@ export interface GlassixToken { value: string; expiresAt: number }
 
 type FetchLike = typeof fetch;
 
-export interface GlassixTicketPage { tickets: Array<Record<string, any>>; next: string | null }
+/** full: a page of 100 or more with no paging object at all (a bare array): what is past it cannot be read. */
+export interface GlassixTicketPage { tickets: Array<Record<string, any>>; next: string | null; full?: boolean }
+
+/**
+ * Glassix's 400s that a smaller window cures (get-tickets-list.md): too many tickets, or a window over one calendar
+ * month (a state saved before 2026-12-09 holds 30-day windows, and one across February is over it).
+ */
+const TOO_MANY = /too many results|reduce the date range|more than 1 month apart/i;
 
 export class GlassixClient {
   readonly baseUrl: string;
@@ -152,6 +161,10 @@ export class GlassixClient {
       if (res.status === 403) throw new GlassixError("no_api", 403);
       if (kind === "page" && (res.status === 400 || res.status === 404 || res.status === 410)) throw new GlassixError("link_expired", res.status);
       if (res.status === 404) throw new GlassixError("not_found", 404);
+      if (res.status === 400) {
+        const msg = await res.text().catch(() => "");
+        if (TOO_MANY.test(msg)) throw new GlassixError("too_many_results", 400);
+      }
       if (!res.ok) throw new GlassixError("unavailable", res.status);
       const body = await res.json().catch(() => undefined);
       if (body === undefined) throw new GlassixError("bad_response", res.status);
@@ -223,8 +236,18 @@ function asArray(body: any, key: string): Array<Record<string, any>> {
   return [];
 }
 
-function page(body: any): GlassixTicketPage {
-  const tickets = Array.isArray(body) ? body : Array.isArray(body?.tickets) ? body.tickets : [];
+/**
+ * A tickets/list page. The docs' example puts the tickets under an unnamed key ({"": [...], "paging": {"next": ...}});
+ * "tickets", a bare array, or the one array property of the object are read too. The last page has an empty paging.
+ */
+export function page(body: any): GlassixTicketPage {
+  let tickets: Array<Record<string, any>> = [];
+  if (Array.isArray(body)) tickets = body;
+  else if (body && typeof body === "object") {
+    const arr = Array.isArray(body.tickets) ? body.tickets : Array.isArray(body[""]) ? body[""] : Object.entries(body).find(([k, v]) => k !== "paging" && Array.isArray(v))?.[1];
+    tickets = Array.isArray(arr) ? arr : [];
+  }
   const next = body?.paging?.next ?? body?.paging?.nextPage ?? null;
-  return { tickets, next: typeof next === "string" && next ? next : null };
+  const hasPaging = !!body && !Array.isArray(body) && typeof body.paging === "object" && body.paging !== null;
+  return { tickets, next: typeof next === "string" && next ? next : null, ...(!hasPaging && tickets.length >= 100 ? { full: true } : {}) };
 }
