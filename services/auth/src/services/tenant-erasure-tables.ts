@@ -38,6 +38,8 @@ export const ERASED_EXPLICITLY = [
   "agentCustomerMemory",
   "agentLoopRun",
   "agentScore",
+  // The store's product copy and its embeddings (product_index, 2026-12): a business's catalogue, never kept.
+  "productIndex",
   "approvalRequest",
   "assistantThread",
   "businessActionPolicy",
