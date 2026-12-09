@@ -145,7 +145,13 @@ export const asksForPerson = (t: string) => ASKS_FOR_PERSON.test(String(t ?? "")
  * read here they turned "my order has not arrived" into "a damaged or broken item" with the stop-use line and a forced
  * hand-over, before the order or the courier was ever looked up (2026-11-30, prod replay, Teva).
  */
-const DAMAGE = /(?<![\u0590-\u05FF])(?:[וש]?(?:פגום|פגומה|פגומים|פגומות|שבור|שבורה|שבורים|שבורות|נשבר|נשברה|נשברו|סדוק|סדוקה|נסדק|קרוע|קרועה|נקרע|נקרעה|מפורק|מפורקת|מפורקים|מפורקות|התפרק|התפרקה|התפרקו|לא מחובר|לא מחוברת|לא מחוברים|לא מחוברות|התנתק|התנתקה|התנתקו|לא תקין|לא תקינה|לא עובד|לא עובדת|לא נדלק|חסר(?!\s+(?:במלאי|לכם|לך))|חסרה|חסרים|חסרות|הגיע הרוס|הגיעה הרוסה|הגיעו הרוסים|הגיע פגום|הגיעה פגומה)|נזק|הרוס|הרוסה)(?![\u0590-\u05FF])|\b(?:damaged|broken|torn|defective|cracked|came apart|missing (?:a |the )?(?:part|piece|item)|doesn'?t work|not working)\b/iu;
+const DAMAGE = /(?<![\u0590-\u05FF])(?:[וש]?(?:פגום|פגומה|פגומים|פגומות|שבור|שבורה|שבורים|שבורות|נשבר|נשברה|נשברו|סדוק|סדוקה|נסדק|קרוע|קרועה|נקרע|נקרעה|מפורק|מפורקת|מפורקים|מפורקות|התפרק|התפרקה|התפרקו|חסר(?!\s+(?:במלאי|לכם|לך))|חסרה|חסרים|חסרות|הגיע הרוס|הגיעה הרוסה|הגיעו הרוסים|הגיע פגום|הגיעה פגומה)|נזק|הרוס|הרוסה)(?![\u0590-\u05FF])|\b(?:damaged|broken|torn|defective|cracked|came apart|missing (?:a |the )?(?:part|piece|item))\b/iu;
+// "Does not work" (2026-12-09, prod Teva: "זה לא עובד לכן אני פונה" about the club login got the stop-use line and a
+// forced hand-over as "a damaged or broken item"): an item that does not work is damage, a website, a login, a code or
+// an app that does not work is not. Functional words count unless the message or the customer's last messages speak of
+// a digital thing.
+const DAMAGE_FUNCTIONAL = /(?<![\u0590-\u05FF])[וש]?(?:לא\s+מחובר(?:ת|ים|ות)?|התנתק(?:ה|ו)?|לא\s+תקינ?ה?|לא\s+עובד(?:ת|ים|ות)?|לא\s+נדלק(?:ת|ים)?)(?![\u0590-\u05FF])|\b(?:doesn'?t work|not working|stopped working)\b/iu;
+const DIGITAL_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:אתר|האתר|להתחבר|התחברות|מתחבר(?:ת|ים)?|התחברתי|כניסה|להיכנס|נכנס(?:ת)?|סיסמה|סיסמא|קוד|קופון|קישור|לינק|אפליקציה|אפליקציית|מועדון|הרשמה|להירשם|נרשמ(?:תי|ת)|משתמש|יוזר|עגלה|קופה|תשלום\s+באתר|מייל\s+אימות|אימות|SMS)(?![\u0590-\u05FF])|\b(?:website|site|log\s?in|sign\s?in|password|app|link|code|coupon|checkout|account|otp|verification)\b/iu;
 // A document, not an item (2026-12-02, Teva: "מסמך לא תקין" about an invoice got the stop-use line and a forced
 // hand-over as "a damaged or broken item"). A clause about a document, an invoice, a receipt or a bill is never the
 // item's damage; another clause of the same message still is ("הגיע שבור, וגם החשבונית לא תקינה").
@@ -153,7 +159,9 @@ const DOC_WORD = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:מסמך|מסמכי�
 const DOC_CLAUSES = /[.!?\n,;]+|\s+(?:אבל|וגם|ו?בנוסף)\s+|\s+(?:but|and also)\s+/iu;
 /** The message's clauses that are not about a document. */
 const itemClauses = (t: string) => String(t ?? "").split(DOC_CLAUSES).filter((c) => c && !DOC_WORD.test(c));
-export const damagedItem = (t: string) => itemClauses(t).some((c) => DAMAGE.test(c));
+export const damagedItem = (t: string, earlier: string[] = []) =>
+  itemClauses(t).some((c) => DAMAGE.test(c)) ||
+  (itemClauses(t).some((c) => DAMAGE_FUNCTIONAL.test(c)) && ![t, ...earlier.slice(-3)].some((m) => DIGITAL_WORD.test(String(m ?? ""))));
 /** Harm in what the customer wrote, outside clauses about a document ("החשבונית פגומה" is not harm). */
 const harmIn = (t: string) => itemClauses(t).some((c) => SAFETY.test(c));
 export const safetyCase = (inbound: string[], knowledge = "") => inbound.some((m) => harmIn(m)) || (!!knowledge && knowledgeHazard(itemClauses(inbound.at(-1) ?? "").join(". "), knowledge));
