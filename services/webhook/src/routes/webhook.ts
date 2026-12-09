@@ -743,7 +743,9 @@ async function handleStatusUpdate(tenantId: string, status: NormalizedStatusUpda
     // (131042 on delivery). The widget goes back to the WhatsApp link for a day.
     // Any other WhatsApp send that fails the same way marks its number too (outbound reads it, 2026-12-09).
     await paymentBlockFromStatus(tenantId, message, { mapped: mappedStatus, error: status.error as any }, new Date(), PAYMENT_SETTINGS, async () =>
-      (await prisma.conversation.findFirst({ where: { id: message.conversationId, tenantId, channel: "WHATSAPP" as any }, select: { channelAccountId: true } }))?.channelAccountId ?? null,
+      message.conversationId
+        ? (await prisma.conversation.findFirst({ where: { id: message.conversationId, tenantId, channel: "WHATSAPP" as any }, select: { channelAccountId: true } }))?.channelAccountId ?? null
+        : null,
     ).catch(() => false);
     // Mirror onto ScheduledMessage so its UI reflects the real outcome
     // instead of the optimistic SENT the scheduled worker set earlier.
