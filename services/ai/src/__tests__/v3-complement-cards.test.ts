@@ -70,3 +70,25 @@ describe("★ dev 390px 2026-12-09: the noun before the collection still gets it
     expect(pick.named).toEqual([]);
   });
 });
+
+describe("★ dev ddbb058e8 2026-12-09: three complement turns after the shirt was added to the cart", () => {
+  const titles = ["Second Skin חולצה ארוכה", "Second Skin חזיית משולשים", "Second Skin שורט", "Second Skin גופייה כתפיות מתכווננות", "Brush גופייה עם מחשוף מרובע", "Brush טייץ", "Lisse טייץ V", "Lisse טופ כיווצים"];
+  const p = titles.map((t, i) => ({ ref: String(i + 1), title: t }));
+  const shirt = p[0];
+  const cards = (reply: string) => complementRefs(pickCards({ reply, shown: p, claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "מה מתאים לזה?" }).refs, shirt, p).refs.map((r) => p.find((x) => x.ref === r.productId)!.title);
+  it("v3a turn 1 (cmxg73r0): the bra only, never the shirt", () => {
+    expect(cards("לחולצה הארוכה Second Skin מתאימה חזיית המשולשים מאותו בד, למראה אחיד ורך 🤍")).toEqual(["Second Skin חזיית משולשים"]);
+  });
+  it("v3b (cmxg75mk): the bra and the Second Skin tank; not the shirt, not Brush by 'גופייה עם'", () => {
+    expect(cards("לחולצה הארוכה יתאימו פריטים אחרים מאותו בד Second Skin: חזיית המשולשים למראה עדין, או הגופייה עם הכתפיות המתכווננות. שתיהן רכות ונעימות, ומשלימות את הלוק בלי להוסיף עוד חולצה."))
+      .toEqual(["Second Skin חזיית משולשים", "Second Skin גופייה כתפיות מתכווננות"]);
+  });
+  it("v3a turn 2 (cmxg77ix): the tank and the bra, never the shirt", () => {
+    expect(cards("לחולצה הארוכה השקופה יתאימו פריטים מאותו בד מתחתיה: גופיית Second Skin לכתפיות עדינות, או חזיית המשולשים למראה מינימלי.").sort())
+      .toEqual(["Second Skin גופייה כתפיות מתכווננות", "Second Skin חזיית משולשים"].sort());
+  });
+  it("two different products of one kind named in one clause both stay", () => {
+    const n = pickCards({ reply: "יש את Astra טייץ סיליקון או Oasis טייץ קלאסי.", shown: [{ ref: "a", title: "Astra טייץ סיליקון" }, { ref: "b", title: "Oasis טייץ קלאסי" }, { ref: "c", title: "Astra גופייה" }, { ref: "d", title: "Oasis גופייה" }], claims: [], sources: new Map(), hosts: new Set(), catalogue: null, focus: null, incoming: "" }).named;
+    expect(n).toEqual(["Astra טייץ סיליקון", "Oasis טייץ קלאסי"]);
+  });
+});

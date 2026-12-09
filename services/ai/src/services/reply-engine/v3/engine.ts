@@ -1169,7 +1169,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // read from the question it answers.
   const lastOut = String((history as any[]).filter((m) => m.direction === "OUTBOUND").at(-1)?.body ?? "");
   // The bot's own last line (not a person's: an email sender or the business app), for the repeat guard.
-  const botLines = (history as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@") && (m.metadata as any)?.source !== "whatsapp_business_app").map((m) => String(m.body ?? ""));
+  // Not the add-to-cart cross-sell either (2026-12-09, dev: "עוד מוצרים שיכולים להתאים לך:" and its card were read as
+  // the last reply, so the shorts it offered became the product in play and "מה מתאים לזה?" was about them, not the
+  // shirt just added). Its line and card are the system's, marked crossSell / complementaryFor.
+  const crossSellMsg = (m: any) => !!(m?.metadata as any)?.crossSell || !!(m?.metadata as any)?.complementaryFor;
+  const botLines = (history as any[]).filter((m) => m.direction === "OUTBOUND" && !String(m.senderName ?? "").includes("@") && (m.metadata as any)?.source !== "whatsapp_business_app" && !crossSellMsg(m)).map((m) => String(m.body ?? ""));
   const lastBotLine = botLines.at(-1) ?? "";
   // The bot's last few lines, for the same point said again (repeatsRecent).
   const recentBotLines = botLines.slice(-3);
@@ -2748,8 +2752,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     // "What goes with it" (the ask, or the turn read complementary products): the anchor in focus and its kind get no
     // card (card task b, 2026-12-09). The anchor is the focus product by id, never a name the reply wrote.
     const complementTurn = COMPLEMENT_ASK.test(incoming) || records.some((r) => r.tool === "woocommerce.complementary_products");
-    if (complementTurn && pf.focus) {
-      const c = complementRefs(pick.refs, pf.focus, [...pf.shown, ...(catalogue ?? [])]);
+    // The anchor: the product read in focus, else the product in play by id (the prefetch need not read it; 2026-12-09,
+    // dev: three turns carded the shirt they complemented, no focus read).
+    const anchor: ShownProduct | null = pf.focus ?? (focusRef && focusTitle ? { ref: focusRef, title: focusTitle } : null);
+    if (complementTurn && anchor) {
+      const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);
       if (c.dropped.length) { pick.refs = c.refs; (trace as any).complementDropped = c.dropped; }
     }
     // What it chose from: the search hits and the held catalogue, and the products it named.
