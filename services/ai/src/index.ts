@@ -4,6 +4,7 @@ import internalVoiceLearnRoutes from "./routes/internal-voice-learn";
 import internalRelevanceRoutes from "./routes/internal-relevance";
 import aiAssistRoutes from "./routes/ai-assist";
 import knowledgeRoutes from "./routes/knowledge";
+import cannedRepliesRoutes from "./routes/canned-replies";
 import productsIndexRoutes from "./routes/products-index";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
@@ -210,6 +211,7 @@ app.use("/api/historical-imports/glassix", glassixImportRoutes);
 app.use("/api/historical-imports", historicalImportRoutes);
 // Daily learning from the team's own replies (item 2): reads, undo, the switch.
 app.use("/api/learning", learningRoutes);
+app.use("/api/canned-replies", cannedRepliesRoutes);
 app.use("/api/customer-snapshot", customerSnapshotRoutes);
 app.use("/api/crm", crmAutoLinkRoutes);
 app.use("/api/customer-summary", customerSummaryRoutes);

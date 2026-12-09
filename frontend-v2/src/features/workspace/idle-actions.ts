@@ -13,7 +13,7 @@ import {
   type BotIdleGroupKey,
   type BotIdleGroupWrite,
 } from '@/api/contracts/bot-idle-automation';
-import { IDLE_DELAY_MAX_MINUTES } from '@/api/contracts/idle-automation';
+import { IDLE_DELAY_MAX_MINUTES, type CloseMessages } from '@/api/contracts/idle-automation';
 import { workspaceEndpoints } from '@/api/endpoints/registry';
 import { logger } from '@/observability/logger';
 
@@ -26,6 +26,11 @@ export interface IdleWrite {
   readonly autoCloseDelayMinutes: number;
   /** Empty: the conversation closes without a message. */
   readonly autoCloseMessage: string;
+  /** Which of the two go out; the close happens either way (night item 3). */
+  readonly closeMessages: CloseMessages;
+  /** The survey a person may send when closing by hand. On needs words. */
+  readonly surveyEnabled: boolean;
+  readonly surveyMessage: string;
 }
 
 export type IdleWriteResult =
@@ -49,7 +54,9 @@ export async function saveIdleAutomation(write: IdleWrite): Promise<IdleWriteRes
     !delayOk(write.autoCloseDelayMinutes) ||
     write.reminderMessage.length > 1000 ||
     write.autoCloseMessage.length > 1000 ||
-    (write.reminderEnabled && write.reminderMessage.trim() === '')
+    write.surveyMessage.length > 1000 ||
+    (write.reminderEnabled && write.reminderMessage.trim() === '') ||
+    (write.surveyEnabled && write.surveyMessage.trim() === '')
   ) {
     return { ok: false, reason: 'invalid' };
   }
@@ -63,6 +70,9 @@ export async function saveIdleAutomation(write: IdleWrite): Promise<IdleWriteRes
         autoCloseEnabled: write.autoCloseEnabled,
         autoCloseDelayMinutes: write.autoCloseDelayMinutes,
         autoCloseMessage: write.autoCloseMessage.trim(),
+        closeMessages: write.closeMessages,
+        surveyEnabled: write.surveyEnabled,
+        surveyMessage: write.surveyMessage.trim(),
       },
       payload: z.unknown(),
     });
@@ -84,16 +94,21 @@ export async function saveIdleAutomation(write: IdleWrite): Promise<IdleWriteRes
  */
 export async function saveBotIdleAutomation(
   groups: Partial<Record<BotIdleGroupKey, BotIdleGroupWrite>>,
+  /** Given only when the owner changed it: the same choice as the person-held route's. */
+  closeMessages?: CloseMessages,
 ): Promise<IdleWriteResult> {
   const given = BOT_IDLE_GROUPS.filter((key) => groups[key]);
-  if (given.length === 0) return { ok: false, reason: 'invalid' };
+  if (given.length === 0 && closeMessages === undefined) return { ok: false, reason: 'invalid' };
   if (given.some((key) => botIdleGroupProblem(groups[key]!) !== null)) {
     return { ok: false, reason: 'invalid' };
   }
   try {
     await serverApi().put({
       endpoint: workspaceEndpoints.botIdleAutomation(),
-      body: botIdleBody(groups),
+      body: {
+        ...botIdleBody(groups),
+        ...(closeMessages === undefined ? {} : { closeMessages }),
+      },
       payload: z.unknown(),
     });
   } catch (cause) {

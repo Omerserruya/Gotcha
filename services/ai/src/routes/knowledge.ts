@@ -48,6 +48,8 @@ router.get("/", async (req: Request, res: Response) => {
       where: { tenantId: req.tenantId! },
       include: {
         documents: {
+          // Canned replies have their own screen (routes/canned-replies.ts); their documents are not listed here.
+          where: { sourceType: { not: "canned_reply" } },
           // `metadata` and `sourceUrl` are selected because the Knowledge
           // Manager renders provenance (where this came from, when it was last
           // refreshed, whether a human edited it) and the re-scan reconciler
@@ -111,6 +113,7 @@ router.get("/search", async (req: Request, res: Response) => {
     const rows = await prisma.knowledgeDocument.findMany({
       where: {
         tenantId: req.tenantId!,
+        sourceType: { not: "canned_reply" },
         OR: [{ title: { contains: q, mode: "insensitive" } }, { content: { contains: q, mode: "insensitive" } }],
       },
       select: { id: true, knowledgeBaseId: true, title: true, content: true, updatedAt: true, knowledgeBase: { select: { name: true } } },

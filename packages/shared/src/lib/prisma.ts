@@ -24,6 +24,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   // column (see schema.prisma). Isolation is transitive via broadcastId →
   // Broadcast.tenantId, enforced by every caller filtering on broadcastId.
   "BusinessPolicy",
+  "CannedReply",
   "ChannelAccount",
   "ChatbotFlow",
   "Contact",

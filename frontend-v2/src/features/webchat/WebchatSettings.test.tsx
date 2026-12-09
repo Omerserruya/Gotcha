@@ -459,6 +459,19 @@ describe('★★ no Save button: a change is saved after a pause, the last one w
   });
 });
 
+describe('★★ night item 5 - the cart nudge switch on Behaviour (Omer, 09.12)', () => {
+  it('★ off by default, with the stores it works on; on is saved', async () => {
+    show('behaviour');
+    const row = screen.getByTestId('webchat-cart-nudge');
+    expect(row).toHaveTextContent('A message when something is added to the cart');
+    expect(row).toHaveTextContent('Shopify and WooCommerce stores only.');
+    expect(screen.getByTestId('webchat-cart-nudge-switch')).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('webchat-cart-nudge-switch'));
+    await pause();
+    expect(sentAt().ux.cartNudge).toEqual({ enabled: true });
+  });
+});
+
 describe('★★ continue on WhatsApp is back on the widget screen (Omer, 09.12)', () => {
   const stored = (over: Record<string, unknown> = {}): WebchatConfig =>
     webchatSettingsSchema.parse({

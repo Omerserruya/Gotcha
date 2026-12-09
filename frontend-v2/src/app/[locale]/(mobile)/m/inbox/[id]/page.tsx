@@ -1,7 +1,13 @@
 import { getLocale, getTranslations } from 'next-intl/server';
 import { Suspense } from 'react';
 
-import { aiCarries, channelAccountName, channelName, openReadState } from '@/api/contracts/inbox';
+import {
+  aiCarries,
+  channelAccountName,
+  channelName,
+  isImported,
+  openReadState,
+} from '@/api/contracts/inbox';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
 import { Composer } from '@/features/inbox/Composer';
@@ -128,17 +134,20 @@ export default async function Page({
           </span>
         }
         actions={
-          <MobileThreadVerbs
-            conversationId={open.id}
-            mine={mine}
-            handedOver={open.isHandedOver}
-            hasAiEmployee={open.assignedAiAgentId !== null}
-            greeting={data.greeting}
-            colleagues={data.colleagues}
-            resolved={resolved}
-            websiteHref={`/${locale}/inbox?c=${encodeURIComponent(open.id)}`}
-            customerHref={`/m/inbox/${encodeURIComponent(open.id)}/customer`}
-          />
+          /* Imported history: its verbs are not its (they 404; night item 2). */
+          isImported(open) ? null : (
+            <MobileThreadVerbs
+              conversationId={open.id}
+              mine={mine}
+              handedOver={open.isHandedOver}
+              hasAiEmployee={open.assignedAiAgentId !== null}
+              greeting={data.greeting}
+              colleagues={data.colleagues}
+              resolved={resolved}
+              websiteHref={`/${locale}/inbox?c=${encodeURIComponent(open.id)}`}
+              customerHref={`/m/inbox/${encodeURIComponent(open.id)}/customer`}
+            />
+          )
         }
       />
       <div className={styles.thread}>
@@ -179,6 +188,7 @@ export default async function Page({
             replyWindow={open.replyWindow}
             customerName={open.customerName}
             resolved={resolved}
+            imported={isImported(open)}
             variant="phone"
           />
         </div>

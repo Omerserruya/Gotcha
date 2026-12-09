@@ -48,7 +48,7 @@ import { relevanceOverride, relevanceTag } from '@/features/inbox/relevance';
 import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { StreamSkeleton } from '@/features/inbox/Skeletons';
 import { RailUnreadCounts } from '@/shell/rail-counts';
-import { channelAccountName, channelName, openReadState } from '@/api/contracts/inbox';
+import { channelAccountName, channelName, isImported, openReadState } from '@/api/contracts/inbox';
 import { SkeletonBubbles, SkeletonCards } from '@/design-system/primitives/skeleton/Skeleton';
 
 /**
@@ -382,27 +382,30 @@ export function inboxBody(screen: InboxScreen, words: InboxWords) {
                 }
               />
 
-              <ConversationVerbs
-                conversationId={data.open.id}
-                meKnown={data.meId !== null}
-                mine={data.meId !== null && data.open.assignedAgentId === data.meId}
-                handedOver={data.open.isHandedOver}
-                /*
-                 * Two-state rather than three, and only because it was
-                 * checked: the list route puts no `select` on the conversation,
-                 * so `assignedAiAgentId` is genuinely on the wire and `null`
-                 * means no AI employee rather than "not sent".
-                 */
-                hasAiEmployee={data.open.assignedAiAgentId !== null}
-                greeting={data.greeting}
-                colleagues={data.colleagues}
-                /*
-                 * ⚠ `CLOSED` is the only status that means resolved. `OPEN`
-                 *   and `WAITING` are both live - and `WAITING` most of all,
-                 *   since somebody is waiting for a reply.
-                 */
-                resolved={data.open.status === 'CLOSED'}
-              />
+              {/* Imported history: claim, reopen and hand-over are not its (they 404; night item 2). */}
+              {isImported(data.open) ? null : (
+                <ConversationVerbs
+                  conversationId={data.open.id}
+                  meKnown={data.meId !== null}
+                  mine={data.meId !== null && data.open.assignedAgentId === data.meId}
+                  handedOver={data.open.isHandedOver}
+                  /*
+                   * Two-state rather than three, and only because it was
+                   * checked: the list route puts no `select` on the conversation,
+                   * so `assignedAiAgentId` is genuinely on the wire and `null`
+                   * means no AI employee rather than "not sent".
+                   */
+                  hasAiEmployee={data.open.assignedAiAgentId !== null}
+                  greeting={data.greeting}
+                  colleagues={data.colleagues}
+                  /*
+                   * ⚠ `CLOSED` is the only status that means resolved. `OPEN`
+                   *   and `WAITING` are both live - and `WAITING` most of all,
+                   *   since somebody is waiting for a reply.
+                   */
+                  resolved={data.open.status === 'CLOSED'}
+                />
+              )}
               {/* What it is, and the one-click override (`INBOX_RELEVANCE`). */}
               {relevance ? (
                 <RelevanceControl
@@ -483,6 +486,8 @@ export function inboxBody(screen: InboxScreen, words: InboxWords) {
                   replyWindow={data.open.replyWindow}
                   customerName={data.open.customerName}
                   resolved={data.open.status === 'CLOSED'}
+                  /* Imported history replies through the live conversation (night item 2). */
+                  imported={isImported(data.open)}
                 />
               </>
             )}

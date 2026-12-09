@@ -411,6 +411,10 @@ describe("e23: promotions", () => {
 // ── urban-e24 ────────────────────────────────────────────────────────────────
 import { groundedAmounts, ungroundedPrices, echoOpener, OFFER_SHOW_BOTH, GIFT_WITH_BUDGET } from "../services/reply-style-check.service";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 describe("e24: a price is grounded only by an amount stated as money", () => {
   const grounding = `❌ "ראיתי את המיקום ששלחת, אילת (29.5577, 34.9519)". משלוח רגיל עולה 25 ש״ח, ובהזמנות מעל 299 ש״ח הוא חינם. {"price":"799","regular_price":"899"} הלקוח: מתנה עד 300`;
   it("₪29 for shipping is made up: 29 is only a coordinate there", () => {

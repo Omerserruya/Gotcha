@@ -29,7 +29,7 @@
  */
 import { soundFold, withFold } from "./sound-alike";
 import { createHash } from "crypto";
-import { prisma } from "@chatcenter/shared";
+import { prisma, readDurableSetting, writeDurableSetting } from "@chatcenter/shared";
 import { generateEmbeddings, generateResponse, getMicroModel } from "./ai.service";
 import { productDoc } from "./catalog-semantic.service";
 
@@ -250,10 +250,18 @@ const defaultRewrite: Rewrite = async (tenantId, ask, vocabulary) => {
   return Array.isArray(parsed?.terms) ? parsed.terms.map((t: unknown) => String(t ?? "")) : [];
 };
 
-let deps: { db: IndexDb; embed: Embed; rewrite: Rewrite } = { db: prismaIndexDb, embed: defaultEmbed, rewrite: defaultRewrite };
+/** Where the time of a store's last complete sync is kept (a durable setting per tenant). */
+export interface CompleteMarks { read(tenantId: string, key: string): Promise<string | null>; write(tenantId: string, key: string, value: string): Promise<void> }
+const durableMarks: CompleteMarks = {
+  read: (tenantId, key) => readDurableSetting(tenantId, key),
+  write: async (tenantId, key, value) => { await writeDurableSetting(tenantId, key, value, "product-index"); },
+};
+
+let deps: { db: IndexDb; embed: Embed; rewrite: Rewrite; marks: CompleteMarks } = { db: prismaIndexDb, embed: defaultEmbed, rewrite: defaultRewrite, marks: durableMarks };
 /** Test seam: swap the storage, the embedding model and the rewrite. Call with no argument to restore. */
-export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed; rewrite: Rewrite }>): void {
-  deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed, rewrite: d?.rewrite ?? defaultRewrite };
+export function _setProductIndexDeps(d?: Partial<{ db: IndexDb; embed: Embed; rewrite: Rewrite; marks: CompleteMarks }>): void {
+  deps = { db: d?.db ?? prismaIndexDb, embed: d?.embed ?? defaultEmbed, rewrite: d?.rewrite ?? defaultRewrite, marks: d?.marks ?? durableMarks };
+  completeMemo.clear();
   rowsCache.clear();
   rowsPending.clear();
   queries.clear();
@@ -1035,6 +1043,9 @@ export async function syncProductIndex(opts: { tenantId: string; storeKey: strin
   if (opts.complete) {
     const gone = [...existing.keys()].filter((id) => !seen.has(id));
     res.removed = await deps.db.remove(tenantId, storeKey, gone);
+    // The copy is complete now only when every product of the listing was written (an embedding that failed leaves
+    // a product out) and the copy columns exist.
+    if (withCopy && res.embedded === todo.length) await markCopyComplete(tenantId, storeKey).catch(() => undefined);
   }
   res.total = seen.size;
   // A store in use is read again now, off the turn, so its next search does not pay the reload.
@@ -1134,6 +1145,37 @@ export function copyFreshMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 const iso = (d: Date | string | null | undefined): string | null => (d == null ? null : d instanceof Date ? d.toISOString() : String(d));
+
+// ─── A complete, fresh copy (2026-12-09) ─────────────────────
+//
+// A turn's product prefetch stops at the copy when the copy holds the WHOLE store and is fresh: a product it does not
+// find is not in the store, so the live search chain (category check, searches, a full page) would only cost the turn
+// its wait (Smoovee, prod 2026-12-09: a copy miss went on to 9.4 s of store reads, over the 8 s cap). The model's own
+// search still reads the store. "Whole" = the last complete sync wrote every product; "fresh" = within copyFreshMs.
+
+const COMPLETE_MEMO_MS = 60_000;
+const completeMemo = new Map<string, { at: number; value: string | null }>();
+const completeKey = (storeKey: string) => `productCopyComplete:${createHash("sha1").update(storeKey).digest("hex").slice(0, 16)}`;
+
+/** Record that the store's copy was just written in full. */
+export async function markCopyComplete(tenantId: string, storeKey: string, at = new Date()): Promise<void> {
+  const value = at.toISOString();
+  await deps.marks.write(tenantId, completeKey(storeKey), value);
+  completeMemo.set(rk(tenantId, storeKey), { at: Date.now(), value });
+}
+
+/** Is the copy the whole store, synced within copyFreshMs? Unreadable: no (the live path stays). */
+export async function copyCompleteAndFresh(tenantId: string, storeKey: string, now = Date.now()): Promise<boolean> {
+  const k = rk(tenantId, storeKey);
+  let hit = completeMemo.get(k);
+  if (!hit || Date.now() - hit.at > COMPLETE_MEMO_MS) {
+    const value = await deps.marks.read(tenantId, completeKey(storeKey)).catch(() => null);
+    hit = { at: Date.now(), value };
+    completeMemo.set(k, hit);
+  }
+  const at = Date.parse(String(hit.value ?? ""));
+  return Number.isFinite(at) && now - at <= copyFreshMs();
+}
 
 /** A row the copy can answer for: the copy was written, and confirmed within copyFreshMs. */
 export function copyIsFresh(row: Pick<IndexRow, "copyHash" | "refreshedAt">, now = Date.now()): boolean {

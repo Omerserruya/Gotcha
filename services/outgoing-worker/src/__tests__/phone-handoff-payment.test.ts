@@ -1,7 +1,7 @@
 /**
  * W2 (2026-11-22): the "leave your number" template sent from the business's WABA fails with Meta
  * 131042 (the WABA cannot pay): the number's payment block is recorded, so the widget offers the
- * WhatsApp link instead for a day. Any other failure, or any other message, records nothing.
+ * WhatsApp link instead for a day. Since 2026-12-09 any WhatsApp send's 131042 counts; any other failure records nothing.
  * Meta is never reached: the adapter is a double.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -59,14 +59,17 @@ describe("the payment signal at send time", () => {
     const logged = (console.warn as any).mock.calls.map((c: any[]) => c.join(" ")).join("\n");
     expect(logged).not.toContain("972541234567");
   });
-  it("another error, a sent template, or another message's 131042: nothing recorded", async () => {
+  it("another error or a sent template: nothing recorded", async () => {
     H.fail = Object.assign(new Error("other"), { code: 131026 });
     await processOutgoingMessage(job()).catch(() => undefined);
     H.fail = null;
     await processOutgoingMessage(job()).catch(() => undefined);
+    expect(H.settings.has(KEY)).toBe(false);
+  });
+  it("2026-12-09: any other WhatsApp send's 131042 marks the number too (outbound reads it)", async () => {
     H.fail = Object.assign(new Error("pay"), { code: 131042 });
     H.meta = { source: "broadcast" };
     await processOutgoingMessage(job()).catch(() => undefined);
-    expect(H.settings.has(KEY)).toBe(false);
+    expect(JSON.parse(H.settings.get(KEY)!)).toMatchObject({ code: 131042, phase: "send" });
   });
 });

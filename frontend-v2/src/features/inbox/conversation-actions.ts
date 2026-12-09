@@ -261,6 +261,82 @@ export async function closeConversation(conversationId: string): Promise<VerbRes
   }
 }
 
+/** What became of the survey a close was asked to send (Backend, night item 3b). */
+export type SurveyOutcome = 'queued' | 'window_closed' | 'not_configured' | 'no_channel';
+
+export type SurveyCloseResult =
+  { readonly ok: true; readonly survey: SurveyOutcome } | Extract<VerbResult, { ok: false }>;
+
+const surveyCloseSchema = z.object({
+  data: z
+    .object({
+      surveySent: z.boolean().catch(false),
+      surveySkipped: z
+        .enum(['window_closed', 'not_configured', 'no_channel'])
+        .optional()
+        .catch(undefined),
+    })
+    .catch({ surveySent: false, surveySkipped: undefined }),
+});
+
+/**
+ * Resolve, and send the owner's satisfaction survey. The close happens either
+ * way; the survey only inside the reply window and only if it has words.
+ *
+ * ⚠⚠ THIS SENDS A REAL MESSAGE TO A REAL CUSTOMER. Only a person's press on
+ *    "Close and send a survey" calls it; tests mock this module.
+ */
+export async function closeConversationWithSurvey(
+  conversationId: string,
+): Promise<SurveyCloseResult> {
+  try {
+    const answer = await serverApi().post({
+      endpoint: inboxEndpoints.close(conversationId),
+      body: { sendSurvey: true },
+      payload: surveyCloseSchema,
+      raw: true,
+    });
+    refresh();
+    const { surveySent, surveySkipped } = answer.data;
+    /*
+     * ★ Not sent and no reason given is not "queued": the screen says only
+     *   what the route said. An unknown skip reads as "no survey text".
+     */
+    return {
+      ok: true,
+      // A reason we do not know (or none) is "no survey text", never "queued".
+      survey: surveySent
+        ? 'queued'
+        : surveySkipped === 'window_closed' || surveySkipped === 'no_channel'
+          ? surveySkipped
+          : 'not_configured',
+    };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    if (isApiError(cause) && cause.status === 404) return { ok: false, reason: 'not_found' };
+    logger.warn('inbox.close_survey_failed', { cause });
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+/**
+ * Does this workspace offer a survey on a manual close? `false` when unread:
+ * an option that might send nothing is worse than a missing one.
+ */
+export async function readCloseSurvey(): Promise<boolean> {
+  try {
+    const answer = await serverApi().get({
+      endpoint: inboxEndpoints.closeSurvey(),
+      payload: z.object({ enabled: z.boolean().catch(false) }),
+    });
+    return answer.enabled;
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.debug?.('inbox.close_survey_unread', { cause });
+    return false;
+  }
+}
+
 /**
  * Delete a conversation and its messages - the queue menu's last item.
  *

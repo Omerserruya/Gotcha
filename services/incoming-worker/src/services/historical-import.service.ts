@@ -654,6 +654,7 @@ async function ingestChunk(args: {
     const timestamps = customerMessages
       .map((m) => new Date(m.timestamp).getTime())
       .filter((t) => Number.isFinite(t) && t > 0);
+    if (timestamps.length) await dateHistoricalConversation(tenantId, conversation.id, new Date(Math.max(...timestamps)));
     await upsertHistoricalCustomer({
       importId,
       tenantId,
@@ -666,6 +667,18 @@ async function ingestChunk(args: {
   }
 
   return result;
+}
+
+/**
+ * An imported conversation is dated by its last message (2026-12-09): lastMessageAt is the inbox's sort key and
+ * closedAt is when it ended. Without them the whole import sat undated at the end of Resolved, "closed" on the day of
+ * the import. Chunks arrive out of order, so a date only ever moves forward. Imported rows only.
+ */
+export async function dateHistoricalConversation(tenantId: string, conversationId: string, lastAt: Date): Promise<void> {
+  await prisma.conversation.updateMany({
+    where: { id: conversationId, tenantId, origin: "HISTORICAL_IMPORT", OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: lastAt } }] },
+    data: { lastMessageAt: lastAt, closedAt: lastAt },
+  });
 }
 
 /**

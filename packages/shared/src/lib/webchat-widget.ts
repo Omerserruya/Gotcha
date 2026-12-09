@@ -412,5 +412,7 @@ function publicUx(ux: ShopifyChatUx) {
     behavior: ux.behavior,
     kind: ux.kind,
     look: ux.kind === "whatsapp" ? "whatsapp" : ux.look,
+    // The add-to-cart nudge's switch (2026-12-09); the widget detects the add itself.
+    cartNudge: { enabled: ux.cartNudge?.enabled === true },
   };
 }

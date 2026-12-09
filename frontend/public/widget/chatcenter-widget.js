@@ -111,6 +111,8 @@
     return new Promise(function (resolve, reject) {
       if (ready()) return resolve();
       var s = document.createElement("script");
+      // Our files are UTF-8; a page still in windows-1255 would read them as that without this.
+      s.charset = "utf-8";
       s.src = API + "/widget/" + name;
       s.async = true;
       s.onload = resolve;

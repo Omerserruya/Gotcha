@@ -1354,7 +1354,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const query = (aboutFocus && focusTitle ? focusTitle : focusRead ? productText : [productText, focus].filter(Boolean).join(" ")).slice(0, 400);
   const pdeps: PrefetchDeps = {
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
-    products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
+    // purpose "prefetch": a complete, fresh product copy that finds nothing ends the read (woocommerce adapter).
+    products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", purpose: "prefetch",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
       args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, spokenOnly(incoming)) : { query: q, first: 6 } }) : null,
     // The product in play, and its variations when it has them (prefetch.ts withVariations): a question about its

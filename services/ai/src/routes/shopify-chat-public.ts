@@ -1150,6 +1150,9 @@ const ALLOWED_EVENTS = new Set([
   "product_clicked",
   "variant_selected",
   "add_to_cart_attempted",
+  // The add-to-cart nudge (2026-12-09): shown, and tapped. Only pageType and productId are kept, as for every event.
+  "cart_nudge_shown",
+  "cart_nudge_tapped",
 ]);
 
 router.post("/events", eventLimiter, async (req: Request, res: Response) => {

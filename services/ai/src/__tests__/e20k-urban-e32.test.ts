@@ -19,6 +19,10 @@ import Woo, { rankByTitleWords } from "../services/connectors/woocommerce.adapte
 import { carriedColour } from "../services/woo-chat-turn.service";
 import { takeShowLine, finalTextIssues, polishReply, askedColours } from "../services/reply-style-check.service";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 describe("U4 T2: SHOW inline", () => {
   const MODEL = "נשמע — יש אופציה מתאימה בצעיפים שכנראה תאהב. SHOW: PRODUCT_1";
   it("is taken wherever it is, with its keys", () => {

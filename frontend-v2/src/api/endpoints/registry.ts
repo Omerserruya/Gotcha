@@ -2010,6 +2010,18 @@ export const inboxEndpoints = {
     endpoint('/api/conversations/{conversationId}', { conversationId }),
   messages: (conversationId: string) =>
     endpoint('/api/conversations/{conversationId}/messages', { conversationId }),
+  /**
+   * Night item 2 (Backend, fix/imported-resolved-1209): replying from IMPORTED WhatsApp history,
+   * keyed by the imported conversation (most have no contact). `importedReach` → `{ data:
+   * ReachOption }`; 409 CHANNEL_ACCOUNT_GONE when its number was removed.
+   *
+   * ⚠⚠ `importedReply` SENDS A REAL MESSAGE TO A REAL PERSON, through the customer's live
+   *    conversation on the same number. Only a person's press; tests mock it.
+   */
+  importedReach: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reach', { conversationId }),
+  importedReply: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reply', { conversationId }),
 
   /**
    * The AI's suggested replies for one conversation.
@@ -2327,6 +2339,12 @@ export const inboxEndpoints = {
    * ask", which is its own sentence.
    */
   autoGreeting: () => endpoint('/api/agents/settings/auto-greeting'),
+  /**
+   * Whether the owner offers a satisfaction survey on a manual close (night
+   * item 3b, Backend 2026-12-09): `{ data: { enabled } }`, readable by agents.
+   * The survey's text stays on the owner's idle-automation route.
+   */
+  closeSurvey: () => endpoint('/api/agents/settings/close-survey'),
 
   /**
    * ⚠⚠ `POST /:id/release` EXISTS AND IS DELIBERATELY NOT LISTED ABOVE.

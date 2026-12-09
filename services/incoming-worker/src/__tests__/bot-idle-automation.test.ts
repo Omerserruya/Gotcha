@@ -378,6 +378,26 @@ describe("default on: a business with no row (2026-11-19, Omer: conversations ne
     expect(sent("wa")).toEqual([]);
   });
 
+  it("★ closing_only (2026-12-09): no reminder; the close text after both delays", async () => {
+    H.config = { ...ROW, closeMessages: "closing_only" };
+    H.convs = [conv("web")];
+    msg("web", "OUTBOUND", 10.5);
+    expect(await botIdleForTenant("T")).toEqual({ reminders: 0, closes: 0 });
+    for (const m of H.msgs) m.createdAt = ago(20.5 * MIN);
+    expect(await botIdleForTenant("T")).toEqual({ reminders: 0, closes: 1 });
+    expect(sent("web")).toEqual([B]);
+    expect(byId("web").status).toBe("CLOSED");
+  });
+
+  it("★ none (2026-12-09): closed after both delays with no message at all", async () => {
+    H.config = { ...ROW, closeMessages: "none" };
+    H.convs = [conv("web")];
+    msg("web", "OUTBOUND", 20.5);
+    expect(await botIdleForTenant("T")).toEqual({ reminders: 0, closes: 1 });
+    expect(sent("web")).toEqual([]);
+    expect(byId("web").status).toBe("CLOSED");
+  });
+
   it("★ old backlog: switching the default on reminds and closes nothing that fell due long ago", async () => {
     defaultOn();
     H.convs = [

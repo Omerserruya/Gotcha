@@ -45,7 +45,20 @@ describe('★★ S3 - who may see follow-up and auto-close', () => {
       autoCloseEnabled: false,
       autoCloseDelayMinutes: 1440,
       autoCloseMessage: null,
+      closeMessages: 'both',
+      surveyEnabled: false,
+      surveyMessage: null,
     });
+  });
+
+  it('★ closeMessages: the three the route writes; anything else is "both", as before it existed', () => {
+    for (const mode of ['both', 'closing_only', 'none'] as const) {
+      expect(idleAutomationSchema.parse({ closeMessages: mode }).closeMessages).toBe(mode);
+    }
+    expect(idleAutomationSchema.parse({ closeMessages: 'silent' }).closeMessages).toBe('both');
+    expect(
+      idleAutomationSchema.parse({ surveyEnabled: true, surveyMessage: 'How did we do?' }),
+    ).toMatchObject({ surveyEnabled: true, surveyMessage: 'How did we do?' });
   });
 
   it('★★ a 403 is "not yours", not logged', async () => {

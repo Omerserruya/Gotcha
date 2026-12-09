@@ -27,23 +27,34 @@ import styles from './Inbox.module.css';
 export function TemplatePicker({
   conversationId,
   customerName,
+  templates,
+  send: sendWith = sendTemplate,
   onQueued,
   onClose,
 }: {
   readonly conversationId: string;
   readonly customerName: string | null;
+  /**
+   * Imported history (night item 2): the list its reach already read, and its own send.
+   * Absent: the conversation's list and send.
+   */
+  readonly templates?: readonly ReplyTemplate[];
+  readonly send?: typeof sendTemplate;
   readonly onQueued: () => void;
   readonly onClose: () => void;
 }) {
   const t = useTranslations('inbox.composer');
   const [attempt, setAttempt] = useState(0);
-  const [list, setList] = useState<TemplateListResult | null>(null);
+  const [read, setList] = useState<TemplateListResult | null>(null);
+  const list: TemplateListResult | null = templates !== undefined ? { ok: true, templates } : read;
   const [chosen, setChosen] = useState<ReplyTemplate | null>(null);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<TemplateSendResult | null>(null);
 
   useEffect(() => {
+    // Given the list (imported history), nothing is read.
+    if (templates !== undefined) return;
     let live = true;
     void loadReplyTemplates(conversationId)
       .catch((): TemplateListResult => ({ ok: false }))
@@ -53,7 +64,7 @@ export function TemplatePicker({
     return () => {
       live = false;
     };
-  }, [conversationId, attempt]);
+  }, [conversationId, attempt, templates]);
 
   const choose = (template: ReplyTemplate) => {
     setChosen(template);
@@ -71,7 +82,7 @@ export function TemplatePicker({
     if (chosen === null || blank || sending) return;
     setSending(true);
     setResult(null);
-    void sendTemplate(conversationId, chosen.id, values)
+    void sendWith(conversationId, chosen.id, values)
       .catch((): TemplateSendResult => ({ ok: false, reason: 'failed' }))
       .then((outcome) => {
         setResult(outcome);

@@ -3193,4 +3193,23 @@
   .composer[data-variant='phone'] .composerCannedTitle {
     color: var(--mobile-ink);
   }
+
+  /* Resolve and its chevron, one control (night item 3b). */
+  .verbSplit {
+    display: inline-flex;
+    gap: 1px;
+  }
+
+  .verbSplit:has(.verbSplitMore) > .verbButtonPrimary:first-child {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  .verbSplitMore {
+    display: inline-flex;
+    align-items: center;
+    padding-inline: 7px;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
 }

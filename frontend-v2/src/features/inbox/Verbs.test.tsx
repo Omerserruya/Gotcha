@@ -68,6 +68,11 @@ const transferConversation = vi.hoisted(() =>
   }),
 );
 vi.mock('./conversation-actions', () => ({
+  /* The survey on a close is offered only when the owner turned it on: not here. */
+  readCloseSurvey: async () => false,
+  closeConversationWithSurvey: async () => {
+    throw new Error('a test must never call closeConversationWithSurvey here');
+  },
   closeConversation,
   claimConversation,
   returnToAi,

@@ -107,7 +107,7 @@ Only an `available` number makes the button show.
   "data": {
     "code": {
       "widgetId": "widget_...",
-      "snippet": "<script>window.__chatcenter={...}</script><script src=\".../widget/chatcenter-widget.js\" async></script>",
+      "snippet": "<script>window.__chatcenter={...}</script><script src=\".../widget/chatcenter-widget.js\" charset=\"utf-8\" async></script>",
       "status": "not_seen" | "live",       // live once a page loaded it
       "firstSeenAt": "..." | null,
       "lastSeenAt": "..." | null,          // the latest page load (throttled, ~hourly)

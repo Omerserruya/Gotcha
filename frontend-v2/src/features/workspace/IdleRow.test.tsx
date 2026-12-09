@@ -35,6 +35,9 @@ const owner = (over: Record<string, unknown> = {}): IdleSetup => ({
     autoCloseEnabled: true,
     autoCloseDelayMinutes: 1440,
     autoCloseMessage: '',
+    closeMessages: 'both',
+    surveyEnabled: false,
+    surveyMessage: null,
     ...over,
   },
 });

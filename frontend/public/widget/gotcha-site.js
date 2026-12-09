@@ -824,10 +824,14 @@ window.__gotchaSiteMount = function (opts) {
     en: {
       replies: "replies right away", close: "Close", resume: "Pick up where we left off?",
       deal: "Active deal", percentOff: "{n}% off", freeShipping: "Free shipping", code: "Coupon code {code}", until: "valid until {date}", nextDeal: "Next deal",
+      cartWith: "We saw you added {product} to your cart. Any questions, or want to see what goes with it? I'm here.",
+      cartWithout: "We saw you added something to your cart. Any questions? I'm here.",
     },
     he: {
       replies: "עונה מיד", close: "סגירה", resume: "רוצים להמשיך מאיפה שעצרנו?",
       deal: "מבצע פעיל", percentOff: "{n}% הנחה", freeShipping: "משלוח חינם", code: "קוד קופון {code}", until: "בתוקף עד {date}", nextDeal: "המבצע הבא",
+      cartWith: "ראינו שהוספתם את {product} לסל. יש שאלות, או שתרצו לראות עם מה זה הולך? אני כאן.",
+      cartWithout: "ראינו שהוספתם מוצר לסל. יש שאלות? אני כאן.",
     },
   };
 
@@ -1069,6 +1073,7 @@ window.__gotchaSiteMount = function (opts) {
     shadow.appendChild(button);
     decorateLauncher(!wa && online);
     armPopup(widget, side, wa);
+    armCartNudge(widget, wa);
   }
 
   /** The dot and the badge are children of the button: re-added after every repaint of its face. */
@@ -1117,6 +1122,180 @@ window.__gotchaSiteMount = function (opts) {
     popup = null;
     nudgeTyped = false;
     paintBadge();
+  }
+
+  // ── Add to cart (night item 5, Omer 2026-12-09) ─────────────────
+  //
+  // The store's own add-to-cart, seen from the page: Shopify's /cart/add and
+  // /cart/add.js by fetch, XHR or a plain form, and WooCommerce's
+  // added_to_cart. Every patch passes the call through untouched and swallows
+  // its own errors: a nudge must never break a store's cart. A plain form
+  // reloads the page, so it is remembered for this tab and said on the next
+  // page if that comes within a minute.
+  var CART_ADD = /\/cart\/add(\.js)?$/;
+  var CART_NAME_MAX = 60;
+
+  function cartPath(input) {
+    try {
+      var raw = typeof input === "string" ? input : (input && (input.url || input.href)) || "";
+      return new URL(String(raw), window.location.href).pathname;
+    } catch (e) { return ""; }
+  }
+
+  function cartName(raw) {
+    var name = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim();
+    if (!name) return null;
+    return name.length > CART_NAME_MAX ? name.slice(0, CART_NAME_MAX - 1).trim() + "…" : name;
+  }
+
+  function cartItem(json) {
+    var it = json && Array.isArray(json.items) && json.items.length ? json.items[0] : json;
+    if (!it || typeof it !== "object") return { id: null, name: null };
+    var id = it.product_id != null ? it.product_id : null;
+    return { id: id == null ? null : String(id), name: cartName(it.product_title || it.title) };
+  }
+
+  /**
+   * Every listener hears every add. The patches go in once per page, whoever
+   * asks first (the snippet and the Shopify bootstrap can both be on a page):
+   * a second patch would hear each add twice, a guard per listener none.
+   */
+  function watchCartAdds(onAdd) {
+    var listeners = window.__gotchaCartListeners || (window.__gotchaCartListeners = []);
+    var hooks = window.__gotchaCartHooks || (window.__gotchaCartHooks = {});
+    listeners.push(onAdd);
+    var fire = function (info) {
+      var all = (window.__gotchaCartListeners || []).slice();
+      for (var i = 0; i < all.length; i++) {
+        try { all[i](info || { id: null, name: null }); } catch (e) {}
+      }
+    };
+
+    if (typeof window.fetch === "function" && !window.fetch.__gotchaCart) {
+      var realFetch = window.fetch;
+      var patched = function (input) {
+        var call = realFetch.apply(this, arguments);
+        try {
+          if (CART_ADD.test(cartPath(input))) {
+            call.then(function (res) {
+              if (!res || !res.ok) return;
+              res.clone().json().then(function (j) { fire(cartItem(j)); }, function () { fire(null); });
+            }, function () {});
+          }
+        } catch (e) {}
+        return call;
+      };
+      patched.__gotchaCart = true;
+      window.fetch = patched;
+    }
+
+    var X = window.XMLHttpRequest;
+    if (X && X.prototype && !hooks.xhr) {
+      hooks.xhr = true;
+      var realOpen = X.prototype.open;
+      var realSend = X.prototype.send;
+      X.prototype.open = function (method, url) {
+        try { this.__gotchaCartAdd = CART_ADD.test(cartPath(url)); } catch (e) {}
+        return realOpen.apply(this, arguments);
+      };
+      X.prototype.send = function () {
+        try {
+          if (this.__gotchaCartAdd) {
+            var x = this;
+            x.addEventListener("load", function () {
+              if (x.status < 200 || x.status >= 300) return;
+              var j = null;
+              try { j = JSON.parse(x.responseText); } catch (e) {}
+              fire(cartItem(j));
+            });
+          }
+        } catch (e) {}
+        return realSend.apply(this, arguments);
+      };
+    }
+
+    // A form that leaves the page: remembered, said on the next one.
+    if (!hooks.submit) {
+      hooks.submit = true;
+      document.addEventListener("submit", function (e) {
+        try {
+          var form = e.target;
+          if (!form || form.tagName !== "FORM") return;
+          var woo = form.querySelector('[name="add-to-cart"]');
+          if (!woo && !CART_ADD.test(cartPath(form.getAttribute("action") || ""))) return;
+          var idEl = woo || form.querySelector('[name="product-id"]');
+          var title = document.querySelector(".product_title, .product__title, h1");
+          var og = document.querySelector('meta[property="og:title"]');
+          var info = {
+            id: idEl && idEl.value ? String(idEl.value) : null,
+            name: cartName((title && title.textContent) || (og && og.getAttribute("content"))),
+            at: Date.now(),
+          };
+          // Not a reload after all (the theme sends it itself)? The fetch is seen too, and
+          // the same product is said once.
+          window.sessionStorage.setItem("gotcha_cart_pending", JSON.stringify(info));
+        } catch (err) {}
+      }, true);
+    }
+
+    // What a form left on the page before this one.
+    try {
+      var left = JSON.parse(window.sessionStorage.getItem("gotcha_cart_pending") || "null");
+      window.sessionStorage.removeItem("gotcha_cart_pending");
+      if (left && Date.now() - Number(left.at) < 60000) {
+        var once = { id: left.id || null, name: cartName(left.name) };
+        setTimeout(function () { try { onAdd(once); } catch (e) {} }, 0);
+      }
+    } catch (e) {}
+
+    // WooCommerce's own event, through its jQuery (often loaded after us).
+    var hookWoo = function () {
+      var $ = window.jQuery;
+      if (hooks.woo || !$ || typeof $ !== "function") return;
+      hooks.woo = true;
+      $(document.body).on("added_to_cart", function (ev, fragments, hash, button) {
+        var id = null;
+        var name = null;
+        try {
+          if (button && button.data) {
+            var raw = button.data("product_id");
+            id = raw == null ? null : String(raw);
+            var box = button.closest(".product");
+            name = cartName(box.find(".woocommerce-loop-product__title, .product_title").first().text());
+          }
+        } catch (err) {}
+        fire({ id: id, name: name });
+      });
+    };
+    hookWoo();
+    if (!hooks.woo) window.addEventListener("load", hookWoo, { once: true });
+  }
+
+  /** Once per product in this tab; a product with no id, once in all. True when already said. */
+  function cartSaid(read, write, id) {
+    var seen = [];
+    try { seen = JSON.parse(read("cartNudged") || "[]") || []; } catch (e) { seen = []; }
+    var key = id || "_";
+    if (seen.indexOf(key) !== -1) return true;
+    seen.push(key);
+    if (seen.length > 30) seen = seen.slice(-30);
+    write("cartNudged", JSON.stringify(seen));
+    return false;
+  }
+
+  function cartLine(W, info) {
+    // A function, so a name with "$&" in it is said as written.
+    return info.name ? W.cartWith.replace("{product}", function () { return info.name; }) : W.cartWithout;
+  }
+
+  /** The chat's pop-up, with the cart's words, when the merchant turned it on (ux.cartNudge). */
+  function armCartNudge(widget, wa) {
+    if (wa || !(widget.ux && widget.ux.cartNudge && widget.ux.cartNudge.enabled)) return;
+    watchCartAdds(function (info) {
+      if (launcherOpen) return;
+      if (cartSaid(session, session, info.id)) return;
+      showPopup(widget, cartLine(WORDS[langOf(widget)], info), true);
+    });
   }
 
   function armPopup(widget, side, wa) {
@@ -1228,13 +1407,19 @@ window.__gotchaSiteMount = function (opts) {
     return strip;
   }
 
-  function showPopup(widget, message) {
-    popupTimer = null;
-    if (launcherOpen || popup) return;
-    session("popups", String(Number(session("popups") || 0) + 1));
+  function showPopup(widget, message, cart) {
+    if (!cart) popupTimer = null;
+    if (launcherOpen) return;
+    // The cart's words replace a teaser on screen; a teaser never replaces them.
+    if (popup) {
+      if (!cart) return;
+      hidePopup();
+    }
+    // Only the merchant's teaser counts toward its once per visit.
+    if (!cart) session("popups", String(Number(session("popups") || 0) + 1));
     var lang = langOf(widget);
     var W = WORDS[lang];
-    var resuming = !!store.get("conversation");
+    var resuming = !cart && !!store.get("conversation");
 
     popup = document.createElement("div");
     popup.className = "pop";
@@ -1323,7 +1508,7 @@ window.__gotchaSiteMount = function (opts) {
       // an offer to resume is not one.
       nudgeTyped = !resuming;
       paintBadge();
-      var deals = dealStrip(widget, W, lang);
+      var deals = cart ? null : dealStrip(widget, W, lang);
       if (deals) card.appendChild(deals);
     };
 

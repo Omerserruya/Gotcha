@@ -107,6 +107,29 @@ describe('★★ which number on the phone row (Omer, 2026-11-16)', () => {
   });
 });
 
+describe('★★ night item 2: imported WhatsApp history is tagged on the phone too', () => {
+  const list = async (origin: unknown) =>
+    render(
+      await MobileConversationList({
+        rows: [{ ...handoff, status: 'CLOSED', origin } as never],
+        now: new Date('2026-11-15T10:00:00Z'),
+        meId: 'u1',
+        colleagues: [],
+        filtered: false,
+      }),
+    );
+
+  it('★ "מיובאת" on an imported row', async () => {
+    await list('HISTORICAL_IMPORT');
+    expect(screen.getByTestId('mobile-imported-c1')).toHaveTextContent('מיובאת');
+  });
+
+  it('a live row: none', async () => {
+    await list(null);
+    expect(screen.queryByTestId('mobile-imported-c1')).toBeNull();
+  });
+});
+
 describe('★★ no name: the number, never "Someone" (prod 2026-11-17)', () => {
   const list = async (over: Record<string, unknown>) =>
     render(

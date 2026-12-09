@@ -209,9 +209,9 @@ export async function processOutgoingMessage(job: Job<OutgoingMessageJob>): Prom
     const base = (existing?.metadata && typeof existing.metadata === "object")
       ? (existing.metadata as Record<string, any>)
       : {};
-    // "Leave your number" (W2): the business's WABA could not pay for the template (Meta 131042).
-    // The widget goes back to the WhatsApp link for a day; logged without the visitor's number.
-    if (sendErrorDetail && base.source === PHONE_HANDOFF_SOURCE && isPaymentBlockError(sendErrorDetail) && channelAccountId) {
+    // The business's WABA could not pay (Meta 131042) on any WhatsApp send: the number is marked for a day.
+    // "Leave your number" (W2) goes back to the WhatsApp link and outbound refuses templates (2026-12-09).
+    if (sendErrorDetail && (base.source === PHONE_HANDOFF_SOURCE || channel === "WHATSAPP") && isPaymentBlockError(sendErrorDetail) && channelAccountId) {
       await recordPaymentBlock(tenantId, channelAccountId, Number(sendErrorDetail.code), "send", new Date(), PAYMENT_SETTINGS);
     }
     metadataUpdate = {
