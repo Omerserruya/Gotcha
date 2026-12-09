@@ -449,6 +449,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "This one is sold out.",
       chooseVariantFirst: "Choose an option first.",
       variantGone: "That option isn't available anymore.",
+      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      priceFrom: "From",
       chooseOnPage: "Opening the product page to choose the options.",
       viewProduct: "View product",
       viewCart: "View cart",
@@ -541,6 +543,8 @@ window.__gotchaShopifyChatApp = function (boot) {
       outOfStock: "המוצר הזה אזל מהמלאי.",
       chooseVariantFirst: "צריך לבחור אפשרות קודם.",
       variantGone: "האפשרות הזו כבר לא זמינה.",
+      // Before a price that is the lowest of several (priceFrom). Wording pending Omer: this line only.
+      priceFrom: "החל מ־",
       chooseOnPage: "פותחים את דף המוצר כדי לבחור אפשרויות.",
       viewProduct: "למוצר",
       viewCart: "לסל הקניות",
@@ -1216,6 +1220,9 @@ window.__gotchaShopifyChatApp = function (boot) {
     ".opts[data-need='1'] .chip{border-color:#94a3b8;}",
     ".opts[data-need='1'] .opt-l{color:#0f172a;}",
     ".chips{display:flex;flex-wrap:wrap;gap:6px;}",
+    ".chip-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px;box-shadow:inset 0 0 0 1px rgba(15,23,42,.18);}",
+    ".pr-from-g{display:inline-flex;align-items:baseline;gap:4px;}",
+    ".pr-from{font-size:12.5px;color:#475569;}",
     ".chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:12.5px;cursor:pointer;color:#0f172a;}",
     ".chip[aria-pressed='true']{border-color:" + brand + ";background:" + brand + ";color:" + onBrand + ";}",
     ".chip:disabled{opacity:.4;cursor:not-allowed;text-decoration:line-through;}",
@@ -2908,6 +2915,20 @@ window.__gotchaShopifyChatApp = function (boot) {
         if (siteHref) attr(onSite, { href: siteHref, target: "_blank", rel: "noopener" });
         attr(priceRow, { dir: "auto" });
         priceRow.appendChild(onSite);
+      } else if (product.priceFrom === true && !(variant && variant.price != null)) {
+        /*
+         * ★ "FROM" (card task, 2026-12-09): a variable product whose variations
+         *   differ in price comes with the lowest and priceFrom. The word and
+         *   the price are one group in the shopper's direction ("החל מ־ ₪80"
+         *   reads right to left, "From $80" left to right), inside the LTR row
+         *   that keeps the price beside its struck-through original. Once a
+         *   variant is chosen its own price is exact, and the word goes.
+         */
+        var fromGroup = el("span", "pr-from-g");
+        attr(fromGroup, { dir: lang === "he" ? "rtl" : "ltr" });
+        fromGroup.appendChild(el("span", "pr-from", T.priceFrom));
+        fromGroup.appendChild(ltrAtom("pr", money(price, product.currency)));
+        priceRow.appendChild(fromGroup);
       } else {
         priceRow.appendChild(ltrAtom("pr", money(price, product.currency)));
       }
@@ -2956,6 +2977,18 @@ window.__gotchaShopifyChatApp = function (boot) {
         attr(chips, { role: "group", "aria-label": pickWords });
         product.variants.forEach(function (v) {
           var chip = el("button", "chip", v.title);
+          /*
+           * ★ A COLOUR DOT (card task, 2026-12-09): variants[].swatch.hex, sent
+           *   when the server knows the colour. Only a plain hex is drawn, set
+           *   as a style value (never markup); anything else draws no dot.
+           */
+          var hex = v.swatch && typeof v.swatch.hex === "string" ? v.swatch.hex.trim() : "";
+          if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) {
+            var dot = el("span", "chip-dot");
+            attr(dot, { "aria-hidden": "true" });
+            dot.style.backgroundColor = hex;
+            chip.insertBefore(dot, chip.firstChild);
+          }
           attr(chip, {
             type: "button",
             "aria-pressed": v.variantId === vState.variantId ? "true" : "false",

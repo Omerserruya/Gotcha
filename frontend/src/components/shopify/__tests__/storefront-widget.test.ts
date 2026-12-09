@@ -944,6 +944,69 @@ describe("product card", () => {
     expect(shadow.querySelector(".card-pr")!.textContent).not.toMatch(/\d/);
   });
 
+  // Card task 2026-12-09 (Backend 6f670ba54, 8c0d4bbb8): a variable product's
+  // lowest price comes with priceFrom, and a colour variant with swatch.hex.
+  const ranged = (extra: Record<string, any> = {}) =>
+    makeProduct({
+      price: "80.00", compareAtPrice: null, priceFrom: true, optionNames: ["Colour"],
+      variants: [
+        { variantId: "9001", title: "Red", price: "80.00", compareAtPrice: null, available: true, options: ["Red"], requiresSellingPlan: false, swatch: { hex: "#C0392B" } },
+        { variantId: "9002", title: "Navy", price: "95.00", compareAtPrice: null, available: true, options: ["Navy"], requiresSellingPlan: false, swatch: { hex: "url(x)" } },
+        { variantId: "9003", title: "Print", price: "95.00", compareAtPrice: null, available: true, options: ["Print"], requiresSellingPlan: false },
+      ],
+      ...extra,
+    });
+
+  it("★ priceFrom: the word before the lowest price, one group; gone once a variant is chosen", async () => {
+    const { shadow } = await cardHarness(ranged());
+    const group = shadow.querySelector(".card-pr .pr-from-g") as HTMLElement;
+    expect(group).toBeTruthy();
+    expect(group.querySelector(".pr-from")!.textContent).toBe("From");
+    expect(group.querySelector(".pr")!.textContent).toMatch(/80/);
+    expect(group.getAttribute("dir")).toBe("ltr");
+    const chip = Array.from(shadow.querySelectorAll(".chip")).find((c) => c.textContent === "Navy") as HTMLButtonElement;
+    chip.click();
+    expect(shadow.querySelector(".pr-from")).toBeNull();
+    expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/95/);
+  });
+
+  it("★ in Hebrew: the Hebrew word, and the group reads right to left", async () => {
+    const { shadow } = await boot({
+      appearance: { language: "he", direction: "rtl" },
+      messages: [
+        { id: "p1", direction: "OUTBOUND", body: "זה", messageType: "shopify_product", author: "x", authorKind: "ai",
+          createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [ranged()] } },
+      ],
+    });
+    const group = shadow.querySelector(".card-pr .pr-from-g") as HTMLElement;
+    expect(group.getAttribute("dir")).toBe("rtl");
+    expect(group.querySelector(".pr-from")!.textContent).toBe("החל מ־");
+    // The word first in the group, so in rtl it sits to the right of the price.
+    expect(group.firstElementChild!.className).toBe("pr-from");
+  });
+
+  it("no priceFrom (or false): no word", async () => {
+    for (const priceFrom of [undefined, false]) {
+      const { shadow } = await cardHarness(ranged({ priceFrom }));
+      expect(shadow.querySelector(".pr-from")).toBeNull();
+      expect(shadow.querySelector(".card-pr .pr")!.textContent).toMatch(/80/);
+    }
+  });
+
+  it("★ swatch.hex: a dot in that chip only; a value that is not a plain hex draws none", async () => {
+    const { shadow } = await cardHarness(ranged());
+    const chips = Array.from(shadow.querySelectorAll(".chip")) as HTMLButtonElement[];
+    const by = (t: string) => chips.find((c) => c.textContent === t)!;
+    const dot = by("Red").querySelector(".chip-dot") as HTMLElement;
+    expect(dot).toBeTruthy();
+    expect(dot.getAttribute("aria-hidden")).toBe("true");
+    expect(dot.style.backgroundColor).toBe("rgb(192, 57, 43)");
+    expect(by("Navy").querySelector(".chip-dot")).toBeNull();
+    expect(by("Print").querySelector(".chip-dot")).toBeNull();
+    // The chip's name is still its text alone.
+    expect(by("Red").textContent).toBe("Red");
+  });
+
   it("a card without priceOnSite keeps its price, even when the flag is absent", async () => {
     const { shadow } = await cardHarness(makeProduct({ priceOnSite: undefined }));
     expect(shadow.querySelector(".pr-site")).toBeNull();
