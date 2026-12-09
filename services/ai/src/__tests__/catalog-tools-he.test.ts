@@ -86,7 +86,7 @@ describe("★ the Hebrew itself keeps the house rules", () => {
 
   it("every one of the catalogue's actions, name and description", () => {
     const entries = Object.entries(CATALOG_TOOL_HE);
-    expect(entries.length).toBe(172); // +3 Shopify, +15 WooCommerce (2026-10-13), +1 the add-ons' category read (2026-10-27)
+    expect(entries.length).toBe(173); // +3 Shopify, +15 WooCommerce (2026-10-13), +1 the add-ons' category read (2026-10-27), +1 monday find_items (2026-12-09)
     const violations = entries.flatMap(([k, v]) => [...hebrewHouseRuleViolations(`${k} name`, v.name), ...hebrewHouseRuleViolations(`${k} description`, v.description)]);
     expect(violations).toEqual([]);
   });
