@@ -137,7 +137,12 @@
 
   /* Stacked with Knowledge (under 64rem) the page scrolls: no cap, no inner scroller. */
   @media (width < 64rem) {
+    /*
+     * Stacked, the page scrolls: the card takes its own height. With shrink left
+     * on, the column squeezed it to a sliver under Knowledge (rig 390, 09.12).
+     */
     .card {
+      flex: none;
       max-block-size: none;
     }
 
