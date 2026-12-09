@@ -11,12 +11,15 @@ const H = vi.hoisted(() => ({
   contact: { displayName: "Dana" } as any,
   reads: 0,
   throwOnRead: false,
+  users: [] as any[],
+  userQueries: [] as any[],
 }));
 
 vi.mock("../../lib/prisma", () => ({
   prisma: {
     channelAccount: { findUnique: vi.fn(async () => H.account) },
     contact: { findFirst: vi.fn(async () => H.contact) },
+    user: { findFirst: vi.fn(async (a: any) => { H.userQueries.push(a.where); return H.users.find((u) => u.tenantId === a.where.tenantId && u.email.toLowerCase() === String(a.where.email.equals).toLowerCase()) ?? null; }) },
   },
 }));
 // No test here may reach a real provider: Gmail/Outlook go through fetch,
@@ -67,6 +70,7 @@ beforeEach(() => {
   H.throwOnRead = false;
   H.account = { id: "ca_1", tenantId: "t_1", tenant: { name: "Acme & Co" } };
   H.contact = { displayName: "Dana" };
+  H.users = []; H.userQueries = [];
 });
 
 describe("★ the template wraps the message, and only when it is on", () => {
@@ -102,6 +106,31 @@ describe("★ the template wraps the message, and only when it is on", () => {
   it("agent_name falls back to the business name when the producer did not say who", async () => {
     H.setting = stored(true, "{{agent_name}}|{{content}}");
     expect(await emailHtmlFor({ channel: "GMAIL", accountExternalId: "s", recipient: "b@x.test", text: "x" })).toBe("Acme &amp; Co|x");
+  });
+});
+
+describe("★ agent_name is never an email address (2026-12-09)", () => {
+  const render = (senderName?: string) => emailHtmlFor({ channel: "GMAIL", accountExternalId: "s", recipient: "b@x.test", text: "x", thread: { subject: "", ...(senderName !== undefined ? { senderName } : {}) } });
+  beforeEach(() => { H.setting = stored(true, "{{agent_name}}|{{content}}"); });
+
+  it("a person's sign-in email becomes their name in this workspace, any case", async () => {
+    H.users = [{ tenantId: "t_1", email: "noa@acme.test", name: "Noa Levi" }];
+    expect(await render("NOA@acme.test")).toBe("Noa Levi|x");
+    expect(H.userQueries[0]).toMatchObject({ tenantId: "t_1" });
+  });
+
+  it("unknown, another workspace's, nameless or a name that is itself an email: the business name", async () => {
+    H.users = [
+      { tenantId: "t_2", email: "dana@acme.test", name: "Dana" },
+      { tenantId: "t_1", email: "blank@acme.test", name: "  " },
+      { tenantId: "t_1", email: "mail@acme.test", name: "mail@acme.test" },
+    ];
+    for (const s of ["ghost@acme.test", "dana@acme.test", "blank@acme.test", "mail@acme.test"]) expect(await render(s)).toBe("Acme &amp; Co|x");
+  });
+
+  it("a name that is not an email is used as it is, with no lookup", async () => {
+    expect(await render("AI Bot")).toBe("AI Bot|x");
+    expect(H.userQueries).toEqual([]);
   });
 });
 
