@@ -61,3 +61,38 @@ export function soundVariants(term: string, max = 6): string[] {
   }
   return out;
 }
+
+const HE_WORD = /[א-ת]{3,}/g;
+const PREFIX = /^[והבלמשכ]/;
+const stems = (w: string): string[] => (PREFIX.test(w) && w.length > 3 ? [w, w.slice(1)] : [w]);
+
+/**
+ * A voice note's words that the business writes with a sound-alike letter (2026-12-09, Smoovee replay: the transcript
+ * said "לטמי 4", the owner's rule and the knowledge said "תמי 4", and the model handed over as for an unknown device).
+ * Each pair is a word of the customer's (or its stem without a one-letter prefix) that is absent from the business's
+ * own text while a word with the same fold is in it. Pure; at most `max` pairs.
+ */
+export function heardAsWritten(said: string, businessText: string, max = 4): Array<{ heard: string; written: string }> {
+  const own = new Set<string>();
+  const byFold = new Map<string, string>();
+  for (const w of String(businessText ?? "").match(HE_WORD) ?? []) for (const s of stems(w)) {
+    own.add(s);
+    if (!byFold.has(soundFold(s))) byFold.set(soundFold(s), s);
+  }
+  const out: Array<{ heard: string; written: string }> = [];
+  for (const w of String(said ?? "").match(HE_WORD) ?? []) {
+    if (stems(w).some((s) => own.has(s))) continue;
+    for (const s of stems(w)) {
+      const written = byFold.get(soundFold(s));
+      if (written && written !== s && !out.some((p) => p.heard === s)) { out.push({ heard: s, written }); break; }
+    }
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** The turn note for those pairs (engine notes stay English). */
+export function heardAsNote(pairs: Array<{ heard: string; written: string }>): string | undefined {
+  if (!pairs.length) return undefined;
+  return `## Spelling in the voice message\nThe transcript may mishear a letter that sounds alike. The business writes these words differently: ${pairs.map((p) => `"${p.heard}" is "${p.written}"`).join(", ")}. Read the rules, the knowledge and the store with the business's spelling; a rule or a fit that names that word applies.`;
+}

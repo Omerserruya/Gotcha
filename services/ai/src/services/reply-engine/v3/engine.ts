@@ -23,7 +23,8 @@ import { resolveAgentModel } from "../../../lib/agent-model";
 import { loadRecentHistory, withDeletedRedacted, DEFAULT_TIME_ZONE } from "../../conversation-history.service";
 import { ROLE_CAPABILITIES } from "../../connectors/business-roles";
 import { repeatedAsk, withoutRepeatedAsk } from "./asked";
-import { transcribeTurnAudio, isAudioRow, transcriptLine, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
+import { heardAsWritten, heardAsNote } from "../../sound-alike";
+import { transcribeTurnAudio, isAudioRow, transcriptLine, spokenOnly, VOICE_TRANSCRIPT_NOTE, VOICE_UNHEARD_NOTE, type TurnTranscripts } from "../../voice-transcribe.service";
 import { getCompanyContext } from "../../company-context.service";
 import { executeAdapterTool, getAdapter } from "../../connectors/integration-framework";
 import { getBusinessCoreMap, renderBusinessCoreBlock, type PartSystem } from "../../connectors/part-systems";
@@ -35,7 +36,7 @@ import { cutLosesNewest, asksForGiven, promisesProducts, asksToSee, contentStems
 import { shortenChangesMeaning } from "./shorten-meaning";
 import { sameChannelRedirect, channelName, rulesSendingHere, sameChannelRuleNote, talksAboutRules, OPENS_YES_NO, deadEnd, continuesHere } from "./same-channel";
 import { agentHandoffLine } from "./handoff-line";
-import { notFoundHandover, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
+import { notFoundHandover, notFoundRule, notFoundRuleNumbers, contactHandoverRule, askedForContact, givesContact, missedStepOnly, contentRules, forbidsHandover, judgeWith, applyBrokenRules, reaskNote, ruleHandoff, ownerRuleCheckOn, type RuleCheck, type HandoverCheck, handoverCheckWith, citedHandoverRule, handoverNotMetNote, numberedRules } from "./owner-rule-check";
 import { invoiceAsk, invoiceChain, invoiceNote, invoiceToolsInOrder, type InvoiceChainResult } from "./invoice";
 import { renderHistoricalMemoryBlock } from "../../historical-intelligence/memory-block.service";
 import { styleAddressChoice } from "../../reply-style-check.service";
@@ -1174,6 +1175,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const inboundAll: string[] = (history as any[]).filter((m) => m.direction === "INBOUND").map((m) => heard(m) ?? String(m.body ?? ""));
   const incoming = (picked as any[]).length ? (picked as any[]).map((m) => heard(m) ?? String(m.body ?? "")).filter(Boolean).join("\n")
     : (voiceRows.length && heard(voiceRows[0])) || String(input.incomingMessage ?? inboundAll.at(-1) ?? "");
+  // The customer's own words, without the voice note's label: what every search and word count reads (2026-12-09).
+  const said = spokenOnly(incoming);
   const voiceHeard = [...voice.texts.values()].some((t) => !!t);
   // A note that came with no words (empty, or not readable with the vendor on): ask once to write it, never guess.
   const voiceUnheard = voiceRows.length > 0 && !voiceHeard && (voice.texts.size > 0 || voice.failed.some((f) => f.reason !== "off"));
@@ -1241,8 +1244,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const earlierAsks = (() => { const a = inboundAll.slice(-5); return a.length && a.at(-1) === incoming ? a.slice(0, -1) : a; })();
   const askedAgain = asksAgain(incoming, earlierAsks);
   const openQ = /[?？]/.test(lastOut) || !!(state.facts as any)?.["_v3.openQuestion"];
-  const answersBot = smallTalk(incoming) && (YES_NO.test(String(incoming ?? "").trim()) || openQ);
-  const kw0 = answersBot ? keywordCues(`${lastOut}\n${incoming}`.slice(-400), { stage: state.stage }) : keywordCues(incoming, { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
+  const answersBot = smallTalk(said) && (YES_NO.test(String(said ?? "").trim()) || openQ);
+  const kw0 = answersBot ? keywordCues(`${lastOut}\n${spokenOnly(incoming)}`.slice(-400), { stage: state.stage }) : keywordCues(spokenOnly(incoming), { stage: state.stage, pendingOrder: (state.pending ?? []).length > 0 && /order|הזמנ/i.test(JSON.stringify(state.pending)) });
   // A short reply that is not small talk ("תמי 4", "38*38", "לבן"; 2026-11-24, prod replay: "תמי 4" alone had no cue
   // and the answer the catalogue text gives, "סמובי אלכסה מתאימה לתמי 4", was never read): it answers or follows up
   // the conversation, so the knowledge and the store are read for it.
@@ -1250,7 +1253,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // A bare "?" or "מצאת?" asks again (2026-12-02, Amazonas: its question mark cued the knowledge alone, so it was not a
   // follow-up, nothing was searched, and the reply was "בשמחה!"): a question mark alone is no cue of its own.
   const bareAgain = String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 2 && !KNOWLEDGE_CUE.test(incoming);
-  const shortFollowUp = !answersBot && (!kw0.knowledge || bareAgain) && !kw0.products && !kw0.orders && !smallTalk(incoming) && String(incoming ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && (/[\p{L}\p{N}]/u.test(incoming) || bareAgain && /\?/.test(incoming));
+  const shortFollowUp = !answersBot && (!kw0.knowledge || bareAgain) && !kw0.products && !kw0.orders && !smallTalk(said) && String(said ?? "").trim().split(/\s+/).filter(Boolean).length <= 4 && (/[\p{L}\p{N}]/u.test(said) || bareAgain && /\?/.test(said));
   // A short reply with nothing to search for (2026-12-08, prod: "שלום\nכמה?" with no product in the conversation searched
   // the store for those words, the model read a random hit and quoted its price): no content word and no number. It is
   // read with the product in play when there is one (products:in_play below); with none, the employee asks what is meant.
@@ -1339,8 +1342,8 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // searched for the placeholder and answered "לא התקבלה הודעה"): the store and the knowledge are read for the
   // customer's latest worded message instead.
   const hasWords = (t: string) => /[\p{L}]{2,}/u.test(String(t ?? "").replace(/\[[^\]]*\]/g, " "));
-  const searchText = hasWords(incoming) ? incoming : ([...inboundAll].reverse().find(hasWords) ?? incoming);
-  const queryFrom = searchText !== incoming ? "last_worded_message" : null;
+  const searchText = spokenOnly(hasWords(incoming) ? incoming : ([...inboundAll].reverse().find(hasWords) ?? incoming));
+  const queryFrom = searchText !== spokenOnly(incoming) ? "last_worded_message" : null;
   // The product in play is read on its own (focusProduct below): the search is for her words alone, never pulled
   // toward that product's title (2026-11-29, replay: "קריסטל או פטאל" searched with the shimmer's title found the
   // shimmer again). With no product read of its own, the focus title still goes with the words.
@@ -1353,7 +1356,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     knowledge: (q) => d.knowledge(input.tenantId, q, config.id),
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
-      args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, incoming) : { query: q, first: 6 } }) : null,
+      args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, spokenOnly(incoming)) : { query: q, first: 6 } }) : null,
     // The product in play, and its variations when it has them (prefetch.ts withVariations): a question about its
     // options is answered from them.
     focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
@@ -1481,7 +1484,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       d.promotions ? bounded(d.promotions(input.tenantId, input.conversationId), V3_STORE_NAMES_MS) : Promise.resolve({ v: [] as any[], ok: true }),
       // The discounts the knowledge states (a club, a sale) are read for the ask too: the customer's words alone ("מה קוד
       // קופון לרכישה") may not retrieve the club's 5% that v2 answered with.
-      bounded(prefetch({ cues: { knowledge: true, products: false, orders: false, why: ["coupon"] }, query: `${incoming} הנחה מועדון מבצע קופון הטבה discount club sale deal`.slice(0, 400), timeoutMs: ms, deps: { ...pdeps, products: null, orders: null, focusProduct: null } as any }), ms + 200),
+      bounded(prefetch({ cues: { knowledge: true, products: false, orders: false, why: ["coupon"] }, query: `${spokenOnly(incoming)} הנחה מועדון מבצע קופון הטבה discount club sale deal`.slice(0, 400), timeoutMs: ms, deps: { ...pdeps, products: null, orders: null, focusProduct: null } as any }), ms + 200),
       // The products on sale now (2026-11-29): the store's own on-sale listing, with each sale's price and its dates.
       storePlatform === "woocommerce"
         ? bounded(d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.list_products", args: { on_sale: true, per_page: 6, lang: locale } }), ms)
@@ -1560,6 +1563,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (videoOffers.length) pf.blocks.push({ id: "VIDEOS", title: "Videos you may send (send_video)", text: renderVideoOffers(videoOffers) });
   // ── Prompt ──
   const ownerRules = readOwnerRules(config, (policyRow as any)?.data ?? null);
+  // A voice note's word the business spells with a sound-alike letter ("טמי 4" for "תמי 4", 2026-12-09): the model is
+  // told the business's spelling, so its rules and the knowledge's fits apply to it.
+  const voiceSpelling = voiceHeard ? heardAsWritten(said, [JSON.stringify(ownerRules ?? ""), ...pf.blocks.map((b) => String(b.text ?? ""))].join("\n").slice(0, 60_000)) : [];
+  const spellingNote = heardAsNote(voiceSpelling);
   // A courier the business connected, and a delivery that did not arrive (2026-11-30, Teva/Baldar): the order and the
   // courier are looked up before anything is said, and a hand-over only when neither finds it.
   // The system the business elected for shipping first, then any other connected courier (Omer's source chain).
@@ -1602,7 +1609,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     card: renderCard(state, approvals as any[]), memory: String(memory ?? ""), blocks: pf.blocks,
     ownerFirst: !ownerFirstOn() ? null : renderOwnerFirst({ rules: contentRules(ownerRules).filter((r) => r.source === "rule").map((r) => r.text), never: ownerRules.never }),
     now: new Date(input.replay?.asOf ?? d.now()).toISOString().slice(0, 16),
-    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
+    budgetNote: [couponNote, shippingNote, deliveryNote ?? undefined, voiceHeard ? VOICE_TRANSCRIPT_NOTE : voiceUnheard ? VOICE_UNHEARD_NOTE : undefined, spellingNote, ownerList ? questionListNote(ownerList) : undefined, SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : undefined, waOffer ? continueOnWhatsappNote(waSetting) : undefined, unclearAsk ? unclearAskNote(locale) : undefined, sameChannelRuleNote(hereRules, conversation.channel), handoverOff ? NO_PERSON_NOTE : undefined, discovery.hold ? "## Discovery first (the business's setting)\nThe customer's ask is still general. Ask one or two short questions about what they need (when it is for, what style, colour or size) and show NO product yet: no product name, no price, nothing \"below\"." : undefined].filter(Boolean).join("\n\n") || undefined,
   });
   // The customer's images, as image input (2026-11-27, item D): the turn's own messages (else the latest inbound), and
   // her photos of the last messages before it (2026-11-30, Alea: a photo, then the question a turn later, and the model
@@ -1640,6 +1647,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
+  if (voiceSpelling.length) (trace as any).voiceSpelling = voiceSpelling;
   Object.assign(trace as any, shelfTrace);
   // How many inbound rows this turn took (a message split across rows, a burst).
   (trace as any).inboundCount = (picked as any[]).length || 1;
@@ -1883,7 +1891,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const factHo = !!out?.handoff && !skipModel && (factHandoff(out.handoff) || ownerNotFound) && d.now() - t0 < V3_RESOLVE_MAX_MS;
   const wider = factHo && (productLooked || knowledgeLooked);
   if (out?.handoff && !skipModel && (!(productLooked && knowledgeLooked) || factHo) && !discovery.hold && !discovery.noCards) {
-    const recent = [...inboundAll.slice(-3), incoming, wider ? focusTitle : ""].filter((m, i, a) => m && a.indexOf(m) === i).join(" ").slice(0, 400);
+    const recent = spokenOnly([...inboundAll.slice(-3), incoming, wider ? focusTitle : ""].filter((m, i, a) => m && a.indexOf(m) === i).join(" ")).slice(0, 400);
     // A product she named in Hebrew letters by its Latin title (namedAcrossScripts): read by its id beside the search,
     // which her words never find (2026-11-29, prod replay of 3d518c4c: "המאסט" for "קיט must have").
     const named: ShownProduct[] = wider && !!pdeps.products && storePlatform === "woocommerce"
@@ -2296,11 +2304,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     if (judge) {
       const s0 = d.now();
       let judgeError: string | null = null;
-      const verdict = await judge({ rules: ruleList, incoming, reply: out.reply, locale }).catch((e: any) => { judgeError = e?.name === "CallTimeout" || /timeout|abort/i.test(String(e?.message ?? "")) ? "late" : "error"; return null; });
+      const judgeIncoming = voiceSpelling.length ? `${said}\n(The business writes ${voiceSpelling.map((p) => `"${p.heard}" as "${p.written}"`).join(", ")}.)` : said;
+      let verdict = await judge({ rules: ruleList, incoming: judgeIncoming, reply: out.reply, locale }).catch((e: any) => { judgeError = e?.name === "CallTimeout" || /timeout|abort/i.test(String(e?.message ?? "")) ? "late" : "error"; return null; });
       const rec: any = { ok: !!verdict, ms: d.now() - s0 };
       // A judge that failed or was late let the reply go as it was: counted, so the summary shows how often.
       if (!verdict) { rec.why = judgeError ?? "no_verdict"; (trace as any).checksFailed = [...((trace as any).checksFailed ?? []), `owner_rule_check:${rec.why}`]; }
       (trace as any).ownerRuleCheck = rec;
+      // A hand-over rule whose condition is "not found / not known" never stands over an answer the turn found and
+      // verified in the knowledge or the store (2026-12-09, Smoovee replay: "a device not in the known fits" handed over
+      // a verified fit from the knowledge; the judge reads the rules and the reply, not the sources).
+      const foundIt = (out.claims ?? []).length > 0 && (trace.claims?.verified ?? 0) > 0 && !(trace.claims?.failed ?? 0);
+      if (verdict && foundIt) {
+        const kept = verdict.broken.filter((b) => !(b.rule.source === "handover" && notFoundRule(b.rule.text)));
+        if (kept.length !== verdict.broken.length) { rec.foundOverrides = verdict.broken.filter((b) => !kept.includes(b)).map((b) => b.rule.id); verdict = { ...verdict, broken: kept }; }
+      }
       if (verdict) {
         rec.broken = verdict.broken.map((b) => ({ rule: b.rule.id, person: b.needsPerson, sentences: b.sentences.map((x) => x.slice(0, 160)) }));
         const applied = applyBrokenRules(out.reply, verdict.broken);

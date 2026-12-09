@@ -108,7 +108,14 @@ async function transcribeOne(tenantId: string, m: AudioRow, key: string, deps: T
 }
 
 /** How a transcribed note reads in the customer's words of a turn and in the history. */
-export const transcriptLine = (text: string) => `[Voice message, transcribed automatically: names, numbers and places may be misheard] ${text}`;
+export const TRANSCRIPT_LABEL = "[Voice message, transcribed automatically: names, numbers and places may be misheard]";
+export const transcriptLine = (text: string) => `${TRANSCRIPT_LABEL} ${text}`;
+/**
+ * The customer's words alone, for a search (2026-12-09, Smoovee replay: the store was searched for "Voice message
+ * transcribed automatically", 12.6 s for nothing, which also timed out the hand-over check). The model still reads the
+ * label; no search does.
+ */
+export const spokenOnly = (text: string) => String(text ?? "").split(TRANSCRIPT_LABEL).join(" ").replace(/[ \t]+/g, " ").replace(/^ | $/gm, "").trim();
 /** The turn's note when a voice note was transcribed: a number or a place that drives an action is confirmed first. */
 export const VOICE_TRANSCRIPT_NOTE =
   "## The customer's voice message\nIt was transcribed automatically, so a name, a number or a place in it may be misheard. Answer what it asks. A number, a size, an amount or a place from it that an action, an order or a price depends on: say it back and ask the customer to confirm it before you use it.";
