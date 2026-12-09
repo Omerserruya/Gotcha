@@ -81,6 +81,11 @@ export async function ChannelList({
   const errorWords = (reason: ChannelErrorReason | null) => (reason ? tp(reason) : null);
   const locale = await getLocale();
   const rows = buildChannelRows(channels, voice, voiceOffered, locale);
+  // The widget row names the number "Continue on WhatsApp" uses: a WhatsApp account of this list.
+  const whatsappName = (id: string): string | null => {
+    const account = channels.find((c) => c.id === id && c.channel === 'WHATSAPP');
+    return account ? (account.displayName ?? account.externalId ?? null) : null;
+  };
   const number = new Intl.NumberFormat(locale);
   /*
     The relevance filter's switch ON THE ROW: only where the row has no
@@ -177,6 +182,7 @@ export async function ChannelList({
               <WidgetListRow
                 key="widget"
                 row={row}
+                whatsappName={whatsappName}
                 errorWords={errorWords}
                 install={install}
                 t={t}
@@ -336,6 +342,22 @@ export async function ChannelList({
   );
 }
 
+/** "Continue on WhatsApp: <number>", ": on" when its number is not named here, or ": off". */
+function webchatWhatsappLine(
+  wa: { readonly enabled: boolean; readonly channelAccountId: string | null },
+  whatsappName: (id: string) => string | null,
+  t: Awaited<ReturnType<typeof getTranslations<'channels'>>>,
+): ReactNode {
+  if (!wa.enabled) return t('widgetRow.whatsappOff');
+  const name = wa.channelAccountId ? whatsappName(wa.channelAccountId) : null;
+  return name
+    ? t.rich('widgetRow.whatsappNumber', {
+        number: name,
+        n: (chunks) => <UserText>{chunks}</UserText>,
+      })
+    : t('widgetRow.whatsappOn');
+}
+
 /**
  * The Website widget's one row: where it is installed, how much it carries,
  * and whether it is live - the installs' to say. Unread installs fall back to
@@ -344,6 +366,7 @@ export async function ChannelList({
  */
 function WidgetListRow({
   row,
+  whatsappName,
   errorWords,
   install,
   t,
@@ -351,6 +374,8 @@ function WidgetListRow({
   windowDays,
 }: {
   readonly row: WidgetRow;
+  /** A WhatsApp account's name by id, from this list; `null` when it is not listed. */
+  readonly whatsappName: (id: string) => string | null;
   readonly install: WidgetInstall | null;
   readonly t: Awaited<ReturnType<typeof getTranslations<'channels'>>>;
   readonly errorWords: (reason: ChannelErrorReason | null) => string | null;
@@ -410,6 +435,20 @@ function WidgetListRow({
           <span className={rowLink.above}>
             <ChannelHandoverPicker channelAccountId={webchat.id} handover={webchat.handover} />
           </span>
+        ) : null}
+        {/*
+          ★ "Continue on WhatsApp" (Omer, 09.12): set on the widget screen - its
+          one store is the widget's ux.whatsapp - and shown here read-only, a
+          link to where it is set. Drawn only where the server says.
+        */}
+        {webchat?.webchatWhatsapp ? (
+          <Link
+            href={`${WIDGET_PATH}?tab=behaviour`}
+            className={`${styles.detail} ${rowLink.above}`}
+            data-testid="channel-widget-whatsapp"
+          >
+            {webchatWhatsappLine(webchat.webchatWhatsapp, whatsappName, t)}
+          </Link>
         ) : null}
       </div>
       <span
