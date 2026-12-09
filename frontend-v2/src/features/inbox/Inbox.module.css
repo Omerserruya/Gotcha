@@ -3106,3 +3106,91 @@
     color: var(--text-muted);
   }
 }
+
+@layer features {
+  /*
+   * ★ THE "/" LIST - prepared replies, inside the card above the field. In
+   *   the flow, not floating: the card clips (`overflow: hidden`) and a list
+   *   over the thread would hide the message being answered.
+   */
+  .composerCanned {
+    display: flex;
+    flex-direction: column;
+    border-block-end: var(--border-width-thin) solid var(--border-subtle);
+    font-size: var(--font-size-caption);
+  }
+
+  .composerCannedList {
+    max-block-size: 232px;
+    overflow-y: auto;
+    margin: 0;
+    padding: var(--space-6);
+    list-style: none;
+  }
+
+  .composerCannedOption {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--space-8) 10px;
+    border-radius: var(--radius-item);
+    cursor: pointer;
+  }
+
+  .composerCannedOption[aria-selected='true'],
+  .composerCannedOption:hover {
+    background-color: var(--panel-well);
+  }
+
+  .composerCannedTitle {
+    color: var(--text-primary);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  /* One line of the text, so eight fit and the field stays in view. */
+  .composerCannedBody {
+    overflow: hidden;
+    color: var(--text-muted);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .composerCannedNote {
+    margin: 0;
+    padding: var(--space-12) 15px var(--space-6);
+    color: var(--text-muted);
+  }
+
+  .composerCannedRetry {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--action-text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .composerCannedManage {
+    align-self: flex-start;
+    padding: var(--space-6) 15px var(--space-8);
+    color: var(--text-subtle);
+    font-size: var(--font-size-meta);
+  }
+
+  .composer[data-variant='phone'] .composerCanned {
+    border: 0;
+    border-radius: var(--space-18);
+    background-color: var(--mobile-surface);
+    box-shadow: var(--mobile-shadow-card);
+    font-size: var(--font-size-label);
+  }
+
+  .composer[data-variant='phone'] .composerCannedOption {
+    padding-block: var(--space-12);
+  }
+
+  .composer[data-variant='phone'] .composerCannedTitle {
+    color: var(--mobile-ink);
+  }
+}

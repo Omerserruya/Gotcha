@@ -1,0 +1,148 @@
+@layer features {
+  /* Knowledge's own card: 08's border, radius and field ground. */
+  /*
+   * ★ Under a `fill` page whose Knowledge screen takes the rest: the card is
+   *   capped and its list scrolls inside, or the screen above shrinks under it
+   *   and the card is drawn over it (walk, 09.12 night).
+   */
+  .card {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    max-block-size: 42%;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: clip;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-card);
+    background-color: var(--panel-field);
+    line-height: normal;
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    padding: var(--space-14) 18px var(--space-6);
+  }
+
+  .title {
+    margin: 0;
+    font-size: var(--font-size-meta);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .lede,
+  .note {
+    margin: 0;
+    padding: 0 18px var(--space-12);
+    font-size: var(--font-size-caption);
+    color: var(--text-subtle);
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--action-text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  /* Everything under the heading scrolls together: the notes, the form, the list. */
+  .body {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+  }
+
+  .list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-12) 18px;
+    border-block-start: 1px solid var(--panel-well);
+  }
+
+  .rowTitle {
+    font-size: var(--font-size-label);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .rowBody {
+    font-size: var(--font-size-label);
+    line-height: 1.45;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8);
+    font-size: var(--font-size-caption);
+    color: var(--text-secondary);
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    padding: var(--space-12) 18px;
+    border-block-start: 1px solid var(--panel-well);
+  }
+
+  .label {
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-medium);
+    color: var(--text-secondary);
+  }
+
+  .textarea {
+    inline-size: 100%;
+    box-sizing: border-box;
+    padding: var(--space-8) 10px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-control);
+    background-color: var(--panel-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--font-size-label);
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  .textarea:focus-visible {
+    outline: none;
+    border-color: var(--border-focus);
+  }
+
+  .problem {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    color: var(--intent-urgent-text);
+  }
+
+  /* Stacked with Knowledge (under 64rem) the page scrolls: no cap, no inner scroller. */
+  @media (width < 64rem) {
+    .card {
+      max-block-size: none;
+    }
+
+    .body {
+      overflow-y: visible;
+    }
+  }
+}

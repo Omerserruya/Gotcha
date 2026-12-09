@@ -2,7 +2,7 @@
 
 import { useFormatter, useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ArrowUp, Camera, Image as ImageIcon, Paperclip, Plus, X } from 'lucide-react';
 
@@ -12,6 +12,14 @@ import { composeDraft, type ComposeResult } from './compose-actions';
 import { closeConversation, type VerbResult } from './conversation-actions';
 import { closingSoon, modeOfRefusal, type WindowRefusal } from './reply-window';
 import { TemplatePicker } from './TemplatePicker';
+import { CannedMenu, cannedOptionId, type CannedLoad } from './CannedMenu';
+import { listCannedReplies } from '@/features/canned-replies/actions';
+import {
+  filterCanned,
+  insertCanned,
+  slashQueryAt,
+  type SlashQuery,
+} from '@/features/canned-replies/slash';
 import {
   FILL_COMPOSER_EVENT,
   REPLY_TO_EVENT,
@@ -215,6 +223,33 @@ export function Composer({
    *   the stream, shown above the field, sent as `replyToMessageId`.
    */
   const [replying, setReplying] = useState<ReplyTarget | null>(null);
+  /*
+   * ★★ "/" OPENS THE PREPARED REPLIES (night item 4). Read once, on the first
+   *   "/", and kept for the life of the box. Choosing one puts its text where
+   *   the "/query" was; Send is still a press. Esc closes the list for that
+   *   "/" only, and the draft stays.
+   */
+  const cannedListId = useId();
+  const [slash, setSlash] = useState<SlashQuery | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [canned, setCanned] = useState<CannedLoad | null>(null);
+  const [cannedActive, setCannedActive] = useState(0);
+  const readCanned = () => {
+    setCanned({ state: 'loading' });
+    void listCannedReplies()
+      .catch(() => ({ ok: false }) as const)
+      .then((outcome) =>
+        setCanned(outcome.ok ? { state: 'ready', items: outcome.list.items } : { state: 'failed' }),
+      );
+  };
+  const trackSlash = (box: HTMLTextAreaElement) => {
+    const next =
+      box.selectionStart === box.selectionEnd ? slashQueryAt(box.value, box.selectionStart) : null;
+    setSlash(next);
+    setCannedActive(0);
+    if (next === null) setDismissedAt(null);
+    else if (canned === null) readCanned();
+  };
 
   useEffect(() => {
     const onReply = (event: Event) => {
@@ -250,6 +285,33 @@ export function Composer({
 
   const empty = text.trim() === '';
   const busy = isPending || isComposing;
+  /*
+   * ★ Only while the "/query" is still in the text where it was read: a fill,
+   *   an Undo or a send replaces the text without a keystroke.
+   */
+  const cannedOpen =
+    slash !== null &&
+    text.slice(slash.start, slash.start + 1 + slash.query.length) === `/${slash.query}` &&
+    slash.start !== dismissedAt &&
+    !locked &&
+    !busy &&
+    canned !== null;
+  const cannedMatches =
+    cannedOpen && canned.state === 'ready' ? filterCanned(canned.items, slash.query) : [];
+  const cannedHighlighted = cannedMatches[Math.min(cannedActive, cannedMatches.length - 1)];
+  const pickCanned = (replyText: string) => {
+    if (slash === null) return;
+    const next = insertCanned(text, slash, replyText);
+    setText(next.text);
+    setSlash(null);
+    setResult(null);
+    requestAnimationFrame(() => {
+      const box = body.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(next.caret, next.caret);
+    });
+  };
   /*
    * ⚠ A FILE CANNOT BE A REPLY: the media route takes no reply target. Sending
    *   one while quietly dropping the other would be wrong either way, so with
@@ -538,6 +600,17 @@ export function Composer({
         </div>
       ) : null}
 
+      {cannedOpen ? (
+        <CannedMenu
+          listId={cannedListId}
+          load={canned}
+          matches={cannedMatches}
+          active={Math.min(cannedActive, Math.max(cannedMatches.length - 1, 0))}
+          onPick={(reply) => pickCanned(reply.body)}
+          onRetry={readCanned}
+        />
+      ) : null}
+
       <textarea
         ref={body}
         id="composer-body"
@@ -563,8 +636,56 @@ export function Composer({
               : t('placeholderPhone')
             : t('placeholder')
         }
-        onChange={(event) => setText(event.target.value)}
+        role={cannedOpen ? 'combobox' : undefined}
+        aria-expanded={cannedOpen ? true : undefined}
+        aria-controls={cannedOpen && cannedMatches.length > 0 ? cannedListId : undefined}
+        aria-autocomplete={cannedOpen ? 'list' : undefined}
+        aria-activedescendant={
+          cannedOpen && cannedHighlighted
+            ? cannedOptionId(cannedListId, cannedHighlighted.id)
+            : undefined
+        }
+        onChange={(event) => {
+          setText(event.target.value);
+          trackSlash(event.currentTarget);
+        }}
+        onSelect={(event) => {
+          const box = event.currentTarget;
+          const next =
+            box.selectionStart === box.selectionEnd
+              ? slashQueryAt(box.value, box.selectionStart)
+              : null;
+          if (next?.start !== slash?.start || next?.query !== slash?.query) trackSlash(box);
+        }}
         onKeyDown={(event) => {
+          /*
+           * ★ The open list has the keys first, on the phone too: Enter there
+           *   takes the highlighted reply, never sends and never adds a line.
+           */
+          if (cannedOpen && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            if (event.key === 'Escape') {
+              // Prevented, so the inbox's own Esc does not also close the conversation.
+              event.preventDefault();
+              setDismissedAt(slash.start);
+              return;
+            }
+            if (cannedMatches.length > 0) {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                setCannedActive((now) => {
+                  const from = Math.min(now, cannedMatches.length - 1);
+                  return (from + step + cannedMatches.length) % cannedMatches.length;
+                });
+                return;
+              }
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                if (cannedHighlighted) pickCanned(cannedHighlighted.body);
+                return;
+              }
+            }
+          }
           /*
            * ★ On the phone Enter is a new line, as in WhatsApp: the send button
            *   sends (Omer, 2026-11-03). A phone keyboard has no Shift+Enter.

@@ -380,6 +380,14 @@
         "whatsappOnly": "Templates are sent on WhatsApp only. Nothing was sent.",
         "failed": "That didn’t go through. Try again in a moment."
       }
+    },
+    "canned": {
+      "label": "Prepared replies",
+      "empty": "No prepared replies yet.",
+      "noMatch": "No prepared reply matches.",
+      "manage": "Manage prepared replies",
+      "failed": "Couldn't read the prepared replies.",
+      "retry": "Try again"
     }
   },
   "clear": {

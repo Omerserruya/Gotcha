@@ -592,6 +592,15 @@
   }
 
   @media (width < 64rem) {
+    /*
+     * Stacked, the screen is taller than the page: it takes its own height and
+     * the page scrolls, or what follows it (the canned replies) is drawn over
+     * its cards (rig 390, 09.12 night).
+     */
+    .screen {
+      flex: none;
+    }
+
     .strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

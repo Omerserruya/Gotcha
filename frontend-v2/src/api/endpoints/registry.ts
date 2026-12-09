@@ -2542,5 +2542,17 @@ export const glassixImportEndpoints = {
   resume: (id: string) => endpoint('/api/historical-imports/glassix/{id}/resume', { id }),
 } as const;
 
+/**
+ * Canned replies (night item 4, contract proposed to Backend 2026-12-09, not
+ * built yet). GET answers `{ data: { items, canManage } }`; POST and PATCH
+ * `{ data: { item } }`; DELETE `{ data: { success } }`. Reading is for anyone
+ * who can reply; writes are the manager's (403 otherwise). Each reply is also
+ * indexed as knowledge by the ai service, which this app never sees.
+ */
+export const cannedReplyEndpoints = {
+  list: () => endpoint('/api/canned-replies'),
+  item: (id: string) => endpoint('/api/canned-replies/{id}', { id }),
+} as const;
+
 export type { Endpoint as ApiEndpoint };
 export { endpoint as defineEndpoint };

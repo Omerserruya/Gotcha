@@ -553,5 +553,30 @@
       "count": "{count, plural, one {One variant} other {# variants}}",
       "untitled": "Unnamed variant"
     }
+  },
+  "canned": {
+    "title": "Prepared replies",
+    "lede": "Replies your team adds to a chat by typing /. GOTCHA learns from them too.",
+    "empty": "No prepared replies yet. Add the first one, and it appears in the chat when you type /.",
+    "add": "Add a reply",
+    "titleLabel": "Short name",
+    "bodyLabel": "The text",
+    "save": "Save",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "delete": "Delete",
+    "deleteConfirm": "Delete the reply {title}?",
+    "readOnly": "Only managers can change prepared replies.",
+    "failed": "Couldn't read the prepared replies.",
+    "retry": "Try again",
+    "error": {
+      "title_required": "A short name is missing.",
+      "body_required": "The text is missing.",
+      "too_long": "The text is too long.",
+      "duplicate": "A reply with this name already exists.",
+      "forbidden": "Only managers can change prepared replies.",
+      "failed": "Not saved. Try again.",
+      "deleteFailed": "Not deleted. Try again."
+    }
   }
 }

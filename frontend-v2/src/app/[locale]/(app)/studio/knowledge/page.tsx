@@ -12,6 +12,8 @@ import { AddKnowledge } from '@/features/knowledge/add/AddKnowledge';
 import { DocumentActions } from '@/features/knowledge/DocumentActions';
 import { editableOf } from '@/features/knowledge/document-edit';
 import { DocumentDrawer, DocumentTypeLead } from '@/features/knowledge/DocumentDrawer';
+import { CannedReplies } from '@/features/canned-replies/CannedReplies';
+import { listCannedReplies } from '@/features/canned-replies/actions';
 import { FocusSection } from '@/features/knowledge/FocusSection';
 import { KnowledgeScreen } from '@/features/knowledge/KnowledgeScreen';
 import { isKnowledgeKind } from '@/features/knowledge/knowledge-type';
@@ -84,11 +86,13 @@ export default async function Page({
     workspace,
     scanRun,
     learningEnabled,
+    canned,
   ] = await Promise.all([
     loadKnowledge(),
     loadWorkspaceFacts(),
     loadScanRun(),
     loadLearningEnabled(),
+    listCannedReplies(),
   ]);
   /*
     "Scan again" (11b), moved here from Settings · Workspace (Omer,
@@ -143,6 +147,8 @@ export default async function Page({
       */}
       {/* `?section=gaps`: the unanswered questions, brought into view and focused. */}
       {params.section === 'gaps' ? <FocusSection testid="gaps-section" /> : null}
+      {/* `?section=canned`: the composer's "Manage prepared replies". */}
+      {params.section === 'canned' ? <FocusSection testid="canned-section" /> : null}
       {/* 13f by topic: what an import learned, waiting for a person (Omer, 2026-11-18). */}
       {importReview ? (
         <Link
@@ -175,6 +181,8 @@ export default async function Page({
             search={search}
             importReviewId={importReview?.importId ?? null}
           />
+          {/* Prepared replies (night item 4): what "/" offers in a chat's composer. */}
+          <CannedReplies read={canned} />
         </>
       )}
       {docRead ? (
