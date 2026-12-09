@@ -17,6 +17,7 @@ import { initials } from './initials';
 import { quoteOf } from './media';
 import { QueueMenu } from './QueueMenu';
 import { NewMessage } from './NewMessage';
+import { QueueMore } from './QueueMore';
 import newMessage from './NewMessage.module.css';
 import { QueueRowLink } from './QueueRowLink';
 import { slaTargetFor, type SlaClock } from './sla-clock';
@@ -42,7 +43,6 @@ import {
 import { relevanceTag } from './relevance';
 import { CustomerWho } from '@/features/inbox/CustomerWho';
 import { CustomerFace } from './CustomerFace';
-import { QueueTagBar } from '@/features/tags/QueueTagBar';
 import { liveTagsOf, RowTags } from '@/features/tags/RowTags';
 import { TagFilters } from '@/features/tags/TagFilters';
 import type { Tag } from '@/features/tags/tag';
@@ -671,6 +671,7 @@ export async function ConversationList({
             </span>
             {/* Writing to one customer (Backend 8a8adeefc): a person's press, then a sheet. */}
             <NewMessage />
+            <QueueMore />
           </span>
         </div>
 
@@ -759,8 +760,6 @@ export async function ConversationList({
             })}
           />
         ) : null}
-        {/* Select mode and "תיוג": one tag on many conversations. */}
-        {tags ? <QueueTagBar tags={tags} /> : null}
         {/*
           The period the list is narrowed to (an assistant's source links here,
           "Conversations in September") - said, with the way out of it. The ×
@@ -819,6 +818,7 @@ export async function ConversationList({
           role={role}
           colleagues={colleagues}
           greeting={greeting}
+          tags={tags ?? null}
         >
           <RowDeleteNotices className={styles.queueNotice}>
             {/*

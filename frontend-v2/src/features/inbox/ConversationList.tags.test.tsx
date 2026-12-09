@@ -77,10 +77,24 @@ describe('★★ tags in the web inbox (Backend feat/tags)', () => {
     expect(inboxQuery({ view: 'all', channel: null, tag: null })).not.toHaveProperty('tagIds');
   });
 
-  it('no tags route (null): no chip row, no select mode', async () => {
+  it('no tags route (null): no chip row and no "+"', async () => {
     await show({ tags: null });
     expect(screen.queryByTestId('queue-tag-filters')).toBeNull();
-    expect(screen.queryByTestId('queue-tag-bar')).toBeNull();
+    expect(screen.queryByTestId('queue-tag-add-open')).toBeNull();
+  });
+
+  it('no tags yet: the row is only the "+", which makes the first', async () => {
+    await show({ tags: [] });
+    const row = screen.getByTestId('queue-tag-filters');
+    expect(row.querySelectorAll('a')).toHaveLength(0);
+    expect(screen.getByTestId('queue-tag-add-open')).toBeInTheDocument();
+  });
+
+  it('★★ selection is the header\'s dots, never a "Select" button in the filters (Omer, 12-09)', async () => {
+    await show({ tags: [VIP] });
+    expect(screen.getByTestId('queue-more')).toBeInTheDocument();
+    expect(screen.queryByTestId('queue-select')).toBeNull();
+    expect(screen.getByTestId('queue-tag-filters').textContent).toBe(VIP.name);
   });
 
   it('the chip row offers live tags only; a chip filters, the one in force takes it off', async () => {

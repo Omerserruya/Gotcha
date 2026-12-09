@@ -1,16 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import inbox from '@/i18n/messages/he/inbox.json';
-import {
-  clearSelected,
-  currentSelection,
-  setSelecting,
-  toggleSelected,
-} from '@/features/inbox/queue-selection';
+import { clearSelected, setSelecting } from '@/features/inbox/queue-selection';
 
 const a = vi.hoisted(() => ({
   setConversationTag: vi.fn(),
@@ -23,7 +18,6 @@ const refresh = vi.hoisted(() => vi.fn());
 vi.mock('@/i18n/navigation', () => ({ useRouter: () => ({ refresh }) }));
 vi.mock('@/realtime/realtime-provider', () => ({ useRealtimeEvent: () => undefined }));
 
-import { QueueTagBar } from './QueueTagBar';
 import { TagPicker } from './TagPicker';
 import { TagsAdmin } from './TagsAdmin';
 import { WallTags } from './WallTags';
@@ -107,50 +101,6 @@ describe('★ the wall: the open conversation’s tags', () => {
     await act(async () => answer({ ok: false, code: 'FAILED' }));
     expect(screen.queryByTestId('wall-tag-g1')).toBeNull();
     expect(screen.getByTestId('wall-tags-problem')).toBeInTheDocument();
-  });
-});
-
-describe('★★ select mode and "תיוג"', () => {
-  it('"בחירה" turns select mode on; with picks, one tag goes on all of them', async () => {
-    a.tagConversations.mockResolvedValue({ done: ['c1', 'c2'], failed: [] });
-    he(<QueueTagBar tags={[VIP, SHIP]} />);
-    expect(screen.queryByTestId('queue-bulk-tag-open')).toBeNull();
-    await userEvent.click(screen.getByTestId('queue-select'));
-    expect(screen.getByTestId('queue-select-hint')).toBeInTheDocument();
-    act(() => {
-      toggleSelected('c1');
-      toggleSelected('c2');
-    });
-    await userEvent.click(screen.getByTestId('queue-bulk-tag-open'));
-    await userEvent.click(screen.getByTestId('queue-bulk-tag-row-g2'));
-    await waitFor(() => expect(a.tagConversations).toHaveBeenCalledWith(['c1', 'c2'], 'g2'));
-    expect(await screen.findByTestId('queue-bulk-outcome')).toHaveTextContent('משלוח');
-    // Done: the mode ends and the selection goes.
-    expect(currentSelection()).toEqual([]);
-    expect(screen.getByTestId('queue-select')).toHaveAttribute('aria-pressed', 'false');
-    expect(refresh).toHaveBeenCalled();
-  });
-
-  it('what failed stays picked, so "תיוג" again retries exactly those', async () => {
-    a.tagConversations.mockResolvedValue({ done: ['c1'], failed: ['c2'] });
-    he(<QueueTagBar tags={[VIP]} />);
-    await userEvent.click(screen.getByTestId('queue-select'));
-    act(() => {
-      toggleSelected('c1');
-      toggleSelected('c2');
-    });
-    await userEvent.click(screen.getByTestId('queue-bulk-tag-open'));
-    await userEvent.click(screen.getByTestId('queue-bulk-tag-row-g1'));
-    expect(await screen.findByTestId('queue-bulk-outcome')).toHaveTextContent('1 מתוך 2');
-    expect(currentSelection()).toEqual(['c2']);
-  });
-
-  it('"סיום" lets the selection go', async () => {
-    he(<QueueTagBar tags={[VIP]} />);
-    await userEvent.click(screen.getByTestId('queue-select'));
-    act(() => toggleSelected('c1'));
-    await userEvent.click(screen.getByTestId('queue-select'));
-    expect(currentSelection()).toEqual([]);
   });
 });
 

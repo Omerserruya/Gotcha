@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Tag as TagIcon } from 'lucide-react';
+import { Check, Plus, Tag as TagIcon } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useState, type ReactNode } from 'react';
 
@@ -56,6 +56,8 @@ export function TagPicker({
   title,
   testid,
   tone = 'light',
+  look = 'button',
+  label,
 }: {
   readonly tags: readonly Tag[];
   readonly applied: ReadonlySet<string> | null;
@@ -69,6 +71,12 @@ export function TagPicker({
   readonly testid: string;
   /** `dark` on the copilot wall. */
   readonly tone?: 'light' | 'dark';
+  /**
+   * `button` the tag icon and `trigger`; `icon` the tag icon alone (the selection bar); `add` a "+" chip at
+   * the end of the tag filters (Omer, 2026-12-09, as WhatsApp's add list). The last two are named by `label`.
+   */
+  readonly look?: 'button' | 'icon' | 'add';
+  readonly label?: string;
 }) {
   const t = useTranslations('inbox.tags');
   const [open, setOpen] = useState(false);
@@ -88,11 +96,26 @@ export function TagPicker({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={tone === 'dark' ? styles.triggerDark : styles.trigger}
+          className={
+            look === 'icon'
+              ? styles.iconTrigger
+              : look === 'add'
+                ? styles.addChip
+                : tone === 'dark'
+                  ? styles.triggerDark
+                  : styles.trigger
+          }
+          aria-label={look === 'button' ? undefined : label}
+          title={look === 'button' ? undefined : label}
+          disabled={look === 'icon' ? busy : undefined}
           data-testid={`${testid}-open`}
         >
-          <TagIcon aria-hidden size={14} />
-          {trigger}
+          {look === 'add' ? (
+            <Plus aria-hidden size={14} />
+          ) : (
+            <TagIcon aria-hidden size={look === 'icon' ? 16 : 14} />
+          )}
+          {look === 'button' ? trigger : null}
         </button>
       </PopoverTrigger>
       <PopoverContent aria-label={title}>

@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import { useState, useTransition, type MouseEvent, type ReactNode } from 'react';
 
 import {
   ContextMenu,
@@ -41,7 +41,18 @@ import {
 } from './conversation-actions';
 import { inboxQuery, viewAfter, type InboxView } from './inbox-views';
 import { menuPlan, type MenuRow } from './queue-menu-rules';
-import { clearSelected, currentSelection, useSelection } from './queue-selection';
+import {
+  clearSelected,
+  currentSelection,
+  setSelecting,
+  toggleSelected,
+  usePendingTag,
+  useSelecting,
+  useSelection,
+} from './queue-selection';
+import { TagChip, TagPicker } from '@/features/tags/TagPicker';
+import { createTag, tagConversations } from '@/features/tags/tag-actions';
+import type { Tag } from '@/features/tags/tag';
 import styles from './Inbox.module.css';
 import { useSupport } from '@/support/support-context';
 import { useSoleHuman } from '@/tenant/sole-human-context';
@@ -72,6 +83,7 @@ export function QueueMenu({
   role,
   colleagues,
   greeting,
+  tags = null,
   children,
 }: {
   readonly rows: readonly MenuRow[];
@@ -80,6 +92,8 @@ export function QueueMenu({
   readonly colleagues: readonly { readonly id: string; readonly name: string }[];
   /** Does the workspace greet on assignment? `null` = we could not ask. */
   readonly greeting: boolean | null;
+  /** The workspace's tags, for the selection bar's "תיוג"; `null` when unread (no tagging then). */
+  readonly tags?: readonly Tag[] | null;
   readonly children: ReactNode;
 }) {
   const t = useTranslations('inbox.queue.menu');
@@ -92,6 +106,12 @@ export function QueueMenu({
   const supportWords = useTranslations('console.support');
   const router = useRouter();
   const selection = useSelection();
+  const selecting = useSelecting();
+  const pendingTag = usePendingTag();
+  const select = useTranslations('inbox.queue.select');
+  const tagWords = useTranslations('inbox.tags');
+  const [tagging, startTagging] = useTransition();
+  const [knownTags, setKnownTags] = useState<readonly Tag[]>(tags ?? []);
   const [targets, setTargets] = useState<readonly MenuRow[]>([]);
   const [busy, setBusy] = useState(false);
   /** A sentence, or "N moved to <view>" with a link there. */
@@ -180,6 +200,56 @@ export function QueueMenu({
     }
   };
 
+  /*
+   * The bar acts on what is picked, by the same rules as the menu: Delete only where the route allows it
+   * (ADMIN), read only where something is unread.
+   */
+  const selectedRows = rows.filter((row) => selection.includes(row.id));
+  const bar = menuPlan(selectedRows, { meId, role, hasColleagues: colleagues.length > 0 });
+  // Done: select mode ends once what was picked has been acted on (a failure keeps nothing picked either).
+  const finish = () => setSelecting(false);
+
+  /*
+   * One tag on every picked conversation. There is no bulk route (`tagConversations`). What failed stays
+   * picked, in select mode, with the count said - so the next try is exactly those; all done ends the mode
+   * and the rows show the tag. No "added" sentence: the rows are the answer.
+   */
+  const tagPicked = (tagId: string) => {
+    const ids = [...currentSelection()];
+    return tagConversations(ids, tagId).then(({ failed }) => {
+      if (failed.length === 0) {
+        finish();
+      } else {
+        setNotice(tagWords('bulk.partial', { failed: failed.length, count: ids.length }));
+        clearSelected();
+        for (const id of failed) toggleSelected(id);
+      }
+      router.refresh();
+    });
+  };
+  const applyTag = (tagId: string) =>
+    startTagging(async () => {
+      setNotice(null);
+      await tagPicked(tagId);
+    });
+  const applyNewTag = (name: string) =>
+    startTagging(async () => {
+      setNotice(null);
+      const made = await createTag(name);
+      if (!made.ok) {
+        setNotice(tagWords('failed'));
+        return;
+      }
+      setKnownTags((now) => (now.some((x) => x.id === made.tag.id) ? now : [...now, made.tag]));
+      await tagPicked(made.tag.id);
+    });
+  // The "+" chip's Save: a new name becomes a tag only now, so Cancel never leaves one behind.
+  const saveTag = () => {
+    if (pendingTag === null) return;
+    if (pendingTag.id !== null) applyTag(pendingTag.id);
+    else applyNewTag(pendingTag.name);
+  };
+
   const greets = greeting === true ? t('greets') : greeting === null ? t('greetsMaybe') : null;
   const removing = byId(plan.remove);
   const stillOpen = removing.filter((row) => row.status !== 'CLOSED').length;
@@ -195,17 +265,91 @@ export function QueueMenu({
 
   return (
     <>
-      {selection.length > 0 ? (
-        <p className={styles.queueNotice} data-testid="queue-selection" role="status">
-          {t('selected', { count: selection.length })}{' '}
-          <button
-            type="button"
-            className={styles.queueNoticeAction}
-            onClick={() => clearSelected()}
-          >
-            {t('clearSelection')}
-          </button>
-        </p>
+      {/*
+        ★★ THE SELECTION BAR (Omer, 2026-12-09, as WhatsApp's): while selecting, or with rows shift-clicked,
+        the count and what can be done to them - read, a tag, delete - and nothing that explains. With the "+"
+        chip's tag waiting, the tag and Save instead.
+      */}
+      {selecting || selection.length > 0 ? (
+        <div
+          className={styles.selectBar}
+          data-testid="queue-selection"
+          role="toolbar"
+          aria-label={t('label')}
+        >
+          {pendingTag ? (
+            <TagChip
+              tag={{
+                id: pendingTag.id ?? '',
+                name: pendingTag.name,
+                color: pendingTag.color,
+                count: null,
+                archived: false,
+              }}
+              testid="queue-pending-tag"
+            />
+          ) : null}
+          <span className={styles.selectCount} data-testid="queue-selection-count">
+            {select('count', { count: selection.length })}
+          </span>
+          {pendingTag ? (
+            <button
+              type="button"
+              className={styles.selectSave}
+              data-testid="queue-tag-save"
+              disabled={selection.length === 0 || tagging}
+              onClick={() => saveTag()}
+            >
+              {select('save')}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={styles.selectAction}
+                data-testid="queue-bulk-read"
+                aria-label={t('markRead')}
+                title={t('markRead')}
+                disabled={busy || bar.markRead.length === 0}
+                onClick={() => void run(bar.markRead, markConversationRead).then(finish)}
+              >
+                <MailOpen size={16} aria-hidden="true" />
+              </button>
+              {tags ? (
+                <TagPicker
+                  tags={knownTags}
+                  applied={null}
+                  onPick={(tag) => applyTag(tag.id)}
+                  onCreate={(name) => applyNewTag(name)}
+                  busy={tagging || selection.length === 0}
+                  trigger={null}
+                  label={tagWords('bulk.tag')}
+                  title={tagWords('bulk.title', { count: selection.length })}
+                  testid="queue-bulk-tag"
+                  look="icon"
+                />
+              ) : null}
+              {bar.remove.length > 0 ? (
+                <button
+                  type="button"
+                  className={styles.selectAction}
+                  data-tone="danger"
+                  data-testid="queue-bulk-delete"
+                  aria-label={t('remove')}
+                  title={deleteRefused ? supportWords('refused') : t('remove')}
+                  disabled={busy || deleteRefused}
+                  onClick={() => {
+                    setNotice(null);
+                    setTargets(selectedRows);
+                    setConfirming(true);
+                  }}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
       ) : null}
       {notice ? (
         <p className={styles.queueNotice} data-testid="queue-menu-notice" role="status">
@@ -428,7 +572,7 @@ export function QueueMenu({
                       id,
                       removing.find((row) => row.id === id)?.status !== 'CLOSED',
                     ),
-                );
+                ).then(finish);
               }}
             >
               {t('confirm')}

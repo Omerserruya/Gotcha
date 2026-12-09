@@ -47,6 +47,7 @@ afterEach(() => {
 describe('★ select mode (tags): a plain click picks and opens nothing', () => {
   it('off: a click opens', () => {
     row();
+    expect(screen.queryByTestId('pick-c1')).toBeNull();
     fireEvent.click(screen.getByTestId('row-c1'));
     expect(screen.getByTestId('pending')).toHaveTextContent('c1');
     expect(currentSelection()).toEqual([]);
@@ -58,6 +59,8 @@ describe('★ select mode (tags): a plain click picks and opens nothing', () => 
     fireEvent.click(screen.getByTestId('row-c1'));
     expect(currentSelection()).toEqual(['c1']);
     expect(screen.getByTestId('row-c1')).toHaveAttribute('data-selected');
+    // The round box, checked, only in select mode.
+    expect(screen.getByTestId('pick-c1')).toHaveAttribute('data-checked');
     expect(screen.getByTestId('pending')).toHaveTextContent('');
     fireEvent.click(screen.getByTestId('row-c1'));
     expect(currentSelection()).toEqual([]);
