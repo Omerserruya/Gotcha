@@ -41,7 +41,7 @@ import { styleAddressChoice } from "../../reply-style-check.service";
 import { assertOrderTargetMatchesTurn, isOrderStateChangingTool } from "../../order-reference.service";
 import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
-import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, type RunnerEnv, type ModelToolCall } from "../tools";
+import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, knowledgeTraceScope, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
@@ -1062,7 +1062,8 @@ export async function withBusinessFacts(q: string, search: (q: string) => Promis
 export async function runV3Turn(input: V3TurnInput, depsIn: Partial<V3Deps> = {}): Promise<V3TurnResult> {
   // Its own replay lane: a side-by-side replay never lets v2 and v3 share a card.
   const lane = (input.replay ? "replay_v3" : "live") as StateLane;
-  const run = () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane);
+  // The turn's knowledge searches with their scores go into its trace (tools.ts knowledgeTraceScope).
+  const run = () => knowledgeTraceScope.run([], () => turn(input, { ...defaultDeps(input.tenantId), ...depsIn }, lane));
   return lane !== "live" ? platformPaidScope.run({ reason: "reply_engine_v3_replay" }, run) : run();
 }
 
@@ -1574,7 +1575,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const models = v3Models(resolveAgentModel(config.model));
   const trace: V3Trace = {
     engine: "v3", promptVersion: V3_PROMPT_VERSION, turnId: input.turnId ?? null, lane, taskType: type, router, cues, stageMs,
-    prefetchMs: pf.ms, prefetchLate: pf.late, ...(pf.rewrite?.length ? { productRewrite: pf.rewrite } : {}), knowledge: pf.knowledge, calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
+    prefetchMs: pf.ms, prefetchLate: pf.late, ...(pf.rewrite?.length ? { productRewrite: pf.rewrite } : {}), knowledge: pf.knowledge, ...(knowledgeTraceScope.getStore() ? { knowledgeScores: knowledgeTraceScope.getStore() } : {}), calls: [], rounds: 0, tokens: { input: 0, output: 0, cached: 0 },
     claims: { declared: 0, verified: 0, failed: 0, reasons: [] }, reasked: false, outcome: "answered", handoffWhy: null,
     prefixHash: prefixHash(prefix), tools: [], budget, overBudget: false,
   };
