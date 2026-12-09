@@ -180,6 +180,15 @@ export function canDisconnect(row: ConnectedRow): boolean {
   );
 }
 
+/**
+ * Delete (Omer, 2026-12-09): the channels a row can disconnect, in any state - a disconnected
+ * mailbox still holds its conversations. WhatsApp (its own panel), the web chat, the shop chats and
+ * voice (not a channel account) are not offered it yet.
+ */
+export function canDelete(row: ConnectedRow): boolean {
+  return (DISCONNECTABLE_CHANNELS as readonly ChannelType[]).includes(row.channel);
+}
+
 export function buildChannelRows(
   channels: readonly Channel[],
   voice: readonly VoiceChannel[],

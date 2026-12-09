@@ -56,6 +56,8 @@ export const PUBLIC_PATH_PATTERN = new RegExp(
  *                        asks may no longer be able to sign in, and Play
  *                        requires the page to work without the app
  *   account-deletion/confirm   its email link's landing
+ *   data-deletion        Meta's data deletion status (2026-12-09): the link Facebook or
+ *                        Instagram gives a person who asked; they never had an account
  *
  * ★ `/account/verify-email` is NOT here, on purpose: its backend route
  *   (`POST /api/account/email-change/verify`) requires the session, and the
@@ -77,6 +79,7 @@ export const SIGNED_OUT_ROUTES = [
   'checkout/expired',
   'account-deletion',
   'account-deletion/confirm',
+  'data-deletion',
 ] as const;
 
 /** `/join`, `/he/join`, `/en/checkout/failed/` - exactly these, locale or not. */

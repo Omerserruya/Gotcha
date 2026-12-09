@@ -2208,6 +2208,15 @@
     margin-block-start: var(--space-14);
   }
 
+  /* The channel delete's progress: the bar under its "done of total" line. */
+  .deleteProgress {
+    display: block;
+    inline-size: 100%;
+    block-size: 6px;
+    margin-block-start: var(--space-8);
+    accent-color: var(--intent-urgent-text);
+  }
+
   .confirmKeep,
   .confirmDanger,
   .rowRemove,
