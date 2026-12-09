@@ -19,6 +19,7 @@ import {
   normalizeE164,
   userMayApprove, readDurableSetting, writeDurableSetting, requirePermission,
   encryptCredentials,
+  releasePrimaryIfRemoved,
 } from "@chatcenter/shared";
 import * as invitations from "../services/invitation.service";
 import {
@@ -28,6 +29,8 @@ import {
 import { resolveInviteRoleStrict, ensureRoleAssignment } from "../services/invite-role.service";
 import { actorOf, inviteRoleRefusal } from "../lib/grant-ceiling";
 import { publicChannelAccount } from "../lib/channel-account-dto";
+import { unsubscribeChannelAtProvider, sharesProviderSubscription } from "./channels";
+import { deleteEmailTemplateFor } from "./email-template";
 
 const router = Router();
 // API-level MFA enforcement: a required-but-unenrolled caller is 403'd here, not
@@ -426,8 +429,16 @@ router.delete("/settings/channels/:id", requireRole("ADMIN"), async (req: Reques
     });
     if (!account) { res.status(404).json({ error: "Channel account not found" }); return; }
 
-    await prisma.channelAccount.delete({ where: { id: req.params.id as string } });
-    res.json({ success: true });
+    // The provider side first, while the token is still here (2026-12-09, Meta deletion review item 2: a deleted page
+    // stayed subscribed at Meta). Left alone when another live channel shares the subscription.
+    const shared = await sharesProviderSubscription(req.tenantId!, account as any).catch(() => true);
+    if (!shared) await unsubscribeChannelAtProvider(account as any);
+    await prisma.channelAccount.delete({ where: { id: account.id } });
+    // What the removed DELETE /api/channels/:id also did: the cache, a WhatsApp primary choice, the email template.
+    await getRedis().del(`channel_account:${account.channel}:${account.externalId}`).catch(() => {});
+    if (account.channel === "WHATSAPP") await releasePrimaryIfRemoved(req.tenantId!, account.id, prisma).catch(() => {});
+    await deleteEmailTemplateFor(req.tenantId!, account.id).catch((e: any) => console.warn("[channels] email template cleanup failed:", e?.message));
+    res.json({ success: true, providerUnsubscribed: !shared });
   } catch (err) {
     console.error("Delete channel account error:", err);
     res.status(500).json({ error: "Failed to delete channel account" });

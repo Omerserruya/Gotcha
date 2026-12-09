@@ -2469,6 +2469,90 @@ router.patch("/accounts/:id/handover", authenticate, resolveTenant, requirePermi
   }
 });
 
+/**
+ * Another live channel of the workspace on the same provider subscription: a WhatsApp number on the same WABA, or an
+ * Instagram account through the same Facebook page. Unsubscribing would cut it too, so a delete leaves the
+ * subscription alone. Unreadable credentials count as shared (never cut another channel by mistake).
+ */
+export async function sharesProviderSubscription(tenantId: string, account: { id: string; channel: string; externalId: string; credentials: unknown; platformMeta?: unknown }, db: any = prisma): Promise<boolean> {
+  const creds = (c: unknown): any => { try { return typeof c === "string" ? decryptCredentials(c) : (c as any); } catch { return null; } };
+  const mine = creds(account.credentials);
+  const pageOf = (a: any) => String(creds(a.credentials)?.pageId ?? (a.platformMeta as any)?.pageId ?? "");
+  if (account.channel === "WHATSAPP") {
+    if (!mine?.wabaId) return false;
+    const others = await db.channelAccount.findMany({ where: { tenantId, channel: "WHATSAPP", isActive: true, id: { not: account.id } }, select: { credentials: true } });
+    return others.some((o: any) => { const c = creds(o.credentials); return !c || String(c.wabaId ?? "") === String(mine.wabaId); });
+  }
+  if (account.channel === "MESSENGER" || account.channel === "INSTAGRAM") {
+    const page = account.channel === "MESSENGER" ? account.externalId : pageOf(account);
+    if (!page) return false;
+    const others = await db.channelAccount.findMany({ where: { tenantId, channel: { in: ["MESSENGER", "INSTAGRAM"] }, isActive: true, id: { not: account.id } }, select: { channel: true, externalId: true, credentials: true, platformMeta: true } });
+    return others.some((o: any) => (o.channel === "MESSENGER" ? o.externalId : pageOf(o)) === page);
+  }
+  return false;
+}
+
+/**
+ * The provider side of a channel going away (disconnect and delete): its webhook subscription removed (a WhatsApp
+ * WABA, a Messenger or Instagram page), Gmail push stopped, the Graph subscription deleted, the Slack token revoked.
+ * Logged, never thrown: the local disconnect or delete goes on even when the provider call fails.
+ */
+export async function unsubscribeChannelAtProvider(account: { channel: string; externalId: string; credentials: unknown; platformMeta?: unknown }): Promise<void> {
+  try {
+    const credentials = typeof account.credentials === "string"
+      ? decryptCredentials(account.credentials as string)
+      : (account.credentials as any);
+
+    const accessToken = credentials?.accessToken;
+
+    if (accessToken) {
+      if (account.channel === "WHATSAPP") {
+        const wabaId = credentials.wabaId;
+        if (wabaId) {
+          await axios.delete(`${FB_API_URL}/${wabaId}/subscribed_apps`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        }
+      } else if (account.channel === "MESSENGER") {
+        const pageId = account.externalId;
+        await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
+          params: { access_token: accessToken },
+        });
+      } else if (account.channel === "INSTAGRAM") {
+        const pageId = credentials.pageId || (account.platformMeta as any)?.pageId;
+        if (pageId) {
+          await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
+            params: { access_token: accessToken },
+          });
+        }
+      } else if (account.channel === "GMAIL") {
+        // Stop Gmail push notifications
+        await axios.post(
+          "https://gmail.googleapis.com/gmail/v1/users/me/stop",
+          {},
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+      } else if (account.channel === "OUTLOOK") {
+        // Delete Microsoft Graph webhook subscription
+        const subscriptionId = (account.platformMeta as any)?.subscriptionId;
+        if (subscriptionId) {
+          await axios.delete(`https://graph.microsoft.com/v1.0/subscriptions/${subscriptionId}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+        }
+      } else if (account.channel === "SLACK") {
+        // Revoke Slack bot token
+        await axios.post("https://slack.com/api/auth.revoke", null, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+      }
+    }
+  } catch (cleanupErr: any) {
+    // Log but don't fail - we still want to disconnect locally even if Meta API fails
+    console.warn("Channel disconnect cleanup warning:", cleanupErr.response?.data || cleanupErr.message);
+  }
+}
+
 router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("channels:manage:update"), async (req: Request, res: Response) => {
   try {
     const account = await prisma.channelAccount.findFirst({
@@ -2480,60 +2564,8 @@ router.post("/:id/disconnect", authenticate, resolveTenant, requirePermission("c
       return;
     }
 
-    // Attempt platform-specific cleanup
-    try {
-      const credentials = typeof account.credentials === "string"
-        ? decryptCredentials(account.credentials as string)
-        : (account.credentials as any);
-
-      const accessToken = credentials?.accessToken;
-
-      if (accessToken) {
-        if (account.channel === "WHATSAPP") {
-          const wabaId = credentials.wabaId;
-          if (wabaId) {
-            await axios.delete(`${FB_API_URL}/${wabaId}/subscribed_apps`, {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            });
-          }
-        } else if (account.channel === "MESSENGER") {
-          const pageId = account.externalId;
-          await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
-            params: { access_token: accessToken },
-          });
-        } else if (account.channel === "INSTAGRAM") {
-          const pageId = credentials.pageId || (account.platformMeta as any)?.pageId;
-          if (pageId) {
-            await axios.delete(`${FB_API_URL}/${pageId}/subscribed_apps`, {
-              params: { access_token: accessToken },
-            });
-          }
-        } else if (account.channel === "GMAIL") {
-          // Stop Gmail push notifications
-          await axios.post(
-            "https://gmail.googleapis.com/gmail/v1/users/me/stop",
-            {},
-            { headers: { Authorization: `Bearer ${accessToken}` } }
-          );
-        } else if (account.channel === "OUTLOOK") {
-          // Delete Microsoft Graph webhook subscription
-          const subscriptionId = (account.platformMeta as any)?.subscriptionId;
-          if (subscriptionId) {
-            await axios.delete(`https://graph.microsoft.com/v1.0/subscriptions/${subscriptionId}`, {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            });
-          }
-        } else if (account.channel === "SLACK") {
-          // Revoke Slack bot token
-          await axios.post("https://slack.com/api/auth.revoke", null, {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          });
-        }
-      }
-    } catch (cleanupErr: any) {
-      // Log but don't fail - we still want to disconnect locally even if Meta API fails
-      console.warn("Channel disconnect cleanup warning:", cleanupErr.response?.data || cleanupErr.message);
-    }
+    // Attempt platform-specific cleanup (never fails the disconnect).
+    await unsubscribeChannelAtProvider(account);
 
     // Soft disconnect: keep record, clear credentials. A widget's "credentials"
     // are its settings, not a secret: wiping them left nothing to come back to,
