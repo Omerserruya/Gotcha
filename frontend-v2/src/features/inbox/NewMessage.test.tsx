@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { NextIntlClientProvider } from 'next-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,11 +17,19 @@ const { actions, router } = vi.hoisted(() => ({
     readReach: vi.fn(),
     reachForAddress: vi.fn(),
     startConversation: vi.fn(),
+    readEmailTemplateOn: vi.fn(),
   },
   router: { push: vi.fn() },
 }));
 vi.mock('./outbound-actions', () => actions);
-vi.mock('@/i18n/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/i18n/navigation', () => ({
+  useRouter: () => router,
+  Link: ({ href, children, ...rest }: { href: unknown; children: ReactNode }) => (
+    <a href={JSON.stringify(href)} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 
 import { defaultOption, NewMessage } from './NewMessage';
 
@@ -84,6 +93,8 @@ beforeEach(() => {
   actions.reachForAddress.mockReset();
   actions.startConversation.mockReset();
   router.push.mockReset();
+  actions.readEmailTemplateOn.mockReset();
+  actions.readEmailTemplateOn.mockResolvedValue(null);
 });
 
 /** Open the sheet, find Dana, choose her. */
@@ -473,5 +484,175 @@ describe('defaultOption', () => {
     expect(defaultOption([free!, closed!])).toBe(free);
     expect(defaultOption([free!, free!])).toBeNull();
     expect(defaultOption([closed!])).toBeNull();
+  });
+});
+
+describe('★★ number health, unread accounts, the email template (night item 1)', () => {
+  const health = (over: Record<string, unknown>) => ({
+    state: 'available',
+    noCredit: false,
+    metaWarning: false,
+    metaBlocked: false,
+    ...over,
+  });
+
+  it('★★ a number Meta blocked: listed, cannot be chosen, says why, and points at the number', async () => {
+    actions.readReach.mockResolvedValue(
+      reach(
+        option({ channelAccountId: 'acc-blocked', health: health({ metaBlocked: true }) }),
+        option({ channelAccountId: 'acc-ok', accountName: 'Second line' }),
+      ),
+    );
+    await toDana();
+    const rows = await screen.findAllByTestId(/^new-message-option-/);
+    const blocked = rows.find((row) => row.textContent?.includes('Store line'))!;
+    expect(blocked).toBeDisabled();
+    expect(blocked).toHaveTextContent(inboxEn.newMessage.health.blocked);
+  });
+
+  it('★ no credit: a template-only option cannot be chosen; inside the window it warns and sends', async () => {
+    actions.readReach.mockResolvedValue(
+      reach(
+        option({
+          channelAccountId: 'acc-a',
+          mode: 'template_only',
+          window: null,
+          health: health({ noCredit: true }),
+        }),
+        option({
+          channelAccountId: 'acc-b',
+          accountName: 'Free line',
+          health: health({ noCredit: true }),
+        }),
+      ),
+    );
+    await toDana();
+    const rows = await screen.findAllByTestId(/^new-message-option-/);
+    const a = rows.find((row) => row.textContent?.includes('Store line'))!;
+    const b = rows.find((row) => row.textContent?.includes('Free line'))!;
+    expect(a).toBeDisabled();
+    expect(a).toHaveTextContent(inboxEn.newMessage.health.noCredit);
+    expect(b).not.toBeDisabled();
+    expect(b).toHaveTextContent(inboxEn.newMessage.health.paymentWarning);
+    await userEvent.click(b);
+    expect(screen.getByTestId('new-message-check-number')).toBeInTheDocument();
+  });
+
+  it('★ a Meta warning still sends, and says so', async () => {
+    actions.readReach.mockResolvedValue(reach(option({ health: health({ metaWarning: true }) })));
+    await toDana();
+    expect(await screen.findByTestId('new-message-option-health')).toHaveTextContent(
+      inboxEn.newMessage.health.metaWarning,
+    );
+    expect(screen.getByTestId('new-message-body')).not.toBeDisabled();
+  });
+
+  it('no health, nothing said', async () => {
+    actions.readReach.mockResolvedValue(reach(option()));
+    await toDana();
+    await screen.findByTestId('new-message-body');
+    expect(screen.queryByTestId('new-message-option-health')).toBeNull();
+    expect(screen.queryByTestId('new-message-chosen-notes')).toBeNull();
+  });
+
+  it('★★ the send refused as blocked: said as itself, and the options read again', async () => {
+    actions.readReach.mockResolvedValue(reach(option()));
+    actions.startConversation.mockResolvedValue({ ok: false, reason: 'number_blocked' });
+    await toDana();
+    await userEvent.type(await screen.findByTestId('new-message-body'), 'hi');
+    await userEvent.click(screen.getByTestId('new-message-send'));
+    expect(await screen.findByTestId('new-message-refused')).toHaveTextContent(
+      inboxEn.newMessage.error.number_blocked,
+    );
+    await waitFor(() => expect(actions.readReach).toHaveBeenCalledTimes(2));
+  });
+
+  it('★★ a typed address: an account that could not be checked is a disabled row with why', async () => {
+    actions.searchCustomers.mockResolvedValue({ ok: true, people: [], more: false });
+    actions.reachForAddress.mockResolvedValue({
+      ...reach(option({ contactId: null, mode: 'template_only', window: null })),
+      unread: [
+        { channelAccountId: 'acc-x', channel: 'WHATSAPP', accountName: 'Branch', reason: 'failed' },
+        { channelAccountId: 'acc-y', channel: 'WHATSAPP', accountName: null, reason: 'forbidden' },
+      ],
+    });
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    await userEvent.type(screen.getByTestId('new-message-search'), '+972501234567');
+    await userEvent.click(await screen.findByTestId('new-message-address'));
+    const x = await screen.findByTestId('new-message-unread-acc-x');
+    expect(x).toBeDisabled();
+    expect(x).toHaveTextContent('Branch');
+    expect(x).toHaveTextContent(inboxEn.newMessage.unread.failed);
+    expect(screen.getByTestId('new-message-unread-acc-y')).toHaveTextContent(
+      inboxEn.newMessage.unread.forbidden,
+    );
+    await userEvent.click(screen.getByTestId('new-message-unread-retry'));
+    await waitFor(() => expect(actions.reachForAddress).toHaveBeenCalledTimes(2));
+  });
+
+  it('★ only unread accounts: no "nowhere to reach", the rows instead', async () => {
+    actions.searchCustomers.mockResolvedValue({ ok: true, people: [], more: false });
+    actions.reachForAddress.mockResolvedValue({
+      ok: true,
+      options: [],
+      unread: [
+        { channelAccountId: 'acc-x', channel: 'WHATSAPP', accountName: null, reason: 'forbidden' },
+      ],
+    });
+    show();
+    await userEvent.click(screen.getByTestId('new-message'));
+    await userEvent.type(screen.getByTestId('new-message-search'), '+972501234567');
+    await userEvent.click(await screen.findByTestId('new-message-address'));
+    expect(await screen.findByTestId('new-message-unread-acc-x')).toBeInTheDocument();
+    expect(screen.queryByTestId('new-message-reach-none')).toBeNull();
+    expect(screen.queryByTestId('new-message-unread-retry')).toBeNull();
+  });
+
+  it('★★ email: which template it goes out with, and where to edit it', async () => {
+    actions.readEmailTemplateOn.mockResolvedValue(true);
+    actions.readReach.mockResolvedValue(
+      reach(
+        option({
+          contactId: 'c-mail',
+          channel: 'EMAIL',
+          address: 'dana@example.test',
+          channelAccountId: 'acc-mail',
+          accountName: 'Shop mail',
+          window: null,
+          templates: [],
+        }),
+      ),
+    );
+    await toDana();
+    const line = await screen.findByTestId('new-message-email-template');
+    expect(line).toHaveTextContent("Goes out with Shop mail's email template.");
+    expect(actions.readEmailTemplateOn).toHaveBeenCalledWith('acc-mail');
+    expect(screen.getByTestId('new-message-edit-template').getAttribute('href')).toContain(
+      'acc-mail',
+    );
+  });
+
+  it('★ email without a template says so; an unreadable one says nothing', async () => {
+    actions.readEmailTemplateOn.mockResolvedValueOnce(false);
+    const mail = option({
+      contactId: 'c-mail',
+      channel: 'EMAIL',
+      address: 'dana@example.test',
+      channelAccountId: 'acc-mail',
+      window: null,
+      templates: [],
+    });
+    actions.readReach.mockResolvedValue(reach(mail));
+    await toDana();
+    expect(await screen.findByTestId('new-message-email-template')).toHaveTextContent(
+      inboxEn.newMessage.email.noTemplate,
+    );
+    cleanup();
+    actions.readEmailTemplateOn.mockResolvedValueOnce(null);
+    await toDana();
+    await screen.findByTestId('new-message-body');
+    await act(async () => {});
+    expect(screen.queryByTestId('new-message-email-template')).toBeNull();
   });
 });

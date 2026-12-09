@@ -190,6 +190,8 @@ describe('★★ its refusals, by the code the route sends (either case)', () =>
     [400, 'CHANNEL_MISMATCH', 'not_connected'],
     [409, 'TEMPLATE_NOT_USABLE', 'template_not_usable'],
     [409, 'REQUEST_IN_PROGRESS', 'in_progress'],
+    [409, 'NUMBER_BLOCKED', 'number_blocked'],
+    [409, 'PAYMENT_ISSUE', 'payment_issue'],
     [404, 'CONTACT_NOT_FOUND', 'not_found'],
     [403, 'FORBIDDEN', 'forbidden'],
     [500, 'OUTBOUND_FAILED', 'failed'],
@@ -260,6 +262,51 @@ describe('★★ a typed number or address (Backend 007850e27)', () => {
       ok: false,
       reason: 'no_account',
     });
+  });
+
+  it('★★ an account that failed or refused is listed with its name and why, never dropped', async () => {
+    const named = [
+      { ...states[0], displayName: 'Store line' },
+      {
+        id: 'wa4',
+        channel: 'WHATSAPP',
+        connectionStatus: 'CONNECTED',
+        isActive: true,
+        displayName: 'Branch',
+      },
+      { id: 'wa5', channel: 'WHATSAPP', connectionStatus: 'CONNECTED', isActive: true },
+    ];
+    get
+      .mockResolvedValueOnce(named)
+      .mockResolvedValueOnce(option('wa1', 'WHATSAPP'))
+      .mockRejectedValueOnce(new ApiError({ kind: 'server', status: 500 }))
+      .mockRejectedValueOnce(new ApiError({ kind: 'authorization', status: 403 }));
+    await expect(reachForAddress('+972501234567')).resolves.toMatchObject({
+      ok: true,
+      options: [{ channelAccountId: 'wa1' }],
+      unread: [
+        { channelAccountId: 'wa4', channel: 'WHATSAPP', accountName: 'Branch', reason: 'failed' },
+        { channelAccountId: 'wa5', channel: 'WHATSAPP', accountName: null, reason: 'forbidden' },
+      ],
+    });
+  });
+
+  it('★ every read failed: still the rows, not one "failed" for all', async () => {
+    get
+      .mockResolvedValueOnce([states[0]])
+      .mockRejectedValueOnce(new ApiError({ kind: 'server', status: 500 }));
+    await expect(reachForAddress('+972501234567')).resolves.toEqual({
+      ok: true,
+      options: [],
+      unread: [
+        { channelAccountId: 'wa1', channel: 'WHATSAPP', accountName: null, reason: 'failed' },
+      ],
+    });
+  });
+
+  it('every read fine: no unread rows', async () => {
+    get.mockResolvedValueOnce([states[0]]).mockResolvedValueOnce(option('wa1', 'WHATSAPP'));
+    await expect(reachForAddress('+972501234567')).resolves.toMatchObject({ unread: [] });
   });
 
   it('★ ADDRESS_INVALID from the route (a local number) is "invalid"', async () => {

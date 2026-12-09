@@ -223,3 +223,22 @@
     margin-block-start: var(--space-4);
   }
 }
+
+@layer features {
+  /* A number's health on its option (night item 1): a refusal in the urgent ink, a warning muted. */
+  .optionHealth {
+    font-size: var(--font-size-caption);
+    color: var(--text-secondary);
+  }
+
+  .optionHealth[data-health='blocked'],
+  .optionHealth[data-health='noCredit'] {
+    color: var(--intent-urgent-text);
+  }
+
+  .chosenNotes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+}

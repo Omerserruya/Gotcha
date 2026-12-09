@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { reachOptionSchema, sendableAs, typedAddress } from './outbound';
+import { healthNoteOf, reachOptionSchema, sendableAs, typedAddress } from './outbound';
 
 describe('typedAddress: what a typed line can be written to', () => {
   it.each([
@@ -41,5 +41,62 @@ describe('★ a reach option', () => {
     expect(
       sendableAs(reachOptionSchema.parse({ ...base, mode: 'free', refusal: 'OPTED_OUT' })),
     ).toBeNull();
+  });
+});
+
+describe("★★ a number's health (Backend 71bd424af)", () => {
+  const base = {
+    contactId: 'c1',
+    channel: 'WHATSAPP',
+    address: '972501234567',
+    channelAccountId: 'wa1',
+    mode: 'free',
+    refusal: null,
+  };
+  const h = (over: Record<string, unknown>) => ({
+    state: 'available',
+    paymentIssue: false,
+    noCredit: false,
+    metaWarning: false,
+    metaBlocked: false,
+    codes: [],
+    ...over,
+  });
+  const parse = (over: Record<string, unknown>) => reachOptionSchema.parse({ ...base, ...over });
+
+  it('absent (another channel, an older server): null, and nothing changes', () => {
+    const option = parse({});
+    expect(option.health).toBeNull();
+    expect(sendableAs(option)).toBe('text');
+    expect(healthNoteOf(option)).toBeNull();
+  });
+  it('★ a malformed health is null, never the whole option refused', () => {
+    expect(parse({ health: 'bad' }).health).toBeNull();
+    expect(parse({ health: h({ state: 'weird' }) }).health?.state).toBe('unknown');
+  });
+  it('★★ blocked sends nothing, in either mode', () => {
+    expect(sendableAs(parse({ health: h({ metaBlocked: true }) }))).toBeNull();
+    expect(
+      sendableAs(parse({ mode: 'template_only', health: h({ metaBlocked: true }) })),
+    ).toBeNull();
+    expect(healthNoteOf(parse({ health: h({ metaBlocked: true, noCredit: true }) }))).toBe(
+      'blocked',
+    );
+  });
+  it('★★ no credit: no template; a free reply still goes, with the payment warning', () => {
+    const template = parse({ mode: 'template_only', health: h({ noCredit: true }) });
+    expect(sendableAs(template)).toBeNull();
+    expect(healthNoteOf(template)).toBe('noCredit');
+    const free = parse({ health: h({ noCredit: true }) });
+    expect(sendableAs(free)).toBe('text');
+    expect(healthNoteOf(free)).toBe('paymentWarning');
+  });
+  it('a Meta warning sends, and is said', () => {
+    const option = parse({ mode: 'template_only', health: h({ metaWarning: true }) });
+    expect(sendableAs(option)).toBe('template');
+    expect(healthNoteOf(option)).toBe('metaWarning');
+  });
+  it('healthy: nothing said', () => {
+    expect(healthNoteOf(parse({ health: h({}) }))).toBeNull();
   });
 });
