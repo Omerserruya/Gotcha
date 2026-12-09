@@ -1,7 +1,10 @@
 'use client';
 
 import { useTranslations } from 'next-intl';
-import { useState, useTransition } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { useEffect, useState, useTransition } from 'react';
+
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/design-system/primitives/overlay/Menu';
 
 import { useRouter } from '@/i18n/navigation';
 import { useSoleHuman } from '@/tenant/sole-human-context';
@@ -9,7 +12,10 @@ import { useSoleHuman } from '@/tenant/sole-human-context';
 import {
   claimConversation,
   closeConversation,
+  closeConversationWithSurvey,
+  readCloseSurvey,
   returnToAi,
+  type SurveyOutcome,
   transferConversation,
   type VerbResult,
 } from './conversation-actions';
@@ -85,12 +91,22 @@ export function ConversationVerbs({
   readonly meKnown: boolean;
 }) {
   const t = useTranslations('inbox.verbs');
+  const ts = useTranslations('inbox.closeSurvey');
   const [result, setResult] = useState<VerbResult | null>(null);
   const [isPending, startTransition] = useTransition();
   const [transferTo, setTransferTo] = useState('');
   const router = useRouter();
   // One person: a claim lands on "Open", the view that holds it (`viewAfter`).
   const soleHuman = useSoleHuman();
+  /*
+   * ★ THE SURVEY ON A MANUAL CLOSE (night item 3b): offered only when the
+   *   owner turned it on. Read once per tab; unread is "not offered".
+   */
+  const surveyOffered = useCloseSurvey();
+  const [survey, setSurvey] = useState<{
+    readonly conversationId: string;
+    readonly outcome: SurveyOutcome;
+  } | null>(null);
 
   /*
    * ════════════════════════════════════════════════════════════════════════
@@ -190,16 +206,62 @@ export function ConversationVerbs({
           no-op, and a button whose only effect is nothing teaches a reader
           that the controls are decorative.
       */}
+      {/*
+        ★ Resolve stays one click; the chevron beside it, only when the owner
+          offers a survey, holds the one other way to close.
+      */}
       {!resolved ? (
-        <button
-          type="button"
-          className={styles.verbButtonPrimary}
-          data-testid={`resolve-${conversationId}`}
-          disabled={isPending}
-          onClick={() => run(() => closeConversation(conversationId))}
+        <span className={styles.verbSplit}>
+          <button
+            type="button"
+            className={styles.verbButtonPrimary}
+            data-testid={`resolve-${conversationId}`}
+            disabled={isPending}
+            onClick={() => run(() => closeConversation(conversationId))}
+          >
+            {t('resolve')}
+          </button>
+          {surveyOffered ? (
+            <Menu>
+              <MenuTrigger asChild>
+                <button
+                  type="button"
+                  className={`${styles.verbButtonPrimary} ${styles.verbSplitMore}`}
+                  data-testid={`resolve-more-${conversationId}`}
+                  aria-label={ts('menu')}
+                  disabled={isPending}
+                >
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              </MenuTrigger>
+              <MenuContent align="end">
+                <MenuItem
+                  data-testid={`resolve-survey-${conversationId}`}
+                  onSelect={() =>
+                    run(async () => {
+                      const outcome = await closeConversationWithSurvey(conversationId);
+                      if (!outcome.ok) return outcome;
+                      setSurvey({ conversationId, outcome: outcome.survey });
+                      return { ok: true };
+                    })
+                  }
+                >
+                  {ts('withSurvey')}
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+          ) : null}
+        </span>
+      ) : null}
+
+      {survey?.conversationId === conversationId ? (
+        <p
+          className={styles.verbNote}
+          role="status"
+          data-testid={`resolve-survey-outcome-${conversationId}`}
         >
-          {t('resolve')}
-        </button>
+          {ts(survey.outcome)}
+        </p>
       ) : null}
 
       {/*
@@ -279,4 +341,27 @@ export function ConversationVerbs({
       ) : null}
     </div>
   );
+}
+
+/* Once per tab: the owner's setting changes rarely, and every conversation asks the same question. */
+let surveyRead: Promise<boolean> | null = null;
+
+function useCloseSurvey(): boolean {
+  const [offered, setOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    surveyRead ??= readCloseSurvey().catch(() => false);
+    void surveyRead.then((enabled) => {
+      if (live) setOffered(enabled);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return offered;
+}
+
+/** For tests: forget the tab's answer. */
+export function forgetCloseSurvey(): void {
+  surveyRead = null;
 }

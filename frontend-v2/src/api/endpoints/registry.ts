@@ -2327,6 +2327,12 @@ export const inboxEndpoints = {
    * ask", which is its own sentence.
    */
   autoGreeting: () => endpoint('/api/agents/settings/auto-greeting'),
+  /**
+   * Whether the owner offers a satisfaction survey on a manual close (night
+   * item 3b, Backend 2026-12-09): `{ data: { enabled } }`, readable by agents.
+   * The survey's text stays on the owner's idle-automation route.
+   */
+  closeSurvey: () => endpoint('/api/agents/settings/close-survey'),
 
   /**
    * ⚠⚠ `POST /:id/release` EXISTS AND IS DELIBERATELY NOT LISTED ABOVE.

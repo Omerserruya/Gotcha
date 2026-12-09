@@ -12,7 +12,12 @@ import {
   type BotIdleGroupKey,
   type BotIdleGroupWrite,
 } from '@/api/contracts/bot-idle-automation';
-import { IDLE_DELAY_MAX_MINUTES, type IdleAutomation } from '@/api/contracts/idle-automation';
+import {
+  CLOSE_MESSAGES,
+  IDLE_DELAY_MAX_MINUTES,
+  type CloseMessages,
+  type IdleAutomation,
+} from '@/api/contracts/idle-automation';
 import disclosure from '@/design-system/styles/disclosure.module.css';
 import drawer from '@/design-system/styles/drawer.module.css';
 import { Link } from '@/i18n/navigation';
@@ -52,6 +57,8 @@ interface PersonDraft {
   readonly close: boolean;
   readonly closeAfter: Delay;
   readonly closeText: string;
+  readonly survey: boolean;
+  readonly surveyText: string;
 }
 
 const personDraftOf = (s: IdleAutomation): PersonDraft => ({
@@ -61,6 +68,8 @@ const personDraftOf = (s: IdleAutomation): PersonDraft => ({
   close: s.autoCloseEnabled,
   closeAfter: delayOf(s.autoCloseDelayMinutes, 1440),
   closeText: s.autoCloseMessage ?? '',
+  survey: s.surveyEnabled,
+  surveyText: s.surveyMessage ?? '',
 });
 
 /** One of the AI employee's groups as the drawer edits it. */
@@ -145,6 +154,12 @@ export function IdleDrawer({
 }) {
   const t = useTranslations('workspace');
   const [person, setPerson] = useState(() => personDraftOf(settings));
+  /*
+   * ★ ONE CHOICE FOR BOTH PARTS (night item 3): which idle messages go out,
+   *   saved to the person-held route and, once released, the AI employee's.
+   */
+  const [messages, setMessages] = useState<CloseMessages>(settings.closeMessages);
+  const [messagesBase, setMessagesBase] = useState<CloseMessages>(settings.closeMessages);
   const [personBase, setPersonBase] = useState(person);
   const [drafts, setDrafts] = useState<Drafts>(() => readGroups(bot).drafts);
   const [groupBase, setGroupBase] = useState<Drafts>(drafts);
@@ -173,6 +188,7 @@ export function IdleDrawer({
   const remindMinutes = minutesOf(person.remindAfter);
   const closeMinutes = minutesOf(person.closeAfter);
   const remindTextMissing = person.remind && person.remindText.trim() === '';
+  const surveyTextMissing = person.survey && person.surveyText.trim() === '';
   // Not released (`absent`) or not given: the person-held part alone, as before.
   const parts = bot !== undefined && bot.kind !== 'absent';
 
@@ -193,16 +209,20 @@ export function IdleDrawer({
     setProblem(null);
     setSaved(false);
     setNothing(false);
-    const personDirty = !same(person, personBase);
+    const messagesDirty = messages !== messagesBase;
+    const personDirty = !same(person, personBase) || messagesDirty;
     const dirty = BOT_IDLE_GROUPS.filter(
       (key) => drafts[key] && !same(drafts[key], groupBase[key]),
     );
+    // The AI employee's route takes the choice too, once its part is released.
+    const botMessages = messagesDirty && bot?.kind === 'read';
     if (!personDirty && dirty.length === 0) {
       setNothing(true);
       return;
     }
     const personBad =
-      personDirty && (remindMinutes === null || closeMinutes === null || remindTextMissing);
+      personDirty &&
+      (remindMinutes === null || closeMinutes === null || remindTextMissing || surveyTextMissing);
     const bad = dirty
       .map((key) => [key, firstBad(key, drafts[key]!)] as const)
       .find(([, field]) => field !== null);
@@ -215,6 +235,7 @@ export function IdleDrawer({
       return;
     }
     const personNow = person;
+    const messagesNow = messages;
     const groupsNow = Object.fromEntries(dirty.map((key) => [key, drafts[key]!])) as Drafts;
     startTransition(async () => {
       const [p, b] = await Promise.all([
@@ -226,18 +247,25 @@ export function IdleDrawer({
               autoCloseEnabled: personNow.close,
               autoCloseDelayMinutes: closeMinutes!,
               autoCloseMessage: personNow.closeText,
+              closeMessages: messagesNow,
+              surveyEnabled: personNow.survey,
+              surveyMessage: personNow.surveyText,
             })
           : null,
-        dirty.length > 0
+        dirty.length > 0 || botMessages
           ? saveBotIdleAutomation(
               Object.fromEntries(dirty.map((key) => [key, groupWriteOf(groupsNow[key]!)!])),
+              // Only when the choice changed: a groups-only save stays as it was.
+              ...(botMessages ? [messagesNow] : []),
             )
           : null,
       ]);
       const failed: [string, IdleWriteResult & { ok: false }][] = [];
       if (p) {
-        if (p.ok) setPersonBase(personNow);
-        else failed.push(['partPerson', p]);
+        if (p.ok) {
+          setPersonBase(personNow);
+          setMessagesBase(messagesNow);
+        } else failed.push(['partPerson', p]);
       }
       if (b) {
         if (b.ok) {
@@ -394,6 +422,84 @@ export function IdleDrawer({
     </>
   );
 
+  /** Which idle messages go out - for both parts, so drawn once, above them. */
+  const messagesPart = (
+    <fieldset className={styles.drawerPart} data-testid="idle-close-messages">
+      <legend className={drawer.sectionTitle}>{t('idleDrawer.closeMessages.label')}</legend>
+      {CLOSE_MESSAGES.map((mode) => (
+        <label key={mode} className={drawer.field}>
+          <span>
+            <input
+              type="radio"
+              name={`${id}-messages`}
+              value={mode}
+              checked={messages === mode}
+              data-testid={`idle-close-messages-${mode}`}
+              onChange={() => setMessages(mode)}
+            />{' '}
+            {t(`idleDrawer.closeMessages.${mode}`)}
+          </span>
+        </label>
+      ))}
+      {messages === 'closing_only' ? (
+        <p className={drawer.hint} data-testid="idle-close-messages-hint">
+          {t('idleDrawer.closeMessages.hintClosingOnly')}
+        </p>
+      ) : messages === 'none' ? (
+        <p className={drawer.hint} data-testid="idle-close-messages-hint">
+          {t('idleDrawer.closeMessages.hintNone')}
+        </p>
+      ) : null}
+      {messages !== 'both' ? (
+        <p className={drawer.hint} data-testid="idle-close-messages-kept">
+          {t('idleDrawer.closeMessages.kept')}
+        </p>
+      ) : null}
+    </fieldset>
+  );
+
+  /** The survey a person may send when closing by hand (night item 3b). */
+  const surveyPart = (
+    <section
+      className={styles.drawerPart}
+      aria-labelledby={`${id}-survey`}
+      data-testid="idle-survey"
+    >
+      <h3 className={drawer.sectionTitle} id={`${id}-survey`}>
+        {t('idleDrawer.survey.title')}
+      </h3>
+      <label className={styles.weekUse}>
+        <input
+          type="checkbox"
+          className="srOnly"
+          checked={person.survey}
+          data-testid="idle-survey-enabled"
+          onChange={(e) => edit({ survey: e.target.checked })}
+        />
+        <span className={styles.weekPill} aria-hidden="true" />
+        {t('idleDrawer.survey.toggle')}
+      </label>
+      <label className={drawer.field}>
+        <span className={drawer.fieldLabel}>{t('idleDrawer.survey.textLabel')}</span>
+        <textarea
+          className={drawer.box}
+          rows={3}
+          maxLength={1000}
+          value={person.surveyText}
+          aria-invalid={surveyTextMissing}
+          data-testid="idle-survey-message"
+          onChange={(e) => edit({ surveyText: e.target.value })}
+        />
+        {surveyTextMissing ? (
+          <span className={styles.rowNote} data-testid="idle-survey-message-problem">
+            {t('idleDrawer.survey.required')}
+          </span>
+        ) : null}
+        <span className={drawer.hint}>{t('idleDrawer.survey.hint')}</span>
+      </label>
+    </section>
+  );
+
   /** One group: its row (what happens today), and its fields while open. */
   const group = (key: BotIdleGroupKey): ReactNode => {
     const d = drafts[key];
@@ -512,6 +618,7 @@ export function IdleDrawer({
   return (
     <>
       <div className={drawer.drawerBody} data-testid="idle-drawer" ref={root}>
+        {messagesPart}
         {parts ? (
           <>
             <section
@@ -552,6 +659,7 @@ export function IdleDrawer({
         ) : (
           personPart
         )}
+        {surveyPart}
       </div>
       <footer className={drawer.drawerFoot}>
         <button

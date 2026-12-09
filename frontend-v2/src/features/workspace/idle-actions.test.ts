@@ -23,6 +23,9 @@ const write = (over: Record<string, unknown> = {}) => ({
   autoCloseEnabled: false,
   autoCloseDelayMinutes: 1440,
   autoCloseMessage: '',
+  closeMessages: 'both' as const,
+  surveyEnabled: false,
+  surveyMessage: '',
   ...over,
 });
 
@@ -37,6 +40,9 @@ describe('★★ the whole object, every time', () => {
       autoCloseEnabled: false,
       autoCloseDelayMinutes: 1440,
       autoCloseMessage: '',
+      closeMessages: 'both',
+      surveyEnabled: false,
+      surveyMessage: '',
     });
   });
 
@@ -104,5 +110,41 @@ describe('★★ the AI employee’s groups: only those given', () => {
       ok: false,
       reason: 'forbidden',
     });
+  });
+});
+
+describe('★★ night item 3: which messages go out, and the survey', () => {
+  it('★ the choice and the survey travel with the whole object, the survey trimmed', async () => {
+    await saveIdleAutomation(
+      write({ closeMessages: 'none', surveyEnabled: true, surveyMessage: ' How did we do? ' }),
+    );
+    expect(put.mock.calls[0]![0].body).toMatchObject({
+      closeMessages: 'none',
+      surveyEnabled: true,
+      surveyMessage: 'How did we do?',
+    });
+  });
+
+  it('★ a survey switched on with no words is refused before any request', async () => {
+    expect(await saveIdleAutomation(write({ surveyEnabled: true, surveyMessage: '  ' }))).toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
+    expect(await saveIdleAutomation(write({ surveyMessage: 'x'.repeat(1001) }))).toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('★★ the AI employee’s route takes the choice alone, with no group', async () => {
+    expect(await saveBotIdleAutomation({}, 'closing_only')).toEqual({ ok: true });
+    expect(put.mock.calls[0]![0].endpoint.path).toBe('/api/agents/settings/bot-idle-automation');
+    expect(put.mock.calls[0]![0].body).toEqual({ closeMessages: 'closing_only' });
+  });
+
+  it('★ no group and no choice is still nothing to send', async () => {
+    expect(await saveBotIdleAutomation({})).toEqual({ ok: false, reason: 'invalid' });
+    expect(put).not.toHaveBeenCalled();
   });
 });
