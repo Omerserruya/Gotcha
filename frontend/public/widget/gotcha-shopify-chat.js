@@ -2695,8 +2695,8 @@ window.__gotchaShopifyChatApp = function (boot) {
     if (m.commerce && m.commerce.products && m.commerce.products.length) {
       row.appendChild(
         m.commerce.products.length > 1
-          ? carousel(m.commerce)
-          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled),
+          ? carousel(m.commerce, m.id)
+          : productCard(m.commerce.products[0], m.commerce.addToCartEnabled, false, m.id),
       );
       // Re-renders are frequent (every new message repaints the list);
       // the impression is the message, not the paint.
@@ -2859,7 +2859,7 @@ window.__gotchaShopifyChatApp = function (boot) {
    *   when a variant is already resolved. Anything else belongs on the
    *   single card the shopper lands on after choosing.
    */
-  function productCard(product, addToCartAllowed, compact) {
+  function productCard(product, addToCartAllowed, compact, messageId) {
     var card = el("div", "card");
     // The card is CHROME. Its layout follows the widget, not the message
     // it happens to sit under, so an English-titled product inside a
@@ -2869,9 +2869,20 @@ window.__gotchaShopifyChatApp = function (boot) {
     attr(card, { dir: dir });
     // ★ A carousel card that needs a choice opens its own options in place
     // (Omer, 2026-10-25: a variable product showed no way to buy at all).
-    var expanded = false;
     var grid = optionGrid(product);
-    var vState = {
+    /*
+     * ★ KEPT BY MESSAGE AND PRODUCT (dev rig 09.12): every new message rebuilds
+     *   the list, and a successful add is followed by the server's cross-sell
+     *   message - the rebuilt card started from scratch: no "added", the picks
+     *   and quantity gone. The state outlives the card; `repaint` always
+     *   points at the card on screen, so an add that finishes after a rebuild
+     *   paints the live card, not the one it started on.
+     */
+    var stateKey = messageId != null ? String(messageId) + ":" + String(product.productId) : null;
+    var kept = stateKey ? cardStates[stateKey] : null;
+    var vState = kept || {
+      // A carousel card that opened its options stays open.
+      expanded: false,
       variantId: initialVariant(product),
       // One value per option row while the card is a grid; null until the shopper (or the server's choice) picks.
       picks: null,
@@ -2882,7 +2893,9 @@ window.__gotchaShopifyChatApp = function (boot) {
       done: false,
       error: null,
     };
-    if (grid) {
+    if (stateKey && !kept) cardStates[stateKey] = vState;
+    vState.repaint = function () { paint(); };
+    if (grid && !vState.picks) {
       var seeded = findVariant(product, vState.variantId);
       vState.picks = grid.columns.map(function (col, i) { return seeded ? seeded.options[i] : null; });
     }
@@ -2903,7 +2916,7 @@ window.__gotchaShopifyChatApp = function (boot) {
 
     function paint() {
       clear(card);
-      var compactNow = compact && !expanded;
+      var compactNow = compact && !vState.expanded;
       var variant = findVariant(product, vState.variantId);
 
       var top = el("div", "card-top");
@@ -3168,7 +3181,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         var choose = el("button", "btn btn-p", optionWords(product).open);
         attr(choose, { type: "button", "data-act": "choose-options" });
         on(choose, "click", function () {
-          expanded = true;
+          vState.expanded = true;
           paint();
         });
         acts.appendChild(choose);
@@ -3177,7 +3190,7 @@ window.__gotchaShopifyChatApp = function (boot) {
         var add = el("button", "btn btn-p", vState.busy ? T.adding : T.addToCart);
         attr(add, { type: "button" });
         add.disabled = !canAdd || vState.busy;
-        on(add, "click", function () { addToCart(product, vState, paint); });
+        on(add, "click", function () { addToCart(product, vState, function () { vState.repaint(); }); });
         acts.appendChild(add);
       }
       var view = el("a", "btn btn-s", T.viewProduct);
@@ -3287,6 +3300,7 @@ window.__gotchaShopifyChatApp = function (boot) {
    * (`features.similarItems`), so an older server never shows it.
    */
   var similar = {}; // productId -> { busy, error, none }
+  var cardStates = {}; // messageId:productId -> the card's picks, quantity and add state
   var similarOff = false;
   function similarState(product) {
     var key = String(product.productId);
@@ -3457,14 +3471,14 @@ window.__gotchaShopifyChatApp = function (boot) {
     strip.scrollLeft += dir === "rtl" ? -delta : delta;
   }
 
-  function carousel(commerce) {
+  function carousel(commerce, messageId) {
     var wrap = el("div", "car");
     var strip = el("div", "car-tr");
     // The strip is chrome: it lays out in the widget's direction so the
     // first recommendation is at the edge a shopper starts reading from.
     attr(strip, { role: "group", "aria-label": T.next, tabindex: "0", dir: dir });
     commerce.products.forEach(function (p) {
-      strip.appendChild(productCard(p, commerce.addToCartEnabled, true));
+      strip.appendChild(productCard(p, commerce.addToCartEnabled, true, messageId));
     });
 
     // Keyboard: the strip itself is focusable and arrow keys scroll it,

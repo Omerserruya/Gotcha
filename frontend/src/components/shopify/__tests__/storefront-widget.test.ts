@@ -2530,6 +2530,74 @@ describe("product card: compact options", () => {
     expect((shadow.activeElement as HTMLElement).textContent).toBe("EU 43");
   });
 
+  // A live message (the server's cross-sell after an add) rebuilds the list: the card must come back as it was.
+  async function withSocket(run: (push: (id: string) => Promise<void>) => Promise<void>) {
+    const handlers: Record<string, any> = {};
+    (window as any).io = vi.fn(() => ({ on: (ev: string, fn: any) => { handlers[ev] = fn; }, io: { on: vi.fn() }, connected: false, disconnect: vi.fn(), close: vi.fn() }));
+    try {
+      await run(async (id) => {
+        expect(typeof handlers["visitor:message"]).toBe("function");
+        handlers["visitor:message"]({
+          conversationId: "conv1",
+          message: { id, direction: "OUTBOUND", body: "More you may like", messageType: "text", author: "Store Assistant", authorKind: "ai", createdAt: new Date().toISOString(), commerce: null },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    } finally {
+      delete (window as any).io;
+    }
+  }
+
+  it("a new message after Add to cart keeps \"Added to cart\", the picks and the quantity", async () => {
+    await withSocket(async (push) => {
+      const { shadow } = await harness(shoe());
+      dot(shadow, "White").click();
+      chip(shadow, "40").click();
+      (Array.from(shadow.querySelectorAll(".qty-b")).find((b) => b.getAttribute("aria-label")!.endsWith("+")) as HTMLButtonElement).click();
+      add(shadow).click();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(shadow.textContent).toContain("Added to cart");
+      await push("x2");
+      expect(shadow.textContent).toContain("More you may like");
+      expect(shadow.textContent).toContain("Added to cart");
+      expect(dot(shadow, "White").getAttribute("aria-pressed")).toBe("true");
+      expect(chip(shadow, "40").getAttribute("aria-pressed")).toBe("true");
+      expect(shadow.querySelector(".qty-v")!.textContent).toBe("2");
+      expect(picture(shadow)).toBe(IMG.White);
+    });
+  });
+
+  it("an add that finishes after the list was rebuilt confirms on the card on screen", async () => {
+    await withSocket(async (push) => {
+      const { shadow } = await harness(shoe());
+      let release!: () => void;
+      (globalThis as any).fetch = vi.fn(() => new Promise((resolve) => { release = () => resolve({ ok: true, json: async () => ({ items: [] }) }); }));
+      dot(shadow, "Black").click();
+      chip(shadow, "38").click();
+      add(shadow).click();
+      await new Promise((r) => setTimeout(r, 20));
+      await push("x2");
+      expect(shadow.textContent).not.toContain("Added to cart");
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(shadow.textContent).toContain("Added to cart");
+    });
+  });
+
+  it("a carousel card that opened its options stays open through a new message", async () => {
+    await withSocket(async (push) => {
+      const two = { ...shoe(), productId: "222", title: "Second" };
+      const { shadow } = await boot({
+        messages: [{ id: "c1", direction: "OUTBOUND", body: "Two", messageType: "shopify_product", author: "Store Assistant", authorKind: "ai", createdAt: new Date().toISOString(), commerce: { addToCartEnabled: true, products: [shoe(), two] } }],
+      });
+      expect(shadow.querySelectorAll(".og")).toHaveLength(0);
+      (Array.from(shadow.querySelectorAll(".card button")).find((b) => b.textContent === "Choose a size") as HTMLButtonElement).click();
+      expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+      await push("x2");
+      expect(shadow.querySelectorAll(".og")).toHaveLength(2);
+    });
+  });
+
   it("a chosen value past the first 8 shows them all; one past the limit is not worth a chip", async () => {
     const chosen = await harness(sizes12({ selectedVariantId: "s10" }));
     expect(chosen.shadow.querySelector(".chip-more")).toBeNull();
