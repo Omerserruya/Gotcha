@@ -823,6 +823,8 @@ export interface ProductVariantSnapshot {
   requiresSellingPlan: boolean;
   /** The colour dot beside its chip (card task c, 2026-12-09); absent when unknown. */
   swatch?: { hex: string };
+  /** Its own picture, Shopify CDN only; absent when it has none or it is the product's main picture (2026-12-09). */
+  imageUrl?: string;
 }
 
 export interface ProductSnapshot {
@@ -913,6 +915,9 @@ export function buildProductSnapshot(input: BuildProductSnapshotInput): ProductS
   if (!productId || !HANDLE_RE.test(handleRaw)) return null;
 
   const rawVariants: any[] = Array.isArray(p.variants) ? p.variants : [];
+  const mainImage =
+    sanitizeProductImageUrl(p?.image?.src) ??
+    sanitizeProductImageUrl(Array.isArray(p?.images) ? p.images[0]?.src : null);
   // The colour option (its position is the variant's option1..3) and the store's own swatches for its values.
   const rawOptions: any[] = Array.isArray(p?.options) ? p.options : [];
   const colourAt = colourOptionIndex(rawOptions.map((o: any) => String(o?.name ?? "")));
@@ -948,6 +953,10 @@ export function buildProductSnapshot(input: BuildProductSnapshotInput): ProductS
         try { hex = typeof value === "string" && value.trim() ? swatchHex(value, input.swatchOverride, storeSwatches) : null; } catch { hex = null; }
         return hex ? { swatch: { hex } } : {};
       })(),
+      ...(() => {
+        const img = sanitizeProductImageUrl(v?.image_url ?? v?.image?.src ?? null);
+        return img && img !== mainImage ? { imageUrl: img } : {};
+      })(),
     };
   }).filter((v) => v.variantId);
 
@@ -966,9 +975,7 @@ export function buildProductSnapshot(input: BuildProductSnapshotInput): ProductS
   const status: ProductSnapshot["status"] =
     statusRaw === "draft" || statusRaw === "archived" ? statusRaw : "active";
 
-  const image =
-    sanitizeProductImageUrl(p?.image?.src) ??
-    sanitizeProductImageUrl(Array.isArray(p?.images) ? p.images[0]?.src : null);
+  const image = mainImage;
 
   const optionNames = Array.isArray(p?.options)
     ? p.options
@@ -1235,6 +1242,7 @@ function projectCommerceForVisitor(
         options: v.options,
         requiresSellingPlan: v.requiresSellingPlan,
         ...(v.swatch?.hex ? { swatch: { hex: v.swatch.hex } } : {}),
+        ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
       })),
     })),
   };

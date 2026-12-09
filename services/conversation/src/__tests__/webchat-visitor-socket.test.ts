@@ -124,18 +124,19 @@ describe("★ the relay pushes web chat messages", () => {
 });
 
 describe("★ a live card is the stored card (2026-12-09, dev shots: no dots and no \"from\" until a reload)", () => {
-  it("the pushed commerce is projectWooCommerce of the stored metadata, priceFrom and swatches included", async () => {
+  it("the pushed commerce is projectWooCommerce of the stored metadata, priceFrom, swatches and variant pictures included", async () => {
     const { projectWooCommerce } = await import("@chatcenter/shared");
     const metadata = { commerce: { kind: "woo_commerce", storeUrl: "https://shop.example.com", channelAccountId: "ca_web", addToCartEnabled: true, source: "ai", products: [{
       productId: "50", handle: "tee", title: "Tee", imageUrl: null, productUrl: "https://shop.example.com/product/tee/", currency: "ILS",
       price: "104.30", compareAtPrice: "149", priceFrom: true, available: true, published: true, selectedVariantId: null, optionNames: ["צבע"], reason: null,
-      variants: [{ variantId: "51", title: "שחור", price: "104.30", compareAtPrice: "149", available: true, options: ["שחור"], requiresSellingPlan: false, swatch: { hex: "#111111" } }],
+      variants: [{ variantId: "51", title: "שחור", price: "104.30", compareAtPrice: "149", available: true, options: ["שחור"], requiresSellingPlan: false, swatch: { hex: "#111111" }, imageUrl: "https://shop.example.com/black.jpg" }],
     }] } };
     await relayToVisitor({ event: "message:new", tenantId: "T", data: { conversationId: "web1", channel: "WEBCHAT", message: { id: "m9", direction: "OUTBOUND", body: "Tee", senderName: "AI", messageType: "woo_product", createdAt: "2026-12-09T10:00:00.000Z", metadata } } } as any);
     const pushed = H.emit.mock.calls.find((c) => c[0] === "visitor:message")![1].message.commerce;
     expect(pushed).toEqual(projectWooCommerce(metadata, { storeUrl: "https://shop.example.com", channelAccountId: "ca_web" }));
     expect(pushed.products[0].priceFrom).toBe(true);
     expect(pushed.products[0].variants[0].swatch).toEqual({ hex: "#111111" });
+    expect(pushed.products[0].variants[0].imageUrl).toBe("https://shop.example.com/black.jpg");
   });
 });
 

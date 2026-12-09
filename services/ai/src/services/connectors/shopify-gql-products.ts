@@ -42,7 +42,8 @@ const VARIANT_FIELDS = `
   availableForSale
   inventoryQuantity
   inventoryPolicy
-  selectedOptions { name value }`;
+  selectedOptions { name value }
+  image { url }`;
 
 /** Adds the one field that costs a `read_inventory` grant. */
 const VARIANT_FIELDS_WITH_INVENTORY = `
@@ -130,6 +131,8 @@ export interface RestVariant {
    * than exposed, and an untracked variant keeps reading as null.
    */
   inventory_management: string | null;
+  /** The variant's own picture (a chosen colour switches the card's picture, 2026-12-09); absent when it has none. */
+  image_url?: string;
   option1: string | null;
   option2: string | null;
   option3: string | null;
@@ -154,6 +157,7 @@ export function mapVariant(v: any, productId?: number | null): RestVariant {
     option1: opts[0] ?? null,
     option2: opts[1] ?? null,
     option3: opts[2] ?? null,
+    ...(typeof v?.image?.url === "string" && v.image.url ? { image_url: v.image.url } : {}),
   };
 }
 
