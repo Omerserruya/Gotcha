@@ -12,7 +12,7 @@
  * finishes so what was done is reported truthfully.
  */
 import { readableLinks } from "./links";
-import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
+import { copiedExample, examplesFromVoice, voiceWithoutExamples, voiceMedianWords, voiceAddressForm, voiceEmojiShare, ownerAsksEmoji, OWNER_EMOJI_SHARE, withinEmojiShare, voiceGreetingWords, withBusinessGreeting, tooLongForVoice, tooLongLimit, HOW_TO_ASK, howToLimit, VOICE_LENGTH_FLOOR, voiceGreetingShare, opensUnlikeVoice } from "../../historical-intelligence/voice-examples";
 import { rangeDeniedButKnown } from "../gates";
 import * as shared from "@chatcenter/shared";
 import { recordUnansweredQuestion } from "@chatcenter/shared";
@@ -868,8 +868,10 @@ export function encodedLinks(text: string): string {
  * one of their own short replies as the measure of it (for its length, never its words: a copied example is its own
  * re-ask). The reason keeps its start, which the length-only and style-only rules read.
  */
-export function lengthReason(medianWords: number, examples: string[] = []): string {
+export function lengthReason(medianWords: number, examples: string[] = [], howTo = false): string {
   const limit = tooLongLimit(medianWords, VOICE_LENGTH_FLOOR);
+  // A grounded how-to over its own limit: shorter wording, every step kept (the reason keeps its start).
+  if (howTo) return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): keep every step of the answer, in shorter wording, at most ${howToLimit(limit)} words`;
   const n = (x: string) => x.split(/\s+/).filter(Boolean).length;
   const sample = examples.map((x) => String(x ?? "").trim()).filter((x) => n(x) >= 2 && n(x) <= limit).sort((a, b) => n(a) - n(b))[0];
   return `the reply is far longer than this business writes (its people usually write about ${medianWords} words): say the same answer in at most ${limit} words, the way they would${sample ? `; their replies run this long: "${sample.slice(0, 120)}" (its length only, never its words)` : ""}`;
@@ -1931,8 +1933,10 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       // A real example reply is the business's style, never this customer's answer (voice-examples.ts, 2026-11-24).
       const copied = copiedExample(o.reply, voiceExamples);
       // Far longer than the business's people write, with nothing she asked for in it (Alea proof, 2026-11-24).
-      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text })) {
-        st.push(lengthReason(Number(voiceMedian), voiceExamples));
+      // A how-to answered from the knowledge, its claims all holding (2026-12-09, prod Teva): its steps stay.
+      const groundedHowTo = HOW_TO_ASK.test(String(incoming ?? "")) && claims.some((c: any) => sources.get(String(c?.sourceId ?? ""))?.kind === "knowledge") && !(r.failed as any[]).some((f) => f?.claim);
+      if (!o.handoff && tooLongForVoice(o.reply, voiceMedian, { candidateCount: (o as any).card ? 1 : 0, incoming, floor: VOICE_LENGTH_FLOOR, listAsk: !!shelf?.text, groundedHowTo })) {
+        st.push(lengthReason(Number(voiceMedian), voiceExamples, groundedHowTo));
         (trace as any).tooLong ??= { fired: true, firstWords: o.reply.split(/\s+/).filter(Boolean).length };
       }
       // A choice with nothing to choose from ("איזו אפשרות מתאימה לך?" after "אין דגם בדיוק 40×40", replay of c458051e
