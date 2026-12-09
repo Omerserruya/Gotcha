@@ -1214,6 +1214,9 @@ function Behaviour({
   const t = useTranslations('channels.webchat.behaviour');
   const popup = config.ux.proactive;
   const channelsLink = (chunks: ReactNode) => <Link href="/settings/channels">{chunks}</Link>;
+  const wa = config.ux.whatsapp;
+  const usable = numbers?.filter((n) => n.available) ?? [];
+  const chosen = numbers?.find((n) => n.channelId === wa.channelAccountId) ?? null;
   return (
     <section className={styles.card}>
       <Toggle
@@ -1244,27 +1247,105 @@ function Behaviour({
         </Row>
       ) : null}
       {/*
-        ★★ Handing over and continuing on WhatsApp are set per channel now
-        (Omer, 30.11; Backend): the account's hand-over in Channels is the one
-        source of truth, and the widget's allowHumanHandoff and ux.whatsapp are
-        sent back exactly as read (mirrors, written only by that setting).
+        ★★ "Continue on WhatsApp" is back on this screen (Omer, 09.12): its switch
+        and its number. ux.whatsapp is the only store of it - the live widget
+        reads it (website-widget.service handoffTarget), and Channels shows it
+        read-only - so this is not a second copy.
         A WhatsApp widget IS the hand-off: its number is chosen with its kind.
       */}
-      {config.ux.kind === 'whatsapp' ? null : (
-        <p className={`${styles.rowHint} ${styles.cardNote}`} data-testid="webchat-handover-moved">
-          {t.rich('handoverMoved', { channels: channelsLink })}
-        </p>
+      {config.ux.kind === 'whatsapp' ? null : numbers === null ? (
+        // A stage A service: not there yet, and nothing is sent for it.
+        <Toggle
+          label={t('whatsapp')}
+          hint={t('whatsappHint')}
+          on={false}
+          why={t('whatsappWhy')}
+          testid="webchat-whatsapp"
+        />
+      ) : (
+        /*
+          On, and ONE of the workspace's numbers - chosen, never typed. A number
+          that cannot take it says why; the button shows on the site only when
+          its number can (the server checks it again).
+        */
+        <Toggle
+          label={t('whatsapp')}
+          hint={t('whatsappHint')}
+          on={wa.enabled}
+          onChange={(enabled) =>
+            set.whatsapp({
+              enabled,
+              // One number that can take it: it is the one.
+              channelAccountId:
+                wa.channelAccountId ?? (usable.length === 1 ? usable[0]!.channelId : null),
+            })
+          }
+          testid="webchat-whatsapp"
+        >
+          {wa.enabled ? (
+            numbers.length === 0 ? (
+              <p className={styles.rowHint} data-testid="webchat-wa-none">
+                {t.rich('whatsappNone', { channels: channelsLink })}
+              </p>
+            ) : (
+              <>
+                <span
+                  className={styles.numbers}
+                  role="radiogroup"
+                  aria-label={t('whatsappNumber')}
+                  data-testid="webchat-wa-numbers"
+                >
+                  {numbers.map((number) => (
+                    <label
+                      key={number.channelId}
+                      className={styles.number}
+                      data-available={number.available ? '' : undefined}
+                      data-testid={`webchat-wa-${number.channelId}`}
+                    >
+                      <input
+                        type="radio"
+                        name="webchat-wa-number"
+                        checked={wa.channelAccountId === number.channelId}
+                        disabled={!number.available}
+                        onChange={() => set.whatsapp({ channelAccountId: number.channelId })}
+                      />
+                      <span className={styles.numberText}>
+                        <bdi dir="auto">{number.name}</bdi>
+                        {number.phone ? (
+                          <span className={styles.rowHint}>
+                            <bdi dir="ltr">{number.phone}</bdi>
+                          </span>
+                        ) : null}
+                        {number.available ? null : (
+                          <span
+                            className={styles.why}
+                            data-testid={`webchat-wa-${number.channelId}-why`}
+                          >
+                            {t.rich(`whatsappReason.${number.reason ?? 'not_connected'}`, {
+                              channels: channelsLink,
+                            })}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  ))}
+                </span>
+                {chosen?.available ? null : (
+                  <p className={styles.rowHint} data-testid="webchat-wa-hidden">
+                    {t('whatsappHidden')}
+                  </p>
+                )}
+              </>
+            )
+          ) : null}
+        </Toggle>
       )}
       {/*
-        ★★ Under it, once Channels turned the continuation on: how it continues
-        and when the AI offers it (Omer, 02.12) - this screen's own settings.
+        ★★ Under it, once it is on: how it continues ("by number" included) and
+        when the AI offers it (Omer, 02.12).
       */}
-      {config.ux.kind === 'whatsapp' || numbers === null || !config.ux.whatsapp.enabled ? null : (
-        <WhatsappContinuation
-          whatsapp={config.ux.whatsapp}
-          numbers={numbers}
-          onChange={set.whatsapp}
-        />
+      {config.ux.kind === 'whatsapp' || numbers === null || !wa.enabled ? null : (
+        <WhatsappContinuation whatsapp={wa} numbers={numbers} onChange={set.whatsapp} />
       )}
       {/*
         ★★ W8 (Omer, 2026-10-14): "Powered by GOTCHA" is always on, in both
