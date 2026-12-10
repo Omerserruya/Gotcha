@@ -462,5 +462,10 @@
     .side {
       inline-size: auto;
     }
+
+    /* A flow is edited on a computer: at phone width the editor only reads (Supervisor, 10.12). */
+    .editor[data-flow] .phoneHidden {
+      display: none;
+    }
   }
 }

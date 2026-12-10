@@ -106,6 +106,7 @@ export function FlowCanvas({
   issues,
   statuses = null,
   canAdd,
+  zoom = 1,
   onSelect,
   onAdd,
 }: {
@@ -117,6 +118,8 @@ export function FlowCanvas({
   readonly statuses?: ReadonlyMap<string, NodeStatus> | null;
   /** `false` at the step limit. */
   readonly canAdd: boolean;
+  /** The canvas's scale: the editor fits the flow to the view on open. */
+  readonly zoom?: number;
   readonly onSelect: (id: string) => void;
   readonly onAdd: (after: string, handle: string, type: string) => void;
 }) {
@@ -159,8 +162,13 @@ export function FlowCanvas({
   const h = height + 80;
 
   return (
-    <div className={styles.canvas} style={{ inlineSize: w, blockSize: h }}>
-      <div className={styles.stage} ref={stageRef} data-testid="flow-canvas">
+    <div className={styles.canvas} style={{ inlineSize: w * zoom, blockSize: h * zoom }}>
+      <div
+        className={styles.stage}
+        ref={stageRef}
+        style={{ inlineSize: w, blockSize: h, transform: `scale(${zoom})` }}
+        data-testid="flow-canvas"
+      >
         <svg className={styles.lines} width={w} height={h} aria-hidden="true">
           {graph.edges.map((edge, i) => {
             const from = at.get(edge.source);

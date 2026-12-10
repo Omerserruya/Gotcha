@@ -63,6 +63,44 @@
     min-block-size: 0;
     overflow: auto;
     contain: size;
+    /* Spatial, and its scroll starts at the flow's left edge in either language. */
+    direction: ltr;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .canvasScroll:active {
+    cursor: grabbing;
+  }
+
+  .zoom {
+    position: absolute;
+    inset-block-end: 14px;
+    inset-inline-end: 14px;
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border: var(--border-width-thin) solid var(--border-default);
+    border-radius: 9px;
+    background-color: var(--panel-field);
+  }
+
+  .zoom button {
+    display: grid;
+    place-items: center;
+    inline-size: 26px;
+    block-size: 24px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .zoom button:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   /* Spatial: laid out left to right in either language. */
@@ -74,7 +112,9 @@
 
   .stage {
     position: absolute;
-    inset: 0;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    transform-origin: 0 0;
   }
 
   .lines {
@@ -139,14 +179,16 @@
     border-color: var(--intent-urgent-edge);
   }
 
+  /*
+   * The step's type: the normal font, no letter-spacing, no capitals. The
+   * builder's mono capitals spread Hebrew into separate letters (10.12).
+   */
   .eyebrow {
     display: flex;
     gap: 6px;
     align-items: center;
-    font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 10.5px;
+    font-weight: 500;
     color: var(--text-subtle);
   }
 
@@ -547,6 +589,13 @@
     .side {
       inline-size: auto;
       border-inline-start: 0;
+    }
+
+    /* Read only: no Details, no problems to fix here, no zoom for a hidden canvas. */
+    .sideTabs,
+    .problems,
+    .zoom {
+      display: none;
     }
   }
 }

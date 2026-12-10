@@ -22,6 +22,9 @@ export type ProblemKey =
   | 'exit_unconnected'
   | 'exit_handsOver'
   | 'instruction_missing'
+  | 'message_missing'
+  | 'question_missing'
+  | 'approval_missing'
   | 'field_without_source'
   | 'integration_not_allowed'
   | 'too_many_steps'
@@ -32,9 +35,25 @@ export type ProblemKey =
   | 'edge_invalid'
   | 'generic';
 
-export function problemKey(issue: Pick<SkillIssue, 'code' | 'severity'>): ProblemKey {
+/**
+ * ★ `instruction_missing` is every empty text (Backend aaa22ce93): what to do,
+ * a question, what needs approval, a message. Its words follow the step's
+ * type (Omer, 10.12): never "Write what to do." on a message.
+ */
+const EMPTY_TEXT: Record<string, ProblemKey> = {
+  intent: 'instruction_missing',
+  message: 'message_missing',
+  ask_customer: 'question_missing',
+  approval: 'approval_missing',
+};
+
+export function problemKey(
+  issue: Pick<SkillIssue, 'code' | 'severity'>,
+  nodeType: string | null = null,
+): ProblemKey {
   // One code, two meanings: no exit wired is an error; one free exit hands over.
   if (issue.code === 'exit_unconnected' && issue.severity === 'warning') return 'exit_handsOver';
+  if (issue.code === 'instruction_missing') return EMPTY_TEXT[nodeType ?? ''] ?? 'generic';
   return OWN.has(issue.code) ? (issue.code as ProblemKey) : 'generic';
 }
 
