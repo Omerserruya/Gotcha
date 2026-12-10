@@ -20,6 +20,7 @@
 import { prisma, writeAudit } from "@chatcenter/shared";
 import type { KnowledgeField } from "./skills";
 import { computeKnowledgeLedger } from "./knowledge-ledger";
+import { compileGraph, graphNodeStatuses, graphRunComplete, type CompiledStep, type SkillGraph } from "./skill-graph";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -46,6 +47,22 @@ export interface SkillCandidate {
   version: number;
   mode: "on" | "watch";
   order: number;
+  /** "graph": steps are the compiled flow (skill-graph.ts). Absent or "steps": a linear skill. */
+  flow?: "steps" | "graph";
+  /** A graph skill's linear steps, kept for a run opened before the flow was first saved. */
+  legacySteps?: SkillStepDef[];
+  /** The version the flow first took effect at. */
+  graphSince?: number | null;
+}
+
+/**
+ * The linear view of a graph skill, for a run opened on the version just before the flow was first saved
+ * (2026-12-10, Supervisor: a run open on the linear version finishes on it). That version's steps are exactly
+ * the stored steps: saving a flow never touches them.
+ */
+export function linearRunView(skill: SkillCandidate, run: { skillVersion: number }): SkillCandidate | null {
+  if (skill.flow !== "graph" || !skill.graphSince || run.skillVersion !== skill.graphSince - 1) return null;
+  return { ...skill, steps: skill.legacySteps ?? [], version: run.skillVersion, flow: "steps", legacySteps: undefined, graphSince: null };
 }
 
 export interface OpenSkillRun {
@@ -134,17 +151,22 @@ export function decideSkillTurn(ctx: SkillContext, matched: string | null | unde
   let open = ctx.openRun;
   let close: SkillTurnDecision["close"] = null;
 
+  let openSkill: SkillCandidate | null = null;
   if (open) {
     const skill = byId.get(open.skillId);
     // Removed from the employee, turned off, archived or back to draft: end it.
     if (!skill) { close = { runId: open.id, reason: "skill_removed" }; open = null; }
     // Edited since the run started: a run follows ONE definition, so it ends
-    // and the new version starts fresh if it still fits.
-    else if (skill.version !== open.skillVersion) { close = { runId: open.id, reason: "skill_changed" }; open = null; }
+    // and the new version starts fresh if it still fits. Except the version a
+    // flow replaced: its steps are still stored, so the run finishes on them.
+    else if (skill.version !== open.skillVersion) {
+      openSkill = linearRunView(skill, open);
+      if (!openSkill) { close = { runId: open.id, reason: "skill_changed" }; open = null; }
+    } else openSkill = skill;
   }
 
   if (open) {
-    const skill = byId.get(open.skillId)!;
+    const skill = openSkill!;
     if (matched === undefined || matched === open.skillId) {
       return { active: { skill, runId: open.id, missedTurns: 0 }, close, starts: false };
     }
@@ -184,7 +206,13 @@ export type StepState = "done" | "awaiting_approval" | "in_progress" | "failed" 
 /** The bot calls a catalog HTTP tool `integration_<slug>`; the editor lists it as `integration.<slug>`. */
 export function sameTool(a: string, b: string): boolean {
   const n = (s: string) => String(s || "").replace(/^integration\./, "integration_");
-  return n(a) === n(b);
+  // A flow's intent names its integration's tools as "<slug>.*" (skill-graph.ts).
+  const wild = (p: string, t: string) => {
+    if (!p.endsWith(".*")) return false;
+    const slug = p.slice(0, -2);
+    return t.startsWith(`${slug}.`) || t === `integration_${slug}`;
+  };
+  return n(a) === n(b) || wild(n(a), n(b)) || wild(n(b), n(a));
 }
 
 export interface ToolRequestRow { tool: string; status: string; proposedAt: Date }
@@ -261,6 +289,29 @@ export function isSkillComplete(states: Array<{ step: SkillStepDef; state: StepS
   return withTools.length > 0 && withTools.every((s) => s.state === "done");
 }
 
+/**
+ * Where a run stands: each step's state, the current step and completion. A linear skill reads them in order;
+ * a flow walks its graph (skill-graph.ts graphNodeStatuses): a branch not taken is skipped, not "to do".
+ */
+export function skillProgress(skill: SkillCandidate, requests: ToolRequestRow[], surface: string[]): {
+  states: Array<{ step: SkillStepDef; state: StepState }>;
+  current: SkillStepDef | null;
+  complete: boolean;
+  skipped: Set<string>;
+} {
+  const states = computeStepStates(skill.steps, requests, surface);
+  if (skill.flow !== "graph") return { states, current: currentStepOf(states), complete: isSkillComplete(states), skipped: new Set() };
+  const steps = skill.steps as CompiledStep[];
+  const statuses = graphNodeStatuses(steps, new Map(states.map((s) => [s.step.id, s.state])));
+  const cur = steps.find((s) => ["current", "waiting_customer", "waiting_approval", "failed"].includes(statuses.get(s.id) ?? ""));
+  return {
+    states,
+    current: cur ?? null,
+    complete: graphRunComplete(steps, statuses),
+    skipped: new Set(steps.filter((s) => statuses.get(s.id) === "skipped").map((s) => s.id)),
+  };
+}
+
 // ── Rendering (pure) ───────────────────────────────────────────────────────
 
 const MARK: Record<StepState, string> = {
@@ -281,8 +332,14 @@ export function renderSkillNamesLine(names: string[]): string | null {
   return `# Business Skills\nYou have business skills for: ${names.join("; ")}. When one applies, its steps are given to you this turn in the Active Skill section.`;
 }
 
-export function renderActiveSkillBlock(skill: SkillCandidate, states: Array<{ step: SkillStepDef; state: StepState }>, missingInfo: string[]): string {
-  const current = currentStepOf(states);
+export function renderActiveSkillBlock(
+  skill: SkillCandidate,
+  states: Array<{ step: SkillStepDef; state: StepState }>,
+  missingInfo: string[],
+  where?: { current: SkillStepDef | null; skipped: Set<string> },
+): string {
+  const current = where ? where.current : currentStepOf(states);
+  const skipped = where?.skipped ?? new Set<string>();
   const lines: string[] = [`# Active Skill: ${skill.name}`];
   if (skill.whenToUse) lines.push(`Why this skill: ${skill.whenToUse}`);
   lines.push("While this skill is active it decides your next move, ahead of the Current Plan's next action. Platform rules, approvals and tool permissions still apply.");
@@ -298,8 +355,9 @@ export function renderActiveSkillBlock(skill: SkillCandidate, states: Array<{ st
   lines.push("", "Steps, in order:");
   states.forEach((s, i) => {
     const here = current && s.step.id === current.id ? " <- you are here" : "";
-    const tools = (s.step.tools ?? []).length ? ` (tools: ${(s.step.tools ?? []).join(", ")})` : "";
-    lines.push(`${i + 1}. ${MARK[s.state]} ${s.step.title}${tools}${here}`);
+    const tools = (s.step.tools ?? []).length ? ` (tools: ${(s.step.tools ?? []).map((t) => (t.endsWith(".*") ? `the ${t.slice(0, -2)} tools` : t)).join(", ")})` : "";
+    const mark = skipped.has(s.step.id) ? "[not this path]" : MARK[s.state];
+    lines.push(`${i + 1}. ${mark} ${s.step.title}${tools}${here}`);
     if (s.step.guidance) lines.push(`   ${s.step.guidance}`);
     if (s.state === "unavailable") lines.push("   You do not have the tool for this step: do not offer it, promise it or ask the customer to confirm it (never \"shall I go ahead?\"). Tell the customer a person will continue it, and hand over here.");
     if (s.step.elseNote && (s.state === "failed" || s.state === "denied" || s.state === "unavailable")) lines.push(`   If it cannot be done: ${s.step.elseNote}`);
@@ -360,10 +418,10 @@ export function businessSkillsForPrompt(opts: {
   let activeBlock: string | null = null;
   let requiredInfo: KnowledgeField[] = [];
   if (activeOnSkill && activeOnSkill.mode === "on") {
-    const states = computeStepStates(activeOnSkill.steps, opts.requests, opts.surface);
+    const p = skillProgress(activeOnSkill, opts.requests, opts.surface);
     requiredInfo = skillLedgerFields(activeOnSkill);
     const missing = computeKnowledgeLedger(requiredInfo, opts.factText).entries.filter((e) => !e.known).map((e) => e.label);
-    activeBlock = renderActiveSkillBlock(activeOnSkill, states, missing);
+    activeBlock = renderActiveSkillBlock(activeOnSkill, p.states, missing, activeOnSkill.flow === "graph" ? { current: p.current, skipped: p.skipped } : undefined);
   }
   return {
     names: ctx.candidates.filter((c) => c.mode === "on").sort((a, b) => a.order - b.order).map((c) => c.name),
@@ -398,6 +456,8 @@ export function skillApprovalReason(skill: SkillCandidate | null, tool: string, 
 // ── I/O ────────────────────────────────────────────────────────────────────
 
 const asArr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const graphOf = (v: unknown): SkillGraph | null =>
+  v && typeof v === "object" && Array.isArray((v as any).nodes) && Array.isArray((v as any).edges) ? (v as SkillGraph) : null;
 
 /** The employee's usable skills (on/watch, status active) and this conversation's open run. */
 export async function loadSkillContext(tenantId: string, aiAgentId: string, conversationId: string): Promise<SkillContext> {
@@ -408,7 +468,7 @@ export async function loadSkillContext(tenantId: string, aiAgentId: string, conv
       orderBy: { order: "asc" },
       select: {
         mode: true, order: true,
-        skill: { select: { id: true, name: true, situation: true, whenToUse: true, examples: true, exclusions: true, steps: true, rules: true, requiredInfo: true, version: true } },
+        skill: { select: { id: true, name: true, situation: true, whenToUse: true, examples: true, exclusions: true, steps: true, graph: true, rules: true, requiredInfo: true, version: true } },
       },
     }),
     prisma.skillRun.findFirst({
@@ -433,6 +493,10 @@ export async function loadSkillContext(tenantId: string, aiAgentId: string, conv
       examples: asArr(a.skill.examples), exclusions: asArr(a.skill.exclusions), steps: asArr(a.skill.steps),
       rules: asArr(a.skill.rules), requiredInfo: asArr(a.skill.requiredInfo), version: a.skill.version,
       mode: a.mode === "on" ? "on" : "watch", order: a.order,
+      // A flow is compiled into the steps the turn reads (skill-graph.ts); its linear steps stay for an older run.
+      ...(graphOf(a.skill.graph)
+        ? { flow: "graph" as const, steps: compileGraph(graphOf(a.skill.graph)!), legacySteps: asArr(a.skill.steps), graphSince: graphOf(a.skill.graph)!.sinceVersion ?? null }
+        : {}),
     })),
   };
 }
@@ -519,9 +583,7 @@ export async function settleSkillRun(opts: {
     trace.push({ step: step?.id ?? null, tool: c.tool, outcome, at });
   }
   const requests = await loadRunRequests(opts.tenantId, opts.conversationId, run.startedAt);
-  const states = computeStepStates(opts.skill.steps, [...requests, ...traceAsRequests(trace)], opts.surface);
-  const current = currentStepOf(states);
-  const complete = isSkillComplete(states);
+  const { current, complete } = skillProgress(opts.skill, [...requests, ...traceAsRequests(trace)], opts.surface);
   const status = complete ? "completed" : opts.escalatedThisTurn ? "handed_over" : "active";
   const ended = status !== "active";
   await prisma.skillRun.updateMany({

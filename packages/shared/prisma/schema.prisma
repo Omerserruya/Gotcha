@@ -1417,6 +1417,10 @@ model BusinessSkill {
   // [{ id, kind: find|check|change|document|message|approval|handover,
   //    title, guidance, tools: string[], approvalOverAmount?, elseNote? }]
   steps        Json      @default("[]")
+  // The skill as a flow of intents (2026-12-10, phase 1): { nodes, edges, sinceVersion }, see
+  // services/ai/src/services/skill-graph.ts. Null = a linear skill (steps). Once set, steps stay as the
+  // linear version a run opened before the graph finishes on.
+  graph        Json?
   rules        Json      @default("[]") // [{ type: never|handover, text }]
   requiredInfo Json      @default("[]") @map("required_info") // [{ key, label, priority }]
   // draft | active | archived (never deleted: runs keep their history)
