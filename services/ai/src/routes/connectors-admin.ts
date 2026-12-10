@@ -1522,6 +1522,9 @@ router.get(
       redirect_uri: redirect,
       state,
       scope: "boards:read boards:write updates:write",
+      // An app that is not listed on the Monday marketplace is installed on the merchant's account as
+      // part of the authorize (an account admin approves it), instead of failing there (2026-12-10).
+      force_install_if_needed: "true",
     });
     res.json({ url: `https://auth.monday.com/oauth2/authorize?${params.toString()}` });
   },
@@ -1607,7 +1610,8 @@ router.get(
       if (!ti || ti.status !== "CONNECTED") { res.status(400).json({ error: "not_connected" }); return; }
       const { decryptCredentials } = await import("@chatcenter/shared");
       const creds = typeof ti.credentials === "string" ? decryptCredentials(ti.credentials) : (ti.credentials || {});
-      const boards = await mondayListBoards(creds.accessToken);
+      // An OAuth token, or a personal API token saved as apiKey.
+      const boards = await mondayListBoards(creds.accessToken || creds.apiKey);
       res.json({ data: boards });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || "monday_meta_failed" });

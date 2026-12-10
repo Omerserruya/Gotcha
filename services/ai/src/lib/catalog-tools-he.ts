@@ -35,6 +35,7 @@ export const CATALOG_TOOL_HE: Record<string, { name: string; description: string
   "monday:get_item": { name: "שליפת פריט", description: "שליפת פריט אחד מ-Monday עם כל ערכי העמודות." },
   "monday:list_boards": { name: "הצגת לוחות", description: "הצגת הלוחות ב-Monday.com שגלויים למשתמש המחובר." },
   "monday:list_items": { name: "הצגת פריטים", description: "הצגת הפריטים בלוח, בחלוקה לעמודים." },
+  "monday:order_status": { name: "סטטוס הזמנה", description: "סטטוס ההזמנה של הלקוח מהלוחות שהוגדרו לכך, בניסוח של העסק." },
   "monday:update_item_column": { name: "עדכון עמודה בפריט", description: "עדכון עמודה אחת בפריט ב-Monday." },
   "mongodb:find_documents": { name: "איתור מסמכים", description: "שאילתה על מסמכים מאוסף שנמצא ברשימה המאושרת." },
   "mongodb:get_document": { name: "שליפת מסמך", description: "שליפת מסמך לפי _id." },

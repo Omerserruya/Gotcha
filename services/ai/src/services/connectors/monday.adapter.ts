@@ -18,6 +18,8 @@
  *   - monday.update_item_column - patch one column on an item
  *   - monday.add_item_update   - add a comment/update on an item
  *   - monday.find_items        - items whose column matches a value (exact / phone / contains), 2026-12-09
+ *   - monday.order_status      - the customer's order status from the merchant's own setup
+ *                                (config.orderStatus, monday-order-status.ts), only in the merchant's wording, 2026-12-10
  *
  * API: GraphQL - single endpoint at https://api.monday.com/v2.
  */
@@ -27,6 +29,8 @@ import {
   type ProviderAdapter,
   type ToolDefinition,
 } from "./integration-framework";
+import { lookupOrderStatus, orderStatusConfigOf } from "./monday-order-status";
+import { resolveRequesterIdentity } from "./customer-access-guard";
 
 const MONDAY_GQL = "https://api.monday.com/v2";
 const MONDAY_TOKEN = "https://auth.monday.com/oauth2/token";
@@ -189,6 +193,29 @@ const TOOLS: ToolDefinition[] = [
       required: ["column_id", "value"],
     },
   },
+  {
+    name: "monday.order_status",
+    description:
+      "The status of the customer's order, from the boards the business set up for order status. " +
+      "Searches by the customer's own phone, or by an order number the customer gave, and answers only with the business's own status wording.",
+    whenToUse:
+      "The customer asks where their order is or what its status is. Call it with no arguments first (it uses the customer's phone); " +
+      "if it answers needs: order_number, ask the customer for the order number and call it again with order_number.",
+    whenNotToUse:
+      "Never tell the customer a status that is not in the result's status list, and never guess one. When the result is refused or not shareable, " +
+      "follow its note. Not for changing anything in Monday.",
+    sideEffects: "None (read only).",
+    idempotencyNotes: "Read only, safe to retry.",
+    category: "READ",
+    riskLevel: "LOW",
+    parameters: {
+      type: "object",
+      properties: {
+        order_number: { type: "string", description: "The order number exactly as the customer gave it. Never invent one." },
+        phone: { type: "string", description: "Only a phone the customer gave for their own order; it counts only when it is a phone already proven for this conversation." },
+      },
+    },
+  },
 ];
 
 // ─── find_items ──────────────────────────────────────────────
@@ -213,7 +240,11 @@ export function cellMatches(text: unknown, value: string, match: FindMatch): boo
   if (match === "phone") {
     const want = nationalPhone(value);
     // A phone cell may hold more than one number.
-    return want.length >= 7 && t.split(/[,;\/]/).some((part) => nationalPhone(part) === want);
+    // Equal as national digits, or (both 9+ digits) on the last 9, so another country's format still matches.
+    return want.length >= 7 && t.split(/[,;\/]/).some((part) => {
+      const got = nationalPhone(part);
+      return got === want || (got.length >= 9 && want.length >= 9 && got.slice(-9) === want.slice(-9));
+    });
   }
   if (match === "contains") return t.toLowerCase().includes(value.trim().toLowerCase());
   return t.toLowerCase() === value.trim().toLowerCase();
@@ -357,7 +388,7 @@ const MondayAdapter: ProviderAdapter = {
     }
   },
 
-  async execute({ toolName, args, credentials, config }) {
+  async execute({ ctx, toolName, args, credentials, config }) {
     // An OAuth token, or a personal API token saved as apiKey.
     const token = credentials.accessToken || credentials.apiKey;
     if (!token) throw new Error("no_access_token");
@@ -495,6 +526,21 @@ const MondayAdapter: ProviderAdapter = {
       }
       case "find_items":
         return findItems(String(token), args);
+      case "order_status": {
+        const cfg = orderStatusConfigOf(config);
+        if (!cfg) throw new Error("order_status_not_configured: the business has not set up order status in its Monday connection");
+        // A conversation's read is the customer's unless our own code says otherwise: fail toward less access.
+        const scope = ctx.accessScope === "internal" || !ctx.conversationId ? "internal" : "customer";
+        const identity = scope === "customer" ? await resolveRequesterIdentity(ctx.tenantId, ctx.conversationId!) : null;
+        return lookupOrderStatus({
+          token: String(token),
+          config: cfg,
+          orderNumber: args.order_number == null ? null : String(args.order_number),
+          phone: args.phone == null ? null : String(args.phone),
+          scope,
+          identity,
+        });
+      }
       default:
         throw new Error(`unknown_monday_tool:${toolName}`);
     }

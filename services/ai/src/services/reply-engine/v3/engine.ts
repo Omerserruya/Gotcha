@@ -981,6 +981,19 @@ export function resolvableHandoff(handoff: string | null, trace: Record<string, 
   if (/^missing_fact\b/i.test(h)) return !bindingMissingFact(h);
   return !ALLOWED_HANDOFF.test(h);
 }
+/**
+ * A hand-over a tool result asks for: an ok read whose result carries `"handoff": "needs_human_action: ..."`
+ * (monday.order_status when nothing about the customer's order may be said). Only that allowed code, never free text.
+ */
+export function toolHandoffOf(records: Array<{ outcome?: string; content?: unknown }>): string | null {
+  for (const r of records) {
+    if (r.outcome !== "ok") continue;
+    // Plain or once more JSON-escaped (a result nested as a string).
+    const m = /\\?"handoff\\?"\s*:\s*\\?"(needs_human_action:[^"\\]{1,200})/.exec(String(r.content ?? ""));
+    if (m) return m[1];
+  }
+  return null;
+}
 /** What the model is told in the resolve round: the reason, and how to resolve instead. */
 export function resolveInstruction(why: string, partLeft = false): string {
   return (partLeft
@@ -2425,6 +2438,13 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     out = { ...out, handoff: "needs_human_action: the reply says the matter needs handling" };
     (trace as any).saysHandlingNeeded = true;
   }
+  // A tool's own hand-over (2026-12-10, Omer 23.11): a read that answered "a person must take this" (a status the
+  // business does not let us say) hands over even when the reply does not, with the normal hand-over line.
+  const toolHo = out && !skipModel && !out.handoff ? toolHandoffOf(records) : null;
+  if (out && toolHo) {
+    out = { ...out, handoff: toolHo };
+    (trace as any).toolHandoff = toolHo.slice(0, 200);
+  }
   // A damaged or broken item, or harm: the answer stands, the stop-use line goes with it, and a person takes over.
   if (out && !skipModel && damagedCase(incoming, inboundAll)) {
     const stop = STOP_USE_LINE[locale];
@@ -2520,19 +2540,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       }
     }
   }
+  // A tool's own hand-over (toolHandoffOf) is decided in code: neither rule below drops it.
   // Never a question and a hand-over together. The model's own hand-over beside a question it asks the customer: the
   // question goes and the hand-over does not (2026-11-23, prod replay: most of v3's extra hand-overs were a clarifying
   // question with the line after it). A hand-over decided in code keeps the approved line alone.
   // The model's hand-over beside a grounded answer (2026-11-23, replay: "הטינט עמיד. על עמידות הגלוס לא מצוין" + a
   // hand-over): the answer stands and the hand-over goes. One rule: hand over only when the reply does not answer.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && groundedAnswer(reply, out.claims, sources) && (!missingWhatSheAsked(reply, incoming) || variantAnswered(reply, pf.shown))) {
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && !(trace as any).damaged && !(trace as any).toolHandoff && groundedAnswer(reply, out.claims, sources) && (!missingWhatSheAsked(reply, incoming) || variantAnswered(reply, pf.shown))) {
     (trace as any).handoffDroppedForAnswer = out.handoff;
     handoff = null;
   }
   // Only a real question: a "not known" or a pass beside it is a missing answer, and that is the hand-over.
   // A request for what the business asks for, with or without a "?" ("אם תשלח את מידות הבסיס נוכל לבדוק התאמה"; 2026-11-24,
   // prod replay of 419ae0c8: the first "יש משטח בגודל 40*40?" was handed over at once) is the question too.
-  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
+  if (handoff && out?.handoff && !skipModel && !handoffWhy && reply && (/[?？]/.test(reply) || ASKS_FOR.test(reply)) && !(trace as any).damaged && !(trace as any).toolHandoff && !saysNotKnown(reply) && !V3_NOT_KNOWN.test(reply) && !claimsTeam(reply) && !PUSH_BACK.test(reply)) {
     (trace as any).handoffDroppedForQuestion = out.handoff;
     handoff = null;
   }

@@ -23,6 +23,7 @@ import customApiAdminRoutes from "./routes/custom-api-admin";
 import mcpServerRoutes from "./routes/mcp-servers";
 import customDbAdminRoutes from "./routes/custom-db-admin";
 import connectorsAdminRoutes from "./routes/connectors-admin";
+import mondayOrderStatusRoutes from "./routes/monday-order-status";
 import agentScoreRoutes from "./routes/agent-scores";
 import aiAgentRoutes from "./routes/ai-agents";
 import agentSkillRoutes from "./routes/agent-skills";
@@ -151,6 +152,8 @@ app.use("/api/integrations", calendarOauthRoutes);
 // WooCommerce key-generation flow - the store POSTs to an unauthenticated
 // callback, so it too must mount before integrationRoutes.
 app.use("/api/integrations", woocommerceOauthRoutes);
+// Monday order-status setup: its own gates, before integrationRoutes' router-level one.
+app.use("/api/integrations", mondayOrderStatusRoutes);
 app.use("/api/integrations", integrationRoutes);
 app.use("/api/scheduler", schedulerAdminRoutes);
 app.use("/api", funnelAdminRoutes);
