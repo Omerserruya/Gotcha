@@ -191,28 +191,46 @@ const SKILL_VIEW = {
   steps: true, graph: true, rules: true, requiredInfo: true, status: true, version: true, createdAt: true, updatedAt: true, archivedAt: true,
 } as const;
 
+/** Shape problems: the editor never builds these, so they refuse every save, draft or not. */
+const SHAPE_CODES = new Set(["graph_invalid", "node_invalid", "node_duplicate", "edge_invalid", "edge_duplicate", "start_missing"]);
+
+export interface FlowCheck { errors: GraphIssue[]; warnings: GraphIssue[] }
+
 /**
- * The flow a body carries, checked; undefined when the body has none. Errors refuse the save with every issue.
+ * The flow a body carries, checked; undefined when the body has none. Shape problems refuse any save. The editor's
+ * rule errors refuse a switch-on and a save of a live skill (`refuse`); otherwise (2026-12-11, Omer's spec point 4
+ * via Supervisor: a flow with problems SAVES, as a draft, and cannot be switched on) the caller stores it as a draft
+ * and the check comes back with it. Warnings never block.
  * `sinceVersion` is the version the flow first takes effect at (kept on later saves).
  */
-async function graphFromBody(tenantId: string, body: any, requiredInfo: Array<{ key: string }> | undefined, sinceVersion: number): Promise<SkillGraph | undefined> {
+async function graphFromBody(tenantId: string, body: any, requiredInfo: Array<{ key: string }> | undefined, sinceVersion: number, active: boolean): Promise<{ graph: SkillGraph; check: FlowCheck } | undefined> {
   if (!body || typeof body !== "object" || !Object.prototype.hasOwnProperty.call(body, "graph")) return undefined;
   if (body.graph === null) throw new SkillValidationError("graph", "a flow cannot be removed; edit it instead");
   const checked = await checkSkillGraph(tenantId, body.graph, (requiredInfo ?? []).map((r) => r.key));
-  if (!checked.graph || checked.errors.length) {
-    throw new SkillValidationError("graph", checked.errors[0]?.message ?? "the flow is not valid", checked.errors);
-  }
-  return { nodes: checked.graph.nodes, edges: checked.graph.edges, sinceVersion };
+  const shape = checked.errors.filter((e) => SHAPE_CODES.has(e.code));
+  if (!checked.graph || shape.length) throw new SkillValidationError("graph", shape[0]?.message ?? checked.errors[0]?.message ?? "the flow is not valid", checked.errors);
+  if (active && checked.errors.length) throw new SkillValidationError("graph", "fix the marked steps to switch the skill on", checked.errors);
+  return { graph: { nodes: checked.graph.nodes, edges: checked.graph.edges, sinceVersion }, check: { errors: checked.errors, warnings: checked.warnings } };
+}
+
+/** Switching on a skill whose stored flow has errors is refused, with them. */
+async function assertStoredFlowCanBeActive(tenantId: string, stored: unknown, requiredInfo: Array<{ key: string }>): Promise<FlowCheck | null> {
+  if (!stored || typeof stored !== "object" || !Array.isArray((stored as any).nodes)) return null;
+  const checked = await checkSkillGraph(tenantId, stored, requiredInfo.map((r) => r.key));
+  if (checked.errors.length) throw new SkillValidationError("status", "fix the marked steps to switch the skill on", checked.errors);
+  return { errors: [], warnings: checked.warnings };
 }
 
 export async function createSkill(tenantId: string, userId: string | undefined, body: any) {
   const data = normalizeSkillInput(body) as SkillInput;
   await assertExclusionsInTenant(tenantId, data.exclusions);
-  const graph = await graphFromBody(tenantId, body, data.requiredInfo, 1);
-  return prisma.businessSkill.create({
-    data: { ...data, ...(graph ? { graph } : {}), tenantId, createdBy: userId ?? null, updatedBy: userId ?? null } as any,
+  const flow = await graphFromBody(tenantId, body, data.requiredInfo, 1, data.status === "active");
+  if (flow?.check.errors.length) data.status = "draft";
+  const skill = await prisma.businessSkill.create({
+    data: { ...data, ...(flow ? { graph: flow.graph } : {}), tenantId, createdBy: userId ?? null, updatedBy: userId ?? null } as any,
     select: SKILL_VIEW,
   });
+  return flow ? { ...skill, check: flow.check } : skill;
 }
 
 /** PUT: replace what is sent, version++ (a run pins the version it started with). */
@@ -225,15 +243,26 @@ export async function updateSkill(tenantId: string, id: string, userId: string |
   const had = existing.graph && typeof existing.graph === "object" ? (existing.graph as any) : null;
   // The flow takes effect at the version this save creates, the first time; later saves keep that version.
   const since = had && Number.isInteger(had.sinceVersion) ? had.sinceVersion : existing.version + 1;
-  const graph = await graphFromBody(tenantId, body, data.requiredInfo ?? (existing.requiredInfo as any[]), since);
+  const requiredInfo = (data.requiredInfo ?? (existing.requiredInfo as any[]) ?? []) as Array<{ key: string }>;
+  // Refused with errors: a switch-on, and any save of a skill that is live now (2026-12-11, Supervisor: a save never
+  // silently switches a live skill off; the live version keeps running). An explicit switch to draft in the same
+  // save is the owner's choice, not silent. A skill that is not live saves as a draft with its problems.
+  const switchOn = data.status === "active";
+  const live = existing.status === "active" && data.status !== "draft";
+  const flow = await graphFromBody(tenantId, body, requiredInfo, since, switchOn || live);
+  if (flow?.check.errors.length) data.status = "draft";
+  // Switched on with no flow in the body: the stored flow must have no errors.
+  const storedCheck = !flow && switchOn ? await assertStoredFlowCanBeActive(tenantId, had, requiredInfo) : null;
   // Once a skill is a flow (or this save makes it one), its linear steps are the version a run opened before the
   // flow finishes on: frozen. Steps the editor sends along are ignored.
-  if (had || graph) delete data.steps;
-  return prisma.businessSkill.update({
+  if (had || flow) delete data.steps;
+  const skill = await prisma.businessSkill.update({
     where: { id },
-    data: { ...data, ...(graph ? { graph } : {}), version: { increment: 1 }, updatedBy: userId ?? null } as any,
+    data: { ...data, ...(flow ? { graph: flow.graph } : {}), version: { increment: 1 }, updatedBy: userId ?? null } as any,
     select: SKILL_VIEW,
   });
+  const check = flow?.check ?? storedCheck;
+  return check ? { ...skill, check } : skill;
 }
 
 /** DELETE = archive. Open runs end as abandoned (skill_removed); assignments stay for the history. */

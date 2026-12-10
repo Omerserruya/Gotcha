@@ -223,3 +223,27 @@ describe("a run opened on the linear version finishes on it", () => {
     expect(same.active?.skill.flow).toBe("graph");
   });
 });
+
+describe("field keys and labels (2026-12-11)", () => {
+  it("a label in Hebrew alone keeps its field: a key is made; the compiled text reads labels, never bare keys", () => {
+    const g: any = {
+      nodes: [
+        node("start", "skill_start"),
+        node("find", "intent", { integration: null, instruction: "Find {{f1}} by phone", extract: [{ key: "f1", label: "מספר הזמנה" }, { label: "סטטוס" }] }),
+        node("ask", "ask_customer", { question: "What is {{f1}}?", fills: ["f1"] }),
+        node("tell", "message", { text: "Order {{f1}}: {{find_f2}}" }),
+        node("end", "end"),
+      ],
+      edges: [edge("start", "find", "next"), edge("find", "tell", "found"), edge("find", "ask", "not_found"), edge("ask", "find", "answered"), edge("tell", "end", "next")],
+    };
+    const { graph } = normalizeSkillGraph(g);
+    expect(graph!.nodes[1].data.extract).toEqual([{ key: "f1", label: "מספר הזמנה" }, { key: "find_f2", label: "סטטוס" }]);
+    expect(validateSkillGraph(graph!).errors).toEqual([]);
+    const steps = compileGraph(graph!);
+    const text = steps.map((x) => `${x.title} ${x.guidance}`).join("\n");
+    expect(text).toContain("Find {{מספר הזמנה}} by phone");
+    expect(text).toContain("Order {{מספר הזמנה}}: {{סטטוס}}");
+    expect(text).toContain("It gives: מספר הזמנה.");
+    expect(text).not.toMatch(/\{\{(f1|find_f2)\}\}/);
+  });
+});
