@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { act, useState, type ReactNode } from 'react';
+import { act, Suspense, use, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RealtimeEvent, RealtimeEventType } from '@/realtime/events';
@@ -182,6 +182,42 @@ describe('★★ InboxLive shows the re-read, or reads the route', () => {
     expect(screen.getByText('fresh')).toBeTruthy();
     expect(screen.queryByText('first')).toBeNull();
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('★★ an answer still streaming keeps what is shown: the route’s loader never replaces the inbox (prod P1 10.12)', async () => {
+    // The answer's server parts arrive after it: a part that suspends, as a streamed one does.
+    let arrive!: () => void;
+    const streamed = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    function Streamed() {
+      use(streamed);
+      return <p>fresh</p>;
+    }
+    const reread = vi.fn(async (): Promise<LiveAnswer> => ({
+      kind: 'partial',
+      node: <Streamed />,
+    }));
+    render(
+      <Suspense fallback={<p>route loader</p>}>
+        <InboxLive reread={reread}>
+          <p>first</p>
+          <ListLive openId={null} />
+        </InboxLive>
+      </Suspense>,
+    );
+    act(() => deliver(updated));
+    settle();
+    await flush();
+    expect(screen.queryByText('route loader')).toBeNull();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => {
+      arrive();
+      await streamed;
+    });
+    await flush();
+    expect(screen.getByText('fresh')).toBeTruthy();
+    expect(screen.queryByText('route loader')).toBeNull();
   });
 
   it.each([

@@ -120,7 +120,10 @@ describe('★★ mounted around the shell, where the loop happens', () => {
     '%s wraps its shell in it',
     (file) => {
       const source = readFileSync(join(process.cwd(), file), 'utf8');
-      expect(source).toMatch(/<RscLoopGuard>\s*<MfaWatch \/>\s*<(?:AppShell|MobileShell)\b[^]*?<\/RscLoopGuard>/);
+      // The trial banner (d62895a52) sits between the watch and the shell: still inside the guard.
+      expect(source).toMatch(
+        /<RscLoopGuard>\s*<MfaWatch \/>[^]*?<(?:AppShell|MobileShell)\b[^]*?<\/RscLoopGuard>/,
+      );
     },
   );
 });
