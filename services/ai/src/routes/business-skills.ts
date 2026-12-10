@@ -17,6 +17,9 @@ import {
   archiveSkill,
   listRuns,
   listToolChoices,
+  checkSkillGraph,
+  skillForEditor,
+  SKILL_EDITOR_LIMITS,
 } from "../services/business-skills.service";
 
 const router = Router();
@@ -33,7 +36,7 @@ function fromOf(req: Request): Date {
 
 function fail(res: Response, err: any, what: string) {
   if (err instanceof SkillValidationError) {
-    res.status(422).json({ error: err.message, field: err.field, code: "INVALID_SKILL" });
+    res.status(422).json({ error: err.message, field: err.field, code: "INVALID_SKILL", ...(err.issues ? { errors: err.issues } : {}) });
     return;
   }
   console.error(`[business-skills] ${what} failed:`, err?.message ?? err);
@@ -65,7 +68,9 @@ router.get("/:id", CAN_READ, async (req: Request, res: Response) => {
     if (!skill) { res.status(404).json({ error: "Skill not found" }); return; }
     const [stats] = await skillStats(req.tenantId!, fromOf(req), [skill.id]);
     const [shown] = await withToolDetails([skill], localeOf(req));
-    res.json({ data: { ...shown, stats: stats ?? null } });
+    // The flow editor's view: the stored flow, or the linear steps converted (converted: true; nothing is written
+    // until the owner saves).
+    res.json({ data: { ...skillForEditor(shown as any), stats: stats ?? null } });
   } catch (err) { fail(res, err, "read the skill"); }
 });
 
@@ -83,6 +88,17 @@ router.put("/:id", CAN_WRITE, async (req: Request, res: Response) => {
     const [shown] = await withToolDetails([skill], localeOf(req));
     res.json({ data: shown });
   } catch (err) { fail(res, err, "update the skill"); }
+});
+
+// The flow editor's check (the automations' validate shape). Never writes.
+router.post("/:id/validate", CAN_WRITE, async (req: Request, res: Response) => {
+  try {
+    const skill = await getSkill(req.tenantId!, String(req.params.id));
+    if (!skill) { res.status(404).json({ error: "Skill not found" }); return; }
+    const keys = (Array.isArray(skill.requiredInfo) ? (skill.requiredInfo as any[]) : []).map((r) => String(r?.key ?? "")).filter(Boolean);
+    const { errors, warnings } = await checkSkillGraph(req.tenantId!, req.body?.graph, keys);
+    res.json({ errors, warnings, limits: SKILL_EDITOR_LIMITS });
+  } catch (err) { fail(res, err, "validate the flow"); }
 });
 
 // Archive, not delete: runs keep their history.

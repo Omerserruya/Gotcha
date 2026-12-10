@@ -14,6 +14,11 @@
 import { prisma, buildAgentTools, visibilityClause, allowedIntegrationToolKeys, loadIntegrationAccess, type Viewer } from "@chatcenter/shared";
 import { getGovernableIntegrationTools } from "./tool-registry";
 import { labelTool, type Locale, type ToolLabel } from "./tool-labels.service";
+import {
+  normalizeSkillGraph, validateSkillGraph, stepsToGraph, compileGraph, graphNodeStatuses,
+  SKILL_GRAPH_LIMITS, type SkillGraph, type GraphIssue, type CompiledStep,
+} from "./skill-graph";
+import { computeStepStates, traceAsRequests, type ToolRequestRow } from "./skill-runtime.service";
 
 export const SKILL_CATEGORIES = ["orders", "products", "bookings", "other"] as const;
 export const SKILL_STEP_KINDS = ["find", "check", "change", "document", "message", "approval", "handover"] as const;
@@ -47,7 +52,38 @@ export interface SkillInput {
 }
 
 export class SkillValidationError extends Error {
-  constructor(public field: string, message: string) { super(message); }
+  constructor(public field: string, message: string, public issues?: GraphIssue[]) { super(message); }
+}
+
+/** The editor's limits, shown as counts ("n of 20"). */
+export const SKILL_EDITOR_LIMITS = { steps: SKILL_GRAPH_LIMITS.steps } as const;
+
+/** The provider slugs this tenant has connected (an intent's integration must be one). */
+async function connectedIntegrationSlugs(tenantId: string): Promise<string[]> {
+  const rows = await (prisma as any).tenantIntegration.findMany({
+    where: { tenantId, status: "CONNECTED" },
+    select: { integration: { select: { slug: true } } },
+  });
+  return [...new Set<string>((rows as any[]).map((r) => String(r.integration?.slug ?? "")).filter(Boolean))];
+}
+
+/** Check a flow: shape issues first, then the editor's rules. Never writes. */
+export async function checkSkillGraph(tenantId: string, raw: unknown, requiredInfoKeys: string[] = []): Promise<{ graph: SkillGraph | null; errors: GraphIssue[]; warnings: GraphIssue[] }> {
+  const { graph, issues } = normalizeSkillGraph(raw);
+  if (!graph) return { graph: null, errors: issues, warnings: [] };
+  const v = validateSkillGraph(graph, { connectedIntegrations: await connectedIntegrationSlugs(tenantId), requiredInfoKeys });
+  return { graph, errors: [...issues.filter((i) => i.severity === "error"), ...v.errors], warnings: v.warnings };
+}
+
+/** A skill as the editor reads it: its flow, or its linear steps converted (converted: true, nothing written). */
+export function skillForEditor<T extends { steps: unknown; graph?: unknown }>(skill: T): Omit<T, "graph"> & { graph: SkillGraph; converted: boolean; limits: typeof SKILL_EDITOR_LIMITS } {
+  const stored = skill.graph && typeof skill.graph === "object" && Array.isArray((skill.graph as any).nodes) ? (skill.graph as SkillGraph) : null;
+  return {
+    ...skill,
+    graph: stored ?? stepsToGraph(Array.isArray(skill.steps) ? (skill.steps as any[]) : []),
+    converted: !stored,
+    limits: SKILL_EDITOR_LIMITS,
+  };
 }
 
 const str = (v: unknown, max: number): string | null => {
@@ -152,28 +188,50 @@ async function assertExclusionsInTenant(tenantId: string, exclusions: SkillInput
 
 const SKILL_VIEW = {
   id: true, name: true, situation: true, category: true, whenToUse: true, examples: true, exclusions: true,
-  steps: true, rules: true, requiredInfo: true, status: true, version: true, createdAt: true, updatedAt: true, archivedAt: true,
+  steps: true, graph: true, rules: true, requiredInfo: true, status: true, version: true, createdAt: true, updatedAt: true, archivedAt: true,
 } as const;
+
+/**
+ * The flow a body carries, checked; undefined when the body has none. Errors refuse the save with every issue.
+ * `sinceVersion` is the version the flow first takes effect at (kept on later saves).
+ */
+async function graphFromBody(tenantId: string, body: any, requiredInfo: Array<{ key: string }> | undefined, sinceVersion: number): Promise<SkillGraph | undefined> {
+  if (!body || typeof body !== "object" || !Object.prototype.hasOwnProperty.call(body, "graph")) return undefined;
+  if (body.graph === null) throw new SkillValidationError("graph", "a flow cannot be removed; edit it instead");
+  const checked = await checkSkillGraph(tenantId, body.graph, (requiredInfo ?? []).map((r) => r.key));
+  if (!checked.graph || checked.errors.length) {
+    throw new SkillValidationError("graph", checked.errors[0]?.message ?? "the flow is not valid", checked.errors);
+  }
+  return { nodes: checked.graph.nodes, edges: checked.graph.edges, sinceVersion };
+}
 
 export async function createSkill(tenantId: string, userId: string | undefined, body: any) {
   const data = normalizeSkillInput(body) as SkillInput;
   await assertExclusionsInTenant(tenantId, data.exclusions);
+  const graph = await graphFromBody(tenantId, body, data.requiredInfo, 1);
   return prisma.businessSkill.create({
-    data: { ...data, tenantId, createdBy: userId ?? null, updatedBy: userId ?? null } as any,
+    data: { ...data, ...(graph ? { graph } : {}), tenantId, createdBy: userId ?? null, updatedBy: userId ?? null } as any,
     select: SKILL_VIEW,
   });
 }
 
 /** PUT: replace what is sent, version++ (a run pins the version it started with). */
 export async function updateSkill(tenantId: string, id: string, userId: string | undefined, body: any) {
-  const existing = await prisma.businessSkill.findFirst({ where: { id, tenantId }, select: { id: true, status: true } });
+  const existing = await prisma.businessSkill.findFirst({ where: { id, tenantId }, select: { id: true, status: true, version: true, graph: true, requiredInfo: true } });
   if (!existing) return null;
   if (existing.status === "archived") throw new SkillValidationError("status", "an archived skill cannot be edited");
   const data = normalizeSkillInput(body, { partial: true });
   await assertExclusionsInTenant(tenantId, data.exclusions, id);
+  const had = existing.graph && typeof existing.graph === "object" ? (existing.graph as any) : null;
+  // The flow takes effect at the version this save creates, the first time; later saves keep that version.
+  const since = had && Number.isInteger(had.sinceVersion) ? had.sinceVersion : existing.version + 1;
+  const graph = await graphFromBody(tenantId, body, data.requiredInfo ?? (existing.requiredInfo as any[]), since);
+  // Once a skill is a flow (or this save makes it one), its linear steps are the version a run opened before the
+  // flow finishes on: frozen. Steps the editor sends along are ignored.
+  if (had || graph) delete data.steps;
   return prisma.businessSkill.update({
     where: { id },
-    data: { ...data, version: { increment: 1 }, updatedBy: userId ?? null } as any,
+    data: { ...data, ...(graph ? { graph } : {}), version: { increment: 1 }, updatedBy: userId ?? null } as any,
     select: SKILL_VIEW,
   });
 }
@@ -306,7 +364,66 @@ export async function listRuns(tenantId: string, skillId: string, viewer: Viewer
     const ok = new Set(visible.map((c) => c.id));
     page = page.filter((r) => ok.has(r.conversationId));
   }
-  return { data: page, nextCursor: hasMore ? rows[take - 1].id : null };
+  return { data: await withRunNodes(tenantId, skillId, page), nextCursor: hasMore ? rows[take - 1].id : null };
+}
+
+export interface RunNode {
+  nodeId: string;
+  status: "done" | "current" | "waiting_customer" | "waiting_approval" | "failed" | "skipped" | "not_reached";
+  extracted: Record<string, string>;
+  tools: Array<{ name: string; outcome: string; at: string }>;
+}
+
+/**
+ * The guided-run view: each run on the skill's current flow gets its nodes' statuses, from the real
+ * ToolExecutionRequest rows of its conversation in its time window plus its own trace (never the model's claim).
+ * A run on a linear version, or on an earlier flow version, gets nodes: null (its trace is shown as before).
+ * Phase 1 stores no extracted values (that is the step engine's), so extracted is empty.
+ */
+export async function withRunNodes<R extends { id: string; conversationId: string; skillVersion: number; status: string; trace: unknown; startedAt: Date; endedAt: Date | null }>(
+  tenantId: string,
+  skillId: string,
+  runs: R[],
+): Promise<Array<R & { flow: "graph" | "steps"; nodes: RunNode[] | null }>> {
+  if (!runs.length) return [];
+  const skill = await prisma.businessSkill.findFirst({ where: { id: skillId, tenantId }, select: { graph: true, version: true } });
+  const g = skill?.graph && typeof skill.graph === "object" && Array.isArray((skill.graph as any).nodes) ? (skill.graph as unknown as SkillGraph) : null;
+  const since = g && Number.isInteger(g.sinceVersion) ? (g.sinceVersion as number) : null;
+  const isGraphRun = (r: R) => !!g && since != null && r.skillVersion >= since;
+  const onCurrent = runs.filter((r) => isGraphRun(r) && r.skillVersion === skill!.version);
+  let requests: Array<{ conversationId: string; tool: string; status: string; at: Date }> = [];
+  if (onCurrent.length) {
+    const from = new Date(Math.min(...onCurrent.map((r) => +new Date(r.startedAt))));
+    const rows = await (prisma as any).toolExecutionRequest.findMany({
+      where: { tenantId, conversationId: { in: [...new Set(onCurrent.map((r) => r.conversationId))] }, proposedAt: { gte: from } },
+      select: { conversationId: true, tool: true, status: true, proposedAt: true, decidedAt: true, startedAt: true, completedAt: true },
+    });
+    requests = (rows as any[]).map((r) => ({
+      conversationId: r.conversationId, tool: r.tool, status: r.status,
+      at: new Date(Math.max(+new Date(r.proposedAt), +(r.decidedAt ? new Date(r.decidedAt) : 0), +(r.startedAt ? new Date(r.startedAt) : 0), +(r.completedAt ? new Date(r.completedAt) : 0))),
+    }));
+  }
+  const steps: CompiledStep[] = g ? compileGraph(g) : [];
+  return runs.map((r) => {
+    const flow: "graph" | "steps" = isGraphRun(r) ? "graph" : "steps";
+    if (!(flow === "graph" && r.skillVersion === skill!.version)) return { ...r, flow, nodes: null };
+    const start = +new Date(r.startedAt), end = r.endedAt ? +new Date(r.endedAt) : Infinity;
+    const trace = Array.isArray(r.trace) ? (r.trace as Array<{ step: string | null; tool: string; outcome: string; at: string }>) : [];
+    const mine: ToolRequestRow[] = [
+      ...requests.filter((q) => q.conversationId === r.conversationId && +q.at >= start && +q.at <= end).map((q) => ({ tool: q.tool, status: q.status, proposedAt: q.at })),
+      ...traceAsRequests(trace),
+    ];
+    const states = computeStepStates(steps, mine, []);
+    const statuses = graphNodeStatuses(steps, new Map(states.map((x) => [x.step.id, x.state])), { awaitingCustomer: r.status === "active" });
+    const nodes: RunNode[] = steps.map((s) => ({
+      nodeId: s.id,
+      status: statuses.get(s.id) ?? "not_reached",
+      extracted: {},
+      tools: trace.filter((t) => t.step === s.id).map((t) => ({ name: t.tool, outcome: t.outcome, at: t.at })),
+    }));
+    // The start node is always behind a run that exists.
+    return { ...r, flow, nodes: [{ nodeId: g!.nodes.find((n) => n.type === "skill_start")?.id ?? "start", status: "done" as const, extracted: {}, tools: [] }, ...nodes] };
+  });
 }
 
 // ── Assignment ─────────────────────────────────────────────────────────────

@@ -35,7 +35,7 @@ export function renderBusinessSkill(s: { name: string; situation?: string | null
     lines.push("Steps:");
     steps.forEach((st: any, i: number) => {
       const native: Record<string, string> = { escalate_to_human: "respond.handoff", send_product_card: "respond.cards", send_product_carousel: "respond.cards" };
-      const tools = Array.isArray(st?.tools) && st.tools.length ? ` [tools: ${[...new Set(st.tools.map((t: string) => native[t] ?? t))].join(", ")}]` : "";
+      const tools = Array.isArray(st?.tools) && st.tools.length ? ` [tools: ${[...new Set(st.tools.map((t: string) => native[t] ?? (t.endsWith(".*") ? `the ${t.slice(0, -2)} tools` : t)))].join(", ")}]` : "";
       const over = st?.approvalOverAmount != null ? ` [over ${st.approvalOverAmount} needs a person's approval]` : "";
       lines.push(`${i + 1}. ${st?.title ?? st?.kind ?? "step"}${tools}${over}${st?.guidance ? ` - ${st.guidance}` : ""}${st?.elseNote ? ` (otherwise: ${st.elseNote})` : ""}`);
     });
