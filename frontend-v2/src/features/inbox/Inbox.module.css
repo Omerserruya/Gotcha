@@ -3165,7 +3165,8 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--action-text);
+    /* --action-text is a primary button's light text: on this light ground it was near white. */
+    color: var(--text-secondary);
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
