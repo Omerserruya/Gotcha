@@ -198,9 +198,9 @@ export interface FlowCheck { errors: GraphIssue[]; warnings: GraphIssue[] }
 
 /**
  * The flow a body carries, checked; undefined when the body has none. Shape problems refuse any save. The editor's
- * rule errors refuse only a switch-on in the same save (2026-12-11, Omer's spec point 4 via Supervisor: a flow with
- * problems SAVES, as a draft, and cannot be switched on); otherwise the caller stores it as a draft and the check
- * comes back with it. Warnings never block.
+ * rule errors refuse a switch-on and a save of a live skill (`refuse`); otherwise (2026-12-11, Omer's spec point 4
+ * via Supervisor: a flow with problems SAVES, as a draft, and cannot be switched on) the caller stores it as a draft
+ * and the check comes back with it. Warnings never block.
  * `sinceVersion` is the version the flow first takes effect at (kept on later saves).
  */
 async function graphFromBody(tenantId: string, body: any, requiredInfo: Array<{ key: string }> | undefined, sinceVersion: number, active: boolean): Promise<{ graph: SkillGraph; check: FlowCheck } | undefined> {
@@ -244,9 +244,12 @@ export async function updateSkill(tenantId: string, id: string, userId: string |
   // The flow takes effect at the version this save creates, the first time; later saves keep that version.
   const since = had && Number.isInteger(had.sinceVersion) ? had.sinceVersion : existing.version + 1;
   const requiredInfo = (data.requiredInfo ?? (existing.requiredInfo as any[]) ?? []) as Array<{ key: string }>;
-  // Only an explicit switch-on is refused; a flow with errors saved on an active skill makes it a draft.
+  // Refused with errors: a switch-on, and any save of a skill that is live now (2026-12-11, Supervisor: a save never
+  // silently switches a live skill off; the live version keeps running). An explicit switch to draft in the same
+  // save is the owner's choice, not silent. A skill that is not live saves as a draft with its problems.
   const switchOn = data.status === "active";
-  const flow = await graphFromBody(tenantId, body, requiredInfo, since, switchOn);
+  const live = existing.status === "active" && data.status !== "draft";
+  const flow = await graphFromBody(tenantId, body, requiredInfo, since, switchOn || live);
   if (flow?.check.errors.length) data.status = "draft";
   // Switched on with no flow in the body: the stored flow must have no errors.
   const storedCheck = !flow && switchOn ? await assertStoredFlowCanBeActive(tenantId, had, requiredInfo) : null;

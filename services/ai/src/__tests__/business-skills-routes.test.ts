@@ -456,10 +456,18 @@ describe("★ the flow editor (phase 1)", () => {
     expect(fixed.body.data.check.errors).toEqual([]);
     expect(fixed.body.data.check.warnings.map((w: any) => w.code)).toEqual(expect.arrayContaining(["exit_unconnected", "unreachable_node"]));
     expect(H.db.businessSkill.find((s) => s.id === id).graph.sinceVersion).toBe(2);
-    // An active skill saved with a broken flow becomes a draft (it stops being used), never refused.
+    // A live skill is never switched off by a save: a broken flow is refused and the live version keeps running.
     const broke = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }) });
-    expect(broke.status).toBe(200);
-    expect(broke.body.data.status).toBe("draft");
+    expect(broke.status).toBe(422);
+    expect(broke.body.errors.map((e: any) => e.code)).toContain("exit_unconnected");
+    const liveRow = H.db.businessSkill.find((s) => s.id === id);
+    expect(liveRow).toMatchObject({ status: "active", version: 3 });
+    expect(liveRow.graph.edges.length).toBe(3);
+    // Switching it to draft in the same save is the owner's explicit choice: it saves, with the problems.
+    const off = await request(app).put(`/api/business-skills/${id}`).send({ status: "draft", graph: flow({ edges: [] }) });
+    expect(off.status).toBe(200);
+    expect(off.body.data).toMatchObject({ status: "draft", version: 4 });
+    expect(off.body.data.check.errors.length).toBeGreaterThan(0);
     expect((await request(app).get(`/api/business-skills/${id}`)).body.data.converted).toBe(false);
     expect((await request(app).put(`/api/business-skills/${id}`).send({ graph: null })).status).toBe(422);
     // Creating a skill switched on with a broken flow is refused; created as a draft it saves.
