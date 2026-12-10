@@ -73,7 +73,17 @@ export function InboxLive({
           latest.current.router.refresh();
           return;
         }
-        setLive({ base, node: answer.node });
+        /*
+         * ★★ A TRANSITION OF ITS OWN (prod P1, 10.12). A state update after an
+         *   `await` is no longer inside the `startTransition` above (React's
+         *   documented limitation), so this one was urgent - and the answer's
+         *   server parts arrive still streaming, so it suspended up to the
+         *   route's boundary: `inbox/loading.tsx` replaced the whole inbox, a
+         *   black frame with the nav alone, on every re-read after every
+         *   event. In a transition React keeps what is shown until the answer
+         *   is ready, as a refresh does.
+         */
+        startTransition(() => setLive({ base, node: answer.node }));
       } catch (cause) {
         logger.warn('inbox.live_reread_failed', { cause });
         latest.current.router.refresh();
