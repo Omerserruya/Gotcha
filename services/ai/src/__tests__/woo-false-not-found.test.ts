@@ -18,6 +18,10 @@ vi.mock("../services/query-translation.service", async (orig) => ({ ...(await or
 
 import Woo from "../services/connectors/woocommerce.adapter";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 // The demo store as on dev: English titles and categories, the socks in no Men / Women category, sold out.
 const CATS = [
   { id: 10, name: "Clothing", parent: 0, count: 20 }, { id: 11, name: "Accessories", parent: 0, count: 4 },

@@ -1199,6 +1199,17 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
+        # Canned replies (services/ai routes/canned-replies.ts).
+        location /api/canned-replies {
+            limit_req zone=api burst=20 nodelay;
+            proxy_pass http://ai_service;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
         # ─── Tools Service (AI) ─────────────────────────
         location /api/tools {
             limit_req zone=api burst=20 nodelay;
@@ -1708,6 +1719,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
@@ -1734,6 +1750,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
@@ -1767,6 +1788,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
@@ -1960,6 +1986,15 @@ http {
 
         location ~ ^/t/([^/]+)/api/learning(.*)$ {
             proxy_pass http://ai_service/api/learning$2$is_args$args;
+            proxy_set_header X-Tenant-ID $1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Internal-Key "";
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location ~ ^/t/([^/]+)/api/canned-replies(.*)$ {
+            proxy_pass http://ai_service/api/canned-replies$2$is_args$args;
             proxy_set_header X-Tenant-ID $1;
             proxy_set_header Host $host;
             proxy_set_header X-Internal-Key "";
@@ -2532,6 +2567,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
@@ -2558,6 +2598,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
@@ -2591,6 +2636,11 @@ http {
             # start ("host not found in upstream frontend").
             root /usr/share/nginx;
             try_files $uri =404;
+            # UTF-8 on the widget scripts (2026-12-10): with no charset a windows-1255 store page decoded
+            # them in its own encoding and the Hebrew turned to mojibake. charset adds no header of its
+            # own (it extends Content-Type), so the add_header list below stays complete.
+            charset utf-8;
+            charset_types application/javascript text/javascript;
 
             add_header Access-Control-Allow-Origin "*" always;
             add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;

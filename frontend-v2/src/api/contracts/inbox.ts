@@ -98,6 +98,12 @@ export function aiCarries(handledBy: string | null | undefined): boolean {
 export const conversationRowSchema = z.object({
   id: z.string(),
   status: z.enum(CONVERSATION_STATUSES),
+  /**
+   * Backend ff792504f (night item 2): WhatsApp history brought in by an import is
+   * "HISTORICAL_IMPORT" - shown in Resolved, never unread, and its own action routes 404.
+   * Absent, null or anything else: a live conversation.
+   */
+  origin: z.string().nullish().catch(null).default(null),
   channel: z.string().nullable().default(null),
   /**
    * Backend W1 (2026-11-22): a web chat that moved to WhatsApp is ONE thread,
@@ -352,6 +358,11 @@ export function channelAccountName(row: {
  *   same conversation twice (a join on the route's side); the first stands, the rest are dropped,
  *   so the list never draws a conversation twice and React keys stay unique.
  */
+/** History brought in by an import (Backend ff792504f): read only on its own routes. */
+export function isImported(row: { readonly origin?: string | null }): boolean {
+  return row.origin === 'HISTORICAL_IMPORT';
+}
+
 export const conversationRowsSchema = z.array(z.unknown()).transform((rows) => {
   const seen = new Set<string>();
   return rows.flatMap((row): ConversationRow[] => {

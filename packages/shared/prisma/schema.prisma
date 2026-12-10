@@ -192,6 +192,7 @@ model Tenant {
 
   mcpServers                     McpServer[]
   tags                     Tag[]
+  cannedReplies            CannedReply[]
   @@index([status])
   inboundExclusions InboundExclusion[]
 
@@ -8642,4 +8643,27 @@ model DataDeletionRequest {
 
   @@index([metaUserId])
   @@map("data_deletion_requests")
+}
+
+/// A workspace's saved reply (2026-12-09): a person inserts it with "/" in the composer, and the AI learns
+/// from it through one knowledge document (sourceType "canned_reply") kept in step on every change.
+model CannedReply {
+  id                  String   @id @default(cuid())
+  tenantId            String   @map("tenant_id")
+  title               String
+  /// lower(trim(title)): one title per workspace, whatever the case.
+  titleKey            String   @map("title_key")
+  body                String
+  /// The knowledge document the AI reads it from; null until indexed.
+  knowledgeDocumentId String?  @map("knowledge_document_id")
+  createdBy           String?  @map("created_by")
+  updatedBy           String?  @map("updated_by")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, titleKey])
+  @@index([tenantId])
+  @@map("canned_replies")
 }

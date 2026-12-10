@@ -41,6 +41,8 @@ export async function canViewConversation(
     where: {
       id: conversationId,
       tenantId,
+      // An imported thread opened from Resolved is checked like any other (2026-12-09).
+      origin: { in: ["LIVE", "HISTORICAL_IMPORT"] },
       ...(clause ? { OR: clause } : {}),
     },
     select: { id: true, customerExternalId: true },

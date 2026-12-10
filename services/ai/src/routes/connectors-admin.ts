@@ -54,7 +54,7 @@ import {
 import { isRedesignSystemsFlow, redesignSystemsPath } from "../services/redesign-return";
 import { airtableListBases, airtableListTables, airtableListFields, airtableCreateField } from "../services/connectors/airtable.adapter";
 import { mondayListBoards } from "../services/connectors/monday.adapter";
-import { loadConnection, refreshCapabilityState } from "../services/connectors/integration-framework";
+import { loadConnection, refreshCapabilityState, getAdapter } from "../services/connectors/integration-framework";
 import { reconcileAgentToolPermissions } from "../services/tool-permission-reconcile.service";
 import {
   SHOPIFY_OAUTH_SCOPES,
@@ -367,6 +367,35 @@ router.post(
 // Verify the pasted credential actually works BEFORE storing it as CONNECTED.
 // Without this, any garbage token connected "successfully" and only failed
 // later at first sync/tool call - which reads as "the integration is broken".
+/**
+ * Providers whose own adapter validate() decides the connect (2026-11-27), the same check
+ * /api/integrations/:slug/connect runs.
+ *
+ * getAdapter is a static import (2026-12-09, dev smoke): a dynamic import() of the framework under tsx
+ * loaded a second copy of the module with an empty adapter registry, getAdapter answered null, the
+ * call threw, and the catch below ("unreachable on our side") connected a bad Monday token. A missing
+ * adapter, or a validate() that throws, now refuses: only a provider's own answer opens the door.
+ */
+const ADAPTER_VALIDATED = new Set(["konimbo", "baldar", "monday"]);
+export async function adapterVerdict(
+  slug: string,
+  credentials: Record<string, string>,
+  find: typeof getAdapter = getAdapter,
+): Promise<{ ok: boolean; error?: string }> {
+  const adapter = find(slug);
+  if (!adapter?.validate) {
+    console.error(`[connectors] ${slug} has no validator registered: connect refused`);
+    return { ok: false, error: "CONNECTION_FAILED" };
+  }
+  try {
+    const v = await adapter.validate({ ctx: { tenantId: "", tenantIntegrationId: "" }, credentials, config: {} });
+    return v.ok ? { ok: true } : { ok: false, error: v.code ?? "CONNECTION_FAILED" };
+  } catch (e: any) {
+    console.warn(`[connectors] ${slug} validate failed: ${e?.message ?? e}`);
+    return { ok: false, error: "CONNECTION_FAILED" };
+  }
+}
+
 async function validateApiKeyCredentials(
   slug: string,
   credentials: Record<string, string>,
@@ -403,12 +432,7 @@ async function validateApiKeyCredentials(
         ? { ok: true }
         : { ok: false, error: resp.status === 401 || resp.status === 403 ? "invalid_token" : `airtable_http_${resp.status}` };
     }
-    if (slug === "konimbo" || slug === "baldar") {
-      // The adapter's own validate(), the same check /api/integrations/:slug/connect runs (2026-11-27).
-      const { getAdapter } = await import("../services/connectors/integration-framework");
-      const v = await getAdapter(slug)!.validate!({ ctx: { tenantId: "", tenantIntegrationId: "" }, credentials, config: {} });
-      return v.ok ? { ok: true } : { ok: false, error: v.code ?? "CONNECTION_FAILED" };
-    }
+    if (ADAPTER_VALIDATED.has(slug)) return await adapterVerdict(slug, credentials);
     return { ok: true }; // no validator for this provider - keep prior behavior
   } catch (e: any) {
     // Network failure/timeouts on OUR side must not hard-block connecting.
@@ -438,7 +462,7 @@ router.post(
     if (refusal) { res.status(refusal.status).json(refusal.body); return; }
     const check = await validateApiKeyCredentials(String(req.params.slug), credentials);
     if (!check.ok) {
-      res.status(400).json({ error: "invalid_credentials", detail: check.error });
+      res.status(400).json({ error: "invalid_credentials", code: "INVALID_CREDENTIALS", detail: check.error });
       return;
     }
     await upsertConnection({

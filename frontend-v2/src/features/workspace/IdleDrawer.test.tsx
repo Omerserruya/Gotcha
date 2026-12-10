@@ -30,6 +30,9 @@ const settings: IdleAutomation = {
   autoCloseEnabled: false,
   autoCloseDelayMinutes: 1440,
   autoCloseMessage: '',
+  closeMessages: 'both',
+  surveyEnabled: false,
+  surveyMessage: null,
 };
 const show = (s: IdleAutomation = settings) =>
   render(
@@ -60,6 +63,9 @@ describe('★★ S3 - the drawer saves exactly what it shows', () => {
       autoCloseEnabled: true,
       autoCloseDelayMinutes: 2880,
       autoCloseMessage: '',
+      closeMessages: 'both',
+      surveyEnabled: false,
+      surveyMessage: '',
     });
     expect(await screen.findByTestId('idle-saved')).toBeInTheDocument();
   });
@@ -322,5 +328,87 @@ describe('★★ the AI employee’s conversations: two groups, one Save, only w
     expect(screen.getByTestId('bot-idle-liveChat-unread')).toBeInTheDocument();
     expect(screen.queryByTestId('bot-idle-liveChat-toggle')).toBeNull();
     expect(screen.getByTestId('bot-idle-messaging-toggle')).toBeInTheDocument();
+  });
+});
+
+describe('★★ night item 3: one choice for which messages go out, and the survey', () => {
+  beforeEach(() => {
+    saveBotIdleAutomation.mockReset();
+    saveBotIdleAutomation.mockResolvedValue({ ok: true });
+  });
+
+  it('★ opens on the stored choice; "both" says nothing more', () => {
+    show();
+    expect(screen.getByTestId('idle-close-messages-both')).toBeChecked();
+    expect(screen.queryByTestId('idle-close-messages-hint')).toBeNull();
+    expect(screen.queryByTestId('idle-close-messages-kept')).toBeNull();
+  });
+
+  it.each([
+    ['closing_only', 'No reminder. The conversation closes on time with the closing message.'],
+    ['none', 'The conversation still closes on time, without sending the customer anything.'],
+  ] as const)('★ %s: its own hint, and the texts are kept', (mode, hint) => {
+    show();
+    fireEvent.click(screen.getByTestId(`idle-close-messages-${mode}`));
+    expect(screen.getByTestId('idle-close-messages-hint')).toHaveTextContent(hint);
+    expect(screen.getByTestId('idle-close-messages-kept')).toHaveTextContent(
+      "The texts you wrote are kept even when they aren't sent.",
+    );
+  });
+
+  it('★★ the choice goes to BOTH routes once the AI part is released, groups untouched', async () => {
+    showBoth();
+    fireEvent.click(screen.getByTestId('idle-close-messages-none'));
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    await waitFor(() => expect(saveBotIdleAutomation).toHaveBeenCalledTimes(1));
+    expect(saveBotIdleAutomation).toHaveBeenCalledWith({}, 'none');
+    expect(saveIdleAutomation.mock.calls[0]![0]).toMatchObject({
+      closeMessages: 'none',
+      reminderMessage: settings.reminderMessage,
+    });
+  });
+
+  it('★ not released: the person-held route alone', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('idle-close-messages-closing_only'));
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    await waitFor(() => expect(saveIdleAutomation).toHaveBeenCalledTimes(1));
+    expect(saveIdleAutomation.mock.calls[0]![0].closeMessages).toBe('closing_only');
+    expect(saveBotIdleAutomation).not.toHaveBeenCalled();
+  });
+
+  it('★ saved once, a second Save is "nothing changed"', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('idle-close-messages-none'));
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    await screen.findByTestId('idle-saved');
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    expect(await screen.findByTestId('idle-nothing')).toBeInTheDocument();
+    expect(saveIdleAutomation).toHaveBeenCalledTimes(1);
+  });
+
+  it('★★ the survey: switched on with words, saved with the rest', async () => {
+    show();
+    fireEvent.click(screen.getByTestId('idle-survey-enabled'));
+    fireEvent.change(screen.getByTestId('idle-survey-message'), {
+      target: { value: 'How did we do, 1 to 5?' },
+    });
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    await waitFor(() => expect(saveIdleAutomation).toHaveBeenCalledTimes(1));
+    expect(saveIdleAutomation.mock.calls[0]![0]).toMatchObject({
+      surveyEnabled: true,
+      surveyMessage: 'How did we do, 1 to 5?',
+    });
+  });
+
+  it('★★ switched on with no words: said, and nothing is sent', () => {
+    show();
+    fireEvent.click(screen.getByTestId('idle-survey-enabled'));
+    expect(screen.getByTestId('idle-survey-message-problem')).toHaveTextContent(
+      'Write the survey.',
+    );
+    fireEvent.click(screen.getByTestId('drawer-save-idle'));
+    expect(saveIdleAutomation).not.toHaveBeenCalled();
+    expect(screen.getByTestId('idle-problem')).toBeInTheDocument();
   });
 });

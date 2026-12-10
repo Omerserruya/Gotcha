@@ -21,6 +21,7 @@ import { MobileChannelFilter } from '@/features/mobile/inbox/MobileChannelFilter
 import { MobileConversationList } from '@/features/mobile/inbox/MobileConversationList';
 import { searchQuery } from '@/features/mobile/inbox/inbox-search';
 import { MobileInboxSearch } from '@/features/mobile/inbox/MobileInboxSearch';
+import { MobileNewMessage } from '@/features/mobile/inbox/MobileNewMessage';
 import { MobileSelectDone, MobileSelectStart } from '@/features/mobile/inbox/MobileQueueMore';
 import { MobileSelectBar } from '@/features/mobile/inbox/MobileSelectBar';
 import ui from '@/features/mobile/mobile-ui.module.css';
@@ -143,6 +144,8 @@ export default async function Page({
         brand
         actions={
           <>
+            {/* New message (night item 1a): the website's sheet, with its number picker. */}
+            <MobileNewMessage />
             <MobileChannelFilter chips={chips} current={channels} names={names} keep={keepFilter} />
             {/* Select mode (Omer, 2026-12-09): its done check, while selecting. */}
             <MobileSelectDone />

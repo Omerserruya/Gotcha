@@ -14,6 +14,10 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 
 import Woo, { localProductList, primeCatalogCache, primeCategoryIds, warmWooCatalog, LIVE_SEARCH_CAP, MAX_LOCAL_CATALOGUE } from "../services/connectors/woocommerce.adapter";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); delete process.env.WOO_LOCAL_SEARCH; });
 
 const item = (id: number, name: string, extra: Record<string, unknown> = {}) => ({ id, name, status: "publish", catalog_visibility: "visible", stock_status: "instock", price: "100", short_description: "", description: "", categories: [], ...extra });

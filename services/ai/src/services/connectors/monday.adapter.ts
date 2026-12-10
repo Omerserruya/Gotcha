@@ -3,6 +3,8 @@
  *
  * Auth: Monday OAuth (Authorization Code grant). Tokens last 1 year so we
  * mostly don't refresh - but if `refreshToken` is present we honor it.
+ * A personal API token works too (POST /connectors/monday/connect with
+ * credentials.accessToken, or apiKey): Monday takes either as Authorization.
  *
  * Setup:
  *   - Tenant connects via OAuth → we list boards for selection.
@@ -15,6 +17,7 @@
  *   - monday.create_item       - new item on a board
  *   - monday.update_item_column - patch one column on an item
  *   - monday.add_item_update   - add a comment/update on an item
+ *   - monday.find_items        - items whose column matches a value (exact / phone / contains), 2026-12-09
  *
  * API: GraphQL - single endpoint at https://api.monday.com/v2.
  */
@@ -155,7 +158,157 @@ const TOOLS: ToolDefinition[] = [
       required: ["object"],
     },
   },
+  {
+    name: "monday.find_items",
+    description:
+      "Find items on one or more Monday boards whose column matches a value: exact, phone (any format: 05X, +972 5X, 9725X) or contains. " +
+      "Returns the matching rows with their column titles and text, one row per item (several rows can belong to one order).",
+    whenToUse:
+      "Looking up a record a customer asks about (for example an order) by a known key: the conversation's phone, or a number the customer gave. " +
+      "Use the board and column ids from your instructions.",
+    whenNotToUse:
+      "PRIVACY: share what a row holds ONLY when it belongs to the person you are talking to: its phone matches the conversation's phone, " +
+      "or the identity was verified by the order-verification code flow where it exists. A row found by a number or phone the customer typed, " +
+      "that does not match them, is someone else's: say nothing of it (not even that it exists), ask for verification or hand over. " +
+      "Never invent board or column ids. Not for changing anything in Monday.",
+    sideEffects: "None (read only).",
+    idempotencyNotes: "Read only, safe to retry.",
+    category: "READ",
+    riskLevel: "LOW",
+    parameters: {
+      type: "object",
+      properties: {
+        board_id: { type: "string", description: "The board to search. Or board_ids." },
+        board_ids: { type: "array", items: { type: "string" }, description: "Up to 3 boards, searched in this order." },
+        column_id: { type: "string", description: "The column to match on." },
+        value: { type: "string", description: "The value to match." },
+        match: { type: "string", enum: ["exact", "phone", "contains"], description: "Default exact." },
+        columns: { type: "array", items: { type: "string" }, description: "Only these column ids in each row (default: all)." },
+        limit: { type: "number", description: "Rows to return. Default 25, max 100." },
+      },
+      required: ["column_id", "value"],
+    },
+  },
 ];
+
+// ─── find_items ──────────────────────────────────────────────
+
+export type FindMatch = "exact" | "phone" | "contains";
+export const FIND_SCAN_CAP = 2000;
+const PAGE = 500;
+const MAX_BOARDS = 3;
+
+/** A phone as national digits: no +, spaces or signs; 00 dropped; 972X becomes 0X. "" when no digits. */
+export function nationalPhone(raw: unknown): string {
+  let d = String(raw ?? "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("972")) d = `0${d.slice(3)}`;
+  return d;
+}
+
+/** Does a column's text match the value, by the chosen rule? */
+export function cellMatches(text: unknown, value: string, match: FindMatch): boolean {
+  const t = String(text ?? "").trim();
+  if (!t) return false;
+  if (match === "phone") {
+    const want = nationalPhone(value);
+    // A phone cell may hold more than one number.
+    return want.length >= 7 && t.split(/[,;\/]/).some((part) => nationalPhone(part) === want);
+  }
+  if (match === "contains") return t.toLowerCase().includes(value.trim().toLowerCase());
+  return t.toLowerCase() === value.trim().toLowerCase();
+}
+
+interface RawItem { id: string; name: string; group?: { title?: string } | null; column_values: Array<{ id: string; text: string | null; type?: string }> }
+
+export async function findItems(token: string, args: any, gql: typeof mondayGql = mondayGql) {
+  const boardIds: string[] = (Array.isArray(args.board_ids) && args.board_ids.length ? args.board_ids : args.board_id ? [args.board_id] : [])
+    .map((b: unknown) => String(b).trim()).filter(Boolean);
+  if (!boardIds.length) throw new Error("board_id_required");
+  if (boardIds.length > MAX_BOARDS) throw new Error(`too_many_boards: at most ${MAX_BOARDS}`);
+  const columnId = String(args.column_id ?? "").trim();
+  const value = String(args.value ?? "").trim();
+  if (!columnId) throw new Error("column_id_required");
+  if (!value) throw new Error("value_required");
+  const match: FindMatch = args.match === "phone" || args.match === "contains" ? args.match : "exact";
+  if (match === "phone" && nationalPhone(value).length < 7) throw new Error("value_not_a_phone");
+  const limit = Math.max(1, Math.min(100, Number(args.limit ?? 25) || 25));
+  const wanted: string[] | null = Array.isArray(args.columns) && args.columns.length ? args.columns.map((c: unknown) => String(c)) : null;
+
+  const rows: any[] = [];
+  let scanned = 0;
+  let truncated = false;
+  for (const boardId of boardIds) {
+    if (rows.length >= limit) break;
+    // The board's columns: the titles for every row, and an honest error for a wrong id (never an empty result).
+    const meta: any = await gql(token, `query($id: [ID!]!) { boards(ids: $id) { id name columns { id title type } } }`, { id: [boardId] });
+    const board = meta.data?.boards?.[0];
+    if (!board) throw new Error(`board_not_found:${boardId}`);
+    const cols: Array<{ id: string; title: string; type: string }> = board.columns || [];
+    const byId = new Map(cols.map((c) => [c.id, c]));
+    if (!byId.has(columnId)) throw new Error(`column_not_found:${columnId} on board ${boardId}`);
+    for (const c of wanted ?? []) if (!byId.has(c)) throw new Error(`column_not_found:${c} on board ${boardId}`);
+    const fetchIds = wanted ? Array.from(new Set([...wanted, columnId])) : null;
+    const itemFields = `items { id name group { title } column_values${fetchIds ? "(ids: $cols)" : ""} { id text type } }`;
+    const colsVar = fetchIds ? ", $cols: [String!]" : "";
+    const vars = (extra: Record<string, unknown>) => ({ ...extra, ...(fetchIds ? { cols: fetchIds } : {}) });
+
+    const hits = (items: RawItem[]) => items.filter((it) => cellMatches(it.column_values.find((v) => v.id === columnId)?.text, value, match));
+    const take = (items: RawItem[]) => {
+      for (const it of items) {
+        if (rows.length >= limit) return;
+        rows.push({
+          id: it.id,
+          name: it.name,
+          board_id: board.id,
+          board_name: board.name,
+          group: it.group?.title ?? null,
+          columns: it.column_values
+            .filter((v) => !wanted || wanted.includes(v.id))
+            .map((v) => ({ id: v.id, title: byId.get(v.id)?.title ?? v.id, type: byId.get(v.id)?.type ?? v.type ?? null, text: v.text ?? "" })),
+        });
+      }
+    };
+
+    // 1. Monday's own filter (exact, or the phone's last 7 digits as a partial number), confirmed in code.
+    let found: RawItem[] = [];
+    if (match !== "contains") {
+      const probe = match === "phone" ? nationalPhone(value).slice(-7) : value;
+      try {
+        const r: any = await gql(
+          token,
+          `query($board: ID!, $columns: [ItemsPageByColumnValuesQuery!]!, $limit: Int!${colsVar}) { items_page_by_column_values(board_id: $board, columns: $columns, limit: $limit) { ${itemFields} } }`,
+          vars({ board: boardId, columns: [{ column_id: columnId, column_values: [probe] }], limit: PAGE }),
+        );
+        const items: RawItem[] = r.data?.items_page_by_column_values?.items || [];
+        scanned += items.length;
+        found = hits(items);
+      } catch (err: any) {
+        if (/COMPLEXITY|rate|429/i.test(String(err?.message))) throw err;
+        found = [];
+      }
+    }
+    // 2. Nothing (or contains): page the board and filter in code, at most FIND_SCAN_CAP items.
+    if (!found.length) {
+      let cursor: string | null = null;
+      let seen = 0;
+      do {
+        const r: any = cursor
+          ? await gql(token, `query($cursor: String!, $limit: Int!${colsVar}) { next_items_page(cursor: $cursor, limit: $limit) { cursor ${itemFields} } }`, vars({ cursor, limit: PAGE }))
+          : await gql(token, `query($id: [ID!]!, $limit: Int!${colsVar}) { boards(ids: $id) { items_page(limit: $limit) { cursor ${itemFields} } } }`, vars({ id: [boardId], limit: PAGE }));
+        const page: any = cursor ? r.data?.next_items_page : r.data?.boards?.[0]?.items_page;
+        const items: RawItem[] = page?.items || [];
+        seen += items.length;
+        scanned += items.length;
+        found.push(...hits(items));
+        cursor = page?.cursor || null;
+        if (cursor && seen >= FIND_SCAN_CAP) { truncated = true; break; }
+      } while (cursor && found.length < limit);
+    }
+    take(found);
+  }
+  return { items: rows, count: rows.length, scanned, truncated };
+}
 
 const MondayAdapter: ProviderAdapter = {
   slug: "monday",
@@ -186,8 +339,27 @@ const MondayAdapter: ProviderAdapter = {
     };
   },
 
+  /**
+   * The token is real (2026-12-09): one `me` query. Both connect routes ask this before storing anything, so a wrong
+   * personal token is a 400/422, never a CONNECTED that fails on the first customer. The token is never logged.
+   */
+  async validate({ credentials }) {
+    const token = credentials?.accessToken || credentials?.apiKey || credentials?.token;
+    if (!token || typeof token !== "string") return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
+    try {
+      const r: any = await mondayGql(token, "query { me { id } }");
+      return r?.data?.me?.id ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
+    } catch (err: any) {
+      const m = String(err?.message ?? "");
+      return /monday_(401|403)|unauthori[sz]ed|not authenticated|invalid.*token/i.test(m)
+        ? { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." }
+        : { ok: false, code: "CONNECTION_FAILED", error: "Monday did not answer as expected." };
+    }
+  },
+
   async execute({ toolName, args, credentials, config }) {
-    const token = credentials.accessToken;
+    // An OAuth token, or a personal API token saved as apiKey.
+    const token = credentials.accessToken || credentials.apiKey;
     if (!token) throw new Error("no_access_token");
     const defaultBoardId = config.defaultBoardId || config.boardId;
     const boardId = args.board_id || defaultBoardId;
@@ -321,13 +493,15 @@ const MondayAdapter: ProviderAdapter = {
         });
         return r.data?.items_page_by_column_values?.items || [];
       }
+      case "find_items":
+        return findItems(String(token), args);
       default:
         throw new Error(`unknown_monday_tool:${toolName}`);
     }
   },
 };
 
-async function mondayGql(token: string, query: string, variables?: any): Promise<any> {
+export async function mondayGql(token: string, query: string, variables?: any): Promise<any> {
   const res = await fetch(MONDAY_GQL, {
     method: "POST",
     headers: {

@@ -18,6 +18,7 @@ import {
   prisma, outgoingMessageQueue, getRedis, writeAudit,
   hasReplyWindow, lastInboundAtForRecipient, replyWindowFor, sendAllowed, type ReplyWindow,
   buildTemplateComponents, renderTemplateText,
+  decryptCredentials, numberHealthFor, numberHealth, outboundVerdict, type NumberHealth,
 } from "@chatcenter/shared";
 import { conversationAccountScope } from "@chatcenter/shared/src/lib/channel-account-reattach";
 import * as messageService from "./message.service";
@@ -167,6 +168,31 @@ export interface ReachOption {
   needsSubject?: true;
   /** The OPEN conversation a send on this account continues (the same lookup the send makes), or null. */
   openConversationId: string | null;
+  /**
+   * WhatsApp only (2026-12-09): can the number send now. state is Meta's health_status (available |
+   * limited | blocked | unknown); paymentIssue / noCredit: a send on it failed for payment (Meta 131042) in
+   * the last 24 hours. metaBlocked refuses every send (NUMBER_BLOCKED); noCredit refuses a template
+   * (PAYMENT_ISSUE) and lets a free reply in the window go with a warning; metaWarning goes with a
+   * warning (NUMBER_LIMITED).
+   */
+  health?: NumberHealth;
+}
+
+/** The number's health for outbound; never throws (unknown on any failure). */
+export async function healthOfNumber(tenantId: string, accountId: string): Promise<NumberHealth> {
+  try {
+    const a = await prisma.channelAccount.findFirst({ where: { id: accountId, tenantId }, select: { id: true, externalId: true, credentials: true } });
+    if (!a) return numberHealth("unknown", false);
+    let token: string | null = null;
+    try {
+      const raw: any = a.credentials;
+      const creds = typeof raw === "string" ? decryptCredentials(raw) : raw;
+      token = typeof creds?.accessToken === "string" ? creds.accessToken : null;
+    } catch { token = null; }
+    return await numberHealthFor(tenantId, { id: a.id, externalId: a.externalId }, token);
+  } catch {
+    return numberHealth("unknown", false);
+  }
 }
 
 /** The approved templates of one WhatsApp number (the inbox picker's rule: bound to it, or to none). */
@@ -225,7 +251,10 @@ export async function reachFor(tenantId: string, contactId: string, now = new Da
       }
       const open = await openConversation(tenantId, channel, a.id, r.externalId);
       const option: ReachOption = { ...base, channelAccountId: a.id, accountName: a.displayName, mode: window?.mode ?? "free", window, refusal: null, openConversationId: open?.id ?? null };
-      if (channel === "WHATSAPP") option.templates = (await usableTemplates(tenantId, a.id)).map(templateView);
+      if (channel === "WHATSAPP") {
+        option.templates = (await usableTemplates(tenantId, a.id)).map(templateView);
+        option.health = await healthOfNumber(tenantId, a.id);
+      }
       if (EMAIL_CHANNELS.has(channel) && !open) option.needsSubject = true;
       out.push(option);
     }
@@ -261,7 +290,10 @@ export async function reachForAddress(tenantId: string, channelAccountId: string
   }
   const open = contact ? await openConversation(tenantId, channel, account.id, typed.externalId) : null;
   const option: ReachOption = { ...base, channelAccountId: account.id, accountName: account.displayName, mode: window?.mode ?? "free", window, refusal: null, openConversationId: open?.id ?? null };
-  if (channel === "WHATSAPP") option.templates = (await usableTemplates(tenantId, account.id)).map(templateView);
+  if (channel === "WHATSAPP") {
+    option.templates = (await usableTemplates(tenantId, account.id)).map(templateView);
+    option.health = await healthOfNumber(tenantId, account.id);
+  }
   if (EMAIL_CHANNELS.has(channel) && !open) option.needsSubject = true;
   return option;
 }
@@ -318,7 +350,7 @@ async function bounded<T>(p: Promise<T>): Promise<T | null> {
   return Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), REDIS_TIMEOUT_MS))]);
 }
 
-export async function startOutbound(tenantId: string, sender: Sender, input: StartInput): Promise<{ conversation: any; message: any; replayed?: true }> {
+export async function startOutbound(tenantId: string, sender: Sender, input: StartInput): Promise<{ conversation: any; message: any; replayed?: true; warning?: string }> {
   const { messageType, body: typedBody, subject } = validateStart(input);
 
   // Idempotency: the first send under this id wins; a repeat returns it.
@@ -383,6 +415,15 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
     values = Object.fromEntries(Object.entries(input.variables ?? {}).map(([k, v]) => [k, String(v)]));
   }
   const body = tmpl ? renderTemplateText(tmpl, values) : typedBody;
+
+  // The number itself (2026-12-09): Meta blocked it, or its WABA could not pay for a send in the last day.
+  let warning: string | undefined;
+  if (channel === "WHATSAPP") {
+    const health = await healthOfNumber(tenantId, account.id);
+    const verdict = outboundVerdict(health, messageType);
+    if (verdict.refuse) throw new OutboundError(verdict.refuse, 409, { health });
+    warning = verdict.warn;
+  }
 
   // The window, before anything is written (the B7 rule; a person sends: the Human Agent window counts).
   if (hasReplyWindow(channel)) {
@@ -481,5 +522,5 @@ async function startOnce(tenantId: string, sender: Sender, input: StartInput, me
     metadata: { channel, channelAccountId: account.id, contactId: contact.id, newContact: createdContact, messageType, newConversation: isNew, newThread, templateName: tmpl?.name ?? null },
   });
 
-  return { conversation, message };
+  return { conversation, message, ...(warning ? { warning } : {}) };
 }

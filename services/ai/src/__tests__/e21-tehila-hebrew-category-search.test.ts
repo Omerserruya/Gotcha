@@ -22,6 +22,10 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
 
 import Woo, { hebrewStem, hebrewVariants, queryStems, recentlyListedWooProduct } from "../services/connectors/woocommerce.adapter";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 // Her category tree as her store serves it (public Store API, 2026-11-04), entities and all.
 const TREE = [
   { id: 139, name: "2 ב250", count: 1 }, { id: 35, name: "new in", count: 27 }, { id: 15, name: "Uncategorized", count: 10 },

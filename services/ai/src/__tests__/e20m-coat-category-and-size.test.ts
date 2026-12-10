@@ -19,6 +19,10 @@ import Woo from "../services/connectors/woocommerce.adapter";
 import { broadKind } from "../services/woo-chat-turn.service";
 import { dropIgnoredSizeQuestion } from "../services/reply-style-check.service";
 
+// These tests read categories on a cold cache in the turn lane, as before 2026-12-09 (turn-prefetch-store-reads.test.ts
+// covers the default: a turn never waits on that read).
+process.env.WOO_TURN_CATEGORIES = "live";
+
 describe("\"מעיל\" is the category", () => {
   it.each([
     ["אוקי ויש מעיל לגברים ?", "Jacket", { kind: "coats", rank: "coat" }],

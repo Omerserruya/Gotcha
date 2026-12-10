@@ -3,7 +3,9 @@
 import { isApiError } from '@/api/client/api-error';
 import { serverApi } from '@/api/client/server-api';
 import { signInIfSignedOut } from '@/api/client/signed-out';
-import { channelStatesSchema } from '@/api/contracts/channels';
+import { channelStateSchema } from '@/api/contracts/channels';
+import { emailTemplateSchema } from '@/api/contracts/email-template';
+import { z } from 'zod';
 import {
   EMAIL_CHANNELS,
   OUTBOUND_BODY_MAX,
@@ -104,9 +106,29 @@ export type Draft = {
       }
   );
 
+/**
+ * ★ An account whose read failed or was refused (night item 1c): drawn as a disabled option with the
+ *   reason, never dropped - "check that it simply appears everywhere" (Omer, 2026-12-09).
+ */
+export interface UnreadAccount {
+  readonly channelAccountId: string;
+  readonly channel: string;
+  readonly accountName: string | null;
+  readonly reason: 'failed' | 'forbidden';
+}
+
+/** The state route's rows with the name the owner gave them (the shared schema drops it). */
+const namedStatesSchema = z.array(
+  channelStateSchema.extend({ displayName: z.string().nullable().catch(null).default(null) }),
+);
+
 /** The same id for every press of the same draft: the route sends it once. */
 export type AddressReachResult =
-  | { readonly ok: true; readonly options: readonly ReachOption[] }
+  | {
+      readonly ok: true;
+      readonly options: readonly ReachOption[];
+      readonly unread: readonly UnreadAccount[];
+    }
   | {
       readonly ok: false;
       readonly reason: 'invalid' | 'no_account' | 'forbidden' | 'failed';
@@ -124,11 +146,15 @@ export async function reachForAddress(address: string): Promise<AddressReachResu
     typed === 'phone'
       ? channel === 'WHATSAPP'
       : (EMAIL_CHANNELS as readonly string[]).includes(channel);
-  let accounts: readonly { readonly id: string }[];
+  let accounts: readonly {
+    readonly id: string;
+    readonly channel: string;
+    readonly displayName: string | null;
+  }[];
   try {
     const states = await serverApi().get({
       endpoint: channelEndpoints.state(),
-      payload: channelStatesSchema,
+      payload: namedStatesSchema,
     });
     accounts = states.filter(
       (row) => fits(row.channel) && row.isActive && row.connectionStatus === 'CONNECTED',
@@ -152,20 +178,51 @@ export async function reachForAddress(address: string): Promise<AddressReachResu
     ),
   );
   const options = reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : []));
-  if (options.length > 0) return { ok: true, options };
   const causes = reads.map((read) => (read.status === 'rejected' ? read.reason : null));
-  await signInIfSignedOut(causes[0]);
-  logger.warn('inbox.outbound_reach_address_failed', {
-    status: isApiError(causes[0]) ? causes[0].status : undefined,
-  });
+  const failed = causes.find((cause) => cause !== null);
+  if (failed !== undefined) {
+    await signInIfSignedOut(failed);
+    logger.warn('inbox.outbound_reach_address_failed', {
+      status: isApiError(failed) ? failed.status : undefined,
+    });
+  }
   const code = (cause: unknown) => (isApiError(cause) ? (cause.code ?? '').toUpperCase() : '');
-  if (causes.some((cause) => code(cause).startsWith('ADDRESS_'))) {
+  // The address itself is wrong: no account could take it, and saying so beats a row per account.
+  if (options.length === 0 && causes.some((cause) => code(cause).startsWith('ADDRESS_'))) {
     return { ok: false, reason: 'invalid' };
   }
-  if (causes.some((cause) => isApiError(cause) && cause.status === 403)) {
-    return { ok: false, reason: 'forbidden' };
+  const unread: UnreadAccount[] = [];
+  accounts.forEach((account, i) => {
+    const cause = causes[i];
+    if (cause === null || code(cause).startsWith('ADDRESS_')) return;
+    unread.push({
+      channelAccountId: account.id,
+      channel: account.channel,
+      accountName: account.displayName ?? null,
+      reason: isApiError(cause) && cause.status === 403 ? 'forbidden' : 'failed',
+    });
+  });
+  return { ok: true, options, unread };
+}
+
+/**
+ * Does this mailbox wrap what it sends in the business's email template (one per mailbox,
+ * `GET /api/channels/:id/email-template`)? `null`: could not be read - nothing is said.
+ */
+export async function readEmailTemplateOn(channelAccountId: string): Promise<boolean | null> {
+  try {
+    const read = await serverApi().get({
+      endpoint: channelEndpoints.emailTemplate(channelAccountId),
+      payload: emailTemplateSchema,
+    });
+    return read.enabled && (read.html ?? '').trim() !== '';
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.debug?.('inbox.outbound_email_template_unread', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
+    return null;
   }
-  return { ok: false, reason: 'failed' };
 }
 
 export type StartDraft = Draft & { readonly requestId: string };
@@ -186,6 +243,8 @@ export type StartRefusal =
   | 'not_connected'
   | 'template_not_usable'
   | 'in_progress'
+  | 'number_blocked'
+  | 'payment_issue'
   | 'not_found'
   | 'forbidden'
   | 'failed';
@@ -225,6 +284,11 @@ function refusalOf(cause: unknown): StartRefusal {
       return 'template_not_usable';
     case 'REQUEST_IN_PROGRESS':
       return 'in_progress';
+    // Night item 1 (Backend 71bd424af): Meta blocked the number; or a template it cannot pay for.
+    case 'NUMBER_BLOCKED':
+      return 'number_blocked';
+    case 'PAYMENT_ISSUE':
+      return 'payment_issue';
     case 'CONTACT_NOT_FOUND':
       return 'not_found';
     default:

@@ -31,6 +31,7 @@ export const CATALOG_TOOL_HE: Record<string, { name: string; description: string
   "hubspot:update_lead": { name: "עדכון ליד", description: "עדכון מאפיינים בליד קיים ב-HubSpot." },
   "monday:add_item_update": { name: "הוספת עדכון לפריט", description: "הוספת תגובה או עדכון לפריט ב-Monday." },
   "monday:create_item": { name: "יצירת פריט", description: "יצירת פריט חדש בלוח ב-Monday." },
+  "monday:find_items": { name: "חיפוש פריטים", description: "חיפוש פריטים בלוח לפי ערך בעמודה, למשל טלפון או מספר הזמנה." },
   "monday:get_item": { name: "שליפת פריט", description: "שליפת פריט אחד מ-Monday עם כל ערכי העמודות." },
   "monday:list_boards": { name: "הצגת לוחות", description: "הצגת הלוחות ב-Monday.com שגלויים למשתמש המחובר." },
   "monday:list_items": { name: "הצגת פריטים", description: "הצגת הפריטים בלוח, בחלוקה לעמודים." },

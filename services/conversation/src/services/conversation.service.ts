@@ -161,6 +161,9 @@ async function workspaceTimeZone(tenantId: string): Promise<string> {
   }
 }
 
+/** The origins a resolved list, and an opened conversation, may be: imported history is a finished conversation. */
+export const RESOLVED_ORIGINS = { in: ["LIVE", "HISTORICAL_IMPORT"] as Array<"LIVE" | "HISTORICAL_IMPORT"> };
+
 /** What "an automation owns this" means, in one place. */
 const AUTOMATED_HANDLERS = ["ai_agent", "flow"];
 
@@ -234,6 +237,9 @@ export async function listWhere(tenantId: string, filters: ConversationFilters):
     });
   }
   if (excludeClosed && view !== "queue" && view !== "irrelevant" && !status) where.status = { not: "CLOSED" };
+  // Resolved shows imported history too (2026-12-09): an imported WhatsApp thread is a conversation that already
+  // ended, so it belongs with the resolved ones. Only there: the working views stay live-only (prisma.ts).
+  if (status === "CLOSED" && !view) where.origin = RESOLVED_ORIGINS;
   if (hideIrrelevant && view !== "irrelevant") {
     where.AND = where.AND || [];
     where.AND.push(notIrrelevantWhere());
@@ -613,8 +619,9 @@ async function continuedFromOf(tenantId: string, rows: Array<{ id: string; chann
 }
 
 export async function getById(tenantId: string, id: string) {
+  // Opens an imported thread from Resolved too (read only: every action route stays live-only).
   const conversation = await prisma.conversation.findFirst({
-    where: { id, tenantId },
+    where: { id, tenantId, origin: RESOLVED_ORIGINS },
     include: {
       assignedAgent: { select: { id: true, name: true, email: true } },
       department: { select: { id: true, name: true } },

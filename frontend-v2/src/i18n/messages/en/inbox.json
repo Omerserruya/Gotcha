@@ -155,7 +155,8 @@
     "tag": {
       "you": "You",
       "flow": "Flow",
-      "approval": "Waiting for approval"
+      "approval": "Waiting for approval",
+      "imported": "Imported"
     },
     "heading": "Waiting in queue",
     "filter": {
@@ -380,6 +381,19 @@
         "whatsappOnly": "Templates are sent on WhatsApp only. Nothing was sent.",
         "failed": "That didn’t go through. Try again in a moment."
       }
+    },
+    "canned": {
+      "label": "Prepared replies",
+      "empty": "No prepared replies yet.",
+      "noMatch": "No prepared reply matches.",
+      "manage": "Manage prepared replies",
+      "failed": "Couldn't read the prepared replies.",
+      "retry": "Try again"
+    },
+    "imported": {
+      "failed": "Couldn't check this account.",
+      "forbidden": "You don't have permission to send from this account.",
+      "note": "Your reply goes out in the customer's live conversation, and opens there."
     }
   },
   "clear": {
@@ -657,13 +671,31 @@
       "not_found": "This customer no longer exists. Nothing was sent.",
       "forbidden": "You don't have permission to start a conversation with a customer. Nothing was sent.",
       "failed": "Sending failed, try again.",
-      "address_invalid": "That address isn't valid. Nothing was sent."
+      "address_invalid": "That address isn't valid. Nothing was sent.",
+      "number_blocked": "Meta has blocked this number, so it can't send right now.",
+      "payment_issue": "This number has no credit, so it can't send right now."
     },
     "writeTo": "Write to {address}",
     "newCustomer": "New customer",
     "addressInvalidPhone": "That number isn't valid. Write it with its country code, for example {example}.",
     "addressInvalidEmail": "That email address isn't valid.",
-    "addressNoAccount": "You have no connected account that can write to an address like this."
+    "addressNoAccount": "You have no connected account that can write to an address like this.",
+    "health": {
+      "blocked": "Meta has blocked this number, so it can't send right now.",
+      "noCredit": "This number has no credit, so it can't send right now.",
+      "paymentWarning": "This number has a payment issue. An ordinary message can still go out, but templates won't.",
+      "metaWarning": "Meta sent a warning about this number. You can send, but check it first.",
+      "checkNumber": "Check the number"
+    },
+    "email": {
+      "template": "Goes out with {account}'s email template.",
+      "noTemplate": "Goes out without an email template.",
+      "edit": "Edit the template"
+    },
+    "unread": {
+      "failed": "Couldn't check this account.",
+      "forbidden": "You don't have permission to send from this account."
+    }
   },
   "tags": {
     "open": "Tags",
@@ -704,5 +736,13 @@
     "reconnecting": "Reconnecting…",
     "stopped": "Live updates stopped.",
     "reload": "Reload page"
+  },
+  "closeSurvey": {
+    "menu": "Close options",
+    "withSurvey": "Close and send a survey",
+    "queued": "Closed, and the survey is queued.",
+    "window_closed": "Closed. The survey wasn't sent because the reply window has closed.",
+    "not_configured": "Closed. The survey wasn't sent because there is no survey text.",
+    "no_channel": "Closed. The survey wasn't sent because there is no channel to send it on."
   }
 }

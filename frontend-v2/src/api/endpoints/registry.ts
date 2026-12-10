@@ -2010,6 +2010,18 @@ export const inboxEndpoints = {
     endpoint('/api/conversations/{conversationId}', { conversationId }),
   messages: (conversationId: string) =>
     endpoint('/api/conversations/{conversationId}/messages', { conversationId }),
+  /**
+   * Night item 2 (Backend, fix/imported-resolved-1209): replying from IMPORTED WhatsApp history,
+   * keyed by the imported conversation (most have no contact). `importedReach` → `{ data:
+   * ReachOption }`; 409 CHANNEL_ACCOUNT_GONE when its number was removed.
+   *
+   * ⚠⚠ `importedReply` SENDS A REAL MESSAGE TO A REAL PERSON, through the customer's live
+   *    conversation on the same number. Only a person's press; tests mock it.
+   */
+  importedReach: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reach', { conversationId }),
+  importedReply: (conversationId: string) =>
+    endpoint('/api/conversations/{conversationId}/imported-reply', { conversationId }),
 
   /**
    * The AI's suggested replies for one conversation.
@@ -2327,6 +2339,12 @@ export const inboxEndpoints = {
    * ask", which is its own sentence.
    */
   autoGreeting: () => endpoint('/api/agents/settings/auto-greeting'),
+  /**
+   * Whether the owner offers a satisfaction survey on a manual close (night
+   * item 3b, Backend 2026-12-09): `{ data: { enabled } }`, readable by agents.
+   * The survey's text stays on the owner's idle-automation route.
+   */
+  closeSurvey: () => endpoint('/api/agents/settings/close-survey'),
 
   /**
    * ⚠⚠ `POST /:id/release` EXISTS AND IS DELIBERATELY NOT LISTED ABOVE.
@@ -2540,6 +2558,18 @@ export const glassixImportEndpoints = {
   start: () => endpoint('/api/historical-imports/glassix'),
   one: (id: string) => endpoint('/api/historical-imports/glassix/{id}', { id }),
   resume: (id: string) => endpoint('/api/historical-imports/glassix/{id}/resume', { id }),
+} as const;
+
+/**
+ * Canned replies (night item 4, contract proposed to Backend 2026-12-09, not
+ * built yet). GET answers `{ data: { items, canManage } }`; POST and PATCH
+ * `{ data: { item } }`; DELETE `{ data: { success } }`. Reading is for anyone
+ * who can reply; writes are the manager's (403 otherwise). Each reply is also
+ * indexed as knowledge by the ai service, which this app never sees.
+ */
+export const cannedReplyEndpoints = {
+  list: () => endpoint('/api/canned-replies'),
+  item: (id: string) => endpoint('/api/canned-replies/{id}', { id }),
 } as const;
 
 export type { Endpoint as ApiEndpoint };

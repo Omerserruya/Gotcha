@@ -1,6 +1,6 @@
 'use client';
 
-import { SquarePen } from 'lucide-react';
+import { SquarePen, X } from 'lucide-react';
 import { useFormatter, useTranslations } from 'next-intl';
 import { useEffect, useState } from 'react';
 
@@ -10,6 +10,7 @@ import {
   OUTBOUND_BODY_MAX,
   OUTBOUND_SUBJECT_MAX,
   SEARCH_MIN,
+  healthNoteOf,
   sendableAs,
   typedAddress,
   type PersonHit,
@@ -19,15 +20,22 @@ import {
 import { ChannelMark } from '@/design-system/brand/channel-marks';
 import { Button } from '@/design-system/primitives/button/Button';
 import { Input } from '@/design-system/primitives/input/Input';
-import { Dialog, DialogContent } from '@/design-system/primitives/overlay/Dialog';
+import {
+  Dialog,
+  DialogContent,
+  Sheet,
+  SheetClose,
+  SheetContent,
+} from '@/design-system/primitives/overlay/Dialog';
 import { UserText } from '@/design-system/primitives/text/UserText';
-import { useRouter } from '@/i18n/navigation';
+import { Link, useRouter } from '@/i18n/navigation';
 import { ltr } from '@/lib/bidi';
 import { typedDir } from '@/lib/typed-dir';
 
 import { initials } from './initials';
 import {
   reachForAddress,
+  readEmailTemplateOn,
   readReach,
   searchCustomers,
   startConversation,
@@ -36,6 +44,7 @@ import {
   type SearchResult,
   type Draft,
   type StartRefusal,
+  type UnreadAccount,
 } from './outbound-actions';
 import { prefillValue } from './reply-window';
 
@@ -51,6 +60,8 @@ const WINDOW_MOVED: readonly StartRefusal[] = [
   'window_closed',
   'human_agent_closed',
 ];
+/** The number's health moved while the sheet was open: said as itself, and re-read (night item 1). */
+const HEALTH_MOVED: readonly StartRefusal[] = ['number_blocked', 'payment_issue'];
 
 const keyOf = (option: ReachOption) =>
   `${option.contactId ?? 'new'}|${option.channelAccountId ?? ''}`;
@@ -97,12 +108,64 @@ export function NewMessage() {
   );
 }
 
-export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
+export function NewMessageSheet({
+  onClose,
+  openPhone = false,
+}: {
+  readonly onClose: () => void;
+  /** Opened from the phone app (`/m`): a send opens the conversation there. */
+  readonly openPhone?: boolean;
+}) {
   const t = useTranslations('inbox.newMessage');
+  const tc = useTranslations('common');
   const router = useRouter();
   const [to, setTo] = useState<To | null>(null);
   const [sent, setSent] = useState(false);
 
+  const body = (
+    <div className={styles.sheet}>
+      {to === null ? (
+        <FindCustomer onPick={setTo} />
+      ) : (
+        <>
+          <Chosen to={to} onChange={() => setTo(null)} disabled={sent} />
+          <Write
+            key={keyOfTo(to)}
+            to={to}
+            onCancel={onClose}
+            onSending={setSent}
+            onSent={(conversationId) => {
+              onClose();
+              if (openPhone) {
+                router.push(`/m/inbox/${encodeURIComponent(conversationId)}` as '/m/inbox');
+              } else {
+                router.push({ pathname: '/inbox', query: { c: conversationId } });
+              }
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+  // The phone app's own sheet, from the bottom edge, as its other sheets (New outreach; Supervisor 09.12).
+  if (openPhone) {
+    return (
+      <Sheet open onOpenChange={(next) => (next ? null : onClose())}>
+        <SheetContent title={t('title')} data-testid="new-message-sheet" data-variant="phone">
+          {/* A way out from the first step on, before anyone is chosen (Mobile, dev 10.12). */}
+          <SheetClose
+            className={styles.phoneClose}
+            aria-label={tc('actions.close')}
+            data-testid="new-message-close"
+          >
+            <X size={20} aria-hidden="true" />
+          </SheetClose>
+          <p className={styles.phoneLede}>{t('description')}</p>
+          {body}
+        </SheetContent>
+      </Sheet>
+    );
+  }
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent
@@ -110,25 +173,7 @@ export function NewMessageSheet({ onClose }: { readonly onClose: () => void }) {
         description={t('description')}
         data-testid="new-message-sheet"
       >
-        <div className={styles.sheet}>
-          {to === null ? (
-            <FindCustomer onPick={setTo} />
-          ) : (
-            <>
-              <Chosen to={to} onChange={() => setTo(null)} disabled={sent} />
-              <Write
-                key={keyOfTo(to)}
-                to={to}
-                onCancel={onClose}
-                onSending={setSent}
-                onSent={(conversationId) => {
-                  onClose();
-                  router.push({ pathname: '/inbox', query: { c: conversationId } });
-                }}
-              />
-            </>
-          )}
-        </div>
+        {body}
       </DialogContent>
     </Dialog>
   );
@@ -360,6 +405,9 @@ function Write({
 
   const result = reach?.attempt === attempt ? reach.result : null;
   const options = result?.ok ? result.options : [];
+  // Only a typed address's read carries them; a customer's reach reads one contact's accounts.
+  const unread: readonly UnreadAccount[] =
+    result?.ok && 'unread' in result ? (result as AddressReachResult & { ok: true }).unread : [];
   const option =
     options.find((each) => keyOf(each) === picked && sendableAs(each) !== null) ??
     defaultOption(options);
@@ -443,7 +491,9 @@ function Write({
           return;
         }
         setRefusal(outcome.reason);
-        if (WINDOW_MOVED.includes(outcome.reason)) setAttempt((n) => n + 1);
+        if (WINDOW_MOVED.includes(outcome.reason) || HEALTH_MOVED.includes(outcome.reason)) {
+          setAttempt((n) => n + 1);
+        }
       })
       .finally(() => {
         setSending(false);
@@ -481,7 +531,7 @@ function Write({
             </button>
           ) : null}
         </p>
-      ) : options.length === 0 ? (
+      ) : options.length === 0 && unread.length === 0 ? (
         <p className={inbox.composerNote} role="status" data-testid="new-message-reach-none">
           {t('reachNone')}
         </p>
@@ -497,8 +547,31 @@ function Write({
               />
             </li>
           ))}
+          {/*
+            ★ An account that could not be checked is still listed, disabled, with why (night item
+              1c): two numbers on the screen, never one with the other silently gone.
+          */}
+          {unread.map((each) => (
+            <li key={`unread|${each.channelAccountId}`}>
+              <UnreadRow account={each} />
+            </li>
+          ))}
         </ul>
       )}
+
+      {unread.some((each) => each.reason === 'failed') ? (
+        <button
+          type="button"
+          className={inbox.composerChip}
+          data-testid="new-message-unread-retry"
+          disabled={sending}
+          onClick={() => setAttempt((n) => n + 1)}
+        >
+          {t('retry')}
+        </button>
+      ) : null}
+
+      {option ? <ChosenNotes option={option} /> : null}
 
       {kind === 'text' ? (
         <div className={styles.fields}>
@@ -675,6 +748,7 @@ function OptionRow({
   const format = useFormatter();
   const channel = names.has(option.channel) ? names(option.channel) : names('other');
   const can = sendableAs(option) !== null;
+  const health = healthNoteOf(option);
   const until = option.window?.closesAt
     ? format.dateTime(new Date(option.window.closesAt), {
         day: 'numeric',
@@ -732,7 +806,108 @@ function OptionRow({
         {can && option.openConversationId ? (
           <span className={styles.optionStatus}>{t('status.continues')}</span>
         ) : null}
+        {health ? (
+          <span
+            className={styles.optionHealth}
+            data-health={health}
+            data-testid="new-message-option-health"
+          >
+            {t(`health.${health}`)}
+          </span>
+        ) : null}
       </span>
     </button>
+  );
+}
+
+/** An account whose read failed or was refused: listed, never pressable, with the reason. */
+function UnreadRow({ account }: { readonly account: UnreadAccount }) {
+  const t = useTranslations('inbox.newMessage');
+  const names = useTranslations('channels.name');
+  const channel = names.has(account.channel) ? names(account.channel) : names('other');
+  return (
+    <button
+      type="button"
+      className={styles.option}
+      data-testid={`new-message-unread-${account.channelAccountId}`}
+      aria-pressed={false}
+      disabled
+    >
+      <ChannelMark channel={account.channel} size={16} decorative />
+      <span className={styles.optionText}>
+        <span className={styles.optionName}>
+          {channel}
+          {account.accountName ? (
+            <>
+              {' · '}
+              <UserText>{account.accountName}</UserText>
+            </>
+          ) : null}
+        </span>
+        <span className={styles.optionStatus} data-testid="new-message-unread-reason">
+          {t(`unread.${account.reason}`)}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Under the list, for the option chosen: where to look at a number with a problem, and which
+ * email template a mailbox sends with (night item 1). The links sit here, not inside the option's
+ * button, which cannot hold another control.
+ */
+function ChosenNotes({ option }: { readonly option: ReachOption }) {
+  const t = useTranslations('inbox.newMessage');
+  const health = healthNoteOf(option);
+  const email = (EMAIL_CHANNELS as readonly string[]).includes(option.channel);
+  const id = option.channelAccountId;
+  const [template, setTemplate] = useState<{ readonly id: string; readonly on: boolean } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!email || id === null) return;
+    let live = true;
+    void readEmailTemplateOn(id)
+      .catch(() => null)
+      .then((on) => {
+        if (live && on !== null) setTemplate({ id, on });
+      });
+    return () => {
+      live = false;
+    };
+  }, [email, id]);
+  const shown = template !== null && template.id === id ? template : null;
+  if (!health && !shown) return null;
+  return (
+    <div className={styles.chosenNotes} data-testid="new-message-chosen-notes">
+      {health ? (
+        <p className={inbox.composerNote} data-testid="new-message-health-note">
+          <Link
+            prefetch={false}
+            href={{ pathname: '/settings/channels', query: { panel: 'whatsapp' } }}
+            data-testid="new-message-check-number"
+            className={styles.noteLink}
+          >
+            {t('health.checkNumber')}
+          </Link>
+        </p>
+      ) : null}
+      {shown ? (
+        <p className={inbox.composerNote} data-testid="new-message-email-template">
+          {shown.on
+            ? t('email.template', { account: option.accountName ?? '' })
+            : t('email.noTemplate')}{' '}
+          <Link
+            prefetch={false}
+            href={{ pathname: '/settings/channels', query: { panel: 'email', id: id ?? '' } }}
+            data-testid="new-message-edit-template"
+            className={styles.noteLink}
+          >
+            {t('email.edit')}
+          </Link>
+        </p>
+      ) : null}
+    </div>
   );
 }

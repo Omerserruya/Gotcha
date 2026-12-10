@@ -1,8 +1,8 @@
 'use client';
 
-import { useFormatter, useTranslations } from 'next-intl';
+import { useFormatter, useLocale, useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ArrowUp, Camera, Image as ImageIcon, Paperclip, Plus, X } from 'lucide-react';
 
@@ -11,7 +11,21 @@ import { replyWindowOf, type ConversationRow, type ReplyMode } from '@/api/contr
 import { composeDraft, type ComposeResult } from './compose-actions';
 import { closeConversation, type VerbResult } from './conversation-actions';
 import { closingSoon, modeOfRefusal, type WindowRefusal } from './reply-window';
+import {
+  readImportedReach,
+  replyFromImported,
+  type ImportedReach,
+  type ImportedReply,
+} from './imported-reply-actions';
 import { TemplatePicker } from './TemplatePicker';
+import { CannedMenu, cannedOptionId, type CannedLoad } from './CannedMenu';
+import { listCannedReplies } from '@/features/canned-replies/actions';
+import {
+  filterCanned,
+  insertCanned,
+  slashQueryAt,
+  type SlashQuery,
+} from '@/features/canned-replies/slash';
 import {
   FILL_COMPOSER_EVENT,
   REPLY_TO_EVENT,
@@ -73,6 +87,7 @@ export function Composer({
   replyWindow = null,
   customerName = null,
   resolved = false,
+  imported = false,
   variant,
 }: {
   readonly conversationId: string;
@@ -92,13 +107,31 @@ export function Composer({
   readonly customerName?: string | null;
   /** Already closed: no "close the conversation" action. */
   readonly resolved?: boolean;
+  /**
+   * ★ Imported WhatsApp history (night item 2, Omer 2026-12-09): the box is the same, and a
+   *   send goes out through the customer's LIVE conversation on the same number
+   *   (`imported-reply`), which then opens. What may be sent comes from `imported-reach`, not
+   *   the row; no files (the route takes none).
+   */
+  readonly imported?: boolean;
   /** The phone app's look (`/m`): a pill and a round send, no rewrite chips. */
   readonly variant?: 'phone';
 }) {
   const t = useTranslations('inbox.composer');
+  const tn = useTranslations('inbox.newMessage');
   const format = useFormatter();
   const router = useRouter();
+  const locale = useLocale();
   const [text, setText] = useState('');
+  const importedState = useImportedReach(imported ? conversationId : null);
+  const importedRead = importedState.read;
+  /* One id per draft: a second press of the same words is the same send (the route keeps it once). */
+  const requestId = useRef<string | null>(null);
+  const openLive = (id: string) => {
+    // Every path carries its locale (`localePrefix: 'always'`); Next adds the base path.
+    const live = encodeURIComponent(id);
+    router.push(variant === 'phone' ? `/${locale}/m/inbox/${live}` : `/${locale}/inbox?c=${live}`);
+  };
   /*
    * ════════════════════════════════════════════════════════════════════════
    * ★★ THE CUSTOMER-SERVICE WINDOW (B7)
@@ -108,7 +141,12 @@ export function Composer({
    * only until the row itself says something new (a re-read after the
    * customer writes again opens it). The draft is kept either way.
    */
-  const server = replyWindowOf({ replyWindow });
+  const server = replyWindowOf({
+    replyWindow: imported ? importedWindow(importedRead) : replyWindow,
+  });
+  /* Imported: nothing goes until the number is read, or when it cannot take a message. */
+  const importedBlocked =
+    imported && (importedRead === null || !importedRead.ok || importedRead.option.refusal !== null);
   const [refused, setRefused] = useState<{
     readonly conversationId: string;
     readonly serverMode: ReplyMode;
@@ -131,7 +169,7 @@ export function Composer({
     ? refusedHere.reason === 'human_agent_closed'
     : server.reason === 'humanAgentExpired';
   const asPersonUntil = mode === 'free' && server.reason === 'humanAgent' ? server.closesAt : null;
-  const locked = mode !== 'free';
+  const locked = mode !== 'free' || importedBlocked;
   const refuse = (reason: WindowRefusal) => {
     setRefused({ conversationId, serverMode: server.mode, mode: modeOfRefusal(reason), reason });
     setResult(null);
@@ -215,6 +253,37 @@ export function Composer({
    *   the stream, shown above the field, sent as `replyToMessageId`.
    */
   const [replying, setReplying] = useState<ReplyTarget | null>(null);
+  /*
+   * ★★ "/" OPENS THE PREPARED REPLIES (night item 4). Read once, on the first
+   *   "/", and kept for the life of the box. Choosing one puts its text where
+   *   the "/query" was; Send is still a press. Esc closes the list for that
+   *   "/" only, and the draft stays.
+   */
+  const cannedListId = useId();
+  const [slash, setSlash] = useState<SlashQuery | null>(null);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const [canned, setCanned] = useState<CannedLoad | null>(null);
+  const [cannedActive, setCannedActive] = useState(0);
+  const readCanned = () => {
+    setCanned({ state: 'loading' });
+    void listCannedReplies()
+      .catch(() => ({ ok: false }) as const)
+      .then((outcome) =>
+        setCanned(
+          outcome.ok
+            ? { state: 'ready', items: outcome.list.items, canManage: outcome.list.canManage }
+            : { state: 'failed' },
+        ),
+      );
+  };
+  const trackSlash = (box: HTMLTextAreaElement) => {
+    const next =
+      box.selectionStart === box.selectionEnd ? slashQueryAt(box.value, box.selectionStart) : null;
+    setSlash(next);
+    setCannedActive(0);
+    if (next === null) setDismissedAt(null);
+    else if (canned === null) readCanned();
+  };
 
   useEffect(() => {
     const onReply = (event: Event) => {
@@ -250,6 +319,35 @@ export function Composer({
 
   const empty = text.trim() === '';
   const busy = isPending || isComposing;
+  /*
+   * ★ Only while the "/query" is still in the text where it was read: a fill,
+   *   an Undo or a send replaces the text without a keystroke.
+   */
+  const cannedOpen =
+    slash !== null &&
+    text.slice(slash.start, slash.start + 1 + slash.query.length) === `/${slash.query}` &&
+    slash.start !== dismissedAt &&
+    !locked &&
+    !busy &&
+    canned !== null;
+  const cannedMatches =
+    cannedOpen && canned.state === 'ready' ? filterCanned(canned.items, slash.query) : [];
+  const cannedHighlighted = cannedMatches[Math.min(cannedActive, cannedMatches.length - 1)];
+  const pickCanned = (replyText: string) => {
+    if (slash === null) return;
+    const next = insertCanned(text, slash, replyText);
+    setText(next.text);
+    // A reply put in is new words: a new send (imported history keys its send by this).
+    requestId.current = null;
+    setSlash(null);
+    setResult(null);
+    requestAnimationFrame(() => {
+      const box = body.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(next.caret, next.caret);
+    });
+  };
   /*
    * ⚠ A FILE CANNOT BE A REPLY: the media route takes no reply target. Sending
    *   one while quietly dropping the other would be wrong either way, so with
@@ -326,7 +424,21 @@ export function Composer({
           try {
             let outcome: SendResult | MediaResult;
             let sent = 0;
-            if (files.length === 0) {
+            if (imported) {
+              requestId.current ??= crypto.randomUUID();
+              const sent = await replyFromImported(conversationId, {
+                kind: 'text',
+                body: text,
+                requestId: requestId.current,
+              });
+              if (sent.ok) {
+                requestId.current = null;
+                setText('');
+                openLive(sent.conversationId);
+                return;
+              }
+              outcome = sendResultOf(sent);
+            } else if (files.length === 0) {
               outcome = await sendReply(conversationId, text, replying?.id);
             } else {
               /*
@@ -420,7 +532,39 @@ export function Composer({
         WhatsApp: an approved template. Instagram and Messenger: nothing more
         can go, so closing the conversation. The draft stays in the box.
       */}
-      {mode === 'template_only' ? (
+      {/*
+        ★ Imported history (night item 2): said only when it cannot reply - a removed or
+          disconnected number, no permission, or a read that failed (with a retry).
+      */}
+      {/* It can reply: where the reply goes, so the jump to another conversation is no surprise (Omer, 09.12). */}
+      {imported && importedRead !== null && !importedBlocked ? (
+        <div className={styles.composerWindow}>
+          <p className={styles.composerNote} data-testid="composer-imported-note">
+            {t('imported.note')}
+          </p>
+        </div>
+      ) : null}
+      {imported && importedRead !== null && importedBlocked ? (
+        <div className={styles.composerWindow} data-testid="composer-imported-blocked">
+          <p className={styles.composerNote} data-testid="composer-imported-why">
+            {importedRead.ok || importedRead.reason === 'number_gone'
+              ? t('error.channelGone')
+              : importedRead.reason === 'forbidden'
+                ? t('imported.forbidden')
+                : t('imported.failed')}
+          </p>
+          {!importedRead.ok && importedRead.reason === 'failed' ? (
+            <button
+              type="button"
+              className={styles.composerChip}
+              data-testid="composer-imported-retry"
+              onClick={importedState.retry}
+            >
+              {tn('retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : mode === 'template_only' ? (
         <div className={styles.composerWindow} data-testid="composer-window">
           <p className={styles.composerNote} data-testid="composer-window-template">
             {t('window.templateOnly')}
@@ -496,6 +640,9 @@ export function Composer({
         <TemplatePicker
           conversationId={conversationId}
           customerName={customerName}
+          {...(imported && importedRead?.ok
+            ? importedTemplates(conversationId, importedRead, openLive)
+            : {})}
           onQueued={() => {
             setPicking(false);
             setResult({ ok: true });
@@ -538,6 +685,17 @@ export function Composer({
         </div>
       ) : null}
 
+      {cannedOpen ? (
+        <CannedMenu
+          listId={cannedListId}
+          load={canned}
+          matches={cannedMatches}
+          active={Math.min(cannedActive, Math.max(cannedMatches.length - 1, 0))}
+          onPick={(reply) => pickCanned(reply.body)}
+          onRetry={readCanned}
+        />
+      ) : null}
+
       <textarea
         ref={body}
         id="composer-body"
@@ -563,8 +721,58 @@ export function Composer({
               : t('placeholderPhone')
             : t('placeholder')
         }
-        onChange={(event) => setText(event.target.value)}
+        role={cannedOpen ? 'combobox' : undefined}
+        aria-expanded={cannedOpen ? true : undefined}
+        aria-controls={cannedOpen && cannedMatches.length > 0 ? cannedListId : undefined}
+        aria-autocomplete={cannedOpen ? 'list' : undefined}
+        aria-activedescendant={
+          cannedOpen && cannedHighlighted
+            ? cannedOptionId(cannedListId, cannedHighlighted.id)
+            : undefined
+        }
+        onChange={(event) => {
+          setText(event.target.value);
+          // New words are a new send.
+          requestId.current = null;
+          trackSlash(event.currentTarget);
+        }}
+        onSelect={(event) => {
+          const box = event.currentTarget;
+          const next =
+            box.selectionStart === box.selectionEnd
+              ? slashQueryAt(box.value, box.selectionStart)
+              : null;
+          if (next?.start !== slash?.start || next?.query !== slash?.query) trackSlash(box);
+        }}
         onKeyDown={(event) => {
+          /*
+           * ★ The open list has the keys first, on the phone too: Enter there
+           *   takes the highlighted reply, never sends and never adds a line.
+           */
+          if (cannedOpen && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            if (event.key === 'Escape') {
+              // Prevented, so the inbox's own Esc does not also close the conversation.
+              event.preventDefault();
+              setDismissedAt(slash.start);
+              return;
+            }
+            if (cannedMatches.length > 0) {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                setCannedActive((now) => {
+                  const from = Math.min(now, cannedMatches.length - 1);
+                  return (from + step + cannedMatches.length) % cannedMatches.length;
+                });
+                return;
+              }
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                if (cannedHighlighted) pickCanned(cannedHighlighted.body);
+                return;
+              }
+            }
+          }
           /*
            * ★ On the phone Enter is a new line, as in WhatsApp: the send button
            *   sends (Omer, 2026-11-03). A phone keyboard has no Shift+Enter.
@@ -658,7 +866,7 @@ export function Composer({
             event.target.value = '';
           }}
         />
-        {variant === 'phone' ? (
+        {imported ? null : variant === 'phone' ? (
           <button
             type="button"
             className={styles.composerPlus}
@@ -899,3 +1107,106 @@ function everyMinute(onChange: () => void): () => void {
   return () => window.clearInterval(id);
 }
 const currentMinute = () => Math.floor(Date.now() / 60_000);
+
+/** The imported conversation's number, read once per conversation and on a retry. */
+function useImportedReach(conversationId: string | null): {
+  readonly read: ImportedReach | null;
+  readonly retry: () => void;
+} {
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<{
+    readonly key: string;
+    readonly read: ImportedReach;
+  } | null>(null);
+  const key = `${conversationId ?? ''}|${attempt}`;
+  useEffect(() => {
+    if (conversationId === null) return;
+    let live = true;
+    void readImportedReach(conversationId)
+      .catch((): ImportedReach => ({ ok: false, reason: 'failed' }))
+      .then((read) => {
+        if (live) setState({ key, read });
+      });
+    return () => {
+      live = false;
+    };
+  }, [conversationId, key]);
+  return {
+    read: state !== null && state.key === key ? state.read : null,
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
+/**
+ * The reach option as the row's window, for the same box: its mode, and when the window ends.
+ * ★ No mode (or none read yet) is CLOSED here - the row reads an unknown mode as free, which
+ *   for a send nobody has checked would be the wrong way round.
+ */
+function importedWindow(read: ImportedReach | null): ConversationRow['replyWindow'] {
+  if (read === null || !read.ok) return { mode: 'closed', closesAt: null };
+  const { option } = read;
+  return {
+    channel: option.channel,
+    mode: option.mode ?? 'closed',
+    closesAt: option.window?.closesAt ?? null,
+    humanAgent: option.window?.humanAgent ?? false,
+  };
+}
+
+/** An imported reply's refusal, in the words the box already has. */
+function sendResultOf(sent: Extract<ImportedReply, { ok: false }>): SendResult {
+  switch (sent.reason) {
+    case 'template_required':
+    case 'window_closed':
+    case 'human_agent_closed':
+      return { ok: false, reason: sent.reason };
+    case 'not_connected':
+    case 'number_gone':
+      return { ok: false, reason: 'channel_not_configured' };
+    case 'text_required':
+      return { ok: false, reason: 'empty' };
+    default:
+      return { ok: false, reason: 'failed' };
+  }
+}
+
+/** The template list and its send, for imported history: the reach's templates, the imported route. */
+function importedTemplates(
+  conversationId: string,
+  read: Extract<ImportedReach, { ok: true }>,
+  openLive: (id: string) => void,
+) {
+  return {
+    // Only what can be shown as the customer will read it (the picker's preview needs a body).
+    templates: read.option.templates.flatMap((each) =>
+      each.body === null ? [] : [{ ...each, body: each.body }],
+    ),
+    send: async (
+      _conversationId: string,
+      templateId: string,
+      variables: Readonly<Record<string, string>>,
+    ) => {
+      const sent = await replyFromImported(conversationId, {
+        kind: 'template',
+        templateId,
+        variables,
+        requestId: crypto.randomUUID(),
+      });
+      if (sent.ok) {
+        openLive(sent.conversationId);
+        return { ok: true as const };
+      }
+      return {
+        ok: false as const,
+        reason:
+          sent.reason === 'blank'
+            ? ('blank' as const)
+            : sent.reason === 'template_not_usable'
+              ? ('not_usable' as const)
+              : sent.reason === 'not_connected' || sent.reason === 'number_gone'
+                ? ('channel_not_configured' as const)
+                : ('failed' as const),
+      };
+    },
+  };
+}

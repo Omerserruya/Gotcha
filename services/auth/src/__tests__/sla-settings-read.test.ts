@@ -99,8 +99,48 @@ describe("idle automation settings are durable (B8, 2026-10-12)", () => {
     H.user = OWNER;
     expect((await request(app).get("/api/agents/settings/idle-automation")).body.reminderEnabled).toBe(false);
     H.settings.set("t1:idleAutomation", JSON.stringify(body));
-    expect((await request(app).get("/api/agents/settings/idle-automation")).body).toEqual(body);
+    expect((await request(app).get("/api/agents/settings/idle-automation")).body).toEqual({ closeMessages: "both", surveyEnabled: false, surveyMessage: "", ...body });
     expect(H.reads).toContainEqual(["t1", "idleAutomation"]);
+  });
+});
+
+describe("closeMessages and the close survey (2026-12-09)", () => {
+  const URL = "/api/agents/settings/idle-automation";
+  const base = { reminderEnabled: true, reminderDelayMinutes: 60, reminderMessage: "r", autoCloseEnabled: true, autoCloseDelayMinutes: 120, autoCloseMessage: "c" };
+  it("saved and read back; an unknown mode is refused; the survey text is capped at 1000", async () => {
+    H.user = OWNER;
+    const r = await request(app).put(URL).send({ ...base, closeMessages: "closing_only", surveyEnabled: true, surveyMessage: "How did we do?" });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(H.writes.at(-1)[2])).toMatchObject({ closeMessages: "closing_only", surveyEnabled: true, surveyMessage: "How did we do?" });
+    expect((await request(app).put(URL).send({ ...base, closeMessages: "some" })).status).toBe(400);
+    expect((await request(app).put(URL).send({ ...base, surveyMessage: "x".repeat(1001) })).status).toBe(400);
+    H.settings.set("t1:idleAutomation", JSON.stringify({ ...base, closeMessages: "none" }));
+    expect((await request(app).get(URL)).body).toMatchObject({ closeMessages: "none", surveyEnabled: false, surveyMessage: "" });
+  });
+  it("nothing stored: both, no survey", async () => {
+    H.user = OWNER;
+    expect((await request(app).get(URL)).body).toMatchObject({ closeMessages: "both", surveyEnabled: false, surveyMessage: "" });
+  });
+  it("★ an agent may ask whether Close can send the survey: on only with a text", async () => {
+    H.user = AGENT;
+    expect((await request(app).get("/api/agents/settings/close-survey")).body).toEqual({ enabled: false });
+    H.settings.set("t1:idleAutomation", JSON.stringify({ ...base, surveyEnabled: true, surveyMessage: "  " }));
+    expect((await request(app).get("/api/agents/settings/close-survey")).body).toEqual({ enabled: false });
+    H.settings.set("t1:idleAutomation", JSON.stringify({ ...base, surveyEnabled: true, surveyMessage: "Rate us 1-5" }));
+    expect((await request(app).get("/api/agents/settings/close-survey")).body).toEqual({ enabled: true });
+    H.settings.set("t2:idleAutomation", JSON.stringify({ surveyEnabled: true, surveyMessage: "other" }));
+    expect(H.reads.every(([t]) => t === "t1")).toBe(true);
+  });
+  it("★ the bot setting carries closeMessages too: alone or with a group, kept on the row", async () => {
+    H.user = OWNER;
+    const B = "/api/agents/settings/bot-idle-automation";
+    const r = await request(app).put(B).send({ closeMessages: "none" });
+    expect(r.status).toBe(200);
+    expect(r.body.closeMessages).toBe("none");
+    expect(JSON.parse(H.writes.at(-1)[2]).closeMessages).toBe("none");
+    expect((await request(app).put(B).send({ closeMessages: "nope" })).status).toBe(400);
+    H.settings.set("t1:botIdleAutomation", H.writes.at(-1)[2]);
+    expect((await request(app).get(B)).body.closeMessages).toBe("none");
   });
 });
 
@@ -133,6 +173,7 @@ describe("bot idle settings, per group (2026-11-19): only an Owner, validated, u
     expect(off.body).toEqual({
       liveChat: { enabled: false, reminderAfterMinutes: 10, closeAfterReminderMinutes: 10, reminderText: "Still here? You can pick this up any time.", closeText: "We've closed this chat for now. You can write here again any time.", source: "default" },
       messaging: { enabled: false, reminderAfterMinutes: 30, closeAfterReminderMinutes: 15, reminderText: "Still here? You can pick this up any time.", closeText: "We've closed this chat for now. You can write here again any time.", source: "default" },
+      closeMessages: "both",
     });
     process.env.BOT_IDLE_DEFAULT_ON = "on"; H.locale = "he";
     const on = (await request(app).get(URL)).body;
@@ -164,7 +205,7 @@ describe("bot idle settings, per group (2026-11-19): only an Owner, validated, u
     H.settings.set("t1:botIdleAutomation", H.writes[0][2]);
     const r2 = await request(app).put(URL).send({ liveChat: live });
     expect(stored()).toEqual({ ...FLAT, groups: { messaging, liveChat: live } });
-    expect(r2.body).toEqual({ liveChat: { ...live, source: "custom" }, messaging: { ...messaging, source: "custom" } });
+    expect(r2.body).toEqual({ liveChat: { ...live, source: "custom" }, messaging: { ...messaging, source: "custom" }, closeMessages: "both" });
     H.settings.set("t1:botIdleAutomation", H.writes[1][2]);
     expect((await request(app).get(URL)).body).toEqual(r2.body);
   });
