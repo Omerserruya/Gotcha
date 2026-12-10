@@ -276,7 +276,7 @@
     cursor: pointer;
   }
 
-  /* The house switch (Hire's), copied: features do not import each other. */
+  /* The house switch (Hire's), copied so this section's look does not move with Hire's sheet. */
   .switch {
     position: relative;
     flex: none;
