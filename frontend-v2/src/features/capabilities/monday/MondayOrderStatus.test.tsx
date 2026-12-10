@@ -262,6 +262,34 @@ describe('★★ setting it up', () => {
     );
   });
 
+  it('★ at five boards, Add gives way to the limit (Backend refuses a sixth)', async () => {
+    const six = Array.from({ length: 6 }, (_, i) => ({
+      id: `b${i + 1}`,
+      name: `Board ${i + 1}`,
+      workspaceName: null,
+    }));
+    a.boards.mockResolvedValue({ ok: true, boards: six });
+    const user = userEvent.setup();
+    show();
+    for (let i = 1; i <= 4; i += 1) {
+      await user.selectOptions(await screen.findByTestId('monday-status-add-board'), `b${i}`);
+    }
+    expect(screen.queryByTestId('monday-status-max-boards')).toBeNull();
+    await user.selectOptions(screen.getByTestId('monday-status-add-board'), 'b5');
+    expect(await screen.findByTestId('monday-status-max-boards')).toHaveTextContent(t.boards.max);
+    expect(screen.queryByTestId('monday-status-add-board')).toBeNull();
+  });
+
+  it('★★ while Save waits for a board, it says what is missing', async () => {
+    const user = userEvent.setup();
+    show();
+    await user.selectOptions(await screen.findByTestId('monday-status-add-board'), 'b1');
+    expect(await screen.findByTestId('monday-status-needs-setup')).toHaveTextContent(t.needsSetup);
+    await user.selectOptions(await screen.findByTestId('monday-board-b1-lookup'), 'order');
+    await user.click(screen.getByTestId('monday-board-b1-status-stage'));
+    expect(screen.queryByTestId('monday-status-needs-setup')).toBeNull();
+  });
+
   it('Cancel puts back what was saved', async () => {
     const user = userEvent.setup();
     show();

@@ -62,6 +62,7 @@ type Load =
     };
 
 /** Backend's limits (b5d00980f): more is a 422, so the screen stops first. */
+export const MAX_BOARDS = 5;
 export const MAX_STATUS_COLUMNS = 3;
 export const WORDING_MAX = 300;
 
@@ -257,7 +258,11 @@ function Setup() {
           ))}
         </ol>
 
-        {addable.length > 0 ? (
+        {draft.boards.length >= MAX_BOARDS ? (
+          <p className={styles.help} data-testid="monday-status-max-boards">
+            {t('boards.max')}
+          </p>
+        ) : addable.length > 0 ? (
           <label className={styles.add}>
             <span className={styles.visuallyHidden}>{t('boards.add')}</span>
             <select
@@ -336,6 +341,11 @@ function Setup() {
           >
             {tc('cancel')}
           </Button>
+          {touched && incomplete ? (
+            <span className={styles.help} data-testid="monday-status-needs-setup">
+              {t('needsSetup')}
+            </span>
+          ) : null}
           {said ? (
             <span
               className={said === 'saved' ? styles.said : styles.saidBad}

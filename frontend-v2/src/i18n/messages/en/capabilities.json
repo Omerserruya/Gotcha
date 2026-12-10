@@ -667,7 +667,8 @@
       "add": "Add a board",
       "remove": "Remove",
       "up": "Move up",
-      "down": "Move down"
+      "down": "Move down",
+      "max": "Up to 5 boards."
     },
     "lookup": "Find the order by",
     "match": "Match",
@@ -703,6 +704,7 @@
     "readOnly": "Only someone who manages integrations can change this.",
     "notSetUp": "Not set up yet. Until it is, GOTCHA doesn't answer order status from Monday.",
     "saved": "Saved.",
-    "saveFailed": "Couldn't save. Nothing was changed."
+    "saveFailed": "Couldn't save. Nothing was changed.",
+    "needsSetup": "On every board, choose how to find the order and at least one status column."
   }
 }
