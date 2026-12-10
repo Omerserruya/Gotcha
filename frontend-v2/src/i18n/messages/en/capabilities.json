@@ -657,5 +657,52 @@
         "HIGH": "High"
       }
     }
+  },
+  "mondayStatus": {
+    "title": "Order status from Monday",
+    "intro": "When a customer asks where their order is, GOTCHA looks it up on these boards and answers in your words.",
+    "boards": {
+      "title": "Boards to search, in order",
+      "help": "GOTCHA searches the first board, and the next one if the order isn't there.",
+      "add": "Add a board",
+      "remove": "Remove",
+      "up": "Move up",
+      "down": "Move down"
+    },
+    "lookup": "Find the order by",
+    "match": "Match",
+    "matchOption": {
+      "exact": "Exact value",
+      "phone": "Phone number, any format",
+      "contains": "Contains the text"
+    },
+    "statusColumns": "Status columns",
+    "noStatusColumn": "This board has no status column. Add one in Monday, then check again.",
+    "board": {
+      "ownerPhone": "Customer's phone column",
+      "ownerPhoneHelp": "Used to confirm the order belongs to the customer asking.",
+      "ownerPhoneNone": "Not set",
+      "group": "One order spans rows with the same",
+      "groupHelp": "For a board with a row per product. By default, the column the order is found by.",
+      "groupDefault": "Same as \"Find the order by\""
+    },
+    "table": {
+      "title": "What the customer is told",
+      "label": "Status in Monday",
+      "wording": "Wording for the customer",
+      "hide": "Don't reveal",
+      "placeholder": "For example: Your order is being printed",
+      "hideHelp": "GOTCHA won't mention this status. If nothing about an order can be shared, the conversation goes to the team.",
+      "gone": "No longer in Monday",
+      "needsWords": "Write the wording to show this status."
+    },
+    "notConnected": "Order status setup opens once Monday is connected.",
+    "noBoards": "No boards were found in this Monday account. Create one in Monday, then check again.",
+    "checkAgain": "Check again",
+    "failed": "Couldn't read Monday.",
+    "readOnly": "Only someone who manages integrations can change this.",
+    "notSetUp": "Not set up yet. Until it is, GOTCHA doesn't answer order status from Monday.",
+    "saved": "Saved.",
+    "saveFailed": "Couldn't save. Nothing was changed."
   }
 }

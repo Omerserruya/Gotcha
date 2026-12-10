@@ -2572,5 +2572,13 @@ export const cannedReplyEndpoints = {
   item: (id: string) => endpoint('/api/canned-replies/{id}', { id }),
 } as const;
 
+/** Monday order status (Backend, item A 10.12): boards, their columns, and the setup. */
+export const mondayOrderStatusEndpoints = {
+  boards: () => endpoint('/api/integrations/monday/boards'),
+  columns: (boardId: string) =>
+    endpoint('/api/integrations/monday/boards/{boardId}/columns', { boardId }),
+  config: () => endpoint('/api/integrations/monday/order-status'),
+} as const;
+
 export type { Endpoint as ApiEndpoint };
 export { endpoint as defineEndpoint };
