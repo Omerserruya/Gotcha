@@ -98,7 +98,7 @@
   }
 
   .groupName {
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-eyebrow);
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow);
@@ -312,7 +312,7 @@
   .pickEyebrow {
     margin: 0;
     padding: var(--space-8) var(--space-10) 4px;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
@@ -462,7 +462,7 @@
 
   .drawerEyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);

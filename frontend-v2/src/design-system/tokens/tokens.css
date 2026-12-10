@@ -146,6 +146,14 @@
     --letter-spacing-eyebrow-rail: 0.18em;
     --letter-spacing-eyebrow-wide: 0.24em;
     --letter-spacing-brand: 0.22em;
+    /*
+     * An eyebrow's face, and a factor for an eyebrow's literal tracking
+     * (`calc(0.14em * var(--eyebrow-tracking))`). Hebrew gets neither: spaced
+     * Hebrew letters read as broken, and mono has no Hebrew of its own
+     * (Supervisor, 10.12). `eyebrow-hebrew.test.ts` holds every eyebrow to it.
+     */
+    --font-eyebrow: var(--font-mono);
+    --eyebrow-tracking: 1;
 
     /* ── Radii: one family, as the design requires ────────────────────── */
     --radius-panel: 18px;
@@ -752,5 +760,14 @@
      * instead, which is how it is actually made in Hebrew typography.
      */
     --font-serif-style: normal;
+    /*
+     * No spaced mono eyebrows: the letters fall apart. The words keep their
+     * size and colour; the face is the text's own, the tracking none.
+     */
+    --font-eyebrow: var(--font-sans);
+    --eyebrow-tracking: 0;
+    --letter-spacing-eyebrow: 0;
+    --letter-spacing-eyebrow-rail: 0;
+    --letter-spacing-eyebrow-wide: 0;
   }
 }

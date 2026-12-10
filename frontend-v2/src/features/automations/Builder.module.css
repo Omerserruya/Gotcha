@@ -263,10 +263,10 @@
     gap: 7px;
     align-items: center;
     margin: 4px 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
     font-weight: 500;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }
@@ -446,9 +446,9 @@
     display: flex;
     gap: 6px;
     align-items: center;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
-    letter-spacing: 0.14em;
+    letter-spacing: calc(0.14em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }

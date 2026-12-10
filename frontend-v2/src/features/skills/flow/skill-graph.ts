@@ -291,29 +291,49 @@ export function goneChips(graph: SkillGraph, id: string, text: string): readonly
   return [...new Set(chipsIn(text))].filter((k) => !have.has(k));
 }
 
-/** The steps in reading order (breadth first from the start), then any nothing reaches: the phone's list. */
-export function layoutOrder(graph: SkillGraph): readonly SkillNode[] {
-  const start = graph.nodes.find((n) => n.type === START);
-  const seen = new Set<string>();
-  const out: SkillNode[] = [];
-  const queue = start ? [start] : [];
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    if (seen.has(node.id)) continue;
-    seen.add(node.id);
-    out.push(node);
-    for (const handle of exitsOf(node)) {
-      const next = graph.nodes.find((n) => n.id === edgeFrom(graph, node.id, handle)?.target);
-      if (next && !seen.has(next.id)) queue.push(next);
-    }
-  }
-  return [...out, ...graph.nodes.filter((n) => !seen.has(n.id))];
-}
-
 /** A text as a person reads it: each `{{key}}` by its field's label, as the compiled skill shows it. */
 export function withLabels(graph: SkillGraph, text: string): string {
   const labels = new Map(allFields(graph).map((f) => [f.key, f.label.trim() || f.key]));
   return text.replace(CHIP, (whole, key: string) =>
     labels.has(key) ? `{{${labels.get(key)}}}` : whole,
   );
+}
+
+export interface ReadingStep {
+  readonly node: SkillNode;
+  /** The exit it hangs from, when that exit is a branch (found, not found, a condition...). */
+  readonly via: { readonly from: SkillNode; readonly handle: string } | null;
+  /** Forks passed on the way here: the phone list's indent. */
+  readonly depth: number;
+}
+
+/**
+ * The flow as a list (the phone's read-only view): depth first, each branch's
+ * steps together under its exit, as the canvas reads (Supervisor, 10.12: the
+ * breadth-first list ran three branches into one sequence). A step joined
+ * twice shows once, under its first branch; steps nothing reaches come last.
+ */
+export function readingOrder(graph: SkillGraph): readonly ReadingStep[] {
+  const start = graph.nodes.find((n) => n.type === START);
+  const seen = new Set<string>();
+  const out: ReadingStep[] = [];
+  const visit = (node: SkillNode, via: ReadingStep['via'], depth: number) => {
+    if (seen.has(node.id)) return;
+    seen.add(node.id);
+    out.push({ node, via, depth });
+    const exits = exitsOf(node);
+    const fork = exits.length > 1;
+    for (const handle of exits) {
+      const target = graph.nodes.find((n) => n.id === edgeFrom(graph, node.id, handle)?.target);
+      if (target) visit(target, fork ? { from: node, handle } : null, depth + (fork ? 1 : 0));
+    }
+  };
+  if (start) visit(start, null, 0);
+  for (const node of graph.nodes) {
+    if (!seen.has(node.id)) {
+      seen.add(node.id);
+      out.push({ node, via: null, depth: 0 });
+    }
+  }
+  return out;
 }

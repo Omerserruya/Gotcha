@@ -114,7 +114,7 @@
     margin: 0;
     padding: 9px 18px;
     background-color: var(--panel-footer);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);

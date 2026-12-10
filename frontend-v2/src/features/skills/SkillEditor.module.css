@@ -201,10 +201,10 @@
 
   .eyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
     font-weight: 500;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }
@@ -433,7 +433,7 @@
    * Phone width (item B, walk 10.12): the bar wrapped nothing and was 560px
    * wide at 390, Save drawn off screen. It wraps; the columns stack.
    */
-  @media (max-width: 48rem) {
+  @media (width <= 48rem) {
     .editor {
       min-inline-size: 0;
     }

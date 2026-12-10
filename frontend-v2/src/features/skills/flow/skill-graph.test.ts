@@ -14,6 +14,7 @@ import {
   insertAfter,
   newConditionId,
   newFieldKey,
+  readingOrder,
   removalTakes,
   removeStep,
   stepCount,
@@ -143,5 +144,19 @@ describe('fields and chips', () => {
 describe('labels', () => {
   it('a chip reads as its label; an unknown key stays as written', () => {
     expect(withLabels(g, 'Your {{f1}} and {{f9}}')).toBe('Your {{מספר הזמנה}} and {{f9}}');
+  });
+});
+
+describe('the phone list', () => {
+  it('reads depth first: each branch together, under its exit, indented by forks', () => {
+    const rows = readingOrder(g).map((r) => [r.node.id, r.via?.handle ?? null, r.depth]);
+    expect(rows).toEqual([
+      ['start', null, 0],
+      ['n1', null, 0],
+      ['n2', 'found', 1],
+      // The end after the found message stays in the found branch, not after every branch.
+      ['n4', null, 1],
+      ['n3', 'not_found', 1],
+    ]);
   });
 });

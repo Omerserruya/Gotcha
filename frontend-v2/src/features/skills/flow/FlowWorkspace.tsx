@@ -8,14 +8,14 @@ import { NODE_W, layout } from '@/features/automations/graph';
 
 import type { SkillGraph, SkillIssue, SkillRun } from '@/api/contracts/skills';
 
-import { FlowCanvas, lineOf, typeName, type NodeStatus } from './FlowCanvas';
+import { FlowCanvas, exitName, lineOf, typeName, type NodeStatus } from './FlowCanvas';
 import { FlowInspector } from './FlowInspector';
 import { problemKey, type IntegrationChoice } from './flow-words';
 import {
   START,
   canvasRules,
   insertAfter,
-  layoutOrder,
+  readingOrder,
   removeStep,
   stepCount,
   withData,
@@ -242,8 +242,18 @@ export function FlowWorkspace({
         <div className={styles.phoneList} data-testid="flow-phone">
           <p className={styles.note}>{t('canvas.phone')}</p>
           <ol>
-            {layoutOrder(graph).map((n) => (
-              <li key={n.id} data-status={statuses?.get(n.id)}>
+            {readingOrder(graph).map(({ node: n, via, depth }) => (
+              <li
+                key={n.id}
+                data-status={statuses?.get(n.id)}
+                style={{ marginInlineStart: `${Math.min(depth, 4) * 14}px` }}
+                data-testid={`flow-phone-${n.id}`}
+              >
+                {via ? (
+                  <span className={styles.via} data-testid={`flow-phone-via-${n.id}`}>
+                    <bdi dir="auto">{exitName(via.from, via.handle, t)}</bdi>
+                  </span>
+                ) : null}
                 <span className={styles.eyebrow}>
                   {n.type === START ? t('canvas.start') : typeName(n.type, t)}
                 </span>

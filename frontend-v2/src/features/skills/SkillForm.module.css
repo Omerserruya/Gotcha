@@ -26,10 +26,10 @@
 
   .eyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9.5px;
     font-weight: 500;
-    letter-spacing: 0.18em;
+    letter-spacing: calc(0.18em * var(--eyebrow-tracking));
     text-transform: uppercase;
     color: var(--text-subtle);
   }

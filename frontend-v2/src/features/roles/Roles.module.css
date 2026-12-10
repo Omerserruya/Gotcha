@@ -444,7 +444,7 @@
   .tableHead {
     padding-block: 11px;
     background-color: var(--table-head-surface);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-eyebrow);
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
@@ -813,7 +813,7 @@
 
   .grantAreaName {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);
@@ -989,7 +989,7 @@
   }
 
   .gridHead {
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: 500;
     letter-spacing: var(--letter-spacing-eyebrow);
