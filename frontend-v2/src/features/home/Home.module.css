@@ -443,7 +443,7 @@
     flex: none;
     white-space: nowrap;
     text-transform: uppercase;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: var(--font-size-tag);
     font-weight: var(--font-weight-medium);
     color: var(--text-subtle);

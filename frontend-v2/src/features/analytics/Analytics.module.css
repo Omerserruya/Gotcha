@@ -118,7 +118,7 @@
     margin: 0 0 var(--space-12);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--menu-dark-icon);
@@ -323,7 +323,7 @@
 
   .gHeroEyebrow {
     margin: 0;
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
@@ -715,7 +715,7 @@
     background-color: var(--table-head-surface);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--text-subtle);
@@ -1045,7 +1045,7 @@
     background-color: var(--table-head-surface);
     font-size: 9px;
     font-weight: var(--font-weight-medium);
-    font-family: var(--font-mono);
+    font-family: var(--font-eyebrow);
     letter-spacing: var(--letter-spacing-eyebrow-rail);
     text-transform: uppercase;
     color: var(--text-subtle);

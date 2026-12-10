@@ -28,7 +28,7 @@
     font-size: var(--font-size-heading);
     font-weight: var(--font-weight-bold);
     line-height: 1;
-    letter-spacing: var(--letter-spacing-eyebrow);
+    letter-spacing: 0.2em; /* The Latin wordmark: spaced in every language, not an eyebrow. */
   }
 
   .fill {

@@ -540,7 +540,7 @@
   }
 
   /* Phone: the canvas is a computer's; the steps read as a list (spec 7). */
-  @media (max-width: 48rem) {
+  @media (width <= 48rem) {
     .workspace {
       flex-direction: column;
       overflow-y: auto;
@@ -564,6 +564,16 @@
 
     .phoneList .note {
       flex: none;
+    }
+
+    /* The exit a step hangs from, as its line's label reads on the canvas. */
+    .via {
+      align-self: flex-start;
+      padding: 1px 8px;
+      border: var(--border-width-thin) solid var(--border-default);
+      border-radius: 9px;
+      font-size: 11px;
+      color: var(--text-muted);
     }
 
     .phoneList ol {
