@@ -40,6 +40,11 @@
     gap: 10px;
   }
 
+  /* The flow editor's Details: a 380px side, one field a row (Supervisor, 10.12). */
+  .form[data-narrow] .identity {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .field {
     display: flex;
     flex-direction: column;

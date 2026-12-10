@@ -1,7 +1,10 @@
 'use client';
 
 import { useTranslations } from 'next-intl';
-import { useState, type ReactNode } from 'react';
+import { Maximize, Minus, Plus } from 'lucide-react';
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+
+import { NODE_W, layout } from '@/features/automations/graph';
 
 import type { SkillGraph, SkillIssue, SkillRun } from '@/api/contracts/skills';
 
@@ -10,6 +13,7 @@ import { FlowInspector } from './FlowInspector';
 import { problemKey, type IntegrationChoice } from './flow-words';
 import {
   START,
+  canvasRules,
   insertAfter,
   layoutOrder,
   removeStep,
@@ -21,6 +25,9 @@ import type { FlowCheckState } from './use-flow-check';
 import styles from './Flow.module.css';
 
 export type FlowPanel = 'side' | 'details' | 'step';
+
+const MIN_ZOOM = 0.4;
+const ZOOMS = [0.4, 0.5, 0.6, 0.75, 0.9, 1] as const;
 
 /**
  * ★★ ITEM B, PHASE 1 (spec of 10.12): the skill's steps are a canvas; its
@@ -66,10 +73,72 @@ export function FlowWorkspace({
 }) {
   const t = useTranslations('skills.flow');
   const [selected, setSelected] = useState<string | null>(null);
+  const ta = useTranslations('automations.builder');
+  const [zoom, setZoom] = useState(1);
+  const scroller = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+
+  /** The scale at which the whole flow shows in the view, between 40% and 100%. */
+  const fitOf = () => {
+    const box = scroller.current;
+    if (!box) return 1;
+    const { width, height } = layout(graph, canvasRules);
+    const w = width + NODE_W + 48;
+    const h = height + 80 + 48;
+    return Math.max(MIN_ZOOM, Math.min(1, box.clientWidth / w, box.clientHeight / h));
+  };
+  // ★ On open the flow fits the view (Supervisor, 10.12: nodes were cut at both edges).
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setZoom(fitOf()));
+    return () => cancelAnimationFrame(frame);
+    // Once, on open: later edits keep the scale the person chose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const zoomBy = (dir: 1 | -1) =>
+    setZoom((z) =>
+      dir > 0
+        ? (ZOOMS.find((l) => l > z + 0.001) ?? 1)
+        : ([...ZOOMS].reverse().find((l) => l < z - 0.001) ?? MIN_ZOOM),
+    );
+
+  // Drag the dotted ground to move around; a press on a step or a button is theirs.
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const box = scroller.current;
+    const target = e.target as HTMLElement;
+    /*
+     * ★ React bubbles a portal's events through the component tree: a press on
+     * an add-step menu item (portalled out of the canvas) reached here, was
+     * taken as a pan, and the item never got its click (walk, 10.12). Only a
+     * press physically inside the canvas, on no control, pans.
+     */
+    if (!box || e.button !== 0 || !box.contains(target)) return;
+    if (target.closest('button, [role="menuitem"], a, input, textarea, select')) return;
+    // ★ No text selection and no focus taken: a drag selected the bar's words (walk, 10.12).
+    e.preventDefault();
+    drag.current = { x: e.clientX, y: e.clientY, left: box.scrollLeft, top: box.scrollTop };
+    box.setPointerCapture?.(e.pointerId);
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const box = scroller.current;
+    const from = drag.current;
+    if (!box || !from) return;
+    box.scrollLeft = from.left - (e.clientX - from.x);
+    box.scrollTop = from.top - (e.clientY - from.y);
+  };
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    drag.current = null;
+    if (scroller.current?.hasPointerCapture?.(e.pointerId)) {
+      scroller.current.releasePointerCapture(e.pointerId);
+    }
+  };
 
   const issues = check.state === 'read' ? [...check.check.errors, ...check.check.warnings] : [];
   const words = (issue: SkillIssue) =>
-    t(`problems.${problemKey(issue)}` as 'problems.generic', { max });
+    t(
+      `problems.${problemKey(issue, graph.nodes.find((n) => n.id === issue.nodeId)?.type ?? null)}` as 'problems.generic',
+      { max },
+    );
   // A step's first problem, an error before a warning.
   const onNode = new Map<string, { readonly text: string; readonly error: boolean }>();
   for (const issue of issues) {
@@ -116,8 +185,17 @@ export function FlowWorkspace({
             </p>
           ) : null}
         </div>
-        <div className={styles.canvasScroll}>
+        <div
+          className={styles.canvasScroll}
+          ref={scroller}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          data-testid="flow-scroll"
+        >
           <FlowCanvas
+            zoom={zoom}
             graph={graph}
             whenToUse={whenToUse}
             selected={selected}
@@ -133,6 +211,34 @@ export function FlowWorkspace({
             }}
           />
         </div>
+        <span className={styles.zoom} data-testid="flow-zoom" data-zoom={zoom.toFixed(2)}>
+          <button
+            type="button"
+            onClick={() => zoomBy(-1)}
+            disabled={zoom <= MIN_ZOOM + 0.001}
+            aria-label={ta('zoomOut')}
+            data-testid="flow-zoom-out"
+          >
+            <Minus size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => zoomBy(1)}
+            disabled={zoom >= 1}
+            aria-label={ta('zoomIn')}
+            data-testid="flow-zoom-in"
+          >
+            <Plus size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(fitOf())}
+            aria-label={t('canvas.fit')}
+            data-testid="flow-zoom-fit"
+          >
+            <Maximize size={12} aria-hidden="true" />
+          </button>
+        </span>
         <div className={styles.phoneList} data-testid="flow-phone">
           <p className={styles.note}>{t('canvas.phone')}</p>
           <ol>

@@ -232,7 +232,7 @@ export function SkillEditor({
                   <input
                     type="checkbox"
                     role="switch"
-                    className={styles.switch}
+                    className={`${styles.switch} ${styles.phoneHidden}`}
                     checked={on}
                     // A flow with errors cannot be switched on (the route refuses it too).
                     disabled={giving !== null || (!on && flowErrors)}
@@ -360,7 +360,7 @@ export function SkillEditor({
   );
 
   return (
-    <div className={styles.editor}>
+    <div className={styles.editor} data-flow={flow ? '' : undefined}>
       <header className={styles.bar}>
         <nav className={styles.crumbs} aria-label={t('editor.crumbs')}>
           <Link href="/studio/skills" className={styles.crumb}>
@@ -401,7 +401,7 @@ export function SkillEditor({
               <MenuTrigger asChild>
                 <button
                   type="button"
-                  className={styles.secondary}
+                  className={`${styles.secondary} ${styles.phoneHidden}`}
                   aria-label={t('editor.more')}
                   data-testid="skill-more"
                 >
@@ -421,7 +421,7 @@ export function SkillEditor({
           )}
           <button
             type="button"
-            className={styles.primary}
+            className={`${styles.primary} ${styles.phoneHidden}`}
             onClick={save}
             disabled={isSaving || !dirty || blocked}
             title={dirty ? undefined : t('editor.nothingToSave')}

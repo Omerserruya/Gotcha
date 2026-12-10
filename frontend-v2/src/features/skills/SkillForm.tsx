@@ -87,7 +87,7 @@ export function SkillForm({
   };
 
   return (
-    <div className={styles.form}>
+    <div className={styles.form} data-narrow={withSteps ? undefined : ''}>
       <section className={styles.card} aria-labelledby="skill-when">
         <h2 className={styles.eyebrow} id="skill-when">
           {t('when')}

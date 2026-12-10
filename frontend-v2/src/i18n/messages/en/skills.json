@@ -278,7 +278,8 @@
       "addStep": "Add a step",
       "converted": "This skill was a list of steps. It opens here as a flow, and nothing changes until you save. Conversations already using it finish on the earlier version.",
       "savedDraft": "Saved as a draft. Fix the marked steps to switch it on.",
-      "phone": "To edit the flow, open this skill on a computer."
+      "phone": "To edit the flow, open this skill on a computer.",
+      "fit": "Fit to screen"
     },
     "types": {
       "intent": "Do with an integration",
@@ -327,7 +328,10 @@
       "no_steps": "Add at least one step.",
       "edge_duplicate": "This exit is connected twice.",
       "edge_invalid": "This connection isn't valid. Remove it and connect again.",
-      "generic": "Something in this flow can't be saved. Reload the page and try again."
+      "generic": "Something in this flow can't be saved. Reload the page and try again.",
+      "message_missing": "Write the message.",
+      "question_missing": "Write the question.",
+      "approval_missing": "Write what needs approval."
     },
     "run": {
       "done": "Done",

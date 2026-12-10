@@ -160,6 +160,40 @@ describe('the skill flow editor (item B)', () => {
     expect(screen.queryByTestId('flow-problems')).toBeNull();
   });
 
+  it('★ an empty text reads by the step: an intent says "what to do", a message never does', async () => {
+    actions.checkFlow.mockResolvedValue({
+      ok: true,
+      check: {
+        errors: [
+          { severity: 'error', code: 'instruction_missing', nodeId: 'n1', message: '' },
+          { severity: 'error', code: 'instruction_missing', nodeId: 'n2', message: '' },
+        ],
+        warnings: [],
+      },
+    });
+    show();
+    await settle();
+    expect(screen.getByTestId('flow-issue-n1')).toHaveTextContent(f.problems.instruction_missing);
+    expect(screen.getByTestId('flow-issue-n2')).toHaveTextContent(f.problems.message_missing);
+  });
+
+  it('zoom steps between 40% and 100%; the flow fits the view on open', async () => {
+    show();
+    await settle();
+    // jsdom's view has no size: the fit is the floor.
+    expect(screen.getByTestId('flow-zoom')).toHaveAttribute('data-zoom', '0.40');
+    expect(screen.getByTestId('flow-zoom-out')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('flow-zoom-in'));
+    expect(screen.getByTestId('flow-zoom')).toHaveAttribute('data-zoom', '0.50');
+    for (let i = 0; i < 6; i += 1) fireEvent.click(screen.getByTestId('flow-zoom-in'));
+    expect(screen.getByTestId('flow-zoom')).toHaveAttribute('data-zoom', '1.00');
+    expect(screen.getByTestId('flow-zoom-in')).toBeDisabled();
+    // Fit brings it back to the view (the floor in jsdom), named as Omer approved.
+    fireEvent.click(screen.getByTestId('flow-zoom-fit'));
+    expect(screen.getByTestId('flow-zoom')).toHaveAttribute('data-zoom', '0.40');
+    expect(screen.getByTestId('flow-zoom-fit')).toHaveAccessibleName(f.canvas.fit);
+  });
+
   it('★★ a draft with errors saves as a draft and says so', async () => {
     actions.checkFlow.mockResolvedValue({ ok: true, check: broken });
     actions.saveFlow.mockResolvedValue({
