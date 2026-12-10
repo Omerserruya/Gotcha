@@ -17,8 +17,11 @@ import {
   type NoSkillPolicy,
   type Skill,
   type SkillFit,
+  skillValidationSchema,
+  type SkillGraph,
   type SkillMode,
   type SkillRun,
+  type SkillValidation,
   type ToolChoice,
 } from '@/api/contracts/skills';
 import { skillEndpoints } from '@/api/endpoints/registry';
@@ -73,7 +76,8 @@ export async function createSkill(body: SkillBody): Promise<SaveResult> {
 /** 09b's Save, and 21's "start it": only what is sent changes; every PUT is a new version. */
 export async function saveSkill(
   id: string,
-  body: Partial<SkillBody> & { status?: 'draft' | 'active' },
+  /** `graph`: the flow (item B). Once a skill has one, `steps` are ignored by the route. */
+  body: Partial<SkillBody> & { status?: 'draft' | 'active'; graph?: SkillGraph },
 ): Promise<SaveResult> {
   try {
     const { data } = await serverApi().put({
@@ -88,6 +92,41 @@ export async function saveSkill(
     await signInIfSignedOut(cause);
     return failed(cause, 'skills.save_failed');
   }
+}
+
+export type FlowCheck =
+  { readonly ok: true; readonly check: SkillValidation } | { readonly ok: false };
+
+/** The flow editor's check after each edit (item B): the server's validator; never writes. */
+export async function checkFlow(id: string, graph: SkillGraph): Promise<FlowCheck> {
+  try {
+    const check = await serverApi().post({
+      endpoint: skillEndpoints.validate(id),
+      body: { graph },
+      payload: skillValidationSchema,
+      raw: true,
+    });
+    return { ok: true, check };
+  } catch (cause) {
+    await signInIfSignedOut(cause);
+    logger.warn('skills.flow_check_failed', {
+      status: isApiError(cause) ? cause.status : undefined,
+    });
+    return { ok: false };
+  }
+}
+
+/**
+ * The flow's Save: every save is a new version. Errors refuse it (422
+ * INVALID_SKILL, field "graph"); the editor then shows the check's list. A run
+ * already open on the linear version finishes on it (Backend aaa22ce93).
+ */
+export async function saveFlow(
+  id: string,
+  graph: SkillGraph,
+  body: Partial<SkillBody> = {},
+): Promise<SaveResult> {
+  return saveSkill(id, { ...body, graph });
 }
 
 /**

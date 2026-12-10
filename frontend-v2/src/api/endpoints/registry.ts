@@ -567,6 +567,8 @@ export const skillEndpoints = {
   one: (id: string) => endpoint('/api/business-skills/{id}', { id }),
   stats: () => endpoint('/api/business-skills/stats'),
   runs: (id: string) => endpoint('/api/business-skills/{id}/runs', { id }),
+  /** POST `{ graph }`: the flow's problems; never writes (item B, aaa22ce93). */
+  validate: (id: string) => endpoint('/api/business-skills/{id}/validate', { id }),
   tools: () => endpoint('/api/business-skills/tools'),
   /** GET, and PUT the FULL list `[{skillId, mode?, order?}]` - a missing one is removed. */
   forEmployee: (id: string) => endpoint('/api/ai-agents/{id}/skills', { id }),
