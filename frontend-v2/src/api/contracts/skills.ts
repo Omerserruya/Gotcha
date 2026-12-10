@@ -99,6 +99,69 @@ export const skillStatsSchema = z.object({
 });
 export type SkillStats = z.infer<typeof skillStatsSchema>;
 
+/**
+ * ★★ THE FLOW (item B, Backend aaa22ce93): a skill as a graph in the
+ * automation canvas's node/edge form. Exits: intent `found` · `not_found` ·
+ * `cond:<id>`; ask_customer `answered`; approval `approved` · `rejected`;
+ * skill_start and message `next`; handover and end none. In phase 1 the graph
+ * compiles into "# Active Skill": an intent's conditions are guidance to the
+ * model, not routing.
+ */
+export const SKILL_NODE_TYPES = [
+  'skill_start',
+  'intent',
+  'ask_customer',
+  'approval',
+  'message',
+  'handover',
+  'end',
+] as const;
+export type SkillNodeType = (typeof SKILL_NODE_TYPES)[number];
+
+export const skillNodeSchema = z.looseObject({
+  id: z.string().min(1),
+  type: z.string().min(1),
+  position: z
+    .looseObject({ x: z.number().catch(0), y: z.number().catch(0) })
+    .catch({ x: 0, y: 0 })
+    .default({ x: 0, y: 0 }),
+  data: z.record(z.string(), z.unknown()).catch({}).default({}),
+});
+export type SkillNode = z.infer<typeof skillNodeSchema>;
+
+export const skillEdgeSchema = z.looseObject({
+  id: z.string().optional(),
+  source: z.string().min(1),
+  target: z.string().min(1),
+  sourceHandle: z.string().catch('next').default('next'),
+});
+export type SkillEdge = z.infer<typeof skillEdgeSchema>;
+
+export const skillGraphSchema = z.object({
+  nodes: z.array(skillNodeSchema),
+  edges: z.array(skillEdgeSchema),
+});
+export type SkillGraph = z.infer<typeof skillGraphSchema>;
+
+/** Backend's editor limits (GET one, validate): shown as a count, "n of 20". */
+export const skillLimitsSchema = z.object({ steps: z.number().int().positive().catch(20) });
+
+export const skillIssueSchema = z.looseObject({
+  severity: z.enum(['error', 'warning']).catch('error'),
+  code: z.string(),
+  nodeId: z.string().nullable().catch(null).default(null),
+  message: z.string().catch(''),
+});
+export type SkillIssue = z.infer<typeof skillIssueSchema>;
+
+/** POST /:id/validate: never writes. */
+export const skillValidationSchema = z.object({
+  errors: z.array(skillIssueSchema).catch([]).default([]),
+  warnings: z.array(skillIssueSchema).catch([]).default([]),
+  limits: skillLimitsSchema.optional().catch(undefined),
+});
+export type SkillValidation = z.infer<typeof skillValidationSchema>;
+
 export const skillSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -122,6 +185,25 @@ export const skillSchema = z.object({
   archivedAt: nullableText,
   /** On the list and on one skill (`?from=`); absent on a POST's answer. */
   stats: skillStatsSchema.nullable().catch(null).default(null),
+  /**
+   * GET one only (aaa22ce93): the flow, or the linear steps converted
+   * (`converted: true`, nothing written until a save). Absent elsewhere, and
+   * absent stays absent: a list row has no flow, never an empty one.
+   */
+  graph: skillGraphSchema.nullable().optional().catch(undefined),
+  converted: z.boolean().optional().catch(undefined),
+  limits: skillLimitsSchema.optional().catch(undefined),
+  /**
+   * A save's answer with a flow (912ac7852): the flow's problems as stored.
+   * Errors: it was saved as a draft. Absent on reads.
+   */
+  check: z
+    .object({
+      errors: z.array(skillIssueSchema).catch([]).default([]),
+      warnings: z.array(skillIssueSchema).catch([]).default([]),
+    })
+    .optional()
+    .catch(undefined),
 });
 export type Skill = z.infer<typeof skillSchema>;
 
@@ -156,6 +238,39 @@ export const skillRunSchema = z.object({
     .default([]),
   startedAt: nullableText,
   endedAt: nullableText,
+  /** aaa22ce93: which version kind the run ran on. Absent: a route before the flow. */
+  flow: z.enum(['graph', 'steps']).optional().catch(undefined),
+  /**
+   * Per node, from real tool executions and the run's trace, never the model's
+   * claim. `null` for a run on the linear steps or on an earlier flow version
+   * (no snapshot is kept): its trace is drawn as before.
+   */
+  nodes: z
+    .array(
+      z.object({
+        nodeId: z.string(),
+        status: z
+          .enum([
+            'done',
+            'current',
+            'waiting_customer',
+            'waiting_approval',
+            'failed',
+            'skipped',
+            'not_reached',
+          ])
+          .catch('not_reached'),
+        /** `{}` in phase 1: values are the step engine's. */
+        extracted: z.record(z.string(), z.string()).catch({}).default({}),
+        tools: z
+          .array(z.object({ name: z.string(), outcome: z.string().catch(''), at: nullableText }))
+          .catch([])
+          .default([]),
+      }),
+    )
+    .nullable()
+    .optional()
+    .catch(undefined),
 });
 export type SkillRun = z.infer<typeof skillRunSchema>;
 export const skillRunsSchema = z.object({

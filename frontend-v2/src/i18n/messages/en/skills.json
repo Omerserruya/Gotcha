@@ -26,7 +26,8 @@
     "live": "Live",
     "watch": "Watch only",
     "approval": "Asks you over {amount}",
-    "unused": "Not in use"
+    "unused": "Not in use",
+    "draft": "Draft"
   },
   "statsUnread": "This week’s runs couldn’t be read just now.",
   "unread": "The skills couldn’t be read just now. This is our side, not yours.",
@@ -268,5 +269,80 @@
   },
   "notRunYet": "Not run yet",
   "loading": "Loading skills",
-  "notYet": "Not available yet"
+  "notYet": "Not available yet",
+  "flow": {
+    "canvas": {
+      "start": "When GOTCHA chooses this skill",
+      "details": "Details",
+      "count": "{count} of {max} steps",
+      "addStep": "Add a step",
+      "converted": "This skill was a list of steps. It opens here as a flow, and nothing changes until you save. Conversations already using it finish on the earlier version.",
+      "savedDraft": "Saved as a draft. Fix the marked steps to switch it on.",
+      "phone": "To edit the flow, open this skill on a computer."
+    },
+    "types": {
+      "intent": "Do with an integration",
+      "ask": "Ask the customer",
+      "approval": "Ask for approval",
+      "message": "Message to the customer",
+      "handover": "Hand over to a person",
+      "end": "End"
+    },
+    "inspector": {
+      "integration": "Integration",
+      "integrationNone": "No integration",
+      "instruction": "What to do",
+      "instructionPlaceholder": "For example: Find the order by the customer's phone",
+      "extract": "Data to extract",
+      "addField": "Add a field",
+      "fieldPlaceholder": "For example: order number",
+      "found": "Found",
+      "notFound": "Not found",
+      "addCondition": "Add a condition",
+      "conditionHelp": "GOTCHA follows this as guidance. It isn't a fixed rule.",
+      "question": "Question",
+      "fills": "The answer fills",
+      "answered": "Answered",
+      "approvalWhat": "What needs approval",
+      "approvalAmount": "Only over an amount",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "messageText": "Message",
+      "insertData": "Insert data",
+      "handoverNote": "Note for the person taking over",
+      "resolved": "Resolved",
+      "notResolved": "Not resolved",
+      "chipGone": "No longer extracted"
+    },
+    "problems": {
+      "title": "To fix before switching it on",
+      "exit_unconnected": "This exit goes nowhere.",
+      "instruction_missing": "Write what to do.",
+      "field_without_source": "No earlier step extracts this data.",
+      "integration_not_allowed": "This integration isn't connected.",
+      "too_many_steps": "Up to {max} steps.",
+      "unreachable_node": "No step leads here.",
+      "exit_handsOver": "If this happens, the conversation goes to a person.",
+      "condition_missing": "Write the condition.",
+      "no_steps": "Add at least one step.",
+      "edge_duplicate": "This exit is connected twice.",
+      "edge_invalid": "This connection isn't valid. Remove it and connect again.",
+      "generic": "Something in this flow can't be saved. Reload the page and try again."
+    },
+    "run": {
+      "done": "Done",
+      "current": "Now",
+      "waitingCustomer": "Waiting for the customer",
+      "waitingApproval": "Waiting for approval",
+      "skipped": "Skipped",
+      "notReached": "Not reached",
+      "extracted": "Extracted",
+      "ran": "Ran",
+      "watch": "Watch mode shows what would have been done. Nothing was done.",
+      "legacyRun": "This run used the earlier list of steps.",
+      "failed": "Failed",
+      "noValues": "Extracted values are shown from the next phase.",
+      "earlierVersion": "This run used an earlier version of the flow."
+    }
+  }
 }

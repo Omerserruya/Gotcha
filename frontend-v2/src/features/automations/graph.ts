@@ -441,17 +441,31 @@ export interface Placed {
  * over its children. Positions stored on the nodes are not used - the
  * canvas draws the graph, not where someone once dragged it.
  */
-export function layout(graph: Graph): {
+/**
+ * Another canvas's own exits and first node (the skill flow editor, item B):
+ * the layout is the same, only what a node's exits are and where it starts.
+ */
+export interface CanvasRules {
+  readonly outputsOf?: (node: AutomationNode, graph: Graph) => readonly string[];
+  readonly start?: string;
+}
+
+export function layout(
+  graph: Graph,
+  rules: CanvasRules = {},
+): {
   readonly at: ReadonlyMap<string, Placed>;
   readonly width: number;
   readonly height: number;
 } {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const trigger = graph.nodes.find((n) => n.type === TRIGGER_NODE) ?? graph.nodes[0];
+  const exits = rules.outputsOf ?? outputsOf;
+  const startType = rules.start ?? TRIGGER_NODE;
+  const trigger = graph.nodes.find((n) => n.type === startType) ?? graph.nodes[0];
   const children = new Map<string, string[]>();
   const placed = new Set<string>();
   const order = (node: AutomationNode) => {
-    const handles = outputsOf(node, graph);
+    const handles = exits(node, graph);
     return graph.edges
       .filter((e) => e.source === node.id)
       .sort(
@@ -518,7 +532,8 @@ export const FAN = 150;
  * (dev, 6c4b5459). Each line of such a group bows sideways by its own
  * offset, in the step's own branch order; a line alone keeps 0.
  */
-export function fanOf(graph: Graph): ReadonlyMap<AutomationEdge, number> {
+export function fanOf(graph: Graph, rules: CanvasRules = {}): ReadonlyMap<AutomationEdge, number> {
+  const exits = rules.outputsOf ?? outputsOf;
   const groups = new Map<string, AutomationEdge[]>();
   for (const edge of graph.edges) {
     const key = `${edge.source}\u0000${edge.target}`;
@@ -527,7 +542,7 @@ export function fanOf(graph: Graph): ReadonlyMap<AutomationEdge, number> {
   const offsets = new Map<AutomationEdge, number>();
   for (const group of groups.values()) {
     const node = graph.nodes.find((n) => n.id === group[0]!.source);
-    const handles = node ? outputsOf(node, graph) : [];
+    const handles = node ? exits(node, graph) : [];
     const rank = (e: AutomationEdge) => {
       const i = handles.indexOf(e.sourceHandle ?? 'next');
       return i === -1 ? handles.length : i;

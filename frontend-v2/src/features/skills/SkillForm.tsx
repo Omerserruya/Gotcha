@@ -41,6 +41,7 @@ export function SkillForm({
   otherSkills,
   errors,
   newId,
+  withSteps = true,
 }: {
   readonly draft: SkillDraft;
   readonly onChange: (next: SkillDraft) => void;
@@ -50,6 +51,8 @@ export function SkillForm({
   readonly errors: ReadonlyMap<string, string>;
   /** Mints a step id - in a handler, never during render. */
   readonly newId: () => string;
+  /** `false`: the flow editor's Details - the steps are its canvas (item B). */
+  readonly withSteps?: boolean;
 }) {
   const t = useTranslations('skills.form');
   const [example, setExample] = useState('');
@@ -250,228 +253,232 @@ export function SkillForm({
         </div>
       </section>
 
-      <section className={styles.card} aria-labelledby="skill-steps">
-        <h2 className={styles.eyebrow} id="skill-steps">
-          {t('steps')}
-        </h2>
-        {tools === null ? <p className={styles.hint}>{t('toolsUnread')}</p> : null}
-        {errors.get('steps') ? <p className={styles.error}>{errors.get('steps')}</p> : null}
-        <ol className={styles.steps} data-testid="skill-steps">
-          {draft.steps.map((step, i) => (
-            <li
-              key={step.id}
-              className={styles.step}
-              data-testid={`skill-step-${i}`}
-              data-dragging={dragging === i ? '' : undefined}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => onDrop(e, i)}
-            >
-              <span className={styles.number} aria-hidden="true">
-                {i + 1}
-              </span>
-              <div className={styles.stepBody}>
-                <div className={styles.stepTop}>
-                  <input
-                    className={styles.stepTitle}
-                    value={step.title}
-                    onChange={(e) => setStep(i, { title: e.target.value })}
-                    placeholder={t('stepTitlePlaceholder')}
-                    aria-label={t('stepTitle', { n: i + 1 })}
-                    data-field={`steps[${i}].title`}
-                    data-testid={`skill-step-title-${i}`}
-                  />
-                  <select
-                    className={styles.kind}
-                    value={step.kind}
-                    onChange={(e) => setStep(i, { kind: e.target.value as StepKind })}
-                    aria-label={t('stepKind', { n: i + 1 })}
-                    data-testid={`skill-step-kind-${i}`}
-                  >
-                    {STEP_KINDS.map((k) => (
-                      <option key={k} value={k}>
-                        {t(`kinds.${k}`)}
-                      </option>
+      {withSteps ? (
+        <section className={styles.card} aria-labelledby="skill-steps">
+          <h2 className={styles.eyebrow} id="skill-steps">
+            {t('steps')}
+          </h2>
+          {tools === null ? <p className={styles.hint}>{t('toolsUnread')}</p> : null}
+          {errors.get('steps') ? <p className={styles.error}>{errors.get('steps')}</p> : null}
+          <ol className={styles.steps} data-testid="skill-steps">
+            {draft.steps.map((step, i) => (
+              <li
+                key={step.id}
+                className={styles.step}
+                data-testid={`skill-step-${i}`}
+                data-dragging={dragging === i ? '' : undefined}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => onDrop(e, i)}
+              >
+                <span className={styles.number} aria-hidden="true">
+                  {i + 1}
+                </span>
+                <div className={styles.stepBody}>
+                  <div className={styles.stepTop}>
+                    <input
+                      className={styles.stepTitle}
+                      value={step.title}
+                      onChange={(e) => setStep(i, { title: e.target.value })}
+                      placeholder={t('stepTitlePlaceholder')}
+                      aria-label={t('stepTitle', { n: i + 1 })}
+                      data-field={`steps[${i}].title`}
+                      data-testid={`skill-step-title-${i}`}
+                    />
+                    <select
+                      className={styles.kind}
+                      value={step.kind}
+                      onChange={(e) => setStep(i, { kind: e.target.value as StepKind })}
+                      aria-label={t('stepKind', { n: i + 1 })}
+                      data-testid={`skill-step-kind-${i}`}
+                    >
+                      {STEP_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {t(`kinds.${k}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {errors.get(`steps[${i}].title`) ? (
+                    <p className={styles.error}>{errors.get(`steps[${i}].title`)}</p>
+                  ) : null}
+                  {errors.get(`steps[${i}].kind`) ? (
+                    <p className={styles.error}>{errors.get(`steps[${i}].kind`)}</p>
+                  ) : null}
+
+                  <ul className={styles.chips}>
+                    {step.tools.map((name) => (
+                      <li key={name} className={styles.tool}>
+                        <ToolMark
+                          name={name}
+                          slug={
+                            toolLabel(
+                              name,
+                              tools,
+                              step.toolDetails.find((d) => d.name === name),
+                            ).slug
+                          }
+                        />
+                        {toolName(name, step)}
+                        <button
+                          type="button"
+                          className={styles.chipRemove}
+                          aria-label={t('remove', { what: toolName(name) })}
+                          onClick={() =>
+                            setStep(i, { tools: step.tools.filter((x) => x !== name) })
+                          }
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      </li>
                     ))}
-                  </select>
-                </div>
-                {errors.get(`steps[${i}].title`) ? (
-                  <p className={styles.error}>{errors.get(`steps[${i}].title`)}</p>
-                ) : null}
-                {errors.get(`steps[${i}].kind`) ? (
-                  <p className={styles.error}>{errors.get(`steps[${i}].kind`)}</p>
-                ) : null}
+                    {tools && step.tools.length < SKILL_LIMITS.toolsPerStep ? (
+                      <li>
+                        <select
+                          className={styles.addTool}
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value)
+                              setStep(i, { tools: [...step.tools, e.target.value] });
+                          }}
+                          aria-label={t('addTool', { n: i + 1 })}
+                          data-testid={`skill-step-add-tool-${i}`}
+                        >
+                          <option value="">{t('addToolOption')}</option>
+                          {tools
+                            .filter((tool) => !step.tools.includes(tool.name))
+                            .map((tool) => (
+                              <option
+                                key={tool.name}
+                                value={tool.name}
+                                disabled={!tool.connected || tool.allowedForAgent === false}
+                              >
+                                {toolName(tool.name)}
+                                {tool.reason ? ` - ${t(`toolReasons.${tool.reason}`)}` : ''}
+                              </option>
+                            ))}
+                        </select>
+                      </li>
+                    ) : null}
+                    {errors.get(`steps[${i}].tools`) ? (
+                      <li className={styles.error}>{errors.get(`steps[${i}].tools`)}</li>
+                    ) : null}
+                  </ul>
 
-                <ul className={styles.chips}>
-                  {step.tools.map((name) => (
-                    <li key={name} className={styles.tool}>
-                      <ToolMark
-                        name={name}
-                        slug={
-                          toolLabel(
-                            name,
-                            tools,
-                            step.toolDetails.find((d) => d.name === name),
-                          ).slug
-                        }
-                      />
-                      {toolName(name, step)}
-                      <button
-                        type="button"
-                        className={styles.chipRemove}
-                        aria-label={t('remove', { what: toolName(name) })}
-                        onClick={() => setStep(i, { tools: step.tools.filter((x) => x !== name) })}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                  {tools && step.tools.length < SKILL_LIMITS.toolsPerStep ? (
-                    <li>
-                      <select
-                        className={styles.addTool}
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value)
-                            setStep(i, { tools: [...step.tools, e.target.value] });
-                        }}
-                        aria-label={t('addTool', { n: i + 1 })}
-                        data-testid={`skill-step-add-tool-${i}`}
-                      >
-                        <option value="">{t('addToolOption')}</option>
-                        {tools
-                          .filter((tool) => !step.tools.includes(tool.name))
-                          .map((tool) => (
-                            <option
-                              key={tool.name}
-                              value={tool.name}
-                              disabled={!tool.connected || tool.allowedForAgent === false}
-                            >
-                              {toolName(tool.name)}
-                              {tool.reason ? ` - ${t(`toolReasons.${tool.reason}`)}` : ''}
-                            </option>
-                          ))}
-                      </select>
-                    </li>
-                  ) : null}
-                  {errors.get(`steps[${i}].tools`) ? (
-                    <li className={styles.error}>{errors.get(`steps[${i}].tools`)}</li>
-                  ) : null}
-                </ul>
-
-                <textarea
-                  className={styles.guidance}
-                  rows={1}
-                  value={step.guidance}
-                  onChange={(e) => setStep(i, { guidance: e.target.value })}
-                  placeholder={t('guidancePlaceholder')}
-                  aria-label={t('guidance', { n: i + 1 })}
-                />
-                <div className={styles.stepExtras}>
-                  {/*
+                  <textarea
+                    className={styles.guidance}
+                    rows={1}
+                    value={step.guidance}
+                    onChange={(e) => setStep(i, { guidance: e.target.value })}
+                    placeholder={t('guidancePlaceholder')}
+                    aria-label={t('guidance', { n: i + 1 })}
+                  />
+                  <div className={styles.stepExtras}>
+                    {/*
                     A chip when there is a threshold ("Asks you first over 200"); a
                     small link to add one when there is not (dev: an empty field on
                     every step was weight).
                   */}
-                  {step.approvalOver.trim() || amountOpen.has(step.id) ? (
-                    <label className={styles.approval}>
-                      <span>{t('asksOver')}</span>
-                      <input
-                        className={styles.amount}
-                        inputMode="decimal"
-                        value={step.approvalOver}
-                        onChange={(e) => setStep(i, { approvalOver: e.target.value })}
-                        // Opened by its link: the cursor goes straight in.
-                        autoFocus={amountOpen.has(step.id) && !step.approvalOver}
-                        data-testid={`skill-step-amount-${i}`}
-                      />
-                    </label>
-                  ) : (
-                    <button
-                      type="button"
-                      className={styles.add}
-                      onClick={() => setAmountOpen(new Set(amountOpen).add(step.id))}
-                      data-testid={`skill-step-add-amount-${i}`}
-                    >
-                      {t('addAmount')}
-                    </button>
-                  )}
-                  <input
-                    className={styles.elseNote}
-                    value={step.elseNote}
-                    onChange={(e) => setStep(i, { elseNote: e.target.value })}
-                    placeholder={t('elsePlaceholder')}
-                    aria-label={t('elseLabel', { n: i + 1 })}
-                  />
+                    {step.approvalOver.trim() || amountOpen.has(step.id) ? (
+                      <label className={styles.approval}>
+                        <span>{t('asksOver')}</span>
+                        <input
+                          className={styles.amount}
+                          inputMode="decimal"
+                          value={step.approvalOver}
+                          onChange={(e) => setStep(i, { approvalOver: e.target.value })}
+                          // Opened by its link: the cursor goes straight in.
+                          autoFocus={amountOpen.has(step.id) && !step.approvalOver}
+                          data-testid={`skill-step-amount-${i}`}
+                        />
+                      </label>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.add}
+                        onClick={() => setAmountOpen(new Set(amountOpen).add(step.id))}
+                        data-testid={`skill-step-add-amount-${i}`}
+                      >
+                        {t('addAmount')}
+                      </button>
+                    )}
+                    <input
+                      className={styles.elseNote}
+                      value={step.elseNote}
+                      onChange={(e) => setStep(i, { elseNote: e.target.value })}
+                      placeholder={t('elsePlaceholder')}
+                      aria-label={t('elseLabel', { n: i + 1 })}
+                    />
+                  </div>
+                  {errors.get(`steps[${i}].approvalOverAmount`) ? (
+                    <p className={styles.error}>{errors.get(`steps[${i}].approvalOverAmount`)}</p>
+                  ) : null}
                 </div>
-                {errors.get(`steps[${i}].approvalOverAmount`) ? (
-                  <p className={styles.error}>{errors.get(`steps[${i}].approvalOverAmount`)}</p>
-                ) : null}
-              </div>
-              <div className={styles.stepControls}>
-                <span
-                  className={styles.grip}
-                  draggable
-                  onDragStart={() => setDragging(i)}
-                  onDragEnd={() => setDragging(null)}
-                  aria-hidden="true"
-                  title={t('drag')}
-                >
-                  <GripVertical size={14} />
-                </span>
-                <button
-                  type="button"
-                  className={styles.iconButton}
-                  disabled={i === 0}
-                  onClick={() => set('steps', moveStep(draft.steps, i, i - 1))}
-                  aria-label={t('moveUp', { n: i + 1 })}
-                  data-testid={`skill-step-up-${i}`}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  className={styles.iconButton}
-                  disabled={i === draft.steps.length - 1}
-                  onClick={() => set('steps', moveStep(draft.steps, i, i + 1))}
-                  aria-label={t('moveDown', { n: i + 1 })}
-                  data-testid={`skill-step-down-${i}`}
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  className={styles.iconButton}
-                  onClick={() =>
-                    set(
-                      'steps',
-                      draft.steps.filter((_, j) => j !== i),
-                    )
-                  }
-                  aria-label={t('removeStep', { n: i + 1 })}
-                  data-testid={`skill-step-remove-${i}`}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            </li>
-          ))}
-        </ol>
-        <p className={styles.addStep}>
-          <span>{t('addStep')}</span>
-          {STEP_KINDS.map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              className={styles.add}
-              disabled={draft.steps.length >= SKILL_LIMITS.steps}
-              onClick={() => set('steps', [...draft.steps, newStep(kind, newId())])}
-              data-testid={`skill-add-step-${kind}`}
-            >
-              {t(`kinds.${kind}`)}
-            </button>
-          ))}
-        </p>
-      </section>
+                <div className={styles.stepControls}>
+                  <span
+                    className={styles.grip}
+                    draggable
+                    onDragStart={() => setDragging(i)}
+                    onDragEnd={() => setDragging(null)}
+                    aria-hidden="true"
+                    title={t('drag')}
+                  >
+                    <GripVertical size={14} />
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    disabled={i === 0}
+                    onClick={() => set('steps', moveStep(draft.steps, i, i - 1))}
+                    aria-label={t('moveUp', { n: i + 1 })}
+                    data-testid={`skill-step-up-${i}`}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    disabled={i === draft.steps.length - 1}
+                    onClick={() => set('steps', moveStep(draft.steps, i, i + 1))}
+                    aria-label={t('moveDown', { n: i + 1 })}
+                    data-testid={`skill-step-down-${i}`}
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    onClick={() =>
+                      set(
+                        'steps',
+                        draft.steps.filter((_, j) => j !== i),
+                      )
+                    }
+                    aria-label={t('removeStep', { n: i + 1 })}
+                    data-testid={`skill-step-remove-${i}`}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ol>
+          <p className={styles.addStep}>
+            <span>{t('addStep')}</span>
+            {STEP_KINDS.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                className={styles.add}
+                disabled={draft.steps.length >= SKILL_LIMITS.steps}
+                onClick={() => set('steps', [...draft.steps, newStep(kind, newId())])}
+                data-testid={`skill-add-step-${kind}`}
+              >
+                {t(`kinds.${kind}`)}
+              </button>
+            ))}
+          </p>
+        </section>
+      ) : null}
 
       <section className={styles.card} aria-labelledby="skill-rules">
         <h2 className={styles.eyebrow} id="skill-rules">

@@ -154,3 +154,16 @@ export function bodyOf(draft: SkillDraft) {
   };
 }
 export type SkillBody = ReturnType<typeof bodyOf>;
+
+/**
+ * The flow editor's Details (item B): every field but the steps. Once a skill
+ * has a flow the route keeps its steps for runs already on them; they are
+ * never sent from here.
+ */
+export function detailsOf(draft: SkillDraft): Omit<SkillBody, 'steps'> {
+  const { steps: _steps, ...rest } = bodyOf(draft);
+  return rest;
+}
+
+export const detailProblems = (draft: SkillDraft): DraftProblem[] =>
+  draftProblems(draft).filter((p) => !p.field.startsWith('steps'));
