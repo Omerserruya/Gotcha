@@ -426,24 +426,48 @@ describe("★ the flow editor (phase 1)", () => {
     expect(H.db.businessSkill.find((s) => s.id === id).graph ?? null).toBeNull();
   });
 
-  it("★ saving a flow bumps the version, records where it took effect, keeps the linear steps; errors refuse the save", async () => {
+  it("★ saving a flow bumps the version, records where it took effect, keeps the linear steps; problems save as a draft, only switching on is refused", async () => {
     const id = (await request(app).post("/api/business-skills").send(skillBody())).body.data.id;
     const steps = H.db.businessSkill.find((s) => s.id === id).steps;
-    const refused = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }) });
-    expect(refused.status).toBe(422);
-    expect(refused.body.code).toBe("INVALID_SKILL");
-    expect(refused.body.errors.map((e: any) => e.code)).toContain("exit_unconnected");
-    const r = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow(), steps: [{ kind: "message", title: "ignored" }] });
+    // Shape corruption (no start) refuses every save.
+    const corrupt = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ nodes: flow().nodes.slice(1), edges: [] }) });
+    expect(corrupt.status).toBe(422);
+    expect(corrupt.body.errors.map((e: any) => e.code)).toContain("start_missing");
+    // A flow with problems SAVES as a draft (Omer's spec point 4), with the problems in the answer.
+    const r = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }), steps: [{ kind: "message", title: "ignored" }] });
     expect(r.status).toBe(200);
-    expect(r.body.data.version).toBe(2);
+    expect(r.body.data).toMatchObject({ version: 2, status: "draft" });
+    expect(r.body.data.check.errors.map((e: any) => e.code)).toContain("exit_unconnected");
     const row = H.db.businessSkill.find((s) => s.id === id);
     expect(row.graph.sinceVersion).toBe(2);
     expect(row.steps).toEqual(steps); // the version a run opened before the flow finishes on
-    const again = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow() });
-    expect(again.body.data.version).toBe(3);
+    // Switching it on while the saved flow has errors is refused, with them; the same save with the flow refused too.
+    const on = await request(app).put(`/api/business-skills/${id}`).send({ status: "active" });
+    expect(on.status).toBe(422);
+    expect(on.body).toMatchObject({ code: "INVALID_SKILL", field: "status" });
+    expect(on.body.errors.map((e: any) => e.code)).toContain("exit_unconnected");
+    expect((await request(app).put(`/api/business-skills/${id}`).send({ status: "active", graph: flow({ edges: [] }) })).status).toBe(422);
+    // Fixed: saves and switches on; warnings never block.
+    // The not-found exit unwired (and the hand-over unreachable): warnings only.
+    const warned = flow({ edges: flow().edges.filter((e: any) => e.sourceHandle !== "not_found") });
+    const fixed = await request(app).put(`/api/business-skills/${id}`).send({ status: "active", graph: warned });
+    expect(fixed.status).toBe(200);
+    expect(fixed.body.data).toMatchObject({ version: 3, status: "active" });
+    expect(fixed.body.data.check.errors).toEqual([]);
+    expect(fixed.body.data.check.warnings.map((w: any) => w.code)).toEqual(expect.arrayContaining(["exit_unconnected", "unreachable_node"]));
     expect(H.db.businessSkill.find((s) => s.id === id).graph.sinceVersion).toBe(2);
+    // An active skill saved with a broken flow becomes a draft (it stops being used), never refused.
+    const broke = await request(app).put(`/api/business-skills/${id}`).send({ graph: flow({ edges: [] }) });
+    expect(broke.status).toBe(200);
+    expect(broke.body.data.status).toBe("draft");
     expect((await request(app).get(`/api/business-skills/${id}`)).body.data.converted).toBe(false);
     expect((await request(app).put(`/api/business-skills/${id}`).send({ graph: null })).status).toBe(422);
+    // Creating a skill switched on with a broken flow is refused; created as a draft it saves.
+    const created = await request(app).post("/api/business-skills").send(skillBody({ status: "active", graph: flow({ edges: [] }) }));
+    expect(created.status).toBe(422);
+    const draft = await request(app).post("/api/business-skills").send(skillBody({ graph: flow({ edges: [] }) }));
+    expect(draft.status).toBe(201);
+    expect(draft.body.data.status).toBe("draft");
   });
 
   it("★ runs: a run on the current flow gets node states from real tool rows; a linear run gets nodes: null", async () => {

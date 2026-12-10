@@ -53,14 +53,16 @@ export function exitsOf(node: Pick<GraphNode, "type" | "data">): string[] {
 export const isTerminal = (t: GraphNodeType) => t === "handover" || t === "end";
 
 /** Clean one node's data to its type's shape. Unknown fields are dropped. */
-function cleanData(type: GraphNodeType, d: any): Record<string, any> {
+function cleanData(type: GraphNodeType, d: any, nodeId = "n"): Record<string, any> {
   const x = d && typeof d === "object" ? d : {};
   switch (type) {
     case "intent": {
       const integration = typeof x.integration === "string" && SLUG_RE.test(x.integration) ? x.integration : null;
       const seen = new Set<string>();
       const extract = (Array.isArray(x.extract) ? x.extract : [])
-        .map((e: any) => ({ key: keyOf(e?.key ?? e?.label), label: str(e?.label, 120) }))
+        // A label in Hebrew (or any script) has no latin key of its own (2026-12-11, Frontend): the key is the one
+        // sent, else the label's, else one made from the step's id and position, so the field is never dropped.
+        .map((e: any, i: number) => ({ key: keyOf(e?.key) || keyOf(e?.label) || `${keyOf(nodeId) || "n"}_f${i + 1}`.slice(0, 60), label: str(e?.label, 120) }))
         .filter((e: any) => e.key && !seen.has(e.key) && seen.add(e.key))
         .map((e: any) => ({ key: e.key, label: e.label || e.key }))
         .slice(0, SKILL_GRAPH_LIMITS.extract);
@@ -106,7 +108,7 @@ export function normalizeSkillGraph(raw: unknown): { graph: SkillGraph | null; i
     if (ids.has(id)) { issues.push({ severity: "error", code: "node_duplicate", nodeId: id, message: "Two steps share one id." }); continue; }
     ids.add(id);
     const px = Number(n?.position?.x), py = Number(n?.position?.y);
-    nodes.push({ id, type, position: { x: Number.isFinite(px) ? px : 0, y: Number.isFinite(py) ? py : 0 }, data: cleanData(type, n?.data) });
+    nodes.push({ id, type, position: { x: Number.isFinite(px) ? px : 0, y: Number.isFinite(py) ? py : 0 }, data: cleanData(type, n?.data, id) });
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const edges: GraphEdge[] = [];
@@ -284,17 +286,22 @@ function compileNodes(graph: SkillGraph): CompiledStep[] {
     }
   };
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  // Each field key with its label, so the model reads "{{מספר הזמנה}}", never a bare "{{f1}}" (2026-12-11, Frontend).
+  const labels = new Map<string, string>();
+  for (const x of graph.nodes) if (x.type === "intent") for (const e of x.data.extract ?? []) if (e?.key && e?.label) labels.set(e.key, e.label);
+  const named = (text: unknown) => String(text ?? "").replace(CHIP, (m, k: string) => (labels.has(k) ? `{{${labels.get(k)}}}` : m));
+  const labelOf = (k: string) => labels.get(k) ?? k;
   return order.map((n) => {
     const lines: string[] = [];
     if (n.type === "intent") {
-      if (n.data.instruction) lines.push(n.data.instruction);
+      if (n.data.instruction) lines.push(named(n.data.instruction));
       if ((n.data.extract ?? []).length) lines.push(`Find: ${n.data.extract.map((e: any) => e.label).join(", ")}.`);
     }
     if (n.type === "ask_customer") {
-      lines.push(`Ask: ${n.data.question}`);
-      if ((n.data.fills ?? []).length) lines.push(`It gives: ${n.data.fills.join(", ")}.`);
+      lines.push(`Ask: ${named(n.data.question)}`);
+      if ((n.data.fills ?? []).length) lines.push(`It gives: ${n.data.fills.map(labelOf).join(", ")}.`);
     }
-    if (n.type === "message") lines.push(`Message (fill each {{field}} from what you found): ${n.data.text}`);
+    if (n.type === "message") lines.push(`Message (fill each {{field}} from what you found): ${named(n.data.text)}`);
     if (n.type === "handover" && n.data.note) lines.push(`For the person: ${n.data.note}`);
     const next: string[] = [];
     for (const h of exitsOf(n)) {
@@ -302,14 +309,14 @@ function compileNodes(graph: SkillGraph): CompiledStep[] {
       const t = e ? byId.get(e.target) : undefined;
       const cond = h.startsWith("cond:") ? (n.data.conditions ?? []).find((c: any) => `cond:${c.id}` === h)?.text : null;
       const when = cond ? `If ${cond}` : EXIT_WORDS[h] ?? h;
-      if (t && index.has(t.id)) { next.push(t.id); lines.push(`${when}: go to step ${index.get(t.id)} (${titleOf(t)}).`); }
+      if (t && index.has(t.id)) { next.push(t.id); lines.push(`${when}: go to step ${index.get(t.id)} (${named(titleOf(t))}).`); }
       else if (exitsOf(n).length > 1 || h !== "next") lines.push(`${when}: hand over to a person.`);
     }
     const kind = n.type === "intent" ? "find" : n.type === "ask_customer" ? "message" : n.type;
     return {
       id: n.id,
       kind: kind === "end" ? "message" : kind,
-      title: titleOf(n),
+      title: named(titleOf(n)),
       guidance: lines.join(" "),
       tools: n.type === "intent" && n.data.integration ? [`${n.data.integration}.*`] : [],
       approvalOverAmount: n.type === "approval" ? n.data.overAmount ?? null : null,
