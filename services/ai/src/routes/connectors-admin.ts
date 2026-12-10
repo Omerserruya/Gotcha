@@ -1511,17 +1511,26 @@ router.get(
     // SINGLE-USE state. `flow` and the initiating user ride INSIDE the signed
     // token (never a browser-supplied return URL), and the jti is consumed on
     // callback so a captured state cannot be replayed within its TTL.
+    // PKCE (S256), same as Airtable: Monday's new OAuth flow refuses an authorize without
+    // code_challenge ("code_challenge is required", 2026-12-10). The verifier rides inside the
+    // signed single-use state, and the callback sends it with the token exchange.
+    const verifier = base64url(crypto.randomBytes(48));
+    const challenge = base64url(crypto.createHash("sha256").update(verifier).digest());
     const { state } = mintOAuthState({
       tenantId: req.tenantId!,
       provider: "monday",
       userId: (req as any).user?.userId ?? (req as any).userId,
       flow: parseFlow(req.query.flow),
+      v: verifier,
     });
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirect,
+      response_type: "code",
       state,
       scope: "boards:read boards:write updates:write",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
       // An app that is not listed on the Monday marketplace is installed on the merchant's account as
       // part of the authorize (an account admin approves it), instead of failing there (2026-12-10).
       force_install_if_needed: "true",
@@ -1536,7 +1545,7 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
     if (await redirectIfProviderDenied(req, res, "monday", "missing_code_or_state")) return;
     const { code, state } = req.query;
     if (!code || !state) { rejectCallback(res, "monday", "callback_error"); return; }
-    const consumed = await consumeOAuthState<{ tenantId: string; flow?: string }>(state as string, "monday");
+    const consumed = await consumeOAuthState<{ tenantId: string; flow?: string; v?: string }>(state as string, "monday");
     if (!consumed.ok) {
       // Replay and forgery are reported identically to the browser; the reason
       // is distinguishable only in our logs.
@@ -1558,6 +1567,7 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
         client_secret: clientSecret,
         redirect_uri: redirect,
         code: String(code),
+        ...(payload.v ? { code_verifier: String(payload.v) } : {}),
       }).toString(),
     });
     if (!tokenRes.ok) { oauthFail(res, "monday", flow, 400, "token_exchange_failed"); return; }
