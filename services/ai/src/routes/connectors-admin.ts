@@ -53,8 +53,8 @@ import {
 } from "@chatcenter/shared";
 import { isRedesignSystemsFlow, redesignSystemsPath } from "../services/redesign-return";
 import { airtableListBases, airtableListTables, airtableListFields, airtableCreateField } from "../services/connectors/airtable.adapter";
-import { mondayListBoards } from "../services/connectors/monday.adapter";
-import { loadConnection, refreshCapabilityState, getAdapter } from "../services/connectors/integration-framework";
+import { mondayListBoards, mondayAuthToken, mondayTokenRequest } from "../services/connectors/monday.adapter";
+import { loadConnection, refreshCapabilityState, getAdapter, withFreshCredentials } from "../services/connectors/integration-framework";
 import { reconcileAgentToolPermissions } from "../services/tool-permission-reconcile.service";
 import {
   SHOPIFY_OAUTH_SCOPES,
@@ -1558,20 +1558,23 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
     const clientId = process.env.MONDAY_CLIENT_ID!;
     const clientSecret = process.env.MONDAY_CLIENT_SECRET!;
     const redirect = process.env.MONDAY_REDIRECT_URI!;
-    const tokenRes = await fetch("https://auth.monday.com/oauth2/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
+    // OAuth 2.1 (Monday's "New OAuth flow", 2026-12-11): JSON to oauth_ms/oauth/token with the PKCE verifier.
+    // The code is single-use even when the exchange fails, so a refusal is logged with Monday's reason.
+    let j: any;
+    try {
+      j = await mondayTokenRequest({
         grant_type: "authorization_code",
         client_id: clientId,
         client_secret: clientSecret,
         redirect_uri: redirect,
         code: String(code),
         ...(payload.v ? { code_verifier: String(payload.v) } : {}),
-      }).toString(),
-    });
-    if (!tokenRes.ok) { oauthFail(res, "monday", flow, 400, "token_exchange_failed"); return; }
-    const j: any = await tokenRes.json();
+      });
+    } catch (e: any) {
+      console.warn(`[monday oauth] token exchange refused: ${String(e?.message || "").slice(0, 240)}`);
+      oauthFail(res, "monday", flow, 400, "token_exchange_failed", String(e?.message || "monday_token_failed").slice(0, 240));
+      return;
+    }
     const cat = await findCatalog("monday");
     if (!cat) { oauthFail(res, "monday", flow, 500, "catalog_missing", "monday_catalog_missing"); return; }
 
@@ -1580,7 +1583,7 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
     // tile claims success and every tool call fails later.
     const probe = await fetch("https://api.monday.com/v2", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: j.access_token },
+      headers: { "Content-Type": "application/json", Authorization: j.refresh_token ? `Bearer ${j.access_token}` : j.access_token },
       body: JSON.stringify({ query: "query { me { id } }" }),
     }).catch(() => null);
     const probeJson: any = probe && probe.ok ? await probe.json().catch(() => null) : null;
@@ -1620,8 +1623,9 @@ router.get(
       if (!ti || ti.status !== "CONNECTED") { res.status(400).json({ error: "not_connected" }); return; }
       const { decryptCredentials } = await import("@chatcenter/shared");
       const creds = typeof ti.credentials === "string" ? decryptCredentials(ti.credentials) : (ti.credentials || {});
-      // An OAuth token, or a personal API token saved as apiKey.
-      const boards = await mondayListBoards(creds.accessToken || creds.apiKey);
+      // An OAuth token (renewed first when it expires), or a personal API token saved as apiKey.
+      const boards = await withFreshCredentials({ tenantIntegrationId: ti.id, credentials: creds, status: ti.status }, "monday",
+        (c) => mondayListBoards(mondayAuthToken(c) || ""));
       res.json({ data: boards });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || "monday_meta_failed" });

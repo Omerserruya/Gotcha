@@ -137,9 +137,26 @@ describe("success lands on the redesigned studio", () => {
 
   it("monday validation failure → error=validation_failed, without connected=1", async () => {
     vi.stubGlobal("fetch", vi.fn(async (u: string) =>
-      String(u).includes("oauth2/token") ? tokenOk : { ok: true, json: async () => ({ data: {} }) }));
+      String(u).includes("oauth/token") ? tokenOk : { ok: true, json: async () => ({ data: {} }) }));
     const res = await callback("monday", { code: "c", state: stateFor("monday", "redesign_studio") });
     expect(res.headers.location).toBe("https://app.gotcha.co.il/studio/capabilities?system=monday&error=validation_failed");
+  });
+
+  it("monday OAuth 2.1: JSON to oauth_ms/oauth/token with the PKCE verifier, probe as Bearer", async () => {
+    const calls: Array<{ u: string; init: any }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (u: string, init: any) => {
+      calls.push({ u: String(u), init });
+      return String(u).includes("oauth/token")
+        ? { ok: true, json: async () => ({ access_token: "at", refresh_token: "rt", expires_in: 86400, scope: "boards:read" }) }
+        : { ok: true, json: async () => ({ data: { me: { id: "1" } } }) };
+    }));
+    const state = mintOAuthState({ tenantId: "tenant-A", provider: "monday", flow: "redesign_studio", userId: "user-1", v: "ver-123" } as any).state;
+    const res = await callback("monday", { code: "c", state });
+    expect(res.headers.location).toBe("https://app.gotcha.co.il/studio/capabilities?system=monday&connected=1");
+    expect(calls[0].u).toBe("https://auth.monday.com/oauth_ms/oauth/token");
+    const body = JSON.parse(calls[0].init.body);
+    expect(body).toMatchObject({ grant_type: "authorization_code", code: "c", code_verifier: "ver-123" });
+    expect(calls[1].init.headers.Authorization).toBe("Bearer at");
   });
 
   it("the other flows still land where they did", async () => {

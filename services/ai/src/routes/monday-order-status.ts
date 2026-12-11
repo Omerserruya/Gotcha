@@ -26,7 +26,8 @@ import {
   decryptCredentials,
 } from "@chatcenter/shared";
 import { findCatalog } from "../services/connector-connection.service";
-import { mondayGql } from "../services/connectors/monday.adapter";
+import { mondayGql, mondayAuthToken } from "../services/connectors/monday.adapter";
+import { withFreshCredentials } from "../services/connectors/integration-framework";
 import {
   boardColumns,
   fromApiConfig,
@@ -57,8 +58,9 @@ async function mondayConnection(tenantId: string): Promise<Conn | null> {
   let token: string | null = null;
   try {
     const creds: any = typeof ti.credentials === "string" ? decryptCredentials(ti.credentials) : ti.credentials || {};
-    // An OAuth token, or a personal API token saved as apiKey.
-    token = creds.accessToken || creds.apiKey || null;
+    // An OAuth token (renewed first when it expires, 2026-12-11), or a personal API token saved as apiKey.
+    const fresh = await withFreshCredentials({ tenantIntegrationId: ti.id, credentials: creds, status: String(ti.status) }, "monday", async (c) => c);
+    token = mondayAuthToken(fresh);
   } catch { token = null; }
   return { id: ti.id, status: String(ti.status), config: (ti.config && typeof ti.config === "object" ? ti.config : {}) as Record<string, any>, token };
 }

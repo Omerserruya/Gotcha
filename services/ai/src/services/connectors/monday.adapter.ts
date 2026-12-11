@@ -1,8 +1,10 @@
 /**
  * Monday.com adapter - production-grade.
  *
- * Auth: Monday OAuth (Authorization Code grant). Tokens last 1 year so we
- * mostly don't refresh - but if `refreshToken` is present we honor it.
+ * Auth: Monday OAuth 2.1 (Authorization Code + PKCE, 2026-12-11). The access
+ * token expires (about a day) and comes with a rotating, single-use refresh
+ * token; the framework refreshes it before use. Older OAuth 2.0 connections
+ * carry a non-expiring token and no refresh token, and keep working as is.
  * A personal API token works too (POST /connectors/monday/connect with
  * credentials.accessToken, or apiKey): Monday takes either as Authorization.
  *
@@ -33,7 +35,34 @@ import { lookupOrderStatus, orderStatusConfigOf } from "./monday-order-status";
 import { resolveRequesterIdentity } from "./customer-access-guard";
 
 const MONDAY_GQL = "https://api.monday.com/v2";
-const MONDAY_TOKEN = "https://auth.monday.com/oauth2/token";
+/** OAuth 2.1 token endpoint: the code exchange and the refresh grant. The OAuth 2.0 one (oauth2/token) refuses 2.1 codes. */
+export const MONDAY_TOKEN = "https://auth.monday.com/oauth_ms/oauth/token";
+
+/**
+ * The Authorization value for stored credentials. An OAuth 2.1 token (it has a refresh token) is sent as Bearer, as
+ * Monday documents; a personal API token or an OAuth 2.0 token is sent bare, as it always was.
+ */
+export function mondayAuthToken(creds: Record<string, any> | null | undefined): string | null {
+  const t = creds?.accessToken || creds?.apiKey || creds?.token || null;
+  if (!t || typeof t !== "string") return null;
+  return creds?.refreshToken && creds?.accessToken === t ? `Bearer ${t}` : t;
+}
+
+/** The token request Monday expects (JSON). A refusal keeps Monday's own reason, never a token. */
+export async function mondayTokenRequest(body: Record<string, string>): Promise<any> {
+  const res = await fetch(MONDAY_TOKEN, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let reason = "";
+    try { const j = JSON.parse(text); reason = [j.error, j.error_description].filter(Boolean).join(": "); } catch { /* not JSON */ }
+    throw new Error(`monday_token_${res.status}${reason ? `: ${String(reason).slice(0, 200)}` : ""}`);
+  }
+  return res.json();
+}
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -350,18 +379,12 @@ const MondayAdapter: ProviderAdapter = {
     const clientSecret = process.env.MONDAY_CLIENT_SECRET;
     if (!clientId || !clientSecret) throw new Error("MONDAY_CLIENT_ID/SECRET not configured");
     if (!creds.refreshToken) throw new Error("no_refresh_token");
-    const res = await fetch(MONDAY_TOKEN, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: creds.refreshToken,
-      }).toString(),
+    const j: any = await mondayTokenRequest({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: creds.refreshToken,
     });
-    if (!res.ok) throw new Error(`monday_refresh_${res.status}`);
-    const j: any = await res.json();
     return {
       accessToken: j.access_token,
       refreshToken: j.refresh_token || creds.refreshToken,
@@ -375,8 +398,8 @@ const MondayAdapter: ProviderAdapter = {
    * personal token is a 400/422, never a CONNECTED that fails on the first customer. The token is never logged.
    */
   async validate({ credentials }) {
-    const token = credentials?.accessToken || credentials?.apiKey || credentials?.token;
-    if (!token || typeof token !== "string") return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
+    const token = mondayAuthToken(credentials);
+    if (!token) return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
     try {
       const r: any = await mondayGql(token, "query { me { id } }");
       return r?.data?.me?.id ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
@@ -390,7 +413,7 @@ const MondayAdapter: ProviderAdapter = {
 
   async execute({ ctx, toolName, args, credentials, config }) {
     // An OAuth token, or a personal API token saved as apiKey.
-    const token = credentials.accessToken || credentials.apiKey;
+    const token = mondayAuthToken(credentials);
     if (!token) throw new Error("no_access_token");
     const defaultBoardId = config.defaultBoardId || config.boardId;
     const boardId = args.board_id || defaultBoardId;
