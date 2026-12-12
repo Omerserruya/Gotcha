@@ -1584,10 +1584,11 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
     const probe = await fetch("https://api.monday.com/v2", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: j.refresh_token ? `Bearer ${j.access_token}` : j.access_token },
-      body: JSON.stringify({ query: "query { me { id } }" }),
+      // boards, not me: an OAuth 2.1 token needs a scope we do not ask for to read `me` (dev 12.12); boards:read is ours.
+      body: JSON.stringify({ query: "query { boards(limit: 1) { id } }" }),
     }).catch(() => null);
     const probeJson: any = probe && probe.ok ? await probe.json().catch(() => null) : null;
-    const verified = !!probeJson?.data?.me?.id;
+    const verified = Array.isArray(probeJson?.data?.boards) && !probeJson?.errors?.length;
 
     await upsertConnection({
       tenantId: payload.tenantId,
@@ -1602,7 +1603,7 @@ router.get("/connectors/monday/oauth/callback", async (req: Request, res: Respon
         expiresAt: j.expires_in ? new Date(Date.now() + Number(j.expires_in) * 1000).toISOString() : undefined,
         scope: j.scope,
       }),
-      ...(verified ? {} : { lastError: "monday_validation_failed: token accepted but api.monday.com/v2 me{} query did not return an account" }),
+      ...(verified ? {} : { lastError: "monday_validation_failed: token accepted but api.monday.com/v2 boards query did not answer" }),
     });
     res.redirect(postOAuthRedirect("monday", payload.flow, verified ? {} : { error: "validation_failed" }));
   } catch (err: any) {

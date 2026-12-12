@@ -132,7 +132,7 @@ describe("the tool and the token", () => {
     const logs: string[] = [];
     const spies = (["log", "warn", "error", "info"] as const).map((k) => vi.spyOn(console, k).mockImplementation((...a: any[]) => { logs.push(a.join(" ")); }));
     const reply = (status: number, body: any) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })));
-    reply(200, { data: { me: { id: "42" } } });
+    reply(200, { data: { boards: [{ id: "42" }] } });
     expect(await MondayAdapter.validate!({ ctx: {} as any, credentials: { accessToken: "SECRET-TOKEN" }, config: {} })).toEqual({ ok: true });
     reply(401, { error_message: "Not Authenticated" });
     expect(await MondayAdapter.validate!({ ctx: {} as any, credentials: { apiKey: "SECRET-TOKEN" }, config: {} })).toMatchObject({ ok: false, code: "CREDENTIALS_INVALID" });

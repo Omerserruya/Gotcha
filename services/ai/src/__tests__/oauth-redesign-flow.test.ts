@@ -148,7 +148,7 @@ describe("success lands on the redesigned studio", () => {
       calls.push({ u: String(u), init });
       return String(u).includes("oauth/token")
         ? { ok: true, json: async () => ({ access_token: "at", refresh_token: "rt", expires_in: 86400, scope: "boards:read" }) }
-        : { ok: true, json: async () => ({ data: { me: { id: "1" } } }) };
+        : { ok: true, json: async () => ({ data: { boards: [{ id: "1" }] } }) };
     }));
     const state = mintOAuthState({ tenantId: "tenant-A", provider: "monday", flow: "redesign_studio", userId: "user-1", v: "ver-123" } as any).state;
     const res = await callback("monday", { code: "c", state });

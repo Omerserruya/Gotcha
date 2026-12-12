@@ -394,15 +394,16 @@ const MondayAdapter: ProviderAdapter = {
   },
 
   /**
-   * The token is real (2026-12-09): one `me` query. Both connect routes ask this before storing anything, so a wrong
+   * The token is real (2026-12-09): one boards query. Both connect routes ask this before storing anything, so a wrong
    * personal token is a 400/422, never a CONNECTED that fails on the first customer. The token is never logged.
    */
   async validate({ credentials }) {
     const token = mondayAuthToken(credentials);
     if (!token) return { ok: false, code: "CREDENTIALS_MISSING", error: "No Monday API token was given." };
     try {
-      const r: any = await mondayGql(token, "query { me { id } }");
-      return r?.data?.me?.id ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
+      // boards, not me: an OAuth 2.1 token reads `me` only with a scope we do not ask for (dev 12.12).
+      const r: any = await mondayGql(token, "query { boards(limit: 1) { id } }");
+      return Array.isArray(r?.data?.boards) ? { ok: true } : { ok: false, code: "CREDENTIALS_INVALID", error: "Monday did not accept the token." };
     } catch (err: any) {
       const m = String(err?.message ?? "");
       return /monday_(401|403)|unauthori[sz]ed|not authenticated|invalid.*token/i.test(m)
