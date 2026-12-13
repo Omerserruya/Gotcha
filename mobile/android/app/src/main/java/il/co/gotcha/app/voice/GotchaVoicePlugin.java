@@ -221,7 +221,12 @@ public class GotchaVoicePlugin extends Plugin {
         if (intent == null || intent.getAction() == null) return;
         String sid = intent.getStringExtra(Ringer.EXTRA_CALL_SID);
         if (sid == null || sid.isEmpty()) return;
-        if (Ringer.ACTION_ANSWER.equals(intent.getAction())) VoiceCalls.accept(context, sid);
+        // Without the microphone the call would connect silent: the app opens on
+        // the ring instead, and the page's Answer asks for it (accept above).
+        boolean microphone =
+            androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (Ringer.ACTION_ANSWER.equals(intent.getAction()) && microphone) VoiceCalls.accept(context, sid);
         // ACTION_RINGING only opens the app: the page shows Answer and Decline (state()).
     }
 
