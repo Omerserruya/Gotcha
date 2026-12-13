@@ -34,6 +34,7 @@ import { createHealthRouter } from "./routes/health";
 import { createMetricsRouter } from "./routes/metrics";
 import { createLiveRouter } from "./routes/live";
 import { createTwilioTokenRouter } from "./routes/twilio-token";
+import { createMobileDevicesRouter } from "./routes/mobile-devices";
 import { createTwilioTwimlRouter } from "./routes/twilio-twiml";
 import { createVoiceTerminateRouter } from "./routes/voice-terminate";
 import { createVoiceAddParticipantRouter } from "./routes/voice-add-participant";
@@ -262,6 +263,11 @@ export function createApp(overrides?: Partial<AppDeps>): BuiltApp {
 
   app.use("/api/voice-copilot/live", createLiveRouter({ redis: deps.redis, logger: deps.logger }));
   app.use("/api/voice-copilot/token", createTwilioTokenRouter({ resolveProvider: deps.resolveVoiceProvider, logger: deps.logger }));
+  app.use("/api/voice-copilot/mobile", createMobileDevicesRouter({
+    resolveProvider: deps.resolveVoiceProvider,
+    redis: deps.redis,
+    logger: deps.logger,
+  }));
   // Every URL below is handed to Twilio, so all three routers get the VOICE
   // origin, never the application one. resolveVoicePublicUrl throws in
   // production when VOICE_PUBLIC_URL is unset - the service refuses to boot

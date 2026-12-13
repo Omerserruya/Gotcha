@@ -12,6 +12,7 @@
 
 export type VoiceProviderSlug = "twilio";
 export type VoiceAuthType = "BYO";
+export type MobilePlatform = "ios" | "android";
 
 export interface ClientAccessToken {
   /** Provider-issued JWT for the browser SDK. */
@@ -71,11 +72,23 @@ export interface VoiceProvider {
   /** Configured outbound caller ID, or null if not configured. */
   readonly callerId: string | null;
 
-  /** Mint a short-lived voice access token for the agent's browser SDK. */
+  /**
+   * Mint a short-lived voice access token for the agent's client SDK.
+   * `pushCredentialSid` set = a mobile-app token: incoming calls allowed and
+   * delivered by push through that credential. Unset = the browser token,
+   * outgoing only (unchanged).
+   */
   mintClientAccessToken(input: {
     agentIdentity: string;
     ttlSeconds?: number;
+    pushCredentialSid?: string;
   }): ClientAccessToken;
+
+  /**
+   * The line's Twilio Push Credential sid for a mobile platform, or null
+   * when the line has none (the app on that platform cannot ring).
+   */
+  pushCredentialSidFor(platform: MobilePlatform): string | null;
 
   /** Validate a provider-signed inbound HTTP or WS request. */
   validateInboundSignature(input: ValidateInboundSignatureInput): boolean;
