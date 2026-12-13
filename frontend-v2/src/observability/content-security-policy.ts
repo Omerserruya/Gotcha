@@ -137,6 +137,13 @@ export function buildContentSecurityPolicy(options: {
           "'self'",
           ...realtimeOrigins,
           ...(isDevelopment ? ['ws:'] : []),
+          /*
+           * The browser phone (13.12): Twilio's Voice SDK signals over wss to its edges
+           * (voice-js.<edge>.twilio.com) and reports call quality to eventgw.twilio.com. The
+           * call's audio is WebRTC, which CSP does not govern.
+           */
+          'https://*.twilio.com',
+          'wss://*.twilio.com',
           // Meta's SDK talks to facebook.com during FB.login on the signup surface.
           ...(metaSignupSurface
             ? ['https://www.facebook.com', 'https://web.facebook.com']

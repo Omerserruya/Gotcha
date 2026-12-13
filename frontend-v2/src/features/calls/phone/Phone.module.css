@@ -1,0 +1,92 @@
+@layer features {
+  /*
+   * The browser phone's bar: a dark card at the foot of every screen while a
+   * call lasts, so moving to the inbox mid-call never loses mute or hang up.
+   */
+  .bar {
+    position: fixed;
+    inset-block-end: var(--space-16);
+    inset-inline-end: var(--space-16);
+    z-index: var(--z-toast);
+    display: flex;
+    align-items: center;
+    gap: var(--space-16);
+    max-inline-size: min(460px, calc(100vw - 2 * var(--space-16)));
+    padding: var(--space-12) var(--space-14);
+    border: var(--border-width-thin) solid var(--frame-line);
+    border-radius: var(--radius-card);
+    background-color: var(--frame-raised);
+    color: var(--frame-text);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+  }
+
+  .who {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-inline-size: 0;
+  }
+
+  .name {
+    overflow: hidden;
+    font-size: var(--font-size-body-sm);
+    font-weight: var(--font-weight-semibold);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .number {
+    font-size: var(--font-size-caption);
+    color: var(--frame-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status {
+    font-size: var(--font-size-caption);
+    color: var(--frame-text-body);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bar[data-phase='failed'] .status {
+    color: var(--intent-urgent-surface);
+  }
+
+  .controls {
+    display: flex;
+    flex-shrink: 0;
+    gap: var(--space-8);
+  }
+
+  .control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    padding: var(--space-8) var(--space-12);
+    border: var(--border-width-thin) solid var(--frame-line);
+    border-radius: 10px;
+    background-color: var(--frame-chip);
+    font: inherit;
+    font-size: var(--font-size-caption);
+    color: var(--frame-text);
+    cursor: pointer;
+  }
+
+  .control[aria-pressed='true'] {
+    background-color: var(--frame-selected);
+  }
+
+  .control:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .control:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .hangup {
+    border-color: var(--intent-urgent-edge);
+    background-color: var(--intent-urgent-text);
+  }
+}

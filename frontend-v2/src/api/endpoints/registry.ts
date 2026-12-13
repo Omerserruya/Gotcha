@@ -609,6 +609,13 @@ export const memberEndpoints = {
   loginStatus: () => endpoint('/api/permissions/users/login-status'),
   assignRole: (userId: string, roleId: string) =>
     endpoint('/api/permissions/users/{userId}/roles/{roleId}', { userId, roleId }),
+  /**
+   * PATCH `{ phoneNumber }` - a member's own mobile, which a phone line's
+   * forward and agent-first modes ring (auth agents.ts). ⚠ The route finds
+   * the person with `role: "AGENT"` only: an Owner's phone is 404 here and is
+   * set by that person, on `securityEndpoints.me()`.
+   */
+  update: (id: string) => endpoint('/api/agents/{id}', { id }),
 } as const;
 
 /**
@@ -1006,6 +1013,12 @@ export const voiceChannelEndpoints = {
   /** Points one number's webhooks at GOTCHA. Writes at Twilio. */
   activate: (id: string, numberId: string) =>
     endpoint('/api/voice-channels/{id}/numbers/{numberId}/activate', { id, numberId }),
+  /**
+   * The line's call routing (conversation voice-channels.ts): GET → `{ data }`,
+   * PUT the whole routing → `{ data }`. ADMIN. The PUT writes every field and
+   * clamps what it does not accept (ring 5-120, hang-up 10-120 or null).
+   */
+  routing: (id: string) => endpoint('/api/voice-channels/{id}/routing', { id }),
 } as const;
 
 /**
@@ -1600,6 +1613,13 @@ export const callEndpoints = {
   customerHold: (id: string) => endpoint('/api/voice-sessions/{id}/customer-hold', { id }),
   /** Cold transfer: the agent's leg drops; customer and third party stay. */
   agentLeave: (id: string) => endpoint('/api/voice-sessions/{id}/agent-leave', { id }),
+  /**
+   * The browser phone's access token (voice-copilot twilio-token.ts): POST →
+   * BARE `{ token, identity, expiresIn }`. 503 `no_active_voice_channel` or
+   * `twilio_not_configured`. The token goes to this person's browser and
+   * nowhere else: never logged.
+   */
+  phoneToken: () => endpoint('/api/voice-copilot/token'),
 } as const;
 
 /**

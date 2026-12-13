@@ -38,8 +38,14 @@ vi.mock('@/i18n/navigation', () => ({
 /* The call is a real phone call: the action is a spy, and asserted on. */
 const startCall = vi.hoisted(() => vi.fn());
 vi.mock('./actions', () => ({ startCall }));
+/* The browser phone (13.12): a stand-in whose `place` is a spy - no Device, no microphone. */
+const place = vi.hoisted(() => vi.fn());
+vi.mock('./phone/BrowserPhone', () => ({
+  useBrowserPhone: () => ({ state: { phase: 'idle' }, place, hangup: vi.fn(), toggleMute: vi.fn() }),
+}));
 beforeEach(() => {
   startCall.mockReset();
+  place.mockReset();
 });
 
 import {
@@ -146,11 +152,35 @@ describe('★★ the dialer - a live search, and no call placed from here', () =
     expect(screen.getByText('Let GOTCHA call them')).toHaveAttribute('aria-disabled', 'true');
   });
 
-  it('★ a line that dials from the browser: nothing was dialled, and it says so', async () => {
+  it('★★ a line that dials from the browser hands the call to the browser phone (13.12)', async () => {
     startCall.mockResolvedValue({ ok: true, mode: 'IN_PLATFORM' });
+    place.mockResolvedValue({ ok: true });
     await renderDialer({ query: 'dana', results: [dana] });
     await userEvent.click(screen.getByTestId('dialer-call'));
-    expect(await screen.findByTestId('dialer-note')).toHaveTextContent('Nothing was dialled.');
+    // The gate first, then this browser dials the same number, with the person's name for its bar.
+    expect(startCall).toHaveBeenCalledWith('+972524189930', undefined);
+    await vi.waitFor(() => expect(place).toHaveBeenCalledTimes(1));
+    expect(place).toHaveBeenCalledWith('+972524189930', { name: dana.displayName });
+    // The phone's bar tells the call from here: no note under the button.
+    expect(screen.queryByTestId('dialer-note')).toBeNull();
+  });
+
+  it('★ the browser phone could not dial: the button says why, in words', async () => {
+    startCall.mockResolvedValue({ ok: true, mode: 'IN_PLATFORM' });
+    place.mockResolvedValue({ ok: false, reason: 'microphone' });
+    await renderDialer({ query: 'dana', results: [dana] });
+    await userEvent.click(screen.getByTestId('dialer-call'));
+    const note = await screen.findByTestId('dialer-note');
+    expect(note).toHaveTextContent('Calling needs your microphone.');
+    expect(note).toHaveAttribute('data-kind', 'problem');
+  });
+
+  it('AGENT_FIRST never opens the browser phone', async () => {
+    startCall.mockResolvedValue({ ok: true, mode: 'AGENT_FIRST', sessionId: null });
+    await renderDialer({ query: 'dana', results: [dana] });
+    await userEvent.click(screen.getByTestId('dialer-call'));
+    await screen.findByTestId('dialer-note');
+    expect(place).not.toHaveBeenCalled();
   });
 
   it('a refusal is named in words, never a code', async () => {
