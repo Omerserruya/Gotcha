@@ -401,6 +401,75 @@
       "completed": "GOTCHA · בוצע",
       "failed": "GOTCHA · לא עבר",
       "denied": "GOTCHA · נדחה"
+    },
+    "after": {
+      "title": "מה קרה אחרי השיחה",
+      "unread": "לא הצלחנו לקרוא כרגע מה קרה אחרי השיחות.",
+      "live": "בזמן השיחה",
+      "more": "{count, plural, =1 {עוד פעולה אחת} other {עוד # פעולות}}",
+      "fieldsMore": "{fields} ועוד {count}",
+      "stateWithReason": "{state}: {reason}",
+      "summary": {
+        "running": "מסכמים את השיחה…",
+        "failed": "הסיכום נכשל",
+        "empty": "אין סיכום לשיחה הזו"
+      },
+      "kind": {
+        "crm_update": "הליד עודכן",
+        "crm_updateFields": "הליד עודכן: {fields}",
+        "crm_updateCount": "הליד עודכן: {count, plural, =1 {שדה אחד} other {# שדות}}",
+        "note": "נרשמה הערה",
+        "task": "נוצרה משימה",
+        "taskTitled": "נוצרה משימה: {title}",
+        "taskDue": "נוצרה משימה: {title}, עד {date} בשעה {time}",
+        "meeting_scheduled": "נקבעה שיחה",
+        "meeting_scheduledAt": "נקבעה שיחה ליום {date} בשעה {time}",
+        "followup_scheduled": "תוזמנה הודעת המשך",
+        "followup_scheduledAt": "תוזמנה הודעת המשך ליום {date} בשעה {time}",
+        "status_change": "סטטוס הליד עודכן",
+        "status_changeTo": "סטטוס הליד עודכן: {status}",
+        "handover": "השיחה הועברה לצוות"
+      },
+      "intent": {
+        "crm_update": "עדכון הליד",
+        "crm_updateFields": "עדכון הליד: {fields}",
+        "crm_updateCount": "עדכון הליד: {count, plural, =1 {שדה אחד} other {# שדות}}",
+        "note": "רישום הערה",
+        "task": "יצירת משימה",
+        "taskTitled": "יצירת משימה: {title}",
+        "taskDue": "יצירת משימה: {title}, עד {date} בשעה {time}",
+        "meeting_scheduled": "קביעת שיחה",
+        "meeting_scheduledAt": "קביעת שיחה ליום {date} בשעה {time}",
+        "followup_scheduled": "תזמון הודעת המשך",
+        "followup_scheduledAt": "תזמון הודעת המשך ליום {date} בשעה {time}",
+        "status_change": "עדכון סטטוס הליד",
+        "status_changeTo": "עדכון סטטוס הליד: {status}",
+        "handover": "העברה לצוות"
+      },
+      "status": {
+        "running": "בתהליך",
+        "awaiting_approval": "ממתין לאישור",
+        "failed": "נכשל",
+        "denied": "נדחה",
+        "skipped": "לא בוצע"
+      },
+      "reason": {
+        "no_crm_link": "הלקוח לא מקושר ל‑CRM",
+        "no_crm_connected": "אין CRM מחובר",
+        "not_supported_by_crm": "ה‑CRM לא תומך בזה",
+        "already_scheduled": "כבר מתוזמן",
+        "no_contact": "אין פרטי קשר",
+        "no_active_channel": "אין ערוץ פעיל לשליחה",
+        "blocked_by_policy": "נחסם לפי המדיניות שלכם",
+        "already_recorded": "כבר נרשם",
+        "timeout": "לא התקבלה תשובה בזמן",
+        "crm_auth_failed": "צריך לחבר מחדש את ה‑CRM",
+        "rate_limited": "המערכת המחוברת הגבילה את הקצב"
+      },
+      "summaryReason": {
+        "pipeline_failed": "עיבוד השיחה נכשל",
+        "no_summary": "לא נוצר סיכום"
+      }
     }
   },
   "segments": {

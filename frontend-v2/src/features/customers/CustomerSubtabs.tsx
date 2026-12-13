@@ -14,6 +14,13 @@ import {
 } from './CustomerScreen';
 import type { CustomerDetail } from './load-customer';
 import styles from './Customers.module.css';
+import {
+  ACTIVITY_NAMESPACE,
+  AFTER_NAMESPACE,
+  ConversationAfter,
+  type AfterWords,
+} from './ConversationAfter';
+import { loadConversationActions } from './load-conversation-actions';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { UserText } from '@/design-system/primitives/text/UserText';
 
@@ -228,6 +235,20 @@ export async function ConversationsTab({
 
   const day = (iso: string) => shortDate(iso, now, format, t('card.today'));
 
+  /* What happened after each one (13.12). A failed read is one quiet line, never a lost card. */
+  const afterRead = await loadConversationActions(
+    contactId,
+    cards.map((card) => card.id),
+  );
+  const afterOf = (id: string) => (afterRead.kind === 'ok' ? afterRead.byId[id] : undefined);
+  const afterT = await getTranslations(AFTER_NAMESPACE);
+  const activityT = await getTranslations(ACTIVITY_NAMESPACE);
+  const afterWords: AfterWords = {
+    t: (key, values) => afterT(key as never, values as never),
+    activity: (key) => activityT(key as never),
+    format,
+  };
+
   /*
    * ★★ THE TOTAL IS THE PERSON'S, NOT THE PAGE'S. The cards are what one
    * page of events holds - 20 of 70 on the measured customer - and the side
@@ -299,11 +320,21 @@ export async function ConversationsTab({
                     {t('card.conv.openIt')}
                   </Link>
                 </span>
+                <ConversationAfter
+                  conversationId={card.id}
+                  after={afterOf(card.id)}
+                  words={afterWords}
+                />
               </article>
             </li>
           ))}
         </ol>
       )}
+      {afterRead.kind === 'failed' && cards.length > 0 ? (
+        <p className={styles.afterUnread} data-testid="after-unread">
+          {t('card.after.unread')}
+        </p>
+      ) : null}
       {(older !== null && older > 0) || (older === null && mayLoadMore) ? (
         mayLoadMore ? (
           <Link

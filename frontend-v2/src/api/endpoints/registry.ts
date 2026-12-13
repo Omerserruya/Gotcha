@@ -1360,6 +1360,13 @@ export const customerEndpoints = {
   conversations: (contactId: string) =>
     endpoint('/api/identity/{contactId}/conversations', { contactId }),
   /**
+   * What happened after each conversation (13.12): `?conversationIds=a,b`
+   * (at most 50) → `{ data: { [id]: { summary, actions } } }`. Same scope as
+   * `conversations`. See `contracts/conversation-actions.ts`.
+   */
+  conversationActions: (contactId: string) =>
+    endpoint('/api/identity/{contactId}/conversation-actions', { contactId }),
+  /**
    * The written character summary. A **POST**, and it requires a
    * `conversationId` - customer-level intelligence behind a
    * conversation-shaped door, so 04b passes this person's most recent

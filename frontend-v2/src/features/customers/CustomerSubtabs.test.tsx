@@ -6,10 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import plateStyles from '@/design-system/brand/channel-plate.module.css';
 import channels from '@/i18n/messages/en/channels.json';
 import customers from '@/i18n/messages/en/customers.json';
+import inbox from '@/i18n/messages/en/inbox.json';
 
 vi.mock('next-intl/server', () => ({
   getTranslations: async (namespace: 'customers' | 'channels') =>
-    createTranslator({ locale: 'en', messages: { customers, channels }, namespace }),
+    createTranslator({ locale: 'en', messages: { customers, channels, inbox }, namespace }),
   getFormatter: async () => createFormatter({ locale: 'en', timeZone: 'UTC' }),
 }));
 vi.mock('@/i18n/navigation', () => ({
@@ -34,6 +35,20 @@ vi.mock('@/i18n/navigation', () => ({
   ),
 }));
 vi.mock('server-only', () => ({}));
+/* What happened after each conversation (13.12): one read per tab, mocked; a test below sets it. */
+const afterRead = vi.hoisted(() => ({
+  current: { kind: 'ok', byId: {} } as
+    | { kind: 'ok'; byId: Record<string, unknown> }
+    | { kind: 'absent' }
+    | { kind: 'failed' },
+  calls: [] as unknown[][],
+}));
+vi.mock('./load-conversation-actions', () => ({
+  loadConversationActions: async (...args: unknown[]) => {
+    afterRead.calls.push(args);
+    return afterRead.current;
+  },
+}));
 
 import type { TimelineEvent } from '@/api/contracts/customer-detail';
 
@@ -398,5 +413,37 @@ describe('★★ 04c’s side - every block drawn, data or not', () => {
   it('the promise card is drawn on its own too', async () => {
     render(<PromiseCard heading="An open promise" none="No open promises." />);
     expect(screen.getByTestId('promise-card')).toHaveTextContent('An open promise');
+  });
+});
+
+describe('★ what happened after each conversation (13.12)', () => {
+  const two = () =>
+    withEvents([
+      message({ id: 'm1', conversationId: 'c1', createdAt: '2026-12-10T09:00:00Z' }),
+      message({ id: 'm2', conversationId: 'c2', createdAt: '2026-12-11T09:00:00Z' }),
+    ]);
+
+  it('asks once, for the cards it draws', async () => {
+    afterRead.calls.length = 0;
+    afterRead.current = { kind: 'ok', byId: {} };
+    render(await ConversationsTab({ detail: two(), contactId: 'k1', channel: null, more: 0 }));
+    expect(afterRead.calls).toEqual([['k1', ['c2', 'c1']]]);
+    expect(screen.queryByTestId('after-unread')).toBeNull();
+  });
+
+  it('a failed read is one quiet line under the cards, and the cards stay', async () => {
+    afterRead.current = { kind: 'failed' };
+    render(await ConversationsTab({ detail: two(), contactId: 'k1', channel: null, more: 0 }));
+    expect(screen.getByTestId('conversation-c1')).toBeInTheDocument();
+    expect(screen.getByTestId('after-unread')).toHaveTextContent(
+      "We couldn't read what happened after these conversations just now.",
+    );
+  });
+
+  it('a route not deployed yet draws nothing at all', async () => {
+    afterRead.current = { kind: 'absent' };
+    render(await ConversationsTab({ detail: two(), contactId: 'k1', channel: null, more: 0 }));
+    expect(screen.queryByTestId('after-unread')).toBeNull();
+    afterRead.current = { kind: 'ok', byId: {} };
   });
 });
