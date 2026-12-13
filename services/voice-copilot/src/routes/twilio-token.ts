@@ -9,11 +9,20 @@
  * `VoiceProviderResolver`. Tenants without an ACTIVE voice channel get
  * 503; tenants whose channel lacks the API Key/TwiML App credentials
  * needed to mint a token also get 503.
+ *
+ * Body `{ platform?: "ios" | "android" }`. Without a platform the browser
+ * token is minted exactly as before (identity agent_<userId>, outgoing
+ * only). With a platform it is the mobile app's token: identity
+ * mobile_<userId>, and when the line has a Push Credential for that
+ * platform, incoming calls are allowed and delivered by push
+ * (`incoming: true`). `incoming: false` = the app must not register for
+ * incoming calls; outgoing still works.
  */
 import { Router, Request, Response } from "express";
 import { resolvePrincipal } from "@chatcenter/shared";
 import type { Logger } from "../lib/logger";
-import type { VoiceProvider, VoiceProviderResolver } from "../providers/voice-provider";
+import type { MobilePlatform, VoiceProvider, VoiceProviderResolver } from "../providers/voice-provider";
+import { appIdentity, parseMobilePlatform } from "../lib/app-ring";
 import { NoActiveVoiceChannelError } from "../providers/resolve-provider";
 
 export function createTwilioTokenRouter(opts: { resolveProvider: VoiceProviderResolver; logger: Logger }): Router {
@@ -55,13 +64,29 @@ export function createTwilioTokenRouter(opts: { resolveProvider: VoiceProviderRe
       return;
     }
 
-    const identity = `agent_${payload.userId}`;
+    const rawPlatform = (req.body as Record<string, unknown> | undefined)?.platform;
+    let platform: MobilePlatform | null = null;
+    if (rawPlatform !== undefined && rawPlatform !== null && rawPlatform !== "") {
+      platform = parseMobilePlatform(rawPlatform);
+      if (!platform) {
+        res.status(400).json({ error: "invalid_platform" });
+        return;
+      }
+    }
+
+    const identity = platform ? appIdentity(payload.userId) : `agent_${payload.userId}`;
+    const pushCredentialSid = platform ? provider.pushCredentialSidFor(platform) : null;
     try {
-      const { token, expiresIn } = provider.mintClientAccessToken({ agentIdentity: identity, ttlSeconds: 3600 });
+      const { token, expiresIn } = provider.mintClientAccessToken({
+        agentIdentity: identity,
+        ttlSeconds: 3600,
+        ...(pushCredentialSid ? { pushCredentialSid } : {}),
+      });
       res.json({
         token,
         identity,
         expiresIn,
+        ...(platform ? { incoming: Boolean(pushCredentialSid) } : {}),
       });
     } catch (err) {
       logger.error({ err, userId: payload.userId }, "voice-copilot token: mint failed");
