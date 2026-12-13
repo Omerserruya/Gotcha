@@ -67,7 +67,6 @@
     "notYet": "Calling from here isn't available yet.",
     "starting": "Calling…",
     "ringing": "Ringing your line's phone - answer it, and they're connected.",
-    "inPlatform": "This line dials from a browser phone, which this app doesn't have yet. Nothing was dialled.",
     "noNumber": "No phone number for this person.",
     "error": {
       "invalid_destination": "That isn't a number the line can call - use the full international form, like +972 50 123 4567.",
@@ -128,5 +127,23 @@
       "failed": "That didn't go through. The call is unchanged."
     }
   },
-  "startCall": "Start a call"
+  "startCall": "Start a call",
+  "phone": {
+    "region": "Your call",
+    "connecting": "Connecting…",
+    "ringing": "Ringing…",
+    "connected": "Connected",
+    "ended": "Call ended",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "hangup": "Hang up",
+    "error": {
+      "microphone": "Calling needs your microphone. Allow it in the browser and try again.",
+      "busy": "Already on a call.",
+      "no_active_voice_channel": "There's no active phone line to call from.",
+      "twilio_not_configured": "Voice is not ready yet. Check the Twilio setup of this line.",
+      "forbidden": "You don't have permission to place calls.",
+      "failed": "Call failed"
+    }
+  }
 }

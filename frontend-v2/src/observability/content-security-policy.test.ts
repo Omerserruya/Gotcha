@@ -37,7 +37,14 @@ describe('buildContentSecurityPolicy', () => {
   });
 
   it('omits realtime origins entirely when none is configured', () => {
-    expect(build(false)).toContain("connect-src 'self';");
+    expect(build(false)).toContain("connect-src 'self' https://*.twilio.com wss://*.twilio.com;");
+  });
+
+  it('★ the browser phone reaches Twilio (13.12): its signalling and event gateway, nothing wider', () => {
+    const policy = build(false);
+    expect(policy).toContain('https://*.twilio.com');
+    expect(policy).toContain('wss://*.twilio.com');
+    expect(policy).not.toMatch(/connect-src[^;]*\s(https:|wss:)(\s|;)/);
   });
 
   it('upgrades insecure requests in production only', () => {

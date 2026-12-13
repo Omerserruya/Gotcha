@@ -181,6 +181,7 @@ export async function DialerCard({
         {/* 05d: live - the chosen person's phone, or a number pasted as it is. */}
         <CallButton
           to={chosen ? dialable(chosen.phone) : pastedNumber(query)}
+          name={chosen?.displayName ?? null}
           blocked={
             line === 'off' ? t('notEnabled') : line === 'noNumber' ? t('noNumber') : undefined
           }

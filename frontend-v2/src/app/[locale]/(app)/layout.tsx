@@ -18,6 +18,7 @@ import { loadShopifyClaim } from '@/features/capabilities/load-capabilities';
 import { ShopifyClaimPrompt } from '@/features/capabilities/ShopifyClaimPrompt';
 import { loadTrial } from '@/features/billing/load-trial';
 import { TrialBanner } from '@/features/billing/TrialBanner';
+import { BrowserPhone } from '@/features/calls/phone/BrowserPhone';
 import { WithSupportBanner } from '@/features/support/SupportBanner';
 import { loadSupport } from '@/support/load-support';
 import { SupportProvider } from '@/support/support-context';
@@ -153,10 +154,13 @@ export default async function AuthenticatedLayout({
           <RscLoopGuard>
             <MfaWatch />
             {trial ? <TrialBanner {...trial} /> : null}
-            <AppShell consoleOnly={consoleOnly}>
-              {shopifyClaim ? <ShopifyClaimPrompt pending={shopifyClaim} /> : null}
-              {children}
-            </AppShell>
+            {/* A browser call lasts across screens: its Device and bar live above the page. */}
+            <BrowserPhone>
+              <AppShell consoleOnly={consoleOnly}>
+                {shopifyClaim ? <ShopifyClaimPrompt pending={shopifyClaim} /> : null}
+                {children}
+              </AppShell>
+            </BrowserPhone>
           </RscLoopGuard>
         </WithSupportBanner>
       </AppProviders>
