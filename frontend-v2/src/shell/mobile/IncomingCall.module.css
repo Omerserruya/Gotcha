@@ -1,0 +1,208 @@
+@layer shell {
+  /*
+   * The ring, over everything: the app's dark ink with the caller large, and
+   * the two round buttons a phone's own ring has - decline at the start,
+   * answer at the end (the start is the right in Hebrew, as on the phone).
+   */
+  .ring {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+    padding: var(--space-24);
+    padding-block-end: calc(var(--space-40) + env(safe-area-inset-bottom));
+    background: var(--mobile-ink);
+    color: var(--mobile-ink-text);
+    text-align: center;
+  }
+
+  .kicker {
+    margin: 0;
+    font-size: var(--font-size-body);
+    color: var(--mobile-ink-muted);
+  }
+
+  .name {
+    margin: 0;
+    font-size: var(--font-size-title);
+    font-weight: var(--font-weight-bold);
+    overflow-wrap: anywhere;
+  }
+
+  .line {
+    margin: 0;
+    font-size: var(--font-size-body);
+    color: var(--mobile-ink-muted);
+  }
+
+  .answers {
+    display: flex;
+    justify-content: space-around;
+    inline-size: 100%;
+    max-inline-size: 320px;
+    margin-block-start: var(--space-40);
+  }
+
+  .round {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-8);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--mobile-ink-text);
+    font: inherit;
+    font-size: var(--font-size-body);
+    cursor: pointer;
+  }
+
+  .round > svg {
+    box-sizing: content-box;
+    padding: 20px;
+    border-radius: var(--radius-round);
+  }
+
+  .decline > svg {
+    background: var(--danger-action);
+    color: var(--danger-action-text);
+  }
+
+  .answer > svg {
+    background: var(--mobile-tag-ok-text);
+    color: var(--mobile-ink-text);
+  }
+
+  .round:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 4px;
+    border-radius: var(--radius-card);
+  }
+
+  /* The live call: a bar at the top, over whichever screen is open. */
+  .bar {
+    position: fixed;
+    inset-block-start: var(--space-8);
+    inset-inline: var(--space-8);
+    z-index: 55;
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    padding: var(--space-8) var(--space-12);
+    border-radius: var(--radius-card);
+    background: var(--mobile-ink);
+    color: var(--mobile-ink-text);
+    box-shadow: var(--mobile-shadow-float);
+  }
+
+  .who {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-inline-size: 0;
+  }
+
+  .barName {
+    overflow: hidden;
+    font-weight: var(--font-weight-semibold);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status {
+    font-size: var(--font-size-label);
+    color: var(--mobile-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .control {
+    display: grid;
+    place-items: center;
+    inline-size: 40px;
+    block-size: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-round);
+    background: var(--mobile-ink-raised);
+    color: var(--mobile-ink-text);
+    cursor: pointer;
+  }
+
+  .control[aria-pressed='true'] {
+    background: var(--mobile-ink-text);
+    color: var(--mobile-ink);
+  }
+
+  .hangup {
+    background: var(--danger-action);
+    color: var(--danger-action-text);
+  }
+
+  .control:focus-visible,
+  .askGo:focus-visible,
+  .askClose:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  .notice {
+    position: fixed;
+    inset-block-start: var(--space-8);
+    inset-inline: var(--space-8);
+    z-index: 55;
+    margin: 0;
+    padding: var(--space-12);
+    border-radius: var(--radius-card);
+    background: var(--mobile-ink);
+    color: var(--mobile-ink-text);
+    font-size: var(--font-size-body);
+    text-align: center;
+  }
+
+  .ask {
+    position: fixed;
+    inset-block-start: var(--space-8);
+    inset-inline: var(--space-8);
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    padding: var(--space-12);
+    border: var(--border-width-thin) solid var(--mobile-card-edge);
+    border-radius: var(--radius-card);
+    background: var(--mobile-surface);
+    box-shadow: var(--mobile-shadow-card);
+  }
+
+  .askText {
+    flex: 1;
+    margin: 0;
+    font-size: var(--font-size-body);
+    color: var(--text-body);
+  }
+
+  .askGo {
+    padding: var(--space-6) var(--space-12);
+    border: 0;
+    border-radius: var(--radius-control);
+    background: var(--mobile-accent);
+    color: var(--mobile-ink-text);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+  }
+
+  .askClose {
+    display: grid;
+    place-items: center;
+    padding: var(--space-4);
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+}

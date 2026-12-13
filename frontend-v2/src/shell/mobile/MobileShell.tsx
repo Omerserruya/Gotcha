@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { IncomingCall } from './IncomingCall';
 import styles from './MobileShell.module.css';
 import { MobileInboundBanner } from './MobileInboundBanner';
 import { MobileTabs } from './MobileTabs';
@@ -32,6 +33,8 @@ export function MobileShell({
     <div className={styles.frame} data-mobile-shell="">
       {/* Renders nothing: push registration and notification taps, inside the app only. */}
       <NativeBridge />
+      {/* A customer's call, ringing or live (inside the app only; nothing in a browser). */}
+      <IncomingCall />
       <MobileInboundBanner meId={meId} />
       <main id="main-content" className={styles.main} tabIndex={-1}>
         {children}

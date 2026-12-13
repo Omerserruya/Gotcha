@@ -77,6 +77,54 @@ interface AuthPlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>;
 }
 
+/**
+ * ★ The app's own calls plugin (GotchaVoice, 13.12): Twilio's push-woken calls
+ *   - CallKit on iOS, Telecom on Android. Same calls and shapes on both
+ *   (mobile/ios/App/App/GotchaVoicePlugin.swift, .../voice/GotchaVoicePlugin.java).
+ */
+export interface VoiceInvite {
+  readonly callSid: string;
+  readonly from?: string;
+  readonly params?: {
+    readonly sessionId?: string;
+    readonly conversationId?: string;
+    readonly customerName?: string;
+    readonly lineName?: string;
+  };
+}
+
+export interface VoiceLive extends VoiceInvite {
+  readonly state: 'connecting' | 'connected';
+  readonly muted?: boolean;
+  /** Epoch ms, once connected. */
+  readonly connectedAt?: number | null;
+}
+
+export type VoiceEndReason = 'ended' | 'failed' | 'answeredElsewhere' | 'microphone';
+
+export interface VoiceEnded extends Partial<VoiceInvite> {
+  readonly reason: VoiceEndReason;
+}
+
+export interface VoicePlugin {
+  register(options: { accessToken: string }): Promise<{ deviceId: string }>;
+  unregister(options: { accessToken: string }): Promise<void>;
+  deviceId(): Promise<{ deviceId: string }>;
+  state(): Promise<{ ringing: readonly VoiceInvite[]; call?: VoiceLive }>;
+  accept(options: { callSid: string }): Promise<{ accepted: boolean }>;
+  reject(options: { callSid: string }): Promise<void>;
+  hangup(): Promise<void>;
+  setMuted(options: { muted: boolean }): Promise<{ ok: boolean }>;
+  setSpeaker(options: { on: boolean }): Promise<{ ok: boolean }>;
+  fullScreenAllowed(): Promise<{ allowed: boolean }>;
+  openFullScreenSettings(): Promise<void>;
+  addListener(
+    event: 'callInvite' | 'callCancelled' | 'callAccepted' | 'callRejected' | 'callConnected',
+    fn: (data: VoiceInvite & { connectedAt?: number }) => void,
+  ): Promise<Listener> | Listener;
+  addListener(event: 'callEnded', fn: (data: VoiceEnded) => void): Promise<Listener> | Listener;
+}
+
 /** What the native side registered: each plugin's REAL methods (Capacitor's JSExport). */
 interface PluginHeader {
   readonly name: string;
@@ -92,6 +140,7 @@ interface CapacitorGlobal {
     Browser?: BrowserPlugin;
     NavigationPolicy?: Partial<DocumentPlugin & AuthPlugin>;
     App?: AppPlugin;
+    GotchaVoice?: VoicePlugin;
   };
 }
 
@@ -149,6 +198,16 @@ export function authPlugin(): AuthPlugin | null {
     return null;
   }
   return (capacitor()?.Plugins?.NavigationPolicy as AuthPlugin | undefined) ?? null;
+}
+
+/**
+ * The app's calls plugin, or `null`: a browser, or an app from before the
+ * plugin shipped (its headers have no `GotchaVoice.register`, so the proxy's
+ * answer-for-anything is not trusted - see `documentPlugin`).
+ */
+export function voicePlugin(): VoicePlugin | null {
+  if (!hasNativeMethod('GotchaVoice', 'register')) return null;
+  return capacitor()?.Plugins?.GotchaVoice ?? null;
 }
 
 /** Where this phone's token is kept between starts, so sign-out can forget it. */
