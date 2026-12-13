@@ -134,12 +134,13 @@ describe('★★ a connected channel can be disconnected from its row', () => {
 });
 
 describe('★ where the route does not apply, the row keeps a status', () => {
-  it('voice (another spine, no channel account) stays "Nothing to set"', async () => {
+  it('voice (another spine, no channel account): no Disconnect, and its call routing opens (13.12)', async () => {
     await list([], [{ id: 'v1', status: 'ACTIVE', numbers: [] }]);
     expect(screen.queryByTestId('channel-disconnect-v1')).toBeNull();
-    const status = screen.getByTestId('channel-settings-v1');
-    expect(status.closest('a,button')).toBeNull();
-    expect(status).toHaveAttribute('aria-disabled', 'true');
+    const routing = screen.getByTestId('channel-routing-v1');
+    expect(routing.tagName).toBe('A');
+    // This file's Link drops href; the walk follows the link to /settings/channels/phone/<id>.
+    expect(routing).toHaveTextContent('Call routing');
   });
 
   it('a mailbox already disconnected offers no second Disconnect, and its template still opens', async () => {
