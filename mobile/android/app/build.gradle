@@ -39,6 +39,11 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // Incoming calls (Omer granted 13.12): Twilio's Voice SDK, pinned; FCM as the
+    // push plugin already brings it (its version), named here because the app's
+    // own FCM service (voice/VoiceMessagingService) compiles against it.
+    implementation "com.twilio:voice-android:6.10.4"
+    implementation "com.google.firebase:firebase-messaging:25.0.1"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
