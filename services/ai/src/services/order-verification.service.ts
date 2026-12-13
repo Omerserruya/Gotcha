@@ -29,7 +29,7 @@ import { executeAdapterTool } from "./connectors/integration-framework";
 import { orderGrantScope, phoneSuffix } from "./connectors/customer-access-guard";
 import { emitEvent } from "./notifications-emit";
 
-export type OrderProvider = "shopify" | "woocommerce";
+export type OrderProvider = "shopify" | "woocommerce" | "monday";
 
 // ─── The setting ────────────────────────────────────────────────────────────
 
@@ -144,6 +144,11 @@ export interface OrderVerifyDeps {
 
 /** The order's STORED destinations: billing/shipping phone and the order email (Shopify: its customer's). */
 export function storedDestinations(provider: OrderProvider, o: Record<string, any>): { phone: string | null; email: string | null } {
+  // A Monday order row: the board's owner phone column (monday-order-status ownerPhoneColumnId). No email.
+  if (provider === "monday") {
+    const phone = String(o.ownerPhone ?? "").split(/[,;\/]/).map((p) => p.trim()).find((p) => !!phoneSuffix(p)) ?? null;
+    return { phone, email: null };
+  }
   const phones = provider === "woocommerce"
     ? [o.billing?.phone, o.shipping?.phone]
     : [o.shipping_address?.phone, o.billing_address?.phone, o.phone, o.customer?.phone];
@@ -254,6 +259,7 @@ function notFoundReason(reason: string): boolean {
 
 async function liveReadOrder(tenantId: string, provider: OrderProvider, ref: string): Promise<Record<string, any> | null | "error"> {
   const clean = String(ref).replace(/^#/, "").trim();
+  if (provider === "monday") return readMondayOrderOwner(tenantId, clean);
   const tries: Array<{ tool: string; args: Record<string, unknown> }> = provider === "woocommerce"
     ? [{ tool: "woocommerce.get_order", args: { order_id: clean } }]
     : [{ tool: "shopify.order_lookup", args: { order_name: `#${clean}` } }, ...(/^\d{10,}$/.test(clean) ? [{ tool: "shopify.order_lookup", args: { order_id: clean } }] : [])];
@@ -262,6 +268,32 @@ async function liveReadOrder(tenantId: string, provider: OrderProvider, ref: str
     const r: any = await executeAdapterTool({ tenantId, toolFunctionName: t.tool, args: t.args, accessScope: "internal" } as any).catch((e: any) => ({ ok: false, reason: String(e?.message ?? "error") }));
     if (r?.ok && r.result && typeof r.result === "object" && !Array.isArray(r.result)) return r.result;
     if (!r?.ok && !notFoundReason(String(r?.reason ?? ""))) errored = true;
+  }
+  return errored ? "error" : null;
+}
+
+/**
+ * A Monday order's owner phone: the first order-number board with an owner phone column whose lookup column
+ * holds exactly this number (the business's order status setup). Internal read, never shown to anyone.
+ */
+async function readMondayOrderOwner(tenantId: string, ref: string): Promise<Record<string, any> | null | "error"> {
+  const ti = await (prisma as any).tenantIntegration.findFirst({
+    where: { tenantId, status: "CONNECTED", integration: { slug: "monday" } },
+    select: { config: true },
+  }).catch(() => null);
+  const boards: any[] = Array.isArray((ti?.config as any)?.orderStatus?.boards) ? (ti!.config as any).orderStatus.boards : [];
+  let errored = false;
+  for (const b of boards) {
+    if (b?.match === "phone" || !b?.ownerPhoneColumnId || !b?.lookupColumnId) continue;
+    const r: any = await executeAdapterTool({
+      tenantId, toolFunctionName: "monday.find_items", accessScope: "internal",
+      args: { board_id: String(b.boardId), column_id: String(b.lookupColumnId), value: ref, match: "exact", columns: [String(b.ownerPhoneColumnId), String(b.lookupColumnId)], limit: 5 },
+    } as any).catch((e: any) => ({ ok: false, reason: String(e?.message ?? "error") }));
+    if (!r?.ok) { errored = true; continue; }
+    const items: any[] = Array.isArray(r.result?.items) ? r.result.items : [];
+    const cell = (row: any, id: string) => String(row?.columns?.find((c: any) => c.id === id)?.text ?? "").trim();
+    const row = items.find((it) => cell(it, String(b.lookupColumnId)).toLowerCase() === ref.toLowerCase());
+    if (row) return { ownerPhone: cell(row, String(b.ownerPhoneColumnId)) };
   }
   return errored ? "error" : null;
 }

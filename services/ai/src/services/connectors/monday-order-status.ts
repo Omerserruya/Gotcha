@@ -190,6 +190,9 @@ export interface OrderStatusAnswer {
   shareable?: boolean;
   needs?: "order_number";
   refused?: string;
+  /** A code went (or, neutrally, would go) to the phone stored on the order; the reply is `say`, nothing more. */
+  verification?: "code_sent";
+  say?: { he: string; en: string };
   /** A hand-over the turn must take (an allowed code): set when nothing about the customer's order may be said. */
   handoff?: string;
   note?: string;
@@ -215,6 +218,12 @@ export async function lookupOrderStatus(opts: {
   scope: "customer" | "internal";
   identity: RequesterIdentity | null;
   find?: typeof findItems;
+  /**
+   * Opens the order verification code flow for an order number (order-verification.service, provider "monday").
+   * Called only on a channel that proves no phone, for a board with an owner phone column. "off": the employee's
+   * setting is off. Absent: no verification (internal callers, tests).
+   */
+  verify?: (orderNumber: string) => Promise<{ outcome: "requested" | "capped" | "off" | "bad_ref"; say?: { he: string; en: string } }>;
 }): Promise<OrderStatusAnswer> {
   const find = opts.find ?? findItems;
   const orderNumber = String(opts.orderNumber ?? "").trim().replace(/^#/, "");
@@ -237,6 +246,9 @@ export async function lookupOrderStatus(opts: {
 
   let skippedForNumber = false;
   let foreignSeen = false;
+  // A board whose rows can be proven only by a code to their owner phone, on a channel that proves nothing.
+  const codeProvable = customer && !opts.identity!.senderIsPhone && !!orderNumber &&
+    opts.config.boards.some((b) => b.match !== "phone" && !!b.ownerPhoneColumnId);
   for (const board of opts.config.boards) {
     const values = board.match === "phone" ? phones : orderNumber ? [orderNumber] : [];
     if (!values.length) { if (board.match !== "phone") skippedForNumber = true; continue; }
@@ -264,12 +276,20 @@ export async function lookupOrderStatus(opts: {
     const orders: NonNullable<OrderStatusAnswer["orders"]> = [];
     for (const [, list] of groups) {
       if (customer && board.match !== "phone") {
-        const id = opts.identity!;
-        const owned = !!board.ownerPhoneColumnId && list.some((row) =>
-          cell(row, board.ownerPhoneColumnId!).split(/[,;\/]/).some((p) => { const s = phoneSuffix(p); return !!s && id.phoneSuffixes.has(s); }));
-        const key = orderGrantKey("monday", cell(list[0], groupCol) || orderNumber);
-        const granted = !!key && !!id.grantedOrders?.has(key);
-        if (!owned && !granted) { foreignSeen = true; continue; }
+        if (!board.ownerPhoneColumnId) {
+          // No owner column: the business chose the order number itself as the key (2026-12-13). Only the row whose
+          // number is EXACTLY the one given answers, and only with the business's status wording (never the item
+          // name, which is often the customer's): the number is what a tracking page would ask for.
+          const exact = list.some((row) => cell(row, board.lookupColumnId).toLowerCase() === orderNumber.toLowerCase());
+          if (!exact) { foreignSeen = true; continue; }
+        } else {
+          const id = opts.identity!;
+          const owned = list.some((row) =>
+            cell(row, board.ownerPhoneColumnId!).split(/[,;\/]/).some((p) => { const s = phoneSuffix(p); return !!s && id.phoneSuffixes.has(s); }));
+          const key = orderGrantKey("monday", cell(list[0], groupCol) || orderNumber);
+          const granted = !!key && !!id.grantedOrders?.has(key);
+          if (!owned && !granted) { foreignSeen = true; continue; }
+        }
       }
       const said: string[] = [];
       let hidden = 0;
@@ -304,6 +324,25 @@ export async function lookupOrderStatus(opts: {
       orders,
       shareable,
       note: "Tell the customer only the status wording given here, in the conversation's language. Never mention a status that is not listed.",
+    };
+  }
+  // Not answered, on a channel that proves nothing, for a number an owner-phone board could hold: the code
+  // flow, the same whether the order exists, is someone else's or is missing (nothing tells which).
+  if (codeProvable && opts.verify) {
+    const v = await opts.verify(orderNumber).catch(() => ({ outcome: "off" as const, say: undefined }));
+    if (v.outcome === "requested") {
+      return {
+        found: false, verification: "code_sent", say: v.say,
+        note: "Reply with exactly the `say` line in the conversation's language and nothing else: nothing about the order, " +
+          "and ask for nothing else. When the customer types the code, the conversation is verified for this order; then call this tool again with the order number.",
+      };
+    }
+    if (v.outcome === "capped") return { found: false, refused: "verification_capped", handoff: ORDER_STATUS_HANDOFF, note: "No more codes can be sent now: hand over to the team." };
+    // "off": the business does not verify by code. Nothing can prove the order is theirs, so the team answers it:
+    // say so up front and ask for nothing (asking for a name or a number that will not be used is a dead end).
+    return {
+      found: false, refused: "verification_unavailable", handoff: ORDER_STATUS_HANDOFF,
+      note: "The order cannot be confirmed as this customer's in this chat. Ask for nothing more; hand over to the team.",
     };
   }
   if (foreignSeen) return { found: false, refused: REFUSED_FOREIGN };
