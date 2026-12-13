@@ -85,6 +85,10 @@ interface AuthPlugin {
 export interface VoiceInvite {
   readonly callSid: string;
   readonly from?: string;
+  /** The live call: an answered ring, or one the page dialed natively (13.12). */
+  readonly direction?: 'incoming' | 'outgoing';
+  readonly to?: string;
+  readonly name?: string;
   readonly params?: {
     readonly sessionId?: string;
     readonly conversationId?: string;
@@ -94,16 +98,18 @@ export interface VoiceInvite {
 }
 
 export interface VoiceLive extends VoiceInvite {
-  readonly state: 'connecting' | 'connected';
+  readonly state: 'connecting' | 'ringing' | 'connected';
   readonly muted?: boolean;
+  readonly speaker?: boolean;
   /** Epoch ms, once connected. */
   readonly connectedAt?: number | null;
 }
 
-export type VoiceEndReason = 'ended' | 'failed' | 'answeredElsewhere' | 'microphone';
+export type VoiceEndReason = 'ended' | 'failed' | 'busy' | 'answeredElsewhere' | 'microphone';
 
 export interface VoiceEnded extends Partial<VoiceInvite> {
   readonly reason: VoiceEndReason;
+  readonly duration?: number;
 }
 
 export interface VoicePlugin {
@@ -118,8 +124,22 @@ export interface VoicePlugin {
   setSpeaker(options: { on: boolean }): Promise<{ ok: boolean }>;
   fullScreenAllowed(): Promise<{ allowed: boolean }>;
   openFullScreenSettings(): Promise<void>;
+  /** An outgoing call through CallKit / Telecom (builds from 13.12 on: check `call`). */
+  call(options: {
+    accessToken: string;
+    to: string;
+    params: Record<string, string>;
+    name?: string;
+  }): Promise<{ placed: boolean }>;
+  sendDigits(options: { digits: string }): Promise<{ ok: boolean }>;
   addListener(
-    event: 'callInvite' | 'callCancelled' | 'callAccepted' | 'callRejected' | 'callConnected',
+    event:
+      | 'callInvite'
+      | 'callCancelled'
+      | 'callAccepted'
+      | 'callRejected'
+      | 'callRinging'
+      | 'callConnected',
     fn: (data: VoiceInvite & { connectedAt?: number }) => void,
   ): Promise<Listener> | Listener;
   addListener(event: 'callEnded', fn: (data: VoiceEnded) => void): Promise<Listener> | Listener;
@@ -208,6 +228,28 @@ export function authPlugin(): AuthPlugin | null {
 export function voicePlugin(): VoicePlugin | null {
   if (!hasNativeMethod('GotchaVoice', 'register')) return null;
   return capacitor()?.Plugins?.GotchaVoice ?? null;
+}
+
+/**
+ * The app's calls for the phone's call screen (13.12): the plugin, and what
+ * THIS build can do - dial natively (`call`) and send keypad tones
+ * (`sendDigits`). `null` in a browser or an app from before the plugin.
+ */
+export function nativeCalls(): {
+  readonly platform: 'ios' | 'android';
+  readonly voice: VoicePlugin;
+  readonly canDial: boolean;
+  readonly canDigits: boolean;
+} | null {
+  const platform = nativePlatform();
+  const voice = voicePlugin();
+  if (platform === null || voice === null) return null;
+  return {
+    platform,
+    voice,
+    canDial: hasNativeMethod('GotchaVoice', 'call'),
+    canDigits: hasNativeMethod('GotchaVoice', 'sendDigits'),
+  };
 }
 
 /** Where this phone's token is kept between starts, so sign-out can forget it. */

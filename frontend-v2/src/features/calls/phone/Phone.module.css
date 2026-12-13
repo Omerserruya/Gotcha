@@ -89,4 +89,232 @@
     border-color: var(--intent-urgent-edge);
     background-color: var(--intent-urgent-text);
   }
+
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  /* The app's minimized call: the whole who-area opens the call screen. */
+  .whoButton {
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .whoButton:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  .barKeypad {
+    inline-size: 100%;
+  }
+
+  .digits {
+    margin: 0 0 var(--space-8);
+    font-size: var(--font-size-body);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.12em;
+    text-align: center;
+  }
+
+  /* The keypad: a phone's twelve keys (always 1 2 3 left to right, in Hebrew too). */
+  .keypad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-8);
+    direction: ltr;
+  }
+
+  .key {
+    padding: var(--space-8) 0;
+    border: var(--border-width-thin) solid var(--frame-line);
+    border-radius: 10px;
+    background-color: var(--frame-chip);
+    color: var(--frame-text);
+    font: inherit;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+  }
+
+  .key:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  /*
+   * ★ The app's full call screen (13.12): the ring screen's dark ink, who is
+   *   on the line large, then the controls a phone's own call has, and the
+   *   red hang up at the foot. Over the tabs; the chevron minimizes it to the bar.
+   */
+  .screen {
+    position: fixed;
+    inset: 0;
+    z-index: 58;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: calc(var(--space-12) + env(safe-area-inset-top)) var(--space-24)
+      calc(var(--space-40) + env(safe-area-inset-bottom));
+    background: var(--mobile-ink);
+    color: var(--mobile-ink-text);
+    text-align: center;
+  }
+
+  .screenTop {
+    display: flex;
+    inline-size: 100%;
+  }
+
+  .minimize {
+    display: inline-flex;
+    padding: var(--space-8);
+    border: 0;
+    border-radius: var(--radius-round);
+    background: none;
+    color: var(--mobile-ink-text);
+    cursor: pointer;
+  }
+
+  .minimize:focus-visible,
+  .round:focus-visible,
+  .hangupRound:focus-visible,
+  .textButton:focus-visible {
+    outline: var(--border-width-thick) solid var(--border-focus);
+    outline-offset: 4px;
+  }
+
+  .screenWho {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    margin-block-start: var(--space-24);
+  }
+
+  .kicker,
+  .screenNumber,
+  .screenLine {
+    margin: 0;
+    font-size: var(--font-size-body);
+    color: var(--mobile-ink-muted);
+  }
+
+  .screenNumber {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .screenName {
+    margin: 0;
+    font-size: var(--font-size-title);
+    font-weight: var(--font-weight-bold);
+    overflow-wrap: anywhere;
+  }
+
+  .screenStatus {
+    margin: var(--space-8) 0 0;
+    font-size: var(--font-size-body);
+    color: var(--mobile-ink-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .screen[data-phase='failed'] .screenStatus {
+    color: var(--intent-urgent-surface);
+  }
+
+  .screenDigits {
+    min-block-size: 1.5em;
+    margin: var(--space-16) 0 0;
+    font-size: var(--font-size-title);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.12em;
+  }
+
+  /* Mute, keypad, speaker: round, with the word under each, as on a phone. */
+  .grid {
+    display: flex;
+    justify-content: center;
+    gap: var(--space-24);
+    margin-block: auto var(--space-40);
+  }
+
+  .round {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-8);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--mobile-ink-text);
+    font: inherit;
+    font-size: var(--font-size-label);
+    cursor: pointer;
+  }
+
+  .round > svg {
+    box-sizing: content-box;
+    padding: 18px;
+    border-radius: var(--radius-round);
+    background: rgb(255 255 255 / 12%);
+  }
+
+  .round[aria-pressed='true'] > svg {
+    background: var(--mobile-ink-text);
+    color: var(--mobile-ink);
+  }
+
+  .round:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .screenKeypad {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-12);
+    inline-size: 100%;
+    max-inline-size: 300px;
+    margin-block: auto var(--space-24);
+  }
+
+  .screenKeypad .keypad {
+    inline-size: 100%;
+    gap: var(--space-12);
+  }
+
+  .screenKeypad .key {
+    aspect-ratio: 1.4;
+    border: 0;
+    border-radius: var(--radius-round);
+    background: rgb(255 255 255 / 12%);
+    color: var(--mobile-ink-text);
+    font-size: var(--font-size-title);
+  }
+
+  .textButton {
+    padding: var(--space-8);
+    border: 0;
+    background: none;
+    color: var(--mobile-ink-muted);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .hangupRound {
+    display: inline-flex;
+    padding: 20px;
+    border: 0;
+    border-radius: var(--radius-round);
+    background: var(--danger-action);
+    color: var(--danger-action-text);
+    cursor: pointer;
+  }
 }
