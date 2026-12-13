@@ -22,6 +22,7 @@ class MainViewController: CAPBridgeViewController {
 
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(NavigationPolicyPlugin())
+        bridge?.registerPluginInstance(GotchaVoicePlugin())
         if let web = webView, let inner = web.uiDelegate, let appURL = bridge?.config.serverURL {
             let gate = MediaCaptureGate(inner: inner, appURL: appURL)
             mediaCaptureGate = gate
