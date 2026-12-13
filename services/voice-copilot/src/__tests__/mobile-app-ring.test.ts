@@ -246,6 +246,17 @@ describe("/mobile/devices", () => {
     expect(again.body.data).toEqual({ removed: false });
   });
 
+  it("★ a device id with a colon round-trips: the app's DELETE sends it URL-encoded", async () => {
+    const { p } = stubProvider();
+    const a = build(p);
+    const id = "android:3f2b8c1e-9d4a-4f7b-a1c2-0e5d6f7a8b9c";
+    await request(a).post("/mobile/devices").set("Authorization", "Bearer good-u1").send({ platform: "android", deviceId: id });
+    expect(H.devices.map((d) => d.deviceId)).toEqual([id]);
+    const del = await request(a).delete(`/mobile/devices/${encodeURIComponent(id)}`).set("Authorization", "Bearer good-u1");
+    expect(del.body.data).toEqual({ removed: true });
+    expect(H.devices).toEqual([]);
+  });
+
   it("refuses a bad platform, a bad device id, and no token", async () => {
     const { p } = stubProvider();
     const a = build(p);
