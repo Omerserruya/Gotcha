@@ -12,6 +12,7 @@ import { isLocale, DEFAULT_LOCALE } from '@/i18n/locales';
 import { AppProviders } from '@/shell/AppProviders';
 import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { loadViewerId } from '@/features/roles/load-person';
+import { BrowserPhone } from '@/features/calls/phone/BrowserPhone';
 import { MobileShell } from '@/shell/mobile/MobileShell';
 import { paymentPath, readWorkspaceGate } from '@/shell/load-workspace-gate';
 import { WorkspaceGate } from '@/shell/WorkspaceGate';
@@ -158,7 +159,15 @@ export default async function AuthenticatedLayout({
         <WithSupportBanner>
           <RscLoopGuard>
             <MfaWatch />
-            <MobileShell meId={meId}>{children}</MobileShell>
+            {/*
+              ★ The app's own phone (Omer, 13.12): an IN_PLATFORM line dials from
+              the app as on the website - the same provider as (app)/layout.tsx,
+              above the screens so a call lasts across them. Its bar follows the
+              frame and sits over the tabs (MobileShell.module.css).
+            */}
+            <BrowserPhone>
+              <MobileShell meId={meId}>{children}</MobileShell>
+            </BrowserPhone>
           </RscLoopGuard>
         </WithSupportBanner>
       </AppProviders>
