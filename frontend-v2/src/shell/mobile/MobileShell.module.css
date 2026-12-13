@@ -161,3 +161,21 @@
     color: var(--mobile-ink);
   }
 }
+
+/*
+ * ★ The phone's call bar on the phone (Omer, 13.12). The website's bar
+ *   (calls/phone/Phone.module.css, layer `features`) is a card in the corner,
+ *   16px from the bottom: here that is on the tabs. In the app it spans the
+ *   screen, 8px clear of the tab bar (a 70px tab + its 1px edge, then the
+ *   home-indicator inset the tabs pad by). In `features` too, to be read
+ *   after the bar's own rule; the frame class makes it the more specific.
+ *   The bar is the frame's next sibling (BrowserPhone wraps MobileShell in the
+ *   /m layout). Matched by its test id: the shared component is not forked.
+ */
+@layer features {
+  .frame ~ :global(section[data-testid='phone-bar']) {
+    inset-block-end: calc(71px + env(safe-area-inset-bottom) + var(--space-8));
+    inset-inline: var(--space-8);
+    max-inline-size: none;
+  }
+}

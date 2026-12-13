@@ -6,6 +6,7 @@ import {
   audienceWords,
   callableNumber,
   callOutcomeKey,
+  phoneOutcome,
   groupOf,
   pickQuery,
   PICK_QUERY_MAX,
@@ -142,14 +143,29 @@ describe('★ New outreach: who a call can go to, and what the line answered', (
     expect(pickQuery('x'.repeat(200))).toHaveLength(PICK_QUERY_MAX);
   });
 
-  it('★★ AGENT_FIRST rings the agent; IN_PLATFORM dialled nothing; a refusal in its own words', () => {
+  it('★★ AGENT_FIRST rings the agent; a refusal in its own words', () => {
     const known = (key: string) =>
       key === 'error.no_active_voice_channel' || key === 'error.failed';
-    expect(callOutcomeKey({ ok: true, mode: 'AGENT_FIRST' }, known)).toBe('ringing');
-    expect(callOutcomeKey({ ok: true, mode: 'IN_PLATFORM' }, known)).toBe('inPlatform');
-    expect(callOutcomeKey({ ok: false, reason: 'no_active_voice_channel' }, known)).toBe(
-      'error.no_active_voice_channel',
-    );
-    expect(callOutcomeKey({ ok: false, reason: 'teapot' }, known)).toBe('error.failed');
+    expect(callOutcomeKey({ ok: true, mode: 'AGENT_FIRST' }, known)).toEqual({
+      ns: 'dialer',
+      key: 'ringing',
+      ok: true,
+    });
+    expect(callOutcomeKey({ ok: false, reason: 'no_active_voice_channel' }, known)).toEqual({
+      ns: 'dialer',
+      key: 'error.no_active_voice_channel',
+      ok: false,
+    });
+    expect(callOutcomeKey({ ok: false, reason: 'teapot' }, known).key).toBe('error.failed');
+  });
+
+  it('★★ the app phone failing is said in calls.phone.error, unknown reasons as failed', () => {
+    const known = (key: string) => key === 'error.microphone' || key === 'error.failed';
+    expect(phoneOutcome('microphone', known)).toEqual({
+      ns: 'phone',
+      key: 'error.microphone',
+      ok: false,
+    });
+    expect(phoneOutcome('teapot', known).key).toBe('error.failed');
   });
 });

@@ -5,7 +5,8 @@ import { useLocale, useTranslations } from 'next-intl';
 import { useEffect, useRef, useState, useTransition } from 'react';
 
 import { Sheet, SheetContent } from '@/design-system/primitives/overlay/Dialog';
-import { startCall, type StartCallResult } from '@/features/calls/actions';
+import { startCall } from '@/features/calls/actions';
+import { useBrowserPhone } from '@/features/calls/phone/BrowserPhone';
 import { pastedNumber } from '@/features/calls/dial';
 import { initials } from '@/features/inbox/initials';
 import { useRouter } from '@/i18n/navigation';
@@ -16,7 +17,7 @@ import { usePermissions } from '@/permissions/permissions-context';
 
 import ui from '../mobile-ui.module.css';
 import styles from './mobile-new-outreach.module.css';
-import { callOutcomeKey, pickQuery } from './mobile-outreach';
+import { callOutcomeKey, phoneOutcome, pickQuery, type CallOutcome } from './mobile-outreach';
 import { findPeople, newestConversationOf, type PickPerson } from './new-outreach-actions';
 
 /** How long the picker waits after the last keystroke before it searches. */
@@ -40,8 +41,9 @@ type Stage =
  *   Call     pick a customer with a phone, or type a number, confirm, and
  *            `startCall` - the website dialer's own action. The line decides
  *            what happens: AGENT_FIRST rings the line's agent first, then the
- *            customer; IN_PLATFORM dials from a browser phone the app does not
- *            have, so nothing was dialled, and that is said.
+ *            customer; IN_PLATFORM dials from the app itself (the browser
+ *            phone, mounted in MobileShell, Omer 13.12): the sheet closes and
+ *            the phone's bar, over the tabs, carries the call.
  *
  * ★ Call only with `outbound:calls:create`, the permission the route checks:
  *   without it the choice is not offered rather than refused after a tap.
@@ -310,7 +312,8 @@ function Pick({
   );
 }
 
-function Confirm({
+/** Exported for its test: the call confirmation alone. */
+export function Confirm({
   to,
   name,
   onBack,
@@ -323,9 +326,32 @@ function Confirm({
 }) {
   const t = useTranslations('mobile.outreach');
   const dialer = useTranslations('calls.dialer');
-  const [result, setResult] = useState<StartCallResult | null>(null);
+  const phoneT = useTranslations('calls.phone');
+  const phone = useBrowserPhone();
+  const [result, setResult] = useState<CallOutcome | null>(null);
   const [calling, startCalling] = useTransition();
   const sameAsNumber = name === to;
+  const onCall =
+    phone !== null &&
+    (phone.state.phase === 'connecting' ||
+      phone.state.phase === 'ringing' ||
+      phone.state.phase === 'active');
+
+  const call = async () => {
+    const answer = await startCall(to);
+    if (!answer.ok || answer.mode === 'AGENT_FIRST') {
+      setResult(callOutcomeKey(answer, (key) => dialer.has(key)));
+      return;
+    }
+    // IN_PLATFORM: this app dials. Its bar shows the call from here on.
+    if (!phone) {
+      setResult(phoneOutcome('failed', (key) => phoneT.has(key)));
+      return;
+    }
+    const placed = await phone.place(to, { name: sameAsNumber ? null : name });
+    if (placed.ok) onDone();
+    else setResult(phoneOutcome(placed.reason, (key) => phoneT.has(key)));
+  };
 
   return (
     <SheetContent
@@ -342,7 +368,9 @@ function Confirm({
           data-kind={result.ok ? 'ok' : 'problem'}
           data-testid="mobile-outreach-call-result"
         >
-          {dialer(callOutcomeKey(result, (key) => dialer.has(key)) as 'ringing')}
+          {result.ns === 'dialer'
+            ? dialer(result.key as 'ringing')
+            : phoneT(result.key as 'error.failed')}
         </p>
       ) : null}
       <div className={styles.actions}>
@@ -355,10 +383,10 @@ function Confirm({
             <button
               type="button"
               className={ui.primary}
-              disabled={calling}
+              disabled={calling || onCall}
               onClick={() => {
                 setResult(null);
-                startCalling(async () => setResult(await startCall(to)));
+                startCalling(call);
               }}
               data-testid="mobile-outreach-call"
             >
