@@ -986,6 +986,78 @@ router.get("/:id/routing", async (req: Request, res: Response) => {
   }
 });
 
+// ─── GET/PUT /:id/push-credentials ──────────────────────────
+// Twilio Push Credential sids that let the mobile app ring for incoming
+// calls on this line (iOS VoIP APNs, Android FCM). Sids only: the keys are
+// created in, and stay in, Twilio. Null clears a platform. Admin only.
+const PUSH_CREDENTIAL_SID_RE = /^CR[0-9a-fA-F]{32}$/;
+
+router.get("/:id/push-credentials", async (req: Request, res: Response) => {
+  try {
+    const ch = await prisma.communicationChannel.findUnique({
+      where: { id: String(req.params.id) },
+      select: {
+        tenantId: true,
+        channelType: true,
+        voiceChannel: { select: { iosPushCredentialSid: true, androidPushCredentialSid: true } },
+      },
+    });
+    if (!ch || ch.tenantId !== req.tenantId! || ch.channelType !== "VOICE" || !ch.voiceChannel) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json({
+      data: {
+        iosPushCredentialSid: ch.voiceChannel.iosPushCredentialSid ?? null,
+        androidPushCredentialSid: ch.voiceChannel.androidPushCredentialSid ?? null,
+      },
+    });
+  } catch (err) {
+    console.error("voice-channels.push-credentials.get error:", err);
+    res.status(500).json({ error: "failed_to_load" });
+  }
+});
+
+router.put("/:id/push-credentials", async (req: Request, res: Response) => {
+  try {
+    const ch = await prisma.communicationChannel.findUnique({
+      where: { id: String(req.params.id) },
+      select: { tenantId: true, channelType: true, voiceChannel: { select: { id: true } } },
+    });
+    if (!ch || ch.tenantId !== req.tenantId! || ch.channelType !== "VOICE" || !ch.voiceChannel) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const data: { iosPushCredentialSid?: string | null; androidPushCredentialSid?: string | null } = {};
+    for (const [field, key] of [["iosPushCredentialSid", "ios"], ["androidPushCredentialSid", "android"]] as const) {
+      if (!(field in body)) continue;
+      const v = body[field];
+      if (v === null || v === "") {
+        data[field] = null;
+      } else if (typeof v === "string" && PUSH_CREDENTIAL_SID_RE.test(v.trim())) {
+        data[field] = v.trim();
+      } else {
+        res.status(400).json({ error: "invalid_push_credential_sid", field: key });
+        return;
+      }
+    }
+    if (Object.keys(data).length === 0) {
+      res.status(400).json({ error: "no_fields_to_update" });
+      return;
+    }
+    const updated = await prisma.voiceChannel.update({
+      where: { id: ch.voiceChannel.id },
+      data,
+      select: { iosPushCredentialSid: true, androidPushCredentialSid: true },
+    });
+    res.json({ data: updated });
+  } catch (err) {
+    console.error("voice-channels.push-credentials.put error:", err);
+    res.status(500).json({ error: "failed_to_update" });
+  }
+});
+
 // ─── PUT /:id/routing ───────────────────────────────────────
 // Validates IDs belong to the tenant before persisting so a channel can
 // never point at someone else's user / department.

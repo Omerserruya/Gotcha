@@ -31,6 +31,7 @@ import type { Logger } from "../lib/logger";
 import type { VoiceProvider, VoiceProviderResolver } from "../providers/voice-provider";
 import { NoActiveVoiceChannelError } from "../providers/resolve-provider";
 import { fireMissedTemplate } from "../lib/missed-template";
+import { cancelAppLegs, type LegStore } from "../lib/app-ring";
 
 const VoiceResponse = twilio.twiml.VoiceResponse;
 
@@ -412,6 +413,19 @@ export function createTwilioTwimlRouter(opts: TwilioTwimlRouterOpts): Router {
             } catch (transErr) {
               logger.warn({ err: transErr, sessionId: meta.sessionId }, "conference: ACTIVE transition failed");
             }
+          }
+
+          // Someone answered an inbound call (browser or app): stop the
+          // mobile app ringing everywhere else. The leg that just joined
+          // is kept.
+          if (isInbound && speaker === "agent" && meta.sessionId) {
+            void cancelAppLegs({
+              redis: redis as unknown as LegStore,
+              provider,
+              logger,
+              sessionId: meta.sessionId,
+              exceptCallSid: callSid,
+            });
           }
 
           // Stash the customer's callSid so hold/unhold endpoints can
