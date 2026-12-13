@@ -205,7 +205,25 @@ export function BrowserPhone({
       }
     };
 
+    /*
+     * ★ A native call taking over (a ring answered on the lock screen) while
+     *   this page holds a WebRTC call (an app that cannot dial natively, or a
+     *   native dial that fell back): the web call is hung up and its Device
+     *   destroyed first, or it would stay live with no control on screen.
+     */
+    const dropWeb = () => {
+      if (sourceRef.current !== 'web' || !busy(phaseRef.current)) return;
+      const call = callRef.current;
+      teardown(); // callRef is cleared first: the call's own handlers stand down
+      try {
+        call?.disconnect();
+      } catch {
+        /* already gone */
+      }
+    };
+
     const adopt = (live: NativeLive) => {
+      dropWeb();
       clearLinger();
       const phase: PhonePhase =
         live.state === 'connected' ? 'active' : live.state === 'ringing' ? 'ringing' : 'connecting';
@@ -246,6 +264,7 @@ export function BrowserPhone({
       await add(
         voice.addListener('callAccepted', (leg) => {
           // A ring answered (in the app or on the lock screen): the call screen opens.
+          dropWeb();
           clearLinger();
           commit(fromNative({ ...leg, direction: 'incoming' }, 'connecting'));
           setExpandedState(true);
@@ -303,7 +322,7 @@ export function BrowserPhone({
       document.removeEventListener('visibilitychange', onVisible);
       for (const listener of listeners) void listener.remove();
     };
-  }, [commit, finish, native, patch]);
+  }, [commit, finish, native, patch, teardown]);
 
   /** WebRTC, in this page: a browser, or an app that cannot dial natively. */
   const placeWeb = useCallback(
@@ -371,19 +390,24 @@ export function BrowserPhone({
       }
       callRef.current = call;
 
+      // Each handler acts only while this is still the page's call: a call
+      // dropped for a native one (dropWeb) must not end the native call's screen.
+      const mine = () => callRef.current === call;
       call.on('ringing', () => {
+        if (!mine()) return;
         patch({ phase: 'ringing' });
         // The session row exists now: the calls screen shows the live call.
         if (onCallsRef.current) routerRef.current.refresh();
       });
       call.on('accept', () => {
+        if (!mine()) return;
         patch({ phase: 'active', startedAt: Date.now() });
         if (onCallsRef.current) routerRef.current.refresh();
       });
-      call.on('disconnect', () => finish('ended'));
-      call.on('cancel', () => finish('ended'));
-      call.on('reject', () => finish('ended'));
-      call.on('error', () => finish('failed', 'failed'));
+      call.on('disconnect', () => mine() && finish('ended'));
+      call.on('cancel', () => mine() && finish('ended'));
+      call.on('reject', () => mine() && finish('ended'));
+      call.on('error', () => mine() && finish('failed', 'failed'));
       return { ok: true };
     },
     [commit, finish, patch, tenantId],
