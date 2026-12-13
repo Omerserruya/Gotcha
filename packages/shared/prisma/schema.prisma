@@ -165,6 +165,7 @@ model Tenant {
   toolExecutionRequests   ToolExecutionRequest[]
   communicationChannels   CommunicationChannel[]
   agentPresences          AgentPresence[]
+  voiceAppDevices         VoiceAppDevice[]
   userNotificationPrefs   UserNotificationPreference[]
   pushDevices             PushDevice[]
   insightDismissals       InsightDismissal[]
@@ -952,6 +953,7 @@ model User {
   // (separate from the inbound default agent so outbound can route to a
   // different person - e.g. sales rep for outbound, support rep for inbound).
   agentFirstVoiceChannels VoiceChannel[]       @relation("VoiceChannelAgentFirstAgent")
+  voiceAppDevices         VoiceAppDevice[]
   roleAssignments         UserRoleAssignment[]
   featureGrants           UserFeatureGrant[]
   approvalRecipients      ApprovalRecipient[]
@@ -6277,6 +6279,11 @@ model VoiceChannel {
   accountSid             String? @map("account_sid") // Twilio-specific
   twimlAppSid            String? @map("twiml_app_sid") // Twilio-specific
   apiKeySid              String? @map("api_key_sid") // Twilio-specific
+  // Twilio Push Credential sids for ringing the mobile app (iOS VoIP APNs /
+  // Android FCM). Sids only; the keys themselves live in Twilio. Null = the
+  // app on that platform gets no incoming calls on this line.
+  iosPushCredentialSid     String? @map("ios_push_credential_sid")
+  androidPushCredentialSid String? @map("android_push_credential_sid")
 
   // Per-channel Live Call Copilot configuration. Shape:
   //   {
@@ -6376,6 +6383,27 @@ model VoiceChannelPhoneNumber {
   @@index([voiceChannelId])
   @@index([isActive])
   @@map("voice_channel_phone_numbers")
+}
+
+// A signed-in mobile app install that can ring for incoming calls. The app
+// registers its push binding with Twilio itself (identity mobile_<userId>);
+// this row only tells the platform whom it may dial. One row per install,
+// per workspace; logout deletes it.
+model VoiceAppDevice {
+  id               String   @id @default(cuid())
+  tenantId         String   @map("tenant_id")
+  userId           String   @map("user_id")
+  platform         String // "ios" | "android"
+  deviceId         String   @map("device_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+  lastRegisteredAt DateTime @default(now()) @map("last_registered_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, deviceId])
+  @@index([tenantId, userId])
+  @@map("voice_app_devices")
 }
 
 // Per-agent presence. MVP: tenant-wide broadcast. Schema admits future
