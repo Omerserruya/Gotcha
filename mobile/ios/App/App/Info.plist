@@ -44,6 +44,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>כדי לצלם תמונה ולשלוח אותה ללקוח בשיחה.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>כדי לדבר עם לקוחות בשיחות טלפון מתוך האפליקציה.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>כדי לבחור תמונה מהגלריה ולשלוח אותה ללקוח בשיחה.</string>
 	<key>LSRequiresIPhoneOS</key>

@@ -76,4 +76,12 @@
     <!-- Android 13+ (API 33): runtime permission to show notifications.
          Requested by the page through PushNotifications.requestPermissions(). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The in-app phone (an IN_PLATFORM line): the page's getUserMedia({ audio }).
+         Asked at the first call, through GotchaWebChromeClient.onPermissionRequest,
+         and granted to the app's own origin only. MODIFY_AUDIO_SETTINGS lets the
+         WebView's WebRTC put the call in communication mode (earpiece, echo cancel). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- A microphone is used, not required: phones without one still install the app. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 </manifest>
