@@ -111,18 +111,35 @@ export function pickQuery(raw: string): string {
   return raw.trim().slice(0, PICK_QUERY_MAX);
 }
 
+/** Where a call's outcome is worded: `calls.dialer` (the server's answer) or `calls.phone` (the app's own phone). */
+export interface CallOutcome {
+  readonly ns: 'dialer' | 'phone';
+  readonly key: string;
+  readonly ok: boolean;
+}
+
 /**
- * What a call's outcome is said as, from `startCall`'s answer: the key under
- * `calls.dialer`. AGENT_FIRST rings the line's agent first; IN_PLATFORM dials
- * from a browser phone the app does not have, so nothing was dialled; a
- * refusal is the server's own reason when we have words for it.
+ * What `startCall`'s answer is said as. AGENT_FIRST rings the line's agent
+ * first. IN_PLATFORM is not an outcome yet: the app's own phone dials it
+ * (`phoneOutcome`). A refusal is the server's own reason when we have words
+ * for it.
  */
 export function callOutcomeKey(
   result:
-    | { readonly ok: true; readonly mode: 'AGENT_FIRST' | 'IN_PLATFORM' }
+    | { readonly ok: true; readonly mode: 'AGENT_FIRST' }
     | { readonly ok: false; readonly reason: string },
   known: (key: string) => boolean,
-): string {
-  if (result.ok) return result.mode === 'AGENT_FIRST' ? 'ringing' : 'inPlatform';
-  return known(`error.${result.reason}`) ? `error.${result.reason}` : 'error.failed';
+): CallOutcome {
+  if (result.ok) return { ns: 'dialer', key: 'ringing', ok: true };
+  const key = known(`error.${result.reason}`) ? `error.${result.reason}` : 'error.failed';
+  return { ns: 'dialer', key, ok: false };
+}
+
+/** The app's phone refused or failed (`PlaceResult.reason`): said in `calls.phone.error`. */
+export function phoneOutcome(reason: string, known: (key: string) => boolean): CallOutcome {
+  return {
+    ns: 'phone',
+    key: known(`error.${reason}`) ? `error.${reason}` : 'error.failed',
+    ok: false,
+  };
 }
