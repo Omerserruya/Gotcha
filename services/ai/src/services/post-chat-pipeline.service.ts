@@ -30,6 +30,14 @@ import { applyPostConversationRules } from "./post-conversation-rule-engine.serv
 import { applyCrmPatchKindAware, createCrmTaskKindAware, getCrmIdentity, writeSummaryNoteKindAware } from "./post-conversation-crm.service";
 import { loadExistingActionItems } from "./existing-action-items.service";
 import { ingestConversationFacts } from "./intelligence-ingest.service";
+import {
+  recordPostConversationAction,
+  crmIntegrationSlug,
+  isNowhereReason,
+  statusFromExecution,
+  recordIntelIngest,
+  recordVendorPatch,
+} from "./post-conversation-actions.service";
 
 /**
  * How long a claim is honoured before another run may take it over.
@@ -258,6 +266,10 @@ export async function runPostChatPipeline(params: {
     : null;
   const contactId = contact?.id ?? null;
   const actor = params.actorId ?? `post-chat:${params.conversationId}`;
+  // The customer card's after-close timeline (post-conversation-actions.service).
+  const crmSlug = await crmIntegrationSlug(params.tenantId);
+  const rec = (a: Omit<Parameters<typeof recordPostConversationAction>[0], "tenantId" | "conversationId" | "phase">) =>
+    recordPostConversationAction({ tenantId: params.tenantId, conversationId: params.conversationId, phase: "post-chat", ...a });
 
   let crmWritten = false;
   let summaryNoteWritten = false;
@@ -279,6 +291,7 @@ export async function runPostChatPipeline(params: {
         source: "llm_close",
       });
       notes.push(`intel:${ing.ok ? `w${ing.written}/o${ing.opportunityId ? 1 : 0}` : ing.reason}`);
+      await recordIntelIngest(rec, ing);
     }
     // Opportunity-scoped fields belong on the CRM *deal* (P5), not the contact.
     // Keep them OUT of the contact patch so we don't repeat V1's "everything on
@@ -312,6 +325,7 @@ export async function runPostChatPipeline(params: {
     crmWritten = vendorRes.ok;
     if (!vendorRes.ok) notes.push(`crm:${vendorRes.reason ?? "failed"}`);
     else notes.push(`crm:${vendorRes.outcome}:${vendorRes.kind ?? "n/a"}`);
+    await recordVendorPatch(rec, crmSlug, vendorRes, fields, structured.status_change);
 
     // Also patch the GOTCHA-side mirror Contact for the local cache.
     if (contactId) {
@@ -365,6 +379,12 @@ export async function runPostChatPipeline(params: {
   }));
   summaryNoteWritten = summaryNote.ok;
   notes.push(`summary-note:${summaryNote.ok ? "ok" : summaryNote.reason ?? "failed"}`);
+  if (summaryNote.ok || !isNowhereReason(summaryNote.reason)) {
+    await rec({
+      kind: "note", key: "summary", verb: "create_note", integration: crmSlug,
+      status: summaryNote.ok ? "completed" : "failed", reason: summaryNote.reason,
+    });
+  }
 
   for (const t of structured.suggested_tasks) {
     const vendor = await createCrmTaskKindAware({
@@ -378,9 +398,14 @@ export async function runPostChatPipeline(params: {
       identity,
       sourceInteractionId: params.conversationId,
     });
+    const taskRec = {
+      kind: "task" as const, key: t.subject.toLowerCase().trim(), verb: "create_task",
+      integration: crmSlug, detail: { title: t.subject }, rationale: t.reason,
+    };
     if (vendor.ok) {
       tasksCreated++;
       notes.push(`task:${vendor.kind}:ok`);
+      await rec({ ...taskRec, status: "completed", result: vendor.taskId ? { taskId: String(vendor.taskId) } : undefined });
       continue;
     }
     // Vendor declined - try legacy contact-only path so the GOTCHA-side
@@ -401,11 +426,20 @@ export async function runPostChatPipeline(params: {
       if (res.ok) {
         tasksCreated++;
         notes.push(`task:legacy:ok`);
+        await rec({ ...taskRec, status: "completed" });
       } else {
         notes.push(`task:${t.subject}:${vendor.reason ?? res.skipReason ?? res.error ?? "failed"}`);
+        // The vendor had nowhere to put it: the suggestion still belongs on
+        // the timeline, as skipped, with the vendor's reason.
+        await rec({
+          ...taskRec,
+          status: isNowhereReason(vendor.reason) ? "skipped" : statusFromExecution(res),
+          reason: isNowhereReason(vendor.reason) ? vendor.reason : (res.skipReason ?? res.error ?? vendor.reason),
+        });
       }
     } else {
       notes.push(`task:${t.subject}:${vendor.reason ?? "no-target"}`);
+      await rec({ ...taskRec, status: isNowhereReason(vendor.reason) ? "skipped" : "failed", reason: vendor.reason ?? "no-target" });
     }
   }
 
@@ -414,7 +448,9 @@ export async function runPostChatPipeline(params: {
   //    (e.g. customer said "תחזרו אליי מחר"), in which case there's already
   //    a row waiting for the scheduled-messages worker - re-scheduling here
   //    would send the customer two follow-ups.
-  if (contactId && structured.suggested_followup) {
+  // No local Contact row is needed: the executor resolves the recipient from
+  // the conversation. Requiring one silently dropped the follow-up.
+  if (structured.suggested_followup) {
     const hasPending = await hasPendingFollowupForConversation({
       tenantId: params.tenantId,
       conversationId: params.conversationId,
@@ -425,13 +461,24 @@ export async function runPostChatPipeline(params: {
       const f = structured.suggested_followup;
       const action: PlannedAction = {
         tool: "schedule_followup",
-        params: { contactId, body: f.message, scheduleAt: f.send_at_iso },
+        params: {
+          ...(contactId ? { contactId } : {}),
+          conversationId: params.conversationId,
+          body: f.message,
+          scheduleAt: f.send_at_iso,
+        },
         reason: f.reason,
         riskLevel: "low",
       };
       const res = await executeAction(params.tenantId, action, { actorId: actor });
       followupScheduled = res.ok;
       if (!res.ok) notes.push(`followup:${res.skipReason ?? res.error ?? "failed"}`);
+      await rec({
+        kind: "followup_scheduled", key: "followup", verb: "schedule_followup", integration: "internal",
+        status: statusFromExecution(res), reason: res.skipReason ?? res.error,
+        detail: { scheduledAt: f.send_at_iso }, rationale: f.reason,
+        result: (res.output as any)?.id ? { scheduledMessageId: String((res.output as any).id) } : undefined,
+      });
     }
   }
 
@@ -476,3 +523,4 @@ async function hasPendingFollowupForConversation(args: {
     return false;
   }
 }
+

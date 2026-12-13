@@ -6,6 +6,7 @@ import { visibilityClause } from "../lib/conversation-visibility";
 import { situationOf } from "../lib/situation";
 import { NOT_SAME, notSameKey, marksNaming } from "../lib/not-same";
 import { activityLabelKey } from "@chatcenter/shared/src/lib/ai-activity-labels";
+import { projectAction, summaryState, bareTool, type ConversationAction } from "../lib/conversation-actions";
 
 const router = Router();
 
@@ -1051,6 +1052,97 @@ router.get("/:id/conversations", async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error("[identity] person conversations failed:", err?.message);
     res.status(500).json({ error: "conversations_failed" });
+  }
+});
+
+/**
+ * "What happened after the conversation" (Omer, 2026-12-13): per conversation of this person, its summary's
+ * state and its actions (after the close, and the AI's live tool calls). Contract agreed with Frontend-Team:
+ *   GET /api/identity/:id/conversation-actions?conversationIds=a,b&phase=after|live|all&lookups=1
+ *   200 { data: { [conversationId]: { summary: Summary | null, actions: Action[] } } }   (lib/conversation-actions)
+ * Same person scope and visibility as /:id/conversations; ids outside them are dropped. No ids: the person's
+ * latest 20. Live lookups (order/product reads) only with lookups=1.
+ */
+const CONVERSATION_ACTIONS_MAX_IDS = 50;
+const CONVERSATION_ACTIONS_MAX_ROWS = 1000;
+
+router.get("/:id/conversation-actions", async (req: Request, res: Response) => {
+  try {
+    const tenantId = req.tenantId!;
+    const scope = await resolvePersonScope(tenantId, String(req.params.id), wantsImported(req));
+    if (!scope.ok) return res.status(scope.status).json({ error: scope.error });
+    const { orClauses, originClause } = scope;
+    const phase = req.query.phase === "after" || req.query.phase === "live" ? req.query.phase : "all";
+    const includeLookups = req.query.lookups === "1" || req.query.lookups === "true";
+    const asked = String(req.query.conversationIds ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (asked.length > CONVERSATION_ACTIONS_MAX_IDS) return res.status(400).json({ error: "too_many_conversation_ids", max: CONVERSATION_ACTIONS_MAX_IDS });
+    if (orClauses.length === 0) return res.json({ data: {} });
+
+    const visibility = visibilityClause({ userId: req.user!.userId, role: req.user!.role, departmentId: (req.user as any)?.departmentId });
+    const convos = await prisma.conversation.findMany({
+      where: {
+        tenantId,
+        ...(asked.length ? { id: { in: asked } } : {}),
+        AND: [{ OR: orClauses }, ...(visibility ? [{ OR: visibility }] : [])],
+        ...originClause,
+      },
+      orderBy: [{ lastMessageAt: "desc" }, { createdAt: "desc" }],
+      take: asked.length ? CONVERSATION_ACTIONS_MAX_IDS : 20,
+      select: { id: true, channel: true },
+    });
+    if (convos.length === 0) return res.json({ data: {} });
+    const ids = convos.map((c) => c.id);
+    const voiceIds = convos.filter((c) => String(c.channel) === "VOICE").map((c) => c.id);
+
+    const p = prisma as any;
+    const [requests, analyses, sessions, approvals, fieldDefs] = await Promise.all([
+      p.toolExecutionRequest.findMany({
+        where: { tenantId, conversationId: { in: ids } },
+        orderBy: [{ proposedAt: "desc" }, { id: "desc" }],
+        take: CONVERSATION_ACTIONS_MAX_ROWS,
+        // A live row's args/result hold customer data; args is read only for after-close rows (projectAction).
+        select: { id: true, conversationId: true, tool: true, status: true, error: true, args: true, proposedBy: true, proposedAt: true, startedAt: true, completedAt: true },
+      }),
+      p.callAnalysis.findMany({
+        where: { tenantId, conversationId: { in: ids } },
+        select: { conversationId: true, status: true, finalSummary: true, meta: true, startedAt: true, completedAt: true },
+      }),
+      voiceIds.length
+        ? p.voiceCallSession.findMany({
+            where: { tenantId, conversationId: { in: voiceIds } },
+            select: { conversationId: true, postProcessing: { select: { stage: true, lastError: true, startedAt: true, finishedAt: true } } },
+          })
+        : Promise.resolve([]),
+      p.approvalRequest.findMany({
+        where: { tenantId, conversationId: { in: ids }, status: "PENDING" },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, conversationId: true, tool: true },
+      }),
+      p.fieldDefinition.findMany({ where: { tenantId }, select: { key: true, label: true } }),
+    ]);
+
+    const fieldLabels = new Map<string, string>((fieldDefs as any[]).map((f) => [String(f.key), String(f.label)]));
+    const approvalBy = new Map<string, string>();
+    for (const a of approvals as any[]) {
+      const k = `${a.conversationId}|${bareTool(a.tool)}`;
+      if (!approvalBy.has(k)) approvalBy.set(k, a.id);
+    }
+    const approvalFor = (conversationId: string, tool: string) => approvalBy.get(`${conversationId}|${bareTool(tool)}`);
+    const analysisBy = new Map<string, any>((analyses as any[]).map((a) => [a.conversationId, a]));
+    const postCallBy = new Map<string, any>((sessions as any[]).filter((s) => s.postProcessing).map((s) => [s.conversationId, s.postProcessing]));
+
+    const data: Record<string, { summary: ReturnType<typeof summaryState>; actions: ConversationAction[] }> = {};
+    for (const id of ids) data[id] = { summary: summaryState(analysisBy.get(id) ?? null, postCallBy.get(id) ?? null), actions: [] };
+    for (const r of requests as any[]) {
+      const a = projectAction(r, { includeLookups, fieldLabels, approvalFor });
+      if (!a) continue;
+      if (phase !== "all" && a.phase !== phase) continue;
+      data[r.conversationId]?.actions.push(a);
+    }
+    res.json({ data });
+  } catch (err: any) {
+    console.error("[identity] conversation actions failed:", err?.message);
+    res.status(500).json({ error: "conversation_actions_failed" });
   }
 });
 
