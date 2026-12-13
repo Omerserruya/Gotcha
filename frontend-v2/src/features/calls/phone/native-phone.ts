@@ -46,6 +46,11 @@ interface Listener {
 /** The plugin's calls the phone uses. */
 export interface NativeVoice {
   state(): Promise<{ call?: NativeLive }>;
+  /**
+   * `params` go to /twiml/outbound as the browser's do (tenantId, agentId,
+   * conversationId). `To` is not among them: the plugin sets it from `to`
+   * itself (VoiceCalls.place on both platforms) and drops any `To` passed.
+   */
   call(options: {
     accessToken: string;
     to: string;

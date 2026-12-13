@@ -469,4 +469,25 @@ describe('★★ the call screen round (13.12): the app dials natively, one call
     expect(screen.queryByTestId('phone-speaker')).toBeNull();
     expect(screen.getByTestId('phone-keypad-toggle')).toBeTruthy();
   });
+
+  it('★ a ring answered over a live WebRTC call hangs the web call up: nothing is left live without control', async () => {
+    phoneToken.mockResolvedValue({ ok: true, token: 'tok-1', identity: 'agent_u1' });
+    const { native, fire } = nativeApp({ canDial: false });
+    renderPhone(calls, 'en', { native, layout: 'mobile' });
+    await settle();
+    await userEvent.click(screen.getByTestId('dial'));
+    act(() => sdk.calls[0]!.emit('accept'));
+    expect(screen.getByTestId('phone-status')).toHaveTextContent('Connected');
+
+    fire('callAccepted', {
+      callSid: 'CA9',
+      from: '+972500000000',
+      params: { customerName: 'Noa' },
+    });
+    expect(sdk.calls[0]!.disconnect).toHaveBeenCalled();
+    expect(sdk.devices[0]!.destroy).toHaveBeenCalled();
+    // The web call's own disconnect did not end the native call's screen.
+    expect(screen.getByTestId('phone-screen')).toHaveTextContent('Noa');
+    expect(screen.getByTestId('phone-status')).toHaveTextContent('Connecting…');
+  });
 });
