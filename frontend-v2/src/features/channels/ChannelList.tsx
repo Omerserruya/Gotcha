@@ -278,7 +278,8 @@ export async function ChannelList({
                 >
                   {t('rowSettings')}
                 </Link>
-              ) : hasEmailTemplate(row) ||
+              ) : row.channel === 'VOICE' ||
+                hasEmailTemplate(row) ||
                 canDisconnect(row) ||
                 canDelete(row) ||
                 rowSwitch(row) ? (
@@ -288,6 +289,16 @@ export async function ChannelList({
                   Reconnect beside it when messages cannot arrive.
                 */
                 <span className={styles.rowActions}>
+                  {/* A phone line's call routing (Omer, 13.12): its own page. */}
+                  {row.channel === 'VOICE' ? (
+                    <Link
+                      href={`/settings/channels/phone/${encodeURIComponent(row.id)}`}
+                      className={styles.settingsLink}
+                      data-testid={`channel-routing-${row.id}`}
+                    >
+                      {t('phoneLine.title')}
+                    </Link>
+                  ) : null}
                   {/* A mailbox's own template (`?panel=email`). */}
                   {hasEmailTemplate(row) ? (
                     <Link

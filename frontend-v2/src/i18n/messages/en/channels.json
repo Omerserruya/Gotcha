@@ -1567,5 +1567,78 @@
       "forbidden": "Only an owner of the workspace can do this.",
       "failed": "Something went wrong. Try again."
     }
+  },
+  "phoneLine": {
+    "title": "Call routing",
+    "subtitle": "Decide what happens when a call comes in, and how you call out.",
+    "back": "Back to channels",
+    "save": "Save changes",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "seconds": "seconds",
+    "noPhone": "{name} (no phone)",
+    "unknownMember": "Someone no longer in this workspace",
+    "unread": {
+      "gone": "This phone line isn't here any more.",
+      "forbidden": "Only an Owner can change a phone line's routing.",
+      "failed": "We couldn't read this line's routing. Try again in a moment."
+    },
+    "error": {
+      "invalid_default_agent": "The person who picks up is no longer in this workspace. Pick someone else.",
+      "invalid_agent_first_agent": "The person whose mobile rings is no longer in this workspace. Pick someone else.",
+      "invalid_fallback_department": "That team is no longer here. Pick another one.",
+      "gone": "This phone line isn't here any more.",
+      "forbidden": "Only an Owner can change a phone line's routing.",
+      "failed": "We couldn't save. Nothing changed, try again."
+    },
+    "inbound": {
+      "title": "When customers call you",
+      "subtitle": "How an incoming call is answered.",
+      "modeInPlatform": "Answer in the app",
+      "modeInPlatformHint": "The call rings in the browser, with live transcription, Copilot suggestions and recording.",
+      "modeForward": "Forward to a mobile",
+      "modeForwardHint": "The call goes straight to the chosen person's mobile. No Copilot, no recording.",
+      "agentLabel": "Who picks up",
+      "agentHint": "The first person alerted when a call comes in.",
+      "agentPlaceholder": "Ring everyone in the workspace",
+      "ringTimeoutLabel": "Ring time before fallback",
+      "ringTimeoutHint": "How long to ring that person before the call goes to the fallback group.",
+      "fallbackDeptLabel": "If no one answers, also ring",
+      "fallbackDeptHint": "The team whose members get the call after the ring time.",
+      "fallbackDeptAll": "Everyone in the workspace",
+      "autoHangupLabel": "Hang up unanswered calls",
+      "autoHangupHint": "When on, the call is cut off after this many seconds and shows up with the missed calls.",
+      "autoHangupEnable": "Hang up after",
+      "forwardMissingAgent": "Pick a person to forward to.",
+      "forwardMissingPhone": "That person has no phone number yet. Forwarded calls won't ring until one is set."
+    },
+    "outbound": {
+      "title": "When you call customers",
+      "subtitle": "How outgoing calls are placed.",
+      "modeInPlatform": "Dial from the browser",
+      "modeInPlatformHint": "You make the call from the dialer in the app, with live transcription and recording.",
+      "modeAgentFirst": "Ring the agent's mobile, then bridge the customer",
+      "modeAgentFirstHint": "GOTCHA rings the chosen person's mobile first; once they pick up, it dials the customer and connects you. Useful away from the computer.",
+      "agentLabel": "Whose mobile rings",
+      "agentHint": "Who gets called first. It can be someone other than the person who picks up incoming calls.",
+      "agentPlaceholder": "Pick a person",
+      "agentInheritsInbound": "Same as incoming calls ({name})",
+      "fallbackHint": "Leave it as is to ring the person who picks up incoming calls ({name}).",
+      "agentFirstMissingAgent": "Pick whose mobile rings, or set who picks up incoming calls.",
+      "agentFirstMissingPhone": "That person has no phone number yet. Calls in this mode will fail until one is set.",
+      "openWorkspaceLabel": "Open the call screen in the browser",
+      "openWorkspaceHint": "When off, Call only rings the mobile and you stay on the page you're on. Recording, transcription and the summary still run."
+    },
+    "agentPhone": {
+      "label": "Mobile for {name}",
+      "labelYou": "Your mobile",
+      "hint": "In international form, like +972501234567. This is the number a forwarded or agent first call rings.",
+      "save": "Save mobile",
+      "saved": "Mobile saved",
+      "invalid": "Use the full international form, like +972 50 123 4567.",
+      "notHere": "Only {name} can set their mobile, from their own account.",
+      "forbidden": "You don't have permission to change this person's mobile.",
+      "failed": "We couldn't save the mobile. Try again."
+    }
   }
 }
