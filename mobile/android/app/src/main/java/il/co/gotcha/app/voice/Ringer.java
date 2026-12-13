@@ -49,12 +49,7 @@ final class Ringer {
         if (VoiceCalls.telecomAvailable()) {
             try {
                 TelecomManager telecom = context.getSystemService(TelecomManager.class);
-                PhoneAccountHandle handle = account(context);
-                telecom.registerPhoneAccount(
-                    PhoneAccount.builder(handle, context.getString(R.string.app_name))
-                        .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
-                        .build()
-                );
+                PhoneAccountHandle handle = registerAccount(context);
                 Bundle extras = new Bundle();
                 extras.putString(EXTRA_CALL_SID, sid);
                 extras.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, Uri.fromParts("tel", invite.getFrom() == null ? "" : invite.getFrom(), null));
@@ -65,6 +60,17 @@ final class Ringer {
             }
         }
         show(context, invite);
+    }
+
+    /** The app's self-managed phone account, registered (idempotent) and returned. */
+    static PhoneAccountHandle registerAccount(Context context) {
+        PhoneAccountHandle handle = account(context);
+        context.getSystemService(TelecomManager.class).registerPhoneAccount(
+            PhoneAccount.builder(handle, context.getString(R.string.app_name))
+                .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
+                .build()
+        );
+        return handle;
     }
 
     static PhoneAccountHandle account(Context context) {

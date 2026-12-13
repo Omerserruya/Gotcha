@@ -33,11 +33,16 @@ import com.twilio.voice.Voice;
  *   deviceId()                  → { deviceId }, stable per install.
  *   state()                     → { ringing: Invite[], call?: Live }
  *   accept/reject({ callSid }), hangup(), setMuted({ muted }), setSpeaker({ on })
+ *   call({ accessToken, to, params, name? })   an outgoing call, dialed natively (13.12):
+ *                               params are the browser's (tenantId, agentId,
+ *                               conversationId); → { placed } (false: busy).
+ *   sendDigits({ digits })      keypad tones into the live call → { ok }
  *   requestMicrophone()         the OS prompt, before the first answer.
  *   fullScreenAllowed() / openFullScreenSettings()   Android 14's ring-over-lock-screen grant.
  *
- * Events: callInvite, callCancelled, callAccepted, callRejected, callConnected,
- * callEnded { reason: ended | failed | answeredElsewhere }.
+ * Events: callInvite, callCancelled, callAccepted, callRejected, callRinging
+ * (an outgoing call rings at the customer), callConnected,
+ * callEnded { reason: ended | failed | busy | answeredElsewhere, duration? }.
  */
 @CapacitorPlugin(
     name = "GotchaVoice",
@@ -175,7 +180,54 @@ public class GotchaVoicePlugin extends Plugin {
     public void setSpeaker(PluginCall call) {
         boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
         JSObject out = new JSObject();
-        out.put("ok", VoiceCalls.telecomAvailable() && GotchaConnectionService.setSpeaker(on));
+        out.put("ok", (VoiceCalls.telecomAvailable() && GotchaConnectionService.setSpeaker(on)) || VoiceCalls.speakerDirect(getContext(), on));
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void call(PluginCall call) {
+        String accessToken = call.getString("accessToken");
+        String to = call.getString("to");
+        if (accessToken == null || accessToken.isEmpty() || to == null || !to.matches("\\+?[0-9]{3,20}")) {
+            call.reject("accessToken and an E.164 number are required", "invalid");
+            return;
+        }
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            // Dialing without the microphone connects a call the customer cannot hear.
+            requestPermissionForAlias("microphone", call, "callAfterMicrophone");
+            return;
+        }
+        resolvePlaced(call);
+    }
+
+    @PermissionCallback
+    private void callAfterMicrophone(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            call.reject("Microphone not allowed", "microphone");
+            return;
+        }
+        resolvePlaced(call);
+    }
+
+    private void resolvePlaced(PluginCall call) {
+        java.util.Map<String, String> params = new java.util.HashMap<>();
+        JSObject given = call.getObject("params", new JSObject());
+        java.util.Iterator<String> keys = given.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            String value = given.optString(key, null);
+            // To is the call's own; the rest pass through to /twiml/outbound as the browser's do.
+            if (value != null && !"To".equals(key)) params.put(key, value);
+        }
+        JSObject out = new JSObject();
+        out.put("placed", VoiceCalls.place(getContext(), call.getString("accessToken"), call.getString("to"), params, call.getString("name")));
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void sendDigits(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("ok", VoiceCalls.sendDigits(call.getString("digits")));
         call.resolve(out);
     }
 

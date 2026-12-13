@@ -15,7 +15,6 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.Person;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
-import com.twilio.voice.CallInvite;
 import il.co.gotcha.app.R;
 
 /**
@@ -30,8 +29,8 @@ public class CallService extends Service {
     static final int NOTIFICATION_ID = 0x6B000001;
     private static final String EXTRA_LABEL = "label";
 
-    static void start(Context context, CallInvite invite) {
-        Intent intent = new Intent(context, CallService.class).putExtra(EXTRA_LABEL, VoiceCalls.callerLabel(invite));
+    static void start(Context context, @Nullable String label) {
+        Intent intent = new Intent(context, CallService.class).putExtra(EXTRA_LABEL, label);
         ContextCompat.startForegroundService(context, intent);
     }
 

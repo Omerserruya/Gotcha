@@ -42,6 +42,29 @@ public class GotchaConnectionService extends ConnectionService {
         return connection;
     }
 
+    /** The page dialed (VoiceCalls.place): the system has the call, now the leg is dialed. */
+    @Override
+    public Connection onCreateOutgoingConnection(PhoneAccountHandle account, ConnectionRequest request) {
+        GotchaConnection connection = new GotchaConnection(this, VoiceCalls.OUTGOING_KEY);
+        connection.setConnectionProperties(Connection.PROPERTY_SELF_MANAGED);
+        connection.setAudioModeIsVoip(true);
+        connection.setAddress(request.getAddress(), android.telecom.TelecomManager.PRESENTATION_ALLOWED);
+        String label = VoiceCalls.outgoingLabel();
+        if (label != null) connection.setCallerDisplayName(label, android.telecom.TelecomManager.PRESENTATION_ALLOWED);
+        connection.setDialing();
+        synchronized (connections) {
+            connections.put(VoiceCalls.OUTGOING_KEY, connection);
+            activeSid = VoiceCalls.OUTGOING_KEY;
+        }
+        VoiceCalls.connectOutgoing(getApplicationContext());
+        return connection;
+    }
+
+    @Override
+    public void onCreateOutgoingConnectionFailed(PhoneAccountHandle account, ConnectionRequest request) {
+        VoiceCalls.outgoingRefused(getApplicationContext());
+    }
+
     @Override
     public void onCreateIncomingConnectionFailed(PhoneAccountHandle account, ConnectionRequest request) {
         // Telecom will not take it (e.g. a cellular call is on): the notification still rings.
@@ -92,6 +115,7 @@ public class GotchaConnectionService extends ConnectionService {
         }
         if (connection == null) return false;
         connection.setAudioRoute(on ? android.telecom.CallAudioState.ROUTE_SPEAKER : android.telecom.CallAudioState.ROUTE_WIRED_OR_EARPIECE);
+        VoiceCalls.speakerChanged(on);
         return true;
     }
 
@@ -128,7 +152,8 @@ public class GotchaConnectionService extends ConnectionService {
 
         @Override
         public void onDisconnect() {
-            if (sid != null && VoiceCalls.invite(sid) != null) VoiceCalls.reject(service.getApplicationContext(), sid);
+            if (VoiceCalls.OUTGOING_KEY.equals(sid)) VoiceCalls.hangup();
+            else if (sid != null && VoiceCalls.invite(sid) != null) VoiceCalls.reject(service.getApplicationContext(), sid);
             else VoiceCalls.hangup();
         }
 

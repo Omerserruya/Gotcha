@@ -12,9 +12,13 @@ import Foundation
 ///   setMuted({ muted }), setSpeaker({ on }), requestMicrophone(),
 ///   fullScreenAllowed() (always true: CallKit rings over the lock screen),
 ///   openFullScreenSettings() (nothing to open on iOS).
+///   call({ accessToken, to, params, name? })  an outgoing call through CallKit (13.12)
+///                               → { placed } (false: busy); a refused microphone
+///                               arrives as callEnded { reason: microphone }.
+///   sendDigits({ digits })      keypad tones into the live call → { ok }
 ///
-/// Events: callInvite, callCancelled, callAccepted, callRejected, callConnected,
-/// callEnded { reason: ended | failed | answeredElsewhere | microphone }.
+/// Events: callInvite, callCancelled, callAccepted, callRejected, callRinging,
+/// callConnected, callEnded { reason: ended | failed | busy | answeredElsewhere | microphone, duration? }.
 @objc(GotchaVoicePlugin)
 public class GotchaVoicePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "GotchaVoicePlugin"
@@ -32,6 +36,8 @@ public class GotchaVoicePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "requestMicrophone", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fullScreenAllowed", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openFullScreenSettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "call", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "sendDigits", returnType: CAPPluginReturnPromise),
     ]
 
     override public func load() {
@@ -114,5 +120,26 @@ public class GotchaVoicePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func openFullScreenSettings(_ call: CAPPluginCall) {
         call.resolve()
+    }
+
+    @objc func call(_ call: CAPPluginCall) {
+        guard let token = call.getString("accessToken"), !token.isEmpty,
+              let to = call.getString("to"), to.range(of: "^\\+?[0-9]{3,20}$", options: .regularExpression) != nil else {
+            call.reject("accessToken and an E.164 number are required", "invalid")
+            return
+        }
+        var params: [String: String] = [:]
+        for (key, value) in call.getObject("params") ?? [:] where key != "To" {
+            if let text = value as? String { params[key] = text }
+        }
+        let name = call.getString("name")
+        DispatchQueue.main.async {
+            call.resolve(["placed": VoiceCalls.shared.place(accessToken: token, to: to, params: params, name: name)])
+        }
+    }
+
+    @objc func sendDigits(_ call: CAPPluginCall) {
+        let digits = call.getString("digits") ?? ""
+        DispatchQueue.main.async { call.resolve(["ok": VoiceCalls.shared.sendDigits(digits)]) }
     }
 }
