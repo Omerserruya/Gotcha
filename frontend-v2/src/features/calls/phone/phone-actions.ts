@@ -27,12 +27,14 @@ export type PhoneTokenResult =
  * ★ The token is this person's to dial with for an hour. It goes to their
  * browser in the answer and is never logged, here or in the failure path.
  */
-export async function phoneToken(): Promise<PhoneTokenResult> {
+export async function phoneToken(platform?: 'ios' | 'android'): Promise<PhoneTokenResult> {
   try {
     const answer = await serverApi().post({
       endpoint: callEndpoints.phoneToken(),
       payload: phoneTokenSchema,
-      body: {},
+      // ★ The app's native dialer (13.12): its token is minted for the app's
+      //   identity (mobile_<userId>), the one its Voice SDK registered with.
+      body: platform === 'ios' || platform === 'android' ? { platform } : {},
       raw: true,
     });
     return { ok: true, token: answer.token, identity: answer.identity };

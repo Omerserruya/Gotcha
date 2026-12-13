@@ -122,7 +122,7 @@ describe('IncomingCall', () => {
     expect(screen.queryByTestId('incoming-call')).toBeNull();
   });
 
-  it('Answer: accepted opens the conversation, then the bar with the clock and hang up', async () => {
+  it("Answer: accepted opens the conversation; the call itself is the phone's call screen", async () => {
     const { voice, fire } = bridge('android');
     view();
     await settle();
@@ -132,14 +132,12 @@ describe('IncomingCall', () => {
     expect(voice.accept).toHaveBeenCalledWith({ callSid: 'CA1' });
     fire('callAccepted', invite);
     expect(push).toHaveBeenCalledWith('/m/inbox/c1');
-    expect(screen.getByTestId('incoming-call-bar').textContent).toContain('Connecting');
-    fire('callConnected', { ...invite, connectedAt: Date.now() });
-    expect(screen.getByRole('status').textContent).toBe('0:00');
-    fireEvent.click(screen.getByTestId('incoming-call-hangup'));
-    expect(voice.hangup).toHaveBeenCalled();
+    // ★ 13.12 call screen round: no second bar here - BrowserPhone draws the call.
+    expect(screen.queryByTestId('incoming-call')).toBeNull();
+    expect(screen.queryByTestId('incoming-call-bar')).toBeNull();
   });
 
-  it('answered by someone else: the ring goes, and a call that drops at once says so', async () => {
+  it("answered by someone else: the ring goes; an answered call's end is the call screen's to say", async () => {
     const { fire } = bridge('android');
     view();
     await settle();
@@ -149,23 +147,18 @@ describe('IncomingCall', () => {
     fire('callInvite', invite);
     fire('callAccepted', invite);
     fire('callEnded', { callSid: 'CA1', reason: 'answeredElsewhere' });
-    expect(screen.getByTestId('incoming-call-notice').textContent).toBe(
-      mobile.call.answeredElsewhere,
-    );
+    expect(screen.queryByTestId('incoming-call-notice')).toBeNull();
   });
 
-  it('mute is pressed only when the phone says it took', async () => {
+  it('a microphone refused at Answer is said here, at the ring', async () => {
     const { voice, fire } = bridge('android');
+    voice.accept.mockRejectedValue(Object.assign(new Error('no'), { code: 'microphone' }));
     view();
     await settle();
-    fire('callAccepted', invite);
-    const mute = screen.getByRole('button', { name: calls.phone.mute });
-    fireEvent.click(mute);
+    fire('callInvite', invite);
+    fireEvent.click(screen.getByTestId('incoming-call-answer'));
     await settle();
-    expect(voice.setMuted).toHaveBeenCalledWith({ muted: true });
-    expect(
-      screen.getByRole('button', { name: calls.phone.unmute }).getAttribute('aria-pressed'),
-    ).toBe('true');
+    expect(screen.getByTestId('incoming-call-notice').textContent).toBe(mobile.call.microphone);
   });
 
   it('Android 14 without the full-screen grant: asked once, on a phone that rings', async () => {
@@ -179,14 +172,14 @@ describe('IncomingCall', () => {
     expect(window.localStorage.getItem('gotcha:calls-full-screen-asked')).toBe('1');
   });
 
-  it('a page opened mid-call catches up from the native state', async () => {
+  it('a page opened mid-call catches up: no ring over a live call', async () => {
     const { voice } = bridge('ios');
-    voice.state.mockResolvedValue({
-      ringing: [],
+    voice.state.mockResolvedValueOnce({
+      ringing: [invite],
       call: { ...invite, state: 'connected', muted: false, connectedAt: Date.now() },
     } as never);
     view();
     await settle();
-    expect(screen.getByTestId('incoming-call-bar')).toBeTruthy();
+    expect(screen.queryByTestId('incoming-call')).toBeNull();
   });
 });

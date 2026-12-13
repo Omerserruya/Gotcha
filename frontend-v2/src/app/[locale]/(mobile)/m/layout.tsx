@@ -12,8 +12,8 @@ import { isLocale, DEFAULT_LOCALE } from '@/i18n/locales';
 import { AppProviders } from '@/shell/AppProviders';
 import { inboxRelevanceOn } from '@/api/client/inbox-relevance';
 import { loadViewerId } from '@/features/roles/load-person';
-import { BrowserPhone } from '@/features/calls/phone/BrowserPhone';
 import { MobileShell } from '@/shell/mobile/MobileShell';
+import { MobilePhone } from './MobilePhone';
 import { paymentPath, readWorkspaceGate } from '@/shell/load-workspace-gate';
 import { WorkspaceGate } from '@/shell/WorkspaceGate';
 import { WithSupportBanner } from '@/features/support/SupportBanner';
@@ -164,10 +164,12 @@ export default async function AuthenticatedLayout({
               the app as on the website - the same provider as (app)/layout.tsx,
               above the screens so a call lasts across them. Its bar follows the
               frame and sits over the tabs (MobileShell.module.css).
+              The call screen round (13.12): MobilePhone adds the full call
+              screen and the app's native calls (CallKit / Telecom).
             */}
-            <BrowserPhone>
+            <MobilePhone>
               <MobileShell meId={meId}>{children}</MobileShell>
-            </BrowserPhone>
+            </MobilePhone>
           </RscLoopGuard>
         </WithSupportBanner>
       </AppProviders>

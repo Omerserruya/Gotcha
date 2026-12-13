@@ -1,19 +1,12 @@
 'use client';
 
-import { Mic, MicOff, Phone, PhoneOff, Volume2, X } from 'lucide-react';
+import { Phone, PhoneOff, X } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useEffect, useReducer, useRef, useState } from 'react';
 
 import { useRouter } from '@/i18n/navigation';
 
-import {
-  FULL_SCREEN_ASKED_KEY,
-  callerOf,
-  elapsed,
-  idle,
-  reduceCall,
-  type CallEvent,
-} from './incoming-call';
+import { FULL_SCREEN_ASKED_KEY, callerOf, idle, reduceCall, type CallEvent } from './incoming-call';
 import styles from './IncomingCall.module.css';
 import { nativePlatform, voicePlugin, type VoicePlugin } from './native';
 import { mintIncomingToken, registerVoiceDevice } from './voice-device-actions';
@@ -43,8 +36,9 @@ function markAsked(): void {
  * The ring itself is native - CallKit on the iPhone, a full-screen call
  * notification on Android - so it rings with the app closed and the phone
  * locked. This is the same call inside the app: Answer and Decline while it
- * rings, then a bar with the time, mute, speaker and hang up, over whatever
- * screen the person is on. Answering opens the customer's conversation.
+ * rings. Answering opens the customer's conversation; the answered call is
+ * then the phone's (features/calls/phone, 13.12 call screen round: one call
+ * screen for calls made and answered), which hears the same native events.
  *
  * Also where this phone is put on the list of phones that ring: on every
  * start, a token minted for this platform registers it with Twilio and the
@@ -55,7 +49,6 @@ function markAsked(): void {
  */
 export function IncomingCall() {
   const t = useTranslations('mobile');
-  const tc = useTranslations('calls');
   const router = useRouter();
   const routerRef = useRef(router);
   useEffect(() => {
@@ -63,9 +56,7 @@ export function IncomingCall() {
   }, [router]);
 
   const [screen, dispatch] = useReducer(reduceCall, idle);
-  const [speaker, setSpeaker] = useState(false);
   const [askFullScreen, setAskFullScreen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const voice = useRef<VoicePlugin | null>(null);
 
   useEffect(() => {
@@ -92,7 +83,6 @@ export function IncomingCall() {
         await plugin.addListener('callRejected', ({ callSid }) => send({ type: 'gone', callSid })),
         await plugin.addListener('callAccepted', (invite) => {
           send({ type: 'accepted', invite });
-          setSpeaker(false);
           const conversationId = invite.params?.conversationId;
           if (conversationId) {
             routerRef.current.push(`/m/inbox/${encodeURIComponent(conversationId)}` as '/m/inbox');
@@ -132,14 +122,6 @@ export function IncomingCall() {
     };
   }, []);
 
-  // The call's clock.
-  const connectedAt = screen.live?.connectedAt ?? null;
-  useEffect(() => {
-    if (connectedAt === null) return;
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(tick);
-  }, [connectedAt]);
-
   useEffect(() => {
     if (screen.notice === null) return;
     const done = window.setTimeout(() => dispatch({ type: 'dismiss' }), NOTICE_MS);
@@ -147,7 +129,7 @@ export function IncomingCall() {
   }, [screen.notice]);
 
   const plugin = voice.current;
-  const { ringing, live, notice } = screen;
+  const { ringing, notice } = screen;
 
   const answer = async (callSid: string) => {
     if (plugin === null) return;
@@ -159,30 +141,12 @@ export function IncomingCall() {
     }
   };
 
-  const toggleMute = async () => {
-    if (plugin === null || live === null) return;
-    const muted = !live.muted;
-    const { ok } = await plugin.setMuted({ muted }).catch(() => ({ ok: false }));
-    if (ok) dispatch({ type: 'muted', muted });
-  };
-
-  const toggleSpeaker = async () => {
-    if (plugin === null) return;
-    const on = !speaker;
-    const { ok } = await plugin.setSpeaker({ on }).catch(() => ({ ok: false }));
-    if (ok) setSpeaker(on);
-  };
-
-  const noticeText =
-    notice === 'answeredElsewhere'
-      ? t('call.answeredElsewhere')
-      : notice === 'microphone'
-        ? t('call.microphone')
-        : notice === 'failed'
-          ? tc('phone.error.failed')
-          : notice === 'ended'
-            ? tc('phone.ended')
-            : null;
+  /*
+   * Only what happened at the ring is said here: a refused microphone. An
+   * answered call's end (answered elsewhere, hung up, failed) is the call
+   * screen's to say.
+   */
+  const noticeText = notice === 'microphone' ? t('call.microphone') : null;
 
   return (
     <>
@@ -224,59 +188,13 @@ export function IncomingCall() {
         </div>
       ) : null}
 
-      {live !== null ? (
-        <section
-          className={styles.bar}
-          aria-label={tc('phone.region')}
-          data-testid="incoming-call-bar"
-        >
-          <div className={styles.who}>
-            <span className={styles.barName} dir="auto">
-              {callerOf(live)}
-            </span>
-            <span className={styles.status} role="status">
-              {live.state === 'connected' && connectedAt !== null
-                ? elapsed(now - connectedAt)
-                : tc('phone.connecting')}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={styles.control}
-            aria-pressed={live.muted === true}
-            aria-label={live.muted ? tc('phone.unmute') : tc('phone.mute')}
-            onClick={() => void toggleMute()}
-          >
-            {live.muted ? <MicOff aria-hidden size={20} /> : <Mic aria-hidden size={20} />}
-          </button>
-          <button
-            type="button"
-            className={styles.control}
-            aria-pressed={speaker}
-            aria-label={t('call.speaker')}
-            onClick={() => void toggleSpeaker()}
-          >
-            <Volume2 aria-hidden size={20} />
-          </button>
-          <button
-            type="button"
-            className={`${styles.control} ${styles.hangup}`}
-            aria-label={tc('phone.hangup')}
-            onClick={() => void plugin?.hangup()}
-            data-testid="incoming-call-hangup"
-          >
-            <PhoneOff aria-hidden size={20} />
-          </button>
-        </section>
-      ) : null}
-
-      {noticeText !== null && ringing === null && live === null ? (
+      {noticeText !== null && ringing === null ? (
         <p className={styles.notice} role="status" data-testid="incoming-call-notice">
           {noticeText}
         </p>
       ) : null}
 
-      {askFullScreen && ringing === null && live === null ? (
+      {askFullScreen && ringing === null && screen.live === null ? (
         <div className={styles.ask} role="region" aria-label={t('call.fullScreenTitle')}>
           <p className={styles.askText}>{t('call.fullScreen')}</p>
           <button
