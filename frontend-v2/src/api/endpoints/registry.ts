@@ -1627,6 +1627,16 @@ export const callEndpoints = {
    * nowhere else: never logged.
    */
   phoneToken: () => endpoint('/api/voice-copilot/token'),
+  /*
+   * ★ The app's incoming calls (13.12, Backend-Team's contract). The same
+   *   token route with `{ platform: 'ios' | 'android' }` answers a token that
+   *   may also RECEIVE (`incoming: true` when the line is IN_PLATFORM and has
+   *   that platform's push credential); this phone is then listed under the
+   *   person with `{ platform, deviceId }`. DELETE of an unknown id is 200.
+   */
+  mobileVoiceDevices: () => endpoint('/api/voice-copilot/mobile/devices'),
+  mobileVoiceDevice: (deviceId: string) =>
+    endpoint('/api/voice-copilot/mobile/devices/{deviceId}', { deviceId }),
 } as const;
 
 /**
