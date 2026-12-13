@@ -269,7 +269,7 @@ describe("the adapter tool and the routes' helpers", () => {
       { id: "3", name: "Closed", type: "board", workspace: null },
     ] } }));
     expect(await listBoards("t", gql as any)).toEqual([
-      { id: "1", name: "Orders", workspaceName: "Main" },
+      { id: "1", name: "Orders", workspaceName: null },
       { id: "3", name: "Closed", workspaceName: null },
     ]);
     expect(gql).toHaveBeenCalledTimes(1);

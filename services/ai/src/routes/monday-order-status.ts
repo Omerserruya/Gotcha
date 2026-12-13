@@ -100,13 +100,15 @@ export async function listBoards(token: string, gql: typeof mondayGql = mondayGq
   for (let page = 1; page <= 5; page++) {
     const r: any = await gql(
       token,
-      `query($page: Int!) { boards(limit: 200, page: $page, state: active) { id name type workspace { name } } }`,
+      // No workspace { name }: it needs workspaces:read, which we do not ask for; an OAuth 2.1 token is refused the
+      // whole query without it (dev 13.12). The screen already shows boards without a workspace name.
+      `query($page: Int!) { boards(limit: 200, page: $page, state: active) { id name type } }`,
       { page },
     );
     const boards: any[] = r?.data?.boards || [];
     for (const b of boards) {
       if (b?.type && b.type !== "board") continue;
-      out.push({ id: String(b.id), name: String(b.name ?? ""), workspaceName: b.workspace?.name ?? null });
+      out.push({ id: String(b.id), name: String(b.name ?? ""), workspaceName: null });
     }
     if (boards.length < 200) break;
   }
