@@ -20,7 +20,9 @@ import { analyzeVideo, type VideoAnalysis } from "../../video-analysis.service";
 
 export function visualMatchWaitMs(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VISUAL_MATCH_WAIT_MS);
-  return Number.isFinite(n) && n >= 0 ? n : 6000;
+  // 10 s (2026-12-14, test org: a match takes 6 to 9 s, describe then two comparisons, and with 6 s it was late on
+  // every live photo turn). Only a turn with a picture waits for it.
+  return Number.isFinite(n) && n >= 0 ? n : 10000;
 }
 export function visualMatchOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.VISUAL_MATCH ?? "on").trim().toLowerCase() !== "off";
