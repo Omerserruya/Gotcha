@@ -444,7 +444,7 @@ async function recordVisitorText(conv: any, raw: unknown, source: string): Promi
   const written = await withCrossTenantAccess(() => prisma.message.create({
     data: {
       tenantId: conv.tenantId, conversationId: conv.id, channel: "WEBCHAT", direction: "INBOUND",
-      body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || "Visitor",
+      body: text, messageType: "text", status: "DELIVERED", senderName: conv.customerName || null, // no English placeholder (2026-12-14)
       metadata: { source },
     },
   }));
@@ -953,7 +953,8 @@ router.post("/message", messageLimiter, async (req: Request, res: Response) => {
         normalizedMessage: {
           externalMessageId,
           senderId: conversation.customerExternalId || visitorId || "visitor",
-          senderDisplayName: conversation.customerName || "Visitor",
+          // No English placeholder: a nameless visitor stays nameless (the worker keeps null; 2026-12-14).
+          senderDisplayName: conversation.customerName || undefined,
           timestamp: new Date().toISOString(),
           contentType: image ? "image" : "text",
           body: image ? safeBody.trim() || IMAGE_PLACEHOLDER : safeBody,
