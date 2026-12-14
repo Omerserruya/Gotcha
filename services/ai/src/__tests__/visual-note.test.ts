@@ -32,7 +32,7 @@ describe("visualNote", () => {
     // A none with nothing compared (no reason, or a failure's token) supports no claim; a comparison's none may.
     expect(visualNote({ confidence: "none", products: [], source: "model" })).toBeNull();
     expect(visualNote({ confidence: "none", products: [], source: "model", reason: "no_candidates" })).toBeNull();
-    expect(visualNote({ confidence: "none", products: [], source: "model", reason: "None of the candidates matches." })).toContain("You may say it is not sold here");
+    expect(visualNote({ confidence: "none", products: [], source: "model", reason: "None of the candidates matches." })).toContain("Do NOT say it is or is not sold here");
     expect(visualNote(null)).toBeNull();
   });
 });

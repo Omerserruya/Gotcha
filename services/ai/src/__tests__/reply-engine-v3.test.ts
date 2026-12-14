@@ -3248,7 +3248,7 @@ describe("★ which store product is in her picture: a fixed note, only when the
     for (const reason of ["image_unreadable", "no_catalogue", "error: socket hang up"]) {
       const d2 = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason })) });
       await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d2);
-      expect(ctxOf(d2)).not.toContain("You may say it is not sold here");
+      expect(ctxOf(d2)).not.toContain("found no close match for the picture");
     }
   });
   it("★ a late match: no product named, the late note, and the reply waits no longer than the cap", async () => {
@@ -3304,10 +3304,10 @@ describe("★ which store product is in her picture: a fixed note, only when the
       const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
       expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high" });
     });
-    it("in time and none: only then may the reply say it is not sold here", async () => {
+    it("in time and none: the not-found note, which still never claims it is not sold (a none can be a shortlist miss)", async () => {
       const d = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates has the cream hoodie in the picture." })) });
       await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
-      expect(ctxOf(d)).toContain("found no store product like the one in the picture. You may say it is not sold here");
+      expect(ctxOf(d)).toContain("found no close match for the picture. Do NOT say it is or is not sold here");
     });
     it("a question a turn later is about her photo: the earlier photo is matched (its late result is cached by message id)", async () => {
       const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
