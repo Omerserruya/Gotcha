@@ -112,3 +112,18 @@ describe('★★ unread: Try again is a person’s, and rests after each try (pr
     }
   });
 });
+
+describe('★★ a closed door offers the person’s other workspaces (dev 14.12)', () => {
+  it('the waiting screen lists them under "Switch workspace"; none, and nothing is drawn', async () => {
+    const navigation = (await import('@/i18n/messages/en/navigation.json')).default;
+    const { unmount } = render(
+      <NextIntlClientProvider locale="en" messages={{ onboarding: onboardingMessages, navigation }}>
+        <WorkspaceGate route="waiting" workspaces={[{ tenantId: 't-test', name: 'Test org' }]} />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByTestId('workspace-switch-t-test')).toHaveTextContent('Test org');
+    unmount();
+    show(null);
+    expect(screen.queryByTestId('workspace-switch')).toBeNull();
+  });
+});

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import enInbox from '@/i18n/messages/en/inbox.json';
 import heInbox from '@/i18n/messages/he/inbox.json';
 
-import { type DateFormatter, listTime } from './list-time';
+import { type DateFormatter, listTime } from '@/lib/list-time';
 
 /** I4 (Omer, 2026-10-13), with the app's own formatter in the workspace's zone. */
 const heFormat = createFormatter({ locale: 'he', timeZone: 'Asia/Jerusalem' });

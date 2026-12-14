@@ -41,11 +41,18 @@ beforeEach(() => {
 
 describe('support cookie', () => {
   it('written by the login that starts it, read back as its id and workspace', async () => {
-    expect(await writeSupport({ id: 'ss1', tenantId: 't9', expiresAt: inAnHour() })).toBe(true);
+    expect(
+      await writeSupport({ id: 'ss:one', tenantId: 'tenant:nine', expiresAt: inAnHour() }),
+    ).toBe(true);
     const written = jar.get(SUPPORT_COOKIE)!;
-    // Sealed: the id and the workspace are not readable in it.
-    expect(written.value).not.toContain('ss1');
-    expect(written.value).not.toContain('t9');
+    /*
+     * Sealed: the id and the workspace are not readable in it. ★ Values with
+     * a ':' - never in a sealed value (base64url and '.') - so this cannot
+     * pass or fail by chance: 't9' once turned up inside the random
+     * ciphertext and failed a whole-tree run (14.12).
+     */
+    expect(written.value).not.toContain('ss:one');
+    expect(written.value).not.toContain('tenant:nine');
     expect(written.options).toMatchObject({
       httpOnly: true,
       secure: true,
@@ -55,7 +62,7 @@ describe('support cookie', () => {
     const maxAge = (written.options as { maxAge: number }).maxAge;
     expect(maxAge).toBeGreaterThan(3500);
     expect(maxAge).toBeLessThanOrEqual(3600);
-    expect(await readSupport()).toEqual({ id: 'ss1', tenantId: 't9' });
+    expect(await readSupport()).toEqual({ id: 'ss:one', tenantId: 'tenant:nine' });
   });
 
   it('★ another login in the same browser reads no session from it', async () => {

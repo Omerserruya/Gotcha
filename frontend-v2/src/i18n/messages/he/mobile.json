@@ -248,5 +248,18 @@
     "create": "הוספה",
     "chips": "סינון לפי תגית",
     "failed": "לא הצלחנו לשמור את התגית, נסו שוב"
+  },
+  "call": {
+    "incoming": "שיחה נכנסת",
+    "onLine": "{kav, select, yes {ל{line}} other {לקו {line}}}",
+    "answer": "מענה",
+    "decline": "דחייה",
+    "speaker": "רמקול",
+    "answeredElsewhere": "מישהו אחר כבר ענה לשיחה",
+    "microphone": "כדי לענות צריך את המיקרופון. אשרו אותו בהגדרות הטלפון.",
+    "fullScreenTitle": "צלצול על מסך נעול",
+    "fullScreen": "כדי ששיחות יצלצלו גם כשהמסך נעול, אשרו התראות במסך מלא.",
+    "fullScreenAllow": "לאישור",
+    "fullScreenLater": "לא עכשיו"
   }
 }

@@ -263,6 +263,26 @@ describe('★ a channel someone disconnected can be connected again (2026-10-09)
     expect(connectable(rows)).toContain('INSTAGRAM');
   });
 
+  it('★★ taken over by another workspace (auth b79cb0352): it stays, saying why - and Connect is still offered', () => {
+    const rows = buildChannelRows(
+      [
+        channel({
+          id: 'ig1',
+          channel: 'INSTAGRAM',
+          connectionStatus: 'DISCONNECTED',
+          lastError: '[CHANNEL_TAKEN_OVER] Connected in another workspace',
+          lastErrorCode: 'CHANNEL_TAKEN_OVER',
+        }),
+      ],
+      [],
+      false,
+      'en',
+    );
+    const kept = connectedOnly(rows).find((r) => r.id === 'ig1');
+    expect(kept?.error).toBe('channel_taken_over');
+    expect(connectable(rows)).toContain('INSTAGRAM');
+  });
+
   it('one of two Messenger pages disconnected: the other stays, and no second Connect row', () => {
     const rows = buildChannelRows(
       [

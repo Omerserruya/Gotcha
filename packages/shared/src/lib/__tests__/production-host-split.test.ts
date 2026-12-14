@@ -452,10 +452,34 @@ describe("the landing answers in both languages", () => {
     const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
     const pages = read("landing/src/lib/pages.ts");
     expect(pages, "both halves come from one list").toContain("ALL_LOCALISED_PATHS");
-    const route = read("landing/src/app/[[...slug]]/page.tsx");
+    // Since the v8 home (2026-11-14) the landing has two root layouts: the
+    // (site) catch-all draws every page the v8 design does not, and (v8) has a
+    // file per page and language.
+    const route = read("landing/src/app/(site)/[...slug]/page.tsx");
     expect(route, "the route generates both").toContain("ALL_LOCALISED_PATHS");
     expect(route, "and the language is server-rendered, not toggled after arrival")
       .toMatch(/initialLang=\{?\s*found\.lang/);
+  });
+
+  it("gives every v8 page a Hebrew twin, and every Hebrew page an English one", () => {
+    const base = path.join(ROOT, "landing/src/app/(v8)");
+    const pages: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name === "page.tsx") pages.push(path.relative(base, path.dirname(p)).split(path.sep).join("/"));
+      }
+    };
+    walk(base);
+    const he = new Set(pages.filter((p) => p === "he" || p.startsWith("he/")).map((p) => p.replace(/^he\/?/, "")));
+    const en = new Set(pages.filter((p) => p !== "he" && !p.startsWith("he/")));
+    expect([...en].filter((p) => !he.has(p)).sort(), "English with no Hebrew").toEqual([]);
+    expect([...he].filter((p) => !en.has(p)).sort(), "Hebrew with no English").toEqual([]);
+    const v8 = fs.readFileSync(path.join(ROOT, "landing/src/lib/v8-pages.ts"), "utf8");
+    const listed = [...v8.matchAll(/^\s+\w+: \{ key: '/gm)].length;
+    expect(listed, "v8-pages.ts must still list its pages").toBeGreaterThan(0);
+    expect(en.size, "one page per entry in v8-pages.ts").toBe(listed);
   });
 
   it("keeps a missing page on this host instead of handing it to the application", () => {

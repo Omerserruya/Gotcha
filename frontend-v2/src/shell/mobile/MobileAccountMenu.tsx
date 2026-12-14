@@ -15,8 +15,39 @@ import {
 
 import { LocaleMenuItems } from '../LocaleMenuItems';
 import styles from './MobileBar.module.css';
-import { browserPlugin, storePushToken, storedPushToken } from './native';
+import {
+  browserPlugin,
+  nativePlatform,
+  storePushToken,
+  storedPushToken,
+  voicePlugin,
+} from './native';
 import { forgetPushDevice } from './push-actions';
+import { forgetVoiceDevice, mintIncomingToken } from './voice-device-actions';
+
+/**
+ * ★ Before sign-out, this phone stops ringing for this person's calls (13.12):
+ *   off the platform's list first (the server stops dialing it), then off
+ *   Twilio's push (a token minted now, used for that alone). Each step on its
+ *   own: a failure leaves the other done, and never blocks signing out.
+ */
+async function forgetCalls(): Promise<void> {
+  const voice = voicePlugin();
+  const platform = nativePlatform();
+  if (voice === null || platform === null) return;
+  try {
+    const { deviceId } = await voice.deviceId();
+    await forgetVoiceDevice(deviceId);
+  } catch {
+    // the server drops a phone whose pushes fail
+  }
+  try {
+    const minted = await mintIncomingToken(platform);
+    if (minted !== null) await voice.unregister({ accessToken: minted.token });
+  } catch {
+    // nothing more to do on the way out
+  }
+}
 
 /**
  * The phone's account menu: the language, the full website, signing out - and first, a screen's own item
@@ -45,6 +76,7 @@ export function MobileAccountMenu({ first }: { readonly first?: ReactNode }) {
       await forgetPushDevice(token);
       storePushToken(null);
     }
+    await forgetCalls();
     await signOut();
   };
 

@@ -7,11 +7,14 @@ import {
   Menu,
   MenuContent,
   MenuItem,
+  MenuLabel,
   MenuSeparator,
   MenuTrigger,
 } from '@/design-system/primitives/overlay/Menu';
 import { useSupport } from '@/support/support-context';
 import { useTenant } from '@/tenant/tenant-context';
+import { useSwitchWorkspace } from '@/tenant/use-switch-workspace';
+import type { WorkspaceChoice } from '@/tenant/workspaces';
 
 import styles from './AppShell.module.css';
 import { LocaleMenuItems } from './LocaleMenuItems';
@@ -29,12 +32,19 @@ import { TOUR_RESTART_EVENT } from './tours/tour-events';
 export function AccountControl({
   name,
   workspace,
+  workspaces = [],
   tours = false,
 }: {
   /** The person, from `/auth/me`; `null` when unread. */
   readonly name: string | null;
   /** The business's own name. */
   readonly workspace: string | null;
+  /**
+   * ★★ The person's OTHER workspaces (dev 14.12: Omer could not leave a trial
+   * waiting for a card for the org he was invited to). One item each; none
+   * in support mode, where the workspace is the support session's.
+   */
+  readonly workspaces?: readonly WorkspaceChoice[];
   /** The guided tours run here (not the console alone): offer to take them again. */
   readonly tours?: boolean;
 }) {
@@ -42,6 +52,8 @@ export function AccountControl({
   const tour = useTranslations('tours');
   const { active: support } = useSupport();
   const { tenantId } = useTenant();
+  const switching = useSwitchWorkspace();
+  const switchable = support ? [] : workspaces;
   const initials = name
     ? name
         .trim()
@@ -68,6 +80,33 @@ export function AccountControl({
         </button>
       </MenuTrigger>
       <MenuContent align="start" side="top">
+        {switchable.length > 0 ? (
+          <>
+            <MenuLabel>{t('workspace.switch')}</MenuLabel>
+            {switchable.map((choice) => (
+              <MenuItem
+                key={choice.tenantId}
+                disabled={switching.pending !== null}
+                // Kept open: the reload follows, or the failure is said here.
+                onSelect={(event) => {
+                  event.preventDefault();
+                  switching.choose(choice.tenantId);
+                }}
+                data-testid={`account-workspace-${choice.tenantId}`}
+              >
+                <bdi dir="auto">{choice.name ?? t('workspace.unnamed')}</bdi>
+              </MenuItem>
+            ))}
+            {switching.failed ? (
+              <MenuLabel>
+                <span role="alert" data-testid="account-workspace-failed">
+                  {t('workspace.switchFailed')}
+                </span>
+              </MenuLabel>
+            ) : null}
+            <MenuSeparator />
+          </>
+        ) : null}
         <LocaleMenuItems />
         {tours && !support ? (
           <MenuItem onSelect={() => window.dispatchEvent(new Event(TOUR_RESTART_EVENT))}>

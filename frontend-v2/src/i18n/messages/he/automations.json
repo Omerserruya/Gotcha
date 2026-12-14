@@ -164,7 +164,8 @@
     "http_request": "בקשת HTTP",
     "ai_generate": "AI כותב הודעה",
     "send_comment_reply": "תשובה לתגובה",
-    "continue_on_whatsapp": "המשך בוואטסאפ"
+    "continue_on_whatsapp": "המשך בוואטסאפ",
+    "ai_comment_judge": "AI מחליט על התגובה"
   },
   "sheet": {
     "title": "הוספת צעד",
@@ -231,7 +232,8 @@
     "http_request": "קריאה לכל API",
     "ai_generate": "הודעה אחת בקול של העובד שלכם",
     "send_comment_reply": "תשובה פומבית מתחת לפוסט",
-    "continue_on_whatsapp": "השיחה עוברת לוואטסאפ, באותו שרשור"
+    "continue_on_whatsapp": "השיחה עוברת לוואטסאפ, באותו שרשור",
+    "ai_comment_judge": "קורא כל תגובה ומחליט איך לענות עליה"
   },
   "reasons": {
     "first_step_only": "רק כצעד ראשון",
@@ -388,7 +390,13 @@
     "button": "כפתור",
     "unreachable": "אם אי אפשר להשיג אותו",
     "no_number": "אין מספר וואטסאפ",
-    "failed": "לא הצליח"
+    "failed": "לא הצליח",
+    "none": "בלי תגובה",
+    "public": "תגובה ציבורית",
+    "public_dm": "תגובה ציבורית והודעה פרטית",
+    "dm": "הודעה פרטית בלבד",
+    "hide": "הצעה להסתרה",
+    "person": "לנציג מהצוות"
   },
   "variables": {
     "first_name": "שם פרטי",
@@ -410,7 +418,9 @@
     "comment_text": "טקסט התגובה",
     "comment_from_username": "שם המשתמש של המגיב/ה",
     "comment_postId": "מזהה הפוסט",
-    "comment_postPermalink": "קישור לפוסט"
+    "comment_postPermalink": "קישור לפוסט",
+    "judge_publicText": "התגובה הציבורית שהוצעה",
+    "judge_dmText": "ההודעה הפרטית שהוצעה"
   },
   "inspector": {
     "notListed": "אפשרות שכבר לא ברשימה",
@@ -628,7 +638,54 @@
       "waitUpTo": "לחכות ללחיצה עד",
       "noTimeout": "בלי זמן מוגדר, הוא מחכה עד שיענו: אין ענף “אין תשובה”.",
       "dropBranch": "{count, plural, =1 {זה יסיר גם את הצעד שבענף שלו.} other {זה יסיר גם את # הצעדים שבענף שלו.}}"
-    }
+    },
+    "judge": {
+      "mode": {
+        "watch": "מצב צפייה: מציע ולא שולח (ברירת מחדל)",
+        "live": "מצב פעיל: שולח לפי ההחלטה"
+      },
+      "noPricesInPublic": "בלי מחירים בתגובה ציבורית",
+      "instruction": "הנחיה לשלב הזה",
+      "aiAgentId": "עובד AI להודעות פרטיות",
+      "needsEmployee": "אין עובד AI נבחר, ההודעה תעבור לנציג",
+      "rules": {
+        "title": "כללים (נבדקים לפני שה AI מחליט)",
+        "intent": "כוונה",
+        "intents": {
+          "price": "מחיר",
+          "size": "מידה",
+          "stock": "מלאי",
+          "link": "קישור",
+          "complaint": "תלונה",
+          "spam": "ספאם"
+        },
+        "keywords": "מילות מפתח",
+        "posts": "פוסטים",
+        "knownCustomer": "לקוח מוכר",
+        "openDm": "יש הודעה פרטית פתוחה",
+        "hours": "שעות",
+        "action": {
+          "outcome": "לבחור תוצאה",
+          "dm_to_ai": "להעביר להודעה פרטית לעובד AI",
+          "never_public": "אף פעם לא לענות בציבור",
+          "person": "להעביר לנציג"
+        },
+        "add": "להוסיף כלל",
+        "number": "כלל {n}",
+        "up": "להעלות את כלל {n}",
+        "down": "להוריד את כלל {n}",
+        "remove": "להסיר את כלל {n}",
+        "any": "לא משנה",
+        "hoursEnd": {
+          "from": "משעה",
+          "to": "עד שעה"
+        },
+        "zone": "השעות לפי {zone}",
+        "then": "מה הכלל עושה"
+      }
+    },
+    "replyIn": "איפה לענות",
+    "replyFallback": "אם ה AI לא כותב כלום, לשלוח את זה"
   },
   "runLog": {
     "reading": "קוראים…",
@@ -671,7 +728,34 @@
       "skipped_opted_out": "הלקוח ביקש להסיר בזמן ההמתנה"
     },
     "reached": "הגיע אליו ב‑{via}",
-    "fellBack": "הגיע אליו ב‑{via}, אחרי ש‑{first} לא הצליח"
+    "fellBack": "הגיע אליו ב‑{via}, אחרי ש‑{first} לא הצליח",
+    "judge": {
+      "decidedBy": {
+        "rule": "החליט כלל",
+        "model": "החליט AI",
+        "error": "שגיאה, לא נשלח דבר"
+      },
+      "proposed": "הצעה",
+      "approve": "לאשר",
+      "reject": "לדחות",
+      "dmText": "הודעה פרטית",
+      "approving": "מאשרים",
+      "approved": "אושר",
+      "rejected": "נדחה",
+      "failed": {
+        "not_found": "לא נשלח: התגובה כבר לא קיימת.",
+        "too_old": "לא נשלח: עברו 7 הימים שבהם אינסטגרם מאפשרת תשובה פרטית.",
+        "already_dm": "לא נשלח: כבר נשלחה תשובה פרטית.",
+        "no_account": "לא נשלח: חשבון האינסטגרם כבר לא מחובר.",
+        "send_failed": "לא נשלח: אינסטגרם סירבה."
+      },
+      "refused": {
+        "decided": "מישהו כבר ענה על ההצעה הזו.",
+        "gone": "השלב הזה כבר לא נמצא בהרצה.",
+        "forbidden": "רק בעלי החשבון או מנהלים יכולים לאשר או לדחות.",
+        "failed": "השמירה לא הצליחה. נסו שוב."
+      }
+    }
   },
   "eyebrow": {
     "trigger": "טריגר",

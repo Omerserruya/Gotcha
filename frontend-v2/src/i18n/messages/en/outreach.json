@@ -190,7 +190,7 @@
       "ask": "WhatsApp reviews it, usually within a day. Submit it?",
       "yes": "Yes, submit",
       "going": "Submitting…",
-      "done": "Submitted - WhatsApp is reviewing it.",
+      "done": "Submitted. WhatsApp is reviewing it.",
       "needsWaba": "Templates go to WhatsApp through a connected WhatsApp Business account - connect one in Settings · Channels.",
       "failed": {
         "refused": "WhatsApp didn't take it - check the template and try again.",

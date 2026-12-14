@@ -499,6 +499,21 @@ export const productsEndpoints = {
   },
   /** Starts a refresh of the copy from the store. 409 no store; 429 running or too soon. */
   sync: () => endpoint('/api/products/index/sync'),
+  /** Instagram content matched to products (F2.1): one route name whatever the filter. */
+  instagramContent: (kind: string | null, cursor: string | null) => {
+    const query = new URLSearchParams();
+    if (kind) query.set('kind', kind);
+    if (cursor) query.set('cursor', cursor);
+    const search = query.toString();
+    const base = endpoint('/api/products/instagram-content');
+    return search ? { ...base, path: `${base.path}?${search}` } : base;
+  },
+  /** Confirm or reject one match. OWNER and ADMIN only. */
+  instagramMatch: (id: string, productId: string) =>
+    endpoint('/api/products/instagram-content/{id}/matches/{productId}', { id, productId }),
+  /** F4.1: what is bought with this product. `productId` is the STORE's id, not our row id. */
+  boughtTogether: (productId: string) =>
+    endpoint('/api/products/{productId}/bought-together', { productId }),
 } as const;
 
 /** Daily learning (Backend, 29.11): see `api/contracts/learning.ts`. */
@@ -1360,6 +1375,13 @@ export const customerEndpoints = {
   conversations: (contactId: string) =>
     endpoint('/api/identity/{contactId}/conversations', { contactId }),
   /**
+   * What happened after each conversation (13.12): `?conversationIds=a,b`
+   * (at most 50) → `{ data: { [id]: { summary, actions } } }`. Same scope as
+   * `conversations`. See `contracts/conversation-actions.ts`.
+   */
+  conversationActions: (contactId: string) =>
+    endpoint('/api/identity/{contactId}/conversation-actions', { contactId }),
+  /**
    * The written character summary. A **POST**, and it requires a
    * `conversationId` - customer-level intelligence behind a
    * conversation-shaped door, so 04b passes this person's most recent
@@ -1620,6 +1642,16 @@ export const callEndpoints = {
    * nowhere else: never logged.
    */
   phoneToken: () => endpoint('/api/voice-copilot/token'),
+  /*
+   * ★ The app's incoming calls (13.12, Backend-Team's contract). The same
+   *   token route with `{ platform: 'ios' | 'android' }` answers a token that
+   *   may also RECEIVE (`incoming: true` when the line is IN_PLATFORM and has
+   *   that platform's push credential); this phone is then listed under the
+   *   person with `{ platform, deviceId }`. DELETE of an unknown id is 200.
+   */
+  mobileVoiceDevices: () => endpoint('/api/voice-copilot/mobile/devices'),
+  mobileVoiceDevice: (deviceId: string) =>
+    endpoint('/api/voice-copilot/mobile/devices/{deviceId}', { deviceId }),
 } as const;
 
 /**
@@ -1990,6 +2022,9 @@ export const automationEndpoints = {
   catalog: () => endpoint('/api/automations/catalog'),
   runs: (id: string) => endpoint('/api/automations/{id}/runs', { id }),
   run: (runId: string) => endpoint('/api/automations/runs/{runId}', { runId }),
+  /** P4: approve or reject a comment judge's proposal. OWNER or ADMIN only. */
+  judge: (runId: string, nodeId: string) =>
+    endpoint('/api/automations/runs/{runId}/steps/{nodeId}/judge', { runId, nodeId }),
   nodeStats: (id: string) => endpoint('/api/automations/{id}/node-stats', { id }),
   /** GET `?workflowId=` → `{ data | null }`; POST `{ workflowId }` (ADMIN), idempotent. */
   webhookTriggers: () => endpoint('/api/webhook-triggers'),

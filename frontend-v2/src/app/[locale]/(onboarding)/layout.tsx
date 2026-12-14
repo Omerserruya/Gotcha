@@ -44,7 +44,7 @@ export default async function OnboardingLayout({
   const session = await activeSession();
   if (!session) redirect(await signInHere());
   const resolved = isLocale(locale) ? locale : DEFAULT_LOCALE;
-  const { route, setupAdmin, mayPreview } = await readWorkspaceGate();
+  const { route, setupAdmin, workspaces, mayPreview } = await readWorkspaceGate();
   if (route === 'signed_out') redirect(await signInHere());
   /*
     ★★ Two-step sign-in owed: the enrolment step instead of this area
@@ -71,6 +71,7 @@ export default async function OnboardingLayout({
               route={route}
               paymentPath={route === 'payment' ? await paymentPath(resolved) : null}
               setupAdmin={setupAdmin}
+              workspaces={workspaces}
             />
           )}
         </WithSupportBanner>

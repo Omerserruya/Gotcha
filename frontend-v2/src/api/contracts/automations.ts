@@ -289,6 +289,11 @@ export const runStepSchema = z.looseObject({
   at: text,
 });
 export type RunStep = z.infer<typeof runStepSchema>;
+
+/** P4: what approving or rejecting a judge's proposal answers (202 approving, 200 rejected). */
+export const judgeAnswerSchema = z.object({
+  data: z.object({ action: z.string().catch('') }),
+});
 export const runOneSchema = z.object({
   data: runSchema.extend({ steps: z.array(runStepSchema).catch([]).default([]) }),
 });
@@ -389,6 +394,7 @@ export const CATALOG_NAMES: Readonly<Record<string, string>> = {
   ab_split: 'A/B split',
   ai_generate: 'AI writes a message',
   send_comment_reply: 'Reply to the comment',
+  ai_comment_judge: 'AI decides on the comment',
   send_message_text: 'Message',
   send_message_file: 'File',
   send_buttons: 'Buttons',

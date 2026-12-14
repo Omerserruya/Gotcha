@@ -399,7 +399,7 @@
       "cancel": "Not yet",
       "connectStore": "Connect your store",
       "failed": {
-        "store": "Connect your store first - GOTCHA needs it to act on orders.",
+        "store": "Connect your store first. GOTCHA needs it to act on orders.",
         "profile": "Your business profile needs filling in first.",
         "admin": "The workspace needs an active admin first.",
         "forbidden": "Only an admin can take the workspace live.",

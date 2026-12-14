@@ -12,7 +12,7 @@ import { relevanceTag } from '@/features/inbox/relevance';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { UserText } from '@/design-system/primitives/text/UserText';
 import { PersonName } from '@/features/customers/PersonName';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 import { initials } from '@/features/inbox/initials';
 import { isAdmin } from '@/features/inbox/queue-menu-rules';
 import { RowDelete, RowDeleteNotices } from '@/features/inbox/RowDelete';
@@ -68,6 +68,7 @@ export async function MobileConversationList({
 }) {
   const t = await getTranslations('mobile');
   const inbox = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const channelNames = await getTranslations('channels');
   const format = await getFormatter();
 
@@ -111,7 +112,12 @@ export async function MobileConversationList({
                 Swipe left to mark unread, or read again (2026-11-24): everyone, a mark of their own.
               */}
               {/* Select mode (2026-12-09): a tap picks the row instead of opening it. */}
-              <MobileRowPick id={row.id} label={row.customerName ?? inbox('queue.unnamed')}>
+              <MobileRowPick
+                id={row.id}
+                label={
+                  row.customerName ?? unnamedFor(row.channel, inbox('queue.unnamed'), customers)
+                }
+              >
                 <RowDelete
                   id={row.id}
                   open={row.status !== 'CLOSED'}
@@ -143,7 +149,10 @@ export async function MobileConversationList({
                     <span className={styles.body}>
                       <span className={styles.top}>
                         <span className={styles.who}>
-                          <CustomerWho row={row} unnamed={inbox('queue.unnamed')} />
+                          <CustomerWho
+                            row={row}
+                            unnamed={unnamedFor(row.channel, inbox('queue.unnamed'), customers)}
+                          />
                         </span>
                         {row.lastMessageAt === null ? null : (
                           <span className={styles.time}>

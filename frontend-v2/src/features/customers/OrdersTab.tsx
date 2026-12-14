@@ -13,10 +13,12 @@ import {
   type OrderCard,
   type StatusChip,
 } from '@/api/contracts/customer-orders';
+import type { BoughtTogetherPartner } from '@/api/contracts/products';
 import { Link } from '@/i18n/navigation';
 
 import { shortDate } from './CustomerScreen';
 import { PromiseCard } from './CustomerSubtabs';
+import { loadBoughtTogether } from './load-bought-together';
 import { OrderActions } from './OrderActions';
 import styles from './Customers.module.css';
 
@@ -140,6 +142,12 @@ export async function OrdersTab({
 
   const list = ordersIn(orders);
   const expanded = orderToExpand(list);
+  /* F4.1: read for the one open order's products only - see loadBoughtTogether. */
+  const together = await loadBoughtTogether(
+    expanded?.detail && expanded.detail.lineItems.length > 0
+      ? expanded.detail.lineItems.map((line) => line.productId)
+      : (expanded?.items ?? []).map((item) => item.productId),
+  );
   const shown = list.filter((order) =>
     filter === 'open' ? isOpenOrder(order) : filter === 'returns' ? isReturnOrder(order) : true,
   );
@@ -268,6 +276,7 @@ export async function OrdersTab({
               order.detail && order.detail.lineItems.length > 0
                 ? order.detail.lineItems.map((line) => ({
                     key: line.lineItemId,
+                    productId: line.productId,
                     title: line.title,
                     variant: line.variantTitle,
                     quantity: line.quantity,
@@ -276,6 +285,7 @@ export async function OrdersTab({
                   }))
                 : order.items.map((item, index) => ({
                     key: `${index}-${item.title}`,
+                    productId: item.productId,
                     title: item.title,
                     variant: null,
                     quantity: item.quantity,
@@ -320,6 +330,10 @@ export async function OrdersTab({
                           <span className={styles.orderItemQty}>
                             {t('orders.qty', { count: line.quantity })}
                           </span>
+                          <TogetherLine
+                            partners={line.productId ? together.get(line.productId) : undefined}
+                            t={t}
+                          />
                         </span>
                         <span className={styles.orderItemPrice}>{line.price ?? '-'}</span>
                       </li>
@@ -579,5 +593,31 @@ export async function OrdersSide({ orders }: { readonly orders: CommerceContextR
       </section>
       <PromiseCard heading={t('card.promise.heading')} none={t('card.promise.none')} />
     </>
+  );
+}
+
+/**
+ * F4.1: "Often bought with A, B" under a product of the open order. Nothing
+ * at all when the store has no pairs for it. Sync, with the screen's
+ * translator: RTL cannot render a nested async component.
+ */
+function TogetherLine({
+  partners,
+  t,
+}: {
+  readonly partners: readonly BoughtTogetherPartner[] | undefined;
+  readonly t: Awaited<ReturnType<typeof getTranslations<'customers'>>>;
+}) {
+  if (!partners || partners.length === 0) return null;
+  return (
+    <span className={styles.orderTogether} data-testid="order-bought-together">
+      {t('orders.together')}{' '}
+      {partners.map((partner, index) => (
+        <span key={partner.productId}>
+          {index > 0 ? ', ' : null}
+          <bdi dir="auto">{partner.title}</bdi>
+        </span>
+      ))}
+    </span>
   );
 }

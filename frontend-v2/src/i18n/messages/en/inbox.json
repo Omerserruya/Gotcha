@@ -99,7 +99,7 @@
     },
     "reply": "Reply",
     "replyTo": "Reply to this message",
-    "mediaUnavailable": "This attachment couldn't be fetched - WhatsApp keeps media only a few days.",
+    "mediaUnavailable": "This attachment couldn't be fetched. WhatsApp keeps media only a few days.",
     "openPhoto": "Open the photo",
     "closePhoto": "Close the photo",
     "bannerClose": "Dismiss",
@@ -131,6 +131,16 @@
     "deletedEarlier": {
       "theirs": "They deleted an earlier message",
       "ours": "You deleted an earlier message"
+    },
+    "ig": {
+      "kind": {
+        "story_reply": "Reply to your story",
+        "story_mention": "Mentioned you in a story",
+        "post_share": "Shared a post",
+        "reel_share": "Shared a reel"
+      },
+      "expired": "No longer on Instagram",
+      "open": "Open on Instagram"
     }
   },
   "queue": {
@@ -343,7 +353,7 @@
       "label": "Rework the draft with GOTCHA",
       "failed": "GOTCHA couldn’t rework the draft just now. Your text is unchanged.",
       "blank": "GOTCHA came back with nothing, so your text is unchanged.",
-      "done": "GOTCHA rewrote the draft. Read it before you send - Undo puts yours back.",
+      "done": "GOTCHA rewrote the draft. Read it before you send. Undo puts yours back.",
       "unitsExhausted": "This workspace has used up its AI units, so GOTCHA can’t rework drafts until it’s topped up. Your text is unchanged.",
       "unitsLink": "Usage & billing"
     },
@@ -492,7 +502,9 @@
       "retry": "Try again",
       "trying": "Asking…",
       "wait": "Try again in {seconds}s",
-      "waitUnnamed": "Just refreshed - try again in a moment."
+      "waitUnnamed": "Just refreshed - try again in a moment.",
+      "softer": "Softer",
+      "direct": "More direct"
     },
     "orders": {
       "title": "Orders",

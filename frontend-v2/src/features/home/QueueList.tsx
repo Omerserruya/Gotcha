@@ -8,7 +8,7 @@ import { initials, TONE_BY_INTENT, waitLabel } from './queue-row';
 import { channelName } from '@/api/contracts/inbox';
 import { quoteOf } from '@/api/contracts/message-kind';
 import { UserText } from '@/design-system/primitives/text/UserText';
-import { CustomerWho } from '@/features/inbox/CustomerWho';
+import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
 
 /**
  * "Needs you now" - the ranked queue on Home.
@@ -88,6 +88,7 @@ export async function QueueList({
   const channelNames = await getTranslations('channels');
   // An open conversation with neither a name nor a handle reads as the inbox reads it.
   const inbox = await getTranslations('inbox');
+  const customers = await getTranslations('customers');
   const remaining = Math.max(0, totalWaiting - items.length);
 
   return (
@@ -121,7 +122,7 @@ export async function QueueList({
                       customerExternalId: item.customer.id,
                       channel: item.channel,
                     }}
-                    unnamed={inbox('queue.unnamed')}
+                    unnamed={unnamedFor(item.channel, inbox('queue.unnamed'), customers)}
                   />
                 </span>
                 {/*

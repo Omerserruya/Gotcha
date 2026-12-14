@@ -8,6 +8,10 @@ vi.mock('next-intl/server', () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }));
 vi.mock('server-only', () => ({}));
+const perms = vi.hoisted(() => ({ roleKey: 'admin' as string | undefined }));
+vi.mock('@/shell/load-permissions', () => ({
+  loadPermissions: async () => ({ permissions: [], roleKey: perms.roleKey, status: 'loaded' }),
+}));
 const { loadChannels, loadTemplates } = vi.hoisted(() => ({
   loadChannels: vi.fn(async () => ({
     channels: [
@@ -121,5 +125,66 @@ describe('★★ 05 - creating outreach, as drafts (Omer, 2026-10-04)', () => {
     expect(form?.accounts.map((a) => a.id)).toEqual(['wa1']);
     expect(form?.templates.map((tpl) => tpl.id)).toEqual(['t1']);
     expect(form?.initialTemplateId).toBe('t1');
+  });
+});
+
+describe('★★ campaigns are admins’ - an agent is never sent to ask (14.12)', () => {
+  const render = async () => {
+    const { default: Page } = await import('./page');
+    return Page({ searchParams: Promise.resolve({}) });
+  };
+  const hasTestId = (tree: ReactNode, id: string): boolean => {
+    let found = false;
+    const visit = (node: ReactNode): void => {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!isValidElement(node)) return;
+      const props = node.props as { children?: ReactNode; 'data-testid'?: string };
+      if (props['data-testid'] === id) found = true;
+      visit(props.children);
+    };
+    visit(tree);
+    return found;
+  };
+
+  it('★★ an agent: no request, no error, no campaign tools - the title alone', async () => {
+    perms.roleKey = 'agent';
+    loadOutreach.mockClear();
+    try {
+      const tree = await render();
+      expect(loadOutreach).not.toHaveBeenCalled();
+      expect(propsOf<{ title: string; actions?: unknown }>(tree, PageContainer)?.title).toBe(
+        'screenTitle',
+      );
+      expect(propsOf<{ actions?: unknown }>(tree, PageContainer)?.actions).toBeUndefined();
+      expect(hasTestId(tree, 'outreach-unavailable')).toBe(false);
+      expect(propsOf(tree, TaskCards)).toBeNull();
+    } finally {
+      perms.roleKey = 'admin';
+    }
+  });
+
+  it('★★ a refusal we did not foresee lands the same way, never as "could not read"', async () => {
+    perms.roleKey = 'night_shift_lead';
+    loadOutreach.mockClear();
+    loadOutreach.mockResolvedValue({
+      inFlight: null,
+      finished: null,
+      unavailable: false,
+      forbidden: true,
+    });
+    try {
+      const tree = await render();
+      expect(loadOutreach).toHaveBeenCalledTimes(1);
+      expect(hasTestId(tree, 'outreach-unavailable')).toBe(false);
+      expect(propsOf(tree, TaskCards)).toBeNull();
+    } finally {
+      perms.roleKey = 'admin';
+    }
+  });
+
+  it('★ an admin whose read failed is still told so', async () => {
+    loadOutreach.mockResolvedValue({ inFlight: null, finished: null, unavailable: true });
+    const tree = await render();
+    expect(hasTestId(tree, 'outreach-unavailable')).toBe(true);
   });
 });

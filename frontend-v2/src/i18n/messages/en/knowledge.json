@@ -552,6 +552,54 @@
     "variants": {
       "count": "{count, plural, one {One variant} other {# variants}}",
       "untitled": "Unnamed variant"
+    },
+    "fromInstagram": "From Instagram",
+    "instagram": {
+      "title": "Instagram and your products",
+      "description": "Stories, posts and reels your customers wrote about, with the products GOTCHA found in them. Confirm the right matches and mark the wrong ones.",
+      "filterLabel": "Show",
+      "filter": {
+        "all": "All",
+        "story": "Stories",
+        "post": "Posts",
+        "reel": "Reels",
+        "mention": "Mentions"
+      },
+      "kind": {
+        "story": "Story",
+        "post": "Post",
+        "reel": "Reel",
+        "mention": "Mention"
+      },
+      "readOnly": "Only an owner or admin can confirm matches.",
+      "empty": "Nothing from Instagram yet. When a customer writes about a story, post or reel, it shows up here.",
+      "emptyKind": "Nothing of this kind here yet.",
+      "unavailable": "Couldn't read the Instagram content. Try again in a moment.",
+      "forbidden": "You don't have access to this page.",
+      "noPicture": "No picture",
+      "open": "Open on Instagram",
+      "noMatches": "No products matched yet.",
+      "matchesLabel": "Matched products",
+      "confidence": {
+        "high": "Strong match",
+        "medium": "Possible match"
+      },
+      "confirm": "Right",
+      "reject": "Wrong",
+      "decided": {
+        "confirmed": "Confirmed",
+        "rejected": "Marked wrong"
+      },
+      "refused": {
+        "decided": "Someone already decided this one. The page now shows their choice.",
+        "gone": "This post or product is no longer here.",
+        "forbidden": "Only an owner or admin can decide.",
+        "failed": "Couldn't save. Try again."
+      },
+      "pagerLabel": "Pages",
+      "first": "First page",
+      "more": "More",
+      "untitledProduct": "Unnamed product"
     }
   },
   "canned": {

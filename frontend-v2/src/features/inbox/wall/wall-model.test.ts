@@ -18,6 +18,7 @@ import {
 } from './wall-model';
 
 const s = (over: Partial<Suggestion> = {}): Suggestion => ({
+  approachKind: null,
   id: 's1',
   text: 'Sorry about the wait.',
   confidence: 0.8,

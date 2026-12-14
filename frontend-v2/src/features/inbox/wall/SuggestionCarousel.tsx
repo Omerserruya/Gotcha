@@ -183,6 +183,11 @@ function CardHead({
 }) {
   const t = useTranslations('inbox');
   const approach = suggestion.approach?.trim();
+  // Backend's tactic in Omer's words (14.12); "best" is the first card's "Recommended".
+  const tactic =
+    suggestion.approachKind === 'softer' || suggestion.approachKind === 'direct'
+      ? t(`wall.answers.${suggestion.approachKind}`)
+      : null;
   const rationale = suggestion.rationale?.trim();
   // The model often writes "Recommended · escalate" itself: ours once, not twice.
   const ours =
@@ -195,9 +200,9 @@ function CardHead({
     <span className={styles.cardHead}>
       <span className={styles.cardLabel} data-recommended={recommended ? 'yes' : 'no'}>
         {ours ? t('wall.answers.recommended') : null}
-        {ours && approach ? ' · ' : null}
-        {approach ? <UserText>{approach}</UserText> : null}
-        {!recommended && !approach ? t('wall.answers.another') : null}
+        {ours && (approach || tactic) ? ' · ' : null}
+        {approach ? <UserText>{approach}</UserText> : tactic}
+        {!recommended && !approach && !tactic ? t('wall.answers.another') : null}
       </span>
       {/*
         02's top right is the WHY or the cost ("no refund yet", "costs ₪179",

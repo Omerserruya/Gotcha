@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { ACTIVITY_STATUSES, type ActivityStatus } from '@/lib/ai-activity-status';
 import { plainDashes } from '@/lib/plain-dashes';
+import { realName } from '@/lib/customer-label';
 
 /**
  * Screen 04b - one customer.
@@ -172,7 +173,7 @@ export const timelineSchema = z.object({
   contact: z
     .object({
       id: z.string(),
-      displayName: z.string().nullable().default(null),
+      displayName: z.string().nullable().default(null).transform(realName),
       externalId: z.string().default(''),
       channel: z.string().default(''),
       /** When the contact was made - 04b's "with you since". */
@@ -214,7 +215,7 @@ export const timelineSchema = z.object({
       contactId: z.string().nullable().default(null),
       channel: z.string(),
       externalId: z.string(),
-      displayName: z.string().nullable().default(null),
+      displayName: z.string().nullable().default(null).transform(realName),
       source: z.enum(['linked', 'merged']),
     }),
   ),
