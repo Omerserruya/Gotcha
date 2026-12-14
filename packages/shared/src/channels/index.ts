@@ -1,5 +1,6 @@
 export * from "./email-thread";
 export * from "./auto-mail";
+export * from "./product-cards-template";
 export type {
   ChannelType,
   NormalizedInboundMessage,

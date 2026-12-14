@@ -1,3 +1,4 @@
+import { productCardsPayload } from "./product-cards-template";
 import crypto from "crypto";
 import axios from "axios";
 import type {
@@ -278,6 +279,22 @@ export const messengerOutboundAdapter: OutboundAdapter = {
       return response.data?.message_id || null;
     } catch (err: any) {
       console.error("Messenger interactive send error:", err.response?.data || err.message);
+      return null;
+    }
+  },
+
+  async sendProductCards(credentials, _accountExternalId, recipientId, cards) {
+    const payload = productCardsPayload(cards);
+    if (!payload) return null;
+    try {
+      const response = await axios.post(
+        `${FB_API_URL}/me/messages`,
+        { recipient: { id: recipientId }, messaging_type: "RESPONSE", message: { attachment: { type: "template", payload } } },
+        { headers: { Authorization: `Bearer ${credentials.accessToken}`, "Content-Type": "application/json" } },
+      );
+      return response.data?.message_id || null;
+    } catch (err: any) {
+      console.error("Messenger product cards send error:", err.response?.data || err.message);
       return null;
     }
   },

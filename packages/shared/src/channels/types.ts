@@ -506,6 +506,16 @@ export interface OutboundAdapter {
     buttons: Array<{ id: string; title: string; type: "reply" | "url"; url?: string }>,
   ): Promise<string | null>;
   /**
+   * Product cards (2026-12-14): Instagram and Messenger, one generic template carousel (product-cards-template.ts:
+   * up to 10, a link button each). Returns the message id, or null when nothing was sent. Callers check for it.
+   */
+  sendProductCards?(
+    credentials: ChannelCredentials,
+    accountExternalId: string,
+    recipientId: string,
+    cards: import("./product-cards-template").ProductCardElement[],
+  ): Promise<string | null>;
+  /**
    * A list message (WhatsApp: up to 10 rows behind one button). The reply
    * arrives as an interactive reply whose payload is the row id. Only
    * WhatsApp implements it; callers check for it.
