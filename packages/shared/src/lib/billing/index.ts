@@ -9,6 +9,7 @@ export {
   loadModelPricing,
   loadUnitPricing,
   invalidatePricingCache,
+  BILLING_METER_RATE,
   FALLBACK_MODEL_PRICING,
   FALLBACK_UNIT_PRICING,
 } from "./pricing";

@@ -17,6 +17,7 @@
  * conversation as it always did.
  */
 import crypto from "crypto";
+import { getRedis } from "@chatcenter/shared";
 
 const TOKEN_RE = /^sess_([0-9a-f]{32})_([A-Za-z0-9_-]{4,64})$/;
 const ID_RE = /^c[0-9a-f]{24}$/;
@@ -56,6 +57,31 @@ export function draftChannelAccount(id: unknown, token: unknown): string | null 
  */
 export function visitorNameFromOrigin(_origin: unknown): string | null {
   return null;
+}
+
+/**
+ * The name a visitor gave at /init, kept for the draft until its first message creates the conversation (2026-12-14:
+ * the draft path dropped it, so a visitor who typed a name was stored nameless). Sanitized by the caller; one day;
+ * every Redis call bounded (the shared client retries forever), and a slow or failed one just means no name.
+ */
+const DRAFT_NAME_TTL_S = 24 * 60 * 60;
+const DRAFT_NAME_WAIT_MS = 300;
+const draftNameKey = (id: string) => `webchat:draft-name:${id}`;
+type NameStore = { set(key: string, value: string, mode: "EX", seconds: number): Promise<unknown>; get(key: string): Promise<string | null> };
+function bounded<T>(p: Promise<T>, fallback: T): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((res) => { t = setTimeout(() => res(fallback), DRAFT_NAME_WAIT_MS); });
+  return Promise.race([p.catch(() => fallback), late]).finally(() => t && clearTimeout(t));
+}
+export async function rememberDraftName(draftId: string, name: string | null | undefined, store: NameStore = getRedis() as any): Promise<void> {
+  const n = String(name ?? "").trim();
+  if (!draftId || !n) return;
+  await bounded(store.set(draftNameKey(draftId), n, "EX", DRAFT_NAME_TTL_S).then(() => undefined), undefined);
+}
+export async function draftName(draftId: string, store: NameStore = getRedis() as any): Promise<string | null> {
+  if (!draftId) return null;
+  const v = await bounded(store.get(draftNameKey(draftId)), null);
+  return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
 /**

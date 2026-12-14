@@ -11,13 +11,14 @@ import request from "supertest";
 
 process.env.CHANNEL_ENCRYPTION_KEY = "test-channel-key-0123456789abcdef";
 
-const H = vi.hoisted(() => ({ conversations: [] as any[], queued: [] as any[], created: [] as any[], events: [] as any[] }));
+const H = vi.hoisted(() => ({ conversations: [] as any[], queued: [] as any[], created: [] as any[], events: [] as any[], kv: new Map<string, string>() }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
   const actual: any = await importOriginal();
   return {
     ...actual,
     withCrossTenantAccess: (fn: any) => fn(),
+    getRedis: () => ({ set: async (k: string, v: string) => { H.kv.set(k, v); return "OK"; }, get: async (k: string) => H.kv.get(k) ?? null }),
     incomingMessageQueue: { add: async (_n: string, data: any) => { H.queued.push(data); } },
     prisma: {
       channelAccount: {
@@ -64,7 +65,7 @@ const send = (sessionId: string, sessionToken: string, origin = "https://www.smo
   request(app()).post("/api/embedded-chat/message").set("Origin", origin).send({ sessionId, sessionToken, body: "שלום" });
 
 beforeEach(() => {
-  H.queued = []; H.created = []; H.events = [];
+  H.queued = []; H.created = []; H.events = []; H.kv.clear();
   H.conversations = [
     { id: "conv_closed", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_closed_abc", customerName: "Visitor", status: "CLOSED" },
     { id: "conv_open", tenantId: "T", channel: "WEBCHAT", channelAccountId: "ca_web", customerExternalId: "sess_open_abc", customerName: "Visitor", status: "OPEN" },
@@ -97,6 +98,17 @@ describe("opening the widget writes no conversation", () => {
 });
 
 describe("the first message creates it, under the draft's id", () => {
+  it("★ a name the visitor gave at /init is the conversation's name (2026-12-14: the draft path dropped it)", async () => {
+    const d = (await init({ visitorName: "דנה בדיקה" })).body.data;
+    expect(H.created).toHaveLength(0);
+    await send(d.sessionId, d.sessionToken);
+    expect(H.created[0]).toMatchObject({ id: d.sessionId, customerName: "דנה בדיקה" });
+    // Another draft without a name stays nameless: the name is per draft.
+    const e = (await init()).body.data;
+    await send(e.sessionId, e.sessionToken);
+    expect(H.created[1].customerName).toBeNull();
+  });
+
   it("one conversation, the draft's id and token, no English placeholder name (2026-12-14), and the message queued into it", async () => {
     const d = (await init()).body.data;
     const r = await send(d.sessionId, d.sessionToken);
