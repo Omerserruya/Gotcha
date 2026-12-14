@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, detailExamples, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, VISUAL_SEED, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -88,6 +88,25 @@ describe("matchProductFromImage", () => {
     expect(half).toMatchObject({ confidence: "medium" });
   });
 
+  it("★ consistent (Omer 12-14): a split's list is in the same order whichever opinion said what, and the seed is fixed", async () => {
+    const ab = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p1", confidence: "high" }, { pick: "p2", confidence: "high" }), fetchImage, db, redis: redis() });
+    const ba = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "high" }, { pick: "p1", confidence: "high" }), fetchImage, db, redis: redis() });
+    expect(ab.products.map((p) => p.productId)).toEqual(ba.products.map((p) => p.productId));
+    // A product both opinions name comes before one only one names.
+    const two = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "medium", alternatives: [] }, { pick: "p1", confidence: "medium", alternatives: ["p2"] }), fetchImage, db, redis: redis() });
+    expect(two.products[0].productId).toBe("p2");
+    expect(VISUAL_SEED).toBe(1214);
+  });
+  it("★ the main item (Omer 12-14): both prompts say to match the largest, central, in-focus item unless the customer names another", async () => {
+    const seen: string[] = [];
+    const model = vi.fn(async ({ messages }: any) => {
+      seen.push(messages[0].content[0].text);
+      return { content: seen.length === 1 ? desc("dress (שמלה)", ["black (שחור)"]) : JSON.stringify({ pick: null, confidence: "none" }), inputTokens: 1, outputTokens: 1 };
+    });
+    await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db, redis: redis() });
+    expect(seen[0]).toContain("The main item is the largest, most central, in-focus one");
+    expect(seen.slice(1).join(" ")).toContain("match ONLY the main item");
+  });
   it("★ a colour the customer's picture does not have is never high (a different model)", async () => {
     // p2 here is another design, not p1 in another colour.
     const rows = products.map((p) => ({ ...p, ...(p.productId === "p2" ? { title: "Cotton wrap dress white" } : {}), visualDesc: { colours: p.productId === "p2" ? ["white (לבן)"] : ["black (שחור)"] } }));
