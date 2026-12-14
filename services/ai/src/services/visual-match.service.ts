@@ -51,6 +51,8 @@ export interface MatchResult {
   reason: string;
   described: VisualDesc | null;
   candidates: number;
+  /** The products the model compared against (empty before that step). */
+  candidateIds?: string[];
   usage: Usage;
   cached?: boolean;
 }
@@ -252,14 +254,107 @@ export async function matchProductFromImage(
     const pick = at(ans?.pick);
     const reason = typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "";
     let result: MatchResult;
-    if (ans?.confidence === "high" && pick) result = { confidence: "high", products: [pick], reason, described: desc, candidates: shown.length, usage };
+    const candidateIds = shown.map((c) => c.productId);
+    if (ans?.confidence === "high" && pick) result = { confidence: "high", products: [pick], reason, described: desc, candidates: shown.length, candidateIds, usage };
     else if ((ans?.confidence === "medium" || ans?.confidence === "high") && pick) {
       const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c.productId !== pick.productId);
-      result = { confidence: "medium", products: [pick, ...alts].slice(0, 3), reason, described: desc, candidates: shown.length, usage };
-    } else result = none(reason || "model_none", desc, shown.length);
+      result = { confidence: "medium", products: [pick, ...alts].slice(0, 3), reason, described: desc, candidates: shown.length, candidateIds, usage };
+    } else result = { ...none(reason || "model_none", desc, shown.length), candidateIds };
     if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
     return result;
   } catch (err: any) {
     return none(err?.name === "AiUnitsExhaustedError" ? "units_refused" : "model_failed");
   }
+}
+
+// ── The brand's own Instagram content matched to products (P2, F2.1) ─────────
+//
+// incoming-worker indexes the brand's stories, posts and reels (instagram_content: our uploads links, the caption);
+// here each one is matched once to the store's products and the proposals stored (instagram_content_matches, status
+// "proposed"), for the owner to confirm or reject. A decided match is never overwritten. At most CONTENT_MATCH_PER_TICK
+// a tenant an hour; the match result is cached per media id, so a row seen again costs no model call.
+
+export const CONTENT_MATCH_PER_TICK = 20;
+export const CONTENT_MATCH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The picture of an indexed item: a video's cover, else the media itself (a carousel's first image). */
+export function contentPicture(row: { mediaType?: string | null; mediaUrl?: string | null; thumbnailUrl?: string | null }): string | null {
+  return row.mediaType === "video" ? row.thumbnailUrl ?? null : row.mediaUrl ?? row.thumbnailUrl ?? null;
+}
+
+export async function matchNewContent(tenantId: string, deps: VisualDeps = {}): Promise<{ matched: number; proposals: number; none: number }> {
+  const db = deps.db ?? prisma;
+  const since = new Date((deps.now ?? Date.now)() - CONTENT_MATCH_MAX_AGE_MS);
+  const rows: any[] = await db.instagramContent.findMany({
+    where: { tenantId, fetchedAt: { gte: since }, matches: { none: {} }, OR: [{ mediaUrl: { not: null } }, { thumbnailUrl: { not: null } }] },
+    select: { id: true, mediaId: true, mediaType: true, mediaUrl: true, thumbnailUrl: true, caption: true },
+    orderBy: { fetchedAt: "desc" },
+    take: CONTENT_MATCH_PER_TICK,
+  });
+  const out = { matched: 0, proposals: 0, none: 0 };
+  for (const row of rows) {
+    const url = contentPicture(row);
+    if (!url) continue;
+    const r = await matchProductFromImage(tenantId, { url, cacheKey: `ig:${row.mediaId}` }, { caption: row.caption }, deps);
+    out.matched++;
+    if (r.confidence === "none") { out.none++; continue; }
+    for (const p of r.products) {
+      await db.instagramContentMatch.upsert({
+        where: { contentId_productSource_productRef: { contentId: row.id, productSource: p.storeKey, productRef: p.productId } },
+        create: { tenantId, contentId: row.id, productSource: p.storeKey, productRef: p.productId, title: p.title.slice(0, 300), imageUrl: p.imageUrl, confidence: r.confidence, status: "proposed" },
+        update: {},
+      });
+      out.proposals++;
+    }
+  }
+  return out;
+}
+
+// ── The catalogue's photos described, hourly (P2) ─────────────────────────────
+//
+// Its own repeatable, not a hook in the product index sync: every hour, each tenant whose store is indexed AND that has
+// a connected channel where customers send photos (Instagram, Messenger, WhatsApp) gets its new or changed photos
+// described, within the day's cap. VISUAL_DESCRIBE=off turns it off.
+
+const DESCRIBE_QUEUE = "visual-describe";
+const DESCRIBE_CRON = process.env.VISUAL_DESCRIBE_CRON || "17 * * * *";
+const PHOTO_CHANNELS = ["INSTAGRAM", "MESSENGER", "WHATSAPP"];
+
+export function visualDescribeOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.VISUAL_DESCRIBE ?? "on").trim().toLowerCase() !== "off";
+}
+
+/** One tick: the tenants it applies to, one log line each. */
+export async function runDescribeTick(deps: VisualDeps = {}): Promise<void> {
+  if (!visualDescribeOn()) return;
+  const db = deps.db ?? prisma;
+  const indexed: Array<{ tenantId: string }> = await db.productIndex.groupBy({ by: ["tenantId"], where: { imageUrl: { not: null } } });
+  if (!indexed.length) return;
+  const withPhotos: Array<{ tenantId: string }> = await db.channelAccount.findMany({
+    where: { tenantId: { in: indexed.map((r) => r.tenantId) }, channel: { in: PHOTO_CHANNELS }, isActive: true, connectionStatus: "CONNECTED" },
+    select: { tenantId: true },
+    distinct: ["tenantId"],
+  });
+  for (const { tenantId } of withPhotos) {
+    const r = await describeCatalog(tenantId, deps).catch((err: any) => { console.warn(`[visual-describe] tenant=${tenantId} failed: ${err?.message ?? err}`); return null; });
+    const m = await matchNewContent(tenantId, deps).catch((err: any) => { console.warn(`[visual-describe] tenant=${tenantId} content match failed: ${err?.message ?? err}`); return null; });
+    if ((r && (r.described || r.failed || r.capped)) || m?.matched) {
+      console.log(`[visual-describe] tenant=${tenantId} described=${r?.described ?? 0} failed=${r?.failed ?? 0}${r?.capped ? " capped" : ""} tokens_in=${r?.usage.inputTokens ?? 0} tokens_out=${r?.usage.outputTokens ?? 0} content_matched=${m?.matched ?? 0} proposals=${m?.proposals ?? 0}`);
+    }
+  }
+}
+
+let describeStarted = false;
+export async function startVisualDescribeScheduler(): Promise<void> {
+  if (describeStarted || !visualDescribeOn()) return;
+  describeStarted = true;
+  const { Queue } = await import("bullmq");
+  const { createWorker } = await import("@chatcenter/shared");
+  const queue = new Queue(DESCRIBE_QUEUE, { connection: { url: process.env.REDIS_URL || "redis://localhost:6379" } });
+  await queue
+    .add("describe-tick", { type: "describe_tick" }, { repeat: { pattern: DESCRIBE_CRON }, jobId: "visual-describe-tick", removeOnComplete: { count: 10 }, removeOnFail: { count: 20 } })
+    .catch((err) => console.error("[visual-describe] failed to schedule tick:", err?.message));
+  // Spans tenants (createWorker gives cross-tenant access); one tick at a time.
+  createWorker(DESCRIBE_QUEUE, async () => { await runDescribeTick(); }, 1);
+  console.log(`[visual-describe] scheduler started (cron="${DESCRIBE_CRON}")`);
 }

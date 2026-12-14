@@ -100,3 +100,16 @@ describe("describeCatalog", () => {
     expect(capped).toMatchObject({ described: 0, capped: true });
   });
 });
+
+describe("runDescribeTick", () => {
+  it("only tenants with an indexed store and a connected photo channel", async () => {
+    const { runDescribeTick } = await import("../services/visual-match.service");
+    const findMany = vi.fn(async () => [{ tenantId: "T1" }]);
+    const rowsFor = vi.fn(async () => []);
+    const db = { productIndex: { groupBy: async () => [{ tenantId: "T1" }, { tenantId: "T2" }], findMany: rowsFor }, channelAccount: { findMany } };
+    await runDescribeTick({ db, redis: { get: async () => null, set: async () => "OK" } });
+    expect((findMany.mock.calls[0] as any)[0].where).toMatchObject({ tenantId: { in: ["T1", "T2"] }, channel: { in: ["INSTAGRAM", "MESSENGER", "WHATSAPP"] }, connectionStatus: "CONNECTED" });
+    expect(rowsFor).toHaveBeenCalledTimes(1);
+    expect((rowsFor.mock.calls[0] as any)[0].where.tenantId).toBe("T1");
+  });
+});

@@ -6,6 +6,7 @@ import aiAssistRoutes from "./routes/ai-assist";
 import knowledgeRoutes from "./routes/knowledge";
 import cannedRepliesRoutes from "./routes/canned-replies";
 import productsIndexRoutes from "./routes/products-index";
+import instagramContentRoutes from "./routes/instagram-content";
 import knowledgeIngestRoutes from "./routes/knowledge-ingest";
 import knowledgeOauthRoutes from "./routes/knowledge-oauth";
 import productVideosInternalRoutes from "./routes/product-videos-internal";
@@ -136,6 +137,8 @@ app.use("/api", internalVoiceLearnRoutes);
 app.use("/api", internalRelevanceRoutes);
 app.use("/api/ai-assist", aiAssistRoutes);
 app.use("/api/knowledge-bases", knowledgeRoutes);
+// Before /api/products: the brand's Instagram content and its matched products (Instagram plan P2, F2.1).
+app.use("/api/products/instagram-content", instagramContentRoutes);
 app.use("/api/products", productsIndexRoutes);
 app.use("/api", knowledgeIngestRoutes);
 app.use("/api/knowledge", knowledgeOauthRoutes);
@@ -303,6 +306,9 @@ startKnowledgeSyncScheduler();
 // with PRODUCT_INDEX_SEARCH on. See services/product-index-sync.service.ts.
 import { startProductIndexScheduler } from "./services/product-index-sync.service";
 startProductIndexScheduler();
+// Product photos described once for matching a customer's picture (Instagram plan P2). VISUAL_DESCRIBE=off turns it off.
+import { startVisualDescribeScheduler } from "./services/visual-match.service";
+startVisualDescribeScheduler().catch((err) => console.error("[visual-describe] failed to start:", err?.message));
 // Relevance labels for every conversation of every tenant unless RELEVANCE_CLASSIFY_EXCLUDE names it ("*" = none).
 import { startRelevanceWorker } from "./workers/relevance/worker";
 startRelevanceWorker();
