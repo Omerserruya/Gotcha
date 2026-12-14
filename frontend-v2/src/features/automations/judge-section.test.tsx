@@ -116,7 +116,8 @@ describe('★★ the judge’s inspector (P4)', () => {
       },
       heAutomations,
     );
-    expect(screen.getByText('כללים (נבדקים לפני שה‑AI מחליט)')).toBeInTheDocument();
+    // Omer's approved text, with its plain space (Supervisor 14.12).
+    expect(screen.getByText('כללים (נבדקים לפני שה AI מחליט)')).toBeInTheDocument();
     expect(screen.getByText('השעות לפי Asia/Jerusalem')).toBeInTheDocument();
   });
 });
