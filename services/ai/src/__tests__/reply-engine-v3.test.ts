@@ -3216,19 +3216,26 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect(adapter.mock.calls.some((c: any) => c[0].toolFunctionName === "woocommerce.get_product")).toBe(false);
     expect(ctxOf(d)).not.toContain("[M1]");
   });
-  it("none: no note", async () => {
-    const d = photoTurn({ match: vi.fn(async () => result("none", [])) });
+  it("none in time: no product named; the finding only when a comparison ran, never for a failure (Supervisor 12-14)", async () => {
+    const d = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates is the same product." })) });
     await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
-    expect(ctxOf(d)).not.toContain("The customer's picture");
+    expect(ctxOf(d)).not.toContain("The picture shows this store product");
+    expect(ctxOf(d)).toContain("checked against the store's catalogue");
+    for (const reason of ["image_unreadable", "no_catalogue", "error: socket hang up"]) {
+      const d2 = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason })) });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d2);
+      expect(ctxOf(d2)).not.toContain("You may say it is not sold here");
+    }
   });
-  it("★ a late match is dropped: no note, and the reply waits no longer than the cap", async () => {
+  it("★ a late match: no product named, the late note, and the reply waits no longer than the cap", async () => {
     process.env.VISUAL_MATCH_WAIT_MS = "60";
     try {
       const d = photoTurn({ match: vi.fn(() => new Promise(() => {})) });
       const t0 = Date.now();
       await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
       expect(Date.now() - t0).toBeLessThan(2000);
-      expect(ctxOf(d)).not.toContain("The customer's picture");
+      expect(ctxOf(d)).not.toContain("The picture shows this store product");
+      expect(ctxOf(d)).toContain("the store's photo check did not finish in time");
     } finally { delete process.env.VISUAL_MATCH_WAIT_MS; }
   });
   it("★ a tenant without product cards (switch unset, or not in the list): never matched, no note", async () => {
@@ -3241,6 +3248,55 @@ describe("★ which store product is in her picture: a fixed note, only when the
       expect(ctxOf(d)).not.toContain("The picture shows this store product");
       process.env.MESSAGING_CARDS = "on"; delete process.env.MESSAGING_CARDS_TENANTS;
     }
+  });
+  describe("★ the wait runs from her message; a late match neither claims nor denies (Supervisor 12-14, set 1)", () => {
+    afterEach(() => { delete process.env.VISUAL_MATCH_WAIT_MS; });
+    const slow = (ms: number, r: any) => vi.fn(() => new Promise((res) => setTimeout(() => res(r), ms)));
+    it("her message came most of the wait ago: only the rest is waited, then the late note", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "400";
+      const match = slow(250, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date(Date.now() - 350);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ late: true });
+      expect((r.trace as any).visualMatch.fromInboundMs).toBeGreaterThanOrEqual(300);
+      expect(ctxOf(d)).toContain("the store's photo check did not finish in time");
+      expect(ctxOf(d)).toContain("Do not say whether this item is or is not sold here");
+      expect(ctxOf(d)).not.toContain("Linen midi dress");
+    });
+    it("a replay of an old message waits from now, not from its old time", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "400";
+      const match = slow(100, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date("2026-01-01T10:00:00Z");
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?", replay: { asOf: new Date("2026-01-01T10:00:05Z") } }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["p7"], fromInboundMs: 0 });
+    });
+    it("a live turn whose message came long ago still waits a little (a fifth, at most 3 s)", async () => {
+      process.env.VISUAL_MATCH_WAIT_MS = "500";
+      const match = slow(40, result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history[0].createdAt = new Date(Date.now() - 60_000);
+      const r = await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high" });
+    });
+    it("in time and none: only then may the reply say it is not sold here", async () => {
+      const d = photoTurn({ match: vi.fn(async () => ({ ...result("none", []), reason: "None of the candidates has the cream hoodie in the picture." })) });
+      await runV3Turn({ ...IN, incomingMessage: "יש את זה?" }, d);
+      expect(ctxOf(d)).toContain("found no store product like the one in the picture. You may say it is not sold here");
+    });
+    it("a question a turn later is about her photo: the earlier photo is matched (its late result is cached by message id)", async () => {
+      const match = vi.fn(async () => result("high", [["p7", "Linen midi dress"]]));
+      const d = photoTurn({ match });
+      H.history = [
+        { id: "i1", direction: "INBOUND", body: "", messageType: "image", mediaUrl: IMG, metadata: {}, createdAt: new Date(Date.now() - 30_000) },
+        { id: "o1", direction: "OUTBOUND", body: "...", messageType: "text", createdAt: new Date(Date.now() - 20_000) },
+        { id: "t2", direction: "INBOUND", body: "וכמה הוא עולה?", messageType: "text", createdAt: new Date() },
+      ];
+      const r = await runV3Turn({ ...IN, incomingMessage: "וכמה הוא עולה?" }, d);
+      expect((match.mock.calls[0] as any)[1]).toMatchObject({ cacheKey: "msg:i1" });
+      expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["p7"] });
+    });
   });
   it("★ no picture in the turn: never called", async () => {
     H.stores = [];
