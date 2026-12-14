@@ -7,7 +7,7 @@
  *   the live price and stock; the button is the brand-voice line (card-button-line.service), the title cut to 20
  *   when there is none. A model never writes a price or a stock word.
  * - Null on any other channel, when the tenant has no connected Woo store, or when the turn's product cards are
- *   switched off (MESSAGING_CARDS=off).
+ *   not switched on for the tenant (messagingCardsEnabled: MESSAGING_CARDS=on, MESSAGING_CARDS_TENANTS).
  */
 import { prisma, MAX_CAROUSEL_ITEMS, MAX_WHATSAPP_CARDS, type WooProductCard, type ProductCardElement } from "@chatcenter/shared";
 import { buildWooCards, shownProducts, type WooTurn } from "./woo-chat-turn.service";
@@ -16,8 +16,22 @@ import { cardButtonLines } from "./card-button-line.service";
 
 export const MESSAGING_CARD_CHANNELS: ReadonlySet<string> = new Set(["INSTAGRAM", "MESSENGER", "WHATSAPP"]);
 
-export function messagingCardsOn(): boolean {
-  return String(process.env.MESSAGING_CARDS ?? "").toLowerCase() !== "off";
+/**
+ * Product cards on messaging channels are opt-in (Supervisor, 2026-12-14; the BOUGHT_TOGETHER pattern): off unless
+ * MESSAGING_CARDS=on. MESSAGING_CARDS_TENANTS (comma-separated tenant ids), when set, limits them to those tenants;
+ * Omer chooses the tenants at release. Before this, unset meant on, which would have switched cards on for every tenant
+ * with a Woo store and a live channel (7 on prod). The photo-describing jobs use the same gate, so a tenant without
+ * cards costs no vision calls.
+ */
+export function messagingCardsOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.MESSAGING_CARDS ?? "off").trim().toLowerCase() === "on";
+}
+
+/** Cards for this tenant: the switch is on, and the tenant list (when set) names it. */
+export function messagingCardsEnabled(tenantId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!messagingCardsOn(env) || !tenantId) return false;
+  const only = String(env.MESSAGING_CARDS_TENANTS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return !only.length || only.includes(tenantId);
 }
 
 /** The fixed words of a card's subtitle (Omer approved HE and EN and the "·" separator, 2026-12-14). */
@@ -70,7 +84,7 @@ export async function channelCardsFor(tenantId: string, cards: WooProductCard[],
 
 /** Null for every conversation that is not an Instagram, Messenger or WhatsApp chat of a tenant with a connected Woo store. */
 export async function prepareMessagingCardsTurn(opts: { tenantId: string; conversationId: string }): Promise<WooTurn | null> {
-  if (!messagingCardsOn()) return null;
+  if (!messagingCardsEnabled(opts.tenantId)) return null;
   const conv = await prisma.conversation.findFirst({
     where: { id: opts.conversationId, tenantId: opts.tenantId },
     select: { channel: true, channelAccountId: true },

@@ -13,7 +13,7 @@ vi.mock("../services/woo-chat-turn.service", () => ({
   buildWooCards: vi.fn(async () => H.built),
 }));
 vi.mock("../services/card-button-line.service", () => ({ cardButtonLines: vi.fn(async () => new Map([["11", "נטה נייבי 💙"]])) }));
-import { cardSubtitle, channelCardsFor, prepareMessagingCardsTurn } from "../services/messaging-cards-turn.service";
+import { cardSubtitle, channelCardsFor, prepareMessagingCardsTurn, messagingCardsEnabled, messagingCardsOn } from "../services/messaging-cards-turn.service";
 import { connectedWooStore } from "../services/website-widget.service";
 import { MAX_CAROUSEL_ITEMS } from "@chatcenter/shared";
 
@@ -23,7 +23,8 @@ beforeEach(() => {
   H.conv = { channel: "INSTAGRAM", channelAccountId: "ca1" };
   H.store = { storeUrl: "https://shop.example" };
   H.built = { cards: [woo()], record: { messageType: "woo_product", body: "מכנסי נטה נייבי", metadata: { source: "ai_bot", commerce: { kind: "woo_commerce" } } } };
-  delete process.env.MESSAGING_CARDS;
+  process.env.MESSAGING_CARDS = "on";
+  delete process.env.MESSAGING_CARDS_TENANTS;
 });
 
 describe("★ cardSubtitle: price and stock from the store only", () => {
@@ -92,5 +93,30 @@ describe("★ prepareMessagingCardsTurn", () => {
     const turn = await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" });
     expect(await turn!.sendShopifyProducts({ products: [{ productId: "x" }] } as any)).toEqual({ ok: false, reason: "no_products: pass the product_id from a search result" });
     expect(turn!.staged).toEqual([]);
+  });
+});
+
+describe("★ cards are opt-in (Supervisor 2026-12-14)", () => {
+  it("unset or anything but on: off for every tenant, and the turn never reads the conversation", async () => {
+    for (const v of [undefined, "", "off", "true", "yes"]) {
+      const env = { ...(v === undefined ? {} : { MESSAGING_CARDS: v }) } as NodeJS.ProcessEnv;
+      expect(messagingCardsOn(env)).toBe(false);
+      expect(messagingCardsEnabled("t1", env)).toBe(false);
+    }
+    delete process.env.MESSAGING_CARDS;
+    expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).toBeNull();
+    vi.mocked(connectedWooStore).mockClear();
+    expect(connectedWooStore).not.toHaveBeenCalled();
+  });
+  it("on with a tenant list: only the listed tenants; on with no list: every tenant", async () => {
+    const env = { MESSAGING_CARDS: "on", MESSAGING_CARDS_TENANTS: "t1, t2" } as NodeJS.ProcessEnv;
+    expect(messagingCardsEnabled("t1", env)).toBe(true);
+    expect(messagingCardsEnabled("t3", env)).toBe(false);
+    expect(messagingCardsEnabled("t3", { MESSAGING_CARDS: " ON " } as NodeJS.ProcessEnv)).toBe(true);
+    expect(messagingCardsEnabled("", { MESSAGING_CARDS: "on" } as NodeJS.ProcessEnv)).toBe(false);
+    process.env.MESSAGING_CARDS_TENANTS = "other";
+    expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).toBeNull();
+    process.env.MESSAGING_CARDS_TENANTS = "t1";
+    expect(await prepareMessagingCardsTurn({ tenantId: "t1", conversationId: "c1" })).not.toBeNull();
   });
 });
