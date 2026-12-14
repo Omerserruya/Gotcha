@@ -478,6 +478,25 @@ export function reminderDue(t: { trialEndsAt: Date; trialDays: number | null }, 
   return null;
 }
 
+/**
+ * The stages already sent for THIS first charge date (2026-12-14, Smoovee: extended to 12-22 after its "0d" mail went
+ * out, and the stage set, keyed by stage alone, held every reminder back before the new date). A reminder records the
+ * date it was sent for; one from before that (no date) counts only if it went out inside that stage's window for the
+ * current date, so a moved date re-arms 4d/1d/0d and an unchanged one never sends twice. Pure.
+ */
+export function sentStagesFor(events: Array<{ metadata: unknown; at: Date }>, trialEndsAt: Date): Set<string> {
+  const end = trialEndsAt.getTime();
+  const out = new Set<string>();
+  for (const e of events) {
+    const m = (e.metadata ?? {}) as Record<string, unknown>;
+    const stage = String(m.stage ?? "") as ReminderStage;
+    if (!(stage in STAGE_BEFORE_END_MS)) continue;
+    const forDate = typeof m.trialEndsAt === "string" ? Date.parse(m.trialEndsAt) : NaN;
+    if (Number.isFinite(forDate) ? forDate === end : e.at.getTime() >= end - STAGE_BEFORE_END_MS[stage] && e.at.getTime() < end) out.add(stage);
+  }
+  return out;
+}
+
 export async function sendTrialReminders(now = new Date()): Promise<number> {
   const subs = await prisma.subscription.findMany({
     where: { status: "TRIALING", chargeDateSetAt: { not: null }, trialEndedAt: null, trialEndsAt: { gt: now } },
@@ -486,12 +505,12 @@ export async function sendTrialReminders(now = new Date()): Promise<number> {
   let sent = 0;
   for (const s of subs) {
     try {
-      const events = await prisma.subscriptionEvent.findMany({ where: { subscriptionId: s.id, type: "trial_reminder" }, select: { metadata: true } });
-      const done = new Set(events.map((e: any) => String(e.metadata?.stage ?? "")));
+      const events = await prisma.subscriptionEvent.findMany({ where: { subscriptionId: s.id, type: "trial_reminder" }, select: { metadata: true, at: true } });
+      const done = sentStagesFor(events as any[], s.trialEndsAt!);
       const hasCard = await hasCardForEntity(s.billableEntityId);
       const stage = reminderDue({ trialEndsAt: s.trialEndsAt!, trialDays: null }, hasCard, done, now);
       if (!stage) continue;
-      await prisma.subscriptionEvent.create({ data: { subscriptionId: s.id, type: "trial_reminder", actor: "scheduler", metadata: { stage, hasCard } as any } });
+      await prisma.subscriptionEvent.create({ data: { subscriptionId: s.id, type: "trial_reminder", actor: "scheduler", metadata: { stage, hasCard, trialEndsAt: s.trialEndsAt!.toISOString() } as any } });
       const daysLeft = Math.max(0, daysBetweenDates(israelDate(now), israelDate(s.trialEndsAt!)));
       for (const tenantId of await tenantsForEntity(s.billableEntityId)) {
         await emitBillingEvent({ type: "subscription.trial_ending", tenantId, data: { stage, trialEndsAt: s.trialEndsAt, firstChargeAt: israelDate(s.trialEndsAt!), hasCard, daysLeft } });
