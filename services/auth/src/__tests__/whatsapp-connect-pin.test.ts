@@ -60,6 +60,12 @@ vi.mock("@chatcenter/shared", async () => {
         findFirst: async () => null,
         create: async (a: any) => { H.writes.push({ op: "create", data: a.data }); return { id: `ca_${H.writes.length}`, ...a.data }; },
         update: async (a: any) => { H.writes.push({ op: "update", id: a.where.id, data: a.data }); return { id: a.where.id, ...a.data }; },
+        // The takeover releases another workspace's row (lib/channel-claim, 7682da132); H.raceLost: it moved meanwhile.
+        updateMany: async (a: any) => {
+          if ((H as any).raceLost) return { count: 0 };
+          H.writes.push({ op: "release", id: a.where.id, data: a.data });
+          return { count: 1 };
+        },
       },
       whatsAppNumber: { findFirst: async () => null, findMany: async () => [] },
     },
@@ -190,12 +196,27 @@ describe("tenant /connect/whatsapp, call by call", () => {
     expect(H.writes[0].data.connectionStatus).toBe("CONNECTED");
   });
 
-  it("a number on another tenant is skipped; none left: 400", async () => {
-    H.existing.pn_1 = { id: "ca_x", tenantId: "OTHER" };
+  it("a number on another tenant is taken over: theirs released, a new row here (7682da132)", async () => {
+    H.existing.pn_1 = { id: "ca_x", tenantId: "OTHER", channel: "WHATSAPP", externalId: "pn_1", isActive: true, connectionStatus: "CONNECTED" };
     const r = await connect({ code: "c1", wabaId: "waba_1", phoneNumberId: "pn_1" });
-    expect(r.status).toBe(400);
-    expect(r.body.error).toBe("Could not connect any phone numbers.");
-    expect(H.writes).toHaveLength(0);
+    expect(r.status).toBe(201);
+    expect(H.writes[0]).toMatchObject({ op: "release", id: "ca_x", data: { isActive: false, connectionStatus: "DISCONNECTED", credentials: {} } });
+    expect(String(H.writes[0].data.externalId)).toMatch(/^pn_1:released:\d+$/);
+    expect(H.writes[1]).toMatchObject({ op: "create", data: { externalId: "pn_1" } });
+    expect(H.dels).toContain("channel_account:WHATSAPP:pn_1");
+  });
+
+  it("a takeover that loses a race (their row moved meanwhile) is skipped; none left: 400", async () => {
+    H.existing.pn_1 = { id: "ca_x", tenantId: "OTHER", channel: "WHATSAPP", externalId: "pn_1", isActive: true, connectionStatus: "CONNECTED" };
+    (H as any).raceLost = true;
+    try {
+      const r = await connect({ code: "c1", wabaId: "waba_1", phoneNumberId: "pn_1" });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe("Could not connect any phone numbers.");
+      expect(H.writes).toHaveLength(0);
+    } finally {
+      (H as any).raceLost = false;
+    }
   });
 
   it("our own number again: updated in place", async () => {
