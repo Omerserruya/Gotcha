@@ -16,7 +16,7 @@
  *      require mentioned_fields[] to cover every key in crm_patch.
  */
 
-import { prisma } from "@chatcenter/shared";
+import { prisma, readDurableSetting, parseBusinessHours } from "@chatcenter/shared";
 import { generateResponse, getDefaultModel } from "./ai.service";
 import type { ExistingActionItems } from "./existing-action-items.service";
 import { withoutWideDashes } from "../lib/wide-dash";
@@ -153,7 +153,7 @@ function buildSystemPrompt({ allowedFields, locale, existingActionItems, stage }
     '  "mentioned_fields": ["budget", "timeline", ...],',
     '  "crm_patch": { /* sparse - only keys from mentioned_fields */ },',
     '  "suggested_tasks": [ { "subject": "...", "body": "...", "priority": "low|normal|high|urgent", "reason": "why" } ],',
-    '  "suggested_followup": { "send_at_iso": "ISO-8601", "message": "ready-to-send text", "reason": "why" } | null,',
+    '  "suggested_followup": { "send_at_iso": "ISO-8601 with the business UTC offset from ## Now", "message": "ready-to-send text", "reason": "why" } | null,',
     '  "status_change": { "to": "qualified|disqualified|nurture|...", "reason": "why" } | null,',
     '  "bonus_highlights": [ { "label": "snake_case_label", "value": "concrete value or short quote", "reason": "why business owner cares" } ],',
     '  "stage_transition_suggestion": {',
@@ -339,9 +339,74 @@ function sparsifyPatch(patch: unknown, mentioned: Set<string>): Record<string, u
   return out;
 }
 
+/**
+ * The business's clock (2026-12-14). The model was given "now" in bare UTC, so "tomorrow at 10" from an Israeli
+ * customer became 10:00Z, i.e. 12:00 in Israel. It now gets the workspace's time zone and local time, writes times
+ * with that offset, and a time it still writes without an offset is read on the business's clock, never as UTC.
+ * The zone is the business-hours one (as tenantTimeZone elsewhere), else UTC.
+ */
+async function workspaceTimeZone(tenantId: string): Promise<string> {
+  try {
+    return parseBusinessHours(await readDurableSetting(tenantId, "businessHours"))?.timezone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+/** Minutes the zone is ahead of UTC at this instant (Asia/Jerusalem: 120 in winter, 180 in summer). */
+export function zoneOffsetMinutes(at: Date, timeZone: string): number {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(at);
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    const asIfUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    return Math.round((asIfUtc - Math.floor(at.getTime() / 1000) * 1000) / 60_000);
+  } catch {
+    return 0;
+  }
+}
+
+function offsetLabel(minutes: number): string {
+  const sign = minutes < 0 ? "-" : "+";
+  const m = Math.abs(minutes);
+  return `${sign}${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/** The "## Now" block: UTC, the business's zone, its local wall time and offset. */
+export function renderNowBlock(now: Date, timeZone: string): string {
+  const off = zoneOffsetMinutes(now, timeZone);
+  const local = new Date(now.getTime() + off * 60_000);
+  const weekday = local.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  return [
+    `${now.toISOString()} (UTC)`,
+    `Business time zone: ${timeZone}. Local time there: ${local.toISOString().slice(0, 16).replace("T", " ")} (${weekday}), UTC${offsetLabel(off)}.`,
+    `Every time the customer names ("tomorrow at 10") is on the business's clock: write send_at_iso with that offset, e.g. ${local.toISOString().slice(0, 10)}T10:00:00${offsetLabel(off)}.`,
+  ].join("\n");
+}
+
+const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i;
+const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/;
+
+/** An ISO time from the model: one with an offset as written; one without is wall time in the business's zone. */
+export function parseBusinessTime(iso: string, timeZone: string): Date | null {
+  const s = String(iso ?? "").trim();
+  if (!s) return null;
+  if (HAS_OFFSET.test(s)) {
+    const d = new Date(s);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const m = WALL_TIME.exec(s);
+  if (!m) return null;
+  const asIfUtc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+  // Two passes: the offset at the guess, then at the corrected instant (a DST edge moves it).
+  let utc = asIfUtc - zoneOffsetMinutes(new Date(asIfUtc), timeZone) * 60_000;
+  utc = asIfUtc - zoneOffsetMinutes(new Date(utc), timeZone) * 60_000;
+  return new Date(utc);
+}
+
 function validateAndCoerce(
   raw: unknown,
   stage?: StageContextForSummary,
+  timeZone: string = "UTC",
 ): PostConversationSummary {
   const empty: PostConversationSummary = {
     summary: "",
@@ -385,8 +450,8 @@ function validateAndCoerce(
   if (obj.suggested_followup && typeof obj.suggested_followup === "object") {
     const f = obj.suggested_followup as Record<string, unknown>;
     if (isNonEmptyString(f.send_at_iso) && isNonEmptyString(f.message)) {
-      const parsed = new Date(f.send_at_iso);
-      if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) {
+      const parsed = parseBusinessTime(f.send_at_iso, timeZone);
+      if (parsed && parsed.getTime() > Date.now()) {
         suggested_followup = {
           send_at_iso: parsed.toISOString(),
           message: f.message.trim(),
@@ -500,10 +565,13 @@ export async function summarizePostConversation(params: {
    * and emit a `stage_transition_suggestion`. Omit for unstaged tenants.
    */
   stage?: StageContextForSummary;
+  /** The business's IANA zone; resolved from business hours when omitted. */
+  timeZone?: string;
 }): Promise<PostConversationSummary> {
-  const [transcript, frameCtx] = await Promise.all([
+  const [transcript, frameCtx, timeZone] = await Promise.all([
     loadTranscript(params.conversationId, params.tenantId),
     loadFrameContext(params.conversationId),
+    params.timeZone ? Promise.resolve(params.timeZone) : workspaceTimeZone(params.tenantId),
   ]);
 
   if (!transcript.trim()) {
@@ -537,7 +605,7 @@ export async function summarizePostConversation(params: {
   const existingBlock = renderExistingActionItemsBlock(params.existingActionItems);
   if (existingBlock) userParts.push(existingBlock);
   userParts.push(`## Now`);
-  userParts.push(new Date().toISOString());
+  userParts.push(renderNowBlock(new Date(), timeZone));
 
   try {
     const result = await generateResponse({
@@ -554,7 +622,7 @@ export async function summarizePostConversation(params: {
       metadata: { type: "post_conversation_summary", conversationId: params.conversationId },
     });
     if (!result.content) {
-      return validateAndCoerce(null, params.stage);
+      return validateAndCoerce(null, params.stage, timeZone);
     }
     let parsed: unknown;
     try {
@@ -565,12 +633,12 @@ export async function summarizePostConversation(params: {
         err?.message,
         result.content.slice(0, 200),
       );
-      return validateAndCoerce(null, params.stage);
+      return validateAndCoerce(null, params.stage, timeZone);
     }
-    return validateAndCoerce(withoutWideDashes(parsed), params.stage);
+    return validateAndCoerce(withoutWideDashes(parsed), params.stage, timeZone);
   } catch (err: any) {
     console.error("[post-conversation-summarizer] LLM call failed:", err?.message);
-    return validateAndCoerce(null, params.stage);
+    return validateAndCoerce(null, params.stage, timeZone);
   }
 }
 
