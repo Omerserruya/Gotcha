@@ -309,9 +309,11 @@ export const WOO_COMPLEMENTARY_TOOL = {
       "A product with recommendation_source \"bought_together\" is one other customers bought with it (bought_together_share: the percent of " +
       "those orders); you may say so in general words, never as a promise. \"bought_together_kind\" is a product of a kind customers often buy with " +
       "this kind; never say other customers bought this exact product with it.\n\n" +
-      "WHEN TO USE: the customer has settled on a product you showed them (they said they will take it, asked how to order it, or added it to the cart). " +
-      "Offer the add-ons once, briefly, after answering what they asked.\n\n" +
-      "DO NOT USE: before the customer chose something, for a product you never showed them, or again for the same product.",
+      "WHEN TO USE: the customer has settled on a product you showed them (they said they will take it, asked how to order it, or added it to the cart), " +
+      "or asks what goes with a product you showed them. Offer the add-ons once, briefly, after answering what they asked.\n\n" +
+      "DO NOT USE: before the customer chose or asked about something, for a product you never showed them, or again for the same product.\n\n" +
+      "AN EMPTY RESULT means the store has nothing to offer with it: never suggest kinds of items from general knowledge instead " +
+      "(no \"a black belt would go well\"); search the store for a real item, or say nothing about what goes with it.",
     parameters: {
       type: "object",
       properties: {
@@ -378,6 +380,26 @@ async function audienceGate(anchor: any, wanted: "men" | "women" | null, read: (
     const forWhom = catsOf(p).filter(isAud);
     return !forWhom.length || forWhom.some((c) => aud[target].includes(c));
   };
+}
+
+/**
+ * The tenant's "suggest complementary products" toggle, for any channel (Supervisor 12-14: one setting for all
+ * channels). It lives on the web chat widget (commerce.productMessagingEnabled + suggestComplementary): a web chat
+ * conversation reads its own widget; another channel (Instagram, Messenger, WhatsApp) reads the tenant's web chat
+ * widgets, on when one of them has it on. No widget, no Woo store: off.
+ */
+export async function complementaryOnFor(tenantId: string, conversationId: string, db: any = prisma): Promise<boolean> {
+  const conv = await db.conversation.findFirst({ where: { id: conversationId, tenantId }, select: { channel: true, channelAccountId: true } }).catch(() => null);
+  if (!conv) return false;
+  const own = String(conv.channel) === "WEBCHAT";
+  if (own && !conv.channelAccountId) return false;
+  const accounts: Array<{ credentials: unknown }> = await db.channelAccount.findMany({
+    where: own ? { id: conv.channelAccountId, tenantId, channel: "WEBCHAT" } : { tenantId, channel: "WEBCHAT", isActive: true },
+    select: { credentials: true },
+    take: 20,
+  }).catch(() => []);
+  const on = accounts.some((a) => { const c = normalizeWebchatConfig(a.credentials as any); return !!(c.commerce.productMessagingEnabled && c.commerce.suggestComplementary); });
+  return on && !!(await connectedWooStore(tenantId).catch(() => null));
 }
 
 export async function wooComplementaryProducts(

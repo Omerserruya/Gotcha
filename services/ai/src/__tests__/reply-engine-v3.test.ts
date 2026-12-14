@@ -4421,3 +4421,108 @@ describe("★ an owner_rule hand-over is the business's decision (2026-12-14, GO
     expect((r.trace as any).ownerRuleHandoffKept).toBeUndefined();
   });
 });
+
+describe("★ what goes with it on v3 (Supervisor 12-14: the complementary tool on every channel, behind the tenant's toggle)", () => {
+  // The model asks the complementary tool; the runner is the engine's own runAdapterTool, as the live one calls it.
+  const results: any[] = [];
+  const realRunner = () => vi.fn(async (env: any, calls: any[]) => Promise.all(calls.map(async (c) => {
+    const out = await env.ctx.runAdapterTool({ toolFunctionName: c.function.name, args: JSON.parse(c.function.arguments) });
+    results.push(out);
+    return { callId: c.id, tool: c.function.name, args: JSON.parse(c.function.arguments), decision: "allow", content: JSON.stringify(out), ms: 1 };
+  })));
+  const PAIR = { id: 1702, name: "מכנסי אלבירה חומים", price: "199", stock_status: "instock", recommendation_source: "bought_together", bought_together_share: 100 };
+  const complementary = (o: { on?: boolean; result?: any[]; shown?: string[] } = {}) => ({
+    on: vi.fn(async () => o.on ?? true),
+    run: vi.fn(async () => ({ ok: true as const, result: o.result ?? [PAIR], anchorName: "חולצת דיילי אפורה", sources: { linked: 0, otherKinds: 0, boughtTogether: 1, picked: null } })),
+    claim: vi.fn(async () => true),
+    release: vi.fn(async () => undefined),
+    shown: vi.fn(async () => o.shown ?? ["1059"]),
+  });
+  let surfaceSpy: any;
+  beforeEach(() => {
+    results.length = 0;
+    surfaceSpy = vi.spyOn(surfaceModule, "buildSurface").mockImplementation(async () => ({ tools: [], names: [], dropped: { policy: [], cap: [] } }) as any);
+    H.conv = { channel: "INSTAGRAM" };
+    H.state = { ...H.state, offeredItems: [{ ref: "1059", title: "חולצת דיילי אפורה" }] };
+  });
+  afterEach(() => surfaceSpy.mockRestore());
+  const ask = "מה הולך טוב עם החולצה הזאת?";
+
+  it("toggle on, a Woo store: offered (on Instagram too), and the call gets the bought-together partner; the anchor is excluded", async () => {
+    const c = complementary();
+    const d = deps([toolCall("woocommerce.complementary_products", { product_id: "1059" }), respond({ reply: "לחולצה הזאת לקוחות לקחו גם את מכנסי אלבירה החומים." })], { complementary: c, runTools: realRunner() });
+    await runV3Turn(say(ask), d);
+    expect(surfaceSpy.mock.calls[0][0]).toMatchObject({ wooComplementary: true });
+    expect(c.on).toHaveBeenCalledWith("t1", "c1");
+    expect(c.run).toHaveBeenCalledTimes(1);
+    const [, anchor, , opts] = (c.run.mock.calls[0] as any);
+    expect(anchor).toBe("1059");
+    expect(opts.exclude).not.toContain("1059");
+    expect(results[0]).toEqual({ ok: true, result: [PAIR] });
+    expect(c.release).not.toHaveBeenCalled();
+  });
+
+  it("toggle off: not offered, and a call anyway runs nothing", async () => {
+    const c = complementary({ on: false });
+    const d = deps([toolCall("woocommerce.complementary_products", { product_id: "1059" }), respond({ reply: "בשמחה." })], { complementary: c, runTools: realRunner() });
+    await runV3Turn(say(ask), d);
+    expect(surfaceSpy.mock.calls[0][0]).toMatchObject({ wooComplementary: false });
+    expect(results[0]).toMatchObject({ ok: false, reason: expect.stringContaining("off") });
+    expect(c.run).not.toHaveBeenCalled();
+  });
+
+  it("a Shopify store: unchanged (the Woo tool is never offered; Shopify's own tool comes from its adapter)", async () => {
+    H.stores = [{ integration: { slug: "shopify" } }];
+    const c = complementary();
+    const d = deps([respond({ reply: "בשמחה." })], { complementary: c });
+    await runV3Turn(say(ask), d);
+    expect(c.on).not.toHaveBeenCalled();
+    expect(surfaceSpy.mock.calls[0][0]).toMatchObject({ wooComplementary: false });
+  });
+
+  it("a product never shown in this chat: refused, nothing read, nothing claimed", async () => {
+    // 1059 is in play; the model names 5555, which this chat never showed (cards, offered items, this turn's data).
+    const c = complementary({ shown: ["1059"] });
+    const d = deps([toolCall("woocommerce.complementary_products", { product_id: "5555" }), respond({ reply: "בשמחה." })], { complementary: c, runTools: realRunner() });
+    await runV3Turn(say(ask), d);
+    expect(results[0]).toMatchObject({ ok: false, reason: expect.stringContaining("never shown") });
+    expect(c.claim).not.toHaveBeenCalled();
+    expect(c.run).not.toHaveBeenCalled();
+  });
+
+  it("★ grounding: nothing goes with it: the result says so in words, the claim is released, and the rule is in the prompt", async () => {
+    const c = complementary({ result: [] });
+    const d = deps([toolCall("woocommerce.complementary_products", { product_id: "1059" }), respond({ reply: "כרגע אין לי מוצר מהחנות להמליץ איתה." })], { complementary: c, runTools: realRunner() });
+    await runV3Turn(say(ask), d);
+    expect(results[0].ok).toBe(true);
+    expect(results[0].result.products).toEqual([]);
+    expect(results[0].result.note).toMatch(/general knowledge/);
+    expect(c.release).toHaveBeenCalledWith("c1", "1059");
+    expect(V3_RULES).toMatch(/never suggest items or kinds of items from your general knowledge/);
+    const sys = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sys).toMatch(/What goes with a product/);
+  });
+});
+
+import { complementaryOnFor, WOO_COMPLEMENTARY_TOOL } from "../services/woo-chat-turn.service";
+describe("★ complementaryOnFor: one setting for all channels", () => {
+  const widget = (on: boolean) => ({ credentials: { commerce: { productMessagingEnabled: true, suggestComplementary: on } } });
+  const db = (channel: string, widgets: any[]) => ({
+    conversation: { findFirst: async () => ({ channel, channelAccountId: channel === "WEBCHAT" ? "w1" : "ig1" }) },
+    channelAccount: { findMany: vi.fn(async () => widgets) },
+  });
+  it("Instagram reads the tenant's web chat widgets; a web chat reads its own", async () => {
+    const ig = db("INSTAGRAM", [widget(false), widget(true)]);
+    // connectedWooStore is live: without a store it is off, which is what an unconnected tenant must get.
+    expect(await complementaryOnFor("t1", "c1", ig)).toBe(false);
+    expect((ig.channelAccount.findMany.mock.calls[0] as any)[0].where).toMatchObject({ tenantId: "t1", channel: "WEBCHAT", isActive: true });
+    const wc = db("WEBCHAT", [widget(true)]);
+    await complementaryOnFor("t1", "c1", wc);
+    expect((wc.channelAccount.findMany.mock.calls[0] as any)[0].where).toMatchObject({ id: "w1", tenantId: "t1", channel: "WEBCHAT" });
+  });
+  it("the tool contract: a direct 'what goes with it' ask is a use, and an empty result is never filled from general knowledge", () => {
+    const desc = WOO_COMPLEMENTARY_TOOL.function.description;
+    expect(desc).toMatch(/asks what goes with a product/);
+    expect(desc).toMatch(/AN EMPTY RESULT/);
+  });
+});

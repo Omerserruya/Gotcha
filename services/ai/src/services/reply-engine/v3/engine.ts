@@ -78,7 +78,7 @@ import { BANNER_SOURCE_TYPE } from "../../site-banners.service";
 import { businessLanguage } from "../../business-language";
 import { webchatPromotionsFor } from "../../woo-chat-turn.service";
 import { loadConnection } from "../../connectors/integration-framework";
-import { prepareWebchatCommerceTurn } from "../../woo-chat-turn.service";
+import { prepareWebchatCommerceTurn, WOO_COMPLEMENTARY_TOOL, wooComplementaryProducts, complementaryOnFor, claimCrossSell, releaseCrossSell, shownProducts } from "../../woo-chat-turn.service";
 import { prepareMessagingCardsTurn, messagingCardsEnabled } from "../../messaging-cards-turn.service";
 import { prepareShopifyTurn } from "../../shopify-chat-turn.service";
 import { storeHostsFor } from "../../commerce-measure/egress";
@@ -192,7 +192,25 @@ export interface V3Deps {
   /** The business's videos this turn may send (product-video.service, v2 2026-12-06): read beside the prefetch; the
    * turn's closed list is picked from it once the products in play are known. Optional: no dep, no video. */
   videos?: (a: { tenantId: string; aiAgentId: string | null; conversationId: string; query: string }) => Promise<VideoPool | null>;
+  /** "What goes with it" on a WooCommerce store (woo-chat-turn's complementary tool; Supervisor 12-14: every channel,
+   * gated by the tenant's "suggest complementary products" toggle). Optional: the default is the live one. */
+  complementary?: V3ComplementaryDeps;
 }
+export interface V3ComplementaryDeps {
+  on: (tenantId: string, conversationId: string) => Promise<boolean>;
+  run: typeof wooComplementaryProducts;
+  claim: (conversationId: string, anchorId: string) => Promise<boolean>;
+  release: (conversationId: string, anchorId: string) => Promise<void>;
+  /** The product ids the conversation's product cards showed. */
+  shown: (tenantId: string, conversationId: string) => Promise<string[]>;
+}
+const liveComplementary: V3ComplementaryDeps = {
+  on: complementaryOnFor,
+  run: wooComplementaryProducts,
+  claim: claimCrossSell,
+  release: releaseCrossSell,
+  shown: async (t, c) => (await shownProducts(t, c)).map((p) => p.productId),
+};
 /** The live knowledge search; a test that passes its own knowledge never gets the live facts search. */
 const defaultKnowledgeDep = (t: string, q: string, a: string) => defaultKnowledge(t, q, a);
 /**
@@ -1450,8 +1468,15 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const took = <T,>(k: string, p: Promise<T>): Promise<T> => { const s0 = d.now(); return p.finally(() => { stageMs[`${k}_ms`] = d.now() - s0; }); };
   const skillsP = took("skills", Promise.resolve().then(() => loadEngineSkills({ tenantId: input.tenantId, aiAgentId: config.id, conversationId: input.conversationId, role: config.role, storePlatform, locale } as any)).catch(() => [] as any[]));
   const noSurface = { tools: [] as any[], names: [] as string[], dropped: { policy: [] as string[], cap: [] as string[] } };
+  // "What goes with it" (Supervisor 12-14): v3 had it off on every channel (the tool was never offered nor run, so the
+  // model paired items from general knowledge). On for a WooCommerce store whose "suggest complementary products"
+  // toggle is on, on every channel. Bought-together pairs inside it keep their own switch.
+  const complement = d.complementary ?? liveComplementary;
+  const complementOnP: Promise<boolean> = router === "main" && storePlatform === "woocommerce"
+    ? complement.on(input.tenantId, input.conversationId).catch(() => false)
+    : Promise.resolve(false);
   const surfaceP = router === "micro" ? Promise.resolve(noSurface)
-    : took("surface", Promise.resolve().then(() => buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: false })).catch(() => noSurface));
+    : took("surface", Promise.resolve().then(async () => buildSurface({ tenantId: input.tenantId, aiAgentId: config.id, hasContact: !!(contact as any)?.id, calendarBookable: false, hasBooking: false, productCards: false, wooComplementary: await complementOnP })).catch(() => noSurface));
   // Its own window, not what is left of the task budget (2026-11-23, dev: the hours were in the knowledge, and the
   // 3 s budget left the search too little time; late, the turn was a hand-over).
   // The turn's own time, not the clock's (2026-11-29, prod replay: every follow-up's previous message was hours older
@@ -1790,6 +1815,28 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         if (isOrderStateChangingTool(toolFunctionName)) {
           const v = assertOrderTargetMatchesTurn({ message: incoming, args, isStateChanging: true });
           if (!v.ok) return { ok: false as const, reason: `wrong_order: ${v.reason}` };
+        }
+        // The complementary tool is the AI service's own read (woo-chat-turn), not a store endpoint: run here, as v2 does
+        // (reply-engine/engine.ts), with the anchor checked against what this chat really showed (v3's records: the
+        // product cards sent, the items offered, this turn's product data), offered once per product.
+        if (toolFunctionName === WOO_COMPLEMENTARY_TOOL.function.name) {
+          if (!(await complementOnP)) return { ok: false as const, reason: "complementary products are off for this business" };
+          const anchorId = String((args as any)?.product_id ?? "").trim();
+          const cardIds = await complement.shown(input.tenantId, input.conversationId).catch(() => [] as string[]);
+          const seen = new Set<string>([...cardIds, ...((state.offeredItems ?? []) as any[]).map((o) => String(o?.ref ?? "")), ...pf.shown.map((p) => String(p.ref ?? "")), ...(focusRef ? [focusRef] : [])].filter(Boolean));
+          if (!anchorId || !seen.has(anchorId)) {
+            return { ok: false as const, reason: `Product ${anchorId || "(none)"} was never shown to this customer. Offer add-ons only for a product from the results you presented.` };
+          }
+          if (/^\d{1,12}$/.test(anchorId) && !(await complement.claim(input.conversationId, anchorId))) {
+            return { ok: false as const, reason: "the add-ons for this product were already offered in this conversation; do not offer them again" };
+          }
+          const got = await complement.run(input.tenantId, anchorId, undefined, { exclude: [...new Set([...cardIds, ...((state.offeredItems ?? []) as any[]).map((o) => String(o?.ref ?? ""))])].filter((x) => x && x !== anchorId) });
+          if (!got.ok || !got.result.length) await complement.release(input.conversationId, anchorId).catch(() => undefined);
+          if (!got.ok) return got;
+          // Empty: the store has nothing to offer with it, and the model must not fill that from general knowledge.
+          return got.result.length
+            ? { ok: true as const, result: got.result }
+            : { ok: true as const, result: { products: [], note: "This store has nothing to offer with this product. Do not suggest items or kinds of items from general knowledge; search the store for a real item, or say nothing about what goes with it." } };
         }
         if (/^woocommerce\.(list_products|get_product|list_product_variations)$/.test(toolFunctionName)) args = { ...args, lang: locale };
         const dropped = droppedOrderSelectors(toolFunctionName, args);
