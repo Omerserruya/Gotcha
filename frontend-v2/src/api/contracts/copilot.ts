@@ -37,6 +37,13 @@ import { plainDashes } from '@/lib/plain-dashes';
 export const SUGGESTION_TYPES = ['reply', 'action', 'info', 'quick_action'] as const;
 export type SuggestionType = (typeof SUGGESTION_TYPES)[number];
 
+/** The draft tactics Backend asks the model for (openai.provider.ts), by name. */
+export const APPROACH_KINDS = ['best', 'softer', 'direct'] as const;
+export type ApproachKind = (typeof APPROACH_KINDS)[number];
+export function isApproachKind(text: string | null | undefined): text is ApproachKind {
+  return (APPROACH_KINDS as readonly string[]).includes(text?.trim().toLowerCase() ?? '');
+}
+
 export const suggestionSchema = z.object({
   id: z.string().min(1),
   /* Model text: plain hyphens (see `plainDashes`). The same three below. */
@@ -56,11 +63,19 @@ export const suggestionSchema = z.object({
    * draft gets an "insert" affordance.
    */
   type: z.string().default('info'),
-  /** One line naming the tactic. Model-authored, so it is rendered, not parsed. */
+  /**
+   * One line naming the tactic. Model-authored, so it is rendered, not parsed.
+   *
+   * ★★ EXCEPT BACKEND'S OWN THREE (openai.provider.ts: best | softer |
+   * direct). Those are an enum, not words: "softer" in English on a Hebrew
+   * page (dev walk 2, 14.12). They leave `approach` empty, so the card says
+   * its own words: "Recommended" on the first (Backend's `best`), "Another
+   * way" on the rest - until Omer approves words for softer and direct.
+   */
   approach: z
     .string()
     .nullable()
-    .transform((text) => plainDashes(text))
+    .transform((text) => (isApproachKind(text) ? null : plainDashes(text)))
     .optional(),
   /** Why this fits, in the model's words. */
   rationale: z
