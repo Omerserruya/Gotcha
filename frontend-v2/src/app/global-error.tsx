@@ -3,6 +3,8 @@
 import * as Sentry from '@sentry/nextjs';
 import { useEffect } from 'react';
 
+import { reloadForStaleAction } from '@/lib/stale-action';
+
 /**
  * The last resort: the root layout itself failed.
  *
@@ -17,6 +19,8 @@ import { useEffect } from 'react';
  */
 export default function GlobalError({ error }: { error: Error & { digest?: string } }) {
   useEffect(() => {
+    // ★★ An action from the build before a deploy: one reload, not this page (stale-action.ts).
+    if (reloadForStaleAction(error)) return;
     Sentry.captureException(error);
   }, [error]);
 
