@@ -140,3 +140,25 @@ describe('★ visitorChannel: which nameless people are website visitors', () =>
     expect(visitorChannel(null)).toBeNull();
   });
 });
+
+describe('★★ Backend’s old words for nobody are no name (dev walk 2, 14.12)', () => {
+  it('★ "Visitor from <host>" and "Website Visitor", any case and spacing; nothing else', async () => {
+    const { isPlaceholderName, realName } = await import('./customer-label');
+    expect(isPlaceholderName('Visitor from 127.0.0.1')).toBe(true);
+    expect(isPlaceholderName('  visitor from shop.example.com ')).toBe(true);
+    expect(isPlaceholderName('Website Visitor')).toBe(true);
+    expect(isPlaceholderName('Visitor')).toBe(false);
+    expect(isPlaceholderName('Dana from the shop')).toBe(false);
+    expect(isPlaceholderName(null)).toBe(false);
+    expect(realName('Visitor from x.com')).toBeNull();
+    expect(realName(' Dana ')).toBe(' Dana ');
+  });
+
+  it('★★ an external id is shown, except a website or store chat’s', async () => {
+    const { shownExternalId } = await import('./customer-label');
+    expect(shownExternalId('WEBCHAT', 'sess_abc')).toBeNull();
+    expect(shownExternalId('shopify_live_chat', 'sess_abc')).toBeNull();
+    expect(shownExternalId('WHATSAPP', '972521234567')).toBe('972521234567');
+    expect(shownExternalId('INSTAGRAM', '  ')).toBeNull();
+  });
+});

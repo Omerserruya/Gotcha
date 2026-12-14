@@ -32,7 +32,7 @@ import {
   desktopPermission,
   readDeviceAlerts,
 } from '@/lib/inbound-alerts/settings';
-import { customerLabelText, unnamedFor } from '@/lib/customer-label';
+import { customerLabelText, realName, unnamedFor } from '@/lib/customer-label';
 import { personName } from '@/lib/shopper-name';
 import { logger } from '@/observability/logger';
 import type { RealtimeEvent } from '@/realtime/events';
@@ -44,7 +44,7 @@ import { channelIconUrl } from './notification-icon';
 
 /** The three columns the alert reads, and nothing it does not use. */
 const glanceSchema = z.object({
-  customerName: z.string().nullable().catch(null).default(null),
+  customerName: z.string().nullable().catch(null).default(null).transform(realName),
   customerExternalId: z.string().nullable().catch(null).default(null),
   channel: z.string().nullable().catch(null).default(null),
 });

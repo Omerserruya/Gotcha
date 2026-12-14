@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { CHANNEL_TYPES } from './channels';
+import { realName } from '@/lib/customer-label';
 
 /**
  * Screens 02 and 02b - the Inbox.
@@ -138,7 +139,7 @@ export const conversationRowSchema = z.object({
    * the model arrives. The field was there the whole time under the name the
    * schema gives it.
    */
-  customerName: z.string().nullable().default(null),
+  customerName: z.string().nullable().default(null).transform(realName),
   /**
    * The customer's profile photo (Instagram / Messenger, captured by the incoming worker). A Meta CDN link that
    * expires after days, so it is a hint: the avatar falls back to the initials when it does not load.

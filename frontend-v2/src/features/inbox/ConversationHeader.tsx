@@ -15,7 +15,7 @@ import { initials } from './initials';
 import styles from './Inbox.module.css';
 import { ltr } from '@/lib/bidi';
 import { CustomerWho, unnamedFor } from '@/features/inbox/CustomerWho';
-import { customerLabel } from '@/lib/customer-label';
+import { customerLabel, shownExternalId } from '@/lib/customer-label';
 import { CustomerFace } from './CustomerFace';
 
 /**
@@ -159,7 +159,10 @@ export async function ConversationHeader({
              * The handle, which is what makes two unnamed people tellable
              * apart. Already on screen 04's rows, so this is not new exposure.
              */
-            label?.kind === 'handle' ? null : ltr(conversation.customerExternalId),
+            // Never a website or store chat's id: that is our session key (shownExternalId).
+            label?.kind === 'handle'
+              ? null
+              : ltr(shownExternalId(conversation.channel, conversation.customerExternalId)),
             t(`open.status.${conversation.status}` as 'open.status.OPEN'),
           ]
             .filter(Boolean)

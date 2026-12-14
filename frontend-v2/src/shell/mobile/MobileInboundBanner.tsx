@@ -9,7 +9,7 @@ import { isApiError } from '@/api/client/api-error';
 import { browserApi } from '@/api/client/browser-api';
 import { quoteOf } from '@/api/contracts/message-kind';
 import { inboxEndpoints } from '@/api/endpoints/registry';
-import { customerLabelText, unnamedFor } from '@/lib/customer-label';
+import { customerLabelText, realName, unnamedFor } from '@/lib/customer-label';
 import { usePathname, useRouter } from '@/i18n/navigation';
 import { firstLine } from '@/lib/inbound-alerts/decide';
 import { personName } from '@/lib/shopper-name';
@@ -20,7 +20,7 @@ import { openPhoneConversation, wantsBanner, type BannerGlance } from './inbound
 import styles from './MobileShell.module.css';
 
 const rowSchema = z.object({
-  customerName: z.string().nullable().catch(null).default(null),
+  customerName: z.string().nullable().catch(null).default(null).transform(realName),
   customerExternalId: z.string().nullable().catch(null).default(null),
   /** For the handle's format: a phone reads "052-123-4567" (customer-label.ts). */
   channel: z.string().nullable().catch(null).default(null),

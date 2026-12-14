@@ -16,6 +16,7 @@ import type { CustomerDetail as Detail } from './load-customer';
 
 import styles from './Customers.module.css';
 import { channelName } from '@/api/contracts/inbox';
+import { shownExternalId } from '@/lib/customer-label';
 import { PersonName } from './PersonName';
 
 /**
@@ -100,8 +101,13 @@ export async function CustomerDetail({ detail }: { readonly detail: Detail }) {
   return (
     <div className={styles.detail} data-testid="customer-detail">
       <h1 className={styles.detailName} data-testid="detail-name">
-        {contact?.displayName?.trim() || contact?.externalId ? (
-          <PersonName name={(contact?.displayName?.trim() || contact?.externalId)!} />
+        {contact?.displayName?.trim() || shownExternalId(contact?.channel, contact?.externalId) ? (
+          <PersonName
+            name={
+              (contact?.displayName?.trim() ||
+                shownExternalId(contact?.channel, contact?.externalId))!
+            }
+          />
         ) : (
           t('list.unnamed')
         )}
