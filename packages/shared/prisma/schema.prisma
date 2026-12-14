@@ -8645,6 +8645,15 @@ model ProductIndex {
   imageUrl      String?   @map("image_url")
   permalink     String?
   variants      Json?
+  /// What the product's main photo shows (2026-12-14, Instagram plan P2), described once by the vision model in
+  /// services/ai: { type, colours[], cut, material, details[], textOnItem }. Re-described only when the image changes.
+  visualDesc      Json?     @map("visual_desc")
+  /// The same fields as plain words (Hebrew and English), for matching a customer's photo to candidates.
+  visualText      String?   @map("visual_text")
+  /// Which image was described (its URL and size), so an unchanged image is never described again.
+  visualImageHash String?   @map("visual_image_hash")
+  visualModel     String?   @map("visual_model")
+  visualAt        DateTime? @map("visual_at")
   copyHash      String?   @map("copy_hash")
   /// The last time a sync or a webhook confirmed this row.
   refreshedAt   DateTime? @map("refreshed_at")
