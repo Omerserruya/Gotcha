@@ -402,9 +402,29 @@ export function mergeKnowledge(vector: SearchResult[], lexical: SearchResult[], 
   const modelFirst = lexical.filter((c: any) => c.modelHit).sort(byScore).slice(0, 3);
   const ranked = [...modelFirst, ...[...vector.filter((c) => (c.score ?? 0) >= KNOWLEDGE_GAP_SCORE), ...lexical.filter((c) => !modelFirst.includes(c))].sort(byScore)];
   const seen = new Set<string>();
+  const all: SearchResult[] = [];
+  for (const c of [...ranked, ...weak]) if (!seen.has(key(c))) { seen.add(key(c)); all.push(c); }
+  // No one document takes more than half the places while other documents have hits (2026-12-14, test org A3: four
+  // chunks of a long FAQ, scored alike, pushed out the returns policy for "how do I return an item"). The model's own
+  // chunks are not counted; a place no other document can fill goes back to the capped one.
+  const cap = Math.max(2, Math.ceil(limit / 2));
+  // A chunk with no document named is its own bucket (never capped together with other unnamed chunks).
+  const doc = (c: SearchResult) => String(c.documentId ?? c.documentTitle ?? "") || `chunk:${key(c)}`;
+  const perDoc = new Map<string, number>();
   const out: SearchResult[] = [];
-  for (const c of [...ranked, ...weak]) if (!seen.has(key(c))) { seen.add(key(c)); out.push(c); }
-  return out.slice(0, limit);
+  const left: SearchResult[] = [];
+  for (const c of all) {
+    if (out.length >= limit) { left.push(c); continue; }
+    // The model's own chunks always go in and are not counted against their document.
+    if (modelFirst.includes(c)) { out.push(c); continue; }
+    const n = perDoc.get(doc(c)) ?? 0;
+    if (n >= cap) { left.push(c); continue; }
+    perDoc.set(doc(c), n + 1);
+    out.push(c);
+  }
+  for (const c of left) { if (out.length >= limit) break; if (!out.includes(c)) out.push(c); }
+  // Back in rank order, the model's chunks first as before.
+  return all.filter((c) => out.includes(c)).slice(0, limit);
 }
 
 /** How many chunks a question gets: a location ask keeps more (the address may sit in a returns text). */
