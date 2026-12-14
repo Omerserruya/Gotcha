@@ -31,7 +31,11 @@ export async function loadConversationActions(
   try {
     const byId = await serverApi().get({
       endpoint: customerEndpoints.conversationActions(contactId),
-      query: { conversationIds: ids.join(',') },
+      // lookups=1: the route leaves out what the AI looked up during the
+      // conversation (an order's status, a product) unless asked - and those
+      // are tool calls the card draws too (dev 14.12: a Monday order lookup
+      // was missing under its conversation).
+      query: { conversationIds: ids.join(','), lookups: '1' },
       payload: conversationActionsSchema,
     });
     return { kind: 'ok', byId };
