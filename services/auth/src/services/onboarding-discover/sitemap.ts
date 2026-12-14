@@ -87,6 +87,8 @@ const KIND_RULES: Array<[PageKind, RegExp]> = [
   ["product", /\/products?\/[^/]+|\/product-page\/|\/item\//i],
   ["collection", /\/collections?\/|\/category\/|\/product-category\//i],
   ["blog", /\/blogs?\/|\/news\/|\/articles?\//i],
+  // A size or buying guide is content the customers ask about, read like any page (2026-12-14).
+  ["page", /(size|sizing|guide|מידות|מדריך)/i],
   ["page", /\/pages?\//i],
 ];
 

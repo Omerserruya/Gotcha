@@ -45,6 +45,7 @@ import { loadState, saveState } from "../state";
 import { buildSurface } from "../surface";
 import { runToolRound, newTurnTools, defaultKnowledge, businessFactsKnowledge, knowledgeTraceScope, type RunnerEnv, type ModelToolCall } from "../tools";
 import { loadEngineSkills } from "../skills";
+import { recordV3SkillRun, type SkillRunDeps } from "./skill-runs";
 import { readOwnerRules, ownerAddressForm, renderOwnerRules, ownerOpener, openerFor, opensWith, opensLike, ownerQuestionList, withQuestionList, questionListNote, type OwnerOpener } from "../owner-rules";
 import { HANDOFF_LINE, conversationLocale, historyToChat, refuseOrderRead, cleanSearchArgs, scrubOrderSelectors, droppedOrderSelectors, ownOrderNote, withOwnNumberNote, labelInactiveOrders } from "../engine";
 import { refuseWrite, discoveryState, withoutHeldTools, heldReplyLeaks, HELD_TOOL } from "../gates";
@@ -53,7 +54,7 @@ import type { StateLane } from "../contract";
 import type { AIBotReplyResult } from "../../ai-bot.service";
 import { TASK_BUDGET, prefetchTimeoutMs, productWaitMs, v3Models, type TaskType } from "./flags";
 import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cues } from "./cues";
-import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
+import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, NAMED_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, LATE_PICTURE_NOTE, type VisualDeps } from "./visual-note";
@@ -147,6 +148,8 @@ export interface V3Deps {
   /** Order verification by code (order-verify-gate.ts); a seam for tests. Absent: the live one. */
   orderGate?: OrderGateDeps;
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
+  /** Skill-run recording (skill-runs.ts); a seam for tests. Absent: the live one. */
+  skillRuns?: SkillRunDeps;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
   /** The picture match (Instagram plan P2): injectable for tests. */
@@ -537,6 +540,15 @@ export const UNCLEAR_ASK_NOTE = "## What is the customer asking about?\nTheir me
 export const V3_CATALOGUE_READ_MS = 1500;
 /** The store-word cue's read of the store's names (the category list is cached; a cold one may miss this turn). */
 export const V3_STORE_NAMES_MS = 700;
+/** The read of the product a picture matched (below, "the product in her picture"); its own bound. */
+export const V3_MATCH_READ_MS = 2500;
+/** Each connected store's read of ONE product by its id: the tool and its id argument. A store not listed reads nothing. */
+export const PRODUCT_BY_ID: Record<string, { tool: string; arg: string }> = {
+  woocommerce: { tool: "woocommerce.get_product", arg: "product_id" },
+  shopify: { tool: "shopify.get_product", arg: "product_id" },
+  wix: { tool: "wix.get_product", arg: "product_id" },
+  konimbo: { tool: "konimbo.get_item", arg: "item_id" },
+};
 
 /** A shipping ask, in her words or in the follow-up's folded query ("וכמה עולה משלוח" then "ואם מזמינה בפחות"). */
 export const SHIPPING_ASK = /(?<![\u0590-\u05FF])[והבלמש]{0,2}(?:משלוח|משלוחים|שילוח|דמי משלוח|שליח|הובלה)(?![\u0590-\u05FF])|\b(?:shipping|delivery|postage)\b/iu;
@@ -1412,6 +1424,20 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     products: storePlatform ? (q) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", purpose: "prefetch",
       toolFunctionName: storePlatform === "woocommerce" ? "woocommerce.list_products" : "shopify.search_products",
       args: storePlatform === "woocommerce" ? cleanSearchArgs({ query: q, per_page: 6, lang: locale } as any, spokenOnly(incoming)) : { query: q, first: 6 } }) : null,
+    // A product the knowledge names, by the catalogue the cards read (cards.ts namedInReply): read by its id so its
+    // price and stock are in the turn (2026-12-14, Smoovee 39102fbf). Woo only: the id read is woocommerce.get_product.
+    namedIn: storePlatform === "woocommerce"
+      ? async (text, have) => {
+        const pt = await productTurnP;
+        if (!pt) return null;
+        let catalogue: ShownProduct[] | null = null;
+        try { catalogue = d.catalogue(pt, locale); } catch { catalogue = null; }
+        const refs = namedInReply(text, catalogue ?? []).map((p) => p.ref).filter((r) => /^\d+$/.test(r) && !have.has(r)).slice(0, NAMED_MAX);
+        if (!refs.length) return null;
+        const got = await Promise.all(refs.map((ref) => d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: "woocommerce.get_product", args: { product_id: ref, lang: locale } }).catch(() => null)));
+        return got.flatMap((g) => itemsOf(g).slice(0, 1));
+      }
+      : null,
     // The product in play, and its variations when it has them (prefetch.ts withVariations): a question about its
     // options is answered from them.
     focusProduct: focusRef && /^\d+$/.test(focusRef) && storePlatform === "woocommerce"
@@ -1703,7 +1729,32 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const matched = matchP ? await waitForMatch(matchP, matchStarted) : null;
   // A late match: a fixed note so the reply neither claims nor denies the item (visual-note LATE_PICTURE_NOTE).
   const pictureNote = matchP && !matched ? LATE_PICTURE_NOTE : visualNote(matched);
-  const context = [context0, igNote, pictureNote].filter(Boolean).join("\n\n");
+  // The product in her picture, read by its id (2026-12-14, test org ec0e14cc: "יש לכם את זה?" with a high match on a
+  // blazer in stock, nothing read it, and the reply handed over for "no stock data"). The note says its price and stock
+  // come from the store's live data: this is that data, a source like any product block. Any connected store that reads
+  // a product by its id (PRODUCT_BY_ID), the first one connected; bounded; a product the turn already read is not read again.
+  let matchRead: string | null = null;
+  const matchedTop = matched?.confidence === "high" ? matched.products[0] : null;
+  let matchedBlock: string | null = null;
+  const byId = connectedSlugs.map((slug) => PRODUCT_BY_ID[slug]).find(Boolean) ?? null;
+  if (matchedTop && byId && String(matchedTop.productId ?? "").trim() && !pf.shown.some((x) => x.ref === String(matchedTop.productId))) {
+    const got: any = await Promise.race([
+      d.adapter({ tenantId: input.tenantId, conversationId: input.conversationId, contactId: (contact as any)?.id, accessScope: "customer", toolFunctionName: byId.tool, args: { [byId.arg]: String(matchedTop.productId), lang: locale } }).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), V3_MATCH_READ_MS)),
+    ]);
+    const p = itemsOf(got)[0];
+    if (p?.id != null) {
+      const text = JSON.stringify(compactProduct(p));
+      const name = String(p.name ?? p.title ?? matchedTop.title);
+      const title = `Product: ${name.slice(0, 100)} (the product in the customer's picture)`;
+      pf.blocks.push({ id: "M1", title, text: text.slice(0, 3000) });
+      pf.sources.set("M1", { id: "M1", kind: "product", text });
+      pf.shown.push({ ref: String(p.id), title: name, url: typeof p.permalink === "string" ? p.permalink : typeof p.url === "string" ? p.url : null, handle: typeof p.slug === "string" ? p.slug : typeof p.handle === "string" ? p.handle : null });
+      matchedBlock = `## [M1] ${title}\n${text.slice(0, 3000)}`;
+      matchRead = String(p.id);
+    } else matchRead = "unread";
+  }
+  const context = [context0, matchedBlock, igNote, pictureNote].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -1741,7 +1792,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
-  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId) } : { late: true };
+  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId), ...(matchRead ? { read: matchRead } : {}) } : { late: true };
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);
@@ -1880,7 +1931,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (verifiedOrder) messages.splice(messages.length - 1, 0, { role: "system", content: `## The customer just verified order ${verifiedOrder.split(":").slice(2).join(":")} with a code sent to the phone or email stored on it\nRead that order with the ${verifiedOrder.split(":")[1]} order tools and answer what they asked about it in their earlier messages. Do not say anything about the code or the verification: a fixed line already thanks them.` });
   const coreBlock = !skipModel && (cues.orders || invoiceTurn || !!deliveryNote || !!verifiedOrder) ? renderBusinessCoreBlock(coreMap) : "";
   if (coreBlock) messages.splice(messages.length - 1, 0, { role: "system", content: `${coreBlock}\nA fact of a part comes from its system above first, then from another connected system that serves that part; only then a person.` });
-  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; answered?: unknown; products?: unknown } | null = null;
+  let out: { reply: string; claims: V3Claim[]; handoff: string | null; card?: CardUpdate; quickReplies?: unknown; sendVideo?: unknown; skill?: unknown; answered?: unknown; products?: unknown } | null = null;
   // The model's drafts as written, before any sentence was cut (newest-ask.ts: a cut never leaves a leftover as the answer).
   const modelDrafts: string[] = [];
   let handoffWhy: string | null = null;
@@ -1907,7 +1958,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const calls = final ? allCalls : others;
     if (final && resp) {
       const a = parseArgs(resp.function?.arguments);
-      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products }; respondId = resp.id; }
+      if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = resp.id; }
       else { handoffWhy = "the model's answer could not be read"; break; }
       break;
     }
@@ -2006,7 +2057,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
         messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: `${wider ? "Not sent: you handed over after looking only for the customer's last words. Here is what a wider search on the conversation found" : "Not sent: you handed over without looking. Here is what the business has for the customer's words"}:\n\n${renum.map((b) => `## [${b.id}] ${b.title}\n${b.text}`).join("\n\n")}\n\nAnswer from it (claims cite these ids). Hand over only if it truly does not answer.` });
         const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
         const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
+        if (a && typeof a.reply === "string") { out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products }; respondId = r2?.toolCalls?.[0]?.id ?? respondId; }
         pf.shown.push(...more.shown);
       }
     }
@@ -2022,7 +2073,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string") {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
     // Still the same rule, still not met: the question the rule waits for is better than a wrong hand-over, but the
@@ -2039,7 +2090,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r2?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
     if (a && typeof a.reply === "string" && replySendsLink(a.reply, invoice.url)) {
-      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+      out = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
       respondId = r2?.toolCalls?.[0]?.id ?? respondId;
     }
   }
@@ -2246,7 +2297,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
       const r2 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
       const a = parseArgs(r2?.toolCalls?.find((c) => c.function?.name === "respond")?.function?.arguments);
       if (a && typeof a.reply === "string") {
-        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered, products: a.products ?? (out as any)?.products };
+        const second = { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered, products: a.products ?? (out as any)?.products };
         modelDrafts.push(second.reply);
         v = check(second);
         lastV = v; lastSecond = second;
@@ -2763,7 +2814,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     messages.push({ role: "tool", tool_call_id: respondId ?? "respond_1", content: leftOpen ? resolveInstruction(String(dropped), true) : resolveInstruction(String(handoff)) });
     const r3 = await call({ type: "function", function: { name: "respond" } }).catch(() => null);
     const a = parseArgs(r3?.toolCalls?.find((c: any) => c.function?.name === "respond")?.function?.arguments);
-    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, answered: a.answered } : null;
+    const draft = a && typeof a.reply === "string" ? { reply: a.reply, claims: Array.isArray(a.claims) ? a.claims : [], handoff: a.handoff ? String(a.handoff) : null, card: a.card ?? out.card, quickReplies: a.quick_replies, sendVideo: a.send_video, skill: a.skill !== undefined ? a.skill : (out as any)?.skill, answered: a.answered } : null;
     let cv = draft ? checkDraft(draft) : null;
     // Style alone never blocks the round's draft (replay of c8c00fd3: "style: gendered address (שלחי)" beside a fact):
     // the sentences that hold it go, and what is left is checked again.
@@ -2923,6 +2974,14 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   trace.handoffWhy = handoff;
   const statusOf = (o: string): V3TurnResult["actions"][number]["status"] => o === "ok" || o === "simulated" ? "executed" : o === "approval" ? "pending_approval" : o === "denied" ? "refused" : "failed";
   const actions = records.filter((r) => WRITE_TOOL(r.tool)).map((r) => ({ tool: r.tool, status: statusOf(String(r.outcome ?? r.decision)), approvalRequestId: turnTools.approvals.find((a) => a.tool === r.tool)?.approvalRequestId }));
+  // The playbook the reply followed becomes a skill run, as legacy records it (skill-runs.ts). Live turns the model
+  // answered only; after the reply, never in its way.
+  if (lane === "live" && !skipModel && out) {
+    void recordV3SkillRun({
+      tenantId: input.tenantId, conversationId: input.conversationId, aiAgentId: config.id, skills: skills as any,
+      named: out.skill, records, surface: (surface.tools ?? []).map((t: any) => String(t?.function?.name ?? "")), handedOver: !!handoff,
+    }, d.skillRuns).catch((e: any) => console.warn("[v3] skill run record failed:", e?.message));
+  }
   // The products the reply names, by the cards' own reading (cards.ts namedInReply: its title, its model word, or its
   // whole head in the model's own words). None named and the product in focus was read for an answer: it stays in focus
   // (2026-11-28, prod, Teva: "29 ש״ח לקילו" named nothing and the next turn had no product to read).

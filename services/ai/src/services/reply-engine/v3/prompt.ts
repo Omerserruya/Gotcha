@@ -17,7 +17,7 @@ export const V3_OWNER_HANDOVER_HOW =
   "When one of these is the reason, set handoff with a short reason that names the rule's number (\"owner rule 1: ...\"). " +
   "Write nothing about a person or the team: the code adds the hand-over line. When none of them is the reason, answer as usual.";
 
-export const V3_PROMPT_VERSION = "reply-engine-v3.14";
+export const V3_PROMPT_VERSION = "reply-engine-v3.15";
 
 /** The respond tool's products field (shadow, 2026-12-09): V3_CARD_IDS=off drops it and its rule (the drift replay's A side). */
 export const cardIdsOn = () => String(process.env.V3_CARD_IDS ?? "").toLowerCase() !== "off";
@@ -172,6 +172,7 @@ export const V3_RESPOND_TOOL = {
           },
         },
         quick_replies: { type: "array", items: { type: "string" }, description: QUICK_REPLIES_DESCRIPTION },
+        skill: { type: ["string", "null"], description: "The name of the playbook from the Playbooks list this reply follows, exactly as written there; null when none does." },
         send_video: { type: ["string", "null"], description: "The id (V1, V2, V3) of one video from the \"Videos you may send\" block, when the customer's message matches it; else null. Never an id that block does not list." },
         card: {
           type: "object",

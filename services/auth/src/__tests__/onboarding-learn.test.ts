@@ -67,7 +67,9 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
   };
 });
 
-import { learnStages, pagesFor, siteLanguage } from "../services/onboarding-discover/learn";
+import { learnStages, pagesFor, siteLanguage, unreadPages, pageDoc, PAGE_DOCS_MAX } from "../services/onboarding-discover/learn";
+import { kindOf } from "../services/onboarding-discover/sitemap";
+import { extractInternalLinks } from "../services/site-crawl.service";
 import { readLearned, editLearned, faqId, learnFromFile } from "../services/onboarding-discover/learned";
 import type { AiCall } from "../services/onboarding-discover/learn";
 
@@ -257,6 +259,42 @@ describe("the learn stages", () => {
       { slug: "shopify", name: "Shopify", reason: "platform", connect: { kind: "oauth" }, connected: false },
       { slug: "klaviyo", name: "Klaviyo", reason: "detected_on_site", evidenceUrl: `${O}/pages/about`, connect: { kind: "key" }, connected: true },
     ]);
+  });
+});
+
+describe("★ pages no extraction reads become knowledge (2026-12-14, the size guide)", () => {
+  const SIZE = { url: `${O}/size-guide`, kind: "page" as const, title: "מדריך מידות", html: "",
+    text: "מדריך מידות\nP מתאימה למידות 34-38\nOS מתאימה למידות 36-42\nOS+ מתאימה למידות 40-46\nאיך מודדים: מודדים את היקף החזה והמותניים." };
+
+  it("a size guide the scan read is written whole, under its own key; a rescan replaces it in place", async () => {
+    const c = ctx({ pages: [...PAGES, SIZE] }).ctx;
+    await learnStages({ ai })(c as any);
+    const doc = H.docs.find((d) => d.metadata.dedupeKey === "page:/size-guide");
+    expect(doc.content).toContain("OS+ מתאימה למידות 40-46");
+    expect(doc.title).toBe("מדריך מידות");
+    await learnStages({ ai })(ctx({ pages: [...PAGES, SIZE] }).ctx as any);
+    expect(H.docs.filter((d) => d.metadata.dedupeKey === "page:/size-guide")).toHaveLength(1);
+  });
+
+  it("never the home page, a product, or a page an extraction already read; never a near-empty page", () => {
+    const thin = { url: `${O}/thanks`, kind: "other" as const, title: "תודה", text: "תודה!", html: "" };
+    expect(unreadPages([...PAGES, SIZE, thin] as any).map((p) => p.url)).toEqual([`${O}/size-guide`]);
+    const many = Array.from({ length: 9 }, (_, n) => ({ ...SIZE, url: `${O}/guide-${n}` }));
+    expect(unreadPages([PAGES[0], ...many] as any)).toHaveLength(PAGE_DOCS_MAX);
+  });
+
+  it("the document keeps the page's lines and its address", () => {
+    const d = pageDoc(SIZE as any);
+    expect(d.key).toBe("page:/size-guide");
+    expect(d.content.split("\n")).toEqual(expect.arrayContaining(["OS מתאימה למידות 36-42", `${O}/size-guide`]));
+  });
+
+  it("a size guide is planned as a page, and a footer link to it is followed on a site with no sitemap", () => {
+    expect(kindOf(`${O}/size-guide/`)).toBe("page");
+    expect(kindOf(`${O}/מדריך-מידות`)).toBe("page");
+    expect(kindOf(`${O}/product/size-tee`)).toBe("product");
+    const html = `<nav>${Array.from({ length: 30 }, (_, n) => `<a href="/product-category/c${n}">c${n}</a>`).join("")}</nav><footer><a href="/size-guide/">מדריך מידות</a><a href="/about">אודות</a></footer>`;
+    expect(extractInternalLinks(html, O, 40)).toEqual(expect.arrayContaining([`${O}/size-guide/`]));
   });
 });
 

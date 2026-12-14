@@ -175,6 +175,34 @@ export const tr = (lang: string) => T[lang === "he" ? "he" : "en"]!;
 
 export interface KnowledgeDoc { key: string; title: string; content: string; sourceUrl: string | null }
 
+/** Pages no extraction reads (a size guide, a care or buying guide): each its own document, the page's words whole. */
+export const PAGE_DOCS_MAX = 6;
+const PAGE_DOC_CHARS = 8000;
+const PAGE_DOC_MIN_CHARS = 80;
+
+/**
+ * The pages read that no extraction took (2026-12-14, test org: /size-guide/ was read twice and its OS/OS+ ranges were
+ * in no document, so "OS או OS+?" had nothing to answer from). Every page that is not the home page, a product, a
+ * collection or a blog post and that the policies, FAQ and profile extractions did not read, with enough text to say
+ * something. Its own words, never a summary: a size table loses nothing.
+ */
+export function unreadPages(pages: ReadPage[]): ReadPage[] {
+  const taken = new Set((["policies", "faq", "profile"] as const).flatMap((k) => pagesFor(k, pages).map((p) => p.url)));
+  const home = pages[0]?.url;
+  return pages
+    .filter((p) => p.url !== home && !taken.has(p.url) && !["product", "collection", "blog"].includes(p.kind))
+    .filter((p) => (p.text ?? "").replace(/\s+/g, " ").trim().length >= PAGE_DOC_MIN_CHARS)
+    .slice(0, PAGE_DOCS_MAX);
+}
+
+export function pageDoc(p: ReadPage): KnowledgeDoc {
+  let path = p.url;
+  try { path = decodeURIComponent(new URL(p.url).pathname).replace(/\/$/, "") || "/"; } catch { /* the url as is */ }
+  const title = (p.title ?? "").trim() || path;
+  const text = String(p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, PAGE_DOC_CHARS);
+  return { key: `page:${path}`, title: title.slice(0, 200), content: `${title}\n${p.url}\n\n${text}`, sourceUrl: p.url };
+}
+
 export function policyDoc(p: any, lang: string): KnowledgeDoc {
   const t = tr(lang);
   const lines = [p.summary];
@@ -447,6 +475,9 @@ export function learnStages(deps: LearnDeps = {}) {
         recommendation: { ...d.recommendation, ...(brand.employeeName ? { employeeName: brand.employeeName } : {}) },
       }));
     }
+
+    // ── pages no extraction read: their own words (2026-12-14, the size guide) ──
+    for (const p of unreadPages(pages)) await write(pageDoc(p));
 
     // ── technology + the row's lifecycle, so legacy readers see a finished scan ──
     await mergeDiscovery(tenantId, (d) => ({
