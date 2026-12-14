@@ -8,6 +8,7 @@ import { splitErrorCode, withErrorCode } from "../lib/error-code";
 // Every row a route answers with goes through this one serializer (2026-10-10).
 import { publicChannelAccount } from "../lib/channel-account-dto";
 import { parseHandlerInput, handlerView } from "../lib/channel-handler";
+import { heldElsewhere, takeOverFromOtherTenant } from "../lib/channel-claim";
 import emailTemplateRouter, { deleteEmailTemplateFor } from "./email-template";
 import {
   prisma,
@@ -647,13 +648,21 @@ router.post("/connect/whatsapp", authenticate, resolveTenant, requirePermission(
       // compound unique index - TenantGuard exempts single-row lookups by
       // unique key, so this works whether the row belongs to us or another
       // tenant; we still gate on existing.tenantId before mutating.
-      const existing = await prisma.channelAccount.findUnique({
+      let existing = await prisma.channelAccount.findUnique({
         where: { channel_externalId: { channel: "WHATSAPP", externalId: phoneNumberId } },
       });
 
-      if (existing && existing.tenantId !== req.tenantId!) {
-        console.warn(`[WA-CONNECT] Phone ${phoneNumberId} already connected to another tenant`);
-        continue;
+      if (existing && heldElsewhere(existing, req.tenantId!)) {
+        // Another tenant's row gives the number up, in any state (lib/channel-claim).
+        const fromTenant = existing.tenantId;
+        if (!(await takeOverFromOtherTenant(existing, req.tenantId!, req.user?.userId ?? null))) {
+          console.warn(`[WA-CONNECT] Phone ${phoneNumberId} already connected to another tenant`);
+          continue;
+        }
+        await redis.del(`channel_account:WHATSAPP:${phoneNumberId}`);
+        // The old tenant's primary moves on to its next number, as on a disconnect.
+        await releasePrimaryIfRemoved(fromTenant, existing.id, prisma).catch(() => {});
+        existing = null;
       }
 
       const credentials = encryptCredentials({ accessToken, wabaId, phoneNumber: displayPhone });
@@ -1027,6 +1036,9 @@ const CHANNEL_ERROR_CODES = new Set([
   "invalid_state",
   "not_configured",
   "already_connected",
+  // The account is held by ANOTHER workspace's live channel (2026-12-14);
+  // `already_connected` reads "...to this workspace", which it is not.
+  "already_connected_elsewhere",
   "gmail_no_email",
   "outlook_no_email",
   "no_pages",
@@ -1124,9 +1136,11 @@ export function withMetaUser(meta: unknown, metaUserId: string | null): any {
 }
 
 /**
- * Where a Page stands for this tenant. "taken" is any row another tenant owns,
- * whatever its status; "here" is a live row of ours. Only "new" needs a seat:
- * a DISCONNECTED row of ours is not counted by countChannels (2026-10-09).
+ * Where a Page stands for this tenant. "here" is a live row of ours; "new"
+ * needs a seat: no row, a DISCONNECTED row of ours (not counted by
+ * countChannels, 2026-10-09), or another tenant's row, which this connect
+ * takes over (lib/channel-claim, 2026-12-14: the person passed Meta's login,
+ * so the Page is theirs). "taken" is no longer produced; kept for the type.
  */
 type PageStanding = "taken" | "here" | "new";
 
@@ -1144,7 +1158,7 @@ async function messengerStandings(
     const standing: PageStanding = !existing
       ? "new"
       : existing.tenantId !== tenantId
-        ? "taken"
+        ? "new"
         : existing.connectionStatus === "DISCONNECTED"
           ? "new"
           : "here";
@@ -1180,8 +1194,13 @@ async function connectMessengerPage(
   const pageName = page.name || pageId;
 
   if (existing && existing.tenantId !== tenantId) {
-    console.warn(`Messenger page ${pageId} already connected to another tenant`);
-    return { id: pageId, name: pageName, status: "taken", subscribed: false };
+    // Another tenant's row gives the Page up (lib/channel-claim).
+    if (!(await takeOverFromOtherTenant(existing, tenantId, userId))) {
+      console.warn(`Messenger page ${pageId} already connected to another tenant`);
+      return { id: pageId, name: pageName, status: "taken", subscribed: false };
+    }
+    await getRedis().del(`channel_account:MESSENGER:${pageId}`);
+    existing = null;
   }
 
   // `feed` delivers comment + post events (the Comment Trigger);
@@ -1762,7 +1781,8 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       const saved = results.filter((r) => r.status !== "taken");
       // Nothing saved used to land on "connected" with count=0 (2026-10-09).
       if (saved.length === 0) {
-        res.redirect(back(`error=already_connected`));
+        // Every Page was "taken": held by another workspace's live channel.
+        res.redirect(back(`error=already_connected_elsewhere`));
         return;
       }
       for (const r of saved) connectedAccounts.push(r.name);
@@ -1818,14 +1838,19 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       if (subscribeError) subscribeGap = true;
 
       // Unique-key lookup on (channel, externalId) - see Messenger.
-      const existing = await prisma.channelAccount.findUnique({
+      let existing = await prisma.channelAccount.findUnique({
         where: { channel_externalId: { channel: "INSTAGRAM", externalId: igBusinessId } },
       });
 
       if (existing && existing.tenantId !== tenantId) {
-        console.warn(`Instagram account ${igBusinessId} already connected to another tenant`);
-        res.redirect(back(`error=already_connected`));
-        return;
+        // Another tenant's row gives the account up, in any state (lib/channel-claim).
+        if (!(await takeOverFromOtherTenant(existing, tenantId, userId ?? null))) {
+          console.warn(`Instagram account ${igBusinessId} already connected to another tenant`);
+          res.redirect(back(`error=already_connected_elsewhere`));
+          return;
+        }
+        await redis.del(`channel_account:INSTAGRAM:${igBusinessId}`);
+        existing = null;
       }
 
       const credentials = encryptCredentials({

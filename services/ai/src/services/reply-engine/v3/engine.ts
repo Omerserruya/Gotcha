@@ -1265,6 +1265,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     : orderGate.kind === "handoff" ? { action: "handoff", why: orderGate.why, lead: ORDER_VERIFY_LINES.capped }
     : edge0;
   const verifiedOrder = orderGate.kind === "verified" ? orderGate.scope : null;
+  const verifiedAgain = orderGate.kind === "verified" && !!orderGate.again;
   const skipModel = edge.action !== "model";
   // Discovery first (the employee's style.discoveryFirst; 2026-11-23): held, no product is fetched or offered.
   // No product asked yet, with discovery first on (2026-12-04, dev rerun, Medina ccf5d0f0 turn 2: "בספטמבר הבא" after
@@ -1647,7 +1648,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     company: company as any, locale, skills: skills as any, channel: String(conversation.channel), cardsChannel: !!(await productTurnP)?.sendShopifyProducts, storePlatform, ownerRules,
   });
   const surface = await surfaceP;
-  const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name));
+  // The order's code was checked by the gate (2026-12-14, AMITTA c814e46b): the model's own submit_verification_code
+  // then failed on the used code, and the reply said both "verified" and "the code was not verified" and never read
+  // the order. On a verified-order turn the order tools are the way; the code tool is not offered.
+  const lookups0 = surface.tools.filter((t: any) => !["respond", "read_skill"].includes(t?.function?.name)
+    && !(verifiedOrder && t?.function?.name === "submit_verification_code"));
   const lookups = discovery.hold || (discovery.why === "no_product_ask" && discovery.noCards) || unclearAsk ? withoutHeldTools(lookups0) : lookups0;
   // Tools sorted by name: the tools array is part of the cached prefix, so its order must not move.
   // "Offer to continue on WhatsApp" (2026-11-27, item E): a website chat, the employee's setting on, and the
@@ -3031,7 +3036,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The cap's line already says it is handed over: it is the hand-over's customer line as written.
   // The cap: line 4 whole, or its first half and the agent's own hand-over line when the agent has one.
   if (orderGate.kind === "handoff" && handoff) reply = line !== HANDOFF_LINE[locale] ? `${ORDER_VERIFY_LINES.cappedLead[locale]} ${line}` : ORDER_VERIFY_LINES.capped[locale];
-  if (verifiedOrder && reply && !handoff) reply = `${ORDER_VERIFY_LINES.verified[locale]} ${reply}`;
+  if (verifiedOrder && !verifiedAgain && reply && !handoff) reply = `${ORDER_VERIFY_LINES.verified[locale]} ${reply}`;
   if (reply) reply = outboundLinks(normaliseOutbound(reply), conversation?.channel);
   // Quick replies after a narrowing question (quick-replies.ts): the store's own words of this turn, web chat only.
   const qr = groundedQuickReplies({ proposed: out?.quickReplies, reply, handoff, channel: conversation?.channel, sources: sources.values(), storeNames: storeNamesSeen });
