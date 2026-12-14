@@ -30,7 +30,7 @@ vi.mock("../services/conversation-history.service", async (orig) => ({ ...((awai
 vi.mock("../services/company-context.service", async (orig) => ({ ...((await orig()) as any), getCompanyContext: async () => ({ organizationName: "Demo Store" }) }));
 vi.mock("../services/historical-intelligence/memory-block.service", async (orig) => ({ ...((await orig()) as any), renderHistoricalMemoryBlock: async () => "" }));
 vi.mock("../services/reply-engine/state", async (orig) => ({ ...((await orig()) as any), loadState: async () => H.state, saveState: vi.fn(async () => {}) }));
-vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.get_order" } }], names: [], dropped: { policy: [], cap: [] } }) }));
+vi.mock("../services/reply-engine/surface", async (orig) => ({ ...((await orig()) as any), buildSurface: async () => ({ tools: [{ type: "function", function: { name: "woocommerce.get_order" } }, { type: "function", function: { name: "submit_verification_code" } }], names: [], dropped: { policy: [], cap: [] } }) }));
 vi.mock("../services/reply-engine/skills", async (orig) => ({ ...((await orig()) as any), loadEngineSkills: async () => [] }));
 vi.mock("../services/connectors/integration-framework", () => ({ executeAdapterTool: vi.fn(), registerAdapter: vi.fn() }));
 
@@ -111,6 +111,24 @@ describe("the code typed back", () => {
     expect(r.reply).toBe(`${ORDER_VERIFY_LINES.verified.he} אשמח לעזור, מה תרצו לדעת על ההזמנה?`);
     const sys = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => m.content).join("\n");
     expect(sys).toMatch(/just verified order woocommerce:12345|just verified order 12345/);
+  });
+  it("★ a verified turn: the code tool is not offered, the order tools are (AMITTA c814e46b, 2026-12-14)", async () => {
+    const d = deps([respond({ reply: "ההזמנה בטיפול." })], gate({ latest: vi.fn(async () => live) }));
+    await runV3Turn(say("483920", before), d);
+    const names = ((d.generate.mock.calls[0] as any)[0].tools ?? []).map((t: any) => t?.function?.name);
+    expect(names).toContain("woocommerce.get_order");
+    expect(names).not.toContain("submit_verification_code");
+  });
+  it("★ the code typed again after it was verified: still that order, never a new order number, no second \"verified\"", async () => {
+    const verified = { ...live, state: "verified" };
+    const g = gate({ latest: vi.fn(async () => verified) });
+    const d = deps([respond({ reply: "ההזמנה בטיפול." })], g);
+    const r = await runV3Turn(say("483920", [...before, { direction: "OUTBOUND", body: `${ORDER_VERIFY_LINES.verified.he} מה תרצו לדעת?`, createdAt: new Date() }]), d);
+    expect(g.start).not.toHaveBeenCalled();
+    expect(g.confirm).not.toHaveBeenCalled();
+    expect(r.reply).toBe("ההזמנה בטיפול.");
+    const sys = (d.generate.mock.calls[0] as any)[0].messages.map((m: any) => m.content).join("\n");
+    expect(sys).toMatch(/just verified order/);
   });
   it("wrong: line 2, no model", async () => {
     const d = deps([], gate({ latest: vi.fn(async () => live), confirm: vi.fn(async () => "wrong") }));
