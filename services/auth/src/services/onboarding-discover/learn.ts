@@ -14,6 +14,7 @@
  */
 import { prisma, getInternalServiceKey, normalizeDiscoveryTechnology } from "@chatcenter/shared";
 import type { LearnContext, ReadPage } from "./pipeline";
+import { mainContentText } from "../site-crawl.service";
 import type { ProductsSummary } from "./harvest";
 import { extractBrandCandidates, prefillWidgetFromScan } from "../widget-brand-extract";
 
@@ -199,7 +200,9 @@ export function pageDoc(p: ReadPage): KnowledgeDoc {
   let path = p.url;
   try { path = decodeURIComponent(new URL(p.url).pathname).replace(/\/$/, "") || "/"; } catch { /* the url as is */ }
   const title = (p.title ?? "").trim() || path;
-  const text = String(p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, PAGE_DOC_CHARS);
+  // The page's own content, never the menu and footer every page repeats; the whole text when that reads too little.
+  const main = p.html ? mainContentText(p.html) : "";
+  const text = String(main.length >= PAGE_DOC_MIN_CHARS ? main : p.text ?? "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, PAGE_DOC_CHARS);
   return { key: `page:${path}`, title: title.slice(0, 200), content: `${title}\n${p.url}\n\n${text}`, sourceUrl: p.url };
 }
 
