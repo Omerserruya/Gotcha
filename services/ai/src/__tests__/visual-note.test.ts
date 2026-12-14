@@ -57,7 +57,7 @@ describe("★ a video (P3)", () => {
     expect(n).not.toContain("store product");
   });
   it("a reel matched to a product: the video lines then the product lines; owner-confirmed wins over the model", async () => {
-    const v = async () => ({ status: "ok", described: { ...facts, showsDefect: false, defect: null }, transcript: null, match: { confidence: "high", products: [{ productId: "p9", title: "Cloud hoodie" }] } as any });
+    const v = async () => ({ status: "ok" as const, described: { ...facts, showsDefect: false, defect: null }, transcript: null, match: { confidence: "high", products: [{ productId: "p9", title: "Cloud hoodie" }] } as any });
     const o = await matchTurnPicture("T1", { url: "/api/uploads/r.mp4", cacheKey: "ig:r1", mediaId: "r1", kind: "video" }, null, { video: v, confirmed: async () => [] });
     const n = visualNote(o)!;
     expect(n.indexOf("customer's video")).toBeLessThan(n.indexOf('"Cloud hoodie" (product id p9)'));
