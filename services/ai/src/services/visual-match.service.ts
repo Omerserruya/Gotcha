@@ -856,7 +856,13 @@ export async function matchProductFromImage(
     let result: MatchResult;
     if (targets.length <= 1) result = await matchItem(targets[0] ?? null, several ? itemLine(targets[0]) : undefined);
     else result = lookResult(await Promise.all(targets.map((d) => matchItem(d, itemLine(d)))), usage);
-    if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
+    if (cacheKey) {
+      const saved = JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } });
+      await r.set(cacheKey, saved, "EX", MATCH_CACHE_S).catch(() => undefined);
+      // Not a look: the picture's own key too (never over one already there), so a later turn's other words ("how much
+      // is it?") get the same product back, no new match (Backend-Team 12-14). A look stays under its words only.
+      if (said && !result.look?.length) await r.set(`vis:match:${tenantId}:${image.cacheKey}`, saved, "EX", MATCH_CACHE_S, "NX").catch(() => undefined);
+    }
     return result;
   } catch (err: any) {
     return none(err?.name === "AiUnitsExhaustedError" ? "units_refused" : "model_failed");
