@@ -56,6 +56,7 @@ import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cu
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
+import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
 import { ORDER_VERIFY_LINES, readOrderVerification, startOrderVerification, confirmOrderCode, latestOrderChallengeFor, orderGranted } from "../../order-verification.service";
@@ -147,6 +148,8 @@ export interface V3Deps {
   continueOnWhatsapp?: (a: { tenantId: string; conversation: any; phone: string; consentText: string; locale: "he" | "en"; lane: string }) => Promise<ContinueResult>;
   /** The turn's image parts (images.ts); a seam for tests. */
   images?: (tenantId: string, rows: TurnMediaRow[]) => Promise<any[] | TurnImages>;
+  /** The picture match (Instagram plan P2): injectable for tests. */
+  visual?: VisualDeps;
   /** The turn's voice notes as text (voice-transcribe.service). */
   transcribe?: (tenantId: string, rows: any[], opts: { persist: boolean }) => Promise<TurnTranscripts>;
   /** The business's time zone, for the owner's time-of-day opener (default: its business hours' zone). */
@@ -1664,6 +1667,12 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   const turnRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).map(asRow).filter((m) => m.id);
   const earlierRows: TurnMediaRow[] = (history as any[]).slice(-8).filter((m) => m?.direction === "INBOUND").map(asRow).filter((m) => m.id && isImageRow(m) && !turnRows.some((t) => t.id === m.id));
   const mediaRows: TurnMediaRow[] = [...earlierRows, ...turnRows].filter(isImageRow).slice(-MAX_TURN_IMAGES);
+  // Which store product is in her picture (Instagram plan P2, Backend-Team agreed 12-14): only when the turn has one (her
+  // own image, or the saved picture of the story / post / reel she refers to); started now, in parallel with the image
+  // reads; the reply waits for it at most VISUAL_MATCH_WAIT_MS, a late one is dropped. Fixed note, catalogue ids/titles.
+  const matchPic = !skipModel && visualMatchOn() ? pictureToMatch((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)) : null;
+  const matchStarted = Date.now();
+  const matchP = matchPic ? matchTurnPicture(input.tenantId, matchPic, typeof incoming === "string" ? incoming : null, d.visual) : null;
   const gotImages: TurnImages = skipModel || !mediaRows.length ? { parts: [], attached: [], failed: [] } : await Promise.resolve((d.images ?? turnImages)(input.tenantId, mediaRows))
     .then((r: any) => (Array.isArray(r) ? { parts: r, attached: mediaRows.slice(Math.max(0, mediaRows.length - r.length)).map((m) => m.id), failed: [] } : r))
     .catch((e: any) => ({ parts: [], attached: [], failed: mediaRows.map((m) => ({ id: m.id, reason: "fetch_failed" as const, detail: String(e?.message ?? "").slice(0, 40) })) }));
@@ -1671,7 +1680,9 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // Instagram context (B1.4): its note when its picture is attached; otherwise, as before, the shared-media note.
   const igKind = igTurnRows.length ? attachedIgContext(igTurnRows, gotImages.attached) : null;
   const igNote = igKind ? IG_CONTEXT_NOTES[igKind] : igTurnRows.length && SHARED_MEDIA.test(String(incoming ?? "")) ? SHARED_MEDIA_NOTE : null;
-  const context = igNote ? `${context0}\n\n${igNote}` : context0;
+  const matched = matchP ? await waitForMatch(matchP, matchStarted) : null;
+  const pictureNote = visualNote(matched);
+  const context = [context0, igNote, pictureNote].filter(Boolean).join("\n\n");
   // Never silent: which photo did not reach the model and why (ids and reasons only).
   for (const f of gotImages.failed) console.warn(`[reply-engine:v3] image not attached tenant=${input.tenantId} message=${f.id} reason=${f.reason}${f.detail ? ` detail=${f.detail}` : ""}`);
   const attachedIds = new Set(gotImages.attached);
@@ -1709,6 +1720,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   if (queryFrom) (trace as any).queryFrom = queryFrom;
   if (knowledgeQuery !== searchText && !aboutFocus) (trace as any).followUpQuery = knowledgeQuery.slice(0, 160);
   if (imageParts.length) (trace as any).images = imageParts.length;
+  if (matchP) (trace as any).visualMatch = matched ? { confidence: matched.confidence, source: matched.source, products: matched.products.map((p) => p.productId) } : { late: true };
   if (voiceRows.length) (trace as any).voice = { notes: voiceRows.length, heard: [...voice.texts.values()].filter(Boolean).length, empty: [...voice.texts.values()].filter((t) => !t).length, failed: voice.failed.map((f) => f.reason) };
   if (gotImages.attached.some((id) => earlierRows.some((m) => m.id === id))) (trace as any).imagesEarlier = gotImages.attached.filter((id) => earlierRows.some((m) => m.id === id)).length;
   if (gotImages.failed.length) (trace as any).imagesFailed = gotImages.failed.map((f) => f.reason);

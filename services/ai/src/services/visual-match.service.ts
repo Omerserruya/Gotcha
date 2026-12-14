@@ -257,13 +257,15 @@ export async function matchProductFromImage(
   if (!q) return none("image_unreadable");
   const db = deps.db ?? prisma;
   try {
-    const desc = await describeImage(tenantId, q, deps, usage);
-    if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
+    // No indexed products: nothing to match, no model call.
     const rows: any[] = await db.productIndex.findMany({
       where: { tenantId, imageUrl: { not: null } },
       select: { productId: true, storeKey: true, title: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
       take: 5000,
     });
+    if (!rows.length) return none("no_catalogue");
+    const desc = await describeImage(tenantId, q, deps, usage);
+    if (desc && /^none\b/i.test(desc.type)) return none("no_item_in_picture", desc);
     const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
     const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
     if (!cands.length) return none("no_candidates", desc);
