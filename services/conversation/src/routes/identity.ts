@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { prisma, authenticate, resolveTenant, requireActiveTenant, requirePermissionOrRole, linkContacts, unlinkContacts, IDENTITY_LINK, pairKey } from "@chatcenter/shared";
+import { personCallClauses } from "../lib/person-calls";
 import { contactLabel } from "../lib/contact-label";
 import { evidenceFor } from "../lib/link-evidence";
 import { visibilityClause } from "../lib/conversation-visibility";
@@ -549,6 +550,8 @@ async function resolvePersonScope(
     orClauses: [
       ...siblings.map((s: any) => ({ channel: s.channel, customerExternalId: s.externalId })),
       ...aliases.map((a) => ({ channel: a.channel as any, customerExternalId: a.externalId })),
+      // The person's calls: by their phones, since a call never gets a contact of its own (lib/person-calls).
+      ...personCallClauses([...siblings, ...aliases]),
     ],
     originClause: includeImported
       ? { origin: { in: ["LIVE", "HISTORICAL_IMPORT"] as any } }
