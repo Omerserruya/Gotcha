@@ -1999,6 +1999,22 @@ describe("★ the customer's photo reaches the model (2026-11-27, item D)", () =
     expect((r.trace as any).imagesEarlier).toBe(1);
     expect(JSON.stringify((d.generate.mock.calls[0] as any)[0].messages)).toMatch(/\[ATTACHED img1\]/);
   });
+  it("★ a new photo is the turn's only photo: the previous turn's photo does not come along (2026-12-14, test org A2)", async () => {
+    const images = vi.fn(async (_t: string, rows: any[]) => rows.map(() => ({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "auto" } })));
+    const d = deps([respond({ reply: "זה ג'קט אלורי בז'.", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: images as any });
+    const t = Date.now();
+    H.history = [
+      { id: "img1", direction: "INBOUND", body: "מה הגקט הזה", messageType: "image", mediaUrl: "/api/uploads/0f8fad5b-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date(t - 120_000) },
+      { id: "out1", direction: "OUTBOUND", body: "זה בלייזר סלינה בז'.", createdAt: new Date(t - 110_000) },
+      { id: "img2", direction: "INBOUND", body: "מזהה את זה?", messageType: "image", mediaUrl: "/api/uploads/1a2b3c4d-d9cb-469f-a165-70867728950e.jpg", createdAt: new Date(t) },
+    ];
+    const r = await runV3Turn({ ...IN, incomingMessage: "מזהה את זה?" }, d);
+    expect((images.mock.calls[0] as any)[1].map((m: any) => m.id)).toEqual(["img2"]);
+    expect((r.trace as any).imagesEarlier).toBeUndefined();
+    const sent = JSON.stringify((d.generate.mock.calls[0] as any)[0].messages);
+    expect(sent).toMatch(/\[ATTACHED img2\]/);
+    expect(sent).not.toMatch(/\[ATTACHED img1\]/);
+  });
   it("★ a photo that did not reach the model is logged with its reason and keeps \"cannot see\"", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const d = deps([respond({ reply: "לא הצלחתי לפתוח את התמונה, אפשר לשלוח שוב?", claims: [] })], { knowledge: vi.fn(async () => ""), businessLanguage: async () => "he", images: vi.fn(async () => ({ parts: [], attached: [], failed: [{ id: "img1", reason: "status", detail: "404" }] })) as any });
@@ -3135,6 +3151,18 @@ describe("★ which store product is in her picture: a fixed note, only when the
     expect((match.mock.calls[0] as any)[1]).toMatchObject({ url: IMG, cacheKey: "msg:i1" });
     expect(ctxOf(d)).toContain('The picture shows this store product: \\"Linen midi dress\\" (product id p7)');
     expect(ctxOf(d)).toContain("never from this note");
+  });
+  it("★ a real turn (its rows loaded by id) matches her own photo (2026-12-14, test org A2: no match ever ran)", async () => {
+    const match = vi.fn(async () => result("high", [["2544", "בלייזר סלינה בז'"]]));
+    const d = photoTurn({ match });
+    const prismaMod: any = await import("@chatcenter/shared");
+    const findMany = prismaMod.prisma.message.findMany;
+    findMany.mockClear();
+    const r = await runV3Turn({ ...IN, incomingMessage: "מה הגקט הזה", inboundIds: ["i1"] }, d);
+    const byId = findMany.mock.calls.map((c: any) => c[0]).find((q: any) => q?.where?.id?.in);
+    expect(byId.select).toMatchObject({ direction: true, mediaUrl: true, messageType: true });
+    expect(match).toHaveBeenCalledTimes(1);
+    expect((r.trace as any).visualMatch).toMatchObject({ confidence: "high", products: ["2544"] });
   });
   it("★ medium: up to three to ask which, never in stock before she confirms", async () => {
     const d = photoTurn({ match: vi.fn(async () => result("medium", [["p1", "Black dress"], ["p2", "White dress"]])) });

@@ -113,6 +113,8 @@ export interface ProductCopy {
   variants: CopyVariant[];
   /** The product's page: Woo permalink, Shopify onlineStoreUrl. */
   permalink?: string | null;
+  /** Its other photos (the gallery after the main image, at most 4): other sides of the item, for describing it (A2). */
+  images?: string[];
 }
 
 export interface IndexDb {
@@ -151,14 +153,14 @@ export const prismaIndexDb: IndexDb = {
   async upsert(tenantId, storeKey, row) {
     const where = { tenantId_storeKey_productId: { tenantId, storeKey, productId: row.productId } };
     const ready = await copyColumnsReady();
-    if (ready) await columnReady("permalink");
+    if (ready) { await columnReady("permalink"); await columnReady("image_urls"); }
     const fields = { title: row.title, categories: row.categories, docText: row.docText, docHash: row.docHash, embedding: row.embedding, priceSnapshot: row.priceSnapshot, stockSnapshot: row.stockSnapshot, ...(ready && row.copy ? copyData(row.copy) : {}) };
     await delegate().upsert({ where, create: { tenantId, storeKey, productId: row.productId, ...fields }, update: fields });
   },
   async updateSnapshots(tenantId, storeKey, productId, priceSnapshot, stockSnapshot, copy) {
     const where = { tenantId, storeKey, productId };
     const ready = await copyColumnsReady();
-    if (ready) await columnReady("permalink");
+    if (ready) { await columnReady("permalink"); await columnReady("image_urls"); }
     await delegate().updateMany({ where, data: { priceSnapshot, stockSnapshot, ...(ready && copy ? copyData(copy) : {}) } });
   },
   async touch(tenantId, storeKey, productIds, at) {
@@ -189,6 +191,7 @@ function copyData(c: ProductCopy & { copyHash: string }) {
     regularPrice: c.regularPrice, salePrice: c.salePrice, saleFrom: at(c.saleFrom), saleTo: at(c.saleTo),
     currency: c.currency, imageUrl: c.imageUrl, variants: c.variants, copyHash: c.copyHash, refreshedAt: new Date(),
     ...(permalinkReady ? { permalink: c.permalink ?? null } : {}),
+    ...(imagesReady ? { imageUrls: c.images ?? [] } : {}),
   };
 }
 
@@ -211,15 +214,19 @@ export async function columnReady(column: string): Promise<boolean> {
   } catch { ready = false; }
   columnState.set(column, { ready, at: Date.now() });
   if (column === "permalink") permalinkReady = ready;
+  if (column === "image_urls") imagesReady = ready;
   return ready;
 }
 /** The copy columns (migration 20261207180000_product_index_copy): a deploy ahead of its migration writes the old columns only. */
 export const copyColumnsReady = (): Promise<boolean> => columnReady("copy_hash");
 let permalinkReady = false;
+/** product_index.image_urls (migration 20261214160000_product_index_image_urls): the gallery is written once it exists. */
+let imagesReady = false;
 /** Test seam: set a column's state (null forgets it). */
 export function _setCopyColumnsReady(v: boolean | null, column = "copy_hash"): void {
   if (v === null) columnState.delete(column); else columnState.set(column, { ready: v, at: Date.now() });
   if (column === "permalink") permalinkReady = v === true;
+  if (column === "image_urls") imagesReady = v === true;
 }
 
 type Embed = (tenantId: string, inputs: string[]) => Promise<number[][]>;
@@ -324,6 +331,7 @@ const wooStock = (x: any): boolean | null => (typeof x?.stock_status === "string
  */
 export function productCopy(p: any, currency: string | null = null): ProductCopy {
   const imageUrl = str(p?.image?.src) ?? str(Array.isArray(p?.images) ? p.images[0]?.src : null);
+  const images = galleryOf(p, imageUrl);
   const isShopify = Array.isArray(p?.variants) && p.variants.length > 0 && !("stock_status" in (p ?? {}));
   if (isShopify) {
     const variants: CopyVariant[] = p.variants.map((v: any) => {
@@ -339,7 +347,7 @@ export function productCopy(p: any, currency: string | null = null): ProductCopy
       return { id: String(v?.id ?? ""), title, price, regularPrice: onSale ? cmp : price, salePrice: onSale ? price : null, saleFrom: null, saleTo: null, inStock, qty, inventoryItemId: str(v?.inventory_item_id) };
     }).filter((v: CopyVariant) => v.id);
     const cheapest = [...variants].filter((v) => v.price != null).sort((a, b) => Number(a.price) - Number(b.price))[0];
-    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants, permalink: str(p?.online_store_url) };
+    return { regularPrice: cheapest?.regularPrice ?? null, salePrice: cheapest?.salePrice ?? null, saleFrom: null, saleTo: null, currency, imageUrl, variants, permalink: str(p?.online_store_url), ...(images.length ? { images } : {}) };
   }
   const variants: CopyVariant[] = (Array.isArray(p?._variations) ? p._variations : []).map((v: any) => ({
     id: String(v?.id ?? ""),
@@ -374,7 +382,20 @@ export function productCopy(p: any, currency: string | null = null): ProductCopy
     imageUrl,
     variants,
     permalink: str(p?.permalink),
+    ...(images.length ? { images } : {}),
   };
+}
+
+/** A product's other photos, after its main image: https links, no repeats, at most 4. */
+export function galleryOf(p: any, main: string | null): string[] {
+  const out: string[] = [];
+  for (const im of Array.isArray(p?.images) ? p.images : []) {
+    const u = str(im?.src ?? im?.url);
+    if (!u || !/^https:\/\//i.test(u) || u === main || out.includes(u)) continue;
+    out.push(u);
+    if (out.length >= 4) break;
+  }
+  return out;
 }
 
 /**

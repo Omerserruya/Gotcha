@@ -47,7 +47,9 @@ export function pictureToMatch(turnRows: any[]): MatchPicture | null {
     }
   }
   for (const m of [...turnRows].reverse()) {
-    if (m?.direction === "INBOUND" && m?.mediaUrl && m?.id && (isImage(m) || isVideo(m))) return { url: String(m.mediaUrl), cacheKey: `msg:${m.id}`, kind: isVideo(m) ? "video" : "image" };
+    // The turn's own rows are hers: the engine loads them by id without a direction (2026-12-14, test org A2: every
+    // own photo was skipped, so no match ran). Only a row marked as ours is left out.
+    if ((m?.direction ?? "INBOUND") === "INBOUND" && m?.mediaUrl && m?.id && (isImage(m) || isVideo(m))) return { url: String(m.mediaUrl), cacheKey: `msg:${m.id}`, kind: isVideo(m) ? "video" : "image" };
   }
   return null;
 }
