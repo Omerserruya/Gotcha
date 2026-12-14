@@ -117,3 +117,13 @@ describe("the sync writes the copy", () => {
     expect((d.hashes as any).mock.calls[0]).toEqual(["tA", "sA"]);
   });
 });
+
+import { galleryOf } from "../services/product-index.service";
+describe("★ the gallery (A2, 2026-12-14): other sides of the item, for describing it", () => {
+  it("Woo and Shopify images after the main one: https only, no repeats, at most 4; none adds no field", () => {
+    const p = { images: [{ src: "https://s/a.jpg" }, { src: "https://s/b.jpg" }, { src: "https://s/b.jpg" }, { src: "http://s/c.jpg" }, { url: "https://s/d.jpg" }, { src: "https://s/e.jpg" }, { src: "https://s/f.jpg" }, { src: "https://s/g.jpg" }] };
+    expect(galleryOf(p, "https://s/a.jpg")).toEqual(["https://s/b.jpg", "https://s/d.jpg", "https://s/e.jpg", "https://s/f.jpg"]);
+    expect(productCopy({ stock_status: "instock", images: p.images.slice(0, 2) }).images).toEqual(["https://s/b.jpg"]);
+    expect("images" in productCopy({ stock_status: "instock", images: [{ src: "https://s/a.jpg" }] })).toBe(false);
+  });
+});
