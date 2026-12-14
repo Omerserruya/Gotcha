@@ -5,7 +5,8 @@
 import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
-import { matchProductFromImage, describeCatalog, rankCandidates, imageHash, descText } from "../services/visual-match.service";
+vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
+import { matchProductFromImage, describeCatalog, rankCandidates, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -28,7 +29,7 @@ const modelAnswering = (compare: { pick: string | null; confidence: string; alte
     const titles = Object.fromEntries(products.map((p) => [p.productId, p.title]));
     const labelOf = (pid: string | null) => {
       if (!pid) return null;
-      const hit = content.find((p: any) => typeof p.text === "string" && /^Image C\d+:/.test(p.text) && p.text.endsWith(titles[pid] ?? "§"));
+      const hit = content.find((p: any) => typeof p.text === "string" && /^Image C\d+:/.test(p.text) && p.text.replace(/^Image C\d+: /, "").replace(/ \(the same model in other colours: [C\d, ]+\)$/, "") === (titles[pid] ?? "§"));
       return hit ? hit.text.match(/^Image (C\d+):/)[1] : pid; // an unknown id stays as given (an invalid label)
     };
     return { content: JSON.stringify({ ...ans, pick: labelOf(ans.pick), alternatives: (ans.alternatives ?? []).map(labelOf) }), inputTokens: 1000, outputTokens: 100 };
@@ -87,12 +88,105 @@ describe("matchProductFromImage", () => {
     expect(half).toMatchObject({ confidence: "medium" });
   });
 
-  it("★ a colour the customer's picture does not have is never high", async () => {
-    const rows = products.map((p) => ({ ...p, visualDesc: { colours: p.productId === "p2" ? ["white (לבן)"] : ["black (שחור)"] } }));
+  it("★ a colour the customer's picture does not have is never high (a different model)", async () => {
+    // p2 here is another design, not p1 in another colour.
+    const rows = products.map((p) => ({ ...p, ...(p.productId === "p2" ? { title: "Cotton wrap dress white" } : {}), visualDesc: { colours: p.productId === "p2" ? ["white (לבן)"] : ["black (שחור)"] } }));
     const dbc = { productIndex: { findMany: vi.fn(async () => rows) } };
-    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model: modelAnswering({ pick: "p2", confidence: "high" }), fetchImage, db: dbc, redis: redis() });
+    const titles = { p2: "Cotton wrap dress white" };
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) return { content: desc("dress (שמלה)", ["black (שחור)"]), inputTokens: 1, outputTokens: 1 };
+      const hit = content.find((p: any) => typeof p.text === "string" && p.text.includes(titles.p2));
+      return { content: JSON.stringify({ pick: hit.text.match(/^Image (C\d+):/)[1], confidence: "high", alternatives: [] }), inputTokens: 1, outputTokens: 1 };
+    });
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db: dbc, redis: redis() });
     expect(r.confidence).toBe("medium");
     expect(r.products[0].productId).toBe("p2");
+  });
+
+  it("★ A2 (12-14): the same model, in the colour seen: a pick of the black one for an ivory picture is the ivory one", async () => {
+    const rows = [
+      { productId: "b", storeKey: "s", title: "בלייזר סלינה שחור", docText: "Color: שחור", visualText: "blazer בלייזר black שחור lace-up back four-button cuffs", visualDesc: { colours: ["black (שחור)"] }, imageUrl: "https://shop.example/b.jpg", permalink: null },
+      { productId: "i", storeKey: "s", title: "בלייזר סלינה בז'", docText: "Color: בז'", visualText: "blazer בלייזר ivory שנהב notched lapels two buttons", visualDesc: { colours: ["ivory (שנהב)"] }, imageUrl: "https://shop.example/i.jpg", permalink: null },
+      { productId: "j", storeKey: "s", title: "ג'קט אדריאנה חום בהיר", docText: "Color: חום בהיר", visualText: "jacket ג'קט light brown חום בהיר", visualDesc: { colours: ["light brown (חום בהיר)"] }, imageUrl: "https://shop.example/j.jpg", permalink: null },
+    ];
+    const dbc = { productIndex: { findMany: vi.fn(async () => rows) } };
+    const prompts: string[] = [];
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) return { content: desc("jacket (ג'קט)", ["ivory (שנהב)"], ["lace-up back"]), inputTokens: 1, outputTokens: 1 };
+      prompts.push(content.filter((p: any) => typeof p.text === "string").map((p: any) => p.text).join("\n"));
+      const hit = content.find((p: any) => typeof p.text === "string" && p.text.includes("סלינה שחור"));
+      return { content: JSON.stringify({ pick: hit.text.match(/^Image (C\d+):/)[1], confidence: "high", alternatives: [], reason: "lace-up back" }), inputTokens: 1, outputTokens: 1 };
+    });
+    const r = await matchProductFromImage("T1", { bytes: PNG }, { text: "מה הגקט הזה" }, { model, fetchImage, db: dbc, redis: redis() });
+    expect(r.confidence).toBe("high");
+    expect(r.products.map((p) => p.productId)).toEqual(["i"]);
+    expect(r.reason).toMatch(/the same model, in the colour seen/);
+    // The model is told which candidates are one design, and that a detail seen on one colour is the model's.
+    expect(prompts[0]).toMatch(/the same model in other colours: C\d/);
+    expect(prompts[0]).toMatch(/a telling detail seen in any colour's photo belongs to the whole model/);
+  });
+});
+
+describe("★ A2 (12-14): words, kinds of item and models", () => {
+  it("a geresh is part of the word: ג'קט, ג׳קט and גקט are one", () => {
+    expect(words("ג'קט ג׳קט גקט בז'")).toEqual(["גקט", "גקט", "גקט", "בז"]);
+  });
+  it("a jacket covers a blazer, in both languages", () => {
+    const k = withKinds(words("מה הגקט הזה jacket"));
+    expect(k.has("בלייזר")).toBe(true);
+    expect(k.has("blazer")).toBe(true);
+    expect(withKinds(["שמלה"]).has("בלייזר")).toBe(false);
+  });
+  it("a model is the title without colours: its own, its colour attribute and common colour words", () => {
+    expect(familyKey("בלייזר סלינה בז'")).toBe("בלייזר סלינה");
+    expect(familyKey("בלייזר סלינה שחור")).toBe("בלייזר סלינה");
+    expect(familyKey("Linen midi dress Sunset", ownColourWords({ docText: "Size: S; Color: Sunset" }))).toBe("linen midi dress");
+    expect(familyKey("חולצה שחורה")).toBe("");
+    const f = families([{ productId: "1", title: "בלייזר סלינה בז'" }, { productId: "2", title: "בלייזר סלינה שחור" }, { productId: "3", title: "בלייזר מדיסון שמנת" }]);
+    expect([...f.entries()]).toEqual([["בלייזר סלינה", ["1", "2"]]]);
+  });
+  it("★ a model's details count for every colour, and a shortlisted model brings its other colours", () => {
+    const rows = [
+      { productId: "b", storeKey: "s", title: "בלייזר סלינה שחור", visualText: "blazer בלייזר black lace-up back four-button cuffs", imageUrl: "https://x/b.jpg" },
+      { productId: "i", storeKey: "s", title: "בלייזר סלינה בז'", visualText: "blazer בלייזר ivory notched lapels", imageUrl: "https://x/i.jpg" },
+      { productId: "m", storeKey: "s", title: "בלייזר מדיסון שמנת", visualText: "blazer בלייזר ivory notched lapels", imageUrl: "https://x/m.jpg" },
+      { productId: "a", storeKey: "s", title: "ג'קט אדריאנה חום בהיר", visualText: "jacket ג'קט light brown", imageUrl: "https://x/a.jpg" },
+    ];
+    const d = JSON.parse(desc("jacket (ג'קט)", ["ivory (שנהב)"], ["lace-up back", "four-button cuffs"]));
+    const ranked = rankCandidates(rows, d, "מה הגקט הזה");
+    expect(ranked[0].productId).toBe("i");
+    expect(ranked.find((c) => c.productId === "i")!.score).toBeGreaterThan(ranked.find((c) => c.productId === "m")!.score);
+    // Blazers are not shut out by the customer's word "jacket".
+    expect(ranked.find((c) => c.productId === "m")!.score).toBeGreaterThan(3);
+    // With a shortlist of one, the model's other colour still comes along.
+    expect(rankCandidates(rows, d, "", 1).map((c) => c.productId)).toEqual(["i", "b"]);
+  });
+});
+
+describe("★ A2 (12-14): described from the gallery too", () => {
+  it("the main photo and the gallery's first two; the old hash when there is no gallery", () => {
+    expect(describeViews("https://s/a.jpg", ["https://s/a.jpg", "https://s/b.jpg", "http://s/c.jpg", "https://s/d.jpg", "https://s/e.jpg"])).toEqual(["https://s/a.jpg", "https://s/b.jpg", "https://s/d.jpg"]);
+    expect(describeViews("https://s/a.jpg", null)).toEqual(["https://s/a.jpg"]);
+    expect(viewsHash(["https://s/a.jpg"])).toBe(imageHash("https://s/a.jpg"));
+    expect(viewsHash(["https://s/a.jpg", "https://s/b.jpg"])).not.toBe(imageHash("https://s/a.jpg"));
+  });
+  it("★ a product with a gallery is described again, from three photos in one call; one without stays", async () => {
+    const rows = [
+      { id: "g", imageUrl: "https://shop.example/g.jpg", imageUrls: ["https://shop.example/g-back.jpg", "https://shop.example/g-side.jpg", "https://shop.example/g-4.jpg"], visualImageHash: imageHash("https://shop.example/g.jpg") },
+      { id: "n", imageUrl: "https://shop.example/n.jpg", imageUrls: null, visualImageHash: imageHash("https://shop.example/n.jpg") },
+    ];
+    const update = vi.fn(async () => ({}));
+    const fetched: string[] = [];
+    const model = vi.fn(async (_: any) => ({ content: desc("blazer (בלייזר)", ["ivory (שנהב)"], ["lace-up back"]), inputTokens: 3400, outputTokens: 90 }));
+    const out = await describeCatalog("T1", { db: { productIndex: { findMany: async () => rows, update } }, galleryReady: true, model, fetchImage: async (u: string) => { fetched.push(u); return PNG; }, redis: redis(), now: () => Date.parse("2026-12-14T16:00:00Z") });
+    expect(out).toMatchObject({ described: 1 });
+    expect(fetched).toEqual(["https://shop.example/g.jpg", "https://shop.example/g-back.jpg", "https://shop.example/g-side.jpg"]);
+    const content = (model.mock.calls[0] as any)[0].messages[0].content;
+    expect(content.filter((p: any) => p.type === "image_url").map((p: any) => p.image_url.detail)).toEqual(["auto", "low", "low"]);
+    expect(content[0].text).toMatch(/ONE item for sale from different sides/);
+    expect((update.mock.calls[0] as any)[0]).toMatchObject({ where: { id: "g" }, data: { visualImageHash: viewsHash(["https://shop.example/g.jpg", "https://shop.example/g-back.jpg", "https://shop.example/g-side.jpg"]) } });
   });
 });
 
@@ -206,5 +300,65 @@ describe("matchContent (on demand, F2.1)", () => {
     const model = vi.fn();
     const r = await matchContent("T1", "c1", { db: db({ ...reel, thumbnailUrl: "/api/uploads/cover.jpg" }), analyzeVideo: async () => ({ status: "no_ffmpeg" }), model, fetchImage, redis: redis() });
     expect(r.reason).not.toBe("video_no_ffmpeg");
+  });
+});
+
+describe("★ the family rule's edges (Supervisor 12-14)", () => {
+  it("two different models sharing a colour word in their titles stay two models, and a pick never moves across them", async () => {
+    const rows = [
+      { productId: "v", storeKey: "s", title: "Midnight blue velvet dress", visualText: "dress blue velvet", visualDesc: { colours: ["navy"] }, imageUrl: "https://x/v.jpg", permalink: null },
+      { productId: "c", storeKey: "s", title: "Midnight black cotton shirt", visualText: "shirt black cotton", visualDesc: { colours: ["black"] }, imageUrl: "https://x/c.jpg", permalink: null },
+      { productId: "r1", storeKey: "s", title: "Rose gold ring", visualText: "ring gold", visualDesc: { colours: ["gold"] }, imageUrl: "https://x/r1.jpg", permalink: null },
+      { productId: "r2", storeKey: "s", title: "Rose gold necklace", visualText: "necklace gold", visualDesc: { colours: ["gold"] }, imageUrl: "https://x/r2.jpg", permalink: null },
+    ];
+    expect(familyKey("Midnight blue velvet dress")).not.toBe(familyKey("Midnight black cotton shirt"));
+    expect(families(rows).size).toBe(0);
+    // The model picks the navy dress for a black picture: no sibling, so it stays the dress, and not high.
+    const model = vi.fn(async ({ messages }: any) => {
+      const content = messages[0].content;
+      if (!content.some((p: any) => typeof p.text === "string" && p.text.startsWith("Image C1"))) return { content: desc("dress", ["black"]), inputTokens: 1, outputTokens: 1 };
+      const hit = content.find((p: any) => typeof p.text === "string" && p.text.includes("velvet dress"));
+      expect(content.some((p: any) => typeof p.text === "string" && /same model/.test(p.text) && p.text.startsWith("Image C"))).toBe(false);
+      return { content: JSON.stringify({ pick: hit.text.match(/^Image (C\d+):/)[1], confidence: "high", alternatives: [] }), inputTokens: 1, outputTokens: 1 };
+    });
+    const r = await matchProductFromImage("T1", { bytes: PNG }, {}, { model, fetchImage, db: { productIndex: { findMany: async () => rows } }, redis: redis() });
+    expect(r.products[0].productId).toBe("v");
+    expect(r.confidence).toBe("medium");
+    expect(r.reason).not.toMatch(/the same model/);
+  });
+
+  it("a single-word title, or one that is only a colour and a kind, makes no model and is ranked as before", () => {
+    expect(familyKey("Scarf")).toBe("");
+    expect(familyKey("צעיף")).toBe("");
+    expect(familyKey("Black scarf")).toBe("");
+    const rows = [
+      { productId: "s1", storeKey: "s", title: "Scarf", visualText: "scarf blue", imageUrl: "https://x/1.jpg" },
+      { productId: "s2", storeKey: "s", title: "Scarf", visualText: "scarf red", imageUrl: "https://x/2.jpg" },
+    ];
+    expect(families(rows).size).toBe(0);
+    const ranked = rankCandidates(rows, JSON.parse(desc("scarf", ["blue"])), "", 1);
+    expect(ranked.map((c) => c.productId)).toEqual(["s1"]);
+    expect(ranked[0].family).toBeUndefined();
+  });
+
+  it("★ a product with no gallery: described from its one photo, once, and not again when the gallery column arrives", async () => {
+    const rows = [
+      { id: "new", imageUrl: "https://shop.example/new.jpg", imageUrls: [], visualImageHash: null },
+      { id: "old", imageUrl: "https://shop.example/old.jpg", imageUrls: null, visualImageHash: imageHash("https://shop.example/old.jpg") },
+    ];
+    const update = vi.fn(async () => ({}));
+    const model = vi.fn(async (_: any) => ({ content: desc("scarf", ["blue"]), inputTokens: 1, outputTokens: 1 }));
+    const out = await describeCatalog("T1", { db: { productIndex: { findMany: async () => rows, update } }, galleryReady: true, model, fetchImage, redis: redis(), now: () => Date.parse("2026-12-14T17:00:00Z") });
+    expect(out).toMatchObject({ described: 1 });
+    expect((update.mock.calls[0] as any)[0]).toMatchObject({ where: { id: "new" }, data: { visualImageHash: imageHash("https://shop.example/new.jpg") } });
+    const content = (model.mock.calls[0] as any)[0].messages[0].content;
+    expect(content.filter((p: any) => p.type === "image_url")).toHaveLength(1);
+    expect(content[0].text).not.toMatch(/different sides/);
+  });
+
+  it("the vision model is the configured one, never a retired id", async () => {
+    const { visualModel } = await import("../services/visual-match.service");
+    expect(visualModel({ VISUAL_MATCH_MODEL: "gpt-5-mini" } as any)).not.toMatch(/^gpt-5-(mini|nano)/);
+    expect(visualModel({} as any)).toBe("gpt-6-luna");
   });
 });

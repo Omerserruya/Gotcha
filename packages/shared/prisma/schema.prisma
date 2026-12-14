@@ -8644,6 +8644,8 @@ model ProductIndex {
   currency      String?
   imageUrl      String?   @map("image_url")
   permalink     String?
+  /// The gallery after the main image (at most 4 https links): other sides of the item, for describing it.
+  imageUrls     Json?     @map("image_urls")
   variants      Json?
   /// What the product's main photo shows (2026-12-14, Instagram plan P2), described once by the vision model in
   /// services/ai: { type, colours[], cut, material, details[], textOnItem }. Re-described only when the image changes.

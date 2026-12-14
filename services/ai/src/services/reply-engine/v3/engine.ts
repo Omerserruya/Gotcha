@@ -1207,7 +1207,7 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     renderHistoricalMemoryBlock({ tenantId: input.tenantId, customerExternalId: conversation.customerExternalId }).catch(() => ""),
     prisma.contact.findFirst({ where: { tenantId: input.tenantId, channel: conversation.channel, externalId: conversation.customerExternalId }, select: { id: true } }).catch(() => null),
     input.inboundIds?.length
-      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, body: true, messageType: true, mediaUrl: true, metadata: true } }).then((r: any[]) => withDeletedRedacted(r))
+      ? prisma.message.findMany({ where: { tenantId: input.tenantId, conversationId: input.conversationId, id: { in: input.inboundIds } }, orderBy: { createdAt: "asc" }, select: { id: true, direction: true, body: true, messageType: true, mediaUrl: true, metadata: true } }).then((r: any[]) => withDeletedRedacted(r))
       : Promise.resolve([] as any[]),
   ]);
   mark("load");
@@ -1679,7 +1679,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // the line for an attached photo says it is attached and the one for a photo that is not keeps "cannot see".
   const asRow = (m: any): TurnMediaRow => ({ id: String(m.id ?? ""), messageType: m.messageType ?? null, mediaUrl: m.mediaUrl ?? null, mimeType: m.metadata?.media?.mimeType ?? null });
   const turnRows: TurnMediaRow[] = ((picked as any[]).length ? (picked as any[]) : (history as any[]).filter((m) => m.direction === "INBOUND").slice(-1)).map(asRow).filter((m) => m.id);
-  const earlierRows: TurnMediaRow[] = (history as any[]).slice(-8).filter((m) => m?.direction === "INBOUND").map(asRow).filter((m) => m.id && isImageRow(m) && !turnRows.some((t) => t.id === m.id));
+  // Earlier photos only when this turn has none of its own (2026-12-14, test org A2: a new photo's turn was answered
+  // about the previous photo too, "in the first one ... in the second one"). A turn with its own photo is about that
+  // photo; a turn without one (a question a turn later, "and the one before?") still gets her recent photos.
+  const ownImage = turnRows.some(isImageRow);
+  const earlierRows: TurnMediaRow[] = ownImage ? [] : (history as any[]).slice(-8).filter((m) => m?.direction === "INBOUND").map(asRow).filter((m) => m.id && isImageRow(m) && !turnRows.some((t) => t.id === m.id));
   const mediaRows: TurnMediaRow[] = [...earlierRows, ...turnRows].filter(isImageRow).slice(-MAX_TURN_IMAGES);
   // Which store product is in her picture (Instagram plan P2, Backend-Team agreed 12-14): only when the turn has one (her
   // own image, or the saved picture of the story / post / reel she refers to); started now, in parallel with the image

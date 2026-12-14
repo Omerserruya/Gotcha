@@ -6,6 +6,10 @@ vi.mock("../services/video-analysis.service", () => ({ analyzeVideo: vi.fn() }))
 import { pictureToMatch, visualNote, waitForMatch, matchTurnPicture } from "../services/reply-engine/v3/visual-note";
 
 describe("pictureToMatch", () => {
+  it("★ the turn's rows loaded by id carry no direction: still hers (2026-12-14); a row marked ours is not", () => {
+    expect(pictureToMatch([{ id: "m1", messageType: "image", mediaUrl: "/api/uploads/a.jpg" }])).toEqual({ url: "/api/uploads/a.jpg", cacheKey: "msg:m1", kind: "image" });
+    expect(pictureToMatch([{ id: "m2", direction: "OUTBOUND", messageType: "image", mediaUrl: "/api/uploads/b.jpg" }])).toBeNull();
+  });
   it("★ the story the customer refers to before their own photo; a reel or the customer's own video is matched as a video (P3)", () => {
     const story = { id: "a", direction: "INBOUND", messageType: "text", metadata: { igContext: { kind: "story_reply", mediaId: "st1", mediaType: "image", mediaUrl: "/api/uploads/s.jpg", caption: "new in" } } };
     const photo = { id: "b", direction: "INBOUND", messageType: "image", mediaUrl: "/api/uploads/p.jpg" };

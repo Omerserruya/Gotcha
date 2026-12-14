@@ -29,6 +29,8 @@ import { safeFetchBuffer } from "@chatcenter/shared/src/lib/safe-fetch";
 import { storedUploadName } from "@chatcenter/shared/src/lib/media-url";
 import { generateResponse, getDefaultModel } from "./ai.service";
 import { sniffImage, MAX_IMAGE_BYTES } from "./reply-engine/v3/images";
+import { columnReady } from "./product-index.service";
+import { liveModelOr } from "@chatcenter/shared/src/lib/platform-models";
 
 export const VISUAL_AI_TYPE = "visual_match";
 export const MAX_CANDIDATES = 10;
@@ -36,7 +38,8 @@ export const MATCH_CACHE_S = 7 * 24 * 60 * 60;
 export const IMAGE_FETCH_MS = 6000;
 
 export function visualModel(env: NodeJS.ProcessEnv = process.env): string {
-  return String(env.VISUAL_MATCH_MODEL ?? "").trim() || getDefaultModel();
+  // The configured vision model (Omer: gpt-6-luna), never a retired id (gpt-5-mini/nano 404 since 2026-12-13).
+  return liveModelOr(String(env.VISUAL_MATCH_MODEL ?? "").trim() || getDefaultModel());
 }
 export function describeDailyCap(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.VISUAL_DESCRIBE_DAILY_CAP ?? 500);
@@ -44,7 +47,7 @@ export function describeDailyCap(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 export interface VisualDesc { type: string; colours: string[]; cut: string; material: string; details: string[]; textOnItem: string }
-export interface Candidate { productId: string; storeKey: string; title: string; imageUrl: string | null; permalink: string | null; score: number }
+export interface Candidate { productId: string; storeKey: string; title: string; imageUrl: string | null; permalink: string | null; score: number; family?: string }
 export interface Usage { calls: number; inputTokens: number; outputTokens: number; ms: number }
 export interface MatchResult {
   confidence: "high" | "medium" | "none";
@@ -69,6 +72,8 @@ export interface VisualDeps {
   now?: () => number;
   /** Whether a tenant has messaging cards on (messaging-cards-turn.service); a seam for tests. */
   cardsEnabled?: (tenantId: string) => boolean;
+  /** Whether product_index.image_urls exists, when a test gives its own db. */
+  galleryReady?: boolean;
   /** A video's analysis (video-analysis.service, P3); a seam for tests. */
   analyzeVideo?: (tenantId: string, video: { url?: string; cacheKey?: string }, context: { caption?: string | null }) => Promise<{ status: string; match?: MatchResult | null }>;
   /** The hourly job's card lines (card-button-line.service); a seam for tests. */
@@ -115,11 +120,21 @@ const DESCRIBE_PROMPT = [
   "Words in English, plus the Hebrew word in brackets for type and colours, e.g. \"dress (שמלה)\". Describe only what is visible; never guess a brand. When there is no item for sale in the picture, type is \"none\".",
 ].join("\n");
 
+/** A store product shown in several photos (its gallery): one item, every side merged (A2, 2026-12-14). */
+const DESCRIBE_VIEWS_PROMPT = (n: number) => [
+  `Images 1 to ${n} show ONE item for sale from different sides or closer (the front, the back, a detail). Describe that item once,`,
+  "merging what every image shows: a detail seen only on the back or the side is part of the item; name where it is (\"lace-up back\",",
+  "\"zip at the side\"). The first image is the main photo: its colours are the item's. If another image shows a different colour of",
+  "the item, ignore that image's colour.",
+].join("\n");
+/** At most this many gallery photos go with the main one. */
+export const DESCRIBE_EXTRA_VIEWS = 2;
+
 function cleanDesc(raw: any): VisualDesc | null {
   if (!raw || typeof raw !== "object") return null;
   const str = (v: unknown, n = 80) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
   const arr = (v: unknown, k: number) => (Array.isArray(v) ? v.map((x) => str(x, 60)).filter(Boolean).slice(0, k) : []);
-  const d: VisualDesc = { type: str(raw.type, 60), colours: arr(raw.colours ?? raw.colors, 3), cut: str(raw.cut), material: str(raw.material), details: arr(raw.details, 6), textOnItem: str(raw.textOnItem, 120) };
+  const d: VisualDesc = { type: str(raw.type, 60), colours: arr(raw.colours ?? raw.colors, 3), cut: str(raw.cut), material: str(raw.material), details: arr(raw.details, 8), textOnItem: str(raw.textOnItem, 120) };
   return d.type ? d : null;
 }
 
@@ -130,20 +145,91 @@ export function descText(d: VisualDesc): string {
 
 const STOP = new Set(["the", "a", "an", "and", "or", "of", "with", "in", "on", "for", "to", "is", "none", "item", "של", "עם", "את", "זה", "זו", "יש", "לכם", "גם", "או", "על", "the", "this", "do", "you", "have", "it"]);
 export function words(text: string): string[] {
-  return String(text ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2 && !STOP.has(w));
+  // A geresh or an apostrophe is part of the word (ג'קט, בז'): dropped, not split on, so ג'קט, ג׳קט and גקט are one word.
+  return String(text ?? "").toLowerCase().replace(/['\u05F3\u2019`]/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2 && !STOP.has(w));
+}
+
+// ── Kinds of item, said loosely (A2, 2026-12-14) ─────────────────────────────
+// A customer's word for a kind of item covers its near kinds: in Hebrew ג'קט or ז'קט is said of a blazer too. Used only to
+// rank which product photos the model compares; the model decides.
+const KINDS: string[][] = [
+  ["jacket", "jackets", "blazer", "blazers", "coat", "coats", "גקט", "גקטים", "זקט", "זקטים", "בלייזר", "בלייזרים", "מעיל", "מעילים"],
+  ["pants", "trousers", "jeans", "slacks", "מכנסיים", "מכנסי", "מכנס", "גינס"],
+  ["sweater", "jumper", "knit", "cardigan", "pullover", "סוודר", "סוודרים", "סריג", "סריגים", "קרדיגן"],
+  ["shirt", "top", "blouse", "tee", "חולצה", "חולצת", "חולצות", "טופ", "גופייה", "גופיית", "גופיות"],
+  ["dress", "dresses", "שמלה", "שמלת", "שמלות"],
+  ["skirt", "skirts", "חצאית", "חצאיות"],
+  ["bag", "bags", "handbag", "tote", "purse", "תיק", "תיקים"],
+  ["shoes", "sneakers", "boots", "sandals", "נעליים", "נעלי", "סניקרס", "מגפיים"],
+];
+const KIND_OF = new Map<string, string[]>();
+for (const k of KINDS) for (const w of k) KIND_OF.set(w, k);
+/** The words with their near kinds added. */
+export function withKinds(ws: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  for (const w of ws) { out.add(w); for (const k of KIND_OF.get(w) ?? []) out.add(k); }
+  return out;
+}
+
+// ── One model in several colours (A2, 2026-12-14) ─────────────────────────────
+// Stores often list each colour of a design as its own product ("בלייזר סלינה בז'", "... שחור", "... חום"), and each colour's
+// photo may show another side: the lace-up back was described only on the black one. A product's model is its title
+// without colour words (its own colours, its colour attribute, and common colour words).
+const COLOUR_WORDS = new Set(words(
+  "black white ivory cream beige brown grey gray navy blue green olive khaki red burgundy wine pink purple lilac yellow orange gold silver " +
+  "camel tan taupe ecru nude mint sage stone sand dark light off " +
+  "שחור שחורה שחורים שחורות לבן לבנה לבנים שמנת בז שנהב חום חומה חומים כהה בהיר בהירה אפור אפורה כחול כחולה נייבי ירוק ירוקה זית " +
+  "חאקי אדום אדומה בורדו ורוד ורודה סגול סגולה לילך צהוב צהובה כתום כתומה זהב זהוב כסף כסוף קאמל ניוד תכלת מנטה אבן חול אוף וייט",
+));
+/** The colours a product names for itself: its photo's description and a "Color:" or "צבע:" attribute in its text. */
+export function ownColourWords(row: { visualDesc?: any; docText?: string | null }): string[] {
+  const out: string[] = [];
+  if (Array.isArray(row.visualDesc?.colours)) out.push(...words(row.visualDesc.colours.join(" ")));
+  for (const m of String(row.docText ?? "").matchAll(/(?:colou?r|צבע)\s*:\s*([^;|\n]+)/gi)) out.push(...words(m[1]));
+  return out;
+}
+/** The model a product belongs to: its title without colour words; "" when fewer than two words are left. */
+export function familyKey(title: string, ownColours: string[] = []): string {
+  const own = new Set(ownColours);
+  const left = words(title).filter((w) => !COLOUR_WORDS.has(w) && !own.has(w));
+  return left.length >= 2 ? left.join(" ") : "";
+}
+/** Models with more than one product: model -> product ids. */
+export function families(rows: Array<{ productId: string; title: string; visualDesc?: any; docText?: string | null }>): Map<string, string[]> {
+  const all = new Map<string, string[]>();
+  for (const r of rows) {
+    const k = familyKey(r.title, ownColourWords(r));
+    if (!k) continue;
+    const list = all.get(k) ?? [];
+    list.push(r.productId);
+    all.set(k, list);
+  }
+  for (const [k, ids] of all) if (ids.length < 2) all.delete(k);
+  return all;
 }
 
 /** Describe one picture. */
-export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage): Promise<VisualDesc | null> {
+export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, views: Array<NonNullable<ReturnType<typeof imagePart>>> = []): Promise<VisualDesc | null> {
   const call = deps.model ?? defaultModelCall;
   const t0 = Date.now();
-  const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 400, messages: [{ role: "user", content: [{ type: "text", text: DESCRIBE_PROMPT }, part] }] });
+  const content: any[] = views.length
+    ? [{ type: "text", text: `${DESCRIBE_PROMPT}\n${DESCRIBE_VIEWS_PROMPT(views.length + 1)}` }, { type: "text", text: "Image 1 (the main photo):" }, part,
+      ...views.flatMap((v, i) => [{ type: "text", text: `Image ${i + 2}:` }, v])]
+    : [{ type: "text", text: DESCRIBE_PROMPT }, part];
+  const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 400, messages: [{ role: "user", content }] });
   usage.calls++; usage.inputTokens += r.inputTokens; usage.outputTokens += r.outputTokens; usage.ms += Date.now() - t0;
   try { return cleanDesc(JSON.parse(r.content)); } catch { return null; }
 }
 
 /** Which image was described: its URL (Shopify and Woo give a changed image a new URL), so nothing is fetched to check. */
 export const imageHash = (url: string) => crypto.createHash("sha256").update(url).digest("hex").slice(0, 32);
+/** The photos a product is described from: the main one, then its gallery's first few. */
+export function describeViews(imageUrl: string, gallery: unknown): string[] {
+  const g = Array.isArray(gallery) ? gallery.filter((u): u is string => typeof u === "string" && /^https:\/\//i.test(u) && u !== imageUrl) : [];
+  return [imageUrl, ...g.slice(0, DESCRIBE_EXTRA_VIEWS)];
+}
+/** Which photos were described: the main image's hash alone when it is the only one (descriptions made before the gallery stay). */
+export const viewsHash = (urls: string[]) => (urls.length <= 1 ? imageHash(urls[0] ?? "") : imageHash(urls.join("\n")));
 
 /**
  * The catalogue's photos described, the ones not yet described or whose image changed, at most the day's cap.
@@ -159,9 +245,10 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
   const used = Number(await r.get(key).catch(() => 0)) || 0;
   const budget = Math.max(0, Math.min(cap - used, deps.limit ?? cap));
   if (budget === 0) return { described: 0, failed: 0, capped: true, usage };
+  const gallery = deps.db ? deps.galleryReady === true : await columnReady("image_urls").catch(() => false);
   const rows: any[] = await db.productIndex.findMany({
     where: { tenantId, imageUrl: { not: null } },
-    select: { id: true, imageUrl: true, visualImageHash: true },
+    select: { id: true, imageUrl: true, visualImageHash: true, ...(gallery ? { imageUrls: true } : {}) },
     orderBy: { updatedAt: "desc" },
     take: 2000,
   });
@@ -170,13 +257,17 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
   for (const row of rows) {
     if (spent >= budget) break;
     const url = String(row.imageUrl);
-    const hash = imageHash(url);
+    const urls = describeViews(url, row.imageUrls);
+    const hash = viewsHash(urls);
     if (row.visualImageHash === hash) continue;
     const buf = await fetchImage(url).catch(() => null);
     const part = imagePart(buf, "auto");
     if (!part) { failed++; continue; }
+    // The other sides at low detail (a few hundred tokens each); an unreadable one is left out.
+    const views: Array<NonNullable<ReturnType<typeof imagePart>>> = [];
+    for (const u of urls.slice(1)) { const v = imagePart(await fetchImage(u).catch(() => null), "low"); if (v) views.push(v); }
     spent++;
-    const d = await describeImage(tenantId, part, deps, usage).catch(() => null);
+    const d = await describeImage(tenantId, part, deps, usage, views).catch(() => null);
     if (!d) { failed++; continue; }
     await db.productIndex.update({ where: { id: row.id }, data: { visualDesc: d as any, visualText: descText(d), visualImageHash: hash, visualModel: deps.modelName ?? visualModel(), visualAt: new Date((deps.now ?? Date.now)()) } });
     described++;
@@ -186,21 +277,58 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
 }
 
 /** The products most like the description and the words around the picture (caption, the customer's text). */
-export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; docText?: string | null; visualText?: string | null; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
+export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; docText?: string | null; visualText?: string | null; visualDesc?: any; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
   const seen = new Set(desc ? words(descText(desc)) : []);
-  const typeWords = new Set(desc ? words(desc.type) : []);
-  const ctx = new Set(words(context));
+  const typeWords = withKinds(desc ? words(desc.type) : []);
+  const ctx = withKinds(words(context));
+  // A model's details are every colour's: what one colour's photo shows (a lace-up back) counts for its siblings too.
+  const fam = families(rows);
+  const familyOf = new Map<string, string>();
+  for (const [k, ids] of fam) for (const id of ids) familyOf.set(id, k);
+  const byId = new Map(rows.map((p) => [p.productId, p]));
+  const modelText = new Map<string, Set<string>>();
+  for (const [k, ids] of fam) {
+    const all = new Set<string>();
+    for (const id of ids) for (const w of words(byId.get(id)?.visualText ?? "")) if (!COLOUR_WORDS.has(w)) all.add(w);
+    modelText.set(k, all);
+  }
   const scored = rows.map((p) => {
     const title = new Set(words(p.title));
     const body = new Set(words(`${p.docText ?? ""} ${p.visualText ?? ""}`));
+    const family = familyOf.get(p.productId);
+    const shared = family ? modelText.get(family)! : null;
     let score = 0;
-    for (const w of seen) { if (body.has(w) || title.has(w)) score += 1; }
+    for (const w of seen) { if (body.has(w) || title.has(w) || shared?.has(w)) score += 1; }
     const ownType = new Set(words(p.visualText ?? "").slice(0, 4));
     for (const w of typeWords) { if (title.has(w) || ownType.has(w)) score += 3; }
     for (const w of ctx) { if (title.has(w)) score += 3; }
-    return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score };
+    return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score, ...(family ? { family } : {}) };
   });
-  return scored.filter((c) => c.score > 0 && c.imageUrl).sort((a, b) => b.score - a.score).slice(0, max);
+  const ranked = scored.filter((c) => c.score > 0 && c.imageUrl).sort((a, b) => b.score - a.score);
+  const top = ranked.slice(0, max);
+  // A shortlisted model's other colours come along (at most 4 more), so the model sees every side the store photographed.
+  const have = new Set(top.map((c) => c.productId));
+  const extra: Candidate[] = [];
+  for (const c of top) {
+    if (!c.family) continue;
+    for (const id of fam.get(c.family) ?? []) {
+      if (have.has(id) || extra.length >= 4) continue;
+      const s = scored.find((x) => x.productId === id);
+      if (s?.imageUrl) { extra.push(s); have.add(id); }
+    }
+  }
+  return [...top, ...extra];
+}
+
+/**
+ * The model's pick in the colour the customer's picture shows: when the pick's colours disagree with the picture and
+ * another colour of the same model agrees, that one (a family-level match beats a different model in the right colour).
+ */
+export function inColourSeen<C extends { productId: string; family?: string }>(pick: C, desc: VisualDesc | null, colours: Map<string, string[] | undefined>, siblings: (family: string) => C[]): C {
+  if (!pick.family || !desc?.colours?.length) return pick;
+  if (coloursAgree(desc, colours.get(pick.productId)) && colourFamilies(colours.get(pick.productId) ?? []).size) return pick;
+  const other = siblings(pick.family).find((s) => s.productId !== pick.productId && colourFamilies(colours.get(s.productId) ?? []).size > 0 && coloursAgree(desc, colours.get(s.productId)));
+  return other ?? pick;
 }
 
 const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}) => [
@@ -213,6 +341,8 @@ const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: stri
   "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (neckline, straps, waistband, length, cut, texture, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
   "- none: none of the candidates is the same product. A similar style, a different colour, or the same kind of item from another brand is not the same product.",
+  "- Candidates marked with the same model are ONE design in different colours. A store photo often shows one side only (the front or the back): a telling detail seen in any colour's photo belongs to the whole model. When the item matches a model's details, pick that model in the colour you see in Q, even when that colour's photo shows another side. That is a better answer than a different model in the right colour.",
+  "- The customer's word for the kind of item is loose: a jacket may be a blazer or a coat, a shirt may be a top or a blouse.",
   "- When unsure between high and medium, say medium. When unsure between medium and none, say none.",
   "- reason: one short English sentence naming the detail you relied on.",
 ].join("\n");
@@ -286,6 +416,12 @@ export async function matchProductFromImage(
       parts.push({ type: "text", text: `Image C${shown.length}: ${c.title.slice(0, 120)}` }, p);
     }
     if (!shown.length) return none("candidate_images_unreadable", desc, cands.length);
+    // The same model's colours named on each label (in each order's own numbering).
+    const label = (c: Candidate, order: Candidate[]) => {
+      const sib = c.family ? order.map((x, i) => (x !== c && x.family === c.family ? `C${i + 1}` : "")).filter(Boolean) : [];
+      return `${c.title.slice(0, 120)}${sib.length ? ` (the same model in other colours: ${sib.join(", ")})` : ""}`;
+    };
+    shown.forEach((c, i) => { parts[3 + i * 2] = { type: "text", text: `Image C${i + 1}: ${label(c, shown)}` }; });
     if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context) };
     // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
     const call = deps.model ?? defaultModelCall;
@@ -293,7 +429,7 @@ export async function matchProductFromImage(
     const partsB: any[] = [parts[0], parts[1], parts[2]];
     reversed.forEach((c, i) => {
       const at = 3 + shown.indexOf(c) * 2;
-      partsB.push({ type: "text", text: `Image C${i + 1}: ${c.title.slice(0, 120)}` }, parts[at + 1]);
+      partsB.push({ type: "text", text: `Image C${i + 1}: ${label(c, reversed)}` }, parts[at + 1]);
     });
     const ask = async (content: any[], order: Candidate[]) => {
       const t0 = Date.now();
@@ -307,17 +443,37 @@ export async function matchProductFromImage(
       const alts = (Array.isArray(ans?.alternatives) ? ans.alternatives : []).map(at).filter((c: Candidate | null): c is Candidate => !!c && c !== pick);
       return { pick: conf === "none" ? null : pick, conf, alts, reason: typeof ans?.reason === "string" ? ans.reason.slice(0, 200) : "" };
     };
-    const [a, b] = await Promise.all([ask(parts, shown), ask(partsB, reversed)]);
+    const [a0, b0] = await Promise.all([ask(parts, shown), ask(partsB, reversed)]);
+    // Each opinion's pick in the colour seen (its model's sibling, from the shortlist or the catalogue).
+    const siblings = (family: string): Candidate[] => {
+      const out: Candidate[] = shown.filter((c) => c.family === family);
+      for (const p of rows) {
+        if (out.some((c) => c.productId === p.productId) || !p.imageUrl) continue;
+        if (familyKey(p.title, ownColourWords(p)) === family) out.push({ productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl, permalink: p.permalink ?? null, score: 0, family });
+      }
+      return out;
+    };
+    let switched = false;
+    const recolour = (o: typeof a0) => {
+      if (!o.pick) return o;
+      const pick = inColourSeen(o.pick, desc, rowsColours, siblings);
+      if (pick === o.pick) return o;
+      switched = true;
+      return { ...o, pick, alts: [o.pick, ...o.alts.filter((x: Candidate) => x !== o.pick && x.productId !== pick.productId)] };
+    };
+    const a = recolour(a0);
+    const b = recolour(b0);
+    const same = (x: Candidate | null, y: Candidate | null) => !!x && !!y && x.productId === y.productId;
     const candidateIds = shown.map((c) => c.productId);
     let result: MatchResult;
-    const reason = a.reason || b.reason;
+    const reason = `${a.reason || b.reason}${switched ? " (the same model, in the colour seen)" : ""}`;
     const desc0 = desc;
-    if (a.conf === "high" && b.conf === "high" && a.pick === b.pick && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
+    if (a.conf === "high" && b.conf === "high" && same(a.pick, b.pick) && coloursAgree(desc0, rowsColours.get(a.pick!.productId))) {
       result = { confidence: "high", products: [a.pick!], reason, described: desc0, candidates: shown.length, candidateIds, usage };
     } else if (a.pick || b.pick) {
       const list: Candidate[] = [];
-      for (const c of [a.pick, b.pick, ...a.alts, ...b.alts]) if (c && !list.includes(c)) list.push(c);
-      result = { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && a.pick !== b.pick ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
+      for (const c of [a.pick, b.pick, ...a.alts, ...b.alts]) if (c && !list.some((x) => x.productId === c.productId)) list.push(c);
+      result = { confidence: "medium", products: list.slice(0, 3), reason: a.pick && b.pick && !same(a.pick, b.pick) ? `opinions differ: ${reason}` : reason, described: desc0, candidates: shown.length, candidateIds, usage };
     } else result = { ...none(reason || "model_none", desc0, shown.length), candidateIds };
     if (cacheKey) await r.set(cacheKey, JSON.stringify({ ...result, usage: { calls: 0, inputTokens: 0, outputTokens: 0, ms: 0 } }), "EX", MATCH_CACHE_S).catch(() => undefined);
     return result;
