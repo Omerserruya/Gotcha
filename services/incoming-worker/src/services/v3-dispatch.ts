@@ -45,6 +45,8 @@ export interface V3DispatchDeps {
   cancel: typeof requestCancel;
   add: (name: string, data: V3TurnJob, opts: Record<string, unknown>) => Promise<unknown>;
   newestInbound: (tenantId: string, conversationId: string) => Promise<string | null>;
+  /** The inbounds since the conversation's last outbound, oldest first (a caller that named none). */
+  unanswered: (tenantId: string, conversationId: string) => Promise<string[]>;
   now: () => number;
   coalesceMs: () => number;
   /** The inbound's provider id (its in-flight entry), or null. */
@@ -61,6 +63,23 @@ async function newestInbound(tenantId: string, conversationId: string): Promise<
   return row?.id ?? null;
 }
 
+async function unanswered(tenantId: string, conversationId: string): Promise<string[]> {
+  const lastOut = await prisma.message.findFirst({
+    where: { tenantId, conversationId, direction: "OUTBOUND" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { createdAt: true },
+  });
+  const rows = await prisma.message.findMany({
+    where: { tenantId, conversationId, direction: "INBOUND", messageType: { not: "system" }, ...(lastOut ? { createdAt: { gt: lastOut.createdAt } } : {}) },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: UNANSWERED_MAX,
+    select: { id: true },
+  });
+  return rows.map((r) => r.id).reverse();
+}
+/** At most this many unanswered inbounds join a turn a caller named no inbound for. */
+export const UNANSWERED_MAX = 10;
+
 async function externalIdOf(tenantId: string, messageId: string): Promise<string | null> {
   const row = await prisma.message.findFirst({ where: { id: messageId, tenantId }, select: { externalMessageId: true } });
   return row?.externalMessageId ?? null;
@@ -71,6 +90,7 @@ const defaults: V3DispatchDeps = {
   cancel: requestCancel,
   add: (name, data, opts) => v3TurnQueue().add(name as any, data, opts as any),
   newestInbound,
+  unanswered,
   now: () => Date.now(),
   coalesceMs: () => v3CoalesceMs(),
   externalIdOf,
@@ -79,12 +99,18 @@ const defaults: V3DispatchDeps = {
 
 export async function enqueueV3Turn(input: EnqueueV3Input, deps: V3DispatchDeps = defaults): Promise<boolean> {
   const { tenantId, conversationId, aiAgentId } = input;
-  const messageId = input.messageId ?? (await deps.newestInbound(tenantId, conversationId));
+  const named = input.messageId ?? null;
+  const messageId = named ?? (await deps.newestInbound(tenantId, conversationId));
   if (!messageId) {
     console.warn(`[v3] conv=${conversationId}: no inbound to answer, no turn`);
     return false;
   }
-  const pending = await deps.push(conversationId, messageId);
+  // A caller that named no inbound (a flow's AI step) answers every inbound since the last reply, not only the newest
+  // (2026-12-14, test org IG: text and photo in the same second, the flow's turn took only the photo; the text was never
+  // pending). Each inbound's own dispatch may push it again; the turn reads each id once.
+  const ids = named ? [messageId] : await deps.unanswered(tenantId, conversationId).then((x) => (x.length ? x : [messageId])).catch(() => [messageId]);
+  let pending = 0;
+  for (const id of ids) pending = await deps.push(conversationId, id);
   // It is pending now, so no longer in flight: its own turn must not wait for it.
   const inflightKey = input.channelAccountId && input.customerExternalId ? v3InflightKey(tenantId, input.channelAccountId, input.customerExternalId) : null;
   if (inflightKey) {
@@ -104,7 +130,9 @@ export async function enqueueV3Turn(input: EnqueueV3Input, deps: V3DispatchDeps 
     ...(input.startSkillId ? { startSkillId: input.startSkillId } : {}),
   };
   await deps.add("turn", data, {
-    jobId: `v3-turn-${messageId}`,
+    // A named inbound's own job (a redelivery adds nothing). A turn for no named inbound has its own id: sharing the
+    // newest inbound's id, that inbound's own job was dropped as a duplicate while this one ran (2026-12-14).
+    jobId: named ? `v3-turn-${messageId}` : `v3-turn-${messageId}-unnamed`,
     delay: wait,
     attempts: 3,
     backoff: { type: "fixed", delay: 1000 },

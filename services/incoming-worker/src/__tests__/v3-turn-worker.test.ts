@@ -330,6 +330,39 @@ describe("dev burst, conversation A", () => {
     expect(fx.calls.outbox[0].body).toBe("כן, משלוח חינם מעל 200 ש״ח.");
   });
 
+  it("★ a superseded turn always leaves one follow-up job behind, its own id (2026-12-14, test org IG: no reply at all)", async () => {
+    await pushPendingInbound("C", "photo");
+    const b = heldBrain();
+    const j1 = { id: "v3-turn-photo", data: job({ messageId: "photo" }), updateData: vi.fn(), moveToDelayed: vi.fn() } as any;
+    const requeued: any[] = [];
+    const p1 = processV3TurnJob(j1, "tok", effects({ brain: b.brain }), async (data, jobId, delay) => { requeued.push({ data, jobId, delay }); });
+    await b.started;
+    // The photo's own dispatch: pushed again, the running turn cancelled; its job add (same id) is dropped by the queue.
+    await pushPendingInbound("C", "photo");
+    expect(await requestCancel("C")).toBe("cancelled");
+    await p1;
+    expect(requeued).toEqual([{ data: expect.objectContaining({ followUps: 1, conversationId: "C" }), jobId: "v3-turn-photo-c1", delay: 1500 }]);
+    // The follow-up answers what was put back.
+    const fx = effects();
+    expect((await runV3TurnJob(requeued[0].data, fx)).kind).toBe("replied");
+    expect(fx.calls.brain[0].inboundIds).toContain("photo");
+  });
+
+  it("the follow-up after another turn already answered: nothing pending, it ends; and follow-ups stop after five", async () => {
+    const fx = effects();
+    expect((await runV3TurnJob(job({ followUps: 1 }), fx)).kind).toBe("nothing");
+    await pushPendingInbound("C", "m1");
+    const b = heldBrain();
+    const j = { id: "J", data: job({ followUps: 5 }), updateData: vi.fn(), moveToDelayed: vi.fn() } as any;
+    const requeued: any[] = [];
+    const p = processV3TurnJob(j, "tok", effects({ brain: b.brain }), async (data, jobId) => { requeued.push({ data, jobId }); });
+    await b.started;
+    await pushPendingInbound("C", "m2");
+    await requestCancel("C");
+    await p;
+    expect(requeued).toHaveLength(0);
+  });
+
   it("aborted again on the retry: a person takes it, never silence", async () => {
     await pushPendingInbound("C", "m1");
     const fx = effects({ brain: async () => { throw new V3BrainAborted(); } });

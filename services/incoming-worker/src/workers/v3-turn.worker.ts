@@ -594,6 +594,15 @@ export async function processV3TurnJob(
   if (outcome.kind !== "wait") {
     console.log(`[v3] job=${job.id} conv=${job.data.conversationId} outcome=${outcome.kind}${outcome.kind === "replied" ? ` outbox=${outcome.outboxId}` : ""} ms=${Date.now() - started}`);
   }
+  // A superseded turn put its inbounds back; the job that superseded it answers them. That job may not exist: an add
+  // with the id of a job still running is dropped (2026-12-14, test org IG: the photo's own job id was the running
+  // turn's, the customer got no reply). So a cancelled turn always leaves ONE follow-up behind, its own id; when
+  // another turn answered first it finds nothing pending and ends.
+  if (outcome.kind === "cancelled" && (job.data.followUps ?? 0) < V3_CANCEL_FOLLOW_UPS) {
+    const followUps = (job.data.followUps ?? 0) + 1;
+    await requeue({ ...job.data, followUps, lockWaitFrom: undefined, enqueuedAt: Date.now() }, `${job.id}-c${followUps}`, V3_CANCEL_FOLLOW_UP_MS);
+    return;
+  }
   if (outcome.kind === "retry") {
     const retries = (job.data.retries ?? 0) + 1;
     await requeue({ ...job.data, retries, lockWaitFrom: undefined }, `${job.id}-r${retries}`);
@@ -611,6 +620,10 @@ export async function processV3TurnJob(
     throw new DelayedError();
   }
 }
+
+/** A cancelled turn's follow-up job: how many in a row at most, and after how long (the superseding job goes first). */
+export const V3_CANCEL_FOLLOW_UPS = 5;
+export const V3_CANCEL_FOLLOW_UP_MS = 1500;
 
 let worker: ReturnType<typeof createWorker<V3TurnJob>> | null = null;
 
