@@ -18,7 +18,8 @@ export type OrderGate =
   | { kind: "none"; why?: string }
   | { kind: "reply"; line: "sent" | "wrong" | "spent"; why: string }
   | { kind: "handoff"; line: "capped"; why: string }
-  | { kind: "verified"; scope: string };
+  /** `again`: the code was confirmed on an earlier turn and typed again; the order stays open, nothing is said about it. */
+  | { kind: "verified"; scope: string; again?: boolean };
 
 export interface OrderGateDeps {
   latest: typeof latestOrderChallengeFor;
@@ -69,6 +70,10 @@ export async function orderVerifyGate(i: {
       return { kind: "reply", line: r, why: `code_${r}` };
     }
     if (challenge.state === "spent") return { kind: "reply", line: "spent", why: "code_spent" };
+    // Already verified (2026-12-14, AMITTA c814e46b: the customer typed the code again after it was confirmed, the
+    // gate read it as an order number, opened a challenge for "order 111148" and looped on "a code was sent"). A
+    // code against this hour's challenge is a code in every state, never an order number.
+    if (challenge.state === "verified") return { kind: "verified", scope: challenge.scope, again: true };
   }
 
   // "Yes" to "send a new code?": the same order again.

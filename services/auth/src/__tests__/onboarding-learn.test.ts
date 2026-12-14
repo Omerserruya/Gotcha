@@ -17,6 +17,8 @@ const H = vi.hoisted(() => ({
   extract: {} as Record<string, any>,
   sync: "updated" as string,
   tenants: [] as Array<{ id: string; status: string; defaultLocale: string }>,
+  agents: [] as Array<{ id: string; tenantId: string; status: string }>,
+  links: [] as Array<{ aiAgentId: string; knowledgeBaseId: string }>,
 }));
 
 vi.mock("@chatcenter/shared", async (importOriginal) => {
@@ -39,6 +41,17 @@ vi.mock("@chatcenter/shared", async (importOriginal) => {
       },
       integrationCatalog: { findMany: async ({ where }: any) => H.catalog.filter((c) => where.slug.in.includes(c.slug)) },
       tenantIntegration: { findMany: async () => H.connected },
+      aIAgent: { findMany: async ({ where }: any) => H.agents.filter((a) => a.tenantId === where.tenantId && a.status === where.status).map((a) => ({ id: a.id })) },
+      aIAgentKnowledge: {
+        createMany: async ({ data, skipDuplicates }: any) => {
+          let count = 0;
+          for (const l of data) {
+            if (skipDuplicates && H.links.some((x) => x.aiAgentId === l.aiAgentId && x.knowledgeBaseId === l.knowledgeBaseId)) continue;
+            H.links.push(l); count++;
+          }
+          return { count };
+        },
+      },
       tenant: {
         updateMany: async ({ where, data }: any) => {
           let count = 0;
@@ -120,6 +133,7 @@ beforeEach(() => {
     { id: "c-hub", slug: "hubspot", name: "HubSpot", authType: "OAUTH2" },
   ];
   H.connected = [];
+  H.agents = []; H.links = [];
 });
 
 describe("the learn stages", () => {
@@ -168,6 +182,31 @@ describe("the learn stages", () => {
     expect(H.disc.technology.platform).toMatchObject({ slug: "shopify" });
     expect(H.disc.technology.tools.map((t: any) => t.slug)).toEqual(["klaviyo"]);
     expect(H.disc.status).toBe("COMPLETE");
+  });
+
+  it("★ the website knowledge reaches the employees already hired: every active one, once (2026-12-14, B)", async () => {
+    H.agents = [
+      { id: "noa", tenantId: "T", status: "ACTIVE" },
+      { id: "draft", tenantId: "T", status: "DRAFT" },
+      { id: "other", tenantId: "OTHER", status: "ACTIVE" },
+    ];
+    H.links = [{ aiAgentId: "noa", knowledgeBaseId: "kb-own" }];
+    await learnStages({ ai })(ctx().ctx as any);
+    const kb = H.kbs[0].id;
+    expect(H.links).toEqual([{ aiAgentId: "noa", knowledgeBaseId: "kb-own" }, { aiAgentId: "noa", knowledgeBaseId: kb }]);
+    // A rescan attaches nothing twice.
+    await learnStages({ ai })(ctx().ctx as any);
+    expect(H.links.filter((l) => l.knowledgeBaseId === kb)).toHaveLength(1);
+  });
+
+  it("a scan that wrote nothing attaches nothing", async () => {
+    H.agents = [{ id: "noa", tenantId: "T", status: "ACTIVE" }];
+    H.extract = { policies: "down", faq: "down", profile: { kind: "profile", profile: { name: "Shop" } }, brand: "down" } as any;
+    const { ctx: c } = ctx({ harvest: { platform: null, products: null, policyUrls: [] } });
+    // The ai refuses every document write.
+    const refusing: AiCall = async (t, m, path, body) => (/\/documents/.test(path) ? { ok: false, status: 403, body: {} } : ai(t, m, path, body));
+    await learnStages({ ai: refusing })(c as any).catch(() => undefined);
+    expect(H.links).toEqual([]);
   });
 
   it("a rescan replaces each document in place: never a second copy to quote", async () => {

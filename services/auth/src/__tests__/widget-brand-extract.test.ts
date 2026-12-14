@@ -14,6 +14,9 @@ import {
   inkContrast,
   isNearWhiteOrBlack,
   buttonColor,
+  renderedColors,
+  dominantRendered,
+  varUses,
   widgetLanguage,
   prefillWidgetFromScan,
   prefillContext,
@@ -89,7 +92,7 @@ describe("why a candidate was left out (the console preview shows it)", () => {
 });
 
 describe("colour", () => {
-  it("theme-color first, then the manifest, CSS variables, the button colour; near-white and near-black rejected", async () => {
+  it("theme-color first, then the manifest, what the buttons paint, then a declared variable nothing reads; near-white rejected", async () => {
     const html = `<head><meta name="theme-color" content="#ffffff"><link rel="manifest" href="/m.json"><link rel="stylesheet" href="/wp-content/themes/x/style.css">
       <style>:root{--color-primary:#0f766e}</style></head><body></body>`;
     const fetchText = async (url: string) =>
@@ -98,9 +101,51 @@ describe("colour", () => {
     const c = await extractBrandCandidates(ORIGIN, html, fetchText);
     expect(c.colors.map((x) => [x.source, x.hex])).toEqual([
       ["manifest", "#7e22ce"],
+      ["rendered", "#b91c1c"],
       ["css-variable", "#0f766e"],
-      ["button", "#b91c1c"],
     ]);
+  });
+
+  // Addict (2026-12-14): a black-and-white store; the buttons, the announcement bar and the cart count paint
+  // var(--ink), the declared --accent brown is read three times.
+  const ADDICT_CSS = `:root{--bg:#f7f5f0;--ink:#1b1a18;--accent:#8a6a4f;--line:#ddd7cd}
+    .btn, .button, button.button{display:inline-flex;background:var(--ink);color:var(--bg)}
+    .btn--outline{background:transparent;color:var(--ink)}
+    .btn--light{background:var(--bg);color:var(--ink)}
+    .btn:hover{background:var(--accent)}
+    .announce{background:var(--ink);color:#eae6de}
+    .site-header{background:rgba(247,245,240,.94)}
+    .single_add_to_cart_button{background:var(--ink)}
+    .cart-count{background:var(--ink)}
+    a.link{color:var(--accent)} .price{color:var(--accent)} h1{color:var(--ink)}`;
+
+  it("★ what the site paints wins over what it declares: a black-and-white store is black (Addict)", async () => {
+    const html = `<head><link rel="stylesheet" href="/wp-content/themes/addict/assets/css/addict.css"></head><body></body>`;
+    const c = await extractBrandCandidates(ORIGIN, html, async (u: string) => (u.endsWith("addict.css") ? ADDICT_CSS : null));
+    expect(c.colors[0]).toMatchObject({ source: "rendered", hex: "#1b1a18", dominant: true });
+    expect(c.colors.find((x) => x.hex === "#8a6a4f" || x.original === "#8a6a4f")?.dominant).toBeUndefined();
+    // Cream text on it reads.
+    expect(inkContrast(c.colors[0]!.hex)).toBeGreaterThanOrEqual(MIN_CONTRAST);
+  });
+
+  it("rendered colours resolve var(), skip hover and see-through, never count a near-white", () => {
+    const r = renderedColors(ADDICT_CSS);
+    expect(r[0]).toEqual({ hex: "#1b1a18", uses: 3 });
+    expect(r.some((x) => x.hex === "#8a6a4f")).toBe(false);
+    expect(r.some((x) => x.hex === "#f7f5f0")).toBe(false);
+    expect(varUses(ADDICT_CSS, "accent")).toBe(3);
+  });
+
+  it("a rendered colour leads only when it is plainly the most painted (3 rules and twice the next)", () => {
+    expect(dominantRendered([{ hex: "#111111", uses: 4 }, { hex: "#b91c1c", uses: 2 }])?.hex).toBe("#111111");
+    expect(dominantRendered([{ hex: "#111111", uses: 4 }, { hex: "#b91c1c", uses: 3 }])).toBeNull();
+    expect(dominantRendered([{ hex: "#111111", uses: 2 }])).toBeNull();
+    expect(dominantRendered([])).toBeNull();
+  });
+
+  it("a near-black that is only body text is still no brand colour", async () => {
+    const c = await extractBrandCandidates(ORIGIN, `<head><style>:root{--color-primary:#0a0a0a} body{color:#0a0a0a}</style></head>`, none);
+    expect(c.colors).toEqual([]);
   });
 
   it("a brand the widget's own text reads on is kept as it is: yellow stays yellow (dark text)", () => {

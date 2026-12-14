@@ -3,8 +3,8 @@
  * איתי לפני" sat in the prompt only; the knowledge had "התקנה 400 ש״ח + מע״מ", the model quoted it, and the verifier
  * passed it because it checks a claim against its source, not against the owner's rules. Three times, 26.11 to 02.12).
  *
- * A rule bans prices when it is a negation with a price word ("לא לתת מחירים", "אין למסור הצעת מחיר", "don't quote
- * prices"), or a "never say" topic that is a price. It may name a topic ("מחירים של התקנה", "מחיר התקנה"): then only a
+ * A rule bans prices when, in one of its clauses, a negation governs a price word ("לא לתת מחירים", "אין למסור הצעת
+ * מחיר", "don't quote prices"; see GOVERNS), or a "never say" topic that is a price. It may name a topic ("מחירים של התקנה", "מחיר התקנה"): then only a
  * price about that topic is held (the topic named in the sentence that holds the price, or in her message).
  * A hand-over rule about a price ask ("הצעת מחיר", "כמה עולה") means the same for a price from the knowledge; a price
  * read from the store's own catalogue or order is a list price, not a quote, and is not held by it.
@@ -26,7 +26,27 @@ const H = "(?<![\\u0590-\\u05FF\\w])";
 const E = "(?![\\u0590-\\u05FF\\w])";
 const PRICE_WORD_SRC = `[והבלמש]{0,2}(?:מחיר|מחירים|מחירון|מחירי|הצעת\\s+מחיר|הצעות\\s+מחיר|עלות|עלויות|תמחור|כמה\\s+עול(?:ה|ות|ים))`;
 const PRICE_WORD = new RegExp(`${H}${PRICE_WORD_SRC}${E}|\\b(?:prices?|pricing|quotes?|quotations?|costs?|how\\s+much)\\b`, "iu");
-const NEGATION = new RegExp(`${H}(?:לא|אין|אסור|בלי|ללא|אל|אף\\s+פעם)${E}|\\b(?:no|not|never|don'?t|do\\s+not|without)\\b`, "iu");
+const NEG_SRC = `(?:${H}(?:לא|אין|אסור|בלי|ללא|אל|אף\\s+פעם)${E}|\\b(?:no|not|never|don'?t|do\\s+not|without)\\b)`;
+const PRICE_ANY_SRC = `(?:${H}${PRICE_WORD_SRC}${E}|\\b(?:prices?|pricing|quotes?|quotations?|costs?|how\\s+much)\\b)`;
+/**
+ * The negation governs the price word (2026-12-14, AMITTA): "לא לתת מחירים", "אין למסור הצעת מחיר", "don't quote
+ * prices", or the passive "מחירים לא נותנים", "prices must not be given". A negation anywhere in the rule is not
+ * enough: "מחיר של מוצר זו לא הבטחה על כסף, עונים עליו לבד" lets the bot answer prices, and "...לא נשלח פעמיים ...
+ * כשמדברים על מחיר" negates a link, not the price. Read clause by clause.
+ */
+const GOVERNS = new RegExp(`${NEG_SRC}(?:\\s+\\S+){0,3}?\\s+${PRICE_ANY_SRC}`, "iu");
+const GOVERNS_PASSIVE = new RegExp(`${PRICE_ANY_SRC}(?:\\s+\\S+){0,2}?\\s+${NEG_SRC}\\s+(?:to\\s+)?(?:be\\s+)?(?:לתת|נותנים|נותנת|נותן|למסור|מוסרים|מוסרת|נמסר(?:ים|ות)?|אומרים|לומר|לציין|מציינים|שולחים|לשלוח|given|quoted|shared|disclosed|sent|told|mentioned)`, "iu");
+/** A clause telling the bot to answer itself ("עונים עליו לבד", "answer it yourself"): never a ban. */
+const ANSWER_SELF = new RegExp(`${H}(?:עונים|עונה|עונות|לענות|תעני|עני)${E}(?:\\s+\\S+){0,2}?\\s+לבד${E}|\\banswer\\b(?:\\s+\\S+){0,3}?\\s+(?:yourself|directly|on\\s+your\\s+own)\\b`, "iu");
+const clausesOf = (rule: string) => String(rule ?? "").split(/[.,:;!?\n]+|\s-\s|\.\.\./u).map((c) => c.trim()).filter(Boolean);
+/** The clause of a rule that holds prices back, or null. */
+function banningClause(rule: string): string | null {
+  for (const c of clausesOf(rule)) {
+    if (!PRICE_WORD.test(c) || ANSWER_SELF.test(c)) continue;
+    if (GOVERNS.test(c) || GOVERNS_PASSIVE.test(c)) return c;
+  }
+  return null;
+}
 /**
  * A rule about inventing or changing prices, not about giving them ("לא להמציא מחירים", "לא לתת מחיר שלא מופיע באתר",
  * "never guess a price"): the grounding rules already hold it; it bans nothing.
@@ -50,7 +70,11 @@ function topicsOf(text: string): string[] {
 export function ownerPriceBans(owner: OwnerRules | null | undefined): PriceBan[] {
   if (!owner) return [];
   const out: PriceBan[] = [];
-  for (const rule of owner.rules ?? []) if (PRICE_WORD.test(rule) && NEGATION.test(rule) && !ABOUT_INVENTING.test(rule)) out.push({ topics: topicsOf(rule), source: "rule", rule });
+  for (const rule of owner.rules ?? []) {
+    if (!PRICE_WORD.test(rule) || ABOUT_INVENTING.test(rule)) continue;
+    const clause = banningClause(rule);
+    if (clause) out.push({ topics: topicsOf(clause), source: "rule", rule });
+  }
   for (const rule of owner.never ?? []) if (PRICE_WORD.test(rule)) out.push({ topics: topicsOf(rule), source: "never", rule });
   (owner.handover ?? []).forEach((rule, i) => { if (PRICE_WORD.test(rule)) out.push({ topics: topicsOf(rule), source: "handover", rule, number: i + 1 }); });
   return out;

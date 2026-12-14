@@ -18,6 +18,7 @@ import {
   validateDiscount,
   editGuard,
   reminderDue,
+  sentStagesFor,
   consoleBillingState,
   ConsoleBillingRefusal,
   MAX_TRIAL_DAYS,
@@ -149,6 +150,24 @@ describe("reminders", () => {
   });
   it("nothing after the end", () => {
     expect(reminderDue({ trialEndsAt: ends, trialDays: null }, false, new Set(), at("2026-12-20T07:00:00Z"))).toBeNull();
+  });
+  it("★ a moved date re-arms the reminders: stages are sent per first charge date (Smoovee, 2026-12-14)", () => {
+    const moved = israelEndOfDay("2026-12-22");
+    const sentFor = (d: Date, stage: string, sentAt: string) => ({ metadata: { stage, hasCard: false, trialEndsAt: d.toISOString() }, at: at(sentAt) });
+    const events = [sentFor(ends, "4d", "2026-12-15T07:00:00Z"), sentFor(ends, "1d", "2026-12-18T07:00:00Z"), sentFor(ends, "0d", "2026-12-19T07:00:00Z")];
+    expect([...sentStagesFor(events, ends)].sort()).toEqual(["0d", "1d", "4d"]);
+    expect(sentStagesFor(events, moved).size).toBe(0);
+    expect(reminderDue({ trialEndsAt: moved, trialDays: null }, false, sentStagesFor(events, moved), at("2026-12-18T07:00:00Z"))).toBe("4d");
+    expect(reminderDue({ trialEndsAt: moved, trialDays: null }, false, sentStagesFor(events, moved), at("2026-12-22T07:00:00Z"))).toBe("0d");
+  });
+  it("a reminder written before the date was recorded counts only inside its window for the current date", () => {
+    const legacy = (stage: string, sentAt: string) => ({ metadata: { stage, hasCard: false }, at: at(sentAt) });
+    // Same date: the 1d sent on 12-18 still counts, so nothing goes twice.
+    expect([...sentStagesFor([legacy("1d", "2026-12-18T07:00:00Z")], ends)]).toEqual(["1d"]);
+    // The date moved to 12-22 after the 0d of 12-19 went out: it no longer counts.
+    const moved = israelEndOfDay("2026-12-22");
+    expect(sentStagesFor([legacy("0d", "2026-12-19T07:00:00Z")], moved).size).toBe(0);
+    expect(sentStagesFor([{ metadata: { stage: "bogus" }, at: at("2026-12-18T07:00:00Z") }], ends).size).toBe(0);
   });
 });
 

@@ -273,6 +273,22 @@ export async function ensureWebsiteKb(tenantId: string): Promise<string> {
 }
 
 /**
+ * The website base, attached to the workspace's active employees (2026-12-14, Supervisor B: the test org's scan
+ * wrote 7 documents into a new "Website knowledge" base while its employee, hired before, listed only its own empty
+ * base). Retrieval already reads a tenant-wide base for everyone; the attachment is what the employee's knowledge
+ * page, its readiness and its activation rule count. Idempotent; returns how many links it added.
+ */
+export async function attachWebsiteKb(tenantId: string, kbId: string, db: any = prisma): Promise<number> {
+  const agents = await db.aIAgent.findMany({ where: { tenantId, status: "ACTIVE" }, select: { id: true } });
+  if (!agents.length) return 0;
+  const r = await db.aIAgentKnowledge.createMany({
+    data: agents.map((a: { id: string }) => ({ aiAgentId: a.id, knowledgeBaseId: kbId })),
+    skipDuplicates: true,
+  });
+  return r?.count ?? 0;
+}
+
+/**
  * Create or replace one document by its dedupe key, through the AI service so
  * it is embedded. A rescan rewrites in place; it never stacks a second copy
  * the employee could quote instead of the current one.
@@ -446,6 +462,14 @@ export function learnStages(deps: LearnDeps = {}) {
       scanPhase: "done",
       scannedAt: new Date(),
     }));
+
+    // ── the knowledge, on the employees already hired (2026-12-14) ──
+    // A scan or a rescan that wrote documents: every active employee gets the base. Never fails the run.
+    if (kbId && documents > 0) {
+      await attachWebsiteKb(tenantId, kbId)
+        .then((n) => { if (n) console.log(`[discover] ${tenantId}: website knowledge attached to ${n} employee(s)`); })
+        .catch((err: any) => console.warn(`[discover] ${tenantId}: website knowledge not attached:`, err?.message ?? err));
+    }
 
     // ── the website widget, designed from the site (2026-11-11) ──
     // Before the run is done, so the chat is ready by the Channels step. It

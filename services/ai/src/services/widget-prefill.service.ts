@@ -45,7 +45,8 @@ export interface PrefillInput {
   domain: string;
   language: "he" | "en" | null;
   logos: Array<{ url: string; source?: string }>;
-  colors: Array<{ hex: string; source?: string }>;
+  /** `dominant`: the colour the site plainly paints most on its buttons and bars (auth renderedColors). */
+  colors: Array<{ hex: string; source?: string; uses?: number; dominant?: boolean }>;
   heroes: Array<{ url: string; source?: string }>;
   /**
    * The logo the widget already has, when its colour is still open: shown to
@@ -382,7 +383,11 @@ export async function planPrefill(input: PrefillInput, open: Set<PrefillField>, 
     return emptyPlan("failed", err?.name === "AiUnitsExhaustedError" ? "units_refused" : "model_failed", rejected);
   }
 
-  const pickedColor = typeof answer?.color === "string" ? answer.color.toLowerCase() : null;
+  // The colour the site plainly paints on its buttons and bars is its colour, whatever the model weighs
+  // (2026-12-14, Addict: a black-and-white store got its barely used --accent brown). Taken only when it passed the
+  // same checks as every candidate (in `colors`); a black reads with cream text.
+  const dominant = input.colors.find((c) => c.dominant && colors.includes(String(c.hex).toLowerCase()));
+  const pickedColor = dominant ? String(dominant.hex).toLowerCase() : typeof answer?.color === "string" ? answer.color.toLowerCase() : null;
   const color = pickedColor && colors.includes(pickedColor) ? pickedColor : null;
   for (const c of colors) if (c !== color) rejected.push({ kind: "color", value: c, reason: pickedColor === null ? "model_unsure" : "model_chose_another" });
   const logo = typeof answer?.logo === "string" ? logos[logoLabels.indexOf(answer.logo)] ?? null : null;

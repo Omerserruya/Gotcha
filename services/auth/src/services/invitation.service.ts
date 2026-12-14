@@ -125,6 +125,17 @@ export async function inviteUser(
   // already exists. Minting one anyway would email an existing user a "set
   // your password" link, which reads like a phish and can lock them out.
   const hasLoggedIn = await getUserLastLogin(authentik.pk).then((v) => v != null).catch(() => false);
+
+  // The invite's sign-in opens THIS workspace (2026-12-14). Sign-in opens the
+  // identity's last-used workspace (session-factory chooseActiveMembership),
+  // and the email's link is the app itself, so an identity that already had a
+  // workspace landed back in that one, never in the one it was invited to - a
+  // dead end when that workspace was waiting for payment. The new membership
+  // becomes the last used; a later switch moves it as before. Never fails the
+  // invite: the membership stands, the picker still reaches it.
+  await prisma.identity
+    .update({ where: { id: identity.id }, data: { lastTenantId: tenantId } })
+    .catch((err: any) => console.warn("[invitation] last workspace not set:", err?.message ?? err));
   // A GOTCHA link, not an Authentik one. The IdP's recovery token lives 30
   // minutes from the moment it is minted, so mailing it directly meant every
   // invitation expired half an hour after being SENT - silently, and in a way
