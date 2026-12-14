@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { getLocale } from 'next-intl/server';
 import { z } from 'zod';
 
 import { serverApi } from '@/api/client/server-api';
@@ -15,8 +16,10 @@ import {
 } from '@/api/contracts/customer-detail';
 import {
   commerceContextSchema,
+  customerOrdersSchema,
   shopifyCustomerIdIn,
   type CommerceContextResponse,
+  type CustomerOrders,
 } from '@/api/contracts/customer-orders';
 import { customerAuditSchema, type CustomerAudit } from '@/api/contracts/customer-actions';
 import { noteListSchema, type Note } from '@/api/contracts/customer-notes';
@@ -31,6 +34,7 @@ import {
 import { ApiError } from '@/api/client/api-error';
 import { customerEndpoints } from '@/api/endpoints/registry';
 import { withDetailFixtures } from './capture-fixtures';
+import { withContactOrders } from './contact-orders-fallback';
 import { readKeyFor } from './conversation-key';
 import { logger } from '@/observability/logger';
 
@@ -350,98 +354,107 @@ export async function loadCustomer(
     )
     .catch(failing<ReadonlyMap<string, string>>('statuses', 'customer.statuses_failed'));
 
-  const [brief, memory, crm, orders, notes, viewerUserId, approvals, policies, conversationStatus] =
-    await Promise.all([
-      /*
-       * ★ BY CONTACT, NOT BY CONVERSATION - Backend added the entry point
-       * after this screen reported the door problem.
-       *
-       * It resolves the person internally, follows the soft-merge pointer, and
-       * answers `reason: "no_conversations"` for somebody who has never
-       * written rather than erroring. So the brief is no longer one of the
-       * conversation-keyed reads, and this page no longer has to choose a
-       * conversation on its behalf.
-       *
-       * ⚠ STILL NO `refresh`. The route falls back to inline generation when
-       * that flag is set, which is a live model call on a page load - on a
-       * screen somebody opens to read, not to regenerate.
-       */
-      api
-        .post({
-          endpoint: customerEndpoints.summary(),
-          body: { contactId },
-          payload: briefSchema,
-        })
-        .catch(failing<CustomerBrief>('brief', 'customer.brief_failed')),
-      externalId
-        ? api
-            .get({ endpoint: customerEndpoints.memory(externalId), payload: memorySchema })
-            .catch(failing<CustomerMemory>('memory', 'customer.memory_failed'))
-        : Promise.resolve(null),
-      conversationId
-        ? api
-            .get({
-              endpoint: customerEndpoints.crmContext(conversationId),
-              payload: crmContextSchema,
-            })
-            .catch(failing<CrmContext>('crm', 'customer.crm_failed'))
-        : Promise.resolve(null),
-      conversationId
-        ? api
-            .get({
-              endpoint: customerEndpoints.orders(conversationId),
-              payload: commerceContextSchema,
-              /*
-               * ════════════════════════════════════════════════════════════
-               * ★★ FOUND BY SWEEPING THE NAME, AND IT WAS DORMANT FOR THE
-               *    SAME REASON THE VOICE COLLAPSE WAS
-               * ════════════════════════════════════════════════════════════
-               * The route answers the union UNENVELOPED - `res.json(result)`
-               * where `result` is `{ state, data }` for `ok`. The client sees
-               * a top-level `data` key, unwraps it, and hands the bare
-               * `CommerceContext` to a schema that requires `state`. The
-               * parse fails, and 04d renders "we couldn't read your orders".
-               *
-               * ★ IT HAS NEVER FIRED, BECAUSE THE ONLY STATE THIS TENANT CAN
-               * PRODUCE HAS NO `data` KEY. Shopify is in ERROR here, so the
-               * answer is `{ state: "connection_unhealthy" }`, nothing is
-               * unwrapped, and every test and capture has passed over a
-               * screen whose success path could not work. Connect a store and
-               * 04d breaks on the spot.
-               *
-               * And it cascades: `shopifyCustomerIdIn` reads `data.customer`,
-               * so 04e would never send `?shopifyCustomerId=` and would print
-               * the "pass it" gap for good.
-               */
-              raw: true,
-            })
-            .catch(failing<CommerceContextResponse>('orders', 'customer.orders_failed'))
-        : Promise.resolve(null),
-      /*
-       * ★ 04f JOINS THE FAN-OUT, AND 04e COULD NOT.
-       *
-       * Notes are CONTACT-keyed - the stub they replaced was conversation-keyed
-       * and that was the defect. So this needs nothing from the other three
-       * answers and costs no extra round trip, unlike the audit read, which
-       * waits on the commerce read for `shopifyCustomerId`.
-       */
-      api
-        .get({ endpoint: customerEndpoints.notes(contactId), payload: noteListSchema })
-        .then((page) => page.notes)
-        .catch(failing<readonly Note[]>('notes', 'customer.notes_failed')),
-      /*
-       * Who is reading, so the edit control appears for the author and nobody
-       * else. A failure leaves it `null` and hides the control - safe, and
-       * recorded as a failed read so the capture fixture cannot mask it.
-       */
-      api
-        .get({ endpoint: authEndpoints.me(), payload: currentUserSchema })
-        .then((me) => me.user.id)
-        .catch(failing<string>('viewer', 'customer.viewer_failed')),
-      approvalsRead,
-      policiesRead,
-      statusRead,
-    ]);
+  const [
+    brief,
+    memory,
+    crm,
+    panelOrders,
+    notes,
+    viewerUserId,
+    approvals,
+    policies,
+    conversationStatus,
+  ] = await Promise.all([
+    /*
+     * ★ BY CONTACT, NOT BY CONVERSATION - Backend added the entry point
+     * after this screen reported the door problem.
+     *
+     * It resolves the person internally, follows the soft-merge pointer, and
+     * answers `reason: "no_conversations"` for somebody who has never
+     * written rather than erroring. So the brief is no longer one of the
+     * conversation-keyed reads, and this page no longer has to choose a
+     * conversation on its behalf.
+     *
+     * ⚠ STILL NO `refresh`. The route falls back to inline generation when
+     * that flag is set, which is a live model call on a page load - on a
+     * screen somebody opens to read, not to regenerate.
+     */
+    api
+      .post({
+        endpoint: customerEndpoints.summary(),
+        body: { contactId },
+        payload: briefSchema,
+      })
+      .catch(failing<CustomerBrief>('brief', 'customer.brief_failed')),
+    externalId
+      ? api
+          .get({ endpoint: customerEndpoints.memory(externalId), payload: memorySchema })
+          .catch(failing<CustomerMemory>('memory', 'customer.memory_failed'))
+      : Promise.resolve(null),
+    conversationId
+      ? api
+          .get({
+            endpoint: customerEndpoints.crmContext(conversationId),
+            payload: crmContextSchema,
+          })
+          .catch(failing<CrmContext>('crm', 'customer.crm_failed'))
+      : Promise.resolve(null),
+    conversationId
+      ? api
+          .get({
+            endpoint: customerEndpoints.orders(conversationId),
+            payload: commerceContextSchema,
+            /*
+             * ════════════════════════════════════════════════════════════
+             * ★★ FOUND BY SWEEPING THE NAME, AND IT WAS DORMANT FOR THE
+             *    SAME REASON THE VOICE COLLAPSE WAS
+             * ════════════════════════════════════════════════════════════
+             * The route answers the union UNENVELOPED - `res.json(result)`
+             * where `result` is `{ state, data }` for `ok`. The client sees
+             * a top-level `data` key, unwraps it, and hands the bare
+             * `CommerceContext` to a schema that requires `state`. The
+             * parse fails, and 04d renders "we couldn't read your orders".
+             *
+             * ★ IT HAS NEVER FIRED, BECAUSE THE ONLY STATE THIS TENANT CAN
+             * PRODUCE HAS NO `data` KEY. Shopify is in ERROR here, so the
+             * answer is `{ state: "connection_unhealthy" }`, nothing is
+             * unwrapped, and every test and capture has passed over a
+             * screen whose success path could not work. Connect a store and
+             * 04d breaks on the spot.
+             *
+             * And it cascades: `shopifyCustomerIdIn` reads `data.customer`,
+             * so 04e would never send `?shopifyCustomerId=` and would print
+             * the "pass it" gap for good.
+             */
+            raw: true,
+          })
+          .catch(failing<CommerceContextResponse>('orders', 'customer.orders_failed'))
+      : Promise.resolve(null),
+    /*
+     * ★ 04f JOINS THE FAN-OUT, AND 04e COULD NOT.
+     *
+     * Notes are CONTACT-keyed - the stub they replaced was conversation-keyed
+     * and that was the defect. So this needs nothing from the other three
+     * answers and costs no extra round trip, unlike the audit read, which
+     * waits on the commerce read for `shopifyCustomerId`.
+     */
+    api
+      .get({ endpoint: customerEndpoints.notes(contactId), payload: noteListSchema })
+      .then((page) => page.notes)
+      .catch(failing<readonly Note[]>('notes', 'customer.notes_failed')),
+    /*
+     * Who is reading, so the edit control appears for the author and nobody
+     * else. A failure leaves it `null` and hides the control - safe, and
+     * recorded as a failed read so the capture fixture cannot mask it.
+     */
+    api
+      .get({ endpoint: authEndpoints.me(), payload: currentUserSchema })
+      .then((me) => me.user.id)
+      .catch(failing<string>('viewer', 'customer.viewer_failed')),
+    approvalsRead,
+    policiesRead,
+    statusRead,
+  ]);
 
   /*
    * ════════════════════════════════════════════════════════════════════════
@@ -459,6 +472,29 @@ export async function loadCustomer(
    * would correctly print. Correct, and a worse screen than the one we can
    * have for one more request.
    */
+  /*
+   * ★★ The panel is Shopify only and needs a conversation (dev 14.12: a Woo
+   * store read "no store connected"). When it has no orders to give, this
+   * person's orders by contact - Woo or Shopify. See `withContactOrders`.
+   * Only then, so a Shopify page still costs what it did.
+   */
+  const contactOrders =
+    panelOrders?.state === 'ok'
+      ? null
+      : await api
+          .get({
+            endpoint: customerEndpoints.contactOrders(contactId),
+            query: { locale: await getLocale() },
+            payload: customerOrdersSchema,
+            // `orders` beside `source`: the whole body is the contract.
+            raw: true,
+          })
+          .catch(failing<CustomerOrders>('contactOrders', 'customer.contact_orders_failed'));
+  const orders = withContactOrders(panelOrders, contactOrders);
+  // A panel that failed but whose orders came by contact is not a failed read on this screen.
+  if (orders?.state === 'ok' && panelOrders === null) {
+    readsFailed.splice(readsFailed.indexOf('orders'), readsFailed.includes('orders') ? 1 : 0);
+  }
   const shopifyCustomerId = shopifyCustomerIdIn(orders);
   const supplied = shopifyCustomerId ? ['shopifyCustomerId'] : [];
   const actions: AuditRead = await api
