@@ -719,8 +719,7 @@
       "callback_error": "Something went wrong on the way back from {channel}. Nothing was connected - try again.",
       "limit_reached": "Your plan has no room for another channel, so {channel} wasn't connected.",
       "picker_failed": "Your Pages couldn't be kept for you to choose from, so nothing was connected. Connect {channel} again.",
-      "other": "{channel} didn't connect. Try again.",
-      "already_connected_elsewhere": "{channel} is already connected to another workspace, so we didn't connect it here. Disconnect it there and try again."
+      "other": "{channel} didn't connect. Try again."
     },
     "unnamed": {
       "denied": "You cancelled - nothing was connected.",
@@ -730,8 +729,7 @@
       "callback_error": "Something went wrong on the way back. Nothing was connected - try again.",
       "limit_reached": "Your plan has no room for another channel, so nothing was connected.",
       "picker_failed": "Your Pages couldn't be kept for you to choose from, so nothing was connected. Try again.",
-      "other": "The connection didn't go through. Try again.",
-      "already_connected_elsewhere": "This account is already connected to another workspace, so we didn't connect it here. Disconnect it there and try again."
+      "other": "The connection didn't go through. Try again."
     }
   },
   "twilio": {

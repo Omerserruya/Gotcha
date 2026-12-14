@@ -22,7 +22,6 @@ const UNNAMED_OUTCOMES = [
   'token_exchange_failed',
   'not_configured',
   'already_connected',
-  'already_connected_elsewhere',
   'callback_error',
   'limit_reached',
   'picker_failed',

@@ -58,10 +58,10 @@ describe('★★ the way back, read off the URL', () => {
     [{ error: 'no_whatsapp_numbers' }, { channel: 'WHATSAPP', outcome: 'no_whatsapp_numbers' }],
     [{ error: 'gmail_already_connected' }, { channel: 'GMAIL', outcome: 'already_connected' }],
     [{ error: 'slack_token_failed' }, { channel: 'SLACK', outcome: 'token_exchange_failed' }],
-    // ★ auth b79cb0352: the account is held by ANOTHER workspace's channel.
+    // ★ auth b79cb0352: only a takeover that lost a race - "didn't connect, try again".
     [
       { error: 'already_connected_elsewhere', platform: 'instagram' },
-      { channel: 'INSTAGRAM', outcome: 'already_connected_elsewhere' },
+      { channel: 'INSTAGRAM', outcome: 'other' },
     ],
     [{ error: 'connection_failed' }, { channel: null, outcome: 'callback_error' }],
     [{ error: 'access_denied' }, { channel: null, outcome: 'denied' }],
