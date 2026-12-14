@@ -132,9 +132,18 @@ const DESCRIBE_PROMPT = [
   "- colours: its main colours, most visible first, at most 3.",
   "- cut: shape or cut (midi, oversized, high top, round); empty when not applicable.",
   "- material: what it looks made of (cotton, leather, denim, silicone); empty when unsure.",
-  "- details: up to 6 visible details that tell it apart (buttons, ruffles, logo, stripes, slit, print).",
+  "- details: up to 6 visible details that tell it apart (buttons, a logo, stripes, a print, a handle, printed numbers).",
   "- textOnItem: any text printed on the item or its tag; empty when none.",
   "Words in English, plus the Hebrew word in brackets for type and colours, e.g. \"dress (שמלה)\". Describe only what is visible; never guess a brand. When there is no item for sale in the picture, type is \"none\".",
+].join("\n");
+
+/**
+ * The store's own photo of a product: something is for sale, so "none" is never the answer (2026-12-14: the courses of a
+ * books store had a screenshot for a photo, were described "none" and could never be offered).
+ */
+const CATALOGUE_PROMPT = [
+  "This is the store's own photo of one of its products, so there IS an item for sale: never answer type \"none\".",
+  "When the photo is not of a physical item (a screenshot, a cover, a logo, a poster, a digital product), describe what it shows: type is what it is (\"course screenshot\", \"book cover\", \"gift card\"), and textOnItem holds its main visible words.",
 ].join("\n");
 
 /** A store product shown in several photos (its gallery): one item, every side merged (A2, 2026-12-14). */
@@ -212,10 +221,10 @@ export function familyKey(title: string, ownColours: string[] = []): string {
   return left.length >= 2 ? left.join(" ") : "";
 }
 /** Models with more than one product: model -> product ids. */
-export function families(rows: Array<{ productId: string; title: string; visualDesc?: any; docText?: string | null }>): Map<string, string[]> {
+export function families(rows: Array<{ productId: string; title: string; visualDesc?: any; docText?: string | null }>, variants: Set<string> = catalogueVariants(rows)): Map<string, string[]> {
   const all = new Map<string, string[]>();
   for (const r of rows) {
-    const k = familyKey(r.title, ownColourWords(r));
+    const k = familyKey(r.title, [...ownColourWords(r), ...variants]);
     if (!k) continue;
     const list = all.get(k) ?? [];
     list.push(r.productId);
@@ -226,13 +235,14 @@ export function families(rows: Array<{ productId: string; title: string; visualD
 }
 
 /** Describe one picture. */
-export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, views: Array<NonNullable<ReturnType<typeof imagePart>>> = []): Promise<VisualDesc | null> {
+export async function describeImage(tenantId: string, part: NonNullable<ReturnType<typeof imagePart>>, deps: VisualDeps, usage: Usage, views: Array<NonNullable<ReturnType<typeof imagePart>>> = [], opts: { catalogue?: boolean } = {}): Promise<VisualDesc | null> {
   const call = deps.model ?? defaultModelCall;
   const t0 = Date.now();
+  const prompt = opts.catalogue ? `${DESCRIBE_PROMPT}\n${CATALOGUE_PROMPT}` : DESCRIBE_PROMPT;
   const content: any[] = views.length
-    ? [{ type: "text", text: `${DESCRIBE_PROMPT}\n${DESCRIBE_VIEWS_PROMPT(views.length + 1)}` }, { type: "text", text: "Image 1 (the main photo):" }, part,
+    ? [{ type: "text", text: `${prompt}\n${DESCRIBE_VIEWS_PROMPT(views.length + 1)}` }, { type: "text", text: "Image 1 (the main photo):" }, part,
       ...views.flatMap((v, i) => [{ type: "text", text: `Image ${i + 2}:` }, v])]
-    : [{ type: "text", text: DESCRIBE_PROMPT }, part];
+    : [{ type: "text", text: prompt }, part];
   const r = await call({ tenantId, model: deps.modelName ?? visualModel(), maxTokens: 400, messages: [{ role: "user", content }] });
   usage.calls++; usage.inputTokens += r.inputTokens; usage.outputTokens += r.outputTokens; usage.ms += Date.now() - t0;
   try { return cleanDesc(JSON.parse(r.content)); } catch { return null; }
@@ -265,7 +275,7 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
   const gallery = deps.db ? deps.galleryReady === true : await columnReady("image_urls").catch(() => false);
   const rows: any[] = await db.productIndex.findMany({
     where: { tenantId, imageUrl: { not: null } },
-    select: { id: true, imageUrl: true, visualImageHash: true, ...(gallery ? { imageUrls: true } : {}) },
+    select: { id: true, imageUrl: true, visualImageHash: true, visualDesc: true, ...(gallery ? { imageUrls: true } : {}) },
     orderBy: { updatedAt: "desc" },
     take: 2000,
   });
@@ -276,7 +286,9 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
     const url = String(row.imageUrl);
     const urls = describeViews(url, row.imageUrls);
     const hash = viewsHash(urls);
-    if (row.visualImageHash === hash) continue;
+    // A product once described "none" is described again, once, with the catalogue prompt; a second "none" is kept.
+    const wasNone = /^none\b/i.test(String(row.visualDesc?.type ?? ""));
+    if ((row.visualImageHash === hash && !wasNone) || row.visualImageHash === `${hash}:none`) continue;
     const buf = await fetchImage(url).catch(() => null);
     const part = imagePart(buf, "auto");
     if (!part) { failed++; continue; }
@@ -284,39 +296,149 @@ export async function describeCatalog(tenantId: string, deps: VisualDeps & { lim
     const views: Array<NonNullable<ReturnType<typeof imagePart>>> = [];
     for (const u of urls.slice(1)) { const v = imagePart(await fetchImage(u).catch(() => null), "low"); if (v) views.push(v); }
     spent++;
-    const d = await describeImage(tenantId, part, deps, usage, views).catch(() => null);
+    const d = await describeImage(tenantId, part, deps, usage, views, { catalogue: true }).catch(() => null);
     if (!d) { failed++; continue; }
-    await db.productIndex.update({ where: { id: row.id }, data: { visualDesc: d as any, visualText: descText(d), visualImageHash: hash, visualModel: deps.modelName ?? visualModel(), visualAt: new Date((deps.now ?? Date.now)()) } });
+    const none = /^none\b/i.test(d.type);
+    await db.productIndex.update({ where: { id: row.id }, data: { visualDesc: d as any, visualText: none ? "" : descText(d), visualImageHash: none ? `${hash}:none` : hash, visualModel: deps.modelName ?? visualModel(), visualAt: new Date((deps.now ?? Date.now)()) } });
     described++;
   }
   if (spent) await r.set(key, String(used + spent), "EX", 36 * 60 * 60).catch(() => undefined);
   return { described, failed, capped: spent >= budget && rows.length > described + failed, usage };
 }
 
+// ── The store's own words for kinds and variants (2026-12-14) ─────────────────
+// The lists above know clothes in Hebrew and English. A store selling books, cosmetics or furniture names its kinds and
+// variants in its own words, so they are read from its catalogue: what each product's photo was described as (its type,
+// with the store-language word in brackets: "blazer (בלייזר)"), its title and its categories. The fixed lists are used
+// only when the catalogue says too little (nothing described yet).
+const HEBREW = /^[\u0590-\u05FF]+$/;
+const FINAL: Record<string, string> = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
+/** A Hebrew plural and its singular count as one word (גקטים, גקט; טייצים, טייץ): final letters written plain. */
+export function stem(w: string): string {
+  if (!HEBREW.test(w)) return w;
+  const base = w.length >= 5 && /(ים|ות)$/.test(w) ? w.slice(0, -2) : w;
+  return base.replace(/[ךםןףץ]/g, (c) => FINAL[c]);
+}
+/** A word, and for a Hebrew word with a "the" or "and" prefix (הגקט, וגקטים) the word without it. */
+function forms(w: string): string[] {
+  const out = [stem(w)];
+  if (HEBREW.test(w) && w.length >= 4 && /^[הו]/.test(w)) out.push(stem(w.slice(1)));
+  return out;
+}
+/** A product's kind from its photo: the head of the described type ("clutch bag (תיק קלאץ׳)" -> bag). */
+export function typeHead(type: unknown): string {
+  const latin = words(String(type ?? "").split("(")[0]);
+  return latin.length ? latin[latin.length - 1] : "";
+}
+type VocabRow = { productId: string; title: string; categories?: string[] | null; docText?: string | null; visualDesc?: any };
+/** Words that are the only difference between two titles (בז / שחור), never a number (a model number is another product). */
+export function catalogueVariants(rows: VocabRow[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of rows) for (const w of ownColourWords(r)) out.add(w);
+  const byRest = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const ws = words(r.title);
+    if (ws.length < 3) continue;
+    ws.forEach((w, i) => {
+      if (/\d/.test(w)) return;
+      const rest = [...ws.slice(0, i), "*", ...ws.slice(i + 1)].join(" ");
+      const set = byRest.get(rest) ?? new Set<string>();
+      set.add(w);
+      byRest.set(rest, set);
+    });
+  }
+  for (const set of byRest.values()) if (set.size >= 2) for (const w of set) out.add(w);
+  return out;
+}
+export interface Vocabulary { expand: (ws: Iterable<string>) => Set<string>; kindWords: number; fromCatalogue: boolean }
+/**
+ * Which words name a kind of item in this catalogue, and which kinds go together. A word is a kind word when the
+ * products carrying it (in their title, categories or described type) are of at most three kinds and it appears in
+ * more than one model; a collection name ("Lisse" on leggings, tops and bras) or a category like "new in" is not.
+ * Kind words that share a kind expand to each other, so a customer's "ג'קט" reaches the store's blazers when the
+ * store files blazers under jackets.
+ */
+export function catalogueVocabulary(rows: VocabRow[], variants: Set<string> = catalogueVariants(rows)): Vocabulary {
+  const heads = new Map<string, Map<string, number>>();
+  const models = new Map<string, Set<string>>();
+  const modelOf = new Map<string, string>();
+  for (const [k, ids] of families(rows as any, variants)) for (const id of ids) modelOf.set(id, k);
+  const typeWordsOf = new Set<string>();
+  for (const r of rows) {
+    const head = typeHead(r.visualDesc?.type);
+    if (!head) continue;
+    const own = new Set<string>();
+    for (const w of words(String(r.visualDesc?.type ?? ""))) for (const f of forms(w)) { own.add(f); typeWordsOf.add(f); }
+    for (const w of words(r.title)) for (const f of forms(w)) own.add(f);
+    for (const c of r.categories ?? []) for (const w of words(c)) for (const f of forms(w)) own.add(f);
+    for (const w of own) {
+      if (variants.has(w) || /\d/.test(w)) continue;
+      const m = heads.get(w) ?? new Map<string, number>();
+      m.set(head, (m.get(head) ?? 0) + 1);
+      heads.set(w, m);
+      const ms = models.get(w) ?? new Set<string>();
+      ms.add(modelOf.get(r.productId) ?? r.productId);
+      models.set(w, ms);
+    }
+  }
+  const kindsOf = new Map<string, Set<string>>();
+  for (const [w, m] of heads) {
+    const total = [...m.values()].reduce((a, b) => a + b, 0);
+    const top = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const covered = top.reduce((a, [, n]) => a + n, 0);
+    // The described type's own words always name its kind (a store with one bag still calls it a bag).
+    // A collection name has about one product of each kind; a kind word many of few kinds.
+    if (!typeWordsOf.has(w) && (m.size > 3 || total / m.size < 1.5 || covered < 0.8 * total || (models.get(w)?.size ?? 0) < 2)) continue;
+    // A kind word's kinds: those carrying at least a quarter of its products.
+    kindsOf.set(w, new Set(top.filter(([, n]) => n >= 0.25 * total).map(([h]) => h)));
+  }
+  const wordsOfKind = new Map<string, Set<string>>();
+  for (const [w, ks] of kindsOf) for (const k of ks) { const set = wordsOfKind.get(k) ?? new Set<string>(); set.add(w); wordsOfKind.set(k, set); }
+  const fromCatalogue = kindsOf.size >= 3;
+  const expand = (ws: Iterable<string>): Set<string> => {
+    if (!fromCatalogue) return withKinds(ws);
+    const out = new Set<string>();
+    for (const w of ws) {
+      out.add(w);
+      for (const f of forms(w)) {
+        if (!kindsOf.has(f)) continue;
+        out.add(f);
+        for (const k of kindsOf.get(f) ?? []) for (const x of wordsOfKind.get(k) ?? []) out.add(x);
+      }
+    }
+    return out;
+  };
+  return { expand, kindWords: kindsOf.size, fromCatalogue };
+}
+
 /** The products most like the description and the words around the picture (caption, the customer's text). */
-export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; docText?: string | null; visualText?: string | null; visualDesc?: any; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
+export function rankCandidates(rows: Array<{ productId: string; storeKey: string; title: string; categories?: string[] | null; docText?: string | null; visualText?: string | null; visualDesc?: any; imageUrl?: string | null; permalink?: string | null }>, desc: VisualDesc | null, context: string, max = MAX_CANDIDATES): Candidate[] {
   const seen = new Set(desc ? words(descText(desc)) : []);
-  const typeWords = withKinds(desc ? words(desc.type) : []);
-  const ctx = withKinds(words(context));
+  const variants = catalogueVariants(rows);
+  // Colour words are language, not a kind of store: the common ones always count, with the catalogue's own variants.
+  const isVariant = (w: string) => variants.has(w) || COLOUR_WORDS.has(w);
+  const vocab = catalogueVocabulary(rows, variants);
+  const typeWords = vocab.expand(desc ? words(desc.type) : []);
+  const ctx = vocab.expand(words(context));
   // A model's details are every colour's: what one colour's photo shows (a lace-up back) counts for its siblings too.
-  const fam = families(rows);
+  const fam = families(rows, variants);
   const familyOf = new Map<string, string>();
   for (const [k, ids] of fam) for (const id of ids) familyOf.set(id, k);
   const byId = new Map(rows.map((p) => [p.productId, p]));
   const modelText = new Map<string, Set<string>>();
   for (const [k, ids] of fam) {
     const all = new Set<string>();
-    for (const id of ids) for (const w of words(byId.get(id)?.visualText ?? "")) if (!COLOUR_WORDS.has(w)) all.add(w);
+    for (const id of ids) for (const w of words(byId.get(id)?.visualText ?? "")) if (!isVariant(w)) all.add(w);
     modelText.set(k, all);
   }
   const scored = rows.map((p) => {
-    const title = new Set(words(p.title));
+    const title = new Set(words(p.title).flatMap((w) => [w, ...forms(w)]));
     const body = new Set(words(`${p.docText ?? ""} ${p.visualText ?? ""}`));
     const family = familyOf.get(p.productId);
     const shared = family ? modelText.get(family)! : null;
     let score = 0;
     for (const w of seen) { if (body.has(w) || title.has(w) || shared?.has(w)) score += 1; }
-    const ownType = new Set(words(p.visualText ?? "").slice(0, 4));
+    const ownType = new Set(words(p.visualText ?? "").slice(0, 4).flatMap((w) => [w, ...forms(w)]));
     for (const w of typeWords) { if (title.has(w) || ownType.has(w)) score += 3; }
     for (const w of ctx) { if (title.has(w)) score += 3; }
     return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score, ...(family ? { family } : {}) };
@@ -352,18 +474,32 @@ export function inColourSeen<C extends { productId: string; family?: string }>(p
   return other ?? pick;
 }
 
-const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}) => [
+/**
+ * The details that tell this store's products apart, as its own descriptions name them: the shortlist's most common
+ * detail words (neckline and straps for clothes, a volume letter for books). Examples for the model, never a rule.
+ */
+export function detailExamples(rows: Array<{ visualDesc?: any }>, max = 6): string[] {
+  const count = new Map<string, number>();
+  for (const r of rows) for (const d of Array.isArray(r.visualDesc?.details) ? r.visualDesc.details : []) {
+    const k = String(d).toLowerCase().replace(/\s*\(.*?\)\s*/g, " ").trim();
+    if (k && k.length <= 40) count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  return [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k]) => k);
+}
+
+const COMPARE_PROMPT = (n: number, words: { caption?: string | null; text?: string | null } = {}, examples: string[] = []) => [
   `You match a customer's picture to a store's products. Image Q is the customer's picture. Images C1 to C${n} are product photos from the store, each with its title.`,
   ...(words.text ? [`The customer wrote: "${String(words.text).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   ...(words.caption ? [`The post or story's caption: "${String(words.caption).replace(/\s+/g, " ").slice(0, 300)}"`] : []),
   "Answer ONLY with JSON: { \"pick\": \"C<n>\" or null, \"confidence\": \"high\" | \"medium\" | \"none\", \"alternatives\": [\"C<n>\"], \"reason\": string }",
   "- Ignore what was added on top of the picture: text, stickers, frames, a blurred background, a screenshot's bars.",
-  "- A picture often shows a whole outfit (a top and a bottom). When the customer's words or the caption name the item (\"the pants\", a product name), match that item. When they do not say which item and candidates match different items of the outfit, answer medium with those candidates.",
-  "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (neckline, straps, waistband, length, cut, texture, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
+  "- A picture may show several items together (an outfit, a set, a shelf). When the customer's words or the caption name the item (a kind of item, a product name), match that item. When they do not say which item and candidates match different items in the picture, answer medium with those candidates.",
+  "- high: the item is clearly the same product as one candidate: same type, same colour, AND the telling details (shape, parts, pattern, texture, printed words or numbers, logo) are visible in both and agree. Same type and colour alone is not enough: that is medium.",
+  ...(examples.length ? [`  Details this store's descriptions use for these products, for example: ${examples.join(", ")}.`] : []),
   "- medium: it is very likely one of two or three candidates and you cannot tell which; pick the likeliest and list the others in alternatives.",
   "- none: none of the candidates is the same product. A similar style, a different colour, or the same kind of item from another brand is not the same product.",
   "- Candidates marked with the same model are ONE design in different colours. A store photo often shows one side only (the front or the back): a telling detail seen in any colour's photo belongs to the whole model. When the item matches a model's details, pick that model in the colour you see in Q, even when that colour's photo shows another side. That is a better answer than a different model in the right colour.",
-  "- The customer's word for the kind of item is loose: a jacket may be a blazer or a coat, a shirt may be a top or a blouse.",
+  "- The customer's word for the kind of item is loose: they may name a near kind (the store's own name for it may differ).",
   "- When unsure between high and medium, say medium. When unsure between medium and none, say none.",
   "- reason: one short English sentence naming the detail you relied on.",
 ].join("\n");
@@ -419,7 +555,7 @@ export async function matchProductFromImage(
     // No indexed products: nothing to match, no model call.
     const rows: any[] = await db.productIndex.findMany({
       where: { tenantId, imageUrl: { not: null } },
-      select: { productId: true, storeKey: true, title: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
+      select: { productId: true, storeKey: true, title: true, categories: true, docText: true, visualText: true, visualDesc: true, imageUrl: true, permalink: true },
       take: 5000,
     });
     if (!rows.length) return none("no_catalogue");
@@ -428,7 +564,9 @@ export async function matchProductFromImage(
     const rowsColours = new Map<string, string[] | undefined>(rows.map((p) => [p.productId, Array.isArray(p.visualDesc?.colours) ? p.visualDesc.colours : undefined]));
     const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
     if (!cands.length) return none("no_candidates", desc);
-    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
+    const byPid = new Map(rows.map((p: any) => [p.productId, p]));
+    const examples = detailExamples(cands.map((c) => byPid.get(c.productId) ?? {}));
+    const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context, examples) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
     // The store's photos all at once, from memory when read in the last hour (2026-12-14, test org: one by one, 11 to
     // 14 of them made the match later than the turn waits, every time).
     const got = await Promise.all(cands.map((c) => storePhoto(String(c.imageUrl), fetchImage, !!deps.fetchImage)));
@@ -446,7 +584,7 @@ export async function matchProductFromImage(
       return `${c.title.slice(0, 120)}${sib.length ? ` (the same model in other colours: ${sib.join(", ")})` : ""}`;
     };
     shown.forEach((c, i) => { parts[3 + i * 2] = { type: "text", text: `Image C${i + 1}: ${label(c, shown)}` }; });
-    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context) };
+    if (shown.length !== cands.length) parts[0] = { type: "text", text: COMPARE_PROMPT(shown.length, context, examples) };
     // Two opinions in parallel, the candidates in opposite orders (a pick that follows the order is not trusted).
     const call = deps.model ?? defaultModelCall;
     const reversed = [...shown].reverse();

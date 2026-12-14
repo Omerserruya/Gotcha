@@ -6,7 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@chatcenter/shared", () => ({ prisma: {} }));
 vi.mock("../services/ai.service", () => ({ generateResponse: vi.fn(), getDefaultModel: () => "gpt-6-luna" }));
 vi.mock("../services/product-index.service", () => ({ columnReady: async () => false }));
-import { matchProductFromImage, describeCatalog, rankCandidates, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
+import { matchProductFromImage, describeCatalog, detailExamples, rankCandidates, catalogueVocabulary, catalogueVariants, imageHash, descText, words, withKinds, familyKey, families, ownColourWords, describeViews, viewsHash } from "../services/visual-match.service";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const fetchImage = async () => PNG;
@@ -167,6 +167,59 @@ describe("★ A2 (12-14): words, kinds of item and models", () => {
   });
 });
 
+describe("★ the store's own words for kinds and variants (12-14)", () => {
+  const r = (productId: string, title: string, type: string, categories: string[], colours: string[] = []) => ({ productId, title, categories, visualDesc: { type, colours } });
+  const wear = [
+    r("1", "Lisse טייץ V", "leggings (טייץ)", ["טייצים", "חדש באתר"]),
+    r("2", "Lisse חזיית קולר", "sports bra (חזיית ספורט)", ["חזיות ספורט", "חדש באתר"]),
+    r("3", "Lisse גופיית כיווצים", "tank top (גופייה)", ["גופיות", "חדש באתר"]),
+    r("4", "Oasis טייץ קלאסי", "leggings (טייץ)", ["טייצים", "חדש באתר"]),
+    r("5", "Oasis חזיית משולשים", "sports bra (חזיית ספורט)", ["חזיות ספורט", "חדש באתר"]),
+    r("6", "Oasis ג׳קט", "jacket (ג׳קט)", ["ג׳קטים", "חדש באתר"]),
+    r("7", "בלייזר סלינה בז'", "blazer (בלייזר)", ["בלייזרים", "מעילים וג'קטים"]),
+    r("8", "בלייזר מדיסון שמנת", "blazer (בלייזר)", ["בלייזרים", "מעילים וג'קטים"]),
+    r("9", "ג'קט אלורי בז'", "jacket (ג'קט)", ["ג'קטים", "מעילים וג'קטים"]),
+  ];
+  it("a collection name or a store-wide category is not a kind; a kind word reaches its near kinds through the store's categories", () => {
+    const v = catalogueVocabulary(wear);
+    expect(v.fromCatalogue).toBe(true);
+    const leggings = v.expand(["טייץ"]);
+    expect(leggings.has("leggings")).toBe(true);
+    expect(leggings.has("lisse")).toBe(false);
+    expect(leggings.has("חדש")).toBe(false);
+    // The store files blazers under "מעילים וג'קטים": the customer's ג'קט reaches them.
+    const jacket = v.expand(words("מה הג'קט הזה"));
+    expect(jacket.has("בלייזר")).toBe(true);
+    expect(jacket.has("טייץ")).toBe(false);
+    // A described type reaches the store's word for it, plural or not.
+    expect(v.expand(["blazer"]).has("בלייזר")).toBe(true);
+  });
+  it("a bookshop: its own words, and a model number is another book, never a variant", () => {
+    const books = [
+      r("1", "ספר לימוד לשאלון 803 (3 יח\"ל)", "book (ספר)", ["ספרי מתמטיקה לבגרות"], ["blue"]),
+      r("2", "ספר לימוד לשאלון 805 (4 יח\"ל)", "book (ספר)", ["ספרי מתמטיקה לבגרות"], ["pink"]),
+      r("3", "תנ\"ך לבגרות - ספר הלימוד השלם", "book (ספר)", ["תנ\"ך לבגרות"], ["orange"]),
+      r("4", "קורס אמירנט - מסלול חודש", "screenshot (צילום מסך)", ["אמירנט"], ["white"]),
+      r("5", "קורס אמירנט - מסלול חודשיים", "screenshot (צילום מסך)", ["אמירנט"], ["white"]),
+      r("6", "פתרונות וידאו שאלון 801", "screenshot (צילום מסך)", ["ספרים ופתרונות דיגיטליים"], ["white"]),
+    ];
+    const variants = catalogueVariants(books);
+    expect(variants.has("803")).toBe(false);
+    expect(variants.has("חודש")).toBe(true);
+    const v = catalogueVocabulary(books, variants);
+    expect(v.expand(["book"]).has("ספר")).toBe(true);
+    expect(v.expand(["ספרים"]).has("book")).toBe(true);
+    expect(v.expand(["book"]).has("קורס")).toBe(false);
+    // A fashion word means nothing here.
+    expect([...v.expand(["jacket"])]).toEqual(["jacket"]);
+  });
+  it("a catalogue not yet described falls back to the fixed list", () => {
+    const v = catalogueVocabulary([{ productId: "1", title: "בלייזר סלינה" }, { productId: "2", title: "ג'קט אלורי" }]);
+    expect(v.fromCatalogue).toBe(false);
+    expect(v.expand(["גקט"]).has("בלייזר")).toBe(true);
+  });
+});
+
 describe("★ A2 (12-14): described from the gallery too", () => {
   it("the main photo and the gallery's first two; the old hash when there is no gallery", () => {
     expect(describeViews("https://s/a.jpg", ["https://s/a.jpg", "https://s/b.jpg", "http://s/c.jpg", "https://s/d.jpg", "https://s/e.jpg"])).toEqual(["https://s/a.jpg", "https://s/b.jpg", "https://s/d.jpg"]);
@@ -203,7 +256,39 @@ describe("rankCandidates", () => {
   });
 });
 
+describe("★ the compare prompt's detail examples come from the store (12-14)", () => {
+  it("the shortlist's own most common details, never a fixed clothing list", () => {
+    const books = [{ visualDesc: { details: ["volume letter (כרך)", "exam number", "number pattern"] } }, { visualDesc: { details: ["exam number", "author line"] } }, {}];
+    const ex = detailExamples(books);
+    expect(ex[0]).toBe("exam number");
+    expect(ex).toContain("volume letter");
+    expect(ex.join(" ")).not.toMatch(/neckline|straps/);
+    expect(detailExamples([])).toEqual([]);
+  });
+});
+
 describe("describeCatalog", () => {
+  it("★ a store photo is always something for sale: a product once described none is retried once, then left", async () => {
+    const u = "https://shop.example/course.jpg";
+    const rows = [
+      { id: "old-none", imageUrl: u, visualImageHash: imageHash(u), visualDesc: { type: "none" } },
+      { id: "kept-none", imageUrl: u, visualImageHash: `${imageHash(u)}:none`, visualDesc: { type: "none" } },
+      { id: "fine", imageUrl: u, visualImageHash: imageHash(u), visualDesc: { type: "dress" } },
+    ];
+    const update = vi.fn(async () => ({}));
+    const prompts: string[] = [];
+    const model = vi.fn(async ({ messages }: any) => { prompts.push(messages[0].content[0].text); return { content: desc("course screenshot (צילום מסך של קורס)", ["white (לבן)"]), inputTokens: 900, outputTokens: 80 }; });
+    const out = await describeCatalog("T1", { db: { productIndex: { findMany: async () => rows, update } }, model, fetchImage, redis: redis(), now: () => Date.parse("2026-12-14T10:00:00Z") });
+    expect(out.described).toBe(1);
+    expect(update.mock.calls.map((c: any) => c[0].where.id)).toEqual(["old-none"]);
+    expect(prompts[0]).toContain("never answer type \"none\"");
+    expect((update.mock.calls[0] as any)[0].data).toMatchObject({ visualImageHash: imageHash(u), visualText: expect.stringContaining("course screenshot") });
+    // Still none on the retry: marked, so the hourly job does not spend on it again.
+    const update2 = vi.fn(async () => ({}));
+    const none = vi.fn(async () => ({ content: desc("none", []), inputTokens: 900, outputTokens: 20 }));
+    await describeCatalog("T1", { db: { productIndex: { findMany: async () => [rows[0]], update: update2 } }, model: none, fetchImage, redis: redis(), now: () => Date.parse("2026-12-14T10:00:00Z") });
+    expect((update2.mock.calls[0] as any)[0].data).toMatchObject({ visualImageHash: `${imageHash(u)}:none`, visualText: "" });
+  });
   it("★ describes only new or changed images, within the day's cap", async () => {
     const rows = [
       { id: "a", imageUrl: "https://shop.example/a.jpg", visualImageHash: imageHash("https://shop.example/a.jpg") },
