@@ -37,7 +37,7 @@ import { offerCrossSellAfterCart } from "../services/woo-chat-turn.service";
 import { similarForWebchat, similarResponse } from "../services/similar-items.service";
 import { recordCartAdd, recordCartFailure, wooLinePrice } from "../services/commerce-measure/cart";
 import { tagLinkForConversation } from "../services/commerce-measure/egress";
-import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin } from "../services/webchat-draft.service";
+import { mintWebchatDraft, draftChannelAccount, createDraftConversation, visitorNameFromOrigin, rememberDraftName, draftName } from "../services/webchat-draft.service";
 
 const router = Router();
 
@@ -362,9 +362,11 @@ async function visitorConversationOrCreate(conversationId: string, token: unknow
   if (found) return found;
   const channelAccountId = draftChannelAccount(conversationId, token);
   if (!channelAccountId) return null;
+  // The name the visitor gave at /init (sanitized there), else none.
+  const given = await draftName(conversationId);
   const made = await withCrossTenantAccess(() => createDraftConversation(prisma, {
     id: conversationId, token: String(token), channelAccountId,
-    customerName: visitorNameFromOrigin(req.get("origin")),
+    customerName: given ?? visitorNameFromOrigin(req.get("origin")),
   }));
   return made ? visitorConversation(conversationId, token) : null;
 }
@@ -820,6 +822,7 @@ router.post("/init", initLimiter, async (req: Request, res: Response) => {
     // by the visitor's first message under this same id (webchat-draft).
     const draft = conversation ? null : mintWebchatDraft(channelAccount.id);
     if (draft) {
+      await rememberDraftName(draft.id, sanitizeVisitorName(visitorName) || null);
       res.json({ data: { sessionId: draft.id, visitorId: finalVisitorId, sessionToken: draft.token, isHandedOver: false } });
       return;
     }
