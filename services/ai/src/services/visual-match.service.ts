@@ -100,6 +100,23 @@ async function defaultFetchImage(url: string): Promise<Buffer | null> {
   return r?.ok && r.buffer && !r.tooLarge ? r.buffer : null;
 }
 
+// Store photos read in the last hour, by URL (a changed photo gets a new URL): at most 300, the oldest dropped first.
+const PHOTO_TTL_MS = 60 * 60_000;
+const PHOTO_MAX = 300;
+const photoCache = new Map<string, { at: number; buf: Buffer }>();
+/** A store photo's bytes, from memory when fresh. A test's own fetcher is never cached. */
+export async function storePhoto(url: string, fetchImage: (u: string) => Promise<Buffer | null>, testFetch = false): Promise<Buffer | null> {
+  if (testFetch) return fetchImage(url).catch(() => null);
+  const hit = photoCache.get(url);
+  if (hit && Date.now() - hit.at < PHOTO_TTL_MS) return hit.buf;
+  const buf = await fetchImage(url).catch(() => null);
+  if (buf) {
+    if (photoCache.size >= PHOTO_MAX) photoCache.delete(photoCache.keys().next().value as string);
+    photoCache.set(url, { at: Date.now(), buf });
+  }
+  return buf;
+}
+
 /** Bytes as an image part the model reads, or null when they are not a readable image. */
 export function imagePart(buf: Buffer | null, detail: "low" | "auto"): { type: "image_url"; image_url: { url: string; detail: "low" | "auto" } } | null {
   if (!buf?.length) return null;
@@ -305,19 +322,23 @@ export function rankCandidates(rows: Array<{ productId: string; storeKey: string
     return { productId: p.productId, storeKey: p.storeKey, title: p.title, imageUrl: p.imageUrl ?? null, permalink: p.permalink ?? null, score, ...(family ? { family } : {}) };
   });
   const ranked = scored.filter((c) => c.score > 0 && c.imageUrl).sort((a, b) => b.score - a.score);
-  const top = ranked.slice(0, max);
-  // A shortlisted model's other colours come along (at most 4 more), so the model sees every side the store photographed.
-  const have = new Set(top.map((c) => c.productId));
-  const extra: Candidate[] = [];
-  for (const c of top) {
-    if (!c.family) continue;
-    for (const id of fam.get(c.family) ?? []) {
-      if (have.has(id) || extra.length >= 4) continue;
+  // A shortlisted model's other colours come right after it, in place of weaker candidates (never more than max in
+  // all: every photo more makes the comparison slower, and a live turn waits for it), so the model sees every side
+  // the store photographed.
+  const out: Candidate[] = [];
+  const have = new Set<string>();
+  for (const c of ranked) {
+    if (out.length >= max) break;
+    if (have.has(c.productId)) continue;
+    out.push(c); have.add(c.productId);
+    for (const id of c.family ? fam.get(c.family) ?? [] : []) {
+      if (out.length >= max) break;
+      if (have.has(id)) continue;
       const s = scored.find((x) => x.productId === id);
-      if (s?.imageUrl) { extra.push(s); have.add(id); }
+      if (s?.imageUrl) { out.push(s); have.add(id); }
     }
   }
-  return [...top, ...extra];
+  return out;
 }
 
 /**
@@ -408,13 +429,16 @@ export async function matchProductFromImage(
     const cands = rankCandidates(rows, desc, `${context.caption ?? ""} ${context.text ?? ""}`);
     if (!cands.length) return none("no_candidates", desc);
     const parts: any[] = [{ type: "text", text: COMPARE_PROMPT(cands.length, context) }, { type: "text", text: "Image Q (the customer's picture):" }, q];
+    // The store's photos all at once, from memory when read in the last hour (2026-12-14, test org: one by one, 11 to
+    // 14 of them made the match later than the turn waits, every time).
+    const got = await Promise.all(cands.map((c) => storePhoto(String(c.imageUrl), fetchImage, !!deps.fetchImage)));
     const shown: Candidate[] = [];
-    for (const c of cands) {
-      const p = imagePart(await fetchImage(String(c.imageUrl)).catch(() => null), "low");
-      if (!p) continue;
+    cands.forEach((c, i) => {
+      const p = imagePart(got[i], "low");
+      if (!p) return;
       shown.push(c);
       parts.push({ type: "text", text: `Image C${shown.length}: ${c.title.slice(0, 120)}` }, p);
-    }
+    });
     if (!shown.length) return none("candidate_images_unreadable", desc, cands.length);
     // The same model's colours named on each label (in each order's own numbering).
     const label = (c: Candidate, order: Candidate[]) => {
