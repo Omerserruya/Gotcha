@@ -57,6 +57,7 @@ import { keywordCues, embeddingCues, smallTalk, taskType, KNOWLEDGE_CUE, type Cu
 import { prefetch, itemsOf, withVariations, variableProductId, compactProduct, FOCUS_VARIATIONS_MAX, NAMED_MAX, type PrefetchDeps } from "./prefetch";
 import { buildV3Prefix, buildV3MicroPrefix, prefixHash, renderTurnContext, renderOwnerFirst, ownerFirstOn, v3RespondTool, cardIdsOn, V3_PROMPT_VERSION } from "./prompt";
 import { turnImages, isImageRow, MAX_TURN_IMAGES, type TurnMediaRow, type TurnImages } from "./images";
+import type { MatchedProduct } from "./visual-note";
 import { pictureToMatch, matchTurnPicture, waitForMatch, visualNote, visualMatchOn, matchClock, PHOTO_FOLLOW_UP_ROWS, LATE_PICTURE_NOTE, type VisualDeps } from "./visual-note";
 import { continueOnWhatsapp, continueAvailability, readWhatsappContinue, websiteChatConfig, type ContinueResult } from "../../whatsapp-continue.service";
 import { orderVerifyGate, type OrderGate, type OrderGateDeps } from "./order-verify-gate";
@@ -542,6 +543,8 @@ export const V3_CATALOGUE_READ_MS = 1500;
 export const V3_STORE_NAMES_MS = 700;
 /** The read of the product a picture matched (below, "the product in her picture"); its own bound. */
 export const V3_MATCH_READ_MS = 2500;
+/** A medium picture match shows at most this many of its products. */
+export const MEDIUM_CARDS_MAX = 3;
 /** Each connected store's read of ONE product by its id: the tool and its id argument. A store not listed reads nothing. */
 export const PRODUCT_BY_ID: Record<string, { tool: string; arg: string }> = {
   woocommerce: { tool: "woocommerce.get_product", arg: "product_id" },
@@ -3000,6 +3003,19 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
   // The product cards (cards.ts), as v2 sends them: only for an answer on a channel that shows cards, after the last
   // gate, beside the state write. The reply text is not changed by them. The pick comes first: the products it finds
   // in the reply are in play too (below).
+  // A picture that matched two or three store products (medium): the answer asks which one, so it shows them, by name
+  // and as cards (Supervisor 12-14, test org out-2557: the medium note listed both, the reply was a bare "לאיזה מהם
+  // התכוונת?", no names and no card). Not named in the reply: their titles are added as a list, no new wording; their
+  // cards join the pick below.
+  const mediumPicks: MatchedProduct[] = matched?.confidence === "medium" ? matched.products.filter((p) => p?.productId && p.title).slice(0, MEDIUM_CARDS_MAX) : [];
+  if (mediumPicks.length && reply && !handoff && !skipModel && router === "main") {
+    const pool = mediumPicks.map((p) => ({ ref: String(p.productId), title: p.title }));
+    if (!namedInReply(reply, pool).length) {
+      reply = `${reply.trim()}\n${mediumPicks.map((p) => `• ${p.title}`).join("\n")}`;
+      out = out ? { ...out, reply } : out;
+      (trace as any).mediumNamesAdded = mediumPicks.map((p) => p.productId);
+    }
+  }
   let cardPick: { pool: number; catalogue: number | null; catalogueRead: boolean; named: string[]; ids: string[]; focusKept?: boolean } | null = null;
   // The tail between verify and save, measured (Supervisor 12-14: 3.5-5 s there on every turn): post_gates_ms is the
   // gates after verify; the rest are the card pick, its parts, and the state write beside the cards.
@@ -3033,6 +3049,11 @@ async function turn(input: V3TurnInput, d: V3Deps, lane: StateLane): Promise<V3T
     const tPick = d.now();
     const pick = pickCards({ reply, shown: pf.shown, claims: out?.claims ?? [], sources, hosts, catalogue, focus: pf.focus ?? null, incoming, earlier: inboundAll.slice(-5).filter((m) => String(m ?? "").trim() !== String(incoming ?? "").trim()), anchor: complementTurn ? anchor : null });
     stageMs.post_pick_ms = d.now() - tPick;
+    // The medium picture's products are carded first, whatever the reply's words matched (at most MEDIUM_CARDS_MAX).
+    if (mediumPicks.length) {
+      const ids = new Set(mediumPicks.map((p) => String(p.productId)));
+      pick.refs = [...mediumPicks.map((p) => ({ productId: String(p.productId) })), ...pick.refs.filter((r) => !r.productId || !ids.has(r.productId))].slice(0, Math.max(MEDIUM_CARDS_MAX, pick.refs.length));
+    }
     if (complementTurn && anchor) {
       const c = complementRefs(pick.refs, anchor, [...pf.shown, ...(catalogue ?? [])]);
       if (c.dropped.length) { pick.refs = c.refs; (trace as any).complementDropped = c.dropped; }
