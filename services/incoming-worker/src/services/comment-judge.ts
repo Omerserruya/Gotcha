@@ -36,6 +36,13 @@ export interface JudgeDecision {
   proposedOnly: boolean;
   intents: string[];
   policy?: string[];
+  /** What a later approval needs to act (phase 2): the comment and where it came from. */
+  source: { channel: string; channelAccountId: string; comment: JudgeComment & { fromUsername?: string; postPermalink?: string } };
+  /** Approval (phase 2): who and when, set when a person approved or rejected the proposal. */
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
 }
 
 export interface JudgeComment { commentId: string; postId: string; text: string; fromUserId: string; timestamp?: string }
@@ -86,7 +93,7 @@ async function askModel(tenantId: string, body: Record<string, unknown>, deps: J
 
 /** The decision for one comment. Never throws. */
 export async function decideComment(
-  args: { tenantId: string; channelAccountId: string; accountExternalId: string; comment: JudgeComment; postCaption: string | null; node: { data?: any } },
+  args: { tenantId: string; channel?: string; channelAccountId: string; accountExternalId: string; comment: JudgeComment & { fromUsername?: string; postPermalink?: string }; postCaption: string | null; node: { data?: any } },
   deps: JudgeDeps = {},
 ): Promise<JudgeDecision> {
   const data = args.node.data ?? {};
@@ -94,7 +101,12 @@ export async function decideComment(
   const noPricesInPublic = data.noPricesInPublic !== false;
   const now = (deps.now ?? Date.now)();
   const intents = intentsOf(args.comment.text);
-  const done = (d: Omit<JudgeDecision, "mode" | "proposedOnly" | "intents">): JudgeDecision => ({ ...d, mode, intents, proposedOnly: mode === "watch" || d.outcome === "hide" });
+  const c = args.comment;
+  const source = {
+    channel: String(args.channel ?? ""), channelAccountId: args.channelAccountId,
+    comment: { commentId: c.commentId, postId: c.postId, text: c.text, fromUserId: c.fromUserId, ...(c.fromUsername ? { fromUsername: c.fromUsername } : {}), ...(c.postPermalink ? { postPermalink: c.postPermalink } : {}), ...(c.timestamp ? { timestamp: c.timestamp } : {}) },
+  };
+  const done = (d: Omit<JudgeDecision, "mode" | "proposedOnly" | "intents" | "source">): JudgeDecision => ({ ...d, mode, intents, proposedOnly: mode === "watch" || d.outcome === "hide", source });
 
   if (args.comment.fromUserId && args.comment.fromUserId === args.accountExternalId) {
     return done({ outcome: "none", publicText: null, dmText: null, decidedBy: "own_comment", reason: "our own comment" });
@@ -104,7 +116,7 @@ export async function decideComment(
     const f = await facts(args.tenantId, args.channelAccountId, args.comment, db);
     const rule = firstRule(data.rules, { text: args.comment.text, postId: args.comment.postId, knownCustomer: f.knownCustomer, openDm: f.openDm, hour: hourIn(now, deps.timeZone ?? data.timeZone ?? "Asia/Jerusalem") });
 
-    let d: Omit<JudgeDecision, "mode" | "proposedOnly" | "intents">;
+    let d: Omit<JudgeDecision, "mode" | "proposedOnly" | "intents" | "source">;
     if (rule?.action === "person" || (rule?.outcome && ["none", "hide", "person"].includes(rule.outcome))) {
       d = { outcome: rule.action === "person" ? "person" : rule.outcome!, publicText: null, dmText: null, decidedBy: "rule", ruleId: rule.ruleId, reason: "rule" };
     } else if (rule?.action === "dm_to_ai") {

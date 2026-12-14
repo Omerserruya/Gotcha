@@ -20,6 +20,7 @@ const H = vi.hoisted(() => ({
   seq: 0,
   // Permissions the viewer does NOT hold (the gate answers 403 for them).
   lacking: new Set<string>(),
+  queued: [] as any[],
 }));
 
 function m(row: any, where: any): boolean {
@@ -35,6 +36,7 @@ function m(row: any, where: any): boolean {
       if ("in" in v) return v.in.includes(row[k]);
       if ("not" in v) return v.not === null ? row[k] != null : row[k] !== v.not;
       if ("gte" in v) return row[k] >= v.gte;
+      if ("path" in v) return (row[k] ?? {})[v.path[0]] === v.equals;
       return true;
     }
     return (row[k] ?? null) === v;
@@ -102,6 +104,8 @@ vi.mock("@chatcenter/shared", async () => {
     resolveTenant: (req: any, _r: any, n: any) => { req.tenantId = H.tenant; n(); },
     requirePermissionOrRole: (perm: string) => (_q: any, res: any, n: any) =>
       H.lacking.has(perm) ? res.status(403).json({ error: "Permission denied", code: "PERMISSION_DENIED", permissions: [perm] }) : n(),
+    requireRole: (...roles: string[]) => (req: any, res: any, n: any) => (roles.includes(req.user?.role) ? n() : res.status(403).json({ error: "Insufficient permissions" })),
+    incomingMessageQueue: { add: async (name: string, data: any, opts: any) => { if (!H.queued.some((q) => q.opts.jobId === opts.jobId)) H.queued.push({ name, data, opts }); } },
     requireEntitlement: () => pass,
     requireCapacity: () => pass,
     validate: () => pass,
@@ -1031,5 +1035,36 @@ describe("★ buttons: a branch per button and URL buttons (Omer A5, A7, 2026-12
   it("Instagram: up to three, mixed; a channel without link buttons, and a reply to a comment, refused", () => {
     expect(codes(ig, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }, { id: "v", type: "url", title: "Two", url: "https://b.co" }, { id: "a", title: "A" }]))).toEqual([]);
     expect(codes({ type: "message_received", config: { channels: ["WEBCHAT"] } }, graph([{ id: "u", type: "url", title: "Site", url: "https://a.co" }])).map((c) => c[0])).toContain("url_buttons_not_supported");
+  });
+});
+
+
+describe("★ a comment judge proposal: approve or reject (P4 phase 2)", () => {
+  const proposed = (o: any = {}) => ({ id: "s1", tenantId: "T", runId: "r1", nodeId: "j", nodeType: "ai_comment_judge", status: "ok", branch: "public_dm", output: { action: "proposed", outcome: "public_dm", publicText: "שלחתי הודעה", dmText: "היי", ...o } });
+  const url = "/api/automations/runs/r1/steps/j/judge";
+  beforeEach(() => { H.queued = []; H.viewer = { userId: "admin1", role: "ADMIN", departmentId: undefined }; H.db.automationRunStep = [proposed()]; });
+
+  it("approve only enqueues, with one job per step (a double click is one job)", async () => {
+    expect((await request(app).post(url).send({ action: "approve" })).status).toBe(202);
+    await request(app).post(url).send({ action: "approve" });
+    expect(H.queued).toEqual([{ name: "comment-judge-approve", data: { tenantId: "T", runId: "r1", nodeId: "j", by: "admin1" }, opts: expect.objectContaining({ jobId: "approve:r1:j", attempts: 1 }) }]);
+    expect(H.db.automationRunStep![0].output.action).toBe("proposed");
+  });
+  it("reject records who and when, nothing is queued; a second answer is refused", async () => {
+    const r = await request(app).post(url).send({ action: "reject" });
+    expect(r.status).toBe(200);
+    expect(H.db.automationRunStep![0].output).toMatchObject({ action: "rejected", rejectedBy: "admin1" });
+    expect(H.queued).toEqual([]);
+    expect((await request(app).post(url).send({ action: "approve" })).body).toMatchObject({ error: "not_proposed", action: "rejected" });
+  });
+  it("only an owner or admin; only a proposed judge step of this tenant; a real action", async () => {
+    H.viewer = { userId: "agent1", role: "AGENT", departmentId: undefined };
+    expect((await request(app).post(url).send({ action: "approve" })).status).toBe(403);
+    H.viewer = { userId: "o1", role: "OWNER", departmentId: undefined };
+    expect((await request(app).post(url).send({ action: "maybe" })).status).toBe(400);
+    expect((await request(app).post("/api/automations/runs/r1/steps/other/judge").send({ action: "approve" })).status).toBe(404);
+    H.db.automationRunStep = [{ ...proposed(), tenantId: "OTHER" }];
+    expect((await request(app).post(url).send({ action: "approve" })).status).toBe(404);
+    expect(H.queued).toEqual([]);
   });
 });

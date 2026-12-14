@@ -130,7 +130,7 @@ vi.mock("@chatcenter/shared", () => ({
   safeFetch: vi.fn(),
 }));
 
-import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes } from "../services/comment-trigger.service";
+import { processCommentTrigger, COMMENT_BRIDGE_WAIT_MAX_MS, templateCard, templateShapes, resumeJudgedComment } from "../services/comment-trigger.service";
 import { generateOneShotReply } from "../services/ai-bot.service";
 import { automationsForInbound, triggerMatches } from "../services/automation-runner.service";
 
@@ -603,5 +603,62 @@ describe("★ AI decides on the comment (P4, 2026-12-14)", () => {
     await processCommentTrigger(job({ fromUserId: "ig-biz" }));
     expect(calls).toEqual([]);
     expect(steps()[0]).toMatchObject({ branch: "none", output: { decidedBy: "own_comment" } });
+  });
+});
+
+
+describe("★ approving a watched proposal (P4 phase 2)", () => {
+  const flow = (nodes: any[] = [], edges: any[] = []) => ({
+    id: "f_judge", tenantId: T, isActive: true, triggerType: "comment_received", triggerConfig: {}, activatedAt: new Date(1000),
+    nodes: [trig, { id: "j", type: "ai_comment_judge", data: {} }, ...nodes],
+    edges: [e("t", "j"), ...edges],
+  });
+  const both = [{ id: "pub", type: "send_comment_reply", data: { mode: "text", replyIn: "both", text: "{{judge.publicText}}", dmText: "{{judge.dmText}}" } }];
+  const says = (o: any) => vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => o }) as any));
+  const step = () => H.db.automationRunStep!.find((x: any) => x.nodeId === "j");
+  const runId = () => H.db.automationRun![0].id;
+  beforeEach(() => { H.db.flowCanvas = []; H.db.chatbotFlow = [flow(both, [e("j", "pub", "public_dm")])]; says({ outcome: "public_dm", publicText: "שלחתי לך הודעה", dmText: "היי, אשמח לעזור", reason: "price" }); });
+
+  it("approved: the stored texts go out once, the step says who approved; a second approval does nothing", async () => {
+    await processCommentTrigger(job());
+    expect(H.sent).toEqual([]);
+    expect(step().output.source.comment).toMatchObject({ commentId: "cm1", postId: "post1", fromUserId: "ig-dana" });
+    // The model is not asked again: its decision is what was approved.
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("must not be called"); }));
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "admin1" })).toBe("approved");
+    expect(H.sent.map((x) => [x.kind, x.body])).toEqual([["comment_reply", "שלחתי לך הודעה"], ["private_reply", "היי, אשמח לעזור"]]);
+    expect(step()).toMatchObject({ status: "ok", output: { action: "approved", approvedBy: "admin1" } });
+    expect(H.db.automationRunStep!.filter((x: any) => x.nodeId === "pub")).toHaveLength(1);
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "admin1" })).toBe("not_proposed");
+    expect(H.sent).toHaveLength(2);
+  });
+
+  it("re-checked at approval: older than 7 days, or a private reply already sent: nothing goes out", async () => {
+    await processCommentTrigger(job({ timestamp: new Date(Date.now() - 8 * 24 * 3600_000).toISOString() }));
+    // The judge itself already moved an old comment's public_dm to public; force the stored outcome back to test the re-check.
+    Object.assign(step().output, { outcome: "public_dm", dmText: "היי" });
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("too_old");
+    expect(step()).toMatchObject({ status: "failed", output: { action: "approve_too_old" } });
+
+    H.db.automationRun = []; H.db.automationRunStep = []; H.sent = [];
+    await processCommentTrigger(job({ commentId: "cm2" }));
+    H.db.automationRun![0].conversationId = "conv-dm";
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("already_dm");
+    expect(H.sent).toEqual([]);
+  });
+
+  it("hide approved: recorded, nothing hidden or sent; Meta refusing the send: failed, not retried", async () => {
+    says({ outcome: "hide", publicText: null, dmText: null, reason: "spam" });
+    await processCommentTrigger(job());
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("approved");
+    expect(H.sent).toEqual([]);
+
+    H.db.automationRun = []; H.db.automationRunStep = [];
+    H.db.chatbotFlow = [flow([{ id: "dm", type: "send_message_text", data: { text: "{{judge.dmText}}" } }], [e("j", "dm", "dm")])];
+    says({ outcome: "dm", publicText: null, dmText: "היי", reason: "r" });
+    await processCommentTrigger(job({ commentId: "cm3" }));
+    H.failPrivateReply = true;
+    expect(await resumeJudgedComment({ tenantId: T, runId: runId(), nodeId: "j", by: "a" })).toBe("send_failed");
+    expect(step()).toMatchObject({ status: "failed", output: { action: "approve_send_failed" } });
   });
 });

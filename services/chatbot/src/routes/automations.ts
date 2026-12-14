@@ -14,7 +14,7 @@ import { isSetupRoute, SETUP_ORIGIN, ROUTING_TRIGGER } from "@chatcenter/shared"
 import { workflowsTowardLimit } from "../lib/workflow-limit";
 import {
   prisma, authenticate, resolveTenant, requirePermissionOrRole, requireEntitlement, requireCapacity,
-  visibilityClause, viewerOf,
+  visibilityClause, viewerOf, requireRole, incomingMessageQueue,
 } from "@chatcenter/shared";
 import {
   AutomationInputError, handoverIssues, normalizeTrigger, triggerTakesAccount, validateAutomation, catalogFor, pathOf, pathChannelOf, beforeFirstWait, waitsForReply, cartPlanOf, type Via,
@@ -308,6 +308,36 @@ router.get("/runs/:runId", CAN_READ, async (req: Request, res: Response) => {
     const [shown] = await presentRuns(req.tenantId!, [run]);
     res.json({ data: { ...shown, steps: (run as any).steps.map((s: any) => ({ nodeId: s.nodeId, nodeType: s.nodeType, status: s.status, branch: s.branch, output: s.output, at: s.at })) } });
   } catch (err) { fail(res, err, "read the run"); }
+});
+
+// ── A comment judge proposal: approve or reject (P4 phase 2, Backend-Team agreed 12-14) ───────────────────
+// Watch mode logs "AI decides on the comment" as a proposal. Reject is a record only. Approve only ENQUEUES: the
+// incoming worker re-checks at approval time (still proposed, Meta's 7-day window, no private reply yet) and acts.
+// jobId approve:<run>:<node>, so a double click is one job. OWNER or ADMIN only.
+router.post("/runs/:runId/steps/:nodeId/judge", requireRole("OWNER", "ADMIN"), async (req: Request, res: Response) => {
+  try {
+    const action = String(req.body?.action ?? "");
+    if (action !== "approve" && action !== "reject") { res.status(400).json({ error: "action must be approve or reject" }); return; }
+    const runId = String(req.params.runId), nodeId = String(req.params.nodeId), tenantId = req.tenantId!;
+    const step: any = await prisma.automationRunStep.findFirst({ where: { tenantId, runId, nodeId, nodeType: "ai_comment_judge" } });
+    if (!step) { res.status(404).json({ error: "Step not found" }); return; }
+    const out = (step.output ?? {}) as Record<string, unknown>;
+    if (out.action !== "proposed") { res.status(409).json({ error: "not_proposed", action: out.action ?? null }); return; }
+    const by = (req as any).user?.userId ?? null;
+    if (action === "reject") {
+      const r = await prisma.automationRunStep.updateMany({
+        where: { id: step.id, tenantId, output: { path: ["action"], equals: "proposed" } } as any,
+        data: { output: { ...out, action: "rejected", rejectedBy: by, rejectedAt: new Date().toISOString() } as any },
+      });
+      if (!r.count) { res.status(409).json({ error: "not_proposed" }); return; }
+      res.json({ data: { action: "rejected" } });
+      return;
+    }
+    await incomingMessageQueue.add("comment-judge-approve", { tenantId, runId, nodeId, by }, {
+      jobId: `approve:${runId}:${nodeId}`, attempts: 1, removeOnComplete: { count: 200 }, removeOnFail: { count: 200 },
+    });
+    res.status(202).json({ data: { action: "approving" } });
+  } catch (err) { fail(res, err, "act on the proposal"); }
 });
 
 // ── One automation ─────────────────────────────────────────────────────────
