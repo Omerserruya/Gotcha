@@ -211,3 +211,45 @@ export function transcriptOf(message: Pick<InboxMessage, 'metadata'>): string | 
   const text = message.metadata?.transcript?.text?.trim();
   return text ? text : null;
 }
+
+/** The Instagram story, post or reel a message is about; null on every other message. */
+export function igContextOf(
+  message: Pick<InboxMessage, 'metadata'>,
+): NonNullable<NonNullable<InboxMessage['metadata']>['igContext']> | null {
+  return message.metadata?.igContext ?? null;
+}
+
+/**
+ * The row's own file IS the story's or post's picture (Instagram-Team: an image
+ * story, mention or shared post keeps it in `mediaUrl` for the AI). The card
+ * draws it; a second photo under it would be the same picture twice.
+ */
+export function isIgContextFile(message: Pick<InboxMessage, 'metadata' | 'mediaUrl'>): boolean {
+  const ig = igContextOf(message);
+  return !!ig?.mediaUrl && !!message.mediaUrl && message.mediaUrl === ig.mediaUrl;
+}
+
+/** `[Shared post: "caption"]`: the adapter's words for the AI, which the card says instead. */
+export function isIgShareFiller(message: Pick<InboxMessage, 'metadata' | 'body'>): boolean {
+  return (
+    igContextOf(message) !== null && /^\[Shared (post|reel)\b[\s\S]*\]$/i.test(message.body.trim())
+  );
+}
+
+/**
+ * A permalink we open: https on instagram.com or a subdomain of it, never
+ * anything else the payload might carry.
+ */
+export function instagramLink(permalink: string | null | undefined): string | null {
+  if (!permalink) return null;
+  try {
+    const url = new URL(permalink);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' &&
+      (host === 'instagram.com' || host.endsWith('.instagram.com'))
+      ? url.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}

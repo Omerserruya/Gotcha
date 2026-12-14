@@ -131,6 +131,16 @@
     "deletedEarlier": {
       "theirs": "They deleted an earlier message",
       "ours": "You deleted an earlier message"
+    },
+    "ig": {
+      "kind": {
+        "story_reply": "Reply to your story",
+        "story_mention": "Mentioned you in a story",
+        "post_share": "Shared a post",
+        "reel_share": "Shared a reel"
+      },
+      "expired": "No longer on Instagram",
+      "open": "Open on Instagram"
     }
   },
   "queue": {

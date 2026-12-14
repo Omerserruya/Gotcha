@@ -948,6 +948,27 @@ export const messageSchema = z.object({
         .object({ text: z.string().nullish().catch(null) })
         .optional()
         .catch(undefined),
+      /**
+       * The Instagram story, post or reel a message is about (Instagram-Team,
+       * 14.12): a reply to the business's story, a mention in the customer's,
+       * a shared post or reel. On the thread read and on `message:new`.
+       * `mediaUrl` is our own uploads copy - for an image it is ALSO the row's
+       * `mediaUrl`, so the AI sees it; `expired` when Instagram no longer has
+       * it. An unknown `kind` drops the whole thing: the message is then drawn
+       * as it always was, never as a card that names nothing.
+       */
+      igContext: z
+        .object({
+          kind: z.enum(['story_reply', 'story_mention', 'post_share', 'reel_share']),
+          mediaId: z.string().nullish().catch(null),
+          mediaType: z.enum(['image', 'video']).catch('image'),
+          mediaUrl: z.string().nullish().catch(null),
+          permalink: z.string().nullish().catch(null),
+          caption: z.string().nullish().catch(null),
+          expired: z.boolean().nullish().catch(null),
+        })
+        .optional()
+        .catch(undefined),
       /** The attachment could not be fetched (WhatsApp media expires) - said, never blank. */
       mediaError: z.string().optional().catch(undefined),
       /**
