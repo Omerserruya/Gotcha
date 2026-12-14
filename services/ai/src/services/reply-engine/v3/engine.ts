@@ -602,7 +602,9 @@ const NO_MATCH = /(?<![\u0590-\u05FF])(?:לא\s+(?:נמצא|מצאנו|מצאת�
 /** Each v3 outbound text: en and em dashes and the non-breaking hyphen become "-" (Omer: no long dashes ever). */
 // A dash between words reads as a pause: a comma (2026-12-01, Smoovee replay: "לא צריך לפתוח את האריזה - אפשר לשלוח").
 // A range between numbers stays a range ("3-7 ימי עסקים").
-export const normaliseOutbound = (t: string) => String(t ?? "").replace(/[\u2011\u2013\u2014]/g, "-").replace(/(?<=[\p{L})"'״׳])\s+-\s+(?=[\p{L}("'])/gu, ", ");
+// An em or en dash between two words joins two sentences: a comma, never a hyphen that glues them (2026-12-14, test
+// org omer1: "מהתמונה—אפשר" went out as "מהתמונה-אפשר"). Between digits it stays a range ("1-5").
+export const normaliseOutbound = (t: string) => String(t ?? "").replace(/(?<=[\p{L})"'״׳])\s*[\u2013\u2014]\s*(?=[\p{L}("'])/gu, ", ").replace(/[\u2011\u2013\u2014]/g, "-").replace(/(?<=[\p{L})"'״׳])\s+-\s+(?=[\p{L}("'])/gu, ", ");
 /**
  * The reply answers from this turn's sources: with its not-known and pass clauses set aside, at least six words remain,
  * and either a declared claim verified or two of their content words are in a source.

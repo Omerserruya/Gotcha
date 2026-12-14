@@ -3882,6 +3882,10 @@ describe("★ Smoovee replay round (2026-12-01): hedges on the final reply, dash
     const { normaliseOutbound } = await import("../services/reply-engine/v3/engine");
     expect(normaliseOutbound("לא צריך לפתוח את האריזה - אפשר לשלוח תמונה")).toBe("לא צריך לפתוח את האריזה, אפשר לשלוח תמונה");
     expect(normaliseOutbound("3 - 7 ימי עסקים")).toBe("3 - 7 ימי עסקים");
+    // An unspaced em/en dash between words (2026-12-14, omer1): a comma, not a glued hyphen; digit ranges stay.
+    expect(normaliseOutbound("לא זוהה פריט תואם מהתמונה\u2014אפשר לשלוח קישור?")).toBe("לא זוהה פריט תואם מהתמונה, אפשר לשלוח קישור?");
+    expect(normaliseOutbound("1\u20135 ימי עסקים")).toBe("1-5 ימי עסקים");
+    expect(normaliseOutbound("תל-אביב")).toBe("תל-אביב");
     expect(normaliseOutbound("3–7 ימי עסקים")).toBe("3-7 ימי עסקים");
   });
   it("\"אתה מדבר\" is a gendered address", async () => {
