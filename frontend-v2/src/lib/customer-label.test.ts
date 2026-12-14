@@ -37,22 +37,38 @@ describe('★★ a phone handle, as a person reads it', () => {
 describe('★★ the chain: name → handle → nothing', () => {
   it('a name wins', () => {
     expect(
-      customerLabel({ customerName: ' דנה ', customerExternalId: '972521234567', channel: 'WHATSAPP' }),
+      customerLabel({
+        customerName: ' דנה ',
+        customerExternalId: '972521234567',
+        channel: 'WHATSAPP',
+      }),
     ).toEqual({ kind: 'name', name: 'דנה' });
   });
 
   it('no name: the handle, formatted', () => {
     expect(
-      customerLabel({ customerName: null, customerExternalId: '972521234567', channel: 'WHATSAPP' }),
+      customerLabel({
+        customerName: null,
+        customerExternalId: '972521234567',
+        channel: 'WHATSAPP',
+      }),
     ).toEqual({ kind: 'handle', handle: '052-123-4567' });
     expect(
-      customerLabel({ customerName: '   ', customerExternalId: '972521234567', channel: 'WHATSAPP' }),
+      customerLabel({
+        customerName: '   ',
+        customerExternalId: '972521234567',
+        channel: 'WHATSAPP',
+      }),
     ).toEqual({ kind: 'handle', handle: '052-123-4567' });
   });
 
   it('a stored name that is only the digits is a handle', () => {
     expect(
-      customerLabel({ customerName: '972521234567', customerExternalId: null, channel: 'WHATSAPP' }),
+      customerLabel({
+        customerName: '972521234567',
+        customerExternalId: null,
+        channel: 'WHATSAPP',
+      }),
     ).toEqual({ kind: 'handle', handle: '052-123-4567' });
   });
 
@@ -65,12 +81,52 @@ describe('★★ the chain: name → handle → nothing', () => {
   });
 
   it('an Instagram handle as it came', () => {
-    expect(customerLabelText({ customerExternalId: 'igsid-42', channel: 'INSTAGRAM' })).toBe('igsid-42');
+    expect(customerLabelText({ customerExternalId: 'igsid-42', channel: 'INSTAGRAM' })).toBe(
+      'igsid-42',
+    );
   });
 
   it('neither: null, and only then the caller says "Someone"', () => {
-    expect(customerLabel({ customerName: null, customerExternalId: null, channel: 'WHATSAPP' })).toBeNull();
-    expect(customerLabel({ customerName: '', customerExternalId: ' ', channel: 'WHATSAPP' })).toBeNull();
+    expect(
+      customerLabel({ customerName: null, customerExternalId: null, channel: 'WHATSAPP' }),
+    ).toBeNull();
+    expect(
+      customerLabel({ customerName: '', customerExternalId: ' ', channel: 'WHATSAPP' }),
+    ).toBeNull();
     expect(customerLabelText({})).toBeNull();
+  });
+});
+
+describe('★★ a website visitor with no name is unnamed - never their session id (14.12)', () => {
+  it('★★ WEBCHAT: no name, a sess_ id - nothing to show, the caller says "Someone"', () => {
+    const row = { customerName: null, customerExternalId: 'sess_02c83bc6f00d', channel: 'WEBCHAT' };
+    expect(customerLabel(row)).toBeNull();
+    expect(customerLabelText(row)).toBeNull();
+  });
+
+  it('★ Shopify live chat is the same', () => {
+    expect(
+      customerLabel({
+        customerName: '',
+        customerExternalId: 'sess_x',
+        channel: 'SHOPIFY_LIVE_CHAT',
+      }),
+    ).toBeNull();
+  });
+
+  it('★ a visitor who gave a name is named', () => {
+    expect(
+      customerLabel({ customerName: 'Dana', customerExternalId: 'sess_x', channel: 'WEBCHAT' }),
+    ).toEqual({ kind: 'name', name: 'Dana' });
+  });
+
+  it('★ a phone channel still falls back to its number', () => {
+    expect(
+      customerLabel({
+        customerName: null,
+        customerExternalId: '972521234567',
+        channel: 'WHATSAPP',
+      }),
+    ).toEqual({ kind: 'handle', handle: '052-123-4567' });
   });
 });

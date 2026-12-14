@@ -21,6 +21,7 @@ import {
   type AfterWords,
 } from './ConversationAfter';
 import { loadConversationActions } from './load-conversation-actions';
+import { isShownHandle } from './phone';
 import { ChannelPlate } from '@/design-system/brand/channel-plate';
 import { UserText } from '@/design-system/primitives/text/UserText';
 
@@ -42,7 +43,11 @@ export async function CustomerTopBar({
 }) {
   const t = await getTranslations('customers');
   const contact = detail.timeline?.contact ?? null;
-  const name = contact?.displayName ?? contact?.externalId ?? null;
+  // A website visitor's id is our session key, never a name to show (14.12).
+  const name =
+    contact?.displayName ??
+    (contact && isShownHandle(contact.channel) ? contact.externalId : null) ??
+    null;
   // 04b's facts, the same words: a lone "-" under a name reads as broken.
   const facts = await customerFacts(detail);
 

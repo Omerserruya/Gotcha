@@ -78,6 +78,29 @@ describe('★★ 04b’s header', () => {
     expect(bdi?.textContent).toBe('Returning customer - see prior conversations.');
   });
 
+  it('★★ a nameless website visitor is unnamed - never their session id (14.12)', async () => {
+    const base = detail();
+    render(
+      await CustomerHeader({
+        detail: detail({
+          timeline: {
+            ...base.timeline!,
+            contact: {
+              ...base.timeline!.contact!,
+              displayName: null,
+              externalId: 'sess_02c83bc6f00d',
+              channel: 'WEBCHAT',
+            },
+          },
+        }),
+        contactId: 'k1',
+      }),
+    );
+    const header = screen.getByTestId('customer-header');
+    expect(header.textContent).not.toMatch(/sess_/);
+    expect(header.querySelector('h1')?.textContent).toBeTruthy();
+  });
+
   it('⚠ no summary keeps the line, quietly - not an omission', async () => {
     render(await CustomerHeader({ detail: detail({ brief: null }), contactId: 'k1' }));
     const line = screen.getByTestId('customer-summary');

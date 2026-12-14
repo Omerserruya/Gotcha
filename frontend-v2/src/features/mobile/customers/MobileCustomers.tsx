@@ -15,7 +15,7 @@ import type { CommerceFacts } from '@/features/customers/load-customer-facts';
 import type { CustomerDetail } from '@/features/customers/load-customer';
 import type { PersonToday, Segment } from '@/features/customers/people-today';
 import { PersonName } from '@/features/customers/PersonName';
-import { displayHandle } from '@/features/customers/phone';
+import { displayHandle, isShownHandle } from '@/features/customers/phone';
 import { money, valueCell } from '@/features/customers/row-facts';
 import { Link } from '@/i18n/navigation';
 import { appPath } from '@/lib/base-path';
@@ -237,7 +237,11 @@ export async function MobileCustomerProfile({
   const format = await getFormatter();
   const locale = await getLocale();
   const contact = detail.timeline?.contact ?? null;
-  const name = contact?.displayName ?? contact?.externalId ?? null;
+  // A website visitor's id is our session key, never a name to show (14.12).
+  const name =
+    contact?.displayName ??
+    (contact && isShownHandle(contact.channel) ? contact.externalId : null) ??
+    null;
   // Started first, read beside the rest. The person resolved through a merge is the one asked for.
   const ordersRead = loadContactOrders(contact?.id ?? id);
   const facts = await customerFacts(detail);

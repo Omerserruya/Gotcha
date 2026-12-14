@@ -134,7 +134,11 @@ export async function CustomerHeader({
 }) {
   const t = await getTranslations('customers');
   const contact = detail.timeline?.contact ?? null;
-  const name = contact?.displayName ?? contact?.externalId ?? null;
+  // A website visitor's id is our session key, never a name to show (14.12): unnamed instead.
+  const name =
+    contact?.displayName ??
+    (contact && isShownHandle(contact.channel) ? contact.externalId : null) ??
+    null;
   const facts = await customerFacts(detail);
   const summary = detail.brief?.summary?.trim() || null;
 

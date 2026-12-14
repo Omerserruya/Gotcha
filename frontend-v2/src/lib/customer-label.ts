@@ -19,6 +19,14 @@ const PHONE_CHANNELS = new Set(['WHATSAPP', 'VOICE', 'SMS']);
 
 const PHONE = /^\+?\d{8,15}$/;
 
+/**
+ * Channels whose external id is OUR key for the visitor - a website chat's
+ * widget session ("sess_…") - not a way to reach anyone. Never shown: a
+ * nameless website visitor is unnamed, not their session id (Backend
+ * a666f8f9e, 14.12: an anonymous visitor is now stored with no name).
+ */
+const SESSION_ID_CHANNELS = new Set(['WEBCHAT', 'SHOPIFY_LIVE_CHAT']);
+
 function isPhoneChannel(channel: string | null | undefined): boolean {
   return !!channel && PHONE_CHANNELS.has(channel.toUpperCase());
 }
@@ -63,7 +71,8 @@ export function customerLabel(row: Labelled): CustomerLabel | null {
   if (name && !(isPhoneChannel(row.channel) && PHONE.test(name))) {
     return { kind: 'name', name };
   }
-  const handle = row.customerExternalId?.trim() || name;
+  const sessionKey = !!row.channel && SESSION_ID_CHANNELS.has(row.channel.toUpperCase());
+  const handle = (sessionKey ? '' : row.customerExternalId?.trim()) || name;
   return handle ? { kind: 'handle', handle: phoneForReading(row.channel, handle) } : null;
 }
 
