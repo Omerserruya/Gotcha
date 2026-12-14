@@ -3187,6 +3187,21 @@ describe("★ one document never crowds out the rest (2026-12-14, test org A3)",
     expect(mergeK(vector, lexical, 5).map((x: any) => x.documentId)).toEqual(expect.arrayContaining(["returns", "refund"]));
     expect(out).toHaveLength(6);
   });
+  it("★ the model's own chunks are not counted against their document (Backend-Team review)", () => {
+    const model = (i: number, score: number) => ({ ...c("manual", i, score), modelHit: true });
+    const lexical = [model(1, 0.9), model(2, 0.85), c("manual", 3, 0.6), c("manual", 4, 0.55), c("other", 1, 0.5)];
+    const vector = [c("manual", 5, 0.5), c("other", 2, 0.45)];
+    const out = mergeK(vector, lexical, 6);
+    // Two model chunks, then the manual's own cap of 3 more, then the other document.
+    expect(out.filter((x: any) => x.documentId === "manual")).toHaveLength(5);
+    expect(out.filter((x: any) => x.documentId === "other")).toHaveLength(1);
+  });
+  it("chunks with no document named are never capped together", () => {
+    const bare = (i: number, score: number) => ({ chunkIndex: i, content: `x${i}`, score } as any);
+    const out = mergeK([bare(1, 0.6), bare(2, 0.55), bare(3, 0.5), bare(4, 0.45), c("faq", 1, 0.4)], [], 5);
+    expect(out).toHaveLength(5);
+    expect(out.map((x: any) => x.chunkIndex)).toEqual([1, 2, 3, 4, 1]);
+  });
   it("one document alone keeps every place, and the order stays by rank", () => {
     const vector = [c("faq", 1, 0.5), c("faq", 2, 0.45), c("faq", 3, 0.42), c("faq", 4, 0.41), c("faq", 5, 0.4)];
     expect(mergeK(vector, [], 5).map((x: any) => x.chunkIndex)).toEqual([1, 2, 3, 4, 5]);

@@ -408,14 +408,17 @@ export function mergeKnowledge(vector: SearchResult[], lexical: SearchResult[], 
   // chunks of a long FAQ, scored alike, pushed out the returns policy for "how do I return an item"). The model's own
   // chunks are not counted; a place no other document can fill goes back to the capped one.
   const cap = Math.max(2, Math.ceil(limit / 2));
-  const doc = (c: SearchResult) => String(c.documentId ?? c.documentTitle ?? "");
+  // A chunk with no document named is its own bucket (never capped together with other unnamed chunks).
+  const doc = (c: SearchResult) => String(c.documentId ?? c.documentTitle ?? "") || `chunk:${key(c)}`;
   const perDoc = new Map<string, number>();
   const out: SearchResult[] = [];
   const left: SearchResult[] = [];
   for (const c of all) {
     if (out.length >= limit) { left.push(c); continue; }
+    // The model's own chunks always go in and are not counted against their document.
+    if (modelFirst.includes(c)) { out.push(c); continue; }
     const n = perDoc.get(doc(c)) ?? 0;
-    if (n >= cap && !modelFirst.includes(c)) { left.push(c); continue; }
+    if (n >= cap) { left.push(c); continue; }
     perDoc.set(doc(c), n + 1);
     out.push(c);
   }
